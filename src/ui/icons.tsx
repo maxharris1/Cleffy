@@ -9,6 +9,7 @@ import {
     EllipsisVertical,
     Hourglass,
     LayoutGrid,
+    Link,
     Library,
     List,
     LocateFixed,
@@ -57,6 +58,7 @@ const withBrandStroke = (Icon: LucideIcon) => {
 export const ArrowLeftIcon = withBrandStroke(ArrowLeft);
 export const CloseIcon = withBrandStroke(X);
 export const CheckIcon = withBrandStroke(Check);
+export const LinkIcon = withBrandStroke(Link);
 export const UndoIcon = withBrandStroke(Undo2);
 export const RedoIcon = withBrandStroke(Redo2);
 export const ZoomInIcon = withBrandStroke(Plus);

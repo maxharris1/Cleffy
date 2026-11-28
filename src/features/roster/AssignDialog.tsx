@@ -5,6 +5,7 @@ import { assignScore, listAssignmentsForStudents, listRoster } from '@/features/
 import type { AssignmentAccess, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
+import { CheckboxRow } from '@/ui/CheckboxRow';
 import { Dialog } from '@/ui/Dialog';
 import { EmptyState } from '@/ui/EmptyState';
 import { ErrorText } from '@/ui/ErrorText';
@@ -14,7 +15,6 @@ import { SwapLabel } from '@/ui/SwapLabel';
 import { TextField } from '@/ui/TextField';
 import { toast } from '@/ui/toast';
 import { buttonClassName, fieldLabelClassName } from '@/ui/classNames';
-import { CheckIcon } from '@/ui/icons';
 
 export interface AssignDialogProps {
     documentId: string;
@@ -159,31 +159,21 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
                             const picked = !already && selected.has(student.student_user_id);
                             return (
                                 <li key={student.id}>
-                                    <label
-                                        className={`relative flex min-h-11 items-center gap-3 rounded-[10px] px-2.5 text-[15px] transition-colors ${
+                                    <CheckboxRow
+                                        className={
                                             already
                                                 ? 'bg-accent/7 text-ink-muted'
                                                 : picked
                                                   ? 'cursor-pointer bg-accent/7 font-semibold text-ink'
                                                   : 'cursor-pointer text-ink hover:bg-ink/5'
-                                        }`}
+                                        }
+                                        checked={already || picked}
+                                        disabled={already || busy}
+                                        onChange={() => toggle(student.student_user_id)}
                                     >
-                                        <input
-                                            type="checkbox"
-                                            className="peer sr-only"
-                                            checked={already || picked}
-                                            disabled={already || busy}
-                                            onChange={() => toggle(student.student_user_id)}
-                                        />
-                                        <span
-                                            aria-hidden="true"
-                                            className="flex size-5 flex-none items-center justify-center rounded-md border-[1.5px] border-field-line bg-white text-white peer-checked:border-accent peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-disabled:opacity-60"
-                                        >
-                                            {already || picked ? <CheckIcon size={14} strokeWidth={2.6} /> : null}
-                                        </span>
                                         <span className="min-w-0 flex-1 truncate">{student.display_name}</span>
                                         {already ? <Badge tone="accent">Assigned</Badge> : null}
-                                    </label>
+                                    </CheckboxRow>
                                 </li>
                             );
                         })}

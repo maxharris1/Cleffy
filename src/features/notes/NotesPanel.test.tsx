@@ -121,6 +121,49 @@ describe('NotesPanel — the teacher’s journal', () => {
         expect(pill).toHaveClass('whitespace-nowrap');
     });
 
+    it('draws "Visible to student" as the shared checkbox row: one native box behind a 20px check in a 44px row', async () => {
+        const user = userEvent.setup();
+        listNoteRecipients.mockResolvedValue([ada, bo]);
+        renderPanel('owner');
+
+        const box = await screen.findByRole('checkbox', { name: 'Visible to student' });
+        expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+        expect(box).toHaveClass('peer', 'sr-only');
+        const row = box.closest('label') as HTMLElement;
+        const mark = box.nextElementSibling as HTMLElement;
+        expect(row).toHaveClass('min-h-11');
+        expect(mark).toHaveAttribute('aria-hidden', 'true');
+        expect(mark).toHaveClass('size-5', 'peer-focus-visible:outline-2', 'peer-focus-visible:outline-offset-2');
+        expect(mark.querySelector('svg')).toBeNull();
+        expect(row).not.toHaveClass('bg-accent/7');
+
+        await user.click(box);
+        expect(box).toBeChecked();
+        expect(mark.querySelector('svg')).not.toBeNull();
+        expect(row).toHaveClass('bg-accent/7');
+
+        box.focus();
+        await user.keyboard(' ');
+        expect(box).not.toBeChecked();
+        expect(mark.querySelector('svg')).toBeNull();
+        expect(row).not.toHaveClass('bg-accent/7');
+    });
+
+    it('names the row after the only student, and disables it when nobody is assigned', async () => {
+        renderPanel('owner');
+        expect(await screen.findByRole('checkbox', { name: 'Visible to Ada Lovelace' })).toHaveClass('sr-only');
+        cleanup();
+
+        listNoteRecipients.mockResolvedValue([]);
+        renderPanel('owner');
+        await screen.findByText('Assign this score to a student to share notes with them.');
+        const box = screen.getByRole('checkbox', { name: 'Visible to student' });
+        expect(box).toBeDisabled();
+        expect(box).toHaveClass('sr-only');
+        await userEvent.setup().click(box);
+        expect(box).not.toBeChecked();
+    });
+
     it('opens at the Practice notes reference width', async () => {
         renderPanel('owner');
         expect(await screen.findByRole('dialog', { name: 'Practice notes' })).toHaveClass('max-w-[480px]');
