@@ -7,7 +7,7 @@ import { countryName } from '@/features/legal/countries';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { useEntranceDelay } from '@/features/library/scoreRow';
 import { AgeAttestationFields, UNDER_AGE_TEACHER_NOTE } from '@/features/roster/AgeAttestationFields';
-import { StudentCodeCard } from '@/features/roster/StudentCodeCard';
+import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
 import {
     archiveStudent,
     assignScore,
@@ -26,6 +26,13 @@ import {
     type TeacherAttestation,
     type TimelineEntry,
 } from '@/features/roster/rosterService';
+import {
+    archivePromptFor,
+    deletePromptFor,
+    resetLabelFor,
+    resetPromptFor,
+    type CodeCard,
+} from '@/features/roster/studentActions';
 import { getDb } from '@/sync/db';
 import type { AssignmentAccess, AssignmentRow, EffectiveTier, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
@@ -40,18 +47,10 @@ import { PageHead } from '@/ui/PageHead';
 import { RosterSkeleton } from '@/ui/Skeleton';
 import { TextField } from '@/ui/TextField';
 import { fieldLabelClassName } from '@/ui/classNames';
-import { MoreVerticalIcon, PrinterIcon } from '@/ui/icons';
+import { MoreVerticalIcon } from '@/ui/icons';
 
 const rosterEyebrow = (active: number, unclaimed: number): string =>
     `${active} ${active === 1 ? 'student' : 'students'} · ${unclaimed} still to set up`;
-
-/** A code, held only long enough to show and print it. */
-interface CodeCard {
-    displayName: string;
-    loginCode: string;
-    /** Only on a reset for a student who already claimed one. */
-    username: string | null;
-}
 
 /**
  * The identifier a student actually types, or null while there is nothing to
@@ -62,43 +61,6 @@ const identifierOf = (student: ManagedStudentRow): string | null => {
         return student.student_email;
     }
     return student.username ? `@${student.username}` : null;
-};
-
-/**
- * What "fix their access" is called for this row.
- *
- * One action underneath, three names: replacing a card that never got used, and
- * taking a password away from someone who has been signing in with it, are the
- * same call and very different things to do to a child. The label has to say
- * which one the teacher is about to do.
- */
-const resetLabelFor = (student: ManagedStudentRow): string => {
-    if (student.auth_method === 'email') {
-        return 'Email a new sign-in link…';
-    }
-    return student.claimed_at === null ? 'New setup code…' : 'Reset access…';
-};
-
-const resetPromptFor = (student: ManagedStudentRow): { title: string; body: string; confirmLabel: string } => {
-    if (student.auth_method === 'email') {
-        return {
-            title: 'Email a new sign-in link?',
-            body: `${student.display_name}’s current password stops working straight away and any device they are signed in on is signed out. The link lets them choose a new one. Their scores, annotations and notes are untouched.`,
-            confirmLabel: 'Send link',
-        };
-    }
-    if (student.claimed_at === null) {
-        return {
-            title: 'Issue a new setup code?',
-            body: `${student.display_name} has not set up their account yet. The code on their old card stops working straight away, so the new card has to reach them before their next lesson.`,
-            confirmLabel: 'New code',
-        };
-    }
-    return {
-        title: 'Reset this student’s access?',
-        body: `${student.display_name}’s password stops working straight away and any device they are signed in on is signed out. The new setup code is how they choose another one. Their scores, annotations and notes are untouched.`,
-        confirmLabel: 'Reset access',
-    };
 };
 
 /**
@@ -500,49 +462,10 @@ export const RosterPage = () => {
             )}
 
             {codeCard ? (
-                <Dialog label="Setup card" onClose={() => setCodeCard(null)} maxWidth={480}>
-                    <p className="text-[15px] leading-normal text-ink-muted">
-                        Print this now or write it down. The code is stored as a hash, so nothing can read it back — a
-                        lost card is replaced by resetting their access, never recovered. It works once: the student
-                        spends it choosing their username and password.
-                    </p>
-                    <StudentCodeCard
-                        displayName={codeCard.displayName}
-                        loginCode={codeCard.loginCode}
-                        username={codeCard.username}
-                        teacherName={teacherName}
-                        className="mt-5"
-                    />
-                    <div className="mt-[22px] flex justify-end gap-2">
-                        <Button variant="ghost" onClick={() => setCodeCard(null)}>
-                            Done
-                        </Button>
-                        <Button onClick={() => window.print()}>
-                            <PrinterIcon size={17} />
-                            Print card
-                        </Button>
-                    </div>
-                </Dialog>
+                <SetupCardDialog card={codeCard} teacherName={teacherName} onClose={() => setCodeCard(null)} />
             ) : null}
 
-            {invitedEmail ? (
-                <Dialog label="Invite sent" onClose={() => setInvitedEmail(null)}>
-                    <p className="text-sm leading-relaxed text-stone-600">Invite sent to</p>
-                    {/* Large on purpose. This is the teacher's second look at an
-                        address they typed once, and a typo here does not bounce
-                        back to them — it silently mails a stranger a link into a
-                        child's account, so the address gets read, not skimmed. */}
-                    <p className="mt-1 break-words font-display text-xl font-semibold text-stone-800">{invitedEmail}</p>
-                    <p className="mt-3 text-sm leading-relaxed text-stone-500">
-                        The link lets them choose a password. Wrong address? Archive this student and add them again.
-                    </p>
-                    <div className="mt-5 flex justify-end">
-                        <Button size="sm" onClick={() => setInvitedEmail(null)}>
-                            Done
-                        </Button>
-                    </div>
-                </Dialog>
-            ) : null}
+            {invitedEmail ? <InviteSentDialog email={invitedEmail} onClose={() => setInvitedEmail(null)} /> : null}
 
             {/* Both prompts carry the student's name in the title and body. The
                 wrapper adds no box (`contents`); it only hands the inherited
@@ -562,12 +485,7 @@ export const RosterPage = () => {
             {archiveTarget ? (
                 <div className="contents [overflow-wrap:anywhere]">
                     <ConfirmDialog
-                        // The name goes in the body, as in the reset prompts: the title sits in a
-                        // sticky header, and a long name wrapping there would leave the body and
-                        // actions a sliver of scroll room on a short screen.
-                        title="Archive this student?"
-                        body={`${archiveTarget.display_name}’s seat frees up for another student and they are signed out everywhere, straight away. Nothing is deleted yet — assignments, annotations and practice notes all stay, and restoring them brings it back exactly as it was. An archived student is deleted for good after 12 months.`}
-                        confirmLabel="Archive"
+                        {...archivePromptFor(archiveTarget)}
                         busy={busy}
                         onConfirm={() => void confirmArchive()}
                         onCancel={() => setArchiveTarget(null)}
@@ -589,9 +507,7 @@ export const RosterPage = () => {
             {deleteTarget ? (
                 <div className="contents [overflow-wrap:anywhere]">
                     <ConfirmDialog
-                        title="Delete this student?"
-                        body={`${deleteTarget.display_name}’s account is deleted for good, along with every mark they made on your scores (lesson history included), their assignments and your practice notes about them. This can’t be undone — to keep their work, archive them instead.`}
-                        confirmLabel="Delete student"
+                        {...deletePromptFor(deleteTarget)}
                         danger
                         busy={busy}
                         onConfirm={() => void confirmDelete()}
