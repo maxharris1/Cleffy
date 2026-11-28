@@ -11,6 +11,7 @@ const ROOT = process.cwd();
 
 const WIDE_CAPS = ['WILLIAM MAXWELL WILSON', 'CHRISTOPHER WILLIAMSON', 'CAMELOT QUINCY MAXWELL'];
 const NARROW_LETTERS = ['Liliana Lillian Miller', 'Jillian Lillian Miller'];
+const SHORT = ['Riley Park', 'Casey Chan'];
 const ENSEMBLE = Array.from({ length: 16 }, (_, i) => `MAXWELL WILLIAMSON  ${String(i).padStart(2, '0')}`);
 
 const roster = (lead: string[], count: number) => [...lead, ...ENSEMBLE].slice(0, count);
@@ -95,23 +96,27 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
     );
 
     describe.each([
-        ['narrow letters', NARROW_LETTERS],
-        ['wide capitals', WIDE_CAPS],
-    ])('at 390px, with the first names in %s', (_kind, lead) => {
+        { kind: 'narrow letters', lead: NARROW_LETTERS, source: false },
+        { kind: 'narrow letters', lead: NARROW_LETTERS, source: true },
+        { kind: 'wide capitals', lead: WIDE_CAPS, source: false },
+        { kind: 'wide capitals', lead: WIDE_CAPS, source: true },
+        { kind: 'short names', lead: SHORT, source: false },
+        { kind: 'short names', lead: SHORT, source: true },
+    ])('at 390px, with the first names in $kind and Source shown: $source', ({ lead, source }) => {
         it.each([
             ['a mouse', false],
             ['touch', true],
         ])(
             'is no taller with 3, 4 or 16 people than with 2, by %s',
             async (_pointer, touch) => {
-                const two = await layout(390, roster(lead, 2), { touch });
+                const two = await layout(390, roster(lead, 2), { source, touch });
                 for (const count of [3, 4, 16]) {
-                    const crowd = await layout(390, roster(lead, count), { touch });
-                    expect(crowd.chips).toHaveLength(3);
+                    const crowd = await layout(390, roster(lead, count), { source, touch });
                     expect({ count, header: crowd.header }).toEqual({
                         count,
                         header: expect.toSatisfy((h: number) => h <= two.header, `<= ${two.header}px`),
                     });
+                    expect(crowd.chips).toHaveLength(2);
                 }
             },
             60_000,
