@@ -62,6 +62,12 @@ describe('ViewerHeader', () => {
         expect(nav).toHaveClass('pointer-coarse:gap-y-2');
     });
 
+    it('spaces the score controls 4px apart below lg, so the sync status and four actions share one phone row', () => {
+        renderHeader();
+        const nav = screen.getByRole('navigation', { name: 'Score' });
+        expect(nav).toHaveClass('gap-x-1', 'lg:gap-x-1.5');
+    });
+
     it('sets the piece name in italic when the title reads "Composer — Piece"', () => {
         render(
             <MemoryRouter>
@@ -115,7 +121,9 @@ describe('ViewerHeader', () => {
         try {
             const shellBarRing = [...style.sheet!.cssRules]
                 .flatMap((rule) => (rule instanceof CSSMediaRule ? [...rule.cssRules] : [rule]))
-                .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText === '.shell-bar')
+                .filter(
+                    (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText === '.shell-bar',
+                )
                 .map((rule) => rule.style.getPropertyValue('--focus-ring').trim())
                 .find(Boolean);
             expect(shellBarRing).toBe('var(--color-ink-rule)');

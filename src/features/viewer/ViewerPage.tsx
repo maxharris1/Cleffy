@@ -1268,7 +1268,7 @@ export const SyncDot = ({ status }: { status: SyncDotStatus }) => {
     return (
         <span
             title={SYNC_DOT_STYLES[shown].label}
-            className="flex items-center gap-[7px] text-[13px] text-on-ink-faint lg:-order-1 lg:mx-2.5"
+            className="-order-1 flex grow basis-[min-content] items-center gap-[7px] text-[13px] text-on-ink-faint lg:mx-2.5 lg:grow-0 lg:basis-auto"
         >
             <span aria-hidden="true" className="grid h-2 w-2">
                 {SYNC_DOT_ORDER.map((key) => (
@@ -1288,7 +1288,7 @@ export const SyncDot = ({ status }: { status: SyncDotStatus }) => {
                     active={shown}
                     live={false}
                     align="start"
-                    className={ACTIVE_LABEL_ONLY}
+                    className={`${ACTIVE_LABEL_ONLY} [&>*]:whitespace-normal! lg:[&>*]:whitespace-nowrap!`}
                 />
             </span>
         </span>
