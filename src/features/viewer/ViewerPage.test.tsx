@@ -1207,15 +1207,21 @@ describe('CloudViewer membership changes', () => {
         expect(at('Ada, on page 1')).toBeLessThan(at('Share'));
     });
 
-    it('lays the owner header out as Flow-Viewer on desktop: sync before Full screen, 15px actions and Share', async () => {
+    it('lays the owner header out as Flow-Viewer and Flow-Phone-Viewer: sync before Full screen, 15px actions and Share', async () => {
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());
         fetchMyRole.mockResolvedValue('owner');
         renderViewer();
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
 
-        expect(document.querySelector('[data-sync-dot]')?.closest('[title]')).toHaveClass('lg:-order-1');
-        expect(screen.getByRole('button', { name: 'Full screen' })).not.toHaveClass('lg:-order-1');
+        expect(document.querySelector('[data-sync-dot]')?.closest('[title]')).toHaveClass(
+            '-order-1',
+            'grow',
+            'basis-[min-content]',
+            'lg:grow-0',
+            'lg:basis-auto',
+        );
+        expect(screen.getByRole('button', { name: 'Full screen' }).className).not.toMatch(/-order-1/);
         expect(screen.getByRole('button', { name: 'Notes' })).toHaveClass('text-[15px]!', 'font-medium!');
         expect(screen.getByRole('button', { name: 'Share' })).toHaveClass(
             'lg:text-[15px]',
