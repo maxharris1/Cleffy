@@ -85,9 +85,10 @@ describe('PresenceBar', () => {
 describe('PresenceBar in a crowd', () => {
     it.each([
         [390, 1, 1, null],
-        [390, 3, 2, '+1'],
-        [390, 4, 2, '+2'],
-        [390, 16, 2, '+14'],
+        [390, 2, 2, null],
+        [390, 3, 1, '+2'],
+        [390, 4, 1, '+3'],
+        [390, 16, 1, '+15'],
         [1440, 1, 1, null],
         [1440, 3, 3, null],
         [1440, 4, 3, '+1'],
@@ -141,11 +142,11 @@ describe('PresenceBar in a crowd', () => {
     it('gives "+N" a 44px touch target and keeps the group to its named chips and one more', () => {
         atWidth(390);
         render(<PresenceBar peers={crowd(16)} selfUserId="me" />);
-        expect(screen.getByRole('button', { name: '14 more collaborators' })).toHaveClass(
+        expect(screen.getByRole('button', { name: '15 more collaborators' })).toHaveClass(
             'pointer-coarse:hit-44-y',
             'min-w-11',
         );
-        expect(screen.getAllByRole('button')).toHaveLength(3);
+        expect(screen.getAllByRole('button')).toHaveLength(2);
     });
 
     it.each([390, 1440])(
