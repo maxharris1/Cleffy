@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
+import { StrictMode } from 'react';
+import { BrowserRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
@@ -104,17 +105,21 @@ const outletContext: LibraryOutletContext = {
     openPricing: vi.fn(),
 };
 
-const renderAt = (path: string) =>
-    render(
-        <MemoryRouter initialEntries={[path]}>
-            <Routes>
-                <Route element={<Outlet context={outletContext} />}>
-                    <Route path="/students" element={<RosterPage />} />
-                    <Route path="/students/:studentId" element={<StudentDetailPage />} />
-                </Route>
-            </Routes>
-        </MemoryRouter>,
+const renderAt = (path: string) => {
+    window.history.replaceState(null, '', path);
+    return render(
+        <StrictMode>
+            <BrowserRouter>
+                <Routes>
+                    <Route element={<Outlet context={outletContext} />}>
+                        <Route path="/students" element={<RosterPage />} />
+                        <Route path="/students/:studentId" element={<StudentDetailPage />} />
+                    </Route>
+                </Routes>
+            </BrowserRouter>
+        </StrictMode>,
     );
+};
 
 /** The roster leaves a student with no assignments out of its counts, so absent reads as zero. */
 const cachedCount = async () =>
@@ -144,12 +149,13 @@ describe('roster count cache across the detail page and the roster', () => {
     it('keeps the roster’s newer count when the detail page’s refresh lands after it unmounted', async () => {
         const user = userEvent.setup();
         const heldThumbs = deferred<Map<string, ThumbRevs>>();
-        documentThumbRevs.mockResolvedValueOnce(new Map()).mockReturnValueOnce(heldThumbs.promise);
         const view = renderAt('/students/s1');
 
         const item = within((await screen.findAllByRole('listitem'))[1]!);
+        const loads = documentThumbRevs.mock.calls.length;
+        documentThumbRevs.mockReturnValueOnce(heldThumbs.promise);
         await user.click(item.getByRole('button', { name: 'Unassign' }));
-        await waitFor(() => expect(documentThumbRevs).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(documentThumbRevs).toHaveBeenCalledTimes(loads + 1));
 
         await user.click(screen.getByRole('link', { name: 'Students' }));
         await user.click(await screen.findByRole('button', { name: /Leo Martin/ }));
@@ -159,7 +165,40 @@ describe('roster count cache across the detail page and the roster', () => {
         await act(async () => {
             heldThumbs.resolve(new Map());
         });
-        await new Promise((r) => setTimeout(r, 20));
+        await cachedCount();
+        view.unmount();
+
+        listRoster.mockReturnValue(new Promise(() => undefined));
+        listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+        renderAt('/students');
+
+        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(await cachedCount()).toBe(0);
+        expect(screen.getByText('No scores')).toBeInTheDocument();
+    });
+
+    it('keeps the roster’s newer count when the detail page’s unassign is acknowledged after it unmounted', async () => {
+        const user = userEvent.setup();
+        const heldAck = deferred<void>();
+        unassignScore.mockImplementationOnce(async (documentId: string) => {
+            rows = rows.filter(({ assignment }) => assignment.document_id !== documentId);
+            await heldAck.promise;
+        });
+        const view = renderAt('/students/s1');
+
+        const item = within((await screen.findAllByRole('listitem'))[1]!);
+        await user.click(item.getByRole('button', { name: 'Unassign' }));
+
+        await user.click(screen.getByRole('link', { name: 'Students' }));
+        await user.click(await screen.findByRole('button', { name: /Leo Martin/ }));
+        await user.click(await screen.findByRole('button', { name: 'Unassign' }));
+        expect(await screen.findByText('No scores')).toBeInTheDocument();
+        await waitFor(async () => expect((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).toEqual([]));
+
+        await act(async () => {
+            heldAck.resolve();
+        });
+        await cachedCount();
         view.unmount();
 
         listRoster.mockReturnValue(new Promise(() => undefined));
@@ -179,10 +218,10 @@ describe('roster count cache across the detail page and the roster', () => {
             cachedAt: '2026-08-29T00:00:00Z',
         });
         const user = userEvent.setup();
-        documentThumbRevs.mockResolvedValueOnce(new Map()).mockReturnValueOnce(new Promise(() => undefined));
         renderAt('/students/s1');
 
         const item = within((await screen.findAllByRole('listitem'))[1]!);
+        documentThumbRevs.mockReturnValueOnce(new Promise(() => undefined));
         await user.click(item.getByRole('button', { name: 'Unassign' }));
         await waitFor(async () => expect(await cachedCount()).toBe(1));
 

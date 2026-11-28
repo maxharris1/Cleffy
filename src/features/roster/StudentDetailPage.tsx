@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
@@ -7,7 +7,12 @@ import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
 import { NotFoundPage } from '@/features/marketing/NotFoundPage';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
-import { persistAssignmentCount, persistRosterStudent } from '@/features/roster/rosterCache';
+import {
+    persistAssignmentCount,
+    persistRosterStudent,
+    readRosterCacheBasis,
+    type RosterCacheBasis,
+} from '@/features/roster/rosterCache';
 import {
     archiveStudent,
     assignScore,
@@ -45,6 +50,7 @@ type Loaded = {
     student: ManagedStudentRow;
     assignments: RosterAssignment[];
     thumbs: Map<string, ThumbRevs>;
+    cacheBasis: RosterCacheBasis;
 };
 
 type PageState = { status: 'loading' } | { status: 'failed'; message: string } | { status: 'missing' } | Loaded;
@@ -128,7 +134,8 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
     delete: deletePromptFor,
 };
 
-const loadStudent = async (studentId: string): Promise<Loaded | null> => {
+const loadStudent = async (userId: string, studentId: string): Promise<Loaded | null> => {
+    const cacheBasis = await readRosterCacheBasis(userId);
     const student = await findRosterStudent(studentId);
     if (!student) {
         return null;
@@ -137,7 +144,7 @@ const loadStudent = async (studentId: string): Promise<Loaded | null> => {
     const thumbs = await documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
         () => new Map<string, ThumbRevs>(),
     );
-    return { status: 'ready', student, assignments, thumbs };
+    return { status: 'ready', student, assignments, thumbs, cacheBasis };
 };
 
 export const StudentDetailPage = () => {
@@ -153,18 +160,10 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
     const [actionError, setActionError] = useState<string | null>(null);
     const [accountError, setAccountError] = useState<string | null>(null);
     const [dialog, setDialog] = useState<AccountDialog | null>(null);
-    const mountedRef = useRef(false);
-
-    useEffect(() => {
-        mountedRef.current = true;
-        return () => {
-            mountedRef.current = false;
-        };
-    }, []);
 
     useEffect(() => {
         let mounted = true;
-        loadStudent(studentId).then(
+        loadStudent(userId, studentId).then(
             (loaded) => {
                 if (mounted) {
                     setState(loaded ?? { status: 'missing' });
@@ -182,7 +181,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         return () => {
             mounted = false;
         };
-    }, [studentId]);
+    }, [userId, studentId]);
 
     const commitThenRefresh = async (
         action: () => Promise<unknown>,
@@ -203,20 +202,15 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         }
         const applied = apply(state.assignments);
         setState({ ...state, assignments: applied });
-        void persistAssignmentCount(userId, studentUserId, applied.length);
+        void persistAssignmentCount(userId, studentUserId, applied.length, state.cacheBasis);
         try {
-            const loaded = await loadStudent(studentId);
-            if (!mountedRef.current) {
-                return;
-            }
+            const loaded = await loadStudent(userId, studentId);
             setState(loaded ?? { status: 'missing' });
             if (loaded) {
-                void persistAssignmentCount(userId, studentUserId, loaded.assignments.length);
+                void persistAssignmentCount(userId, studentUserId, loaded.assignments.length, loaded.cacheBasis);
             }
         } catch (err) {
-            if (mountedRef.current) {
-                setActionError(err instanceof Error ? err.message : 'Something went wrong.');
-            }
+            setActionError(err instanceof Error ? err.message : 'Something went wrong.');
         } finally {
             setBusy(false);
         }
@@ -288,7 +282,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             return;
         }
         try {
-            const loaded = await loadStudent(studentId);
+            const loaded = await loadStudent(userId, studentId);
             setState(loaded ?? { status: 'missing' });
             await persistRosterStudent(userId, target.id, loaded?.student ?? null);
         } catch (err) {
