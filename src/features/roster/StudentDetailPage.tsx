@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
@@ -153,6 +153,14 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
     const [actionError, setActionError] = useState<string | null>(null);
     const [accountError, setAccountError] = useState<string | null>(null);
     const [dialog, setDialog] = useState<AccountDialog | null>(null);
+    const mountedRef = useRef(false);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     useEffect(() => {
         let mounted = true;
@@ -198,12 +206,17 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         void persistAssignmentCount(userId, studentUserId, applied.length);
         try {
             const loaded = await loadStudent(studentId);
+            if (!mountedRef.current) {
+                return;
+            }
             setState(loaded ?? { status: 'missing' });
             if (loaded) {
                 void persistAssignmentCount(userId, studentUserId, loaded.assignments.length);
             }
         } catch (err) {
-            setActionError(err instanceof Error ? err.message : 'Something went wrong.');
+            if (mountedRef.current) {
+                setActionError(err instanceof Error ? err.message : 'Something went wrong.');
+            }
         } finally {
             setBusy(false);
         }
