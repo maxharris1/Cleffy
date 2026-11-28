@@ -35,8 +35,10 @@ rl_ip;dur=3.1, auth;dur=28.4, elig_rl_del;dur=41.0, cache_read_claim;dur=12.2, .
 Four rules apply to every entry:
 
 - Durations are milliseconds with one decimal place.
-- Only spans that ran appear. A cache hit has no `imslp_cdn`, and a request
-  refused at the rate limit has only `rl_ip` and `total`.
+- Only spans that ran appear. A cache hit has no `imslp_cdn`. A request
+  refused at the per-address limit has only `rl_ip` and `total`. One refused
+  at the per-user limit (`caller_rate_limited`) has `rl_ip`, `auth`,
+  `elig_rl_del` and `total`.
 - A span name that runs more than once shows the sum of its runs. For example,
   `precheck_pace_quota` covers three calls.
 - `total` is the time from the start of the handler until it returned its
@@ -63,11 +65,13 @@ The span names live in `supabase/functions/imslp-download/timing.ts`
 | `imslp_credits`       | `fetchFileCredits`, the IMSLP lookup for the file's credits that go into provenance.                                                                                                                            |
 | `hash_upload_pub`     | `cache.store`, which hashes the PDF with SHA-256, uploads it to Storage and publishes the shared cache entry.                                                                                                   |
 | `db_doc_write`        | Sum of `createDocument` (the `documents` insert) and `recordProvenance`.                                                                                                                                        |
-| `cache_release`       | Release of the shared cache claim. Runs only when this request claimed the file, so only on a miss.                                                                                                             |
+| `cache_release`       | Release of the shared cache claim. Runs whenever this request claimed the file. Another producer can publish between the two reads, so it can appear with `cacheHit: true`.                                     |
 | `total`               | The whole handler, as above.                                                                                                                                                                                    |
 
 `imslp_wait` and `imslp_cdn` come from the `onPhase` hook on `DownloadDeps` in
-`_shared/imslpDownload.ts`. They are the only spans that measure IMSLP itself.
+`_shared/imslpDownload.ts` and time the PDF fetch. Two other spans also wait on
+IMSLP: `lic_live` fetches the IMSLP work page, and `imslp_credits` calls the
+IMSLP API.
 
 ### `imslp-work` spans
 
@@ -107,12 +111,25 @@ Both functions log these fields:
 | `spans`     | The same spans as the header, as an object of name to ms.                                       |
 | `coldStart` | `true` on the first request this module instance served, `false` after.                         |
 
-`coldStart` comes from a module-level `firstInvocation` flag. It is `true` once
-per load of the function's module, which means once per isolate on hosted
-Supabase. Under `npm run qa:boot`, `scripts/qa/functions-server.ts` loads each
-function once per server process, so `coldStart` is `true` only on the first
-request to each function after a boot or `npm run qa:recover`. Read the field
-rather than assuming the state.
+`coldStart` comes from the `firstInvocation` flag in
+`_shared/serverTiming.ts`. It is `true` on the first request the process or
+isolate serves through `withServerTiming`, whichever function and method that
+request is for. Two things take the flag before a download `POST` can:
+
+- Under `npm run qa:boot`, `scripts/qa/functions-server.ts` imports every
+  function into one Deno process. `imslp-work` and `imslp-download` share
+  `_shared/serverTiming.ts`, so they share one flag. Opening a work in the
+  browser takes it, and every later `imslp-download` line reads `false`.
+- An `OPTIONS` preflight goes through `withServerTiming` too. The app calls
+  `imslp-download` from another origin with an `Authorization` header, and the
+  CORS headers set no `Access-Control-Max-Age`, so the browser sends a
+  preflight before each download `POST`. When nothing else took the flag
+  first, the preflight takes it, and the `POST` after it reads `false`.
+
+With `npm run functions:serve` and on hosted Supabase, each function runs in
+its own isolate, so opening a work does not take the download flag, but the
+preflight still does. [The cold cell](#the-cold-cell) says how to get a cold
+`POST`. Read the field rather than assuming the state.
 
 `imslp-download` adds these fields. Each is `null` when the request stopped
 before the step that sets it.
@@ -186,7 +203,10 @@ Some marks can be missing or repeat:
   between pairs is the queue wait.
 - `imslp-storage-dl-done` and `imslp-dexie-put-done` do not fire when
   `loadDocumentBytes` finds the bytes locally.
-- When the page count step throws, the marks after `imslp-fetch-doc-done` in
+- When pdf.js cannot count the pages, `countPdfPages` returns `null`.
+  `imslp-page-count-done` still fires, and only `imslp-page-count-db-done` is
+  missing.
+- When loading the bytes fails, the marks after `imslp-fetch-doc-done` in
   `documentsService.ts` do not fire. The import still succeeds.
 
 ## Run the matrix
@@ -198,14 +218,52 @@ gives 16 rows.
 
 | Cell                      | How to produce it                                                                                                                                                                                                                                      | Check in the log                      |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| Cold isolate, cache miss  | Restart the function server (`npm run qa:recover`, or stop and start `npm run functions:serve`). Make the first `imslp-download` request an edition the shared PDF cache does not hold yet.                                                            | `coldStart: true`, `cacheHit: false`  |
+| Cold isolate, cache miss  | Restart the function server, then add an edition the shared PDF cache does not hold yet. In the browser the cold state lands on the preflight, not the `POST`. See [the cold cell](#the-cold-cell).                                                    | See [the cold cell](#the-cold-cell)   |
 | Warm, cache miss          | Send one request to `imslp-download` first, for example by adding a different edition. Then add an edition the cache does not hold.                                                                                                                    | `coldStart: false`, `cacheHit: false` |
 | Warm, cache hit           | Add an edition that was already imported on this stack, by any account.                                                                                                                                                                                | `coldStart: false`, `cacheHit: true`  |
 | Hard refresh of `/search` | In DevTools **Network**, turn on **Disable cache**. Reload `/search` (Ctrl+Shift+R, or Cmd+Shift+R on macOS). Then add an edition the cache already holds. The edge side matches the warm hit, so the difference is the browser loading its code cold. | `coldStart: false`, `cacheHit: true`  |
 
-The cold cell measures the `imslp-download` isolate. `imslp-work` runs in its
-own isolate, so opening the work first warms only `imslp-work`. Check
-`coldStart` on the `imslp-download` line, not the `imslp-work` line.
+### The cold cell
+
+A browser add never logs `coldStart: true` on the download `POST`, because the
+preflight comes first (see [Read the JSON log line](#read-the-json-log-line)).
+Pick one of these two setups and record which one each row used.
+
+**Browser, cold preflight.** Use this for rows 1 to 4.
+
+1. Restart the function server: `npm run qa:recover`, or stop and start
+   `npm run functions:serve`. Send no other request to the functions.
+2. Open the work and add an edition the cache does not hold.
+3. In the log, the first `imslp-download` line is the preflight
+   (`status: 200`, spans `total` only). Under `npm run functions:serve` it
+   reads `coldStart: true`. Under `npm run qa:boot` it reads `false`, because
+   `imslp-work` took the flag. Either way it is the first `imslp-download`
+   request since the restart. The `POST` line after it reads
+   `coldStart: false`, `cacheHit: false`.
+
+The function's module loads on its first request, so the cold load lands on
+the preflight. Record the preflight's own round trip from the DevTools
+**Network** panel (the `OPTIONS` row for `imslp-download`) with the row. The
+`POST`'s `Server-Timing` then shows a just-loaded module, not a cold one.
+
+**curl, cold `POST`.** Use this only to time the handler cold. It gives no
+browser marks and no throttling, so it fills only the `Server-Timing` columns
+of a broadband row. Fast 3G rows cannot have a cold `POST`.
+
+1. While the stack is up, add any edition in the browser. In the DevTools
+   **Network** panel, right-click the `imslp-download` `POST` and choose
+   **Copy** > **Copy as cURL**. Edit the body's file to an edition the cache
+   does not hold.
+2. Restart the function server as above. Do not open the app.
+3. Run the copied command, with `-D -` added to print the response headers,
+   as the first request to the functions. curl sends no preflight.
+4. The `imslp-download` line reads `coldStart: true`, `cacheHit: false`, and
+   it is the first timing line in the log since the restart. If any timing
+   line comes before it, restart and run it again.
+
+On hosted Supabase you cannot force a fresh isolate, and a preflight may or
+may not reach the same isolate as its `POST`. Do not run the cold cell there.
+Treat `coldStart` on a hosted line as a fact about that line only.
 
 A fresh license row also changes the numbers. When `licenseHit` is `true`,
 `lic_live` does not run. On a hit with a fresh license, `pace` skips the IMSLP
@@ -292,13 +350,13 @@ once with an empty cache (miss) and once with the test's `cachedEntry` (hit).
 From the repo root:
 
 ```
-mkdir -p /tmp/st297
+T="$(mktemp -d)"
 R="$PWD/supabase/functions"
 sed -e "s#'\.\./_shared/#'$R/_shared/#g" \
     -e "s#'\./timing\.ts'#'$R/imslp-download/timing.ts'#" \
     -e "s#'\./index\.ts'#'$R/imslp-download/index.ts'#" \
-    "$R/imslp-download/timing_test.ts" > /tmp/st297/mocked_run.ts
-cat >> /tmp/st297/mocked_run.ts <<'EOF'
+    "$R/imslp-download/timing_test.ts" > "$T/mocked_run.ts"
+cat >> "$T/mocked_run.ts" <<'EOF'
 
 for (const [label, initial] of [['miss', null], ['hit', cachedEntry]] as const) {
     const { res, header, lines } = await run(handlerFor(initial));
@@ -307,7 +365,7 @@ for (const [label, initial] of [['miss', null], ['hit', cachedEntry]] as const) 
     console.log(lines[0]);
 }
 EOF
-deno run --config "$R/deno.json" --no-prompt /tmp/st297/mocked_run.ts
+deno run --config "$R/deno.json" --no-prompt "$T/mocked_run.ts"
 ```
 
 Output with Deno 2.5.4. The durations differ slightly on each run.
