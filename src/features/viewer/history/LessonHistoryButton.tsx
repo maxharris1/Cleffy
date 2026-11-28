@@ -161,24 +161,26 @@ const LessonHistoryDialog = ({
                                             {row.payload.filter((a) => !a.deletedAt).length} marks
                                         </p>
                                     </div>
-                                    <button
-                                        type="button"
-                                        disabled={busy}
-                                        onClick={() => void viewDay(row.id)}
-                                        className={buttonClassName('accentGhost', 'sm')}
-                                    >
-                                        View
-                                    </button>
-                                    {canRestore ? (
-                                        <Button
-                                            variant="secondary"
-                                            size="sm"
+                                    <div className="flex shrink-0 gap-2">
+                                        <button
+                                            type="button"
                                             disabled={busy}
-                                            onClick={() => setConfirmRestoreId(row.id)}
+                                            onClick={() => void viewDay(row.id)}
+                                            className={buttonClassName('accentGhost', 'sm')}
                                         >
-                                            Restore
-                                        </Button>
-                                    ) : null}
+                                            View
+                                        </button>
+                                        {canRestore ? (
+                                            <Button
+                                                variant="secondary"
+                                                size="sm"
+                                                disabled={busy}
+                                                onClick={() => setConfirmRestoreId(row.id)}
+                                            >
+                                                Restore
+                                            </Button>
+                                        ) : null}
+                                    </div>
                                 </li>
                             ))}
                         </ul>

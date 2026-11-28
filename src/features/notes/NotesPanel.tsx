@@ -12,6 +12,7 @@ import {
 import type { PracticeNoteRow, PracticeNoteUpdate } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
+import { CheckboxRow } from '@/ui/CheckboxRow';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
 import { Dialog } from '@/ui/Dialog';
 import { EmptyState } from '@/ui/EmptyState';
@@ -215,20 +216,16 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
                             </select>
                         </div>
                     ) : null}
-                    <label
-                        className={`mt-1.5 flex min-h-11 items-center gap-3 rounded-[10px] px-2.5 text-[15px] transition-colors ${
-                            shareDraft ? 'bg-accent/7 font-semibold' : ''
-                        } ${busy || recipients.length === 0 ? 'text-ink-muted' : 'cursor-pointer text-ink'}`}
+                    <CheckboxRow
+                        className={`mt-1.5 ${shareDraft ? 'bg-accent/7 font-semibold' : ''} ${
+                            busy || recipients.length === 0 ? 'text-ink-muted' : 'cursor-pointer text-ink'
+                        }`}
+                        checked={shareDraft}
+                        disabled={busy || recipients.length === 0}
+                        onChange={setShareDraft}
                     >
-                        <input
-                            type="checkbox"
-                            checked={shareDraft}
-                            disabled={busy || recipients.length === 0}
-                            onChange={(event) => setShareDraft(event.target.checked)}
-                            className="size-5 shrink-0 cursor-[inherit] rounded-md"
-                        />
                         <span>{soleRecipient ? `Visible to ${soleRecipient.displayName}` : 'Visible to student'}</span>
-                    </label>
+                    </CheckboxRow>
                     {recipients.length === 0 ? (
                         <p className="mt-1 px-2.5 text-[13px] text-ink-muted">
                             Assign this score to a student to share notes with them.
