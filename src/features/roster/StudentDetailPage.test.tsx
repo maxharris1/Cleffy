@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment } from '@/features/roster/rosterService';
 import { StudentDetailPage } from '@/features/roster/StudentDetailPage';
 import { getDb } from '@/sync/db';
@@ -10,6 +12,7 @@ import type { ManagedStudentRow } from '@/types/database';
 
 const listRoster = vi.fn();
 const listAssignmentsForStudent = vi.fn();
+const listAssignmentsForStudents = vi.fn();
 const documentThumbRevs = vi.fn();
 const assignScore = vi.fn();
 const unassignScore = vi.fn();
@@ -21,7 +24,9 @@ const deleteStudent = vi.fn();
 vi.mock('@/features/roster/rosterService', () => ({
     findRosterStudent: async (studentId: string) =>
         ((await listRoster()) as ManagedStudentRow[]).find((row) => row.id === studentId) ?? null,
+    listRoster: (...args: unknown[]) => listRoster(...args),
     listAssignmentsForStudent: (...args: unknown[]) => listAssignmentsForStudent(...args),
+    listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
     documentThumbRevs: (...args: unknown[]) => documentThumbRevs(...args),
     assignScore: (...args: unknown[]) => assignScore(...args),
     unassignScore: (...args: unknown[]) => unassignScore(...args),
@@ -84,6 +89,24 @@ const scoreItems = async () =>
 
 const section = async (name: string) =>
     within((await screen.findByRole('heading', { level: 2, name })).closest('section')!);
+
+const rosterContext = {
+    userId: 'teacher-1',
+    tier: 'free',
+    canManageStudents: true,
+    openPricing: vi.fn(),
+} as unknown as LibraryOutletContext;
+
+const renderRoster = () =>
+    render(
+        <MemoryRouter initialEntries={['/students']}>
+            <Routes>
+                <Route element={<Outlet context={rosterContext} />}>
+                    <Route path="/students" element={<RosterPage />} />
+                </Route>
+            </Routes>
+        </MemoryRouter>,
+    );
 
 const renderAt = (path: string) =>
     render(
@@ -413,5 +436,65 @@ describe('StudentDetailPage', () => {
 
         const details = await section('Sign-in and details');
         expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual(['Delete student…']);
+    });
+    it('leaves the roster snapshot showing a reset student as still to set up', async () => {
+        const claimed = student('s1', 'Leo Martin', { claimed_at: '2026-08-02T00:00:00Z' });
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [claimed],
+            assignmentCounts: [['s1-user', 2]],
+            cachedAt: '2026-08-01T00:00:00Z',
+        });
+        listRoster.mockResolvedValue([claimed]);
+        resetStudentAccess.mockImplementation(async () => {
+            listRoster.mockResolvedValue([{ ...claimed, claimed_at: null }]);
+            return { loginCode: 'ABCD-EFGH', username: null };
+        });
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Reset access…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog')).getByRole('button', { name: /New code|Reset/ }),
+        );
+        const card = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(card).getByRole('button', { name: 'Done' }));
+        expect(await (await section('Sign-in and details')).findByText('Not yet')).toBeInTheDocument();
+        cleanup();
+
+        listRoster.mockRejectedValue(new Error('Could not load your roster: offline'));
+        listAssignmentsForStudents.mockRejectedValue(new Error('offline'));
+        renderRoster();
+
+        expect(await screen.findByText('1 student · 1 still to set up')).toBeInTheDocument();
+        await getDb().rosterCache.clear();
+    });
+
+    it('keeps active students ahead of archived ones in the roster snapshot after an archive', async () => {
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [student('s1', 'Leo Martin'), student('s2', 'Zoe Park')],
+            assignmentCounts: [],
+            cachedAt: '2026-08-01T00:00:00Z',
+        });
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin'), student('s2', 'Zoe Park')]);
+        archiveStudent.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Archive…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog', { name: 'Archive this student?' })).getByRole('button', {
+                name: 'Archive',
+            }),
+        );
+
+        await screen.findByText('roster page');
+        const cached = await getDb().rosterCache.get('teacher-1');
+        expect(cached?.students.map((row) => [row.display_name, row.archived_at !== null])).toEqual([
+            ['Zoe Park', false],
+            ['Leo Martin', true],
+        ]);
+        await getDb().rosterCache.clear();
     });
 });

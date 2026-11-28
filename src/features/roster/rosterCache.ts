@@ -1,3 +1,4 @@
+import { compareRosterStudents } from '@/features/roster/rosterOrder';
 import { getDb } from '@/sync/db';
 import type { ManagedStudentRow } from '@/types/database';
 
@@ -19,8 +20,9 @@ export const persistAssignmentCount = async (userId: string, studentUserId: stri
 };
 
 /**
- * Rewrites one student in the roster snapshot after an archive (the new row) or
- * a delete (null), so the roster's first paint does not show them as they were.
+ * Rewrites one student in the roster snapshot after an archive or a reset (the
+ * new row) or a delete (null), so the roster's first paint does not show them
+ * as they were.
  */
 export const persistRosterStudent = async (
     userId: string,
@@ -35,7 +37,9 @@ export const persistRosterStudent = async (
                 return;
             }
             const students = row
-                ? cached.students.map((student) => (student.id === studentId ? row : student))
+                ? cached.students
+                      .map((student) => (student.id === studentId ? row : student))
+                      .sort(compareRosterStudents)
                 : cached.students.filter((student) => student.id !== studentId);
             await db.rosterCache.put({ ...cached, students });
         })

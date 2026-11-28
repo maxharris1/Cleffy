@@ -277,6 +277,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         try {
             const loaded = await loadStudent(studentId);
             setState(loaded ?? { status: 'missing' });
+            await persistRosterStudent(userId, target.id, loaded?.student ?? null);
         } catch (err) {
             setAccountError(err instanceof Error ? err.message : 'Something went wrong.');
         } finally {
@@ -362,14 +363,14 @@ const StudentDetail = ({
     return (
         <>
             <header className="flex flex-wrap items-center justify-between gap-x-8 gap-y-[18px] border-b border-hairline pb-8">
-                <div className="flex min-w-0 items-center gap-5 max-sm:flex-col max-sm:items-start max-sm:gap-4">
+                <div className="flex min-w-0 items-center gap-5 max-sm:flex-wrap max-sm:gap-4">
                     <span
                         aria-hidden="true"
                         className="grid size-20 shrink-0 place-items-center rounded-full bg-blue-600 text-[28px] font-semibold text-white shadow-[0_0_0_2px_var(--color-paper)]"
                     >
                         {initialsOf(student.display_name)}
                     </span>
-                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <div className="min-w-0 [overflow-wrap:anywhere] max-sm:max-w-full max-sm:min-w-[auto] max-sm:flex-[1_1_0] max-sm:[overflow-wrap:break-word]">
                         <h1
                             className={`display-opsz text-balance font-display font-semibold leading-[1.02] tracking-[-0.02em] text-ink sm:text-[60px] ${
                                 hasLongWord(student.display_name) ? 'text-[clamp(32px,9.5vw,44px)]' : 'text-[44px]'
@@ -495,7 +496,10 @@ const PracticeNotes = ({ studentUserId, studentName }: { studentUserId: string; 
                             <p className="mt-1.5 mb-2 whitespace-pre-wrap text-[15px] leading-normal text-pretty text-ink [overflow-wrap:anywhere]">
                                 {note.body}
                             </p>
-                            <Badge tone={note.shared ? 'ok' : 'neutral'}>
+                            <Badge
+                                tone={note.shared ? 'ok' : 'neutral'}
+                                className="max-w-full [overflow-wrap:anywhere]"
+                            >
                                 {note.shared ? `Visible to ${firstNameOf(studentName)}` : 'Only you'}
                             </Badge>
                         </li>
