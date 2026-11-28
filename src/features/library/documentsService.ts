@@ -415,8 +415,13 @@ export const importDocumentFromImslp = async (
         pageCount = await countPdfPages(bytes);
         perfMark('imslp-page-count-done');
         if (pageCount !== null) {
-            const { error } = await getSupabase().from('documents').update({ page_count: pageCount }).eq('id', id);
-            if (!error) {
+            const { data, error } = await getSupabase()
+                .from('documents')
+                .update({ page_count: pageCount })
+                .eq('id', id)
+                .select('id');
+            const wroteRow = !error && data.length > 0;
+            if (wroteRow) {
                 perfMark('imslp-page-count-db-done');
             }
         }

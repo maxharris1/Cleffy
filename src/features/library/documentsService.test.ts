@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getDb } from '@/sync/db';
@@ -143,15 +144,20 @@ vi.mock('@/sync/db', () => {
 vi.mock('@/features/imslp/imslpApi', () => ({
     importImslpPdfToStorage: vi.fn(),
 }));
-const pdfjs = vi.hoisted(() => ({ pages: null as number | null }));
+const pdfjs = vi.hoisted(() => ({
+    pages: null as number | null,
+    gate: null as { opened: () => void; release: Promise<void> } | null,
+}));
 vi.mock('pdfjs-dist', () => ({
-    getDocument: () => ({
-        promise:
+    getDocument: () => {
+        const gate = pdfjs.gate;
+        gate?.opened();
+        const count = () =>
             pdfjs.pages === null
                 ? Promise.reject(new Error('Invalid PDF'))
-                : Promise.resolve({ numPages: pdfjs.pages }),
-        destroy: () => Promise.resolve(),
-    }),
+                : Promise.resolve({ numPages: pdfjs.pages });
+        return { promise: gate ? gate.release.then(count) : count(), destroy: () => Promise.resolve() };
+    },
 }));
 vi.mock('@/features/viewer/pdf/pdfWorker', () => ({ createPdfWorker: () => ({ destroy: () => undefined }) }));
 vi.mock('@/features/import/prepareUpload', () => ({
@@ -424,22 +430,25 @@ const makeStub = (options: StubOptions = {}) => {
             update: (patch: Record<string, unknown>) => {
                 calls.update(table, patch);
                 return {
-                    eq: () =>
-                        Object.assign(
-                            Promise.resolve({
-                                data: null,
-                                error: options.updateError ? { message: options.updateError } : null,
-                            }),
+                    eq: () => {
+                        const error = options.updateError ? { message: options.updateError } : null;
+                        return thenable(
+                            { data: null, error },
                             {
-                                select: () => ({
-                                    single: () =>
-                                        Promise.resolve({
-                                            data: options.updatedRow ?? doc({ content_rev: 1 }),
-                                            error: null,
-                                        }),
-                                }),
+                                select: () =>
+                                    thenable(
+                                        { data: error ? null : [{ id: 'x' }], error },
+                                        {
+                                            single: () =>
+                                                Promise.resolve({
+                                                    data: options.updatedRow ?? doc({ content_rev: 1 }),
+                                                    error: null,
+                                                }),
+                                        },
+                                    ),
                             },
-                        ),
+                        );
+                    },
                 };
             },
             upsert: (row: Record<string, unknown>, opts: unknown) => {
@@ -1462,6 +1471,7 @@ describe('importDocumentFromImslp', () => {
     beforeEach(() => {
         vi.mocked(importImslpPdfToStorage).mockReset();
         pdfjs.pages = null;
+        pdfjs.gate = null;
         performance.clearMarks();
     });
 
@@ -1504,6 +1514,112 @@ describe('importDocumentFromImslp', () => {
         expect(result.ok).toBe(true);
         expect(calls.update).toHaveBeenCalledWith('documents', { page_count: 3 });
         expect(perfReport().map((row) => row.mark)).not.toContain('imslp-page-count-db-done');
+    });
+
+    const fakePostgrestDocumentsClient = () => {
+        makeStub();
+        const stub = getSupabase();
+        const rows = new Map<string, DocumentRow>();
+        const ops: string[] = [];
+        const patches: string[] = [];
+        const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const request = new Request(input, init);
+            const url = new URL(request.url);
+            const id = url.searchParams.get('id')?.replace(/^eq\./, '') ?? '';
+            const matched = rows.has(id) ? [rows.get(id) as DocumentRow] : [];
+            const representation = request.headers.get('Prefer')?.includes('return=representation') ?? false;
+            const answer = (body: unknown[]) => {
+                if (request.headers.get('Accept')?.includes('application/vnd.pgrst.object+json')) {
+                    return body.length === 1
+                        ? Response.json(body[0])
+                        : Response.json({ code: 'PGRST116', message: 'JSON object requested' }, { status: 406 });
+                }
+                return Response.json(body);
+            };
+            if (request.method === 'GET') {
+                ops.push(`read ${matched.length}`);
+                return answer(matched);
+            }
+            if (request.method === 'DELETE') {
+                rows.delete(id);
+                ops.push(`delete ${matched.length}`);
+                return representation
+                    ? answer(matched.map((row) => ({ id: row.id })))
+                    : new Response(null, { status: 204 });
+            }
+            if (request.method === 'PATCH') {
+                patches.push(url.pathname);
+                const patch = (await request.json()) as Partial<DocumentRow>;
+                const updated = matched.map((row) => ({ ...row, ...patch }));
+                updated.forEach((row) => rows.set(row.id, row));
+                ops.push(`update ${updated.length}`);
+                return representation
+                    ? answer(updated.map((row) => ({ id: row.id })))
+                    : new Response(null, { status: 204 });
+            }
+            return new Response(null, { status: 405 });
+        };
+        const real = createClient('https://db.test', 'anon-key', {
+            auth: { persistSession: false, autoRefreshToken: false },
+            global: { fetch: transport },
+        });
+        vi.mocked(getSupabase).mockReturnValue({
+            ...stub,
+            from: (table: string) => (table === 'documents' ? real.from(table) : stub.from(table)),
+        } as never);
+        vi.mocked(importImslpPdfToStorage).mockImplementation(async (req) => {
+            rows.set(
+                req.documentId,
+                doc({ id: req.documentId, storage_path: `${req.documentId}/original.pdf`, page_count: null }),
+            );
+            return stored(req);
+        });
+        return { rows, ops, patches };
+    };
+
+    const holdPageCount = () => {
+        let opened = () => undefined as void;
+        let release = () => undefined as void;
+        const reached = new Promise<void>((resolve) => (opened = resolve));
+        pdfjs.gate = { opened: () => opened(), release: new Promise<void>((resolve) => (release = resolve)) };
+        return { reached, release: () => release() };
+    };
+
+    it('marks no page-count write when the score was deleted before its pages were counted', async () => {
+        const { rows, ops, patches } = fakePostgrestDocumentsClient();
+        const gate = holdPageCount();
+
+        const importing = importDocumentFromImslp('a.pdf', 'Sonata', 'user-1', true);
+        await gate.reached;
+        const [row] = [...rows.values()];
+        const { storageCleanup } = await deleteDocument(row as DocumentRow);
+        await storageCleanup;
+        pdfjs.pages = 3;
+        gate.release();
+        const result = await importing;
+
+        expect(ops).toEqual(['read 1', 'delete 1', 'read 0', 'update 0']);
+        expect(rows.size).toBe(0);
+        expect(result.ok).toBe(true);
+        expect(perfReport().map((mark) => mark.mark)).not.toContain('imslp-page-count-db-done');
+        expect(patches).toEqual(['/rest/v1/documents']);
+    });
+
+    it('marks the page-count write when the score is still there once its pages are counted', async () => {
+        const { rows, ops, patches } = fakePostgrestDocumentsClient();
+        pdfjs.pages = 3;
+
+        const result = await importDocumentFromImslp('a.pdf', 'Sonata', 'user-1', true);
+
+        expect(ops).toEqual(['read 1', 'update 1']);
+        expect([...rows.values()].map((row) => row.page_count)).toEqual([3]);
+        expect(result.ok).toBe(true);
+        expect(
+            perfReport()
+                .map((mark) => mark.mark)
+                .at(-1),
+        ).toBe('imslp-page-count-db-done');
+        expect(patches).toEqual(['/rest/v1/documents']);
     });
 
     it('marks no page-count write when pdf.js could not count the pages', async () => {
