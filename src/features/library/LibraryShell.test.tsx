@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
@@ -986,5 +989,51 @@ describe('LibraryShell upload bar', () => {
         expect(screen.getByText('terms page')).toBeInTheDocument();
         expect(screen.queryByText('viewer page')).not.toBeInTheDocument();
         expect(toast.success).toHaveBeenCalledWith('Score imported', { description: 'Sonata' });
+    });
+});
+
+const INDEX_CSS = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+
+const luminance = (color: string) => {
+    const channel = (i: number) => {
+        const v = parseInt(color.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+};
+
+const contrast = (a: string, b: string) => {
+    const [la, lb] = [luminance(a), luminance(b)];
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+describe('LibraryShell account menu trigger', () => {
+    beforeEach(() => {
+        entitlementsState.current = entitlementsState.unlimited;
+        fetchLibraryBootstrap.mockResolvedValue(listSnapshot([]));
+        readCachedLibraryList.mockResolvedValue(null);
+    });
+
+    it('paints the avatar teacher red #dc2626 with white initials at 4.5:1 or better', async () => {
+        renderShell();
+
+        const trigger = await screen.findByRole('button', { name: /Account menu/ });
+        const avatar = trigger.querySelector('[aria-hidden="true"]');
+        expect(avatar?.classList).toContain('bg-teacher-red');
+        expect(avatar?.classList).toContain('text-white');
+        expect([...(avatar?.classList ?? [])].filter((c) => c.startsWith('bg-red-'))).toEqual([]);
+
+        const teacherRed = INDEX_CSS.match(/--color-teacher-red:\s*(#[0-9a-f]{6});/)?.[1];
+        expect(teacherRed).toBe('#dc2626');
+        expect(contrast(teacherRed ?? '', '#ffffff')).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it('gives coarse pointers a 44px hit area at every width', async () => {
+        renderShell();
+
+        const trigger = await screen.findByRole('button', { name: /Account menu/ });
+        const tokens = [...trigger.classList];
+        expect(tokens).toContain('pointer-coarse:hit-44');
+        expect(tokens.filter((c) => c.endsWith(':hit-44') && c !== 'pointer-coarse:hit-44')).toEqual([]);
     });
 });

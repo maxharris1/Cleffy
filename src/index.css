@@ -48,6 +48,7 @@
     --color-destructive: #b91c1c;
     --color-due: #854d0e;
     --color-done: #166534;
+    --color-teacher-red: #dc2626;
 
     /* The landing page's ink bands (features/marketing/landing.css). The
        accent is too dark on ink, so the filled button there is indigo-600;
