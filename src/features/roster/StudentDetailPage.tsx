@@ -49,11 +49,15 @@ import { Segmented } from '@/ui/Segmented';
 import { buttonClassName } from '@/ui/classNames';
 import { ArrowLeftIcon, PlusIcon } from '@/ui/icons';
 
+type Scores =
+    | { status: 'ready'; assignments: RosterAssignment[]; thumbs: Map<string, ThumbRevs> }
+    | { status: 'failed'; message: string };
+
+/** The student row and their scores load apart, so a failed score read leaves the account actions reachable. */
 type Loaded = {
     status: 'ready';
     student: ManagedStudentRow;
-    assignments: RosterAssignment[];
-    thumbs: Map<string, ThumbRevs>;
+    scores: Scores;
 };
 
 type PageState = { status: 'loading' } | { status: 'failed'; message: string } | { status: 'missing' } | Loaded;
@@ -121,17 +125,24 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
     delete: deletePromptFor,
 };
 
-const loadScores = async (student: ManagedStudentRow): Promise<Loaded> => {
-    const assignments = await listAssignmentsForStudent(student.student_user_id);
-    const thumbs = await documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
-        () => new Map<string, ThumbRevs>(),
-    );
-    return { status: 'ready', student, assignments, thumbs };
+const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
+    try {
+        const assignments = await listAssignmentsForStudent(student.student_user_id);
+        const thumbs = await documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
+            () => new Map<string, ThumbRevs>(),
+        );
+        return { status: 'ready', assignments, thumbs };
+    } catch (err) {
+        return {
+            status: 'failed',
+            message: err instanceof Error ? err.message : 'Could not load this student’s scores.',
+        };
+    }
 };
 
 const loadStudent = async (studentId: string): Promise<Loaded | null> => {
     const student = await findRosterStudent(studentId);
-    return student ? loadScores(student) : null;
+    return student ? { status: 'ready', student, scores: await loadScores(student) } : null;
 };
 
 export const StudentDetailPage = () => {
@@ -175,9 +186,10 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         action: () => Promise<unknown>,
         apply: (rows: RosterAssignment[]) => RosterAssignment[],
     ) => {
-        if (state.status !== 'ready') {
+        if (state.status !== 'ready' || state.scores.status !== 'ready') {
             return;
         }
+        const scores = state.scores;
         const studentUserId = state.student.student_user_id;
         setActionError(null);
         setBusy(true);
@@ -188,14 +200,14 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             setBusy(false);
             return;
         }
-        const applied = apply(state.assignments);
-        setState({ ...state, assignments: applied });
+        const applied = apply(scores.assignments);
+        setState({ ...state, scores: { ...scores, assignments: applied } });
         void persistAssignmentCount(userId, studentUserId, applied.length);
         try {
             const loaded = await loadStudent(studentId);
             setState(loaded ?? { status: 'missing' });
-            if (loaded) {
-                void persistAssignmentCount(userId, studentUserId, loaded.assignments.length);
+            if (loaded?.scores.status === 'ready') {
+                void persistAssignmentCount(userId, studentUserId, loaded.scores.assignments.length);
             }
         } catch (err) {
             setActionError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -282,7 +294,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             }
             setState({ ...loaded, student });
             await persistRosterStudent(userId, target.id, student);
-            setState(await loadScores(student));
+            setState({ ...loaded, student, scores: await loadScores(student) });
         } catch (err) {
             setAccountError(err instanceof Error ? err.message : 'Something went wrong.');
         } finally {
@@ -383,8 +395,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
 
 const StudentDetail = ({
     student,
-    assignments,
-    thumbs,
+    scores,
     busy,
     actionError,
     accountError,
@@ -406,8 +417,9 @@ const StudentDetail = ({
     onRestore: () => void;
 }) => {
     const archived = student.archived_at !== null;
-    const nextDue = nextDueOf(assignments);
-    const count = assignments.length;
+    const assignments = scores.status === 'ready' ? scores.assignments : null;
+    const nextDue = assignments ? nextDueOf(assignments) : null;
+    const count = assignments?.length ?? 0;
 
     return (
         <>
@@ -430,7 +442,7 @@ const StudentDetail = ({
                         <p className="mt-3 text-base text-ink-soft">
                             {[
                                 student.username ? `@${student.username}` : null,
-                                `${count} ${count === 1 ? 'score' : 'scores'}`,
+                                assignments ? `${count} ${count === 1 ? 'score' : 'scores'}` : null,
                             ]
                                 .filter(Boolean)
                                 .join(' · ')}
@@ -459,18 +471,20 @@ const StudentDetail = ({
                         {possessive(student.display_name)} scores
                     </h2>
                     {actionError ? <ErrorText className="mt-4">{actionError}</ErrorText> : null}
-                    {count === 0 ? (
+                    {scores.status === 'failed' ? (
+                        <ErrorText className="mt-4">{scores.message}</ErrorText>
+                    ) : count === 0 ? (
                         <p className="mt-4 text-sm text-ink-muted">
                             Nothing assigned yet. Open a score’s menu in your library and pick “Assign to student…”.
                         </p>
                     ) : (
                         <ul className="mt-[18px] border-b border-hairline">
-                            {assignments.map(({ assignment, documentTitle }) => (
+                            {scores.assignments.map(({ assignment, documentTitle }) => (
                                 <AssignmentItem
                                     key={assignment.id}
                                     assignment={assignment}
                                     title={documentTitle}
-                                    thumb={thumbs.get(assignment.document_id)}
+                                    thumb={scores.thumbs.get(assignment.document_id)}
                                     disabled={busy || archived}
                                     busy={busy}
                                     onSetAccess={onSetAccess}

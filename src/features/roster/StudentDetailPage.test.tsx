@@ -481,6 +481,61 @@ describe('StudentDetailPage', () => {
         expect(details.getByRole('button', { name: 'Restore…' })).toBeInTheDocument();
     });
 
+    it('keeps an archived student’s Restore and Delete reachable when their scores cannot be read', async () => {
+        listRoster.mockResolvedValue([
+            student('s1', 'Leo Martin', { archived_at: '2026-09-01T00:00:00Z', country: 'DE' }),
+        ]);
+        listAssignmentsForStudents.mockRejectedValue(new Error('Could not load assignments'));
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments'));
+        restoreStudent.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/students']}>
+                <Routes>
+                    <Route element={<Outlet context={rosterContext} />}>
+                        <Route path="/students" element={<RosterPage />} />
+                        <Route path="/students/:studentId" element={<StudentDetailPage />} />
+                    </Route>
+                </Routes>
+            </MemoryRouter>,
+        );
+
+        await user.click(await screen.findByRole('link', { name: /Leo Martin/ }));
+
+        const details = await section('Sign-in and details');
+        expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual([
+            'Restore…',
+            'Delete student…',
+        ]);
+        expect((await section('Leo Martin’s scores')).getByText('Could not load assignments')).toBeInTheDocument();
+
+        await user.click(details.getByRole('button', { name: 'Restore…' }));
+        const dialog = await screen.findByRole('dialog', { name: /Restore/ });
+        await user.click(within(dialog).getByRole('checkbox'));
+        await user.click(within(dialog).getByRole('button', { name: /Restore/ }));
+        await waitFor(() =>
+            expect(restoreStudent).toHaveBeenCalledWith('s1', {
+                country: 'DE',
+                countryName: 'Germany',
+                attested: true,
+            }),
+        );
+    });
+
+    it('keeps the account actions of a student who can sign in when their scores cannot be read', async () => {
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments'));
+        renderAt('/students/s1');
+
+        const details = await section('Sign-in and details');
+        expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual([
+            'Reset access…',
+            'Archive…',
+            'Delete student…',
+        ]);
+        expect(await screen.findByText('Could not load assignments')).toBeInTheDocument();
+        expect(screen.queryByText(/\d+ scores?/)).not.toBeInTheDocument();
+    });
+
     it('restores only with a fresh attestation, starting from the country on file', async () => {
         const archived = student('s1', 'Leo Martin', {
             archived_at: '2026-08-02T00:00:00Z',

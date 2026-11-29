@@ -147,13 +147,20 @@ export const RosterPage = () => {
 
             try {
                 const [roster, grouped] = await first;
-                if (!mounted || gen !== rosterGen.current) {
+                if (!mounted) {
+                    return;
+                }
+                // A refresh after an add re-reads only the roster, so these assignments are still the newest.
+                if (grouped) {
+                    setAssignments(grouped);
+                    setCachedCounts(null);
+                }
+                if (gen !== rosterGen.current) {
                     return;
                 }
                 setStudents(roster);
-                setAssignments(grouped ?? new Map());
-                if (grouped) {
-                    setCachedCounts(null);
+                if (!grouped) {
+                    setAssignments(new Map());
                 }
                 setLoadError(null);
                 persistRoster(userId, roster, grouped ? countsOf(grouped) : (cached?.assignmentCounts ?? []));
@@ -176,7 +183,15 @@ export const RosterPage = () => {
      */
     const reloadRoster = async () => {
         const gen = ++rosterGen.current;
-        const roster = await listRoster();
+        let roster: ManagedStudentRow[];
+        try {
+            roster = await listRoster();
+        } catch (err) {
+            if (gen === rosterGen.current) {
+                setActionError(err instanceof Error ? err.message : 'Could not load your roster.');
+            }
+            return;
+        }
         if (gen !== rosterGen.current) {
             return;
         }
@@ -219,16 +234,13 @@ export const RosterPage = () => {
             provisioningRef.current = false;
             setProvisioning(false);
         }
-        try {
-            await reloadRoster();
-        } catch (err) {
-            setActionError(err instanceof Error ? err.message : 'Could not load your roster.');
-        }
+        await reloadRoster();
     };
 
     const activeCount = students?.filter((student) => student.archived_at === null).length ?? 0;
     const unclaimedCount =
         students?.filter((student) => student.archived_at === null && student.claimed_at === null).length ?? 0;
+    const dialogOpen = adding && canManageStudents;
     const showNoRosterNotice = !canManageStudents && limit === null;
     const rosterUnavailable = students === null || (loadError !== null && students.length === 0);
     const addButton = (
@@ -254,7 +266,9 @@ export const RosterPage = () => {
                 action={canManageStudents ? addButton : undefined}
             />
 
-            {limit && !adding ? <LimitReachedNotice limit={limit} onUpgrade={openPricing} className="mb-6" /> : null}
+            {limit && !dialogOpen ? (
+                <LimitReachedNotice limit={limit} onUpgrade={openPricing} className="mb-6" />
+            ) : null}
             {actionError ? <ErrorText className="mb-6">{actionError}</ErrorText> : null}
 
             {students === null ? (
@@ -306,7 +320,7 @@ export const RosterPage = () => {
                 </section>
             )}
 
-            {adding && canManageStudents ? (
+            {dialogOpen ? (
                 <AddStudentDialog
                     limit={limit}
                     onUpgrade={openPricing}
