@@ -214,6 +214,8 @@ jobs:
               run: npx vitest run tests/ui/toolbarFirstTouch.test.ts tests/ui/toolbarLayout.test.ts
             - name: The viewer header with an ensemble, and on a phone, in Chromium (viewerHeaderPresenceLayout.test.ts, viewerHeaderPhoneLayout.test.ts)
               run: npx vitest run tests/ui/viewerHeaderPresenceLayout.test.ts tests/ui/viewerHeaderPhoneLayout.test.ts
+            - name: The account menu's legal links in Chromium (accountMenuLayout.test.ts)
+              run: npx vitest run tests/ui/accountMenuLayout.test.ts
             - name: Cancel-link store test (billingCancelStore.ts against the local stack)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|SERVICE_ROLE_KEY)=')"

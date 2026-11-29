@@ -733,7 +733,7 @@ const ShellUploadButton = ({
  * press, Escape, arrow keys, focus back on the avatar), and also closed by a
  * route change so it can never outlive the page it was opened from.
  */
-const AccountMenu = ({
+export const AccountMenu = ({
     userLabel,
     userEmail,
     tier,
@@ -803,7 +803,7 @@ const AccountMenu = ({
                 {signingOut ? 'Saving changes…' : 'Sign out'}
             </MenuItem>
             <MenuSeparator />
-            <div className="flex flex-wrap gap-1 px-1.5 pb-0.5">
+            <div className="flex flex-wrap px-1.5 pb-0.5 pointer-coarse:gap-1">
                 {LEGAL_MENU_LINKS.map(({ to, label }) => (
                     <MenuItem key={to} render={<Link to={to} />} onClick={close} className={menuLinkChipClassName}>
                         {label}
