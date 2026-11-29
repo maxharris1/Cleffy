@@ -30255,10 +30255,11 @@ grant execute on function public.web_route_patterns () to service_role;
 --  * Deleting the original sets copy_of null on its copies. The shared PDF
 --    stays while a copy points at it: a client's removal of it is skipped,
 --    as thumbnails_keep_published_cover skips a published cover. The
---    original's document_storage_cleanup row is held (held_by_copies) while a
---    copy points at its PDF, so the sweep skips it and reaches folders it can
---    empty. When the last copy goes, the row is released, or queued if it is
---    not queued already.
+--    original's other files are purged as usual. Once its folder holds only
+--    the shared PDF, finish_document_storage_cleanup holds its
+--    document_storage_cleanup row (held_by_copies) instead of clearing it, so
+--    the sweep skips it and reaches folders it can empty. When the last copy
+--    goes, the row is released, or queued if it is not queued already.
 --
 -- Rerunnable: columns and indexes if not exists, constraints, policies and
 -- triggers dropped before they are created, functions replaced. The down
@@ -30446,12 +30447,14 @@ alter table public.document_storage_cleanup
 create or replace function public.document_storage_cleanup_hold_shared_pdf () returns trigger language plpgsql security definer
 set search_path = public as $$
 begin
-    new.held_by_copies := exists (
+    if new.held_by_copies and not exists (
         select 1
         from public.documents d
         where d.copy_kind is not null
           and d.storage_path = new.document_id::text || '/original.pdf'
-    );
+    ) then
+        new.held_by_copies := false;
+    end if;
     return new;
 end;
 $$;
@@ -30462,6 +30465,70 @@ drop trigger if exists document_storage_cleanup_hold_shared_pdf on public.docume
 create trigger document_storage_cleanup_hold_shared_pdf before insert or update on public.document_storage_cleanup
 for each row execute function public.document_storage_cleanup_hold_shared_pdf ();
 
--- The trigger recomputes the flag on rows queued before this migration.
 update public.document_storage_cleanup c
-set held_by_copies = c.held_by_copies;
+set held_by_copies = false
+where c.held_by_copies
+  and not exists (
+      select 1
+      from public.documents d
+      where d.copy_kind is not null
+        and d.storage_path = c.document_id::text || '/original.pdf'
+  );
+
+create or replace function public.finish_document_storage_cleanup (p_document_id uuid) returns boolean
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_owner uuid := (select auth.uid ());
+    v_shared text := p_document_id::text || '/original.pdf';
+    v_held boolean;
+begin
+    if v_owner is null or p_document_id is null then
+        return false;
+    end if;
+    if not exists (
+        select 1 from public.document_storage_cleanup c
+        where c.document_id = p_document_id and c.owner_id = v_owner
+    ) then
+        return true;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.storage_quota'), hashtext(v_owner::text));
+
+    perform 1 from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner
+    for update;
+    if not found then
+        return true;
+    end if;
+
+    if not exists (select 1 from public.documents d where d.id = p_document_id) then
+        v_held := exists (
+            select 1 from public.documents d
+            where d.copy_kind is not null and d.storage_path = v_shared
+        );
+        if exists (
+            select 1
+            from storage.objects o
+            where o.bucket_id in ('scores', 'thumbnails')
+              and o.name collate "C" >= (p_document_id::text || '/') collate "C"
+              and o.name collate "C" < (p_document_id::text || '0') collate "C"
+              and not (v_held and o.bucket_id = 'scores' and o.name = v_shared)
+        ) then
+            return false;
+        end if;
+        if v_held and exists (select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_shared) then
+            update public.document_storage_cleanup c set held_by_copies = true
+            where c.document_id = p_document_id and c.owner_id = v_owner;
+            return true;
+        end if;
+    end if;
+
+    delete from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner;
+    return true;
+end;
+$$;
+
+revoke all on function public.finish_document_storage_cleanup (uuid) from public, anon;
+grant execute on function public.finish_document_storage_cleanup (uuid) to authenticated, service_role;

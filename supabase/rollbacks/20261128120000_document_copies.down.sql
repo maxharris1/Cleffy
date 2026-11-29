@@ -1,5 +1,6 @@
 -- Down script for supabase/migrations/20261128120000_document_copies.sql.
--- Restores scores_read (20260801160754), thumbnails_read (20260902130000) and
+-- Restores scores_read (20260801160754), thumbnails_read (20260902130000),
+-- finish_document_storage_cleanup (20261022100900) and
 -- documents_storage_path_derived (20261028120000), then drops the rest.
 -- Refused while any copy exists: its shared storage_path would break the
 -- restored check. One statement, so a refusal changes nothing even under
@@ -32,6 +33,48 @@ begin
         bucket_id = 'thumbnails'
         and public.document_role (((storage.foldername (name))[1])::uuid) is not null
     );
+
+    create or replace function public.finish_document_storage_cleanup (p_document_id uuid) returns boolean
+    language plpgsql security definer
+    set search_path = public as $fn$
+    declare
+        v_owner uuid := (select auth.uid ());
+    begin
+        if v_owner is null or p_document_id is null then
+            return false;
+        end if;
+        if not exists (
+            select 1 from public.document_storage_cleanup c
+            where c.document_id = p_document_id and c.owner_id = v_owner
+        ) then
+            return true;
+        end if;
+
+        perform pg_advisory_xact_lock (hashtext('cleffy.storage_quota'), hashtext(v_owner::text));
+
+        perform 1 from public.document_storage_cleanup c
+        where c.document_id = p_document_id and c.owner_id = v_owner
+        for update;
+        if not found then
+            return true;
+        end if;
+
+        if not exists (select 1 from public.documents d where d.id = p_document_id)
+           and exists (
+               select 1
+               from storage.objects o
+               where o.bucket_id in ('scores', 'thumbnails')
+                 and o.name collate "C" >= (p_document_id::text || '/') collate "C"
+                 and o.name collate "C" < (p_document_id::text || '0') collate "C"
+           ) then
+            return false;
+        end if;
+
+        delete from public.document_storage_cleanup c
+        where c.document_id = p_document_id and c.owner_id = v_owner;
+        return true;
+    end;
+    $fn$;
 
     drop trigger if exists document_storage_cleanup_hold_shared_pdf on public.document_storage_cleanup;
     drop function if exists public.document_storage_cleanup_hold_shared_pdf ();

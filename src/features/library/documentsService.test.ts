@@ -240,6 +240,7 @@ interface StubOptions {
     removeError?: string;
     /** Storage remove() "succeeds" without removing anything (a refused delete). */
     removeRefused?: boolean;
+    removeKeeps?: string[];
     /** Storage list() fails. */
     listError?: string;
     /** Storage list() never answers (a hung request on a bad connection). */
@@ -322,7 +323,10 @@ const makeStub = (options: StubOptions = {}) => {
                 return Promise.resolve({ data: null, error: { message: options.removeError } });
             }
             if (!options.removeRefused) {
-                const names = new Set(paths.map((path) => path.split('/').slice(1).join('/')));
+                const kept = new Set(options.removeKeeps ?? []);
+                const names = new Set(
+                    paths.map((path) => path.split('/').slice(1).join('/')).filter((name) => !kept.has(name)),
+                );
                 folders[bucket] = (folders[bucket] ?? []).filter((name) => !names.has(name));
             }
             return Promise.resolve({ data: [], error: null });
@@ -1175,10 +1179,36 @@ describe('deleteDocument ordering (row first, bytes after)', () => {
 
     it('keeps the tombstone when Storage silently removed nothing', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const calls = makeStub({ listNames: ['original.pdf'], removeRefused: true });
+        const calls = makeStub({ listNames: ['original.pdf', 'pre-import-original.pdf'], removeRefused: true });
         await (
             await deleteDocument(doc())
         ).storageCleanup;
+        expect(calls.events).not.toContain('tombstone:finish');
+        warn.mockRestore();
+    });
+
+    it('reclaims the other files and asks the server to finish when only a PDF a copy shares is left', async () => {
+        const calls = makeStub({
+            listNames: ['original.pdf', 'pre-import-original.pdf'],
+            removeKeeps: ['original.pdf'],
+        });
+        const d = doc();
+        const { storageCleanup } = await deleteDocument(d);
+        await expect(storageCleanup).resolves.toBe(true);
+        expect(calls.removeFrom).toHaveBeenCalledWith('scores', [
+            `${d.id}/original.pdf`,
+            `${d.id}/pre-import-original.pdf`,
+        ]);
+        expect(calls.rpc).toHaveBeenCalledWith('finish_document_storage_cleanup', { p_document_id: d.id });
+    });
+
+    it('keeps the tombstone when a backup survives beside the PDF', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const calls = makeStub({
+            listNames: ['original.pdf', 'pre-import-original.pdf'],
+            removeKeeps: ['original.pdf', 'pre-import-original.pdf'],
+        });
+        await expect((await deleteDocument(doc())).storageCleanup).resolves.toBe(false);
         expect(calls.events).not.toContain('tombstone:finish');
         warn.mockRestore();
     });

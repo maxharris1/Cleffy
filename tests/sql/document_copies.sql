@@ -218,8 +218,9 @@ select pg_temp.chk('30 the owner''s purge of the original''s folder keeps the sh
     select pg_temp.sees('scores', pg_temp.u(10)::text || '/original.pdf')
        and not pg_temp.sees('thumbnails', pg_temp.u(10)::text || '/1.jpg')$q$);
 select pg_temp.as_user(1);
-select pg_temp.chk('31 the original''s folder stays queued while the PDF is kept', $q$
-    select not public.finish_document_storage_cleanup(pg_temp.u(10))$q$);
+select pg_temp.chk('31 a folder left with only the shared PDF is done for now, its marker kept', $q$
+    select public.finish_document_storage_cleanup(pg_temp.u(10))
+       and exists (select 1 from public.document_storage_cleanup where document_id = pg_temp.u(10))$q$);
 
 select pg_temp.chk('31b and is held, so the sweep passes it over', $q$
     select held_by_copies from public.document_storage_cleanup where document_id = pg_temp.u(10)$q$);
@@ -251,6 +252,47 @@ select pg_temp.chk('35 and the queued folder clears', $q$
     select public.finish_document_storage_cleanup(pg_temp.u(10))$q$);
 
 select pg_temp.as_server();
+insert into public.documents (id, owner_id, title, storage_path) values
+(pg_temp.u(60), pg_temp.u(6), 'Etude', pg_temp.u(60)::text || '/original.pdf');
+insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind) values
+(pg_temp.u(61), pg_temp.u(6), 'Etude', 'ignored', pg_temp.u(60), 'student');
+insert into storage.objects (bucket_id, name, owner, metadata) values
+('scores', pg_temp.u(60)::text || '/original.pdf', pg_temp.u(6), '{"size": 5000, "mimetype": "application/pdf"}'),
+('scores', pg_temp.u(60)::text || '/pre-import-original.pdf', pg_temp.u(6), '{"size": 8000, "mimetype": "application/pdf"}');
+select pg_temp.as_user(6);
+delete from public.documents where id = pg_temp.u(60);
+select pg_temp.as_server();
+select pg_temp.chk('41 an original deleted with a copy left is queued for the sweep, not held', $q$
+    select array_agg(document_id) = array[pg_temp.u(60)] and public.storage_owner_bytes(pg_temp.u(6)) = 13000
+    from public.document_storage_cleanup where owner_id = pg_temp.u(6) and not held_by_copies$q$);
+select pg_temp.as_user(6);
+delete from storage.objects where bucket_id in ('scores', 'thumbnails') and name like pg_temp.u(60)::text || '/%';
+select pg_temp.chk('42 the sweep''s purge finishes once only the shared PDF is left', $q$
+    select public.finish_document_storage_cleanup(pg_temp.u(60))$q$);
+select pg_temp.as_server();
+select pg_temp.chk('43 the backup is reclaimed and only the shared PDF still counts', $q$
+    select pg_temp.sees('scores', pg_temp.u(60)::text || '/original.pdf')
+       and not pg_temp.sees('scores', pg_temp.u(60)::text || '/pre-import-original.pdf')
+       and public.storage_owner_bytes(pg_temp.u(6)) = 5000$q$);
+select pg_temp.chk('44 the held folder leaves the sweep query', $q$
+    select not exists (select 1 from public.document_storage_cleanup where owner_id = pg_temp.u(6) and not held_by_copies)
+       and exists (select 1 from public.document_storage_cleanup where document_id = pg_temp.u(60) and held_by_copies)$q$);
+select pg_temp.as_user(6);
+delete from public.documents where id = pg_temp.u(61);
+select pg_temp.as_server();
+select pg_temp.chk('45 the last copy going returns the folder to the sweep', $q$
+    select exists (select 1 from public.document_storage_cleanup where document_id = pg_temp.u(60) and not held_by_copies)$q$);
+select pg_temp.as_user(6);
+delete from storage.objects where bucket_id in ('scores', 'thumbnails') and name like pg_temp.u(60)::text || '/%';
+select pg_temp.chk('46 the next purge removes the PDF and clears the folder', $q$
+    select public.finish_document_storage_cleanup(pg_temp.u(60))$q$);
+select pg_temp.as_server();
+select pg_temp.chk('47 and the owner is charged nothing for it', $q$
+    select not pg_temp.sees('scores', pg_temp.u(60)::text || '/original.pdf')
+       and not exists (select 1 from public.document_storage_cleanup where document_id = pg_temp.u(60))
+       and public.storage_owner_bytes(pg_temp.u(6)) = 0$q$);
+
+select pg_temp.as_server();
 \ir ../../supabase/rollbacks/20261128120000_document_copies.down.sql
 create temp table t_catalog_down as select * from pg_temp.catalog();
 
@@ -259,6 +301,9 @@ select pg_temp.chk('36 down removes every copy column, constraint, index, trigge
         'copy_of|copy_kind|documents_copy_|documents_guard_copy|keep_shared_pdf|queue_shared_pdf|hold_shared_pdf|can_read_through_copy')
        and not exists (select 1 from information_schema.columns where table_schema = 'public'
             and table_name = 'document_storage_cleanup' and column_name = 'held_by_copies')$q$);
+select pg_temp.chk('36b down restores finish_document_storage_cleanup without the hold', $q$
+    select prosrc not like '%held_by_copies%' and prosrc like '%storage.objects%'
+    from pg_proc where oid = 'public.finish_document_storage_cleanup(uuid)'::regprocedure$q$);
 select pg_temp.chk('37 down restores scores_read and thumbnails_read to a role on the folder''s score', $q$
     select (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
             and policyname in ('scores_read', 'thumbnails_read')
