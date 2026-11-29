@@ -27494,11 +27494,22 @@ create policy scores_shared_imslp_update on storage.objects as restrictive for u
 using (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%')
 with check (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%');
 
-alter table public.documents drop constraint if exists documents_storage_path_derived;
-alter table public.documents add constraint documents_storage_path_derived check (
-    storage_path = id::text || '/original.pdf'
-    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
-);
+-- Once 20261128120000 has added copy_kind it owns this check: a copy holds its
+-- source's path, which this narrower check would refuse on a replay.
+do $$
+begin
+    if not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'documents' and column_name = 'copy_kind'
+    ) then
+        alter table public.documents drop constraint if exists documents_storage_path_derived;
+        alter table public.documents add constraint documents_storage_path_derived check (
+            storage_path = id::text || '/original.pdf'
+            or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+        );
+    end if;
+end;
+$$;
 alter table public.documents drop constraint if exists documents_cache_folder_reserved;
 alter table public.documents add constraint documents_cache_folder_reserved
     check (id <> '00000000-0000-0000-0000-000000000000'::uuid);
@@ -30243,9 +30254,11 @@ grant execute on function public.web_route_patterns () to service_role;
 --    down.
 --  * Deleting the original sets copy_of null on its copies. The shared PDF
 --    stays while a copy points at it: a client's removal of it is skipped,
---    as thumbnails_keep_published_cover skips a published cover. When the
---    last copy goes, the original's folder is queued in
---    document_storage_cleanup, if it is not queued already.
+--    as thumbnails_keep_published_cover skips a published cover. The
+--    original's document_storage_cleanup row is held (held_by_copies) while a
+--    copy points at its PDF, so the sweep skips it and reaches folders it can
+--    empty. When the last copy goes, the row is released, or queued if it is
+--    not queued already.
 --
 -- Rerunnable: columns and indexes if not exists, constraints, policies and
 -- triggers dropped before they are created, functions replaced. The down
@@ -30337,9 +30350,11 @@ set search_path = public as $$
         select 1
         from public.documents d
         where d.copy_kind is not null
-          and d.storage_path = case p_bucket
-              when 'scores' then p_name
-              when 'thumbnails' then split_part(p_name, '/', 1) || '/original.pdf'
+          and case p_bucket
+              when 'scores' then d.storage_path = p_name
+              when 'thumbnails' then d.copy_of::text = split_part(p_name, '/', 1)
+                  or d.storage_path = split_part(p_name, '/', 1) || '/original.pdf'
+              else false
           end
           and public.document_role (d.id) is not null
     ) and not exists (
@@ -30414,7 +30429,7 @@ begin
     end if;
     insert into public.document_storage_cleanup (document_id, owner_id, storage_path, thumb_rev)
     values (v_folder::uuid, old.owner_id, old.storage_path, null)
-    on conflict (document_id) do nothing;
+    on conflict (document_id) do update set held_by_copies = false;
     return old;
 end;
 $$;
@@ -30424,3 +30439,29 @@ revoke all on function public.documents_queue_shared_pdf_cleanup () from public,
 drop trigger if exists documents_queue_shared_pdf_cleanup on public.documents;
 create trigger documents_queue_shared_pdf_cleanup after delete on public.documents
 for each row execute function public.documents_queue_shared_pdf_cleanup ();
+
+alter table public.document_storage_cleanup
+    add column if not exists held_by_copies boolean not null default false;
+
+create or replace function public.document_storage_cleanup_hold_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    new.held_by_copies := exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = new.document_id::text || '/original.pdf'
+    );
+    return new;
+end;
+$$;
+
+revoke all on function public.document_storage_cleanup_hold_shared_pdf () from public, anon, authenticated;
+
+drop trigger if exists document_storage_cleanup_hold_shared_pdf on public.document_storage_cleanup;
+create trigger document_storage_cleanup_hold_shared_pdf before insert or update on public.document_storage_cleanup
+for each row execute function public.document_storage_cleanup_hold_shared_pdf ();
+
+-- The trigger recomputes the flag on rows queued before this migration.
+update public.document_storage_cleanup c
+set held_by_copies = c.held_by_copies;

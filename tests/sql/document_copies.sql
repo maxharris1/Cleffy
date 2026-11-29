@@ -74,14 +74,20 @@ insert into public.documents (id, owner_id, title, storage_path) values
 insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind) values
 (pg_temp.u(11), pg_temp.u(1), 'Sonata', pg_temp.u(11)::text || '/original.pdf', pg_temp.u(10), 'student'),
 (pg_temp.u(12), pg_temp.u(1), 'Sonata', 'ignored', pg_temp.u(10), 'group');
+insert into public.documents (id, owner_id, title, storage_path) values
+(pg_temp.u(14), pg_temp.u(1), 'Imported', '00000000-0000-0000-0000-000000000000/' || repeat('a', 64) || '.pdf');
+insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind) values
+(pg_temp.u(13), pg_temp.u(1), 'Imported', 'ignored', pg_temp.u(14), 'student');
 insert into public.document_members (document_id, user_id, role) values
 (pg_temp.u(11), pg_temp.u(3), 'editor'),
+(pg_temp.u(13), pg_temp.u(3), 'viewer'),
 (pg_temp.u(12), pg_temp.u(4), 'viewer'),
 (pg_temp.u(12), pg_temp.u(5), 'editor');
 insert into storage.objects (bucket_id, name, owner, metadata) values
 ('scores', pg_temp.u(10)::text || '/original.pdf', pg_temp.u(1), '{"size": 100, "mimetype": "application/pdf"}'),
 ('scores', pg_temp.u(20)::text || '/original.pdf', pg_temp.u(2), '{"size": 100, "mimetype": "application/pdf"}'),
-('thumbnails', pg_temp.u(10)::text || '/1.jpg', pg_temp.u(1), '{"size": 10, "mimetype": "image/jpeg"}');
+('thumbnails', pg_temp.u(10)::text || '/1.jpg', pg_temp.u(1), '{"size": 10, "mimetype": "image/jpeg"}'),
+('thumbnails', pg_temp.u(14)::text || '/1.jpg', pg_temp.u(1), '{"size": 10, "mimetype": "image/jpeg"}');
 
 select pg_temp.chk('01 a rerun leaves the columns, and each copy trigger once', $q$
     select (select count(*) from information_schema.columns where table_schema = 'public'
@@ -139,6 +145,8 @@ select pg_temp.chk('16 a copy member reads the shared PDF', $q$
     select pg_temp.sees('scores', pg_temp.u(10)::text || '/original.pdf')$q$);
 select pg_temp.chk('17 a copy member reads the original''s thumbnail', $q$
     select pg_temp.sees('thumbnails', pg_temp.u(10)::text || '/1.jpg')$q$);
+select pg_temp.chk('17b a copy member reads the thumbnail of an original imported from IMSLP', $q$
+    select pg_temp.sees('thumbnails', pg_temp.u(14)::text || '/1.jpg')$q$);
 select pg_temp.chk('18 a copy member reads no other score''s PDF', $q$
     select not pg_temp.sees('scores', pg_temp.u(20)::text || '/original.pdf')$q$);
 select pg_temp.chk('19 a member of one copy is refused another copy', $q$
@@ -178,6 +186,18 @@ select pg_temp.as_user(3);
 select pg_temp.chk('26 lifting the takedown restores the read', $q$
     select pg_temp.sees('scores', pg_temp.u(10)::text || '/original.pdf')$q$);
 
+select pg_temp.as_server();
+create temp table t_catalog_copies as select * from pg_temp.catalog();
+\set ON_ERROR_STOP off
+\set ON_ERROR_ROLLBACK on
+\ir ../../supabase/rollbacks/20261128120000_document_copies.down.sql
+\set ON_ERROR_ROLLBACK off
+\set ON_ERROR_STOP on
+select pg_temp.chk('26a a down refused because copies exist changes nothing, even statement by statement', $q$
+    select not exists ((select * from t_catalog_copies) except (select * from pg_temp.catalog()))
+       and not exists ((select * from pg_temp.catalog()) except (select * from t_catalog_copies))
+       and (select count(*) = 3 from public.documents where copy_kind is not null)$q$);
+
 select pg_temp.as_user(1);
 select pg_temp.allowed('27 the owner deletes the original', $q$
     delete from public.documents where id = pg_temp.u(10)$q$);
@@ -199,19 +219,26 @@ select pg_temp.as_user(1);
 select pg_temp.chk('31 the original''s folder stays queued while the PDF is kept', $q$
     select not public.finish_document_storage_cleanup(pg_temp.u(10))$q$);
 
+select pg_temp.chk('31b and is held, so the sweep passes it over', $q$
+    select held_by_copies from public.document_storage_cleanup where document_id = pg_temp.u(10)$q$);
 select pg_temp.as_server();
-delete from public.document_storage_cleanup where document_id = pg_temp.u(10);
+delete from public.documents where id in (pg_temp.u(13), pg_temp.u(14));
+select pg_temp.chk('31c the owner''s sweep query still reaches the folders it can empty', $q$
+    select array_agg(document_id order by document_id) = array[pg_temp.u(13), pg_temp.u(14)]
+    from public.document_storage_cleanup where owner_id = pg_temp.u(1) and not held_by_copies$q$);
+
 select pg_temp.as_user(1);
 delete from public.documents where id = pg_temp.u(11);
 select pg_temp.as_server();
-select pg_temp.chk('32 deleting one of two copies queues nothing for the shared PDF', $q$
-    select not exists (select 1 from public.document_storage_cleanup where document_id = pg_temp.u(10))$q$);
+select pg_temp.chk('32 deleting one of two copies keeps the original''s folder held', $q$
+    select held_by_copies from public.document_storage_cleanup where document_id = pg_temp.u(10)$q$);
 select pg_temp.as_user(1);
 delete from public.documents where id = pg_temp.u(12);
 select pg_temp.as_server();
-select pg_temp.chk('33 deleting the last copy queues the original''s folder', $q$
+select pg_temp.chk('33 deleting the last copy releases the original''s folder to the sweep', $q$
     select exists (select 1 from public.document_storage_cleanup where document_id = pg_temp.u(10)
-        and owner_id = pg_temp.u(1) and storage_path = pg_temp.u(10)::text || '/original.pdf')$q$);
+        and owner_id = pg_temp.u(1) and storage_path = pg_temp.u(10)::text || '/original.pdf'
+        and not held_by_copies)$q$);
 select pg_temp.as_user(1);
 delete from storage.objects where bucket_id = 'scores' and name = pg_temp.u(10)::text || '/original.pdf';
 select pg_temp.as_server();
@@ -227,7 +254,9 @@ create temp table t_catalog_down as select * from pg_temp.catalog();
 
 select pg_temp.chk('36 down removes every copy column, constraint, index, trigger, policy and function', $q$
     select not exists (select 1 from t_catalog_down where catalog ~
-        'copy_of|copy_kind|documents_copy_|documents_guard_copy|keep_shared_pdf|queue_shared_pdf|can_read_through_copy')$q$);
+        'copy_of|copy_kind|documents_copy_|documents_guard_copy|keep_shared_pdf|queue_shared_pdf|hold_shared_pdf|can_read_through_copy')
+       and not exists (select 1 from information_schema.columns where table_schema = 'public'
+            and table_name = 'document_storage_cleanup' and column_name = 'held_by_copies')$q$);
 select pg_temp.chk('37 down restores scores_read and thumbnails_read to a role on the folder''s score', $q$
     select (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
             and policyname in ('scores_read', 'thumbnails_read')

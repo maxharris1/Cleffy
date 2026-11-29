@@ -248,7 +248,12 @@ interface StubOptions {
     /** What finish_document_storage_cleanup answers (true: cleared). */
     tombstoneCleared?: boolean;
     /** Rows document_storage_cleanup returns to the sweep. */
-    tombstones?: Array<{ document_id: string; storage_path: string; thumb_rev: number | null }>;
+    tombstones?: Array<{
+        document_id: string;
+        storage_path: string;
+        thumb_rev: number | null;
+        held_by_copies?: boolean;
+    }>;
     /** library_documents() page, or its error. */
     rpcResult?: { documents: DocumentRow[]; has_more: boolean } | null;
     rpcError?: { code?: string; message: string };
@@ -379,17 +384,34 @@ const makeStub = (options: StubOptions = {}) => {
                 const rows =
                     table === 'document_storage_cleanup' ? (options.tombstones ?? []) : (options.restRows ?? []);
                 let eqValue = '';
+                const filters: [string, unknown][] = [];
                 const builder = {
                     order: () => builder,
-                    eq: (_column: string, value: string) => {
+                    eq: (column: string, value: string) => {
                         eqValue = value;
+                        filters.push([column, value]);
                         return builder;
                     },
                     or: (filter: string) => {
                         calls.or(filter);
                         return builder;
                     },
-                    limit: () => Promise.resolve({ data: rows, error: null }),
+                    limit: (count: number) =>
+                        Promise.resolve({
+                            data:
+                                table === 'document_storage_cleanup'
+                                    ? rows
+                                          .filter((row) =>
+                                              filters.every(
+                                                  ([column, value]) =>
+                                                      !(column in row) ||
+                                                      (row as Record<string, unknown>)[column] === value,
+                                              ),
+                                          )
+                                          .slice(0, count)
+                                    : rows,
+                            error: null,
+                        }),
                     maybeSingle: () =>
                         Promise.resolve({
                             data:
@@ -1232,6 +1254,29 @@ describe('sweepPendingStorageCleanup', () => {
         expect(purged).toHaveLength(20);
         expect(purged[0]?.[1]).toEqual(['doc-29/original.pdf']);
         expect(purged.map(([, paths]) => paths)).not.toContainEqual(['doc-0/original.pdf']);
+    });
+
+    it('reaches an eligible folder behind a full page of folders held by copies', async () => {
+        const held = Array.from({ length: 100 }, (_, i) => ({
+            document_id: `held-${i}`,
+            storage_path: `held-${i}/original.pdf`,
+            thumb_rev: null,
+            held_by_copies: true,
+        }));
+        const calls = makeStub({
+            tombstones: [
+                ...held,
+                {
+                    document_id: 'eligible',
+                    storage_path: 'eligible/original.pdf',
+                    thumb_rev: null,
+                    held_by_copies: false,
+                },
+            ],
+        });
+        await sweepPendingStorageCleanup('user-1');
+        const purged = calls.removeFrom.mock.calls.filter(([bucket]) => bucket === 'scores');
+        expect(purged).toEqual([['scores', ['eligible/original.pdf']]]);
     });
 
     it('purges every leftover folder once per account per page load', async () => {

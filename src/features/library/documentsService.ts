@@ -594,6 +594,7 @@ export const sweepPendingStorageCleanup = async (userId: string): Promise<void> 
             .from('document_storage_cleanup')
             .select('document_id, storage_path, thumb_rev')
             .eq('owner_id', userId)
+            .eq('held_by_copies', false)
             .order('deleted_at', { ascending: true })
             .limit(SWEEP_CANDIDATES);
         if (error || !data) {
