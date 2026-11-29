@@ -194,6 +194,19 @@ describe('AccountPage', () => {
         ).toBeInTheDocument();
     });
 
+    it('stacks Sign out under the title, aligned to its left edge, until the head is wide enough to sit it on the right', async () => {
+        await renderSettled();
+
+        const note = screen.getByText(/^Signing out removes your cached plan/);
+        const column = note.parentElement!;
+        expect(column).toContainElement(screen.getByRole('button', { name: 'Sign out' }));
+        expect(column).toHaveClass('items-start', 'lg:items-end');
+        expect(column).not.toHaveClass('sm:items-end');
+        expect(note).toHaveClass('lg:text-right');
+        expect(note).not.toHaveClass('sm:text-right');
+        expect(column.parentElement).toHaveClass('w-full', 'lg:w-auto');
+    });
+
     it('prefers the stored display name for the avatar and seeds the field with it', async () => {
         useSession.mockReturnValue({ session: sessionFor('Ada Lovelace'), loading: false, lastEvent: null });
         await renderSettled();

@@ -330,19 +330,21 @@ export const AccountPage = () => {
                 title="Account"
                 subtitle="Your profile, plan, and what this device is holding."
                 action={
-                    <div className="flex max-w-[320px] flex-col items-start gap-2 sm:items-end">
-                        <Button
-                            variant="secondary"
-                            disabled={signingOut || guardedSignOut.checking}
-                            onClick={() => void guardedSignOut.requestSignOut()}
-                        >
-                            {guardedSignOut.checking ? 'Saving changes…' : signingOut ? 'Signing out…' : 'Sign out'}
-                        </Button>
-                        <p className={`${ACCOUNT_NOTE} sm:text-right`}>
-                            Signing out removes your cached plan, downloaded scores and the offline copy of your marks
-                            from this device. Everything stays in your account; changes not yet saved to it are uploaded
-                            first.
-                        </p>
+                    <div className="w-full lg:w-auto">
+                        <div className="flex max-w-[320px] flex-col items-start gap-2 lg:items-end">
+                            <Button
+                                variant="secondary"
+                                disabled={signingOut || guardedSignOut.checking}
+                                onClick={() => void guardedSignOut.requestSignOut()}
+                            >
+                                {guardedSignOut.checking ? 'Saving changes…' : signingOut ? 'Signing out…' : 'Sign out'}
+                            </Button>
+                            <p className={`${ACCOUNT_NOTE} lg:text-right`}>
+                                Signing out removes your cached plan, downloaded scores and the offline copy of your
+                                marks from this device. Everything stays in your account; changes not yet saved to it
+                                are uploaded first.
+                            </p>
+                        </div>
                     </div>
                 }
             />
