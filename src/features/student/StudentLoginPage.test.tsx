@@ -91,6 +91,7 @@ describe('StudentLoginPage', () => {
             expect(line).not.toHaveClass('text-center');
         }
         expect(screen.getByRole('button', { name: 'Open my music' })).toHaveClass('min-h-13');
+        expect(screen.getByText(/Sign in with a username/)).toHaveClass('text-left', 'text-[15px]', 'text-ink-muted');
     });
 
     it('sends the identifier exactly as typed and opens the assignments', async () => {

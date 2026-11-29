@@ -230,7 +230,7 @@ const CredentialEntry = () => {
             </p>
             {/* A username has no inbox behind it, so the reset email above cannot
                 reach that half of the roster — their teacher is the reset. */}
-            <p className="mt-1 text-xs text-stone-500">
+            <p className={`mt-1 ${formNoteClassName}`}>
                 Sign in with a username? Ask your teacher to reset your access.
             </p>
             <p className={`mt-6 ${formNoteClassName}`}>

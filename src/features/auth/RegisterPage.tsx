@@ -78,7 +78,7 @@ const RegisterForm = () => {
                 captchaAction="signup"
                 footer={
                     <>
-                        <AgreementNote action="creating an account" className="mt-4" />
+                        <AgreementNote action="creating an account" tone="form-note" className="mt-4" />
                         <SignInInstead />
                     </>
                 }

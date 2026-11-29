@@ -180,6 +180,17 @@ describe('Auth pages', () => {
         expect(line).toHaveClass('text-left', 'text-[15px]');
         expect(line).not.toHaveClass('text-center');
         expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass('min-h-13');
+        expect(screen.getByText(/By creating an account you agree/)).toHaveClass(
+            'text-left',
+            'text-[15px]',
+            'text-ink-muted',
+        );
+        for (const name of ['Terms of Service', 'Privacy Policy']) {
+            const link = screen.getByRole('link', { name });
+            expect(link).toHaveClass('text-accent');
+            expect(link).not.toHaveClass('text-sm');
+            expect(link).not.toHaveClass('text-xs');
+        }
     });
 
     it('holds a new password to the account policy before calling sign-up', async () => {

@@ -355,7 +355,7 @@ const ClaimFlow = () => {
                         <Button type="submit" size="lg" disabled={busy} className="mt-4 w-full">
                             {busy ? 'Setting up…' : 'Create my account'}
                         </Button>
-                        <AgreementNote action="creating your account" className="mt-3" />
+                        <AgreementNote action="creating your account" tone="form-note" className="mt-3" />
                     </>
                 )}
                 {error ? (
