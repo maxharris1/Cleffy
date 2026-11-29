@@ -171,6 +171,15 @@ describe('StudentDetailPage', () => {
         expect(screen.queryByText(/next due/)).not.toBeInTheDocument();
     });
 
+    it('lets a long username wrap on its own so it never stacks a short name’s avatar', async () => {
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin', { username: 'maximumwoodwindmusic' })]);
+        renderAt('/students/s1');
+
+        const heading = await screen.findByRole('heading', { level: 1, name: 'Leo Martin' });
+        expect(screen.getByText(/^@maximumwoodwindmusic ·/).closest('[class*="overflow-wrap:break-word"]')).toBeNull();
+        expect(heading.className).toContain('overflow-wrap:break-word');
+    });
+
     it('lists each assignment with its links, due pill, note and controls', async () => {
         renderAt('/students/s1');
 
