@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment } from '@/features/roster/rosterService';
 import { StudentDetailPage } from '@/features/roster/StudentDetailPage';
 import { getDb } from '@/sync/db';
@@ -10,17 +12,28 @@ import type { ManagedStudentRow } from '@/types/database';
 
 const listRoster = vi.fn();
 const listAssignmentsForStudent = vi.fn();
+const listAssignmentsForStudents = vi.fn();
 const documentThumbRevs = vi.fn();
 const assignScore = vi.fn();
 const unassignScore = vi.fn();
+const fetchStudentTimeline = vi.fn();
+const resetStudentAccess = vi.fn();
+const archiveStudent = vi.fn();
+const deleteStudent = vi.fn();
 
 vi.mock('@/features/roster/rosterService', () => ({
     findRosterStudent: async (studentId: string) =>
         ((await listRoster()) as ManagedStudentRow[]).find((row) => row.id === studentId) ?? null,
+    listRoster: (...args: unknown[]) => listRoster(...args),
     listAssignmentsForStudent: (...args: unknown[]) => listAssignmentsForStudent(...args),
+    listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
     documentThumbRevs: (...args: unknown[]) => documentThumbRevs(...args),
     assignScore: (...args: unknown[]) => assignScore(...args),
     unassignScore: (...args: unknown[]) => unassignScore(...args),
+    fetchStudentTimeline: (...args: unknown[]) => fetchStudentTimeline(...args),
+    resetStudentAccess: (...args: unknown[]) => resetStudentAccess(...args),
+    archiveStudent: (...args: unknown[]) => archiveStudent(...args),
+    deleteStudent: (...args: unknown[]) => deleteStudent(...args),
 }));
 
 vi.mock('@/features/library/ScoreThumb', () => ({
@@ -69,6 +82,32 @@ const assigned = (
 
 const inFuture = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString();
 
+const scoreItems = async () =>
+    within((await screen.findByRole('heading', { level: 2, name: /’s scores$/ })).closest('section')!).getAllByRole(
+        'listitem',
+    );
+
+const section = async (name: string) =>
+    within((await screen.findByRole('heading', { level: 2, name })).closest('section')!);
+
+const rosterContext = {
+    userId: 'teacher-1',
+    tier: 'free',
+    canManageStudents: true,
+    openPricing: vi.fn(),
+} as unknown as LibraryOutletContext;
+
+const renderRoster = () =>
+    render(
+        <MemoryRouter initialEntries={['/students']}>
+            <Routes>
+                <Route element={<Outlet context={rosterContext} />}>
+                    <Route path="/students" element={<RosterPage />} />
+                </Route>
+            </Routes>
+        </MemoryRouter>,
+    );
+
 const renderAt = (path: string) =>
     render(
         <MemoryRouter initialEntries={[path]}>
@@ -83,6 +122,7 @@ const renderAt = (path: string) =>
                     <Route path="/students/:studentId" element={<StudentDetailPage />} />
                 </Route>
                 <Route path="/library" element={<p>library page</p>} />
+                <Route path="/students" element={<p>roster page</p>} />
             </Routes>
         </MemoryRouter>,
     );
@@ -96,6 +136,7 @@ beforeEach(() => {
     documentThumbRevs.mockResolvedValue(new Map());
     assignScore.mockResolvedValue(undefined);
     unassignScore.mockResolvedValue(undefined);
+    fetchStudentTimeline.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -134,7 +175,7 @@ describe('StudentDetailPage', () => {
         renderAt('/students/s1');
 
         expect(await screen.findByRole('heading', { level: 2, name: 'Leo Martin’s scores' })).toBeInTheDocument();
-        const items = screen.getAllByRole('listitem');
+        const items = await scoreItems();
         expect(items).toHaveLength(2);
         const first = within(items[0]!);
         expect(first.getByRole('link', { name: 'Für Elise' })).toHaveAttribute('href', '/doc/doc-1');
@@ -150,7 +191,7 @@ describe('StudentDetailPage', () => {
         const user = userEvent.setup();
         renderAt('/students/s1');
 
-        const item = within((await screen.findAllByRole('listitem'))[0]!);
+        const item = within((await scoreItems())[0]!);
         await user.click(item.getByRole('button', { name: 'View' }));
 
         await waitFor(() =>
@@ -162,7 +203,7 @@ describe('StudentDetailPage', () => {
         const user = userEvent.setup();
         renderAt('/students/s1');
 
-        const item = within((await screen.findAllByRole('listitem'))[1]!);
+        const item = within((await scoreItems())[1]!);
         await user.click(item.getByRole('button', { name: 'Unassign' }));
 
         await waitFor(() => expect(unassignScore).toHaveBeenCalledWith('doc-2', 's1-user'));
@@ -196,7 +237,7 @@ describe('StudentDetailPage', () => {
     it('asks only for this student’s assignments', async () => {
         renderAt('/students/s1');
 
-        await screen.findAllByRole('listitem');
+        await scoreItems();
         expect(listAssignmentsForStudent).toHaveBeenCalledWith('s1-user');
     });
 
@@ -204,12 +245,12 @@ describe('StudentDetailPage', () => {
         const user = userEvent.setup();
         renderAt('/students/s1');
 
-        const item = within((await screen.findAllByRole('listitem'))[1]!);
+        const item = within((await scoreItems())[1]!);
         listRoster.mockRejectedValue(new Error('Could not load your roster: offline'));
         await user.click(item.getByRole('button', { name: 'Unassign' }));
 
         expect(await screen.findByText('Could not load your roster: offline')).toBeInTheDocument();
-        expect(screen.getAllByRole('listitem')).toHaveLength(1);
+        expect(await scoreItems()).toHaveLength(1);
         expect(screen.queryByRole('link', { name: 'Minuet in G' })).not.toBeInTheDocument();
         expect(screen.getByText(/1 score\b/)).toBeInTheDocument();
     });
@@ -218,7 +259,7 @@ describe('StudentDetailPage', () => {
         const user = userEvent.setup();
         renderAt('/students/s1');
 
-        const item = within((await screen.findAllByRole('listitem'))[0]!);
+        const item = within((await scoreItems())[0]!);
         listRoster.mockRejectedValue(new Error('Could not load your roster: offline'));
         await user.click(item.getByRole('button', { name: 'View' }));
 
@@ -239,7 +280,7 @@ describe('StudentDetailPage', () => {
         const user = userEvent.setup();
         renderAt('/students/s1');
 
-        const item = within((await screen.findAllByRole('listitem'))[1]!);
+        const item = within((await scoreItems())[1]!);
         listRoster.mockReturnValue(new Promise(() => undefined));
         await user.click(item.getByRole('button', { name: 'Unassign' }));
 
@@ -252,6 +293,208 @@ describe('StudentDetailPage', () => {
                 ]),
             );
         });
+        await getDb().rosterCache.clear();
+    });
+    it('lists practice notes with the day, piece, text and who can see each one', async () => {
+        fetchStudentTimeline.mockResolvedValue([
+            {
+                note: {
+                    id: 'n1',
+                    document_id: 'doc-1',
+                    noted_on: '2026-11-23',
+                    body: 'Left hand lighter.',
+                    shared: true,
+                },
+                documentTitle: 'Für Elise',
+            },
+            {
+                note: { id: 'n2', document_id: 'doc-2', noted_on: '2026-11-19', body: 'Rushed bar 7.', shared: false },
+                documentTitle: 'Minuet in G',
+            },
+        ]);
+        renderAt('/students/s1');
+
+        const notes = await section('Practice notes');
+        const items = await notes.findAllByRole('listitem');
+        expect(items).toHaveLength(2);
+        const first = within(items[0]!);
+        expect(first.getByText(/Nov 23/)).toBeInTheDocument();
+        expect(first.getByRole('link', { name: 'Für Elise' })).toHaveAttribute('href', '/doc/doc-1');
+        expect(first.getByText('Left hand lighter.')).toBeInTheDocument();
+        expect(first.getByText('Visible to Leo')).toBeInTheDocument();
+        expect(within(items[1]!).getByText('Only you')).toBeInTheDocument();
+        expect(fetchStudentTimeline).toHaveBeenCalledWith('s1-user');
+    });
+
+    it('says so when there are no practice notes yet', async () => {
+        renderAt('/students/s1');
+
+        const notes = await section('Practice notes');
+        expect(
+            await notes.findByText('No notes yet — write one from the score while you teach and it lands here.'),
+        ).toBeInTheDocument();
+    });
+
+    it('lists only the sign-in facts the student has', async () => {
+        listRoster.mockResolvedValue([
+            student('s1', 'Leo Martin', {
+                username: 'leo_plays',
+                claimed_at: '2026-11-23T12:00:00Z',
+                parent_email: 'parent@example.com',
+                country: 'US',
+            }),
+        ]);
+        renderAt('/students/s1');
+
+        const details = await section('Sign-in and details');
+        const rows = details.getAllByRole('listitem').map((row) => row.textContent);
+        expect(rows).toEqual([
+            'Signs in withUsername · @leo_plays',
+            expect.stringMatching(/^Set upYes, on Nov 23$/),
+            'Parent emailparent@example.com',
+            'CountryUnited States',
+        ]);
+    });
+
+    it('drops the rows for facts the app does not have', async () => {
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin')]);
+        renderAt('/students/s1');
+
+        const details = await section('Sign-in and details');
+        expect(details.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+            'Signs in withSetup code',
+            'Set upNot yet',
+        ]);
+    });
+
+    it('issues a new setup code after the confirmation and shows the card', async () => {
+        resetStudentAccess.mockResolvedValue({ loginCode: 'ABCD-EFGH', username: null });
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin')]);
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'New setup code…' }));
+        const prompt = await screen.findByRole('alertdialog', { name: 'Issue a new setup code?' });
+        await user.click(within(prompt).getByRole('button', { name: 'New code' }));
+
+        expect(resetStudentAccess).toHaveBeenCalledWith('s1');
+        expect(await screen.findByRole('dialog', { name: 'Setup card' })).toBeInTheDocument();
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    it('archives after the confirmation and lands on the roster', async () => {
+        archiveStudent.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Archive…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog', { name: 'Archive this student?' })).getByRole('button', {
+                name: 'Archive',
+            }),
+        );
+
+        expect(await screen.findByText('roster page')).toBeInTheDocument();
+        expect(archiveStudent).toHaveBeenCalledWith('s1');
+    });
+
+    it('deletes after the confirmation and lands on the roster', async () => {
+        deleteStudent.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Delete student…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog', { name: 'Delete this student?' })).getByRole('button', {
+                name: 'Delete student',
+            }),
+        );
+
+        expect(await screen.findByText('roster page')).toBeInTheDocument();
+        expect(deleteStudent).toHaveBeenCalledWith('s1');
+    });
+
+    it('stays on the page with the error when an archive fails', async () => {
+        archiveStudent.mockRejectedValue(new Error('Could not archive that student.'));
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Archive…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog', { name: 'Archive this student?' })).getByRole('button', {
+                name: 'Archive',
+            }),
+        );
+
+        expect(await screen.findByText('Could not archive that student.')).toBeInTheDocument();
+        expect(screen.queryByText('roster page')).not.toBeInTheDocument();
+    });
+
+    it('offers only Delete for an archived student', async () => {
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin', { archived_at: '2026-09-01T00:00:00Z' })]);
+        renderAt('/students/s1');
+
+        const details = await section('Sign-in and details');
+        expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual(['Delete student…']);
+    });
+    it('leaves the roster snapshot showing a reset student as still to set up', async () => {
+        const claimed = student('s1', 'Leo Martin', { claimed_at: '2026-08-02T00:00:00Z' });
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [claimed],
+            assignmentCounts: [['s1-user', 2]],
+            cachedAt: '2026-08-01T00:00:00Z',
+        });
+        listRoster.mockResolvedValue([claimed]);
+        resetStudentAccess.mockImplementation(async () => {
+            listRoster.mockResolvedValue([{ ...claimed, claimed_at: null }]);
+            return { loginCode: 'ABCD-EFGH', username: null };
+        });
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Reset access…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog')).getByRole('button', { name: /New code|Reset/ }),
+        );
+        const card = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(card).getByRole('button', { name: 'Done' }));
+        expect(await (await section('Sign-in and details')).findByText('Not yet')).toBeInTheDocument();
+        cleanup();
+
+        listRoster.mockRejectedValue(new Error('Could not load your roster: offline'));
+        listAssignmentsForStudents.mockRejectedValue(new Error('offline'));
+        renderRoster();
+
+        expect(await screen.findByText('1 student · 1 still to set up')).toBeInTheDocument();
+        await getDb().rosterCache.clear();
+    });
+
+    it('keeps active students ahead of archived ones in the roster snapshot after an archive', async () => {
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [student('s1', 'Leo Martin'), student('s2', 'Zoe Park')],
+            assignmentCounts: [],
+            cachedAt: '2026-08-01T00:00:00Z',
+        });
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin'), student('s2', 'Zoe Park')]);
+        archiveStudent.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Archive…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog', { name: 'Archive this student?' })).getByRole('button', {
+                name: 'Archive',
+            }),
+        );
+
+        await screen.findByText('roster page');
+        const cached = await getDb().rosterCache.get('teacher-1');
+        expect(cached?.students.map((row) => [row.display_name, row.archived_at !== null])).toEqual([
+            ['Zoe Park', false],
+            ['Leo Martin', true],
+        ]);
         await getDb().rosterCache.clear();
     });
 });

@@ -1,5 +1,6 @@
 import { callEdgeFunction, limitErrorFrom } from '@/features/billing/billingApi';
 import { TEACHER_ATTESTATION_VERSION, consentAgeFor, teacherAttestationText } from '@/features/legal/consentAge';
+import { compareRosterStudents } from '@/features/roster/rosterOrder';
 import { getSupabase } from '@/lib/supabase';
 import type { AssignmentAccess, AssignmentRow, ManagedStudentRow, PracticeNoteRow } from '@/types/database';
 
@@ -328,10 +329,7 @@ export const listRoster = async (): Promise<ManagedStudentRow[]> => {
     if (error) {
         throw new Error(`Could not load your roster: ${error.message}`);
     }
-    return [...(data ?? [])].sort((a, b) => {
-        const archived = Number(a.archived_at !== null) - Number(b.archived_at !== null);
-        return archived !== 0 ? archived : a.display_name.localeCompare(b.display_name);
-    });
+    return [...(data ?? [])].sort(compareRosterStudents);
 };
 
 const isUuid = (value: string): boolean =>
