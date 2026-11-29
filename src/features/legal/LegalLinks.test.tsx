@@ -71,4 +71,19 @@ describe('LegalLinks', () => {
             expect(separator.textContent).toBe(' · ');
         }
     });
+
+    it('spaces coarse-pointer paper links with a flex gap and leaves ink to its spaced separators', () => {
+        render(
+            <MemoryRouter>
+                <LegalLinks />
+                <LegalLinks tone="ink" />
+            </MemoryRouter>,
+        );
+
+        const [paper, ink] = screen
+            .getAllByRole('link', { name: 'Privacy' })
+            .map((link) => (link.parentElement as HTMLElement).className);
+        expect(paper).toMatch(/(?:^|\s)pointer-coarse:gap-x-5(?:\s|$)/);
+        expect(ink).not.toMatch(/pointer-coarse:gap-x-/);
+    });
 });
