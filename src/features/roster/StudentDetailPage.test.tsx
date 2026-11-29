@@ -274,6 +274,54 @@ describe('StudentDetailPage', () => {
         expect(screen.getByText(/1 score\b/)).toBeInTheDocument();
     });
 
+    it('keeps the remaining scores beside the error when the score read after an unassign fails', async () => {
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        const item = within((await scoreItems())[1]!);
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        await user.click(item.getByRole('button', { name: 'Unassign' }));
+
+        expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
+        expect(await scoreItems()).toHaveLength(1);
+        expect(screen.getAllByRole('link', { name: 'Für Elise' }).length).toBeGreaterThan(0);
+        expect(screen.queryByRole('link', { name: 'Minuet in G' })).not.toBeInTheDocument();
+        expect(screen.getByText(/1 score\b/)).toBeInTheDocument();
+    });
+
+    it('keeps a changed access beside the error when the score read after it fails', async () => {
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        const item = within((await scoreItems())[0]!);
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        await user.click(item.getByRole('button', { name: 'View' }));
+
+        expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
+        expect(await scoreItems()).toHaveLength(2);
+        expect(item.getByRole('button', { name: 'View' })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('keeps the scores on screen when the score read after a reset fails', async () => {
+        resetStudentAccess.mockImplementation(async () => {
+            listAssignmentsForStudent.mockRejectedValue(new Error('score list unavailable'));
+            return { loginCode: 'ABCD-EFGH', username: null };
+        });
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await scoreItems();
+        await user.click(await screen.findByRole('button', { name: 'Reset access…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog')).getByRole('button', { name: /New code|Reset/ }),
+        );
+        const card = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(card).getByRole('button', { name: 'Done' }));
+
+        expect(await screen.findByText('score list unavailable')).toBeInTheDocument();
+        expect(await scoreItems()).toHaveLength(2);
+    });
+
     it('shows the access a successful change set even when the refresh after it fails', async () => {
         const user = userEvent.setup();
         renderAt('/students/s1');

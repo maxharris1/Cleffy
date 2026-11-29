@@ -200,13 +200,18 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             setBusy(false);
             return;
         }
-        const applied = apply(scores.assignments);
-        setState({ ...state, scores: { ...scores, assignments: applied } });
-        void persistAssignmentCount(userId, studentUserId, applied.length);
+        const applied: Scores = { ...scores, assignments: apply(scores.assignments) };
+        setState({ ...state, scores: applied });
+        void persistAssignmentCount(userId, studentUserId, applied.assignments.length);
         try {
             const loaded = await loadStudent(studentId);
-            setState(loaded ?? { status: 'missing' });
-            if (loaded?.scores.status === 'ready') {
+            if (!loaded) {
+                setState({ status: 'missing' });
+            } else if (loaded.scores.status === 'failed') {
+                setState({ ...loaded, scores: applied });
+                setActionError(loaded.scores.message);
+            } else {
+                setState(loaded);
                 void persistAssignmentCount(userId, studentUserId, loaded.scores.assignments.length);
             }
         } catch (err) {
@@ -294,7 +299,12 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             }
             setState({ ...loaded, student });
             await persistRosterStudent(userId, target.id, student);
-            setState({ ...loaded, student, scores: await loadScores(student) });
+            const scores = await loadScores(student);
+            if (scores.status === 'failed' && loaded.scores.status === 'ready') {
+                setAccountError(scores.message);
+            } else {
+                setState({ ...loaded, student, scores });
+            }
         } catch (err) {
             setAccountError(err instanceof Error ? err.message : 'Something went wrong.');
         } finally {
