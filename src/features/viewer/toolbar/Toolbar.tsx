@@ -380,11 +380,6 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
 
                     <div className="hidden lg:contents">
                         <div className={DIVIDER} />
-                        <span
-                            className={`mr-1.5 ${CAPTION} text-amber-700 ${tool === 'highlighter' ? '' : 'invisible'}`}
-                        >
-                            Marker
-                        </span>
                         {colorButtons(
                             `${touchTargets ? 'min-w-11' : 'min-w-[34px]'} ${colorsApply ? '' : DIMMED}`,
                             !colorsApply,
