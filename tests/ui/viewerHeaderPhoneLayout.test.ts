@@ -139,7 +139,7 @@ const measure = ({ size, steps }: { size: number; steps: number }): Layout => {
         }
     }
     return {
-        viewport: innerWidth,
+        viewport: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
         coarse: matchMedia('(pointer: coarse)').matches,
         boxes,
@@ -297,6 +297,38 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header on a phone, in Chromium'
             expect(result.misses.covered).toHaveLength(TOUCH.steps * TOUCH.steps);
             expect(overlaps(result.boxes)).toEqual(['Notes overlaps chip Riley']);
             expect(result.unmeasured).toEqual(['stray']);
+        } finally {
+            await page.close();
+        }
+    });
+
+    it('catches a control and a presence chip past the right edge of a 390px mobile viewport, and the page scrolling sideways', async () => {
+        const page = await browser!.newPage({ viewport: { width: 390, height: 300 }, hasTouch: true, isMobile: true });
+        try {
+            await page.setContent(`<!doctype html>
+                <html>
+                <head>
+                    <meta name="viewport" content="width=device-width">
+                    <style>
+                        body { margin: 0; }
+                        button { position: absolute; box-sizing: border-box; margin: 0; border: 0; padding: 0; }
+                    </style>
+                </head>
+                <body>
+                    <header data-measure-scope>
+                        <button data-measure="Share" style="left: 10px; top: 10px; width: 44px; height: 44px">S</button>
+                        <button data-measure="Export" style="left: 360px; top: 10px; width: 44px; height: 44px">E</button>
+                        <div aria-label="1 collaborators viewing">
+                            <button aria-label="Riley" data-measure="chip Riley" style="left: 464px; top: 10px; width: 80px; height: 44px">R</button>
+                        </div>
+                    </header>
+                </body>
+                </html>
+            `);
+            const result = await page.evaluate(measure, TOUCH);
+            expect(result.viewport).toBe(390);
+            expect(offscreen(result)).toEqual(['Export', 'chip Riley']);
+            expect(result.scrollWidth).toBeGreaterThan(result.viewport);
         } finally {
             await page.close();
         }
