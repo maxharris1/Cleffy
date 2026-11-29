@@ -89,6 +89,21 @@ describe('AgeScreen', () => {
         return onPass;
     };
 
+    it('sets Continue at 52px beside art on the split layout, and at the stock size in the centred column', () => {
+        render(
+            <MemoryRouter>
+                <AgeScreen purpose="register" onPass={vi.fn()} art={<p>art</p>} />
+            </MemoryRouter>,
+        );
+        expect(screen.getByRole('main')).toHaveClass('safe-split-pane');
+        expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('min-h-13', 'text-base');
+        cleanup();
+
+        renderScreen();
+        expect(screen.getByRole('main')).not.toHaveClass('safe-split-pane');
+        expect(screen.getByRole('button', { name: 'Continue' })).not.toHaveClass('min-h-13');
+    });
+
     it('asks for all three answers before checking anything', () => {
         const onPass = renderScreen();
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));

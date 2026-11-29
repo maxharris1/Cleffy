@@ -227,6 +227,11 @@ describe('logging in before confirming', () => {
         const resend = await screen.findByRole('button', { name: 'Send the email again' });
         await user.click(resend);
         await waitFor(() => expect(resendSignUpConfirmation).toHaveBeenCalledExactlyOnceWith(EMAIL, null));
+        expect(await screen.findByText(/Sent\. Open the newest email/)).toHaveClass(
+            'text-left',
+            'text-[15px]',
+            'text-ink-muted',
+        );
     });
 
     it('offers it for no other sign-in failure — it would be a hint about the address', async () => {

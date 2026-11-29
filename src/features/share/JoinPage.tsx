@@ -224,7 +224,7 @@ export const JoinPage = () => {
                         onToken={captcha.onToken}
                         onNeedsUser={captcha.onNeedsUser}
                     />
-                    <Button onClick={() => void joinAsGuest()} disabled={verifying} className="mt-4 w-full">
+                    <Button size="lg" onClick={() => void joinAsGuest()} disabled={verifying} className="mt-4 w-full">
                         {verifying ? 'Verifying…' : 'Join'}
                     </Button>
                     {captchaProblem ? <ErrorText className="mt-2.5">{captchaProblem}</ErrorText> : null}

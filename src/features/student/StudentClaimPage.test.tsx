@@ -77,6 +77,24 @@ describe('StudentClaimPage', () => {
         expect(screen.queryByText('Step 1 of 2')).not.toBeInTheDocument();
     });
 
+    it('sets the agreement note under the form at 15px in muted ink with accent links', async () => {
+        const user = userEvent.setup();
+        renderClaim();
+        await enterCode(user);
+
+        expect(screen.getByText(/By creating your account you agree/)).toHaveClass(
+            'text-left',
+            'text-[15px]',
+            'text-ink-muted',
+        );
+        for (const name of ['Terms of Service', 'Privacy Policy']) {
+            const link = screen.getByRole('link', { name });
+            expect(link).toHaveClass('text-accent');
+            expect(link).not.toHaveClass('text-sm');
+            expect(link).not.toHaveClass('text-xs');
+        }
+    });
+
     it('draws the sample setup card as decoration outside the tab order', () => {
         renderClaim();
 

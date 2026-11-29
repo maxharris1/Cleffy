@@ -62,6 +62,24 @@ describe('Auth pages', () => {
         expect(art).toHaveTextContent('Your teacher, your section and your own devices all open the same page.');
     });
 
+    it('sets the login lines under the form left-aligned at 15px and the submit at 52px', () => {
+        render(
+            <MemoryRouter initialEntries={['/login']}>
+                <Routes>
+                    <Route path="/login" element={<LoginPage />} />
+                </Routes>
+            </MemoryRouter>,
+        );
+        expect(screen.getByRole('button', { name: 'Log in' })).toHaveClass('min-h-13', 'text-base');
+        for (const text of [/No account yet\?/, /Here for a lesson\?/]) {
+            const line = screen.getByText(text).closest('p');
+            expect(line).toHaveClass('text-left', 'text-[15px]', 'text-ink-muted');
+            expect(line).not.toHaveClass('text-center');
+        }
+        expect(screen.getByText(/Here for a lesson\?/).closest('p')).toHaveClass('border-[#e3dfd3]');
+        expect(screen.getByRole('link', { name: 'Create one' })).not.toHaveClass('text-sm');
+    });
+
     it('honors next=/library after a successful sign-in', async () => {
         signInWithPassword.mockResolvedValue(undefined);
         const user = userEvent.setup();
@@ -158,6 +176,21 @@ describe('Auth pages', () => {
         expect(screen.getByText(/By creating an account you agree to the/)).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms');
         expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
+        const line = screen.getByRole('link', { name: 'Log in' }).closest('p');
+        expect(line).toHaveClass('text-left', 'text-[15px]');
+        expect(line).not.toHaveClass('text-center');
+        expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass('min-h-13');
+        expect(screen.getByText(/By creating an account you agree/)).toHaveClass(
+            'text-left',
+            'text-[15px]',
+            'text-ink-muted',
+        );
+        for (const name of ['Terms of Service', 'Privacy Policy']) {
+            const link = screen.getByRole('link', { name });
+            expect(link).toHaveClass('text-accent');
+            expect(link).not.toHaveClass('text-sm');
+            expect(link).not.toHaveClass('text-xs');
+        }
     });
 
     it('holds a new password to the account policy before calling sign-up', async () => {
@@ -235,6 +268,8 @@ describe('ForgotPasswordPage', () => {
         await submit();
         expect(await screen.findByText(NEUTRAL)).toBeInTheDocument();
         expect(requestPasswordReset).toHaveBeenCalledWith('ana@x.test', null);
+        expect(screen.getByText(/Check your spam folder/)).toHaveClass('text-left', 'text-[15px]');
+        expect(screen.getByRole('link', { name: /log in/i }).closest('p')).toHaveClass('text-left', 'text-[15px]');
     });
 
     it('answers an error only an existing account can cause exactly like a success', async () => {

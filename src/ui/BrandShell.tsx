@@ -14,7 +14,18 @@ interface SplitBrandShellProps extends BrandShellProps {
     art: ReactNode;
     aboveTitle?: ReactNode;
     footer?: ReactNode;
+    titleKind?: TitleKind;
 }
+
+/** heading: a short name ("Log in"). sentence: a full-sentence title, set smaller. */
+type TitleKind = 'heading' | 'sentence';
+
+/* The column wraps with overflow-wrap:anywhere, which splits inside ordinary
+   words of a long sentence; break-word only splits a word wider than the column. */
+const SPLIT_TITLE_CLASSES: Record<TitleKind, string> = {
+    heading: 'text-[44px] leading-[1.02] tracking-[-0.02em] text-balance sm:text-[60px]',
+    sentence: 'text-[28px] leading-[1.12] tracking-[-0.01em] text-pretty [overflow-wrap:break-word] sm:text-[36px]',
+};
 
 const BRAND_CLASS = 'landing-brand font-display text-3xl font-semibold leading-none';
 
@@ -32,7 +43,15 @@ const BrandFrame = ({ brand, title, subtitle, children }: BrandShellProps & { br
     </main>
 );
 
-export const SplitBrandShell = ({ title, subtitle, children, art, aboveTitle, footer }: SplitBrandShellProps) => (
+export const SplitBrandShell = ({
+    title,
+    subtitle,
+    children,
+    art,
+    aboveTitle,
+    footer,
+    titleKind = 'heading',
+}: SplitBrandShellProps) => (
     <div className="paper-page flex min-h-full">
         <main className="safe-split-pane flex min-w-0 flex-1 flex-col lg:flex-[1_1_420px]">
             <div>
@@ -45,7 +64,7 @@ export const SplitBrandShell = ({ title, subtitle, children, art, aboveTitle, fo
             </div>
             <div className="brand-enter mx-auto my-auto w-full max-w-[400px] min-w-0 py-10 [overflow-wrap:anywhere] lg:mx-0">
                 {aboveTitle}
-                <h1 className="display-opsz font-display text-[44px] leading-[1.02] font-semibold tracking-[-0.02em] text-balance text-ink sm:text-[60px]">
+                <h1 className={`display-opsz font-display font-semibold text-ink ${SPLIT_TITLE_CLASSES[titleKind]}`}>
                     {title}
                 </h1>
                 {subtitle ? (

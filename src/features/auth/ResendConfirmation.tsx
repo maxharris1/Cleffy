@@ -5,6 +5,7 @@ import { resendSignUpConfirmation } from '@/features/auth/session';
 import { TurnstileField } from '@/features/auth/TurnstileField';
 import { useTurnstileToken } from '@/features/auth/useTurnstileToken';
 import { Button } from '@/ui/Button';
+import { formNoteClassName } from '@/ui/classNames';
 import { ErrorText } from '@/ui/ErrorText';
 
 /**
@@ -49,7 +50,7 @@ export const ResendConfirmation = ({ email, className = '' }: { email: string; c
 
     if (state === 'sent') {
         return (
-            <p role="status" className={`text-sm text-stone-600${className ? ` ${className}` : ''}`}>
+            <p role="status" className={`${formNoteClassName}${className ? ` ${className}` : ''}`}>
                 Sent. Open the newest email we’ve sent you — check your spam folder if it isn’t there.
             </p>
         );

@@ -164,7 +164,7 @@ export const AgeScreen = ({ purpose, onPass, footer, art }: AgeScreenProps) => {
                 </fieldset>
 
                 {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
-                <Button type="submit" className="mt-6 w-full">
+                <Button type="submit" size={art ? 'lg' : 'md'} className="mt-6 w-full">
                     Continue
                 </Button>
                 <p className="mt-3 text-xs leading-relaxed text-stone-600">

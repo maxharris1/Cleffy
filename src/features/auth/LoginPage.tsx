@@ -11,7 +11,7 @@ import { CancelSubscriptionLink } from '@/features/billing/CancelSubscriptionLin
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { SplitBrandShell } from '@/ui/BrandShell';
-import { linkClassName } from '@/ui/classNames';
+import { formNoteClassName, formNoteLinkClassName, linkClassName } from '@/ui/classNames';
 
 export const LoginPage = () => (
     <RequireGuest>
@@ -72,15 +72,15 @@ const LoginForm = () => {
                         {unconfirmed ? (
                             <ResendConfirmation key={unconfirmed} email={unconfirmed} className="mt-4" />
                         ) : null}
-                        <p className="mt-6 text-center text-sm text-stone-600">
+                        <p className={`mt-6 ${formNoteClassName}`}>
                             No account yet?{' '}
-                            <Link to="/register" className={linkClassName}>
+                            <Link to="/register" className={formNoteLinkClassName}>
                                 Create one
                             </Link>
                         </p>
-                        <p className="mt-4 border-t border-[#e3dfd3] pt-[18px] text-center text-sm text-stone-600">
+                        <p className={`mt-4 border-t border-[#e3dfd3] pt-[18px] ${formNoteClassName}`}>
                             Here for a lesson?{' '}
-                            <Link to="/student" className={linkClassName}>
+                            <Link to="/student" className={formNoteLinkClassName}>
                                 Student sign in
                             </Link>
                         </p>

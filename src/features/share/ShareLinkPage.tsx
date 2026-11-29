@@ -304,7 +304,7 @@ export const JoinCard = ({
                         onNeedsUser={captcha.onNeedsUser}
                     />
                     {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
-                    <Button onClick={() => void join(true)} disabled={verifying} className="mt-4 w-full">
+                    <Button size="lg" onClick={() => void join(true)} disabled={verifying} className="mt-4 w-full">
                         {verifying ? 'Verifying…' : 'Continue'}
                     </Button>
                     <Button

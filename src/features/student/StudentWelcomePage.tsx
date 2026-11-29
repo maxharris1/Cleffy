@@ -7,7 +7,7 @@ import { updatePassword, useSession, userTypeOf } from '@/features/auth/session'
 import { StudentSignInArt } from '@/features/student/StudentSignInArt';
 import { getSupabase } from '@/lib/supabase';
 import { BrandLoading, SplitBrandShell } from '@/ui/BrandShell';
-import { linkClassName } from '@/ui/classNames';
+import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 /** Whether the account we are signed in as still has a password to choose. */
 type InviteState = 'checking' | 'unclaimed' | 'spent';
@@ -127,8 +127,8 @@ const DeadLink = () => (
         title="This link no longer works"
         subtitle="That link has expired or was already used — ask your teacher to send a new one."
     >
-        <p className="text-center text-sm text-stone-600">
-            <Link to="/student" className={linkClassName}>
+        <p className={formNoteClassName}>
+            <Link to="/student" className={formNoteLinkClassName}>
                 Go to sign in
             </Link>
         </p>
