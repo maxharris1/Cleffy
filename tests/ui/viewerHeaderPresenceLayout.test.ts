@@ -20,6 +20,9 @@ interface Layout {
     header: number;
     shareOnTitleRow: boolean;
     shareGapRight: number;
+    shareOnFirstRow: boolean;
+    navRows: number;
+    actions: string[];
     chips: string[];
 }
 
@@ -56,14 +59,22 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
         await server?.close();
     });
 
-    const layout = async (width: number, names: string[], options: { touch?: boolean; source?: boolean } = {}) => {
+    const layout = async (
+        width: number,
+        names: string[],
+        options: { touch?: boolean; source?: boolean; optional?: boolean } = {},
+    ) => {
         const page = await browser!.newPage({
             viewport: { width, height: 900 },
             hasTouch: options.touch,
             isMobile: options.touch,
         });
         try {
-            const query = new URLSearchParams({ count: String(names.length), source: options.source ? '1' : '0' });
+            const query = new URLSearchParams({
+                count: String(names.length),
+                source: options.source ? '1' : '0',
+                optional: options.optional ? '1' : '0',
+            });
             names.forEach((name) => query.append('name', name));
             await page.goto(`${server!.resolvedUrls!.local[0]}tests/ui/fixtures/viewerHeader.html?${query}`);
             await page.getByRole('button', { name: 'Share' }).waitFor();
@@ -75,10 +86,24 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
                     [...document.querySelectorAll('header button')].find((b) => b.textContent === 'Share')!,
                 );
                 const group = document.querySelector('[aria-label$="collaborators viewing"]');
+                const firstChip = box(group!.querySelector('button')!);
+                const firstRow = firstChip.top < title.top ? firstChip : title;
+                const shareCenter = (share.top + share.bottom) / 2;
+                const rowCenters = [...document.querySelectorAll('header nav > *')]
+                    .map(box)
+                    .filter((r) => r.width > 0 && r.height > 0)
+                    .map((r) => (r.top + r.bottom) / 2)
+                    .sort((a, b) => a - b)
+                    .filter((center, i, all) => i === 0 || center - all[i - 1]! > 12);
                 return {
                     header: Math.round(box(document.querySelector('header')!).height),
                     shareOnTitleRow: share.top < title.bottom && share.bottom > title.top,
                     shareGapRight: Math.round(innerWidth - share.right),
+                    shareOnFirstRow: shareCenter >= firstRow.top && shareCenter <= firstRow.bottom,
+                    navRows: rowCenters.length,
+                    actions: [...document.querySelectorAll('header button')]
+                        .filter((b) => b.getBoundingClientRect().width > 0)
+                        .map((b) => b.getAttribute('aria-label') ?? b.textContent ?? ''),
                     chips: group ? [...group.querySelectorAll('button')].map((b) => b.textContent ?? '') : [],
                 };
             });
@@ -104,16 +129,16 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
             [true, false],
             [true, true],
         ])(
-            'keeps Share at the right end of the title row with 1, 3, 4 or 16 people (Source shown: %s, touch: %s)',
+            'keeps Share at the right end of the first row with 1, 3, 4 or 16 people (Source shown: %s, touch: %s)',
             async (source, touch) => {
                 for (const count of [1, 3, 4, 16]) {
-                    const { shareOnTitleRow, shareGapRight } = await layout(width, roster(WIDE_CAPS, count), {
+                    const { shareOnFirstRow, shareGapRight } = await layout(width, roster(WIDE_CAPS, count), {
                         source,
                         touch,
                     });
-                    expect({ count, shareOnTitleRow, shareGapRight }).toEqual({
+                    expect({ count, shareOnFirstRow, shareGapRight }).toEqual({
                         count,
-                        shareOnTitleRow: true,
+                        shareOnFirstRow: true,
                         shareGapRight: expect.toSatisfy((gap: number) => gap <= 24, 'at the right edge'),
                     });
                 }
@@ -132,15 +157,43 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
     ])(
         'keeps the header at 1024px to two rows at most, with Share at the right of the first, with %i people (touch: %s)',
         async (count, touch) => {
-            const { header, shareOnTitleRow, shareGapRight, chips } = await layout(1024, roster(WIDE_CAPS, count), {
-                touch,
-            });
-            expect(chips).toHaveLength(Math.min(count, 4));
-            expect({ header, shareOnTitleRow, shareGapRight }).toEqual({
+            const { header, navRows, shareOnFirstRow, shareGapRight, chips } = await layout(
+                1024,
+                roster(WIDE_CAPS, count),
+                { source: true, touch },
+            );
+            expect(chips).toHaveLength(Math.min(count, 3));
+            expect({ header, navRows, shareOnFirstRow, shareGapRight }).toEqual({
                 header: expect.toSatisfy((h: number) => h <= 110, '<= 110px'),
-                shareOnTitleRow: true,
+                navRows: expect.toSatisfy((rows: number) => rows <= 2, '<= 2 rows'),
+                shareOnFirstRow: true,
                 shareGapRight: expect.toSatisfy((gap: number) => gap <= 24, 'at the right edge'),
             });
+        },
+        30_000,
+    );
+
+    it.each([
+        ['a mouse', false],
+        ['touch', true],
+    ])(
+        'keeps the header at 1024px to two rows with every action, with 16 people, link viewers, Play-along and Not syncing, by %s',
+        async (_pointer, touch) => {
+            const names = roster(WIDE_CAPS, 16);
+            const desktop = await layout(1440, names, { source: true, optional: true, touch });
+            const { header, navRows, shareOnFirstRow, actions } = await layout(1024, names, {
+                source: true,
+                optional: true,
+                touch,
+            });
+            expect({ header, navRows, shareOnFirstRow }).toEqual({
+                header: expect.toSatisfy((h: number) => h <= 110, '<= 110px'),
+                navRows: expect.toSatisfy((rows: number) => rows <= 2, '<= 2 rows'),
+                shareOnFirstRow: true,
+            });
+            const action = (name: string) => !/collaborators|, on page/.test(name);
+            expect(actions.filter(action)).toEqual(desktop.actions.filter(action));
+            expect(actions).toEqual(expect.arrayContaining(['Play-along', 'Notes', 'Source', 'Export', 'Share']));
         },
         30_000,
     );

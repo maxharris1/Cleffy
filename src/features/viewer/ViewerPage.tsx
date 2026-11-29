@@ -32,6 +32,7 @@ import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/use
 import { signOutEndedStudent } from '@/features/student/endedSignIn';
 import { fetchAccountDeleted, fetchSignInStillValid } from '@/features/student/studentApi';
 import { LessonHistoryButton } from '@/features/viewer/history/LessonHistoryButton';
+import { PlayAlongButton } from '@/features/viewer/PlayAlongButton';
 import { LinkViewerCount, PresenceBar } from '@/features/viewer/presence/PresenceBar';
 import { usePresenceMembers } from '@/features/viewer/presence/usePresenceMembers';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
@@ -64,7 +65,6 @@ import { LoadingText } from '@/ui/Loading';
 import { ACTIVE_LABEL_ONLY, SwapLabel } from '@/ui/SwapLabel';
 import { buttonClassName, linkClassName } from '@/ui/classNames';
 import { INK_TEXT_ACTION } from '@/ui/onInk';
-import { MusicIcon } from '@/ui/icons';
 
 /**
  * Play-along's transport loads on first open, and only in a build that ships
@@ -1023,33 +1023,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     Notes
                 </button>
                 {playAlongEnabled && analysisState.kind !== 'unavailable' ? (
-                    <button
-                        type="button"
-                        title={
-                            playAlongOpen
-                                ? 'Hide the play-along panel'
-                                : 'Play-along — listen to the score, or generate it'
-                        }
-                        aria-label="Play-along"
-                        aria-expanded={playAlongOpen}
-                        aria-controls="play-along-bar"
-                        onClick={togglePlayAlong}
-                        className={buttonClassName(
-                            'inkGhost',
-                            'sm',
-                            `relative aria-expanded:bg-paper/10 aria-expanded:text-paper ${INK_TEXT_ACTION}`,
-                        )}
-                    >
-                        <MusicIcon size={16} />
-                        <span className="hidden sm:inline">Play-along</span>
-                        {analysisInFlight ? (
-                            <span
-                                aria-hidden="true"
-                                title="Analyzing score…"
-                                className="absolute -right-0.5 -top-0.5 h-2 w-2 animate-pulse rounded-full bg-accent"
-                            />
-                        ) : null}
-                    </button>
+                    <PlayAlongButton open={playAlongOpen} analyzing={analysisInFlight} onToggle={togglePlayAlong} />
                 ) : null}
                 {/* IMSLP source, license and credits — for everyone on the score (CC-BY). */}
                 <ScoreSourceButton doc={state.doc} />
