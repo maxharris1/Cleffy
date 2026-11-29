@@ -114,19 +114,12 @@ export const linkClassName =
     'relative text-sm text-accent underline decoration-accent/30 underline-offset-2 transition-colors hover:text-accent-hover hover:decoration-accent/60 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3.5';
 
 /**
- * white: the stock dropdown. paper: a menu over the score, as the viewer's
- * dialogs are: paper, rounded 18px, its rows inset 8px and rounded to match.
- * dialog-paper keeps small grey text at AA on paper.
+ * The dropdown popup, on paper as the viewer's dialogs are: rounded 18px, its
+ * rows inset 8px and rounded to match. dialog-paper keeps small grey text at
+ * AA on paper.
  */
-export type MenuSurface = 'white' | 'paper';
-
-const MENU_POPUP_SURFACE_CLASSES: Record<MenuSurface, string> = {
-    white: 'rounded-xl border border-stone-200 bg-white py-1 shadow-lg',
-    paper: 'dialog-paper rounded-[18px] bg-paper p-2 shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_30px_60px_-24px_rgba(28,25,23,0.55)] [&_[role^=menuitem]]:rounded-xl',
-};
-
-export const menuPopupClassName = (surface: MenuSurface, extra = ''): string =>
-    `ui-menu-pop outline-none ${MENU_POPUP_SURFACE_CLASSES[surface]}${extra ? ` ${extra}` : ''}`;
+export const menuPopupClassName = (extra = ''): string =>
+    `ui-menu-pop outline-none dialog-paper rounded-[18px] bg-paper p-2 shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_30px_60px_-24px_rgba(28,25,23,0.55)] [&_[role^=menuitem]]:rounded-xl${extra ? ` ${extra}` : ''}`;
 
 /** One row: 44px tall on touch, highlighted by pointer or keyboard alike. */
 export const menuItemClassName = (danger = false, extra = ''): string =>

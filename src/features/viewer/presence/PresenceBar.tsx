@@ -79,7 +79,7 @@ export const PresenceBar = ({ peers, selfUserId, labelOf = (peer) => peer.name }
                     <Popover.Portal>
                         <Popover.Positioner side="bottom" sideOffset={6} collisionPadding={8} className="z-50">
                             <Popover.Popup
-                                className={menuPopupClassName('paper', 'max-h-[min(24rem,70dvh)] w-64 overflow-y-auto')}
+                                className={menuPopupClassName('max-h-[min(24rem,70dvh)] w-64 overflow-y-auto')}
                             >
                                 <ul aria-label={restLabel}>
                                     {rest.map(({ peer, who }) => (

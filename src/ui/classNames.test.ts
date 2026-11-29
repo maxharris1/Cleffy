@@ -87,13 +87,9 @@ describe('chipRowClassName', () => {
 });
 
 describe('menuPopupClassName', () => {
-    it('paper is the dialog paper, not a white card', () => {
-        const c = classes(menuPopupClassName('paper'));
+    it('is the dialog paper, not a white card', () => {
+        const c = classes(menuPopupClassName());
         expect(c).toEqual(expect.arrayContaining(['bg-paper', 'dialog-paper', 'rounded-[18px]']));
         expect(c).not.toContain('bg-white');
-    });
-
-    it('white stays the stock dropdown', () => {
-        expect(classes(menuPopupClassName('white'))).toEqual(expect.arrayContaining(['bg-white', 'rounded-xl']));
     });
 });

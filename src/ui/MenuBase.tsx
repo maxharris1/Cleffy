@@ -40,7 +40,6 @@ export const MenuBase = ({
     disabled = false,
     menuLabel,
     popupClassName = 'w-48',
-    surface = 'white',
     side = 'bottom',
     open,
     onOpenChange,
@@ -86,7 +85,6 @@ export const MenuBase = ({
                     <BaseMenu.Popup
                         aria-label={menuLabel}
                         className={menuPopupClassName(
-                            surface,
                             `max-h-[var(--available-height)] overflow-y-auto overscroll-contain ${popupClassName}`,
                         )}
                     >
