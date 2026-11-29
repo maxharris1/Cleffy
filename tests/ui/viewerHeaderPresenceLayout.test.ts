@@ -122,7 +122,7 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
         30_000,
     );
 
-    describe.each([768, 834, 1023, 1024, 1180, 1279])('at %ipx', (width) => {
+    describe.each([768, 834, 1023, 1024, 1180, 1279, 1280, 1366, 1439])('at %ipx', (width) => {
         it.each([
             [false, false],
             [false, true],
@@ -138,6 +138,29 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
                     });
                     expect({ count, shareOnFirstRow, shareGapRight }).toEqual({
                         count,
+                        shareOnFirstRow: true,
+                        shareGapRight: expect.toSatisfy((gap: number) => gap <= 24, 'at the right edge'),
+                    });
+                }
+            },
+            60_000,
+        );
+    });
+
+    describe.each([1280, 1366, 1439])('at %ipx', (width) => {
+        it.each([false, true])(
+            'keeps the header to two rows at most, no taller than 110px, with 1, 3, 4 or 16 people (Source shown: %s)',
+            async (source) => {
+                for (const count of [1, 3, 4, 16]) {
+                    const { header, navRows, shareOnFirstRow, shareGapRight } = await layout(
+                        width,
+                        roster(WIDE_CAPS, count),
+                        { source },
+                    );
+                    expect({ count, header, navRows, shareOnFirstRow, shareGapRight }).toEqual({
+                        count,
+                        header: expect.toSatisfy((h: number) => h <= 110, '<= 110px'),
+                        navRows: expect.toSatisfy((rows: number) => rows <= 2, '<= 2 rows'),
                         shareOnFirstRow: true,
                         shareGapRight: expect.toSatisfy((gap: number) => gap <= 24, 'at the right edge'),
                     });
