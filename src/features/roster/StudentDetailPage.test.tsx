@@ -470,6 +470,66 @@ describe('StudentDetailPage', () => {
         await getDb().rosterCache.clear();
     });
 
+    it('keeps a reset student’s refreshed row when the score read after it fails', async () => {
+        const claimed = student('s1', 'Leo Martin', { claimed_at: '2026-08-15T12:00:00Z' });
+        const other = student('s2', 'Zoe Park', { claimed_at: '2026-08-03T12:00:00Z' });
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [claimed, other],
+            assignmentCounts: [
+                ['s1-user', 2],
+                ['s2-user', 4],
+            ],
+            cachedAt: '2026-08-01T00:00:00Z',
+        });
+        await getDb().rosterCache.put({
+            userId: 'teacher-2',
+            students: [student('t2', 'Ada Cole', { teacher_id: 'teacher-2', claimed_at: '2026-08-04T12:00:00Z' })],
+            assignmentCounts: [['t2-user', 1]],
+            cachedAt: '2026-08-01T00:00:00Z',
+        });
+        listRoster.mockResolvedValue([claimed, other]);
+        resetStudentAccess.mockImplementation(async () => {
+            listRoster.mockResolvedValue([{ ...claimed, claimed_at: null }, other]);
+            listAssignmentsForStudent.mockRejectedValue(new Error('score list unavailable'));
+            return { loginCode: 'ABCD-EFGH', username: null };
+        });
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Reset access…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog')).getByRole('button', { name: /New code|Reset/ }),
+        );
+        const card = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(card).getByRole('button', { name: 'Done' }));
+
+        expect(await screen.findByText('score list unavailable')).toBeInTheDocument();
+        expect(await (await section('Sign-in and details')).findByText('Not yet')).toBeInTheDocument();
+        const cached = await getDb().rosterCache.get('teacher-1');
+        expect(cached?.students.map((row) => [row.id, row.claimed_at])).toEqual([
+            ['s1', null],
+            ['s2', '2026-08-03T12:00:00Z'],
+        ]);
+        expect(new Map(cached?.assignmentCounts)).toEqual(
+            new Map([
+                ['s1-user', 2],
+                ['s2-user', 4],
+            ]),
+        );
+        const otherTeacher = await getDb().rosterCache.get('teacher-2');
+        expect(otherTeacher?.students.map((row) => [row.id, row.claimed_at])).toEqual([['t2', '2026-08-04T12:00:00Z']]);
+        expect(otherTeacher?.assignmentCounts).toEqual([['t2-user', 1]]);
+        cleanup();
+
+        listRoster.mockRejectedValue(new Error('Could not load your roster: offline'));
+        listAssignmentsForStudents.mockRejectedValue(new Error('offline'));
+        renderRoster();
+
+        expect(await screen.findByText('2 students · 1 still to set up')).toBeInTheDocument();
+        await getDb().rosterCache.clear();
+    });
+
     it('keeps active students ahead of archived ones in the roster snapshot after an archive', async () => {
         await getDb().rosterCache.put({
             userId: 'teacher-1',

@@ -128,16 +128,17 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
     delete: deletePromptFor,
 };
 
-const loadStudent = async (studentId: string): Promise<Loaded | null> => {
-    const student = await findRosterStudent(studentId);
-    if (!student) {
-        return null;
-    }
+const loadScores = async (student: ManagedStudentRow): Promise<Loaded> => {
     const assignments = await listAssignmentsForStudent(student.student_user_id);
     const thumbs = await documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
         () => new Map<string, ThumbRevs>(),
     );
     return { status: 'ready', student, assignments, thumbs };
+};
+
+const loadStudent = async (studentId: string): Promise<Loaded | null> => {
+    const student = await findRosterStudent(studentId);
+    return student ? loadScores(student) : null;
 };
 
 export const StudentDetailPage = () => {
@@ -275,9 +276,15 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             return;
         }
         try {
-            const loaded = await loadStudent(studentId);
-            setState(loaded ?? { status: 'missing' });
-            await persistRosterStudent(userId, target.id, loaded?.student ?? null);
+            const student = await findRosterStudent(studentId);
+            if (!student) {
+                setState({ status: 'missing' });
+                await persistRosterStudent(userId, target.id, null);
+                return;
+            }
+            setState({ ...state, student });
+            await persistRosterStudent(userId, target.id, student);
+            setState(await loadScores(student));
         } catch (err) {
             setAccountError(err instanceof Error ? err.message : 'Something went wrong.');
         } finally {
