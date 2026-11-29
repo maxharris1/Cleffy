@@ -19,6 +19,7 @@ const roster = (lead: string[], count: number) => [...lead, ...ENSEMBLE].slice(0
 interface Layout {
     header: number;
     shareOnTitleRow: boolean;
+    shareGapRight: number;
     chips: string[];
 }
 
@@ -77,6 +78,7 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
                 return {
                     header: Math.round(box(document.querySelector('header')!).height),
                     shareOnTitleRow: share.top < title.bottom && share.bottom > title.top,
+                    shareGapRight: Math.round(innerWidth - share.right),
                     chips: group ? [...group.querySelectorAll('button')].map((b) => b.textContent ?? '') : [],
                 };
             });
@@ -91,6 +93,54 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
             const { header, shareOnTitleRow, chips } = await layout(1440, roster(WIDE_CAPS, count), { source: true });
             expect(chips).toHaveLength(Math.min(count, 4));
             expect({ header, shareOnTitleRow }).toEqual({ header: 64, shareOnTitleRow: true });
+        },
+        30_000,
+    );
+
+    describe.each([768, 834, 1023, 1024, 1180, 1279])('at %ipx', (width) => {
+        it.each([
+            [false, false],
+            [false, true],
+            [true, false],
+            [true, true],
+        ])(
+            'keeps Share at the right end of the title row with 1, 3, 4 or 16 people (Source shown: %s, touch: %s)',
+            async (source, touch) => {
+                for (const count of [1, 3, 4, 16]) {
+                    const { shareOnTitleRow, shareGapRight } = await layout(width, roster(WIDE_CAPS, count), {
+                        source,
+                        touch,
+                    });
+                    expect({ count, shareOnTitleRow, shareGapRight }).toEqual({
+                        count,
+                        shareOnTitleRow: true,
+                        shareGapRight: expect.toSatisfy((gap: number) => gap <= 24, 'at the right edge'),
+                    });
+                }
+            },
+            60_000,
+        );
+    });
+
+    it.each([
+        [1, false],
+        [4, false],
+        [16, false],
+        [1, true],
+        [4, true],
+        [16, true],
+    ])(
+        'keeps the header at 1024px to two rows at most, with Share at the right of the first, with %i people (touch: %s)',
+        async (count, touch) => {
+            const { header, shareOnTitleRow, shareGapRight, chips } = await layout(1024, roster(WIDE_CAPS, count), {
+                touch,
+            });
+            expect(chips).toHaveLength(Math.min(count, 4));
+            expect({ header, shareOnTitleRow, shareGapRight }).toEqual({
+                header: expect.toSatisfy((h: number) => h <= 110, '<= 110px'),
+                shareOnTitleRow: true,
+                shareGapRight: expect.toSatisfy((gap: number) => gap <= 24, 'at the right edge'),
+            });
         },
         30_000,
     );

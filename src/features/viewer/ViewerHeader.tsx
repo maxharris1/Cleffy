@@ -34,7 +34,9 @@ const ScoreTitle = ({ title }: { title: string }) => {
  *
  * The action cluster wraps, and below lg it takes its own row, so Share / Export
  * / Notes stay on-screen on a phone or a ~768px tablet. A single nowrap row at
- * md clipped the title to unreadable crumbs beside the actions.
+ * md clipped the title to unreadable crumbs beside the actions. From lg to xl
+ * the row never wraps: the cluster wraps inside it, so a crowd cannot push
+ * Share onto a row of its own at the far left.
  */
 export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: ViewerHeaderProps) => {
     const [titleOpen, setTitleOpen] = useState(false);
@@ -42,7 +44,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: Vi
     return (
         <header className="chrome-ink bg-ink pb-1.5 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] pt-[max(0.25rem,var(--safe-top))] text-paper sm:pl-[max(1rem,var(--safe-left))] sm:pr-[max(1rem,var(--safe-right))] sm:pt-[max(0.375rem,var(--safe-top))]">
             <OnInkContext.Provider value>
-                <div className="flex min-h-[3.25rem] flex-wrap items-center gap-x-4 gap-y-0.5">
+                <div className="flex min-h-[3.25rem] flex-wrap items-center gap-x-4 gap-y-0.5 lg:max-xl:flex-nowrap">
                     <div className="flex min-w-[12rem] flex-1 items-center gap-0.5 sm:gap-1.5">
                         <Link
                             to={backTo}
