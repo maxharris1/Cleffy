@@ -10,6 +10,7 @@ export interface EffectiveBox {
     paddingBottom: number;
     height: number;
     minWidth: number;
+    marginRight: number;
     hit44: boolean;
     hit44y: boolean;
     /** How far a ::before target reaches past the top and bottom edges. */
@@ -76,6 +77,7 @@ const UTILITIES: readonly [RegExp, (value: string) => Partial<EffectiveBox>][] =
     [/^pb-(.+)$/, (v) => ({ paddingBottom: spacingPx(v) })],
     [/^h-(.+)$/, (v) => ({ height: spacingPx(v) })],
     [/^min-w-(.+)$/, (v) => ({ minWidth: spacingPx(v) })],
+    [/^mr-(.+)$/, (v) => ({ marginRight: spacingPx(v) })],
     [/^(hit-44)$/, () => ({ hit44: true })],
     [/^(hit-44-y)$/, () => ({ hit44y: true })],
     [/^before:-inset-y-(.+)$/, (v) => ({ overhangY: spacingPx(v) })],
@@ -105,6 +107,7 @@ export const effectiveBox = (el: HTMLElement): EffectiveBox => {
         paddingBottom: 0,
         height: 0,
         minWidth: 0,
+        marginRight: 0,
         hit44: false,
         hit44y: false,
         overhangY: 0,
