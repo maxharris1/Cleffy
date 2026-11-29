@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -62,6 +62,14 @@ const rosterAssignment = (documentId: string, documentTitle: string, studentUser
     documentTitle,
 });
 
+const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+        resolve = res;
+    });
+    return { promise, resolve };
+};
+
 const openPricing = vi.fn();
 
 const outletContext: LibraryOutletContext = {
@@ -78,19 +86,20 @@ const outletContext: LibraryOutletContext = {
     openPricing,
 };
 
-const ContextFrame = () => <Outlet context={outletContext} />;
+const ContextFrame = () => <Outlet context={{ ...outletContext }} />;
 
-const renderRoster = () =>
-    render(
-        <MemoryRouter initialEntries={['/students']}>
-            <Routes>
-                <Route element={<ContextFrame />}>
-                    <Route path="/students" element={<RosterPage />} />
-                    <Route path="/students/:studentId" element={<p>Student page</p>} />
-                </Route>
-            </Routes>
-        </MemoryRouter>,
-    );
+const rosterRoutes = () => (
+    <MemoryRouter initialEntries={['/students']}>
+        <Routes>
+            <Route element={<ContextFrame />}>
+                <Route path="/students" element={<RosterPage />} />
+                <Route path="/students/:studentId" element={<p>Student page</p>} />
+            </Route>
+        </Routes>
+    </MemoryRouter>
+);
+
+const renderRoster = () => render(rosterRoutes());
 
 /** The age attestation, as the add form and the restore dialog both ask it. */
 const attest = async (user: ReturnType<typeof userEvent.setup>, scope: HTMLElement = document.body) => {
@@ -105,6 +114,16 @@ const openAdd = async (user: ReturnType<typeof userEvent.setup>) => {
 };
 
 const ATTESTED = { country: 'DE', countryName: 'Germany', attested: true };
+
+const fillValidAdd = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name: string) => {
+    await user.type(within(dialog).getByLabelText('Student name'), name);
+    await attest(user, dialog);
+};
+
+const codeResult = (displayName: string) => ({
+    student: { id: 's1', studentUserId: 's1-user', displayName },
+    loginCode: 'ABCD-EFGH-JKMN',
+});
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -348,6 +367,106 @@ describe('RosterPage', () => {
 
         expect(await within(dialog).findByText('Could not reach the server.')).toBeInTheDocument();
         expect(within(dialog).getByLabelText('Student name')).toHaveValue('Ada Lovelace');
+    });
+
+    it('keeps an add exclusive until the server answers, however the dialog is dismissed', async () => {
+        const user = userEvent.setup();
+        const pending = deferred<ReturnType<typeof codeResult>>();
+        provisionStudent.mockReturnValue(pending.promise);
+        renderRoster();
+
+        const dialog = await openAdd(user);
+        await fillValidAdd(user, dialog, 'Ada Lovelace');
+        await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+        await user.keyboard('{Escape}');
+
+        const reopened = screen.queryByRole('dialog', { name: 'Add a student' }) ?? (await openAdd(user));
+        const nameField = within(reopened).getByLabelText('Student name');
+        if (!(nameField as HTMLInputElement).disabled) {
+            await user.clear(nameField);
+            await fillValidAdd(user, reopened, 'Bo Diddley');
+        }
+        await user.click(within(reopened).getByRole('button', { name: /Add student|Adding…/ }));
+
+        expect(provisionStudent).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            pending.resolve(codeResult('Ada Lovelace'));
+        });
+        expect(await screen.findByRole('dialog', { name: 'Setup card' })).toBeInTheDocument();
+    });
+
+    it('shows a failed roster refresh after an add on the page once the setup card is closed', async () => {
+        const user = userEvent.setup();
+        listRoster.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('Roster refresh failed'));
+        provisionStudent.mockResolvedValue(codeResult('Ada Lovelace'));
+        renderRoster();
+
+        const dialog = await openAdd(user);
+        await fillValidAdd(user, dialog, 'Ada Lovelace');
+        await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+        const card = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(card).getByRole('button', { name: 'Done' }));
+
+        expect(await screen.findByText('Roster refresh failed')).toBeInTheDocument();
+    });
+
+    it('takes an open add dialog away when a fresh entitlement drops students from the plan', async () => {
+        const user = userEvent.setup();
+        const { rerender } = renderRoster();
+
+        const dialog = await openAdd(user);
+        await user.type(within(dialog).getByLabelText('Student name'), 'Ada Lovelace');
+        outletContext.canManageStudents = false;
+        try {
+            rerender(rosterRoutes());
+            await waitFor(() => expect(screen.queryByLabelText('Student name')).not.toBeInTheDocument());
+        } finally {
+            outletContext.canManageStudents = true;
+        }
+    });
+
+    it('keeps an issued setup card up when a fresh entitlement drops students from the plan', async () => {
+        const user = userEvent.setup();
+        provisionStudent.mockResolvedValue(codeResult('Ada Lovelace'));
+        const { rerender } = renderRoster();
+
+        const dialog = await openAdd(user);
+        await fillValidAdd(user, dialog, 'Ada Lovelace');
+        await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+        await screen.findByRole('dialog', { name: 'Setup card' });
+        outletContext.canManageStudents = false;
+        try {
+            rerender(rosterRoutes());
+            expect(screen.getByRole('dialog', { name: 'Setup card' })).toHaveTextContent('ABCD-EFGH-JKMN');
+        } finally {
+            outletContext.canManageStudents = true;
+        }
+    });
+
+    it('keeps the chosen sign-in method and country for the next student, and asks for the rest again', async () => {
+        const user = userEvent.setup();
+        provisionStudent.mockResolvedValue({
+            student: { id: 's1', studentUserId: 's1-user', displayName: 'Ada Lovelace' },
+            invited: true,
+            studentEmail: 'ada@example.com',
+        });
+        renderRoster();
+
+        const dialog = await openAdd(user);
+        await user.type(within(dialog).getByLabelText('Student name'), 'Ada Lovelace');
+        await user.click(within(dialog).getByRole('radio', { name: /Email invite/ }));
+        await user.type(within(dialog).getByLabelText('Student email'), 'ada@example.com');
+        await attest(user, dialog);
+        await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+        const sent = await screen.findByRole('dialog', { name: 'Invite sent' });
+        await user.click(within(sent).getByRole('button', { name: 'Done' }));
+
+        const next = await openAdd(user);
+        expect(within(next).getByRole('radio', { name: /Email invite/ })).toBeChecked();
+        expect(within(next).getByLabelText('Student’s country')).toHaveValue('DE');
+        expect(within(next).getByLabelText('Student name')).toHaveValue('');
+        expect(within(next).getByLabelText('Student email')).toHaveValue('');
+        expect(within(next).getByRole('checkbox', { name: /at least 16 years old/ })).not.toBeChecked();
     });
 
     it('says who has not set up their account yet, and what everyone else types to sign in', async () => {

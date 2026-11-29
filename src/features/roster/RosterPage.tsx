@@ -114,8 +114,12 @@ export const RosterPage = () => {
     const [cachedCounts, setCachedCounts] = useState<Map<string, number> | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [limit, setLimit] = useState<LimitReachedError | null>(null);
+    const [actionError, setActionError] = useState<string | null>(null);
     const [adding, setAdding] = useState(false);
+    const [provisioning, setProvisioning] = useState(false);
+    const provisioningRef = useRef(false);
     const [lastAddCountry, setLastAddCountry] = useState('');
+    const [lastAddMethod, setLastAddMethod] = useState<SignInMethod>('code');
     const [codeCard, setCodeCard] = useState<CodeCard | null>(null);
     const [invitedEmail, setInvitedEmail] = useState<string | null>(null);
     const rosterGen = useRef(0);
@@ -182,14 +186,21 @@ export const RosterPage = () => {
     };
 
     /**
-     * Resolves true when the student exists and the dialog closes.
+     * Closes the dialog once the student exists. A refusal sets the typed notice
+     * and leaves the dialog open, so the name the teacher typed survives an
+     * upgrade; any other failure throws, for the dialog to show under its fields.
      *
-     * A refusal resolves false rather than throwing: the typed notice in the
-     * dialog is the whole message, and the name the teacher typed has to survive
-     * so that upgrading and pressing Add again costs them nothing.
+     * Exclusive until provisionStudent settles: the dialog cannot be dismissed
+     * meanwhile, and the ref holds even if the plan gate unmounts it.
      */
-    const addStudent = async (displayName: string, opts: ProvisionOptions): Promise<boolean> => {
+    const addStudent = async (displayName: string, opts: ProvisionOptions): Promise<void> => {
+        if (provisioningRef.current) {
+            return;
+        }
+        provisioningRef.current = true;
+        setProvisioning(true);
         setLimit(null);
+        setActionError(null);
         try {
             const result = await provisionStudent(displayName, opts);
             setAdding(false);
@@ -198,14 +209,20 @@ export const RosterPage = () => {
             } else {
                 setInvitedEmail(result.studentEmail);
             }
-            await reloadRoster();
-            return true;
         } catch (err) {
             if (isLimitReachedError(err)) {
                 setLimit(err);
-                return false;
+                return;
             }
             throw err;
+        } finally {
+            provisioningRef.current = false;
+            setProvisioning(false);
+        }
+        try {
+            await reloadRoster();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : 'Could not load your roster.');
         }
     };
 
@@ -238,6 +255,7 @@ export const RosterPage = () => {
             />
 
             {limit && !adding ? <LimitReachedNotice limit={limit} onUpgrade={openPricing} className="mb-6" /> : null}
+            {actionError ? <ErrorText className="mb-6">{actionError}</ErrorText> : null}
 
             {students === null ? (
                 <RosterSkeleton label="Loading your roster…" />
@@ -288,12 +306,15 @@ export const RosterPage = () => {
                 </section>
             )}
 
-            {adding ? (
+            {adding && canManageStudents ? (
                 <AddStudentDialog
                     limit={limit}
                     onUpgrade={openPricing}
                     country={lastAddCountry}
                     onCountryChange={setLastAddCountry}
+                    method={lastAddMethod}
+                    onMethodChange={setLastAddMethod}
+                    submitting={provisioning}
                     onAdd={addStudent}
                     onClose={() => setAdding(false)}
                 />
@@ -318,7 +339,9 @@ export const NoRosterOnPlan = ({ onSeePlans }: { onSeePlans: () => void }) => (
     </EmptyState>
 );
 
-const SIGN_IN_METHODS: ReadonlyArray<{ value: 'code' | 'email'; label: string; hint: string }> = [
+type SignInMethod = 'code' | 'email';
+
+const SIGN_IN_METHODS: ReadonlyArray<{ value: SignInMethod; label: string; hint: string }> = [
     { value: 'code', label: 'Setup code', hint: 'No email needed — a printed card they set up once' },
     { value: 'email', label: 'Email invite', hint: 'They’ll get a link to set their password' },
 ];
@@ -326,16 +349,18 @@ const SIGN_IN_METHODS: ReadonlyArray<{ value: 'code' | 'email'; label: string; h
 /**
  * Adds one student.
  *
- * Owns its own fields so a refused add can keep them: `onAdd` resolving false
- * means the plan is full and the typed name is still wanted, resolving true
- * means the student exists and the page closes this dialog, and throwing means
- * something went wrong that belongs under these fields.
+ * Owns the fields that describe this student, so a refused add keeps them and
+ * the next open starts blank. The method and country are likely the next
+ * student's too, so the page keeps those; the age tick is asked again.
  */
 const AddStudentDialog = ({
     limit,
     onUpgrade,
     country,
     onCountryChange,
+    method,
+    onMethodChange,
+    submitting,
     onAdd,
     onClose,
 }: {
@@ -343,16 +368,17 @@ const AddStudentDialog = ({
     onUpgrade: () => void;
     country: string;
     onCountryChange: (country: string) => void;
-    onAdd: (displayName: string, opts: ProvisionOptions) => Promise<boolean>;
+    method: SignInMethod;
+    onMethodChange: (method: SignInMethod) => void;
+    submitting: boolean;
+    onAdd: (displayName: string, opts: ProvisionOptions) => Promise<void>;
     onClose: () => void;
 }) => {
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
-    const [method, setMethod] = useState<'code' | 'email'>('code');
     const [studentEmail, setStudentEmail] = useState('');
     const [ageConfirmed, setAgeConfirmed] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [submitting, setSubmitting] = useState(false);
 
     const submit = async () => {
         const displayName = name.trim();
@@ -373,7 +399,6 @@ const AddStudentDialog = ({
         setError(null);
         const parentEmail = email.trim() || undefined;
         const attestation = attestationFor(country, countryName(country));
-        setSubmitting(true);
         try {
             const opts: ProvisionOptions =
                 method === 'email'
@@ -382,13 +407,16 @@ const AddStudentDialog = ({
             await onAdd(displayName, opts);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not add that student.');
-        } finally {
-            setSubmitting(false);
+        }
+    };
+    const close = () => {
+        if (!submitting) {
+            onClose();
         }
     };
 
     return (
-        <Dialog label="Add a student" onClose={onClose} maxWidth={540}>
+        <Dialog label="Add a student" onClose={close} maxWidth={540}>
             <form
                 onSubmit={(event) => {
                     event.preventDefault();
@@ -442,7 +470,7 @@ const AddStudentDialog = ({
                                         value={option.value}
                                         checked={method === option.value}
                                         disabled={submitting}
-                                        onChange={() => setMethod(option.value)}
+                                        onChange={() => onMethodChange(option.value)}
                                         className="mt-0.5 size-5 shrink-0 accent-accent"
                                     />
                                     <span>

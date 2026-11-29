@@ -2,24 +2,31 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
+import { LimitReachedNotice } from '@/features/billing/LimitReachedNotice';
+import { isLimitReachedError, type LimitReachedError } from '@/features/billing/limitErrors';
 import { countryName } from '@/features/legal/countries';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
 import { NotFoundPage } from '@/features/marketing/NotFoundPage';
+import { AgeAttestationFields } from '@/features/roster/AgeAttestationFields';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
 import { formatDue, nextDueOf } from '@/features/roster/nextDue';
 import { persistAssignmentCount, persistRosterStudent } from '@/features/roster/rosterCache';
 import {
     archiveStudent,
     assignScore,
+    attestationFor,
+    attestationProblem,
     deleteStudent,
     documentThumbRevs,
     fetchStudentTimeline,
     findRosterStudent,
     listAssignmentsForStudent,
     resetStudentAccess,
+    restoreStudent,
     unassignScore,
     type RosterAssignment,
+    type TeacherAttestation,
     type ThumbRevs,
     type TimelineEntry,
 } from '@/features/roster/rosterService';
@@ -35,6 +42,7 @@ import type { AssignmentAccess, AssignmentRow, ManagedStudentRow } from '@/types
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
+import { Dialog } from '@/ui/Dialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
 import { Segmented } from '@/ui/Segmented';
@@ -54,7 +62,10 @@ type AccountAction = 'reset' | 'archive' | 'delete';
 
 /** One dialog at a time: Dialog neither portals nor ranks its scrims, so two open at once would stack unreadably. */
 type AccountDialog =
-    { kind: 'confirm'; action: AccountAction } | { kind: 'card'; card: CodeCard } | { kind: 'invite'; email: string };
+    | { kind: 'confirm'; action: AccountAction }
+    | { kind: 'restore' }
+    | { kind: 'card'; card: CodeCard }
+    | { kind: 'invite'; email: string };
 
 const ACCESS_OPTIONS = [
     { value: 'edit', label: 'Edit' },
@@ -129,12 +140,13 @@ export const StudentDetailPage = () => {
 };
 
 const StudentPage = ({ studentId }: { studentId: string }) => {
-    const { userId, teacherName } = useOutletContext<LibraryOutletContext>();
+    const { userId, teacherName, openPricing } = useOutletContext<LibraryOutletContext>();
     const navigate = useNavigate();
     const [state, setState] = useState<PageState>({ status: 'loading' });
     const [busy, setBusy] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [accountError, setAccountError] = useState<string | null>(null);
+    const [accountLimit, setAccountLimit] = useState<LimitReachedError | null>(null);
     const [dialog, setDialog] = useState<AccountDialog | null>(null);
 
     useEffect(() => {
@@ -257,6 +269,10 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             setBusy(false);
             return;
         }
+        await refreshAfterAccountChange(state, target);
+    };
+
+    const refreshAfterAccountChange = async (loaded: Loaded, target: ManagedStudentRow) => {
         try {
             const student = await findRosterStudent(studentId);
             if (!student) {
@@ -264,7 +280,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
                 await persistRosterStudent(userId, target.id, null);
                 return;
             }
-            setState({ ...state, student });
+            setState({ ...loaded, student });
             await persistRosterStudent(userId, target.id, student);
             setState(await loadScores(student));
         } catch (err) {
@@ -272,6 +288,31 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         } finally {
             setBusy(false);
         }
+    };
+
+    /** A refused restore is the plan's seat limit, answered with the upgrade rather than an error. */
+    const restore = async (attestation: TeacherAttestation) => {
+        if (state.status !== 'ready') {
+            return;
+        }
+        const target = state.student;
+        setAccountError(null);
+        setAccountLimit(null);
+        setBusy(true);
+        try {
+            await restoreStudent(target.id, attestation);
+        } catch (err) {
+            if (isLimitReachedError(err)) {
+                setAccountLimit(err);
+            } else {
+                setAccountError(err instanceof Error ? err.message : 'Something went wrong.');
+            }
+            setDialog(null);
+            setBusy(false);
+            return;
+        }
+        setDialog(null);
+        await refreshAfterAccountChange(state, target);
     };
 
     if (state.status === 'missing') {
@@ -300,9 +341,12 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
                     busy={busy}
                     actionError={actionError}
                     accountError={accountError}
+                    accountLimit={accountLimit}
+                    onUpgrade={openPricing}
                     onSetAccess={(assignment, access) => void setAccess(assignment, access)}
                     onUnassign={(assignment) => void unassign(assignment)}
                     onAccountAction={(action) => setDialog({ kind: 'confirm', action })}
+                    onRestore={() => setDialog({ kind: 'restore' })}
                 />
             ) : null}
 
@@ -313,6 +357,16 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
                         danger={dialog.action === 'delete'}
                         busy={busy}
                         onConfirm={() => void runAccountAction(dialog.action)}
+                        onCancel={() => setDialog(null)}
+                    />
+                </div>
+            ) : null}
+            {state.status === 'ready' && dialog?.kind === 'restore' ? (
+                <div className="contents [overflow-wrap:anywhere]">
+                    <RestoreDialog
+                        student={state.student}
+                        busy={busy}
+                        onConfirm={(attestation) => void restore(attestation)}
                         onCancel={() => setDialog(null)}
                     />
                 </div>
@@ -334,16 +388,22 @@ const StudentDetail = ({
     busy,
     actionError,
     accountError,
+    accountLimit,
+    onUpgrade,
     onSetAccess,
     onUnassign,
     onAccountAction,
+    onRestore,
 }: Loaded & {
     busy: boolean;
     actionError: string | null;
     accountError: string | null;
+    accountLimit: LimitReachedError | null;
+    onUpgrade: () => void;
     onSetAccess: (assignment: AssignmentRow, access: AssignmentAccess) => void;
     onUnassign: (assignment: AssignmentRow) => void;
     onAccountAction: (action: AccountAction) => void;
+    onRestore: () => void;
 }) => {
     const archived = student.archived_at !== null;
     const nextDue = nextDueOf(assignments);
@@ -422,7 +482,15 @@ const StudentDetail = ({
                 </section>
                 <div className="flex min-w-0 max-w-[420px] flex-[1_1_340px] flex-col gap-10">
                     <PracticeNotes studentUserId={student.student_user_id} studentName={student.display_name} />
-                    <SignInDetails student={student} busy={busy} error={accountError} onAction={onAccountAction} />
+                    <SignInDetails
+                        student={student}
+                        busy={busy}
+                        error={accountError}
+                        limit={accountLimit}
+                        onUpgrade={onUpgrade}
+                        onAction={onAccountAction}
+                        onRestore={onRestore}
+                    />
                 </div>
             </div>
         </>
@@ -503,12 +571,18 @@ const SignInDetails = ({
     student,
     busy,
     error,
+    limit,
+    onUpgrade,
     onAction,
+    onRestore,
 }: {
     student: ManagedStudentRow;
     busy: boolean;
     error: string | null;
+    limit: LimitReachedError | null;
+    onUpgrade: () => void;
     onAction: (action: AccountAction) => void;
+    onRestore: () => void;
 }) => {
     const archived = student.archived_at !== null;
     return (
@@ -525,8 +599,13 @@ const SignInDetails = ({
                 ))}
             </ul>
             {error ? <ErrorText className="mt-4">{error}</ErrorText> : null}
+            {limit ? <LimitReachedNotice limit={limit} onUpgrade={onUpgrade} className="mt-4" /> : null}
             <div className="mt-4 flex flex-wrap gap-2">
-                {archived ? null : (
+                {archived ? (
+                    <Button variant="secondary" size="sm" disabled={busy} onClick={onRestore}>
+                        Restore…
+                    </Button>
+                ) : (
                     <>
                         <Button variant="secondary" size="sm" disabled={busy} onClick={() => onAction('reset')}>
                             {resetLabelFor(student)}
@@ -541,6 +620,64 @@ const SignInDetails = ({
                 </Button>
             </div>
         </section>
+    );
+};
+
+/**
+ * Restoring re-admits a student, so the teacher vouches for their age again,
+ * with the country the row last had, where it has one (rows archived before
+ * attestations existed have none).
+ */
+const RestoreDialog = ({
+    student,
+    busy,
+    onConfirm,
+    onCancel,
+}: {
+    student: ManagedStudentRow;
+    busy: boolean;
+    onConfirm: (attestation: TeacherAttestation) => void;
+    onCancel: () => void;
+}) => {
+    const [country, setCountry] = useState(student.country ?? '');
+    const [confirmed, setConfirmed] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const confirm = () => {
+        const problem = attestationProblem(country, confirmed);
+        if (problem) {
+            setError(problem);
+            return;
+        }
+        onConfirm(attestationFor(country, countryName(country)));
+    };
+
+    return (
+        <Dialog label="Restore this student?" onClose={onCancel}>
+            <p className="text-sm leading-relaxed text-ink-soft">
+                {student.display_name} takes a seat again and can sign in as before, with their assignments, marks and
+                notes as they were.
+            </p>
+            <div className="mt-4">
+                <AgeAttestationFields
+                    idPrefix="restore"
+                    country={country}
+                    onCountryChange={setCountry}
+                    confirmed={confirmed}
+                    onConfirmedChange={setConfirmed}
+                    disabled={busy}
+                />
+            </div>
+            {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
+            <div className="mt-5 flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
+                    Cancel
+                </Button>
+                <Button size="sm" onClick={confirm} disabled={busy}>
+                    Restore
+                </Button>
+            </div>
+        </Dialog>
     );
 };
 
