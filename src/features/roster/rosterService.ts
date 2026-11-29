@@ -403,6 +403,8 @@ export const documentThumbRevs = async (documentIds: string[]): Promise<Map<stri
     );
 };
 
+const POSTGREST_MAX_ROWS = 1000;
+
 /**
  * Every assignment the teacher owns, grouped by the student it belongs to.
  *
@@ -410,34 +412,24 @@ export const documentThumbRevs = async (documentIds: string[]): Promise<Map<stri
  * score owner, or mine as the student", and a teacher is never the latter.
  */
 export const listAssignmentsForStudents = async (): Promise<Map<string, RosterAssignment[]>> => {
-    const { data, error } = await getSupabase()
-        .from('assignments')
-        .select('*')
-        .order('created_at', { ascending: false });
-    if (error) {
-        throw new Error(`Could not load assignments: ${error.message}`);
-    }
-
-    const rows = data ?? [];
-    const titles = await documentTitles(rows.map((row) => row.document_id));
     const grouped = new Map<string, RosterAssignment[]>();
-    for (const assignment of rows) {
-        const forStudent = grouped.get(assignment.student_user_id) ?? [];
-        forStudent.push({ assignment, documentTitle: titles.get(assignment.document_id) ?? UNKNOWN_TITLE });
-        grouped.set(assignment.student_user_id, forStudent);
+    for (const row of await withTitles(await readAssignments())) {
+        const forStudent = grouped.get(row.assignment.student_user_id) ?? [];
+        forStudent.push(row);
+        grouped.set(row.assignment.student_user_id, forStudent);
     }
     return grouped;
 };
 
-const POSTGREST_MAX_ROWS = 1000;
-
-export const listAssignmentsForStudent = async (studentUserId: string): Promise<RosterAssignment[]> => {
+/** Every page, not just the first: PostgREST caps each response at max_rows. */
+const readAssignments = async (studentUserId?: string): Promise<AssignmentRow[]> => {
     const rows: AssignmentRow[] = [];
     for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
-        const { data, error } = await getSupabase()
-            .from('assignments')
-            .select('*')
-            .eq('student_user_id', studentUserId)
+        let query = getSupabase().from('assignments').select('*');
+        if (studentUserId !== undefined) {
+            query = query.eq('student_user_id', studentUserId);
+        }
+        const { data, error } = await query
             .order('created_at', { ascending: false })
             .order('id')
             .range(from, from + POSTGREST_MAX_ROWS - 1);
@@ -447,15 +439,21 @@ export const listAssignmentsForStudent = async (studentUserId: string): Promise<
         const page = data ?? [];
         rows.push(...page);
         if (page.length < POSTGREST_MAX_ROWS) {
-            break;
+            return rows;
         }
     }
+};
+
+const withTitles = async (rows: AssignmentRow[]): Promise<RosterAssignment[]> => {
     const titles = await documentTitles(rows.map((row) => row.document_id));
     return rows.map((assignment) => ({
         assignment,
         documentTitle: titles.get(assignment.document_id) ?? UNKNOWN_TITLE,
     }));
 };
+
+export const listAssignmentsForStudent = async (studentUserId: string): Promise<RosterAssignment[]> =>
+    withTitles(await readAssignments(studentUserId));
 
 /** The RPCs raise structured errors; these are the ones a teacher can act on. */
 const rpcMessage = (raw: string, fallback: string): string => {

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LimitReachedError } from '@/features/billing/limitErrors';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment } from '@/features/roster/rosterService';
@@ -20,6 +21,7 @@ const fetchStudentTimeline = vi.fn();
 const resetStudentAccess = vi.fn();
 const archiveStudent = vi.fn();
 const deleteStudent = vi.fn();
+const restoreStudent = vi.fn();
 
 vi.mock('@/features/roster/rosterService', () => ({
     findRosterStudent: async (studentId: string) =>
@@ -34,6 +36,14 @@ vi.mock('@/features/roster/rosterService', () => ({
     resetStudentAccess: (...args: unknown[]) => resetStudentAccess(...args),
     archiveStudent: (...args: unknown[]) => archiveStudent(...args),
     deleteStudent: (...args: unknown[]) => deleteStudent(...args),
+    restoreStudent: (...args: unknown[]) => restoreStudent(...args),
+    attestationFor: (country: string, countryName: string) => ({ country, countryName, attested: true }),
+    attestationProblem: (country: string, confirmed: boolean) =>
+        !country
+            ? 'Choose the country the student lives in.'
+            : !confirmed
+              ? 'Confirm the student meets the minimum age for their country.'
+              : null,
 }));
 
 vi.mock('@/features/library/ScoreThumb', () => ({
@@ -264,6 +274,54 @@ describe('StudentDetailPage', () => {
         expect(screen.getByText(/1 score\b/)).toBeInTheDocument();
     });
 
+    it('keeps the remaining scores beside the error when the score read after an unassign fails', async () => {
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        const item = within((await scoreItems())[1]!);
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        await user.click(item.getByRole('button', { name: 'Unassign' }));
+
+        expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
+        expect(await scoreItems()).toHaveLength(1);
+        expect(screen.getAllByRole('link', { name: 'Für Elise' }).length).toBeGreaterThan(0);
+        expect(screen.queryByRole('link', { name: 'Minuet in G' })).not.toBeInTheDocument();
+        expect(screen.getByText(/1 score\b/)).toBeInTheDocument();
+    });
+
+    it('keeps a changed access beside the error when the score read after it fails', async () => {
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        const item = within((await scoreItems())[0]!);
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        await user.click(item.getByRole('button', { name: 'View' }));
+
+        expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
+        expect(await scoreItems()).toHaveLength(2);
+        expect(item.getByRole('button', { name: 'View' })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('keeps the scores on screen when the score read after a reset fails', async () => {
+        resetStudentAccess.mockImplementation(async () => {
+            listAssignmentsForStudent.mockRejectedValue(new Error('score list unavailable'));
+            return { loginCode: 'ABCD-EFGH', username: null };
+        });
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await scoreItems();
+        await user.click(await screen.findByRole('button', { name: 'Reset access…' }));
+        await user.click(
+            within(await screen.findByRole('alertdialog')).getByRole('button', { name: /New code|Reset/ }),
+        );
+        const card = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(card).getByRole('button', { name: 'Done' }));
+
+        expect(await screen.findByText('score list unavailable')).toBeInTheDocument();
+        expect(await scoreItems()).toHaveLength(2);
+    });
+
     it('shows the access a successful change set even when the refresh after it fails', async () => {
         const user = userEvent.setup();
         renderAt('/students/s1');
@@ -439,12 +497,160 @@ describe('StudentDetailPage', () => {
         expect(screen.queryByText('roster page')).not.toBeInTheDocument();
     });
 
-    it('offers only Delete for an archived student', async () => {
+    it('offers Restore and Delete for an archived student', async () => {
         listRoster.mockResolvedValue([student('s1', 'Leo Martin', { archived_at: '2026-09-01T00:00:00Z' })]);
         renderAt('/students/s1');
 
         const details = await section('Sign-in and details');
-        expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual(['Delete student…']);
+        expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual([
+            'Restore…',
+            'Delete student…',
+        ]);
+    });
+
+    it('offers Restore on the page an archived student’s roster row leads to', async () => {
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin', { archived_at: '2026-09-01T00:00:00Z' })]);
+        listAssignmentsForStudents.mockResolvedValue(new Map());
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/students']}>
+                <Routes>
+                    <Route element={<Outlet context={rosterContext} />}>
+                        <Route path="/students" element={<RosterPage />} />
+                        <Route path="/students/:studentId" element={<StudentDetailPage />} />
+                    </Route>
+                </Routes>
+            </MemoryRouter>,
+        );
+
+        await user.click(await screen.findByRole('link', { name: /Leo Martin/ }));
+
+        const details = await section('Sign-in and details');
+        expect(details.getByRole('button', { name: 'Restore…' })).toBeInTheDocument();
+    });
+
+    it('keeps an archived student’s Restore and Delete reachable when their scores cannot be read', async () => {
+        listRoster.mockResolvedValue([
+            student('s1', 'Leo Martin', { archived_at: '2026-09-01T00:00:00Z', country: 'DE' }),
+        ]);
+        listAssignmentsForStudents.mockRejectedValue(new Error('Could not load assignments'));
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments'));
+        restoreStudent.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/students']}>
+                <Routes>
+                    <Route element={<Outlet context={rosterContext} />}>
+                        <Route path="/students" element={<RosterPage />} />
+                        <Route path="/students/:studentId" element={<StudentDetailPage />} />
+                    </Route>
+                </Routes>
+            </MemoryRouter>,
+        );
+
+        await user.click(await screen.findByRole('link', { name: /Leo Martin/ }));
+
+        const details = await section('Sign-in and details');
+        expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual([
+            'Restore…',
+            'Delete student…',
+        ]);
+        expect((await section('Leo Martin’s scores')).getByText('Could not load assignments')).toBeInTheDocument();
+
+        await user.click(details.getByRole('button', { name: 'Restore…' }));
+        const dialog = await screen.findByRole('dialog', { name: /Restore/ });
+        await user.click(within(dialog).getByRole('checkbox'));
+        await user.click(within(dialog).getByRole('button', { name: /Restore/ }));
+        await waitFor(() =>
+            expect(restoreStudent).toHaveBeenCalledWith('s1', {
+                country: 'DE',
+                countryName: 'Germany',
+                attested: true,
+            }),
+        );
+    });
+
+    it('keeps the account actions of a student who can sign in when their scores cannot be read', async () => {
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments'));
+        renderAt('/students/s1');
+
+        const details = await section('Sign-in and details');
+        expect(details.getAllByRole('button').map((button) => button.textContent)).toEqual([
+            'Reset access…',
+            'Archive…',
+            'Delete student…',
+        ]);
+        expect(await screen.findByText('Could not load assignments')).toBeInTheDocument();
+        expect(screen.queryByText(/\d+ scores?/)).not.toBeInTheDocument();
+    });
+
+    it('restores only with a fresh attestation, starting from the country on file', async () => {
+        const archived = student('s1', 'Leo Martin', {
+            archived_at: '2026-08-02T00:00:00Z',
+            country: 'DE',
+            age_attested_at: '2026-08-01T00:00:00Z',
+            age_attested_min_age: 16,
+        });
+        listRoster.mockResolvedValueOnce([archived]).mockResolvedValue([{ ...archived, archived_at: null }]);
+        restoreStudent.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Restore…' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Restore this student?' });
+        expect(dialog).toHaveTextContent(/with their assignments, marks and notes as they were/);
+        expect(within(dialog).getByLabelText('Student’s country')).toHaveValue('DE');
+        await user.click(within(dialog).getByRole('button', { name: 'Restore' }));
+        expect(within(dialog).getByRole('status')).toHaveTextContent('Confirm the student meets the minimum age');
+        expect(restoreStudent).not.toHaveBeenCalled();
+
+        await user.click(within(dialog).getByRole('checkbox', { name: /at least 16 years old/ }));
+        await user.click(within(dialog).getByRole('button', { name: 'Restore' }));
+
+        await waitFor(() =>
+            expect(restoreStudent).toHaveBeenCalledWith('s1', {
+                country: 'DE',
+                countryName: 'Germany',
+                attested: true,
+            }),
+        );
+        expect(await screen.findByRole('button', { name: 'Archive…' })).toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: 'Restore this student?' })).not.toBeInTheDocument();
+    });
+
+    it('answers a refused Restore with the upgrade, keeping the student archived', async () => {
+        listRoster.mockResolvedValue([student('s1', 'Leo Martin', { archived_at: '2026-08-02T00:00:00Z' })]);
+        restoreStudent.mockRejectedValue(
+            new LimitReachedError({ code: 'limit_reached', metric: 'students', limit: 0, tier: 'free' }),
+        );
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Restore…' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Restore this student?' });
+        await user.selectOptions(within(dialog).getByLabelText('Student’s country'), 'DE');
+        await user.click(within(dialog).getByRole('checkbox', { name: /at least 16 years old/ }));
+        await user.click(within(dialog).getByRole('button', { name: 'Restore' }));
+
+        await waitFor(() => expect(screen.getAllByRole('status')).toHaveLength(1));
+        expect(screen.queryByRole('dialog', { name: 'Restore this student?' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Restore…' })).toBeInTheDocument();
+    });
+
+    it('shows a failed restore’s error on the page', async () => {
+        listRoster.mockResolvedValue([
+            student('s1', 'Leo Martin', { archived_at: '2026-08-02T00:00:00Z', country: 'DE' }),
+        ]);
+        restoreStudent.mockRejectedValue(new Error('Could not restore that student.'));
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        await user.click(await screen.findByRole('button', { name: 'Restore…' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Restore this student?' });
+        await user.click(within(dialog).getByRole('checkbox', { name: /at least 16 years old/ }));
+        await user.click(within(dialog).getByRole('button', { name: 'Restore' }));
+
+        expect(await screen.findByText('Could not restore that student.')).toBeInTheDocument();
     });
     it('leaves the roster snapshot showing a reset student as still to set up', async () => {
         const claimed = student('s1', 'Leo Martin', { claimed_at: '2026-08-02T00:00:00Z' });
