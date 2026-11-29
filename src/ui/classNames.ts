@@ -113,11 +113,6 @@ export const fieldLabelClassName = 'block text-xs font-semibold uppercase tracki
 export const linkClassName =
     'relative text-sm text-accent underline decoration-accent/30 underline-offset-2 transition-colors hover:text-accent-hover hover:decoration-accent/60 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3.5';
 
-/**
- * The dropdown popup, on paper as the viewer's dialogs are: rounded 18px, its
- * rows inset 8px and rounded to match. dialog-paper keeps small grey text at
- * AA on paper.
- */
 export const menuPopupClassName = (extra = ''): string =>
     `ui-menu-pop outline-none dialog-paper rounded-[18px] bg-paper p-2 shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_30px_60px_-24px_rgba(28,25,23,0.55)] [&_[role^=menuitem]]:rounded-xl${extra ? ` ${extra}` : ''}`;
 
