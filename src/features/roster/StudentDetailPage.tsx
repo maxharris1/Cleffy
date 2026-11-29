@@ -377,9 +377,9 @@ const StudentDetail = ({
                     >
                         {initialsOf(student.display_name)}
                     </span>
-                    <div className="min-w-0 [overflow-wrap:anywhere] max-sm:max-w-full max-sm:min-w-[auto] max-sm:flex-[1_1_0] max-sm:[overflow-wrap:break-word]">
+                    <div className="min-w-0 [overflow-wrap:anywhere] max-sm:max-w-full max-sm:min-w-[auto] max-sm:flex-[1_1_0]">
                         <h1
-                            className={`display-opsz text-balance font-display font-semibold leading-[1.02] tracking-[-0.02em] text-ink sm:text-[60px] ${
+                            className={`display-opsz text-balance max-sm:[overflow-wrap:break-word] font-display font-semibold leading-[1.02] tracking-[-0.02em] text-ink sm:text-[60px] ${
                                 hasLongWord(student.display_name) ? 'text-[clamp(32px,9.5vw,44px)]' : 'text-[44px]'
                             }`}
                         >
