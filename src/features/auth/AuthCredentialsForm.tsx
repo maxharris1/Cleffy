@@ -195,7 +195,7 @@ export const AuthCredentialsForm = ({
                         onNeedsUser={captcha.onNeedsUser}
                     />
                 ) : null}
-                <Button type="submit" disabled={busy} className="mt-4 w-full">
+                <Button type="submit" size="lg" disabled={busy} className="mt-4 w-full">
                     <SwapLabel labels={{ idle: submitLabel, busy: busyLabel }} active={busy ? 'busy' : 'idle'} />
                 </Button>
                 {error ? <ErrorText className="mt-2.5">{error}</ErrorText> : null}

@@ -12,7 +12,7 @@ import { BrandLoading, SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
 import { ErrorText } from '@/ui/ErrorText';
 import { TextField } from '@/ui/TextField';
-import { fieldClassName, fieldLabelClassName, linkClassName } from '@/ui/classNames';
+import { fieldClassName, fieldLabelClassName, formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 // Imported across the app/server boundary on purpose: studentCodes.ts and
 // passwordPolicy.ts are written dependency-free precisely so Deno, vitest and
@@ -240,8 +240,8 @@ const ClaimFlow = () => {
     if (strandedMessage) {
         return (
             <SplitBrandShell art={<StudentSignInArt />} title="Your account is ready" subtitle={strandedMessage}>
-                <p className="text-center text-sm text-stone-600">
-                    <Link to="/student" className={linkClassName}>
+                <p className={formNoteClassName}>
+                    <Link to="/student" className={formNoteLinkClassName}>
                         Go to sign in
                     </Link>
                 </p>
@@ -290,7 +290,7 @@ const ClaimFlow = () => {
                                 className={CODE_INPUT_CLASS}
                             />
                         </div>
-                        <Button type="submit" className="mt-4 w-full">
+                        <Button type="submit" size="lg" className="mt-4 w-full">
                             Next
                         </Button>
                     </>
@@ -352,10 +352,10 @@ const ClaimFlow = () => {
                             onToken={captcha.onToken}
                             onNeedsUser={captcha.onNeedsUser}
                         />
-                        <Button type="submit" disabled={busy} className="mt-4 w-full">
+                        <Button type="submit" size="lg" disabled={busy} className="mt-4 w-full">
                             {busy ? 'Setting up…' : 'Create my account'}
                         </Button>
-                        <AgreementNote action="creating your account" className="mt-3 text-center" />
+                        <AgreementNote action="creating your account" className="mt-3" />
                     </>
                 )}
                 {error ? (
@@ -364,13 +364,13 @@ const ClaimFlow = () => {
                     </ErrorText>
                 ) : null}
             </form>
-            <p className="mt-6 text-center text-sm text-stone-600">
+            <p className={`mt-6 ${formNoteClassName}`}>
                 {step === 2 ? (
-                    <button type="button" onClick={backToCode} className={`cursor-pointer ${linkClassName}`}>
+                    <button type="button" onClick={backToCode} className={`cursor-pointer ${formNoteLinkClassName}`}>
                         Back to the code
                     </button>
                 ) : (
-                    <Link to="/student" className={linkClassName}>
+                    <Link to="/student" className={formNoteLinkClassName}>
                         I already have a username
                     </Link>
                 )}

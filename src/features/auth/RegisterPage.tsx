@@ -10,7 +10,7 @@ import { signUpWithPassword } from '@/features/auth/session';
 import { AgreementNote } from '@/features/legal/AgreementNote';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { SplitBrandShell } from '@/ui/BrandShell';
-import { linkClassName } from '@/ui/classNames';
+import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 export const RegisterPage = () => (
     <RequireGuest>
@@ -32,9 +32,9 @@ const RegisterForm = () => {
                 title="Check your email"
                 subtitle={`We sent a confirmation link to ${email}.`}
             >
-                <p className="text-center text-sm text-stone-600">
+                <p className={formNoteClassName}>
                     After confirming, you can{' '}
-                    <Link to="/login" className={linkClassName}>
+                    <Link to="/login" className={formNoteLinkClassName}>
                         log in
                     </Link>
                     . The link works once and expires after an hour.
@@ -78,7 +78,7 @@ const RegisterForm = () => {
                 captchaAction="signup"
                 footer={
                     <>
-                        <AgreementNote action="creating an account" className="mt-4 text-center" />
+                        <AgreementNote action="creating an account" className="mt-4" />
                         <SignInInstead />
                     </>
                 }
@@ -97,9 +97,9 @@ const RegisterForm = () => {
 };
 
 const SignInInstead = () => (
-    <p className="mt-6 text-center text-sm text-stone-600">
+    <p className={`mt-6 ${formNoteClassName}`}>
         Already have an account?{' '}
-        <Link to="/login" className={linkClassName}>
+        <Link to="/login" className={formNoteLinkClassName}>
             Log in
         </Link>
     </p>

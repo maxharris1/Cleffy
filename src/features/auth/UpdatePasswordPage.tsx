@@ -5,7 +5,7 @@ import { RequireRegistered } from '@/features/auth/AuthGates';
 import { updatePassword } from '@/features/auth/session';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { SplitBrandShell } from '@/ui/BrandShell';
-import { linkClassName } from '@/ui/classNames';
+import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 /**
  * Recovery links land here with hash tokens. useSession hydrates the recovery
@@ -34,8 +34,8 @@ const UpdatePasswordForm = () => {
                 busyLabel="Saving…"
                 fallbackError="Could not update password."
                 footer={
-                    <p className="mt-6 text-center text-sm text-stone-600">
-                        <Link to="/library" className={linkClassName}>
+                    <p className={`mt-6 ${formNoteClassName}`}>
+                        <Link to="/library" className={formNoteLinkClassName}>
                             Skip to library
                         </Link>
                     </p>

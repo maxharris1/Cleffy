@@ -83,6 +83,16 @@ describe('StudentLoginPage', () => {
         expect(screen.queryByRole('link', { name: /Create one/ })).not.toBeInTheDocument();
     });
 
+    it('sets the lines under the form left-aligned at 15px and the submit at 52px', () => {
+        renderLogin();
+        for (const name of [/setup code/, /Forgot your password/, 'I am a teacher']) {
+            const line = screen.getByRole('link', { name }).closest('p');
+            expect(line).toHaveClass('text-left', 'text-[15px]');
+            expect(line).not.toHaveClass('text-center');
+        }
+        expect(screen.getByRole('button', { name: 'Open my music' })).toHaveClass('min-h-13');
+    });
+
     it('sends the identifier exactly as typed and opens the assignments', async () => {
         const user = userEvent.setup();
         renderLogin();

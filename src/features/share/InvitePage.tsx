@@ -151,7 +151,7 @@ export const InvitePage = () => {
 
     if (step.kind === 'refused') {
         return (
-            <SplitBrandShell art={<SignInArt />} title={headline}>
+            <SplitBrandShell art={<SignInArt />} titleKind="sentence" title={headline}>
                 <p className="text-center text-sm text-stone-700">
                     Sorry, you can't make an account here. Nothing was saved.
                 </p>
@@ -160,12 +160,13 @@ export const InvitePage = () => {
     }
     if (step.kind === 'mismatch') {
         return (
-            <SplitBrandShell art={<SignInArt />} title={headline}>
+            <SplitBrandShell art={<SignInArt />} titleKind="sentence" title={headline}>
                 <div className="text-center">
                     <p className="text-sm text-stone-700">
                         This invite is for {invite.emailMasked}. Sign out to accept it.
                     </p>
                     <Button
+                        size="lg"
                         className="mt-4"
                         onClick={() => {
                             void signOut().then(() => setStep({ kind: 'ready' }));
@@ -181,6 +182,7 @@ export const InvitePage = () => {
         return (
             <SplitBrandShell
                 art={<SignInArt />}
+                titleKind="sentence"
                 title={headline}
                 subtitle={`You already have an account. Sign in as ${invite.emailMasked} to accept.`}
             >
@@ -237,8 +239,8 @@ export const InvitePage = () => {
     }
 
     return (
-        <SplitBrandShell art={<SignInArt />} title={headline}>
-            <Button className="w-full" disabled={busy} onClick={() => void accept()}>
+        <SplitBrandShell art={<SignInArt />} titleKind="sentence" title={headline}>
+            <Button size="lg" className="w-full" disabled={busy} onClick={() => void accept()}>
                 {registered ? (busy ? 'Accepting…' : 'Accept and open') : busy ? 'Checking…' : 'Continue'}
             </Button>
             {error ? <ErrorText className="mt-3 text-center">{error}</ErrorText> : null}

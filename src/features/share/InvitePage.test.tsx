@@ -114,7 +114,10 @@ describe('InvitePage', () => {
         auth.set({ session: member, loading: false });
         acceptInvite.mockResolvedValue({ kind: 'ok', documentId: 'doc-1', email: null });
         renderInvite();
-        expect(await screen.findByText(HEADLINE)).toBeTruthy();
+        const headline = await screen.findByRole('heading', { level: 1, name: HEADLINE });
+        expect(headline).toHaveClass('text-[28px]', 'sm:text-[36px]', '[overflow-wrap:break-word]');
+        expect(headline).not.toHaveClass('sm:text-[60px]');
+        expect(screen.getByRole('button', { name: 'Accept and open' })).toHaveClass('min-h-13');
         await userEvent.click(screen.getByRole('button', { name: 'Accept and open' }));
         expect(await screen.findByText('score open')).toBeTruthy();
         expect(acceptInvite).toHaveBeenCalledWith(TOKEN, 'member-jwt');
@@ -147,6 +150,7 @@ describe('InvitePage', () => {
         await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
         await passAgeScreen();
         expect(await screen.findByText('Choose a password')).toBeTruthy();
+        expect(screen.getByRole('heading', { level: 1, name: 'Choose a password' })).toHaveClass('sm:text-[60px]');
         const email = screen.getByLabelText('Email') as HTMLInputElement;
         expect(email.value).toBe('j***@e***.com');
         expect(email.readOnly).toBe(true);
