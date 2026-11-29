@@ -9,8 +9,11 @@
 --  * Clients never insert a copy, nor change copy_of or copy_kind. Copies
 --    come from a security definer RPC (part 2).
 --  * A copy's members read the shared PDF and the original's thumbnails
---    through scores_read and thumbnails_read, unless the original is taken
---    down.
+--    through scores_read and thumbnails_read (and an IMSLP PDF through
+--    scores_shared_imslp_read), unless the original is taken down. Deleting
+--    an original under a live takedown records that takedown on its copies
+--    (copy_takedown) before copy_of goes null, so it still blocks them until
+--    it is lifted.
 --  * Deleting the original sets copy_of null on its copies. The shared PDF
 --    stays while a copy points at it: a client's removal of it is skipped,
 --    as thumbnails_keep_published_cover skips a published cover. The
@@ -26,7 +29,8 @@
 
 alter table public.documents
     add column if not exists copy_of uuid references public.documents (id) on delete set null,
-    add column if not exists copy_kind text;
+    add column if not exists copy_kind text,
+    add column if not exists copy_takedown uuid references public.content_takedowns (id) on delete set null;
 
 alter table public.documents drop constraint if exists documents_copy_kind_known;
 alter table public.documents add constraint documents_copy_kind_known
@@ -52,7 +56,7 @@ alter table public.documents add constraint documents_storage_path_derived check
 
 drop policy if exists documents_copy_insert on public.documents;
 create policy documents_copy_insert on public.documents as restrictive for insert to authenticated
-with check (copy_of is null and copy_kind is null);
+with check (copy_of is null and copy_kind is null and copy_takedown is null);
 
 create or replace function public.documents_copy_takes_source_pdf () returns trigger language plpgsql security definer
 set search_path = public as $$
@@ -93,6 +97,9 @@ begin
     if new.copy_kind is distinct from old.copy_kind then
         raise exception 'documents.copy_kind cannot be changed' using errcode = '42501';
     end if;
+    if new.copy_takedown is distinct from old.copy_takedown then
+        raise exception 'documents.copy_takedown cannot be changed' using errcode = '42501';
+    end if;
     return new;
 end;
 $$;
@@ -100,8 +107,42 @@ $$;
 revoke all on function public.documents_guard_copy_columns () from public, anon, authenticated;
 
 drop trigger if exists documents_guard_copy_columns on public.documents;
-create trigger documents_guard_copy_columns before update of copy_of, copy_kind on public.documents
+create trigger documents_guard_copy_columns before update of copy_of, copy_kind, copy_takedown on public.documents
 for each row execute function public.documents_guard_copy_columns ();
+
+-- Runs before the foreign keys set copy_of and content_takedowns.document_id
+-- null, while the takedown can still be found by the original's id.
+create or replace function public.documents_copy_keeps_takedown () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    update public.documents d
+    set copy_takedown = ct.id
+    from public.content_takedowns ct
+    where d.copy_of = old.id
+      and ct.document_id = old.id
+      and ct.lifted_at is null;
+    return old;
+end;
+$$;
+
+revoke all on function public.documents_copy_keeps_takedown () from public, anon, authenticated;
+
+drop trigger if exists documents_copy_keeps_takedown on public.documents;
+create trigger documents_copy_keeps_takedown before delete on public.documents
+for each row execute function public.documents_copy_keeps_takedown ();
+
+create or replace function public.copy_source_taken_down (p_copy_of uuid, p_copy_takedown uuid) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1
+        from public.content_takedowns ct
+        where ct.lifted_at is null
+          and (ct.document_id = p_copy_of or ct.id = p_copy_takedown)
+    );
+$$;
+
+revoke all on function public.copy_source_taken_down (uuid, uuid) from public, anon, authenticated;
 
 create or replace function public.can_read_through_copy (p_bucket text, p_name text) returns boolean
 language sql stable security definer
@@ -117,6 +158,7 @@ set search_path = public as $$
               else false
           end
           and public.document_role (d.id) is not null
+          and not public.copy_source_taken_down (d.copy_of, d.copy_takedown)
     ) and not exists (
         select 1
         from public.content_takedowns ct
@@ -127,6 +169,27 @@ $$;
 
 revoke all on function public.can_read_through_copy (text, text) from public, anon;
 grant execute on function public.can_read_through_copy (text, text) to authenticated;
+
+create or replace function imslp_private.can_read_pdf (p_path text) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1 from public.imslp_pdf_cache c
+        where c.storage_path = p_path and c.blocked_at is null
+    ) and not exists (
+        select 1 from public.imslp_pdf_cache c
+        left join public.imslp_file_licenses l on l.filename = c.filename
+        where c.storage_path = p_path and (c.blocked_at is not null or l.downloadable = false)
+    ) and exists (
+        select 1 from public.documents d where d.storage_path = p_path
+          and d.storage_path like '00000000-0000-0000-0000-000000000000/%'
+          and public.document_role (d.id) is not null
+          and (d.copy_kind is null or not public.copy_source_taken_down (d.copy_of, d.copy_takedown))
+    );
+$$;
+
+revoke all on function imslp_private.can_read_pdf (text) from public, anon, authenticated;
+grant execute on function imslp_private.can_read_pdf (text) to authenticated;
 
 drop policy if exists scores_read on storage.objects;
 create policy scores_read on storage.objects for select to authenticated

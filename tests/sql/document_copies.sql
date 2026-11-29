@@ -1,7 +1,8 @@
 -- Behaviour proof for 20261128120000_document_copies.sql
 -- (#341, part 1 of the #178 plan): the copy columns and their guards, reads of
--- a shared PDF through a copy, a takedown of the original refusing them, the
--- shared PDF outliving its original, and the down script.
+-- a shared PDF through a copy, a takedown of the original refusing them for
+-- uploaded and IMSLP PDFs even after the original is deleted, the shared PDF
+-- outliving its original, and the down script.
 --
 -- Runs in one transaction and ROLLS BACK. psql only: it `\ir`s the migration
 -- and the down script.
@@ -62,9 +63,10 @@ grant execute on all functions in schema pg_temp to anon, authenticated, service
 select set_config('storage.allow_delete_query', 'true', true);
 
 insert into auth.users (id, email)
-select pg_temp.u(n), 'copies-' || n || '@copies.test' from generate_series(1, 6) n;
+select pg_temp.u(n), 'copies-' || n || '@copies.test' from generate_series(1, 8) n;
 insert into public.subscriptions (stripe_subscription_id, user_id, tier, status, current_period_end, mode, collection_method)
-values ('sub_copies_1', pg_temp.u(1), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically');
+values ('sub_copies_1', pg_temp.u(1), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically'),
+('sub_copies_7', pg_temp.u(7), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically');
 
 \ir ../../supabase/migrations/20261128120000_document_copies.sql
 
@@ -93,10 +95,10 @@ insert into storage.objects (bucket_id, name, owner, metadata) values
 
 select pg_temp.chk('01 a rerun leaves the columns, and each copy trigger once', $q$
     select (select count(*) from information_schema.columns where table_schema = 'public'
-            and table_name = 'documents' and column_name in ('copy_of', 'copy_kind')) = 2
+            and table_name = 'documents' and column_name in ('copy_of', 'copy_kind', 'copy_takedown')) = 3
        and (select count(*) from pg_trigger where not tgisinternal and tgname in (
-            'documents_copy_takes_source_pdf', 'documents_guard_copy_columns',
-            'documents_queue_shared_pdf_cleanup', 'scores_keep_shared_pdf')) = 4$q$);
+            'documents_copy_takes_source_pdf', 'documents_guard_copy_columns', 'documents_copy_keeps_takedown',
+            'documents_queue_shared_pdf_cleanup', 'scores_keep_shared_pdf')) = 5$q$);
 
 select pg_temp.chk('02 a copy holds its source''s PDF path, whatever path it was given', $q$
     select count(*) = 2 from public.documents
@@ -187,6 +189,72 @@ update public.content_takedowns set lifted_at = now() where id = pg_temp.u(50);
 select pg_temp.as_user(3);
 select pg_temp.chk('26 lifting the takedown restores the read', $q$
     select pg_temp.sees('scores', pg_temp.u(10)::text || '/original.pdf')$q$);
+
+select pg_temp.as_server();
+insert into public.documents (id, owner_id, title, storage_path) values
+(pg_temp.u(70), pg_temp.u(7), 'Uploaded', pg_temp.u(70)::text || '/original.pdf'),
+(pg_temp.u(72), pg_temp.u(7), 'From IMSLP', '00000000-0000-0000-0000-000000000000/' || repeat('b', 64) || '.pdf');
+insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind) values
+(pg_temp.u(71), pg_temp.u(7), 'Uploaded', 'ignored', pg_temp.u(70), 'student'),
+(pg_temp.u(73), pg_temp.u(7), 'From IMSLP', 'ignored', pg_temp.u(72), 'student');
+insert into public.document_members (document_id, user_id, role) values
+(pg_temp.u(71), pg_temp.u(8), 'viewer'),
+(pg_temp.u(73), pg_temp.u(8), 'viewer');
+insert into public.imslp_pdf_cache (imslp_file_id, filename, sha256, storage_path, size, work_title, provenance) values
+('copies-b', 'copies-b.pdf', repeat('b', 64), '00000000-0000-0000-0000-000000000000/' || repeat('b', 64) || '.pdf', 100, 'Etude', '{}');
+insert into storage.objects (bucket_id, name, owner, metadata) values
+('scores', pg_temp.u(70)::text || '/original.pdf', pg_temp.u(7), '{"size": 100, "mimetype": "application/pdf"}'),
+('scores', '00000000-0000-0000-0000-000000000000/' || repeat('b', 64) || '.pdf', null, '{"size": 100, "mimetype": "application/pdf"}'),
+('thumbnails', pg_temp.u(70)::text || '/1.jpg', pg_temp.u(7), '{"size": 10, "mimetype": "image/jpeg"}'),
+('thumbnails', pg_temp.u(72)::text || '/1.jpg', pg_temp.u(7), '{"size": 10, "mimetype": "image/jpeg"}');
+create function pg_temp.sees_imslp() returns boolean language sql as $f$
+select pg_temp.sees('scores', '00000000-0000-0000-0000-000000000000/' || repeat('b', 64) || '.pdf') $f$;
+grant execute on function pg_temp.sees_imslp() to authenticated;
+
+select pg_temp.as_user(8);
+select pg_temp.chk('26b with no takedown a copy member reads an uploaded PDF and its thumbnail', $q$
+    select pg_temp.sees('scores', pg_temp.u(70)::text || '/original.pdf')
+       and pg_temp.sees('thumbnails', pg_temp.u(70)::text || '/1.jpg')$q$);
+select pg_temp.chk('26c with no takedown a copy member reads an IMSLP PDF and its original''s thumbnail', $q$
+    select pg_temp.sees_imslp() and pg_temp.sees('thumbnails', pg_temp.u(72)::text || '/1.jpg')$q$);
+
+select pg_temp.as_server();
+insert into public.content_takedowns (id, document_id, uploader_id, document_title, action, ground, legal_basis, facts) values
+(pg_temp.u(51), pg_temp.u(70), pg_temp.u(7), 'Uploaded', 'restrict', 'terms', 'Terms 4.2', 'Reported.'),
+(pg_temp.u(52), pg_temp.u(72), pg_temp.u(7), 'From IMSLP', 'restrict', 'terms', 'Terms 4.2', 'Reported.');
+select pg_temp.as_user(8);
+select pg_temp.chk('26d a takedown of an uploaded original refuses its PDF and thumbnail through a copy', $q$
+    select not pg_temp.sees('scores', pg_temp.u(70)::text || '/original.pdf')
+       and not pg_temp.sees('thumbnails', pg_temp.u(70)::text || '/1.jpg')$q$);
+select pg_temp.chk('26e a takedown of an IMSLP original refuses the shared PDF and thumbnail through a copy', $q$
+    select not pg_temp.sees_imslp() and not pg_temp.sees('thumbnails', pg_temp.u(72)::text || '/1.jpg')$q$);
+
+select pg_temp.as_user(7);
+select pg_temp.allowed('26f the owner deletes both taken-down originals', $q$
+    delete from public.documents where id in (pg_temp.u(70), pg_temp.u(72))$q$);
+select pg_temp.refused('26g the owner cannot clear the takedown a copy carries', $q$
+    update public.documents set copy_takedown = null where id = pg_temp.u(71)$q$, '42501');
+select pg_temp.refused('26h a client cannot insert a score carrying a takedown', $q$
+    insert into public.documents (id, owner_id, title, storage_path, copy_takedown)
+    values (pg_temp.u(74), pg_temp.u(7), 'x', pg_temp.u(74)::text || '/original.pdf', pg_temp.u(51))$q$, '42501');
+select pg_temp.as_user(8);
+select pg_temp.chk('26i after the uploaded original is deleted its takedown still refuses the copy member', $q$
+    select not pg_temp.sees('scores', pg_temp.u(70)::text || '/original.pdf')
+       and not pg_temp.sees('thumbnails', pg_temp.u(70)::text || '/1.jpg')$q$);
+select pg_temp.chk('26j after the IMSLP original is deleted its takedown still refuses the copy member', $q$
+    select not pg_temp.sees_imslp() and not pg_temp.sees('thumbnails', pg_temp.u(72)::text || '/1.jpg')$q$);
+
+select pg_temp.as_server();
+update public.content_takedowns set lifted_at = now() where id in (pg_temp.u(51), pg_temp.u(52));
+select pg_temp.as_user(8);
+select pg_temp.chk('26k lifting the deleted uploaded original''s takedown restores the copy member''s reads', $q$
+    select pg_temp.sees('scores', pg_temp.u(70)::text || '/original.pdf')
+       and pg_temp.sees('thumbnails', pg_temp.u(70)::text || '/1.jpg')$q$);
+select pg_temp.chk('26l lifting the deleted IMSLP original''s takedown restores the shared PDF', $q$
+    select pg_temp.sees_imslp()$q$);
+
+select pg_temp.as_server();
+delete from public.documents where id in (pg_temp.u(71), pg_temp.u(73));
 
 select pg_temp.as_server();
 create temp table t_catalog_copies as select * from pg_temp.catalog();
@@ -298,12 +366,15 @@ create temp table t_catalog_down as select * from pg_temp.catalog();
 
 select pg_temp.chk('36 down removes every copy column, constraint, index, trigger, policy and function', $q$
     select not exists (select 1 from t_catalog_down where catalog ~
-        'copy_of|copy_kind|documents_copy_|documents_guard_copy|keep_shared_pdf|queue_shared_pdf|hold_shared_pdf|can_read_through_copy')
+        'copy_of|copy_kind|copy_takedown|copy_source_taken_down|documents_copy_|documents_guard_copy|keep_shared_pdf|queue_shared_pdf|hold_shared_pdf|can_read_through_copy')
        and not exists (select 1 from information_schema.columns where table_schema = 'public'
             and table_name = 'document_storage_cleanup' and column_name = 'held_by_copies')$q$);
 select pg_temp.chk('36b down restores finish_document_storage_cleanup without the hold', $q$
     select prosrc not like '%held_by_copies%' and prosrc like '%storage.objects%'
     from pg_proc where oid = 'public.finish_document_storage_cleanup(uuid)'::regprocedure$q$);
+select pg_temp.chk('36c down restores imslp_private.can_read_pdf without the copy takedown check', $q$
+    select prosrc not like '%copy%' and prosrc like '%document_role%'
+    from pg_proc where oid = 'imslp_private.can_read_pdf(text)'::regprocedure$q$);
 select pg_temp.chk('37 down restores scores_read and thumbnails_read to a role on the folder''s score', $q$
     select (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
             and policyname in ('scores_read', 'thumbnails_read')
