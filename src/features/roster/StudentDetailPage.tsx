@@ -8,6 +8,7 @@ import { ScoreThumb } from '@/features/library/ScoreThumb';
 import { NotFoundPage } from '@/features/marketing/NotFoundPage';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
 import {
+    compareAndSwapAssignmentCount,
     persistAssignmentCount,
     persistRosterStudent,
     readRosterCacheBasis,
@@ -202,7 +203,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         }
         const applied = apply(state.assignments);
         setState({ ...state, assignments: applied });
-        void persistAssignmentCount(userId, studentUserId, applied.length, state.cacheBasis);
+        void compareAndSwapAssignmentCount(userId, studentUserId, state.assignments.length, applied.length);
         try {
             const loaded = await loadStudent(userId, studentId);
             setState(loaded ?? { status: 'missing' });

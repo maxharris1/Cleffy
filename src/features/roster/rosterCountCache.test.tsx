@@ -121,7 +121,6 @@ const renderAt = (path: string) => {
     );
 };
 
-/** The roster leaves a student with no assignments out of its counts, so absent reads as zero. */
 const cachedCount = async () =>
     new Map((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).get('s1-user') ?? 0;
 
@@ -231,5 +230,77 @@ describe('roster count cache across the detail page and the roster', () => {
 
         expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
         expect(screen.getByText('1 score')).toBeInTheDocument();
+    });
+
+    it('shows the detail page’s unassign on a remounted roster after the roster saved a snapshot while it was pending', async () => {
+        const seededAt = '2026-08-29T00:00:00Z';
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [leo],
+            assignmentCounts: [['s1-user', 2]],
+            cachedAt: seededAt,
+        });
+        const user = userEvent.setup();
+        const heldCommit = deferred<void>();
+        unassignScore.mockImplementationOnce(async (documentId: string) => {
+            await heldCommit.promise;
+            rows = rows.filter(({ assignment }) => assignment.document_id !== documentId);
+        });
+        const view = renderAt('/students/s1');
+
+        const item = within((await screen.findAllByRole('listitem'))[1]!);
+        await user.click(item.getByRole('button', { name: 'Unassign' }));
+        await user.click(screen.getByRole('link', { name: 'Students' }));
+        await waitFor(async () => {
+            const snapshot = await getDb().rosterCache.get('teacher-1');
+            expect(snapshot?.cachedAt).not.toBe(seededAt);
+            expect(snapshot?.assignmentCounts).toEqual([['s1-user', 2]]);
+        });
+
+        documentThumbRevs.mockReturnValueOnce(new Promise(() => undefined));
+        await act(async () => {
+            heldCommit.resolve();
+        });
+        await waitFor(() => expect(documentThumbRevs).toHaveBeenLastCalledWith([expect.any(String)]));
+        expect(rows).toHaveLength(1);
+        view.unmount();
+
+        listRoster.mockReturnValue(new Promise(() => undefined));
+        listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+        renderAt('/students');
+
+        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(screen.getByText('1 score')).toBeInTheDocument();
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('shows the detail page’s unassign on the roster after another tab saved a roster snapshot', async () => {
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [leo],
+            assignmentCounts: [['s1-user', 2]],
+            cachedAt: '2026-08-29T00:00:00Z',
+        });
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+
+        const item = within((await screen.findAllByRole('listitem'))[1]!);
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [leo],
+            assignmentCounts: [['s1-user', 2]],
+            cachedAt: '2026-08-30T00:00:00Z',
+        });
+        documentThumbRevs.mockReturnValueOnce(new Promise(() => undefined));
+        await user.click(item.getByRole('button', { name: 'Unassign' }));
+        await waitFor(() => expect(documentThumbRevs).toHaveBeenLastCalledWith([expect.any(String)]));
+
+        listRoster.mockReturnValue(new Promise(() => undefined));
+        listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+        await user.click(screen.getByRole('link', { name: 'Students' }));
+
+        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(screen.getByText('1 score')).toBeInTheDocument();
+        expect(await cachedCount()).toBe(1);
     });
 });
