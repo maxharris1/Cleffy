@@ -16,18 +16,18 @@ interface LegalLinksProps {
 }
 
 const LINK_BASE =
-    'relative transition-colors underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-x-[min(-4px,calc(50%-22px))] pointer-coarse:after:-inset-y-3.5';
+    'relative transition-colors underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-3.5';
 
 // On ink the accent is under 3:1, so hover goes to paper instead.
 const TONE = {
     paper: {
-        line: 'gap-x-3 gap-y-1 text-xs text-stone-500',
-        link: `${LINK_BASE} hover:text-accent hover:underline`,
+        line: 'gap-x-3 gap-y-1 text-xs text-stone-500 pointer-coarse:gap-x-5',
+        link: `${LINK_BASE} pointer-coarse:after:inset-x-[min(-4px,calc(50%-22px))] hover:text-accent hover:underline`,
         separator: '·',
     },
     ink: {
         line: 'text-[13px] leading-[1.9] text-on-ink-faint',
-        link: `${LINK_BASE} underline hover:text-paper`,
+        link: `${LINK_BASE} pointer-coarse:after:inset-x-[min(-3px,calc(50%-22px))] underline hover:text-paper`,
         separator: ' · ',
     },
 } as const;
@@ -52,7 +52,7 @@ export const LegalLinks = ({
     const { line, link, separator } = TONE[tone];
     const target = newTab ? { target: '_blank', rel: 'noopener noreferrer' } : {};
     return (
-        <p className={`flex flex-wrap items-center pointer-coarse:gap-x-5 pointer-coarse:gap-y-7 ${line} ${className}`}>
+        <p className={`flex flex-wrap items-center pointer-coarse:gap-y-7 ${line} ${className}`}>
             {FOOTER_LINKS.map(({ to, label }, index) => (
                 <Fragment key={to}>
                     {index > 0 ? (
