@@ -98,7 +98,6 @@ const attest = async (user: ReturnType<typeof userEvent.setup>, scope: HTMLEleme
     await user.click(within(scope).getByRole('checkbox', { name: /at least 16 years old/ }));
 };
 
-/** Opens the add-student dialog from the page head. */
 const openAdd = async (user: ReturnType<typeof userEvent.setup>) => {
     const buttons = await screen.findAllByRole('button', { name: 'Add student' });
     await user.click(buttons[0]!);
@@ -133,7 +132,6 @@ describe('RosterPage', () => {
         expect(screen.getByRole('link', { name: /Bo Diddley/ })).toHaveTextContent('Archived');
         expect(await screen.findByText('1 score')).toBeInTheDocument();
         expect(screen.getByText('No scores')).toBeInTheDocument();
-        // A row neither expands nor carries a menu.
         expect(screen.queryByRole('button', { name: 'Student actions' })).not.toBeInTheDocument();
         expect(ada).not.toHaveAttribute('aria-expanded');
     });
@@ -397,8 +395,6 @@ describe('RosterPage', () => {
     });
 
     it('keeps the roster rows on a plan that no longer includes students', async () => {
-        // Downgrading bans nobody: the students already provisioned keep signing
-        // in, and archiving (on their page) is the only thing that stops one.
         outletContext.canManageStudents = false;
         listRoster.mockResolvedValue([
             student('s1', 'Ada Lovelace', { username: 'ada_lovelace', claimed_at: '2026-08-02T00:00:00Z' }),
@@ -407,7 +403,6 @@ describe('RosterPage', () => {
             renderRoster();
 
             expect(await screen.findByRole('link', { name: /Ada Lovelace/ })).toHaveAttribute('href', '/students/s1');
-            // Add student still goes: the server refuses every submission.
             expect(screen.queryByRole('button', { name: 'Add student' })).not.toBeInTheDocument();
             expect(screen.getByRole('status')).toHaveTextContent('Your plan doesn’t include a student roster');
         } finally {

@@ -115,8 +115,7 @@ export const RosterPage = () => {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [limit, setLimit] = useState<LimitReachedError | null>(null);
     const [adding, setAdding] = useState(false);
-    /** Kept across opens: the next student is likely from the same country. */
-    const [addCountry, setAddCountry] = useState('');
+    const [lastAddCountry, setLastAddCountry] = useState('');
     const [codeCard, setCodeCard] = useState<CodeCard | null>(null);
     const [invitedEmail, setInvitedEmail] = useState<string | null>(null);
     const rosterGen = useRef(0);
@@ -193,8 +192,6 @@ export const RosterPage = () => {
         setLimit(null);
         try {
             const result = await provisionStudent(displayName, opts);
-            // Closed in the same commit the card or invite opens, so the two
-            // dialogs are never stacked.
             setAdding(false);
             if ('loginCode' in result) {
                 setCodeCard({ displayName: result.student.displayName, loginCode: result.loginCode, username: null });
@@ -215,6 +212,7 @@ export const RosterPage = () => {
     const activeCount = students?.filter((student) => student.archived_at === null).length ?? 0;
     const unclaimedCount =
         students?.filter((student) => student.archived_at === null && student.claimed_at === null).length ?? 0;
+    const showNoRosterNotice = !canManageStudents && limit === null;
     const rosterUnavailable = students === null || (loadError !== null && students.length === 0);
     const addButton = (
         <Button onClick={() => setAdding(true)}>
@@ -264,13 +262,9 @@ export const RosterPage = () => {
                         effect just painted is exactly what a teacher on a bad
                         connection came for. */}
                     {loadError ? <ErrorText className="mb-4">{loadError}</ErrorText> : null}
-                    {/* `limit` stands this one down. METRIC_COPY.students
-                        interpolates neither the limit nor the tier, so a refusal
-                        renders the same sentence this notice already shows: one
-                        notice at a time. */}
-                    {canManageStudents || limit ? null : (
+                    {showNoRosterNotice ? (
                         <LimitReachedNotice limit={noRosterOnThisPlan(tier)} onUpgrade={openPricing} className="mb-6" />
-                    )}
+                    ) : null}
                     <div aria-hidden="true" className="flex items-center justify-between px-1 pb-3">
                         <p className={eyebrowClassName}>Student</p>
                         <p className={`${eyebrowClassName} pr-[34px]`}>Scores</p>
@@ -298,8 +292,8 @@ export const RosterPage = () => {
                 <AddStudentDialog
                     limit={limit}
                     onUpgrade={openPricing}
-                    country={addCountry}
-                    onCountryChange={setAddCountry}
+                    country={lastAddCountry}
+                    onCountryChange={setLastAddCountry}
                     onAdd={addStudent}
                     onClose={() => setAdding(false)}
                 />
@@ -557,19 +551,21 @@ const StudentRow = ({
                     ) : null}
                     <StudentStatus student={student} />
                 </span>
-                {nextDue ? (
-                    <span className="whitespace-nowrap text-[13px] text-ink-soft">
-                        Next due{' '}
-                        <span className="text-ink shadow-[inset_0_-0.52em_0_var(--color-highlighter)]">
-                            {formatDue(nextDue)}
+                <span className="flex items-center gap-x-3.5 max-sm:basis-full max-sm:pl-14">
+                    {nextDue ? (
+                        <span className="whitespace-nowrap text-[13px] text-ink-soft">
+                            Next due{' '}
+                            <span className="text-ink shadow-[inset_0_-0.52em_0_var(--color-highlighter)]">
+                                {formatDue(nextDue)}
+                            </span>
                         </span>
+                    ) : null}
+                    <span className="ml-auto shrink-0 basis-[84px] whitespace-nowrap text-right text-sm tabular-nums text-ink-muted">
+                        {count === 0 ? 'No scores' : `${count} ${count === 1 ? 'score' : 'scores'}`}
                     </span>
-                ) : null}
-                <span className="shrink-0 basis-[84px] whitespace-nowrap text-right text-sm tabular-nums text-ink-muted">
-                    {count === 0 ? 'No scores' : `${count} ${count === 1 ? 'score' : 'scores'}`}
-                </span>
-                <span aria-hidden="true" className="inline-flex text-ink-muted">
-                    <ChevronRightIcon size={18} strokeWidth={1.7} />
+                    <span aria-hidden="true" className="inline-flex text-ink-muted">
+                        <ChevronRightIcon size={18} strokeWidth={1.7} />
+                    </span>
                 </span>
             </Link>
         </li>
