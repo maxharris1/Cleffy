@@ -97,6 +97,10 @@ const doc = (id: string, title: string): DocumentRow => ({
     archived_at: null,
 });
 
+const TOUCH_TARGET_PX = 44;
+const STAR_ICON_PX = 16;
+const ROW_GAP_PX = 2;
+
 const tag = (id: string, name: string): LibraryTagRow => ({
     id,
     user_id: 'teacher-1',
@@ -284,6 +288,31 @@ describe('LibraryPage', () => {
             'Manage',
         ]);
         expectOwnTouchTargets(row);
+    });
+
+    it('gives each row’s star a 44px touch target that stays clear of the title', async () => {
+        useViewport({ width: 360, coarse: true });
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        const stars = screen.getAllByRole('button', { name: 'Add to favorites' });
+        expect(stars).toHaveLength(2);
+        for (const star of stars) {
+            const box = effectiveBox(star);
+            expect(box.hit44).toBe(true);
+            const overhang = (TOUCH_TARGET_PX - (box.paddingTop + STAR_ICON_PX + box.paddingBottom)) / 2;
+            const textBlock = star.previousElementSibling as HTMLElement;
+            expect(effectiveBox(textBlock).marginRight + ROW_GAP_PX).toBeGreaterThanOrEqual(overhang);
+        }
+    });
+
+    it('leaves the row’s star and title spacing alone on a fine pointer', async () => {
+        useViewport({ width: 1024, coarse: false });
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        for (const star of screen.getAllByRole('button', { name: 'Add to favorites' })) {
+            expect(effectiveBox(star).hit44).toBe(false);
+            expect(effectiveBox(star.previousElementSibling as HTMLElement).marginRight).toBe(0);
+        }
     });
 
     it('keeps the Favorites row compact on desktop', async () => {
@@ -1632,6 +1661,25 @@ describe('grid view', () => {
         // Faded out until hover, but never removed: keyboard users tab to them.
         expect(screen.getAllByRole('button', { name: 'Add to favorites' })).toHaveLength(2);
         expect(screen.getAllByRole('button', { name: 'Score actions' })).toHaveLength(2);
+    });
+
+    it('gives each card’s star a 44px touch target only on a coarse pointer', async () => {
+        useViewport({ width: 390, coarse: true });
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+        const stars = screen.getAllByRole('button', { name: 'Add to favorites' });
+        expect(stars).toHaveLength(2);
+        for (const star of stars) {
+            expect(effectiveBox(star)).toMatchObject({ paddingTop: 4, paddingBottom: 4, hit44: true });
+        }
+
+        cleanup();
+        useViewport({ width: 1024, coarse: false });
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+        for (const star of screen.getAllByRole('button', { name: 'Add to favorites' })) {
+            expect(effectiveBox(star).hit44).toBe(false);
+        }
     });
 
     it('does not set a native title tooltip on the grid card', async () => {

@@ -109,7 +109,7 @@ export const ScoreCard = memo(
                             title={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
                             onClick={() => actions.toggleFavorite(doc, !isFavorite)}
                             // The badge stays small on touch; an invisible ring takes the hit area to 44px.
-                            className={`relative grid place-items-center rounded-full bg-white/92 p-1 transition-colors hover:bg-white pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 ${
+                            className={`relative grid place-items-center rounded-full bg-white/92 p-1 transition-colors hover:bg-white pointer-coarse:hit-44 ${
                                 isFavorite ? 'text-amber-500' : 'text-ink-muted hover:text-ink'
                             }`}
                         >
