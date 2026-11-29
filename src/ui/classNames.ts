@@ -116,8 +116,13 @@ export const linkClassName =
 export const menuPopupClassName = (extra = ''): string =>
     `ui-menu-pop outline-none dialog-paper rounded-[18px] bg-paper p-2 shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_30px_60px_-24px_rgba(28,25,23,0.55)] [&_[role^=menuitem]]:rounded-xl${extra ? ` ${extra}` : ''}`;
 
+const menuItemStateClassName =
+    'cursor-pointer outline-none select-none data-highlighted:bg-ink/5 data-disabled:cursor-default data-disabled:text-stone-400 pointer-coarse:min-h-11';
+
 /** One row: 44px tall on touch, highlighted by pointer or keyboard alike. */
 export const menuItemClassName = (danger = false, extra = ''): string =>
-    `flex w-full cursor-pointer items-center px-3 py-2 text-left text-sm outline-none select-none data-highlighted:bg-ink/5 data-disabled:cursor-default data-disabled:text-stone-400 pointer-coarse:min-h-11 ${
+    `flex w-full items-center px-3 py-2 text-left text-sm ${menuItemStateClassName} ${
         danger ? 'text-danger' : 'text-stone-800'
     }${extra ? ` ${extra}` : ''}`;
+
+export const menuLinkChipClassName = `inline-flex items-center justify-center rounded-md px-1.5 py-1 text-xs text-stone-500 pointer-coarse:min-w-11 ${menuItemStateClassName}`;

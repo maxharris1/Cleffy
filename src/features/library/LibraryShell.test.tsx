@@ -448,6 +448,16 @@ describe('LibraryShell', () => {
         renderShell();
 
         await user.click(await screen.findByRole('button', { name: /Account menu/ }));
+        expect(
+            within(await screen.findByRole('menu', { name: 'Account' }))
+                .getAllByRole('menuitem')
+                .filter(
+                    (item) =>
+                        !item.classList.contains('pointer-coarse:min-h-11') &&
+                        !item.classList.contains('pointer-coarse:hit-44'),
+                )
+                .map((item) => item.textContent),
+        ).toEqual([]);
         expect(await screen.findByRole('menuitem', { name: 'Help & support' })).toHaveAttribute(
             'href',
             'mailto:support@cleffy.io',
