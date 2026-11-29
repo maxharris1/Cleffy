@@ -1,0 +1,196 @@
+-- Student copies, part 1 (#341, from the #178 plan): the copy model.
+--
+-- A copy is a documents row taken from an original. copy_of names the
+-- original (null once it is deleted), and copy_kind says who it is for:
+-- 'student' (one student) or 'group' (several). A null copy_kind is an
+-- original. A copy shares its original's PDF: its storage_path is the
+-- original's, pinned at insert, so no bytes are uploaded twice.
+--
+--  * Clients never insert a copy, nor change copy_of or copy_kind. Copies
+--    come from a security definer RPC (part 2).
+--  * A copy's members read the shared PDF and the original's thumbnails
+--    through scores_read and thumbnails_read, unless the original is taken
+--    down.
+--  * Deleting the original sets copy_of null on its copies. The shared PDF
+--    stays while a copy points at it: a client's removal of it is skipped,
+--    as thumbnails_keep_published_cover skips a published cover. When the
+--    last copy goes, the original's folder is queued in
+--    document_storage_cleanup, if it is not queued already.
+--
+-- Rerunnable: columns and indexes if not exists, constraints, policies and
+-- triggers dropped before they are created, functions replaced. The down
+-- script is supabase/rollbacks/20261128120000_document_copies.down.sql.
+
+alter table public.documents
+    add column if not exists copy_of uuid references public.documents (id) on delete set null,
+    add column if not exists copy_kind text;
+
+alter table public.documents drop constraint if exists documents_copy_kind_known;
+alter table public.documents add constraint documents_copy_kind_known
+    check (copy_kind in ('student', 'group'));
+
+alter table public.documents drop constraint if exists documents_copy_of_needs_kind;
+alter table public.documents add constraint documents_copy_of_needs_kind
+    check (copy_of is null or (copy_kind is not null and copy_of <> id));
+
+create index if not exists documents_copy_of on public.documents (copy_of) where copy_of is not null;
+create index if not exists documents_copy_storage_path on public.documents (storage_path)
+where copy_kind is not null;
+
+alter table public.documents drop constraint if exists documents_storage_path_derived;
+alter table public.documents add constraint documents_storage_path_derived check (
+    storage_path = id::text || '/original.pdf'
+    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+    or (
+        copy_kind is not null
+        and storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+    )
+);
+
+drop policy if exists documents_copy_insert on public.documents;
+create policy documents_copy_insert on public.documents as restrictive for insert to authenticated
+with check (copy_of is null and copy_kind is null);
+
+create or replace function public.documents_copy_takes_source_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_path text;
+begin
+    if new.copy_kind is null then
+        return new;
+    end if;
+    if new.copy_of is null then
+        raise exception 'a copy names the score it was taken from' using errcode = '23514';
+    end if;
+    select d.storage_path into v_path from public.documents d where d.id = new.copy_of;
+    if not found then
+        raise exception 'the score this copy is taken from does not exist' using errcode = '23503';
+    end if;
+    new.storage_path := v_path;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_copy_takes_source_pdf () from public, anon, authenticated;
+
+drop trigger if exists documents_copy_takes_source_pdf on public.documents;
+create trigger documents_copy_takes_source_pdf before insert on public.documents
+for each row execute function public.documents_copy_takes_source_pdf ();
+
+-- The foreign key's on delete set null runs as the table owner, so it passes.
+create or replace function public.documents_guard_copy_columns () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if current_user not in ('authenticated', 'anon') then
+        return new;
+    end if;
+    if new.copy_of is distinct from old.copy_of then
+        raise exception 'documents.copy_of cannot be changed' using errcode = '42501';
+    end if;
+    if new.copy_kind is distinct from old.copy_kind then
+        raise exception 'documents.copy_kind cannot be changed' using errcode = '42501';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_guard_copy_columns () from public, anon, authenticated;
+
+drop trigger if exists documents_guard_copy_columns on public.documents;
+create trigger documents_guard_copy_columns before update of copy_of, copy_kind on public.documents
+for each row execute function public.documents_guard_copy_columns ();
+
+create or replace function public.can_read_through_copy (p_bucket text, p_name text) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = case p_bucket
+              when 'scores' then p_name
+              when 'thumbnails' then split_part(p_name, '/', 1) || '/original.pdf'
+          end
+          and public.document_role (d.id) is not null
+    ) and not exists (
+        select 1
+        from public.content_takedowns ct
+        where ct.document_id::text = split_part(p_name, '/', 1)
+          and ct.lifted_at is null
+    );
+$$;
+
+revoke all on function public.can_read_through_copy (text, text) from public, anon;
+grant execute on function public.can_read_through_copy (text, text) to authenticated;
+
+drop policy if exists scores_read on storage.objects;
+create policy scores_read on storage.objects for select to authenticated
+using (
+    bucket_id = 'scores'
+    and (
+        public.document_role (((storage.foldername (name))[1])::uuid) is not null
+        or public.can_read_through_copy (bucket_id, name)
+    )
+);
+
+drop policy if exists thumbnails_read on storage.objects;
+create policy thumbnails_read on storage.objects for select to authenticated
+using (
+    bucket_id = 'thumbnails'
+    and (
+        public.document_role (((storage.foldername (name))[1])::uuid) is not null
+        or public.can_read_through_copy (bucket_id, name)
+    )
+);
+
+create or replace function public.scores_keep_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if old.bucket_id is distinct from 'scores' or (select auth.uid ()) is null then
+        return old;
+    end if;
+    if exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = old.name
+          and d.id::text <> split_part(old.name, '/', 1)
+    ) then
+        return null;
+    end if;
+    return old;
+end;
+$$;
+
+revoke all on function public.scores_keep_shared_pdf () from public, anon, authenticated;
+
+drop trigger if exists scores_keep_shared_pdf on storage.objects;
+create trigger scores_keep_shared_pdf before delete on storage.objects
+for each row execute function public.scores_keep_shared_pdf ();
+
+create or replace function public.documents_queue_shared_pdf_cleanup () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.storage_path, '/', 1);
+begin
+    if old.copy_kind is null or v_folder = old.id::text
+       or old.storage_path like '00000000-0000-0000-0000-000000000000/%' then
+        return old;
+    end if;
+    perform pg_advisory_xact_lock (hashtext('cleffy.shared_pdf_last_copy'), hashtext(old.storage_path));
+    if exists (select 1 from public.documents d where d.storage_path = old.storage_path)
+       or exists (select 1 from public.documents d where d.id::text = v_folder) then
+        return old;
+    end if;
+    insert into public.document_storage_cleanup (document_id, owner_id, storage_path, thumb_rev)
+    values (v_folder::uuid, old.owner_id, old.storage_path, null)
+    on conflict (document_id) do nothing;
+    return old;
+end;
+$$;
+
+revoke all on function public.documents_queue_shared_pdf_cleanup () from public, anon, authenticated;
+
+drop trigger if exists documents_queue_shared_pdf_cleanup on public.documents;
+create trigger documents_queue_shared_pdf_cleanup after delete on public.documents
+for each row execute function public.documents_queue_shared_pdf_cleanup ();
