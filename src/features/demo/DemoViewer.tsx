@@ -451,7 +451,7 @@ const KeepBox = ({ keep }: { keep: boolean }) => (
     <span
         aria-hidden="true"
         className={`grid h-4 w-4 shrink-0 place-items-center rounded border ${
-            keep ? 'border-accent bg-accent text-white' : 'border-stone-400 bg-white'
+            keep ? 'border-accent bg-accent text-white' : 'border-stone-600 bg-white'
         }`}
     >
         {keep ? <CheckIcon size={12} /> : null}

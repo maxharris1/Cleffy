@@ -34,7 +34,7 @@ import {
 } from '@/features/billing/limitErrors';
 import { ownSubscriptionOf } from '@/features/billing/planStatus';
 import { useEntitlements } from '@/features/billing/useEntitlements';
-import { buttonClassName } from '@/ui/classNames';
+import { buttonClassName, menuLinkChipClassName } from '@/ui/classNames';
 import { ChevronDownIcon, LibraryIcon, SearchIcon, StudentsIcon, UploadIcon } from '@/ui/icons';
 import { Menu, MenuItem, MenuSeparator } from '@/ui/Menu';
 import { ProgressBar } from '@/ui/ProgressBar';
@@ -805,12 +805,7 @@ const AccountMenu = ({
             <MenuSeparator />
             <div className="flex flex-wrap gap-1 px-1.5 pb-0.5">
                 {LEGAL_MENU_LINKS.map(({ to, label }) => (
-                    <MenuItem
-                        key={to}
-                        render={<Link to={to} />}
-                        onClick={close}
-                        className="rounded-md px-1.5 py-1 text-xs text-stone-500 outline-none data-highlighted:bg-ink/5"
-                    >
+                    <MenuItem key={to} render={<Link to={to} />} onClick={close} className={menuLinkChipClassName}>
                         {label}
                     </MenuItem>
                 ))}

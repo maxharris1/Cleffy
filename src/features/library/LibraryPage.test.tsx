@@ -256,6 +256,18 @@ describe('LibraryPage', () => {
         expect(screen.getByText('Ada Teacher · 2 scores')).toBeInTheDocument();
     });
 
+    it('opens the Score actions menu on paper, as the viewer’s Export menu does', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+
+        await openScoreMenu(user);
+
+        const menu = screen.getByRole('menu');
+        expect(menu).toHaveClass('bg-paper', 'rounded-[18px]');
+        expect(menu).not.toHaveClass('bg-white');
+    });
+
     it('gives each Favorites-row chip, even a one-letter tag, its own unclipped 44px target on a coarse phone', async () => {
         useViewport({ width: 390, coarse: true });
         const tags = [tag('t-i', 'i'), tag('t-l', 'l')];

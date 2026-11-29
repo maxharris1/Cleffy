@@ -413,6 +413,18 @@ describe('RosterPage', () => {
         expect(screen.getByText('3 students · 1 still to set up')).toBeInTheDocument();
     });
 
+    it('opens the Student actions menu on paper, as the viewer’s Export menu does', async () => {
+        const user = userEvent.setup();
+        listRoster.mockResolvedValue([student('s1', 'Bo Diddley')]);
+        renderRoster();
+
+        await user.click(await screen.findByRole('button', { name: 'Student actions' }));
+
+        const menu = await screen.findByRole('menu');
+        expect(menu).toHaveClass('bg-paper', 'rounded-[18px]');
+        expect(menu).not.toHaveClass('bg-white');
+    });
+
     it('names the reset after what it does to this particular student', async () => {
         const user = userEvent.setup();
         listRoster.mockResolvedValue([student('s1', 'Bo Diddley')]);
