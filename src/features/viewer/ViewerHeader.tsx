@@ -59,7 +59,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: Vi
                             aria-expanded={titleOpen}
                             title={titleOpen ? undefined : title}
                             onClick={() => setTitleOpen((open) => !open)}
-                            className={`min-w-0 flex-1 cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:hit-44-y sm:text-[22px] ${
+                            className={`min-w-0 flex-1 cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:min-h-11 sm:text-[22px] ${
                                 titleOpen ? '[overflow-wrap:anywhere]' : 'truncate'
                             }`}
                         >
@@ -69,7 +69,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: Vi
                     {children ? (
                         <nav
                             aria-label="Score"
-                            className="order-2 flex min-w-0 flex-[1_1_100%] flex-wrap items-center justify-start gap-x-1.5 gap-y-0.5 pointer-coarse:gap-y-2 lg:order-none lg:flex-[0_1_auto] lg:justify-end [&>*]:max-w-full [&>button]:px-3"
+                            className="order-2 flex min-w-0 flex-[1_1_100%] flex-wrap items-center justify-start gap-x-1 gap-y-0.5 lg:gap-x-1.5 pointer-coarse:gap-y-2 lg:order-none lg:flex-[0_1_auto] lg:justify-end [&>*]:max-w-full [&>button]:px-3"
                         >
                             {children}
                         </nav>

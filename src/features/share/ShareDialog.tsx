@@ -32,7 +32,7 @@ import { LoadingText } from '@/ui/Loading';
 import { SwapLabel } from '@/ui/SwapLabel';
 import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 import { fieldClassName, fieldLabelClassName } from '@/ui/classNames';
-import { CheckIcon } from '@/ui/icons';
+import { CheckIcon, LinkIcon } from '@/ui/icons';
 
 export interface ShareDialogProps {
     docId: string;
@@ -290,6 +290,7 @@ const OwnerSharing = ({ docId, userId }: { docId: string; userId: string }) => {
                 </label>
             </div>
             <Button disabled={busy} onClick={() => void create()} className="mt-3.5 w-full">
+                <LinkIcon size={17} />
                 <SwapLabel labels={{ idle: 'Create link & copy', busy: 'Working…' }} active={busy ? 'busy' : 'idle'} />
             </Button>
 
@@ -319,33 +320,39 @@ const OwnerSharing = ({ docId, userId }: { docId: string; userId: string }) => {
                                             url={shareUrlFor(link.token)}
                                             className="flex-[1_1_96px] text-[13px] text-ink-soft"
                                         />
-                                        <Button
-                                            variant="accentGhost"
-                                            size="sm"
-                                            disabled={expired}
-                                            onClick={() => void copy(link.token)}
-                                        >
-                                            {/* Both labels share one grid cell, so the button keeps
-                                                the wider one's width and Revoke never shifts; Copied!
-                                                blurs and grows in as Copy blurs out (SwapLabel), and a
-                                                second tap mid-swap retargets rather than restarts. */}
-                                            <SwapLabel
-                                                scale
-                                                labels={{
-                                                    copy: 'Copy',
-                                                    copied: (
-                                                        <span className="inline-flex items-center gap-1">
-                                                            <CheckIcon size={12} aria-hidden="true" />
-                                                            Copied!
-                                                        </span>
-                                                    ),
-                                                }}
-                                                active={copiedToken === link.token ? 'copied' : 'copy'}
-                                            />
-                                        </Button>
-                                        <Button variant="dangerGhost" size="sm" onClick={() => setRevokeTarget(link)}>
-                                            Revoke
-                                        </Button>
+                                        <div className="flex shrink-0 gap-2">
+                                            <Button
+                                                variant="accentGhost"
+                                                size="sm"
+                                                disabled={expired}
+                                                onClick={() => void copy(link.token)}
+                                            >
+                                                {/* Both labels share one grid cell, so the button keeps
+                                                    the wider one's width and Revoke never shifts; Copied!
+                                                    blurs and grows in as Copy blurs out (SwapLabel), and a
+                                                    second tap mid-swap retargets rather than restarts. */}
+                                                <SwapLabel
+                                                    scale
+                                                    labels={{
+                                                        copy: 'Copy',
+                                                        copied: (
+                                                            <span className="inline-flex items-center gap-1">
+                                                                <CheckIcon size={12} aria-hidden="true" />
+                                                                Copied!
+                                                            </span>
+                                                        ),
+                                                    }}
+                                                    active={copiedToken === link.token ? 'copied' : 'copy'}
+                                                />
+                                            </Button>
+                                            <Button
+                                                variant="dangerGhost"
+                                                size="sm"
+                                                onClick={() => setRevokeTarget(link)}
+                                            >
+                                                Revoke
+                                            </Button>
+                                        </div>
                                     </div>
                                     <p className="mt-0.5 text-[13px] text-ink-muted">
                                         {expired ? <Badge tone="warn">Expired</Badge> : linkExpiryLabel(link)}

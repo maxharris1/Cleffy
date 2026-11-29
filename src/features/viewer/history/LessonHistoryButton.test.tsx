@@ -71,6 +71,16 @@ describe('LessonHistoryButton', () => {
         expect(await screen.findByRole('dialog', { name: 'Lesson history' })).toHaveClass('max-w-[460px]');
     });
 
+    it('keeps View and Restore together as one unshrinking pair in each day row', async () => {
+        render(<LessonHistoryButton store={storeWith(vi.fn(async () => undefined))} canRestore />);
+        await userEvent.setup().click(screen.getByRole('button', { name: 'History' }));
+        const pair = (await screen.findByRole('button', { name: 'View' })).parentElement as HTMLElement;
+
+        expect(screen.getByRole('button', { name: 'Restore' }).parentElement).toBe(pair);
+        expect(pair).toHaveClass('flex', 'shrink-0');
+        expect(pair).not.toHaveClass('flex-wrap');
+    });
+
     it('confirms a restore with a toast as the dialog closes', async () => {
         const restoreFromSnapshot = vi.fn(async () => undefined);
         render(<LessonHistoryButton store={storeWith(restoreFromSnapshot)} canRestore />);

@@ -108,6 +108,23 @@ describe('ShareDialog for the owner', () => {
         expect(within(working).getByText('Create link & copy')).toHaveAttribute('aria-hidden', 'true');
     });
 
+    it('leads Create link & copy with the link icon, idle and while busy, without changing its name', async () => {
+        const user = userEvent.setup();
+        createShareLink.mockReturnValue(new Promise(() => undefined));
+        renderOwner();
+
+        const button = await screen.findByRole('button', { name: 'Create link & copy' });
+        const leadingIcon = (el: HTMLElement) => {
+            const first = el.firstElementChild as Element;
+            expect(first.tagName.toLowerCase()).toBe('svg');
+            expect(first).toHaveAttribute('aria-hidden', 'true');
+        };
+        leadingIcon(button);
+
+        await user.click(button);
+        leadingIcon(await screen.findByRole('button', { name: 'Working…' }));
+    });
+
     it('creates the link the owner picked', async () => {
         const user = userEvent.setup();
         createShareLink.mockResolvedValue(link('tok-new'));
@@ -130,6 +147,17 @@ describe('ShareDialog for the owner', () => {
         expect(editLink).toHaveTextContent('Never expires · 2 joined');
         expect(oldLink).toHaveTextContent('Expired');
         expect(within(oldLink).getByRole('button', { name: 'Copy' })).toBeDisabled();
+    });
+
+    it('keeps Copy and Revoke together as one unshrinking pair in each link row', async () => {
+        renderOwner();
+        const items = await screen.findAllByRole('listitem');
+        const editLink = items.find((li) => li.textContent?.includes('/join/tok-edit')) as HTMLElement;
+        const pair = within(editLink).getByRole('button', { name: 'Copy' }).parentElement as HTMLElement;
+
+        expect(within(editLink).getByRole('button', { name: 'Revoke' }).parentElement).toBe(pair);
+        expect(pair).toHaveClass('flex', 'shrink-0');
+        expect(pair).not.toHaveClass('flex-wrap');
     });
 
     it('keeps each link’s token ending visible so two links read differently', async () => {

@@ -21,6 +21,7 @@ const params = new URLSearchParams(location.search);
 const names = params.getAll('name');
 const count = Number(params.get('count'));
 const source = params.get('source') === '1';
+const sync = (params.get('sync') ?? 'synced') as Parameters<typeof SyncDot>[0]['status'];
 
 const peers: PresencePeer[] = Array.from({ length: count }, (_, i) => ({
     userId: `peer-${i}`,
@@ -53,7 +54,7 @@ createRoot(document.getElementById('root')!).render(
         >
             <StandModeButton />
             <PresenceBar peers={peers} selfUserId="me" />
-            <SyncDot status="synced" />
+            <SyncDot status={sync} />
             <LessonHistoryButton store={{} as AnnotationStore} canRestore />
             <button type="button" className={buttonClassName('inkGhost', 'sm', INK_TEXT_ACTION)}>
                 Notes
