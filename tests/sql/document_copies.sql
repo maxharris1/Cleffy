@@ -63,6 +63,8 @@ select set_config('storage.allow_delete_query', 'true', true);
 
 insert into auth.users (id, email)
 select pg_temp.u(n), 'copies-' || n || '@copies.test' from generate_series(1, 6) n;
+insert into public.subscriptions (stripe_subscription_id, user_id, tier, status, current_period_end, mode, collection_method)
+values ('sub_copies_1', pg_temp.u(1), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically');
 
 \ir ../../supabase/migrations/20261128120000_document_copies.sql
 
