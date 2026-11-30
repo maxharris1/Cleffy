@@ -240,6 +240,7 @@ interface StubOptions {
     removeError?: string;
     /** Storage remove() "succeeds" without removing anything (a refused delete). */
     removeRefused?: boolean;
+    removeKeeps?: string[];
     /** Storage list() fails. */
     listError?: string;
     /** Storage list() never answers (a hung request on a bad connection). */
@@ -248,7 +249,12 @@ interface StubOptions {
     /** What finish_document_storage_cleanup answers (true: cleared). */
     tombstoneCleared?: boolean;
     /** Rows document_storage_cleanup returns to the sweep. */
-    tombstones?: Array<{ document_id: string; storage_path: string; thumb_rev: number | null }>;
+    tombstones?: Array<{
+        document_id: string;
+        storage_path: string;
+        thumb_rev: number | null;
+        held_by_copies?: boolean;
+    }>;
     /** library_documents() page, or its error. */
     rpcResult?: { documents: DocumentRow[]; has_more: boolean } | null;
     rpcError?: { code?: string; message: string };
@@ -317,7 +323,10 @@ const makeStub = (options: StubOptions = {}) => {
                 return Promise.resolve({ data: null, error: { message: options.removeError } });
             }
             if (!options.removeRefused) {
-                const names = new Set(paths.map((path) => path.split('/').slice(1).join('/')));
+                const kept = new Set(options.removeKeeps ?? []);
+                const names = new Set(
+                    paths.map((path) => path.split('/').slice(1).join('/')).filter((name) => !kept.has(name)),
+                );
                 folders[bucket] = (folders[bucket] ?? []).filter((name) => !names.has(name));
             }
             return Promise.resolve({ data: [], error: null });
@@ -379,17 +388,34 @@ const makeStub = (options: StubOptions = {}) => {
                 const rows =
                     table === 'document_storage_cleanup' ? (options.tombstones ?? []) : (options.restRows ?? []);
                 let eqValue = '';
+                const filters: [string, unknown][] = [];
                 const builder = {
                     order: () => builder,
-                    eq: (_column: string, value: string) => {
+                    eq: (column: string, value: string) => {
                         eqValue = value;
+                        filters.push([column, value]);
                         return builder;
                     },
                     or: (filter: string) => {
                         calls.or(filter);
                         return builder;
                     },
-                    limit: () => Promise.resolve({ data: rows, error: null }),
+                    limit: (count: number) =>
+                        Promise.resolve({
+                            data:
+                                table === 'document_storage_cleanup'
+                                    ? rows
+                                          .filter((row) =>
+                                              filters.every(
+                                                  ([column, value]) =>
+                                                      !(column in row) ||
+                                                      (row as Record<string, unknown>)[column] === value,
+                                              ),
+                                          )
+                                          .slice(0, count)
+                                    : rows,
+                            error: null,
+                        }),
                     maybeSingle: () =>
                         Promise.resolve({
                             data:
@@ -1153,10 +1179,36 @@ describe('deleteDocument ordering (row first, bytes after)', () => {
 
     it('keeps the tombstone when Storage silently removed nothing', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const calls = makeStub({ listNames: ['original.pdf'], removeRefused: true });
+        const calls = makeStub({ listNames: ['original.pdf', 'pre-import-original.pdf'], removeRefused: true });
         await (
             await deleteDocument(doc())
         ).storageCleanup;
+        expect(calls.events).not.toContain('tombstone:finish');
+        warn.mockRestore();
+    });
+
+    it('reclaims the other files and asks the server to finish when only a PDF a copy shares is left', async () => {
+        const calls = makeStub({
+            listNames: ['original.pdf', 'pre-import-original.pdf'],
+            removeKeeps: ['original.pdf'],
+        });
+        const d = doc();
+        const { storageCleanup } = await deleteDocument(d);
+        await expect(storageCleanup).resolves.toBe(true);
+        expect(calls.removeFrom).toHaveBeenCalledWith('scores', [
+            `${d.id}/original.pdf`,
+            `${d.id}/pre-import-original.pdf`,
+        ]);
+        expect(calls.rpc).toHaveBeenCalledWith('finish_document_storage_cleanup', { p_document_id: d.id });
+    });
+
+    it('keeps the tombstone when a backup survives beside the PDF', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const calls = makeStub({
+            listNames: ['original.pdf', 'pre-import-original.pdf'],
+            removeKeeps: ['original.pdf', 'pre-import-original.pdf'],
+        });
+        await expect((await deleteDocument(doc())).storageCleanup).resolves.toBe(false);
         expect(calls.events).not.toContain('tombstone:finish');
         warn.mockRestore();
     });
@@ -1232,6 +1284,29 @@ describe('sweepPendingStorageCleanup', () => {
         expect(purged).toHaveLength(20);
         expect(purged[0]?.[1]).toEqual(['doc-29/original.pdf']);
         expect(purged.map(([, paths]) => paths)).not.toContainEqual(['doc-0/original.pdf']);
+    });
+
+    it('reaches an eligible folder behind a full page of folders held by copies', async () => {
+        const held = Array.from({ length: 100 }, (_, i) => ({
+            document_id: `held-${i}`,
+            storage_path: `held-${i}/original.pdf`,
+            thumb_rev: null,
+            held_by_copies: true,
+        }));
+        const calls = makeStub({
+            tombstones: [
+                ...held,
+                {
+                    document_id: 'eligible',
+                    storage_path: 'eligible/original.pdf',
+                    thumb_rev: null,
+                    held_by_copies: false,
+                },
+            ],
+        });
+        await sweepPendingStorageCleanup('user-1');
+        const purged = calls.removeFrom.mock.calls.filter(([bucket]) => bucket === 'scores');
+        expect(purged).toEqual([['scores', ['eligible/original.pdf']]]);
     });
 
     it('purges every leftover folder once per account per page load', async () => {

@@ -546,17 +546,20 @@ export const purgeDocumentStorage = async (
             listFolder('scores', docId),
             listFolder('thumbnails', docId),
         ]);
-        if (scoresLeft === null || coversLeft === null || scoresLeft.length > 0 || coversLeft.length > 0) {
+        const pdfACopyMayShare = `${docId}/original.pdf`;
+        if (
+            scoresLeft === null ||
+            coversLeft === null ||
+            scoresLeft.some((path) => path !== pdfACopyMayShare) ||
+            coversLeft.length > 0
+        ) {
             console.warn('Deleted score still has stored files; will retry', docId);
             return false;
         }
-        // The tombstone is what keeps these bytes on the owner's quota, so
-        // only the server clears it, once it too finds both folders empty
-        // (20261022100900); false means something is still stored.
-        const { data: cleared, error: tombstoneError } = await supabase.rpc('finish_document_storage_cleanup', {
+        const { data: done, error: tombstoneError } = await supabase.rpc('finish_document_storage_cleanup', {
             p_document_id: docId,
         });
-        if (tombstoneError || cleared !== true) {
+        if (tombstoneError || done !== true) {
             console.warn('Could not clear the storage cleanup marker', tombstoneError?.message ?? 'files remain');
             return false;
         }
@@ -594,6 +597,7 @@ export const sweepPendingStorageCleanup = async (userId: string): Promise<void> 
             .from('document_storage_cleanup')
             .select('document_id, storage_path, thumb_rev')
             .eq('owner_id', userId)
+            .eq('held_by_copies', false)
             .order('deleted_at', { ascending: true })
             .limit(SWEEP_CANDIDATES);
         if (error || !data) {

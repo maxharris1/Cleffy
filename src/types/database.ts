@@ -114,6 +114,7 @@ export type DocumentStorageCleanupRow = {
     storage_path: string;
     thumb_rev: number | null;
     deleted_at: string;
+    held_by_copies: boolean;
 };
 
 /**
