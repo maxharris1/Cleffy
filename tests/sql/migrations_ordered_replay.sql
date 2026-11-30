@@ -251,6 +251,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261127120000_student_detail_route_pattern.sql
 \ir ../../supabase/migrations/20261128120000_document_copies.sql
 \ir ../../supabase/migrations/20261130120000_assign_copies.sql
+\ir ../../supabase/migrations/20261130130000_library_hides_own_copies.sql
 
 reset client_min_messages;
 
