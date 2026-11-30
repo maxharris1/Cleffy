@@ -41,7 +41,7 @@ import {
     type ObscuredEdges,
     type PageColumns,
 } from '@/features/viewer/geometry';
-import { bottomDockHeight, useBottomDockHeight } from '@/features/viewer/bottomDock';
+import { bottomDockHeight, bottomDocksPublished, useBottomDockHeight } from '@/features/viewer/bottomDock';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
 import { HandwritingController } from '@/features/viewer/ink/handwriting/handwritingController';
@@ -478,9 +478,10 @@ export const PdfViewport = ({
      * before the first stays at the end, clear of the toolbar. A toolbar
      * report counts only when it moved by as much as the inset did since its
      * previous report; any other bottom-edge change drops the waiting one.
-     * The dock and viewport size are read live: their own observers, effects
-     * and the toolbar's resize listener may report after the second shift, and
-     * the end must not be taken against a size or dock that is already gone.
+     * The dock and viewport size are read live, each dock from its own box:
+     * their own observers, effects and the toolbar's resize listener may report
+     * after the second shift, and the end must not be taken against a size or
+     * dock that is already gone.
      */
     const insetShiftRef = useRef<{
         from: 'probe' | 'toolbar';
@@ -503,6 +504,7 @@ export const PdfViewport = ({
                 height === 0 ||
                 standModeRef.current ||
                 standReturnRef.current ||
+                !bottomDocksPublished() ||
                 geometry !== `${bottomDockRef.current} ${width} ${height}`
             ) {
                 return false;

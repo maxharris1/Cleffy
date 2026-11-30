@@ -23,6 +23,11 @@ const subscribe = (listener: () => void) => {
 /** The tallest mounted dock's height: what --viewer-bottom-dock raises the phone pager and zoom row by. */
 export const bottomDockHeight = () => height;
 
+const measured = (element: Element) => Math.round(element.getBoundingClientRect().height);
+
+/** Whether every mounted dock is still the height it last published: false while a resize waits on its observer. */
+export const bottomDocksPublished = () => [...docks].every(([element, published]) => measured(element) === published);
+
 export const useBottomDockHeight = () => useSyncExternalStore(subscribe, bottomDockHeight);
 
 export const useBottomDock = () =>
@@ -31,7 +36,7 @@ export const useBottomDock = () =>
             return;
         }
         const measure = () => {
-            docks.set(element, Math.round(element.getBoundingClientRect().height));
+            docks.set(element, measured(element));
             publish();
         };
         const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);

@@ -298,29 +298,52 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         expect(scrollY()).toBeCloseTo(before, 3);
     });
 
-    it('keeps the view where it is when the dock resizes in the same delivery as an inset growth', async () => {
-        safeBottom = 0;
-        render(
-            <>
-                <PdfViewport docId="doc-dock-resize-batched" />
-                <Dock />
-            </>,
-        );
-        await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));
-        const next = screen.getByRole('button', { name: 'Next page' });
-        for (let turns = 0; turns < 10 && !next.hasAttribute('disabled'); turns++) {
-            act(() => fireEvent.click(next));
-        }
-        expect(scrollY()).toBeCloseTo(1033.1633987, 3);
-        const { viewport, toolbar } = probeObservers();
-        const dock = observers.find(({ targets }) => targets.some((t) => t.hasAttribute('data-dock')))!.callback;
+    const dockOrders = [
+        ['dock', 'toolbar', 'viewport'],
+        ['dock', 'viewport', 'toolbar'],
+        ['toolbar', 'dock', 'viewport'],
+        ['viewport', 'dock', 'toolbar'],
+        ['toolbar', 'viewport', 'dock'],
+        ['viewport', 'toolbar', 'dock'],
+    ] as const;
+    for (const [lateDock, order] of [
+        ...dockOrders.map((o) => [false, o] as const),
+        [true, ['toolbar', 'viewport', 'dock']] as const,
+    ]) {
+        it(`keeps the view where it is when the dock resizes in the same delivery as an inset growth, ${lateDock ? 'dock mounted after the viewer, ' : ''}delivered ${order.join(', ')}`, async () => {
+            safeBottom = 0;
+            const docId = `doc-dock-resize-batched-${lateDock}-${order.join('-')}`;
+            const { rerender } = render(
+                <>
+                    <PdfViewport docId={docId} />
+                    {!lateDock && <Dock />}
+                </>,
+            );
+            await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));
+            if (lateDock) {
+                rerender(
+                    <>
+                        <PdfViewport docId={docId} />
+                        <Dock />
+                    </>,
+                );
+            }
+            const next = screen.getByRole('button', { name: 'Next page' });
+            for (let turns = 0; turns < 10 && !next.hasAttribute('disabled'); turns++) {
+                act(() => fireEvent.click(next));
+            }
+            expect(scrollY()).toBeCloseTo(1033.1633987, 3);
+            const { viewport, toolbar } = probeObservers();
+            const dock = observers.find(({ targets }) => targets.some((t) => t.hasAttribute('data-dock')))!.callback;
+            const callbacks = { dock, toolbar, viewport };
 
-        dockPx = 120;
-        safeBottom = 34;
-        deliver(dock, toolbar, viewport);
+            dockPx = 120;
+            safeBottom = 34;
+            deliver(...order.map((name) => callbacks[name]));
 
-        expect(scrollY()).toBeCloseTo(1033.1633987, 3);
-    });
+            expect(scrollY()).toBeCloseTo(1033.1633987, 3);
+        });
+    }
 
     for (const [from, to, size, expected] of [
         [0, 34, { height: 500 }, 1015.1633987],
