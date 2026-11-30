@@ -1210,24 +1210,63 @@ describe('reading a copy whose original was replaced', () => {
     );
 
     it.each([true, false])(
-        'does not keep a first-open stream of the replaced PDF as the copy’s offline bytes (revision bumped: %s)',
+        'opens a copy held from before the replacement from its own bytes, not a stream of the replaced PDF (revision bumped: %s)',
         async (repointBumpsRev) => {
-            const { backend, fresh } = await replaceWithCopy(repointBumpsRev);
+            const { fresh } = await replaceWithCopy(repointBumpsRev);
             cancelBackgroundPdfCache();
 
             const source = await loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' });
-            const streamed = backend.files.get(String(source.url).replace(/^signed:/, '')) ?? '';
-            cacheStreamedDocument(
-                heldCopy,
-                { complete: Promise.resolve(new TextEncoder().encode(streamed).buffer), abort: () => undefined },
-                { userId: 'user-1', role: 'owner' },
-            );
-            await new Promise((resolve) => setTimeout(resolve, 0));
-
             const reopen = text(await loadDocumentBytes(fresh, { userId: 'user-1', role: 'owner' }));
-            expect({ streamed, reopen }).toEqual({ streamed: 'after', reopen: 'before' });
+
+            expect({ url: source.url, opened: source.bytes && text(source.bytes), reopen }).toEqual({
+                url: undefined,
+                opened: 'before',
+                reopen: 'before',
+            });
         },
     );
+
+    it('opens a copy whose original is replaced while it is being read from its own bytes', async () => {
+        const backend = fakeCopiesBackend(original.id, [heldCopy.id]);
+        const storageFrom = backend.client.storage.from;
+        let replacing: Promise<unknown> | null = null;
+        backend.client.storage.from = () => {
+            const bucket = storageFrom();
+            return {
+                ...bucket,
+                download: async (path: string) => {
+                    if (path === original.storage_path && !replacing) {
+                        replacing = replaceDocumentPdf(original, new ArrayBuffer(4), new TextEncoder().encode('after'));
+                        await replacing;
+                    }
+                    return bucket.download(path);
+                },
+                createSignedUrl: async (path: string) => {
+                    replacing ??= replaceDocumentPdf(original, new ArrayBuffer(4), new TextEncoder().encode('after'));
+                    await replacing;
+                    return bucket.createSignedUrl(path);
+                },
+            };
+        };
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        const source = await loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' });
+        const opened = source.bytes
+            ? text(source.bytes)
+            : backend.files.get(String(source.url).replace(/^signed:/, ''));
+
+        expect(opened).toBe('before');
+    });
+
+    it('reads a copy held from before the replacement when the replaced PDF is no longer readable to it', async () => {
+        const { backend } = await replaceWithCopy(true);
+        backend.files.delete(original.storage_path);
+
+        const read = text(await loadDocumentBytes(heldCopy, { userId: 'user-1', role: 'owner' }));
+
+        expect(read).toBe('before');
+    });
 
     it('does not store bytes read through the held row as the copy’s, from a viewer’s finished stream', async () => {
         await replaceWithCopy(true);

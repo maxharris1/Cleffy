@@ -873,6 +873,8 @@ const currentLocalBytes = async (
 const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
     cached.storagePath === undefined || cached.storagePath === doc.storage_path;
 
+const readsSharedPdf = (doc: DocumentRow): boolean => !!doc.copy_kind && !doc.storage_path.startsWith(`${doc.id}/`);
+
 /**
  * A copy still on its original's PDF is moved onto its own file before that
  * PDF is replaced, so bytes read through a row held from before the move may
@@ -880,7 +882,7 @@ const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
  * null when the row could not be read, so the bytes cannot be vouched for.
  */
 const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
-    if (!doc.copy_kind || doc.storage_path.startsWith(`${doc.id}/`)) {
+    if (!readsSharedPdf(doc)) {
         return doc;
     }
     const { data, error } = await getSupabase()
@@ -898,6 +900,12 @@ const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => 
 const staleCopy = async (cached: CachedPdfMeta | null): Promise<ArrayBuffer | null> => {
     const row = cached ? await getCachedPdf(cached.docId) : null;
     return row ? readCachedPdfBytes(row.bytes) : null;
+};
+
+/** A copy's current row when it has moved off the PDF `doc` reads, whose bytes may be gone or replaced. */
+const movedCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
+    const current = await currentCopyRow(doc);
+    return current === doc ? null : current;
 };
 
 type CacheWriteStamp = CacheStamp & { cached?: CachedPdfMeta | null };
@@ -985,6 +993,10 @@ export const loadDocumentBytes = async (
         try {
             bytes = await downloadScoreWithProgress(doc.storage_path, onProgress);
         } catch (err) {
+            const moved = await movedCopyRow(doc);
+            if (moved) {
+                return loadDocumentBytes(moved, options);
+            }
             // Same rule as below: a stale copy beats no score at all.
             const stale = await staleCopy(cached);
             if (stale) {
@@ -995,6 +1007,10 @@ export const loadDocumentBytes = async (
     } else {
         const { data, error } = await getSupabase().storage.from('scores').download(doc.storage_path);
         if (error || !data) {
+            const moved = await movedCopyRow(doc);
+            if (moved) {
+                return loadDocumentBytes(moved, options);
+            }
             // Offline with a stale cache beats no score at all.
             const stale = await staleCopy(cached);
             if (stale) {
@@ -1054,8 +1070,9 @@ export type DocumentSource = { bytes: ArrayBuffer; url?: undefined } | { url: st
  * already holds for the current revision are returned as they are; otherwise
  * a signed URL the viewer streams from (PdfProvider), rendering page 1 long
  * before the file is in. The caller caches the bytes when the stream ends
- * (cacheDocumentBytes). A URL that cannot be minted falls back to the whole
- * download, stale-cache rules included.
+ * (cacheDocumentBytes). A copy still on its original's PDF, or a URL that
+ * cannot be minted, falls back to the whole download, stale-cache rules
+ * included: a stream of a shared PDF may be its replacement.
  */
 export const loadDocumentSource = async (
     doc: DocumentRow,
@@ -1065,6 +1082,9 @@ export const loadDocumentSource = async (
     const local = await currentLocalBytes(doc, options.preloaded, role);
     if (local.bytes) {
         return { bytes: local.bytes };
+    }
+    if (readsSharedPdf(doc)) {
+        return { bytes: await loadDocumentBytes(doc, { userId: options.userId, role: options.role }) };
     }
     const prefetched =
         options.prefetch && options.prefetch.path === doc.storage_path ? await options.prefetch.url : null;

@@ -4,7 +4,9 @@ import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as DocumentsService from '@/features/library/documentsService';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
+import type * as Supabase from '@/lib/supabase';
 import { perfReport } from '@/lib/perf';
 import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
@@ -54,6 +56,13 @@ const signOutKeepingChanges = vi.fn();
 const signOutDeletedAccount = vi.fn();
 const fetchSignInStillValid = vi.fn();
 const fetchAccountDeleted = vi.fn();
+
+/** The backend the real service reads, for tests that open a score through it. */
+const supabase = vi.hoisted(() => ({ client: null as unknown }));
+vi.mock('@/lib/supabase', async (importOriginal) => {
+    const actual = await importOriginal<typeof Supabase>();
+    return { ...actual, getSupabase: () => supabase.client ?? actual.getSupabase() };
+});
 
 vi.mock('@/features/auth/session', () => ({
     useSession: () => ({ session: SESSION, loading: false, lastEvent: null }),
@@ -307,6 +316,7 @@ beforeEach(() => {
     storeReady.enabled = false;
     storeReady.store = storeReady.stub;
     pdfProps.current = null;
+    supabase.client = null;
     loadDocumentBytes.mockResolvedValue(new ArrayBuffer(16));
     loadDocumentSource.mockResolvedValue({ bytes: new ArrayBuffer(16) });
     cacheDocumentBytes.mockResolvedValue(undefined);
@@ -547,6 +557,42 @@ describe('CloudViewer warm open', () => {
             expect.objectContaining({ userId: 'teacher-1', role: 'owner' }),
         );
         expect(download.abort).not.toHaveBeenCalled();
+    });
+
+    it('opens a copy still on its original’s replaced PDF from the copy’s own bytes, not a stream', async () => {
+        const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
+        const sharedPath = 'original-doc/original.pdf';
+        const ownPath = `${DOC_ID}/original.pdf`;
+        // The replacement already moved the copy onto its own file and overwrote the shared one.
+        const files = new Map([
+            [sharedPath, 'replacement'],
+            [ownPath, 'preserved'],
+        ]);
+        const query = {
+            select: () => query,
+            eq: () => query,
+            maybeSingle: () => Promise.resolve({ data: { storage_path: ownPath, content_rev: 1 }, error: null }),
+        };
+        supabase.client = {
+            from: () => query,
+            storage: {
+                from: () => ({
+                    download: (path: string) => Promise.resolve({ data: new Blob([files.get(path)!]), error: null }),
+                    createSignedUrl: (path: string) =>
+                        Promise.resolve({ data: { signedUrl: `signed:${path}` }, error: null }),
+                }),
+            },
+        };
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc({ storage_path: sharedPath, copy_kind: 'student', content_rev: 0 }));
+        loadDocumentSource.mockImplementation(service.loadDocumentSource);
+
+        renderViewer();
+
+        await waitFor(() => expect(pdfProps.current).not.toBeNull());
+        const data = pdfProps.current!.data;
+        const shown = data instanceof ArrayBuffer ? new TextDecoder().decode(data) : data;
+        expect(shown).toBe('preserved');
     });
 
     it('downloads the file whole when the stream fails', async () => {
@@ -793,6 +839,37 @@ describe('CloudViewer stored role and reconnects', () => {
 
         await waitFor(() => expect(viewport()).toHaveAttribute('data-readonly', 'true'));
         expect(screen.getByText('Your access changed: you can now only view this score.')).toBeInTheDocument();
+    });
+
+    it('keeps a stream left mid-download stamped with the file it reads after a reconnect moved the row', async () => {
+        const streamPath = `${DOC_ID}/original.pdf`;
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc({ storage_path: streamPath }));
+        fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+        loadDocumentSource.mockResolvedValue({ url: `https://storage.example/signed/${streamPath}` });
+
+        const { unmount } = renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).toMatchObject({ url: expect.any(String) }));
+        const stream = pdfProps.current!.data as { url: string };
+
+        // The row moved to another file while the stream was still reading the first.
+        fetchDocument.mockResolvedValue(serverDoc({ storage_path: `${DOC_ID}/moved.pdf` }));
+        fetchMyRole.mockResolvedValue('owner');
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+        });
+        await waitFor(() => expect(fetchMyRole).toHaveBeenCalledTimes(2));
+        await act(async () => undefined);
+        unmount();
+
+        const download = { complete: new Promise<ArrayBuffer>(() => undefined), abort: vi.fn() };
+        pdfProps.current!.onStreamAbandoned!(stream, download);
+
+        expect(cacheStreamedDocument).toHaveBeenCalledWith(
+            expect.objectContaining({ storage_path: streamPath }),
+            download,
+            expect.anything(),
+        );
     });
 
     it('does not ask again on reconnect once the server has confirmed', async () => {
