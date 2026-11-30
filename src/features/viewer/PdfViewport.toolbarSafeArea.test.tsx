@@ -236,6 +236,66 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         });
     }
 
+    for (const first of ['viewport', 'toolbar'] as const) {
+        it(`keeps the view where it is when an inset change follows one made with the toolbar, ${first} observer first`, async () => {
+            safeBottom = 0;
+            await mountAtEnd(`doc-mixed-then-inset-${first}`);
+            const before = scrollY();
+            const { viewport, toolbar } = probeObservers();
+            const order = first === 'viewport' ? [viewport, toolbar] : [toolbar, viewport];
+
+            toolbarHeight = 60;
+            safeBottom = 10;
+            deliver(...order);
+            expect(scrollY()).toBeCloseTo(before, 3);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+
+            safeBottom = 26;
+            deliver(...order);
+
+            expect(scrollY()).toBeCloseTo(before, 3);
+        });
+    }
+
+    it('keeps the view where it is when a bottom dock arrives between the inset shrink reports', async () => {
+        safeBottom = 34;
+        const { rerender } = await mountAtEnd('doc-shrink-dock');
+        const before = scrollY();
+        const { viewport, toolbar } = probeObservers();
+
+        safeBottom = 0;
+        deliver(toolbar);
+        rerender(
+            <>
+                <PdfViewport docId="doc-shrink-dock" />
+                <Dock />
+            </>,
+        );
+        expect(scrollY()).toBeCloseTo(before, 3);
+        deliver(viewport);
+
+        expect(scrollY()).toBeCloseTo(before, 3);
+    });
+
+    it('keeps the view where it is when a bottom dock arrives during an inset growth', async () => {
+        safeBottom = 0;
+        const { rerender } = await mountAtEnd('doc-grow-dock');
+        const before = scrollY();
+        const { viewport, toolbar } = probeObservers();
+
+        safeBottom = 34;
+        act(() => window.dispatchEvent(new Event('resize')));
+        rerender(
+            <>
+                <PdfViewport docId="doc-grow-dock" />
+                <Dock />
+            </>,
+        );
+        deliver(viewport, toolbar);
+
+        expect(scrollY()).toBeCloseTo(before, 3);
+    });
+
     it('settles an inset shrink made just after leaving stand mode', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {

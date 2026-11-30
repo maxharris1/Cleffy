@@ -476,7 +476,8 @@ export const PdfViewport = ({
      * the two together are the inset change: the first waits here for the
      * second (same shift, view untouched), and a view that was at the end
      * before the first stays at the end, clear of the toolbar. A toolbar
-     * report counts only when the inset moved since its previous report.
+     * report counts only when it moved by as much as the inset did since its
+     * previous report; any other bottom-edge change drops the waiting one.
      */
     const insetShiftRef = useRef<{
         from: 'probe' | 'toolbar';
@@ -520,13 +521,13 @@ export const PdfViewport = ({
             const shift = edges.bottom - toolbarEdgesRef.current.bottom;
             const edgesBefore = obscuredRef.current;
             const inset = safeBottomProbeRef.current?.offsetHeight ?? 0;
-            const insetMoved = toolbarInsetRef.current !== null && toolbarInsetRef.current !== inset;
+            const insetShift = toolbarInsetRef.current === null ? null : inset - toolbarInsetRef.current;
             toolbarInsetRef.current = edges.bottom === 0 ? null : inset;
             toolbarEdgesRef.current = edges;
             applyObscured();
-            if (shift !== 0 && insetMoved) {
+            if (shift !== 0 && insetShift !== null && Math.abs(shift - insetShift) < 0.5) {
                 followInsetShift('toolbar', shift, edgesBefore);
-            } else if (shift !== 0) {
+            } else if (shift !== 0 || insetShift) {
                 insetShiftRef.current = null;
             }
         },
@@ -586,6 +587,7 @@ export const PdfViewport = ({
     }, [noticeInset, applyObscured, settleIntoBounds]);
     useLayoutEffect(() => {
         bottomDockRef.current = bottomDock;
+        insetShiftRef.current = null;
         applyObscured();
         settleIntoBounds();
     }, [bottomDock, applyObscured, settleIntoBounds]);
@@ -659,12 +661,11 @@ export const PdfViewport = ({
             // A resize in the same delivery clamps against the new size (below);
             // settling now would clamp against the old one first.
             const sized = viewportSizeRef.current;
-            if (shift !== 0 && sized.width === width && sized.height === height) {
-                if (!followInsetShift('probe', shift, edgesBefore)) {
-                    settleIntoBounds();
-                }
-            } else if (shift !== 0) {
+            const resized = sized.width !== width || sized.height !== height;
+            if (resized) {
                 insetShiftRef.current = null;
+            } else if (shift !== 0 && !followInsetShift('probe', shift, edgesBefore)) {
+                settleIntoBounds();
             }
             setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
         };
