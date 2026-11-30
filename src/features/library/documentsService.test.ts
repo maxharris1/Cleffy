@@ -190,7 +190,7 @@ import { libraryMutationEpoch } from '@/features/library/libraryCache';
 import { importImslpPdfToStorage } from '@/features/imslp/imslpApi';
 import { uploadPdfToStorage } from '@/lib/storageUpload';
 import { getSupabase } from '@/lib/supabase';
-import { cancelBackgroundPdfCache, getCachedPdf } from '@/sync/pdfCache';
+import { cancelBackgroundPdfCache, getCachedPdf, readCachedPdfBytes } from '@/sync/pdfCache';
 
 /**
  * A copy already on the device, written as an earlier build left it: the row
@@ -1286,6 +1286,48 @@ describe('reading a copy whose original was replaced', () => {
         await expect(source).rejects.toThrow(/copy/);
         expect(await getCachedPdf(heldCopy.id)).toBeNull();
     });
+
+    it.each([true, false])(
+        'opens and keeps a copy of an IMSLP score from its immutable shared PDF when the copy’s row cannot be read (URL signed: %s)',
+        async (signs) => {
+            const imslpCopy = doc({
+                id: 'copy-imslp',
+                storage_path: `00000000-0000-0000-0000-000000000000/${'a'.repeat(64)}.pdf`,
+                copy_kind: 'student',
+            });
+            const rowLookupFails = {
+                select: () => rowLookupFails,
+                eq: () => rowLookupFails,
+                maybeSingle: () => Promise.resolve({ data: null, error: { message: 'Failed to fetch' } }),
+            };
+            vi.mocked(getSupabase).mockReturnValue({
+                from: () => rowLookupFails,
+                storage: {
+                    from: () => ({
+                        download: () => Promise.resolve({ data: new Blob(['preserved']), error: null }),
+                        createSignedUrl: (path: string) =>
+                            Promise.resolve(
+                                signs
+                                    ? { data: { signedUrl: `signed:${path}` }, error: null }
+                                    : { data: null, error: { message: 'Failed to fetch' } },
+                            ),
+                    }),
+                },
+            } as never);
+
+            const source = await loadDocumentSource(imslpCopy, { userId: 'user-1', role: 'owner' });
+            await cacheDocumentBytes(imslpCopy, new TextEncoder().encode('preserved').buffer as ArrayBuffer);
+            const cached = await getCachedPdf(imslpCopy.id);
+
+            expect({
+                opened: source.bytes ? text(source.bytes) : source.url,
+                cached: cached && text(await readCachedPdfBytes(cached.bytes)),
+            }).toEqual({
+                opened: signs ? `signed:${imslpCopy.storage_path}` : 'preserved',
+                cached: 'preserved',
+            });
+        },
+    );
 
     it('does not store bytes read through the held row as the copy’s, from a viewer’s finished stream', async () => {
         await replaceWithCopy(true);

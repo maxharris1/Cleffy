@@ -873,7 +873,11 @@ const currentLocalBytes = async (
 const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
     cached.storagePath === undefined || cached.storagePath === doc.storage_path;
 
-const readsSharedPdf = (doc: DocumentRow): boolean => !!doc.copy_kind && !doc.storage_path.startsWith(`${doc.id}/`);
+/** The shared IMSLP cache: content-addressed, and storage refuses to update or delete it. */
+const IMMUTABLE_PDF_PATH = /^00000000-0000-0000-0000-000000000000\/[a-f0-9]{64}\.pdf$/;
+
+const readsSharedPdf = (doc: DocumentRow): boolean =>
+    !!doc.copy_kind && !doc.storage_path.startsWith(`${doc.id}/`) && !IMMUTABLE_PDF_PATH.test(doc.storage_path);
 
 /**
  * A copy still on its original's PDF is moved onto its own file before that
