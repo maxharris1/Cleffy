@@ -42,6 +42,7 @@ create index if not exists student_copy_backfill_original on public.student_copy
 
 alter table public.student_copy_backfill enable row level security;
 revoke all on public.student_copy_backfill from public, anon, authenticated;
+grant select, insert, update, delete on public.student_copy_backfill to service_role;
 
 alter table public.documents drop constraint if exists documents_storage_path_derived;
 alter table public.documents add constraint documents_storage_path_derived check (
