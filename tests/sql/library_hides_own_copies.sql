@@ -1,12 +1,3 @@
--- Behaviour proof for 20261130130000_library_hides_own_copies.sql (#345,
--- part 5 of the #178 plan): library_documents hides the copies a teacher
--- owns, while each student still lists the copy they were given.
---
--- Runs in one transaction and ROLLS BACK. psql only: it `\ir`s the migrations.
---
---     psql "$DATABASE_URL" -q -t -A -F ' | ' -f tests/sql/library_hides_own_copies.sql
---
--- Every row should read `t`; the last line is `failures | total`.
 \set ON_ERROR_STOP on
 begin;
 create temp table t_results (name text, ok boolean, detail text);

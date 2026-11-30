@@ -1,11 +1,6 @@
--- The teacher's library hides the copies they own (#345, part 5 of the #178
--- plan). assign_copies gives the teacher every copy it makes, as owner and
--- owner member, so without this each assignment would add a tile beside the
--- original until the next part brings a filter for them. A student still
--- lists the copy they were given: they are its member, not its owner.
---
--- Redefined from 20261130120000_assign_copies.sql with one more clause in
--- `visible`. Rerunnable.
+-- assign_copies makes the teacher owner and member of every copy, so the
+-- library hides copies the caller owns. A student still lists the copy they
+-- were given, as its member.
 
 create or replace function public.library_documents (
     p_sort text default 'recent',

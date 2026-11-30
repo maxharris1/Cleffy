@@ -17,7 +17,6 @@ const setSession = vi.fn();
 const rpc = vi.fn();
 /** What the caller's own managed_students read answers. */
 const rosterRead = vi.fn();
-/** Rows each plain table read answers. */
 const tableRows: Record<string, unknown[]> = {};
 
 vi.mock('@/lib/supabase', () => ({
