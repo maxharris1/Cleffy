@@ -1021,7 +1021,11 @@ export const loadDocumentBytes = async (
     }
     const current = await currentCopyRow(doc);
     if (current === null) {
-        return bytes;
+        const stale = await staleCopy(cached);
+        if (stale) {
+            return stale;
+        }
+        throw new Error('Could not confirm which file this copy reads');
     }
     if (current !== doc) {
         return loadDocumentBytes(current, options);

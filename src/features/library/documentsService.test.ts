@@ -1268,6 +1268,25 @@ describe('reading a copy whose original was replaced', () => {
         expect(read).toBe('before');
     });
 
+    it('does not open the replaced PDF through a held row when the copy’s current row cannot be read', async () => {
+        const { backend } = await replaceWithCopy(true);
+        const rowLookupFails = {
+            select: () => rowLookupFails,
+            eq: () => rowLookupFails,
+            maybeSingle: () => Promise.resolve({ data: null, error: { message: 'Failed to fetch' } }),
+        };
+        backend.client.from = () => rowLookupFails as never;
+
+        const read = loadDocumentBytes(heldCopy, { userId: 'user-1', role: 'owner' }).then(text);
+        const source = loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' }).then((s) =>
+            s.bytes ? text(s.bytes) : s.url,
+        );
+
+        await expect(read).rejects.toThrow(/copy/);
+        await expect(source).rejects.toThrow(/copy/);
+        expect(await getCachedPdf(heldCopy.id)).toBeNull();
+    });
+
     it('does not store bytes read through the held row as the copy’s, from a viewer’s finished stream', async () => {
         await replaceWithCopy(true);
 
