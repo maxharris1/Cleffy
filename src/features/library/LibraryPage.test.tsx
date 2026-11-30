@@ -1296,7 +1296,7 @@ describe('pagination and server search', () => {
         await user.click(screen.getByRole('button', { name: 'Load more scores' }));
         expect(await screen.findByText('Gymnopédie (Satie, Erik)')).toBeInTheDocument();
         // The cursor is the last row on screen, in the bootstrap's own order.
-        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1] });
+        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1], viewerId: 'teacher-1' });
         expect(screen.getByText('3 scores')).toBeInTheDocument();
         expect(screen.getByText('Ada Teacher · 3 scores')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Load more scores' })).not.toBeInTheDocument();
@@ -1327,7 +1327,11 @@ describe('pagination and server search', () => {
         ).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByText('Gymnopédie (Satie, Erik)')).toBeInTheDocument();
-        expect(fetchLibraryPage).toHaveBeenLastCalledWith({ sort: 'recent', after: firstPage[1] });
+        expect(fetchLibraryPage).toHaveBeenLastCalledWith({
+            sort: 'recent',
+            after: firstPage[1],
+            viewerId: 'teacher-1',
+        });
     });
 
     it('searches the server when not every score is loaded', async () => {
@@ -1344,6 +1348,7 @@ describe('pagination and server search', () => {
             query: 'gymno',
             tagId: null,
             favoritesOnly: false,
+            viewerId: 'teacher-1',
         });
         // Debounced: one request for the settled query, not one per keystroke.
         expect(fetchLibraryPage).toHaveBeenCalledTimes(1);
@@ -1375,6 +1380,7 @@ describe('pagination and server search', () => {
             query: '',
             tagId: 't-recital',
             favoritesOnly: false,
+            viewerId: 'teacher-1',
         });
     });
 
@@ -1523,7 +1529,7 @@ describe('pagination and server search', () => {
         });
         expect(await screen.findByText('Gymnopédie (Satie, Erik)')).toBeInTheDocument();
         expect(screen.queryByText('Prelude and Fugue (Bach, Johann Sebastian)')).not.toBeInTheDocument();
-        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1] });
+        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1], viewerId: 'teacher-1' });
     });
 
     it('scrolls into the next page once the last slice of a long first page is on screen', async () => {
@@ -1547,7 +1553,7 @@ describe('pagination and server search', () => {
             renderLibrary();
             await screen.findByText('Study 0');
             await screen.findByText('Gymnopédie (Satie, Erik)', undefined, { timeout: 15_000 });
-            expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: many[59] });
+            expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: many[59], viewerId: 'teacher-1' });
         } finally {
             vi.unstubAllGlobals();
             vi.stubGlobal('localStorage', memoryStorage());

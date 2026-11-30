@@ -56,6 +56,7 @@ export interface LibraryPageRequest {
     favoritesOnly?: boolean;
     after?: LibraryCursor | null;
     limit?: number;
+    viewerId: string;
 }
 
 /** PostgREST quoting for a filter value that carries `.`, `:` or `+`. */
@@ -100,7 +101,7 @@ const isMissingFunction = (error: { code?: string } | null): boolean =>
  * tag or favorites. Membership is enforced server-side, so a search reaches
  * every score the caller can open — not just the rows this page has loaded.
  */
-export const fetchLibraryPage = async (request: LibraryPageRequest = {}): Promise<LibraryPage> => {
+export const fetchLibraryPage = async (request: LibraryPageRequest): Promise<LibraryPage> => {
     const sort = request.sort ?? 'recent';
     const query = request.query?.trim() ?? '';
     const after = request.after ?? null;
@@ -119,7 +120,7 @@ export const fetchLibraryPage = async (request: LibraryPageRequest = {}): Promis
         // A database still without 20261007120400 has no library_documents;
         // the unfiltered recent listing can still page over plain REST.
         if (plain && isMissingFunction(error)) {
-            return listDocuments(after);
+            return listDocuments(after, request.viewerId);
         }
         throw new Error(`Could not load scores: ${error?.message ?? 'no response'}`);
     }
