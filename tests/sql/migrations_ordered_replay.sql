@@ -146,6 +146,30 @@ insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_k
 values ('d5200000-0000-4000-8000-00000000d0c2', pg_temp.u ('c2'), 'Copy', 'ignored',
         'd5200000-0000-4000-8000-00000000d0c1', 'student');
 
+-- A score assigned the old way, already backfilled (20261201120000): the
+-- teacher's new original reads the assigned score's PDF path.
+insert into auth.users (id, aud, role, email, raw_app_meta_data)
+values (pg_temp.u ('b4'), 'authenticated', 'authenticated', 'replay-b4@students.cleffy.app', '{"user_type":"student"}'::jsonb);
+
+insert into public.managed_students (id, teacher_id, student_user_id, display_name, login_code_hash, auth_method, username, claimed_at)
+values (pg_temp.roster ('b4'), pg_temp.u ('c2'), pg_temp.u ('b4'), 'Student b4', null, 'code', 'replay_b4', now());
+
+insert into public.documents (id, owner_id, title, storage_path)
+values ('d5200000-0000-4000-8000-00000000d0c3', pg_temp.u ('c2'), 'Assigned',
+        'd5200000-0000-4000-8000-00000000d0c3/original.pdf');
+
+insert into public.assignments (id, document_id, student_user_id, assigned_by, access)
+values ('d5200000-0000-4000-8000-00000000a0c3', 'd5200000-0000-4000-8000-00000000d0c3', pg_temp.u ('b4'), pg_temp.u ('c2'), 'edit');
+
+select public.backfill_assignment_copies ();
+
+create temp table before_backfill as
+select b.legacy_id, b.original_id, n.storage_path, l.copy_kind, l.copy_of
+from public.student_copy_backfill b
+join public.documents n on n.id = b.original_id
+join public.documents l on l.id = b.legacy_id
+where b.legacy_id = 'd5200000-0000-4000-8000-00000000d0c3';
+
 -- What the replay must keep.
 create temp table before_log as select * from public.district_retention_log;
 
@@ -269,6 +293,18 @@ select pg_temp.chk ('11b the student copy still holds its original''s PDF path',
     select copy_of = 'd5200000-0000-4000-8000-00000000d0c1' and copy_kind = 'student'
        and storage_path = 'd5200000-0000-4000-8000-00000000d0c1/original.pdf'
     from public.documents where id = 'd5200000-0000-4000-8000-00000000d0c2'$q$);
+
+select pg_temp.chk ('11c the backfilled original still reads the assigned score''s PDF, which is still its group copy', $q$
+    select count(*) = 1
+       and bool_and(b.storage_path = 'd5200000-0000-4000-8000-00000000d0c3/original.pdf'
+                    and b.copy_kind = 'group' and b.copy_of = b.original_id)
+       and not exists (select * from before_backfill
+                       except
+                       select b.legacy_id, b.original_id, n.storage_path, l.copy_kind, l.copy_of
+                       from public.student_copy_backfill b
+                       join public.documents n on n.id = b.original_id
+                       join public.documents l on l.id = b.legacy_id)
+    from before_backfill b$q$);
 
 select pg_temp.chk ('11 the carried-over restore and the strikes are unchanged', $q$
     select not exists (select * from before_restores except select * from public.district_retention_restores)

@@ -57,6 +57,7 @@ language sql as $f$
 with legacy as (
     select d.id, d.owner_id from public.documents d
     where d.copy_kind is null and exists (select 1 from public.assignments a where a.document_id = d.id)
+      and not exists (select 1 from public.account_deletions ad where ad.user_id = d.owner_id)
 )
 select
     (select count(*) from legacy),
@@ -112,6 +113,32 @@ select pg_temp.fingerprint(pg_temp.u(10)) as legacy,
 select pg_temp.chk('01 the dry run counts one legacy score with its two assignments, marks, history and note', $q$
     select row(r.*)::text = '(1,1,2,2,4,2,2,1)' from pg_temp.dry_run() r$q$);
 
+-- Teacher 2: score 70 was archived by a plan lapse half a year ago; score 71
+-- was assigned the old way to student 5, then assign_copies gave student 6 a
+-- copy (72) of it. Teacher 8 is being deleted, with score 80 assigned.
+insert into auth.users (id, email) values (pg_temp.u(2), 'backfill-2@copies.test'), (pg_temp.u(8), 'backfill-8@copies.test');
+insert into auth.users (id, aud, role, email, raw_app_meta_data)
+select pg_temp.u(n), 'authenticated', 'authenticated', 'backfill-' || n || '@students.cleffy.app', '{"user_type":"student"}'
+from unnest(array[5, 6, 9]) n;
+insert into public.managed_students (id, teacher_id, student_user_id, display_name, login_code_hash, auth_method, username, claimed_at)
+select pg_temp.u(100 + n), pg_temp.u(case when n = 9 then 8 else 2 end), pg_temp.u(n), 'Student ' || n, null, 'code', 'backfill_student_' || n, now()
+from unnest(array[5, 6, 9]) n;
+insert into public.documents (id, owner_id, title, storage_path, page_count, created_at, updated_at, archived_at, archived_reason) values
+(pg_temp.u(70), pg_temp.u(2), 'Stale', pg_temp.u(70)::text || '/original.pdf', 1, now() - interval '200 days', now() - interval '180 days', now() - interval '10 days', 'plan_lapse'),
+(pg_temp.u(71), pg_temp.u(2), 'Mixed', pg_temp.u(71)::text || '/original.pdf', 1, now(), now(), null, null),
+(pg_temp.u(80), pg_temp.u(8), 'Leaving', pg_temp.u(80)::text || '/original.pdf', 1, now(), now(), null, null);
+insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind)
+values (pg_temp.u(72), pg_temp.u(2), 'Mixed', pg_temp.u(71)::text || '/original.pdf', pg_temp.u(71), 'student');
+insert into public.assignments (id, document_id, student_user_id, assigned_by, access) values
+(pg_temp.u(73), pg_temp.u(70), pg_temp.u(5), pg_temp.u(2), 'view'),
+(pg_temp.u(74), pg_temp.u(71), pg_temp.u(5), pg_temp.u(2), 'edit'),
+(pg_temp.u(75), pg_temp.u(72), pg_temp.u(6), pg_temp.u(2), 'edit'),
+(pg_temp.u(81), pg_temp.u(80), pg_temp.u(9), pg_temp.u(8), 'edit');
+insert into public.account_deletions (user_id) values (pg_temp.u(8));
+
+create temp table t_teacher2 as
+select d.id, d.created_at, d.updated_at, d.archived_at from public.documents d where d.id = pg_temp.u(70);
+
 \ir ../../supabase/migrations/20261201120000_backfill_assignment_copies.sql
 
 create temp table t_after_first as
@@ -158,6 +185,24 @@ select pg_temp.chk('09 the teacher''s cloud-score count is unchanged, and the ne
     select (select count(*) from public.documents where owner_id = pg_temp.u(1) and archived_at is null and copy_kind is null) = (select originals from t_before)
        and (select row(d.title, d.storage_path, d.owner_id)::text from public.documents d where d.id = pg_temp.u(11)) = (select untouched from t_before)
        and (select copy_kind from public.documents where id = pg_temp.u(11)) is null$q$);
+create function pg_temp.original_of(p_legacy uuid) returns uuid language sql as $f$
+    select original_id from public.student_copy_backfill where legacy_id = p_legacy $f$;
+grant execute on function pg_temp.original_of(uuid) to anon, authenticated, service_role;
+
+select pg_temp.chk('09a an original backfilled from a lapsed score keeps its plan-lapse archive and its place by recency', $q$
+    select n.archived_reason = 'plan_lapse' and n.archived_at = t.archived_at
+       and n.created_at = t.created_at and n.updated_at = t.updated_at
+    from public.documents n, t_teacher2 t where n.id = pg_temp.original_of(pg_temp.u(70))$q$);
+select pg_temp.chk('09b a copy assign_copies took from a legacy score now belongs to the teacher''s new original, in place', $q$
+    select d.copy_of = pg_temp.original_of(pg_temp.u(71)) and d.copy_kind = 'student'
+       and d.storage_path = pg_temp.u(71)::text || '/original.pdf'
+       and (select array_agg(a.id) from public.assignments a where a.document_id = d.id) = array[pg_temp.u(75)]
+    from public.documents d where d.id = pg_temp.u(72)$q$);
+select pg_temp.chk('09c a teacher whose account is being deleted is left alone, and the others are backfilled', $q$
+    select (select copy_kind is null from public.documents where id = pg_temp.u(80))
+       and not exists (select 1 from public.student_copy_backfill where owner_id = pg_temp.u(8))
+       and (select count(*) = 3 from public.student_copy_backfill where owner_id in (pg_temp.u(1), pg_temp.u(2)))$q$);
+
 select pg_temp.chk('10 the dry run finds nothing left to backfill', $q$
     select r.legacy_scores = 0 from pg_temp.dry_run() r$q$);
 
@@ -183,6 +228,15 @@ select pg_temp.chk('14 a student cannot see the teacher''s new original', $q$
     select public.document_role(pg_temp.n()) is null
        and not exists (select 1 from public.documents d where d.id = pg_temp.n())$q$);
 
+select pg_temp.as_user(2);
+select pg_temp.chk('14a assigning the new original to students who hold its legacy or assigned copies issues none', $q$
+    select count(*) = 0 from public.assign_copies(pg_temp.original_of(pg_temp.u(71)), array[pg_temp.u(5), pg_temp.u(6)])$q$);
+
+select pg_temp.as_server();
+select public.restore_user_plan_archived_scores(pg_temp.u(2));
+select pg_temp.chk('14b renewing restores the original backfilled from a lapsed score', $q$
+    select archived_at is null and archived_reason is null from public.documents where id = pg_temp.original_of(pg_temp.u(70))$q$);
+
 select pg_temp.as_user(1);
 select pg_temp.chk('15 the teacher reads the new original''s PDF', $q$
     select public.document_role(pg_temp.n()) = 'owner'
@@ -202,14 +256,22 @@ select pg_temp.as_user(1);
 delete from storage.objects where bucket_id = 'scores' and name like pg_temp.u(10)::text || '/%';
 select pg_temp.chk('18 after the copy is deleted, the teacher''s removal of the shared PDF is skipped and they still read it', $q$
     select exists (select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = pg_temp.u(10)::text || '/original.pdf')$q$);
+select pg_temp.chk('19a the copy''s cleanup finishes as far as it can', $q$
+    select public.finish_document_storage_cleanup(pg_temp.u(10))$q$);
 select pg_temp.chk('19 the copy''s cleanup is held while the original reads its PDF', $q$
-    select public.finish_document_storage_cleanup(pg_temp.u(10))
-       and (select held_by_copies from public.document_storage_cleanup where document_id = pg_temp.u(10))$q$);
+    select held_by_copies from public.document_storage_cleanup where document_id = pg_temp.u(10)$q$);
 
+-- The teacher replaces the new original's PDF: the old one has no reader left.
 select pg_temp.as_server();
-delete from public.documents where id = pg_temp.n();
-select pg_temp.chk('20 deleting the new original releases the held folder for the sweep', $q$
+insert into storage.objects (bucket_id, name, owner, metadata) values
+('scores', pg_temp.n()::text || '/original.pdf', pg_temp.u(1), '{"size": 120, "mimetype": "application/pdf"}');
+select pg_temp.as_user(1);
+select public.commit_pdf_replacement(pg_temp.n(), (select content_rev from public.documents where id = pg_temp.n()));
+select pg_temp.chk('20 replacing the new original''s PDF releases the held folder for the sweep', $q$
     select not held_by_copies from public.document_storage_cleanup where document_id = pg_temp.u(10)$q$);
+select pg_temp.chk('20a and its owner can now remove the old PDF', $q$
+    with gone as (delete from storage.objects where bucket_id = 'scores' and name = pg_temp.u(10)::text || '/original.pdf' returning 1)
+    select count(*) = 1 from gone$q$);
 
 select pg_temp.as_server();
 select name, ok, detail from t_results order by name;

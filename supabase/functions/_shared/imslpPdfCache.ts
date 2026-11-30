@@ -3,6 +3,24 @@ export const IMSLP_CACHE_PREFIX = '00000000-0000-0000-0000-000000000000/';
 export const isSharedImslpPath = (path: string): boolean =>
     /^00000000-0000-0000-0000-000000000000\/[a-f0-9]{64}\.pdf$/.test(path);
 
+const FOLDER_PDF = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/original\.pdf$/;
+
+/**
+ * A score reads its own folder's PDF, the shared IMSLP cache, or (a copy, or
+ * an original backfilled from an assigned score) another folder's PDF that
+ * can_read_through_copy lets the caller read.
+ */
+export const scorePdfPathAllowed = async (
+    documentId: string,
+    storagePath: string,
+    readsThroughCopy: (storagePath: string) => Promise<boolean>,
+): Promise<boolean> => {
+    if (storagePath === `${documentId}/original.pdf` || isSharedImslpPath(storagePath)) {
+        return true;
+    }
+    return FOLDER_PDF.test(storagePath) && (await readsThroughCopy(storagePath));
+};
+
 /** IMSLP embeds its stable file/edition number in normal PDF filenames. */
 export const imslpFileId = (canonicalFilename: string): string => {
     const id = /^IMSLP(\d+)[ -]/i.exec(canonicalFilename)?.[1];

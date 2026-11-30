@@ -1,4 +1,4 @@
-import { isSharedImslpPath } from '../_shared/imslpPdfCache.ts';
+import { scorePdfPathAllowed } from '../_shared/imslpPdfCache.ts';
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
@@ -96,7 +96,14 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: 'Document not found or not accessible' }, 403);
     }
 
-    if (doc.storage_path !== `${documentId}/original.pdf` && !isSharedImslpPath(doc.storage_path)) {
+    const readsThroughCopy = async (storagePath: string): Promise<boolean> => {
+        const { data, error } = await userClient.rpc('can_read_through_copy', {
+            p_bucket: 'scores',
+            p_name: storagePath,
+        });
+        return !error && data === true;
+    };
+    if (!(await scorePdfPathAllowed(documentId, doc.storage_path, readsThroughCopy))) {
         return jsonResponse({ error: 'Document storage path is invalid' }, 400);
     }
 

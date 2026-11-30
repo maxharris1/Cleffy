@@ -49,15 +49,24 @@ create index if not exists documents_copy_of on public.documents (copy_of) where
 create index if not exists documents_copy_storage_path on public.documents (storage_path)
 where copy_kind is not null;
 
-alter table public.documents drop constraint if exists documents_storage_path_derived;
-alter table public.documents add constraint documents_storage_path_derived check (
-    storage_path = id::text || '/original.pdf'
-    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
-    or (
-        copy_kind is not null
-        and storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
-    )
-);
+-- Once 20261201120000 has added student_copy_backfill it owns this check: an
+-- original backfilled from an assigned score holds that score's path, which
+-- this narrower check would refuse on a replay.
+do $$
+begin
+    if to_regclass('public.student_copy_backfill') is null then
+        alter table public.documents drop constraint if exists documents_storage_path_derived;
+        alter table public.documents add constraint documents_storage_path_derived check (
+            storage_path = id::text || '/original.pdf'
+            or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+            or (
+                copy_kind is not null
+                and storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+            )
+        );
+    end if;
+end;
+$$;
 
 drop policy if exists documents_copy_insert on public.documents;
 create policy documents_copy_insert on public.documents as restrictive for insert to authenticated
@@ -302,7 +311,7 @@ where c.held_by_copies
   and not exists (
       select 1
       from public.documents d
-      where d.copy_kind is not null
+      where d.id <> c.document_id
         and d.storage_path = c.document_id::text || '/original.pdf'
   );
 

@@ -6,7 +6,11 @@
 -- is: its id, assignments, members, marks, snapshots, practice notes and share
 -- links do not move. The teacher gets a new original N with L's title, PDF and
 -- provenance, their own tags and favourite, and a copy of their own live
--- marks. L.copy_of = N, and student_copy_backfill records (L, N).
+-- marks. N keeps L's archive reason and timestamps, so a plan lapse ranks and
+-- restores it as it did L. L.copy_of = N, copies assign_copies already took
+-- from L point at N, and student_copy_backfill records (L, N). A teacher whose
+-- account is being deleted is skipped: the deletion fence refuses N, and the
+-- account's scores are on their way out.
 --
 -- SQL cannot copy Storage bytes, so N reads L's PDF at L/original.pdf. A copy
 -- already reads a PDF outside its own folder; N is the one original that
@@ -18,7 +22,8 @@
 --  * scores_keep_copied_pdf refuses an overwrite of L/original.pdf while N
 --    reads it.
 --  * The cleanup hold and queue treat N like a copy, so L's folder is held
---    while N reads its PDF and queued when the last reader goes.
+--    while N reads its PDF and queued when the last reader goes, by delete
+--    or by moving onto its own PDF (commit_pdf_replacement).
 --  * can_read_through_copy lets a backfilled original read its PDF after L is
 --    deleted.
 --
@@ -137,22 +142,27 @@ set search_path = public as $$
 declare
     v_folder text := split_part(old.storage_path, '/', 1);
 begin
-    if v_folder = old.id::text or old.storage_path like '00000000-0000-0000-0000-000000000000/%' then
-        return old;
+    if v_folder = old.id::text or old.storage_path like '00000000-0000-0000-0000-000000000000/%'
+       or (tg_op = 'UPDATE' and new.storage_path is not distinct from old.storage_path) then
+        return null;
     end if;
     perform pg_advisory_xact_lock (hashtext('cleffy.shared_pdf_last_copy'), hashtext(old.storage_path));
     if exists (select 1 from public.documents d where d.storage_path = old.storage_path)
        or exists (select 1 from public.documents d where d.id::text = v_folder) then
-        return old;
+        return null;
     end if;
     insert into public.document_storage_cleanup (document_id, owner_id, storage_path, thumb_rev)
     values (v_folder::uuid, old.owner_id, old.storage_path, null)
     on conflict (document_id) do update set held_by_copies = false;
-    return old;
+    return null;
 end;
 $$;
 
 revoke all on function public.documents_queue_shared_pdf_cleanup () from public, anon, authenticated;
+
+drop trigger if exists documents_queue_shared_pdf_cleanup on public.documents;
+create trigger documents_queue_shared_pdf_cleanup after delete or update of storage_path on public.documents
+for each row execute function public.documents_queue_shared_pdf_cleanup ();
 
 create or replace function public.document_storage_cleanup_hold_shared_pdf () returns trigger language plpgsql security definer
 set search_path = public as $$
@@ -247,20 +257,32 @@ begin
         order by d.id
         for update
     loop
+        perform pg_advisory_xact_lock_shared (public.account_deletion_lock_key (v_legacy.owner_id));
+        if exists (select 1 from public.account_deletions ad where ad.user_id = v_legacy.owner_id) then
+            continue;
+        end if;
+
         v_original := gen_random_uuid();
 
         update public.documents set copy_kind = 'group' where id = v_legacy.id;
 
         insert into public.documents (
             id, owner_id, title, storage_path, page_count, content_rev, thumb_rev,
-            source_url, source_filename, source_license, source_attribution, archived_at
+            source_url, source_filename, source_license, source_attribution, archived_at, archived_reason,
+            created_at, updated_at
         ) values (
             v_original, v_legacy.owner_id, v_legacy.title, v_legacy.storage_path, v_legacy.page_count,
             v_legacy.content_rev, null, v_legacy.source_url, v_legacy.source_filename,
-            v_legacy.source_license, v_legacy.source_attribution, v_legacy.archived_at
+            v_legacy.source_license, v_legacy.source_attribution, v_legacy.archived_at, v_legacy.archived_reason,
+            v_legacy.created_at, v_legacy.updated_at
         );
 
         update public.documents set copy_of = v_original, copy_source = v_original where id = v_legacy.id;
+
+        -- Copies assign_copies already took from L are copies of the teacher's
+        -- score, so they follow it to N and a later assign finds them.
+        update public.documents set copy_of = v_original
+        where copy_of = v_legacy.id and id <> v_legacy.id;
 
         insert into public.document_tags (document_id, tag_id, created_at)
         select v_original, dt.tag_id, dt.created_at
