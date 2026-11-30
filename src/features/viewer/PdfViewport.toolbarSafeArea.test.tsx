@@ -217,6 +217,25 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         expect(scrollY()).toBeCloseTo(before, 3);
     });
 
+    for (const first of ['viewport', 'toolbar'] as const) {
+        it(`keeps the view where it is when the inset changes after only the toolbar grew, ${first} observer first`, async () => {
+            safeBottom = 0;
+            await mountAtEnd(`doc-toolbar-then-inset-${first}`);
+            const before = scrollY();
+            const { toolbar } = probeObservers();
+
+            toolbarHeight = 67;
+            toolbarLift = 15;
+            deliver(toolbar);
+            expect(scrollY()).toBeCloseTo(before, 3);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+
+            changeInset(16, first);
+
+            expect(scrollY()).toBeCloseTo(before, 3);
+        });
+    }
+
     it('settles an inset shrink made just after leaving stand mode', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {

@@ -475,7 +475,8 @@ export const PdfViewport = ({
      * sitting on it, each reported by its own observer in either order. Only
      * the two together are the inset change: the first waits here for the
      * second (same shift, view untouched), and a view that was at the end
-     * before the first stays at the end, clear of the toolbar.
+     * before the first stays at the end, clear of the toolbar. A toolbar
+     * report counts only when the inset moved since its previous report.
      */
     const insetShiftRef = useRef<{
         from: 'probe' | 'toolbar';
@@ -483,6 +484,7 @@ export const PdfViewport = ({
         view: ViewState;
         atEnd: boolean;
     } | null>(null);
+    const toolbarInsetRef = useRef<number | null>(null);
     const followInsetShift = useCallback(
         (from: 'probe' | 'toolbar', shift: number, edgesBefore: ObscuredEdges): boolean => {
             const first = insetShiftRef.current;
@@ -517,10 +519,15 @@ export const PdfViewport = ({
         (edges: ObscuredEdges) => {
             const shift = edges.bottom - toolbarEdgesRef.current.bottom;
             const edgesBefore = obscuredRef.current;
+            const inset = safeBottomProbeRef.current?.offsetHeight ?? 0;
+            const insetMoved = toolbarInsetRef.current !== null && toolbarInsetRef.current !== inset;
+            toolbarInsetRef.current = edges.bottom === 0 ? null : inset;
             toolbarEdgesRef.current = edges;
             applyObscured();
-            if (shift !== 0) {
+            if (shift !== 0 && insetMoved) {
                 followInsetShift('toolbar', shift, edgesBefore);
+            } else if (shift !== 0) {
+                insetShiftRef.current = null;
             }
         },
         [applyObscured, followInsetShift],
