@@ -388,13 +388,6 @@ export const PdfViewport = ({
         obscuredRef.current = edges;
         setObscured((prev) => (prev.top === edges.top && prev.bottom === edges.bottom ? prev : edges));
     }, [obscuredWithStrip]);
-    const reportObscured = useCallback(
-        (edges: ObscuredEdges) => {
-            toolbarEdgesRef.current = edges;
-            applyObscured();
-        },
-        [applyObscured],
-    );
     const gestureRef = useRef<GestureController | null>(null);
     /**
      * How far past a bound (top or bottom) a pan may keep the view while the
@@ -477,6 +470,61 @@ export const PdfViewport = ({
         };
         settleGlideRef.current = requestAnimationFrame(step);
     }, [cancelSettleGlide]);
+    /**
+     * A safe-area inset change moves both the viewer's probe and the toolbar
+     * sitting on it, each reported by its own observer in either order. Only
+     * the two together are the inset change: the first waits here for the
+     * second (same shift, view untouched), and a view that was at the end
+     * before the first stays at the end, clear of the toolbar.
+     */
+    const insetShiftRef = useRef<{
+        from: 'probe' | 'toolbar';
+        shift: number;
+        view: ViewState;
+        atEnd: boolean;
+    } | null>(null);
+    const followInsetShift = useCallback(
+        (from: 'probe' | 'toolbar', shift: number, edgesBefore: ObscuredEdges): boolean => {
+            const first = insetShiftRef.current;
+            insetShiftRef.current = null;
+            const { width, height } = viewportSizeRef.current;
+            if (!didFitRef.current || width === 0 || height === 0 || standModeRef.current || standReturnRef.current) {
+                return false;
+            }
+            const { view: v, setView } = useViewerStore.getState();
+            const end = (edges: ObscuredEdges) =>
+                clampScroll({ ...v, scrollY: Infinity }, layoutRef.current, width, height, edges);
+            if (first && first.from !== from && first.view === v && Math.abs(first.shift - shift) < 0.5) {
+                if (first.atEnd && !gestureRef.current?.pointerActive) {
+                    cancelSettleGlide();
+                    setView(end(obscuredRef.current));
+                } else {
+                    settleIntoBounds();
+                }
+                return true;
+            }
+            insetShiftRef.current = {
+                from,
+                shift,
+                view: v,
+                atEnd: Math.abs(v.scrollY - end(edgesBefore).scrollY) < 0.5,
+            };
+            return false;
+        },
+        [settleIntoBounds, cancelSettleGlide],
+    );
+    const reportObscured = useCallback(
+        (edges: ObscuredEdges) => {
+            const shift = edges.bottom - toolbarEdgesRef.current.bottom;
+            const edgesBefore = obscuredRef.current;
+            toolbarEdgesRef.current = edges;
+            applyObscured();
+            if (shift !== 0) {
+                followInsetShift('toolbar', shift, edgesBefore);
+            }
+        },
+        [applyObscured, followInsetShift],
+    );
     useEffect(() => {
         const el = containerRef.current;
         // A finger, pen or mouse coming down on the score stops a settle where
@@ -521,14 +569,19 @@ export const PdfViewport = ({
             cancelSettleGlide();
         };
     }, [settleIntoBounds, cancelSettleGlide]);
+    // A notice coming moves only the edge: the view stays where it is, and the
+    // next follow step or page turn lands clear of the stack. One going (or
+    // shrinking) frees the room it took, and a view resting in it settles up.
     useLayoutEffect(() => {
         noticeInsetRef.current = Math.max(0, noticeInset);
         applyObscured();
-    }, [noticeInset, applyObscured]);
+        settleIntoBounds();
+    }, [noticeInset, applyObscured, settleIntoBounds]);
     useLayoutEffect(() => {
         bottomDockRef.current = bottomDock;
         applyObscured();
-    }, [bottomDock, applyObscured]);
+        settleIntoBounds();
+    }, [bottomDock, applyObscured, settleIntoBounds]);
 
     // Playhead overlay elements (inside the transformed wrapper) + controller.
     // These live in state, not refs: the overlay divs only exist once the PDF
@@ -591,8 +644,21 @@ export const PdfViewport = ({
             // Before the size reaches state, so the first fit already sees it.
             // Stand mode hides the pager and zoom row.
             controlsStripRef.current = standModeRef.current ? 0 : controlsStripFor(width);
-            safeBottomRef.current = safeBottomProbeRef.current?.offsetHeight ?? 0;
+            const safeBottom = safeBottomProbeRef.current?.offsetHeight ?? 0;
+            const shift = safeBottom - safeBottomRef.current;
+            const edgesBefore = obscuredRef.current;
+            safeBottomRef.current = safeBottom;
             applyObscured();
+            // A resize in the same delivery clamps against the new size (below);
+            // settling now would clamp against the old one first.
+            const sized = viewportSizeRef.current;
+            if (shift !== 0 && sized.width === width && sized.height === height) {
+                if (!followInsetShift('probe', shift, edgesBefore)) {
+                    settleIntoBounds();
+                }
+            } else if (shift !== 0) {
+                insetShiftRef.current = null;
+            }
             setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
         };
         const observer = new ResizeObserver(measure);
@@ -602,7 +668,7 @@ export const PdfViewport = ({
         }
         measure();
         return () => observer.disconnect();
-    }, [applyObscured]);
+    }, [applyObscured, settleIntoBounds, followInsetShift]);
 
     // Fit the widest page to the viewport width once the document is ready.
     useEffect(() => {
@@ -681,38 +747,6 @@ export const PdfViewport = ({
         setView(next);
         setRenderScale(next.scale);
     }, [viewportSize, layout, pageColumns, pageSizes, spreadCover, standMode, obscuredWithStrip]);
-
-    const settledEdgesRef = useRef({ obscured, toolbarBottom: 0 });
-    useLayoutEffect(() => {
-        const before = settledEdgesRef.current;
-        const toolbarBottom = toolbarEdgesRef.current.bottom;
-        settledEdgesRef.current = { obscured, toolbarBottom };
-        const { width, height } = viewportSize;
-        const container = containerRef.current;
-        const resizePending =
-            viewportSize !== fittedViewportRef.current ||
-            container?.clientWidth !== width ||
-            container.clientHeight !== height;
-        if (resizePending) {
-            return;
-        }
-        const { view: v, setView } = useViewerStore.getState();
-        const atEnd = (edges: ObscuredEdges) => clampScroll({ ...v, scrollY: Infinity }, layout, width, height, edges);
-        const toolbarClearanceGrewAtEnd =
-            !standReturnRef.current &&
-            before.toolbarBottom > 0 &&
-            toolbarBottom > before.toolbarBottom &&
-            obscured.bottom > before.obscured.bottom &&
-            Math.abs(v.scrollY - atEnd(before.obscured).scrollY) < 0.5;
-        if (toolbarClearanceGrewAtEnd) {
-            if (!gestureRef.current?.pointerActive) {
-                cancelSettleGlide();
-                setView(atEnd(obscured));
-            }
-            return;
-        }
-        settleIntoBounds();
-    }, [obscured, viewportSize, layout, settleIntoBounds, cancelSettleGlide]);
 
     // Entering stand mode starts on the page being read; leaving it comes
     // back to the page it was showing. Before paint, and before the refs

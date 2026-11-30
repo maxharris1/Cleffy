@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useBottomDock } from '@/features/viewer/bottomDock';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
+import type { AnnotationStore } from '@/sync/annotationStore';
 import { useViewerStore } from '@/state/store';
 
 const PAGE_SIZES = [
@@ -18,14 +19,16 @@ vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => null }));
 
 const VIEWPORT = { width: 390, height: 664 };
 const DOCK_PX = 100;
-const TOOLBAR_HEIGHT_PX = 54;
-const TOOLBAR_LIFT_PX = 12;
+let toolbarHeight = 54;
+let toolbarLift = 12;
 const PROBE = '.h-\\[var\\(--safe-bottom\\)\\]';
 let safeBottom = 34;
 const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
 
 beforeEach(() => {
     VIEWPORT.height = 664;
+    toolbarHeight = 54;
+    toolbarLift = 12;
     vi.stubGlobal('matchMedia', (query: string) => ({
         matches: query.includes('reduce'),
         media: query,
@@ -56,8 +59,8 @@ beforeEach(() => {
     });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         if (this.matches('[data-ui-overlay]') && this.querySelector(`:scope > ${PROBE}`)) {
-            const top = VIEWPORT.height - TOOLBAR_HEIGHT_PX - TOOLBAR_LIFT_PX - safeBottom;
-            return DOMRect.fromRect({ x: 0, y: top, width: VIEWPORT.width, height: TOOLBAR_HEIGHT_PX });
+            const top = VIEWPORT.height - toolbarHeight - toolbarLift - safeBottom;
+            return DOMRect.fromRect({ x: 0, y: top, width: VIEWPORT.width, height: toolbarHeight });
         }
         if (this.hasAttribute('data-dock')) {
             return DOMRect.fromRect({ x: 0, y: VIEWPORT.height - DOCK_PX, width: VIEWPORT.width, height: DOCK_PX });
@@ -76,8 +79,12 @@ afterEach(() => {
 
 const Dock = () => <div ref={useBottomDock()} data-dock />;
 
-async function mountAtEnd(docId: string, readOnly = false): Promise<ReturnType<typeof render>> {
-    const mounted = render(<PdfViewport docId={docId} readOnly={readOnly} />);
+async function mountAtEnd(
+    docId: string,
+    readOnly = false,
+    onStoreReady?: (store: AnnotationStore) => void,
+): Promise<ReturnType<typeof render>> {
+    const mounted = render(<PdfViewport docId={docId} readOnly={readOnly} onStoreReady={onStoreReady} />);
     await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));
     const next = screen.getByRole('button', { name: 'Next page' });
     for (let turns = 0; turns < 10 && !next.hasAttribute('disabled'); turns++) {
@@ -184,6 +191,32 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         expect(scrollY()).toBeCloseTo(before, 3);
     });
 
+    it('keeps the view where it is when lesson history replaces the toolbar', async () => {
+        safeBottom = 0;
+        let store: AnnotationStore | undefined;
+        await mountAtEnd('doc-history', false, (s) => (store = s));
+        const before = scrollY();
+        expect(document.querySelector(`[data-ui-overlay] > ${PROBE}`)).not.toBeNull();
+
+        act(() => store!.setHistoryOverlay([]));
+
+        expect(document.querySelector(`[data-ui-overlay] > ${PROBE}`)).toBeNull();
+        expect(scrollY()).toBeCloseTo(before, 3);
+    });
+
+    it('keeps the view where it is when only the toolbar grows', async () => {
+        safeBottom = 0;
+        await mountAtEnd('doc-toolbar-grow');
+        const before = scrollY();
+        const { toolbar } = probeObservers();
+
+        toolbarHeight = 67;
+        toolbarLift = 15;
+        deliver(toolbar);
+
+        expect(scrollY()).toBeCloseTo(before, 3);
+    });
+
     it('settles an inset shrink made just after leaving stand mode', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {
@@ -234,6 +267,52 @@ describe('PdfViewport with the annotation toolbar when the height and the inset 
             change(observed);
 
             expect(scrollY()).toBeCloseTo(before + (664 - 500) / 2, 3);
+        });
+    }
+});
+
+describe('PdfViewport with the annotation toolbar when the height and the inset grow together at the end', () => {
+    const orders = {
+        'window resize, then both observers': {
+            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+                act(() => window.dispatchEvent(new Event('resize')));
+                deliver(viewport, toolbar);
+            },
+            shift: -(700 - 664) / 2,
+        },
+        'toolbar observer committed first': {
+            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+                deliver(toolbar);
+                deliver(viewport);
+            },
+            shift: -(700 - 664) / 2,
+        },
+        'both observers in one commit': {
+            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+                deliver(toolbar, viewport);
+            },
+            shift: -(700 - 664) / 2,
+        },
+        'viewport observer committed first': {
+            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+                deliver(viewport);
+                deliver(toolbar);
+            },
+            shift: -(700 - 664),
+        },
+    };
+    for (const [name, { change, shift }] of Object.entries(orders)) {
+        it(`lands where #229 leaves it, ${name}`, async () => {
+            safeBottom = 0;
+            await mountAtEnd(`doc-grow-${name}`);
+            const before = scrollY();
+            const observed = probeObservers();
+
+            VIEWPORT.height = 700;
+            safeBottom = 34;
+            change(observed);
+
+            expect(scrollY()).toBeCloseTo(before + shift, 3);
         });
     }
 });
