@@ -926,10 +926,11 @@ describe('cacheStreamedDocument (a first open closed mid-download)', () => {
  * Storage by path and the documents rows a replacement reads, with PostgREST's
  * 1,000-row cap and the server's refusal to overwrite a PDF a copy still reads.
  */
-const fakeCopiesBackend = (documentId: string, copyIds: string[]) => {
+const fakeCopiesBackend = (documentId: string, copyIds: string[], { repointBumpsRev = true } = {}) => {
     const sharedPath = `${documentId}/original.pdf`;
     const files = new Map<string, string>([[sharedPath, 'before']]);
     const copies = new Map(copyIds.map((id) => [id, sharedPath]));
+    const revs = new Map<string, number>();
     const rpcs: string[] = [];
     const backend = {
         files,
@@ -940,6 +941,7 @@ const fakeCopiesBackend = (documentId: string, copyIds: string[]) => {
             copies.set(id, sharedPath);
         },
         read: (id: string) => files.get(copies.get(id) ?? ''),
+        row: (id: string): Partial<DocumentRow> => ({ storage_path: copies.get(id), content_rev: revs.get(id) ?? 0 }),
         upload: async (path: string, file: Blob) => {
             backend.onUpload();
             if ([...copies.values()].includes(path)) {
@@ -956,7 +958,16 @@ const fakeCopiesBackend = (documentId: string, copyIds: string[]) => {
                         if (column === 'storage_path') {
                             filters.push((_, path) => path === value);
                         }
+                        if (column === 'id') {
+                            filters.push((id) => id === value);
+                        }
                         return query;
+                    },
+                    maybeSingle: () => {
+                        const id = [...copies.keys()].find((key) =>
+                            filters.every((keep) => keep(key, copies.get(key)!)),
+                        );
+                        return Promise.resolve({ data: id ? backend.row(id) : null, error: null });
                     },
                     order: () => query,
                     gt: (_: string, value: string) => {
@@ -985,12 +996,23 @@ const fakeCopiesBackend = (documentId: string, copyIds: string[]) => {
                         files.set(to, files.get(from) ?? '');
                         return Promise.resolve({ error: null });
                     },
+                    download: (path: string) => {
+                        const text = files.get(path);
+                        return Promise.resolve(
+                            text === undefined
+                                ? { data: null, error: { message: 'Object not found' } }
+                                : { data: new Blob([text]), error: null },
+                        );
+                    },
+                    createSignedUrl: (path: string) =>
+                        Promise.resolve({ data: { signedUrl: `signed:${path}` }, error: null }),
                 }),
             },
             rpc: (name: string, args: { p_copy?: string }) => {
                 rpcs.push(name);
                 if (name === 'repoint_copy_pdf' && args.p_copy) {
                     copies.set(args.p_copy, `${args.p_copy}/original.pdf`);
+                    revs.set(args.p_copy, (revs.get(args.p_copy) ?? 0) + (repointBumpsRev ? 1 : 0));
                 }
                 return thenable(
                     { data: null, error: null },
@@ -1155,6 +1177,64 @@ describe('replaceDocumentPdf', () => {
         await expect(replaceDocumentPdf(doc(), new ArrayBuffer(4), new Uint8Array([1, 2, 3]))).rejects.toThrow(
             /backup/,
         );
+    });
+});
+
+describe('reading a copy whose original was replaced', () => {
+    const text = (bytes: ArrayBuffer) => new TextDecoder().decode(bytes);
+    const original = doc();
+    const heldCopy = doc({ id: 'copy-a', storage_path: original.storage_path, copy_kind: 'student' });
+
+    const replaceWithCopy = async (repointBumpsRev: boolean) => {
+        const backend = fakeCopiesBackend(original.id, [heldCopy.id], { repointBumpsRev });
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+        await replaceDocumentPdf(original, new ArrayBuffer(4), new TextEncoder().encode('after'));
+        return { backend, fresh: { ...heldCopy, ...backend.row(heldCopy.id) } };
+    };
+
+    it.each([true, false])(
+        'reads the copy’s own PDF through a row held from before the replacement, and reopens it (revision bumped: %s)',
+        async (repointBumpsRev) => {
+            const { backend, fresh } = await replaceWithCopy(repointBumpsRev);
+
+            const read = text(await loadDocumentBytes(heldCopy, { userId: 'user-1', role: 'owner' }));
+            const reopen = text(await loadDocumentBytes(fresh, { userId: 'user-1', role: 'owner' }));
+
+            expect({ stored: backend.read(heldCopy.id), read, reopen }).toEqual({
+                stored: 'before',
+                read: 'before',
+                reopen: 'before',
+            });
+        },
+    );
+
+    it.each([true, false])(
+        'does not keep a first-open stream of the replaced PDF as the copy’s offline bytes (revision bumped: %s)',
+        async (repointBumpsRev) => {
+            const { backend, fresh } = await replaceWithCopy(repointBumpsRev);
+            cancelBackgroundPdfCache();
+
+            const source = await loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' });
+            const streamed = backend.files.get(String(source.url).replace(/^signed:/, '')) ?? '';
+            cacheStreamedDocument(
+                heldCopy,
+                { complete: Promise.resolve(new TextEncoder().encode(streamed).buffer), abort: () => undefined },
+                { userId: 'user-1', role: 'owner' },
+            );
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            const reopen = text(await loadDocumentBytes(fresh, { userId: 'user-1', role: 'owner' }));
+            expect({ streamed, reopen }).toEqual({ streamed: 'after', reopen: 'before' });
+        },
+    );
+
+    it('does not store bytes read through the held row as the copy’s, from a viewer’s finished stream', async () => {
+        await replaceWithCopy(true);
+
+        await cacheDocumentBytes(heldCopy, new TextEncoder().encode('after').buffer, { userId: 'user-1' });
+
+        expect(await getCachedPdf(heldCopy.id)).toBeNull();
     });
 });
 

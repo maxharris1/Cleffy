@@ -41,6 +41,15 @@ perform set_config('request.jwt.claims', '', true);
 end $f$;
 create function pg_temp.sees(p_bucket text, p_name text) returns boolean language sql as $f$
 select exists (select 1 from storage.objects o where o.bucket_id = p_bucket and o.name = p_name) $f$;
+-- Storage's last caller check: the overwrite runs as the caller in a
+-- savepoint that is then rolled back, before Storage writes the object itself.
+create function pg_temp.probe_overwrite(p_name text) returns boolean language plpgsql as $f$
+begin
+update storage.objects set metadata = '{"size": 200, "mimetype": "application/pdf"}', version = gen_random_uuid()::text
+where bucket_id = 'scores' and name = p_name;
+raise exception 'probe' using errcode = 'P0001';
+exception when sqlstate 'P0001' then return true;
+end $f$;
 grant execute on all functions in schema pg_temp to anon, authenticated, service_role;
 create temp table t_ids (name text primary key, id uuid);
 grant all on t_ids to anon, authenticated, service_role;
@@ -229,6 +238,8 @@ select pg_temp.refused('33 an original is not moved by it', $q$
 select pg_temp.chk('34 the owner moves the copy onto its own file, and again changes nothing', $q$
     select (public.repoint_copy_pdf(pg_temp.id('copy-0010'))).storage_path = pg_temp.id('copy-0010')::text || '/original.pdf'
        and (public.repoint_copy_pdf(pg_temp.id('copy-0010'))).storage_path = pg_temp.id('copy-0010')::text || '/original.pdf'$q$);
+select pg_temp.chk('34b moving the copy bumped its revision once, so a reader of its old row re-reads it', $q$
+    select content_rev = 1 from public.documents where id = pg_temp.id('copy-0010')$q$);
 select pg_temp.chk('35 the original''s other copies stay on the shared file', $q$
     select (select count(*) from public.documents where copy_of = pg_temp.u(10)
             and storage_path = pg_temp.u(10)::text || '/original.pdf') = 3$q$);
@@ -266,6 +277,26 @@ select pg_temp.chk('42 once no copy reads it, the owner can overwrite the origin
         returning 1
     )
     select count(*) = 1 from replaced$q$);
+
+-- The order Storage persists an upload in: the caller's probe passes and is
+-- rolled back, a student is assigned the score, and only then does Storage
+-- write the object on its own connection, with no caller.
+select pg_temp.as_server();
+insert into storage.objects (bucket_id, name, owner, metadata, version) values
+('scores', pg_temp.u(12)::text || '/original.pdf', pg_temp.u(1), '{"size": 100, "mimetype": "application/pdf"}', 'before');
+select pg_temp.as_user(1);
+select pg_temp.chk('43 Storage''s signed-in probe of an overwrite passes while no copy reads the PDF', $q$
+    select pg_temp.probe_overwrite(pg_temp.u(12)::text || '/original.pdf')$q$);
+select pg_temp.allowed('44 a student is assigned the score after that probe', $q$
+    insert into t_ids select 'late', x from public.assign_copies(pg_temp.u(12), array[pg_temp.u(5)]) x$q$);
+select pg_temp.as_server();
+select pg_temp.refused('45 Storage''s own write of the overwrite, with no caller, is refused while the late copy reads the PDF', $q$
+    update storage.objects set metadata = '{"size": 200, "mimetype": "application/pdf"}', version = 'after'
+    where bucket_id = 'scores' and name = pg_temp.u(12)::text || '/original.pdf'$q$, '55006');
+select pg_temp.chk('46 the late copy still reads the version its assignment was made on', $q$
+    select o.version = 'before' and o.metadata ->> 'size' = '100'
+    from public.documents d join storage.objects o on o.bucket_id = 'scores' and o.name = d.storage_path
+    where d.id = pg_temp.id('late')$q$);
 
 select pg_temp.as_server();
 select name, ok, detail from t_results order by name;

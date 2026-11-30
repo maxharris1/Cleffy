@@ -858,7 +858,7 @@ const currentLocalBytes = async (
         return { bytes: preloaded.bytes, cached: null };
     }
     const cached = await getCachedPdfMeta(doc.id);
-    if (cached && (cached.contentRev ?? 0) >= wantRev) {
+    if (cached && (cached.contentRev ?? 0) >= wantRev && readFromSamePath(cached, doc)) {
         const row = await getCachedPdf(doc.id);
         if (row) {
             await refresh(cached);
@@ -870,21 +870,51 @@ const currentLocalBytes = async (
     return { bytes: null, cached };
 };
 
+const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
+    cached.storagePath === undefined || cached.storagePath === doc.storage_path;
+
+/**
+ * A copy still on its original's PDF is moved onto its own file before that
+ * PDF is replaced, so bytes read through a row held from before the move may
+ * be the replacement. The copy's current row says where its own bytes are:
+ * null when the row could not be read, so the bytes cannot be vouched for.
+ */
+const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
+    if (!doc.copy_kind || doc.storage_path.startsWith(`${doc.id}/`)) {
+        return doc;
+    }
+    const { data, error } = await getSupabase()
+        .from('documents')
+        .select('storage_path, content_rev')
+        .eq('id', doc.id)
+        .maybeSingle();
+    if (error || !data) {
+        return null;
+    }
+    return data.storage_path === doc.storage_path && data.content_rev === doc.content_rev ? doc : { ...doc, ...data };
+};
+
 /** A cached copy's bytes, whatever its revision: when a download fails, a stale score beats none. */
 const staleCopy = async (cached: CachedPdfMeta | null): Promise<ArrayBuffer | null> => {
     const row = cached ? await getCachedPdf(cached.docId) : null;
     return row ? readCachedPdfBytes(row.bytes) : null;
 };
 
+type CacheWriteStamp = CacheStamp & { cached?: CachedPdfMeta | null };
+
 /**
  * Store a downloaded score as this device's offline copy. Best-effort, like
  * every cache write: a refused write costs the offline copy, not the score.
+ * A copy's bytes read through a row its current row no longer matches are
+ * not kept.
  */
-export const cacheDocumentBytes = async (
-    doc: DocumentRow,
-    bytes: ArrayBuffer,
-    stamp: CacheStamp & { cached?: CachedPdfMeta | null } = {},
-): Promise<void> => {
+export const cacheDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheWriteStamp = {}) => {
+    if ((await currentCopyRow(doc)) === doc) {
+        await storeDocumentBytes(doc, bytes, stamp);
+    }
+};
+
+const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheWriteStamp): Promise<void> => {
     const cached = stamp.cached === undefined ? await getCachedPdfMeta(doc.id) : stamp.cached;
     await putCachedPdf({
         docId: doc.id,
@@ -893,6 +923,7 @@ export const cacheDocumentBytes = async (
         cachedAt: new Date().toISOString(),
         myRole: stamp.role ?? cached?.myRole,
         contentRev: doc.content_rev ?? 0,
+        storagePath: doc.storage_path,
         archivedAt: doc.archived_at,
         userId: stamp.userId ?? cached?.userId,
     });
@@ -922,7 +953,7 @@ export const cacheStreamedDocument = (
             if (isCancelled()) {
                 return;
             }
-            if (cached && (cached.contentRev ?? 0) >= (doc.content_rev ?? 0)) {
+            if (cached && (cached.contentRev ?? 0) >= (doc.content_rev ?? 0) && readFromSamePath(cached, doc)) {
                 if (!cached.myRole && stamp.role && stamp.userId && cached.userId === stamp.userId) {
                     await updateCachedPdfMeta(doc.id, { myRole: stamp.role });
                 }
@@ -973,8 +1004,15 @@ export const loadDocumentBytes = async (
         }
         bytes = await data.arrayBuffer();
     }
+    const current = await currentCopyRow(doc);
+    if (current === null) {
+        return bytes;
+    }
+    if (current !== doc) {
+        return loadDocumentBytes(current, options);
+    }
     onDownloadPhase?.('downloaded');
-    await cacheDocumentBytes(doc, bytes, { userId, role, cached });
+    await storeDocumentBytes(doc, bytes, { userId, role, cached });
     onDownloadPhase?.('cached');
     return bytes;
 };
@@ -1167,6 +1205,7 @@ export const replaceDocumentPdf = async (
         cachedAt: new Date().toISOString(),
         myRole: cached?.myRole ?? 'owner',
         contentRev: updated.content_rev,
+        storagePath: updated.storage_path,
         userId: cached?.userId,
     });
 

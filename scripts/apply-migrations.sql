@@ -30625,11 +30625,14 @@ grant execute on function public.finish_document_storage_cleanup (uuid) to authe
 --  * Replacing an original overwrites {id}/original.pdf, which its copies
 --    share. The client first copies that file to {copyId}/original.pdf, then
 --    repoint_copy_pdf moves the copy onto it, so a copy keeps the PDF its
---    marks were drawn on. scores_keep_copied_pdf refuses a signed-in
---    overwrite of a PDF a copy still reads, so neither a copy assigned during
---    a replacement nor a client that skips the move loses its file. It takes
---    assign_copies' lock on the original, so an assign either lands before
---    the overwrite and blocks it, or runs after it and copies the new file.
+--    marks were drawn on. repoint_copy_pdf bumps the copy's content_rev, so
+--    a reader holding the copy's old row cannot keep the replacement as the
+--    copy's current revision. scores_keep_copied_pdf refuses any overwrite
+--    of a PDF a copy still reads, whoever persists it: Storage writes the
+--    object on its own connection after the caller's probe rolls back, so
+--    the guard cannot lean on auth.uid(). It row-locks the original, which
+--    assign_copies share-locks, so an assign either lands before the
+--    overwrite and blocks it, or runs after it and copies the new file.
 --
 -- Rerunnable: every function is replaced.
 
@@ -30785,7 +30788,8 @@ begin
     if not exists (select 1 from storage.objects where bucket_id = 'scores' and name = v_path) then
         raise exception 'The copy''s own PDF is missing' using errcode = '22023';
     end if;
-    update public.documents set storage_path = v_path where id = p_copy returning * into v_doc;
+    update public.documents set storage_path = v_path, content_rev = content_rev + 1
+    where id = p_copy returning * into v_doc;
     return v_doc;
 end;
 $$;
@@ -30798,10 +30802,12 @@ set search_path = public as $$
 declare
     v_folder text := split_part(old.name, '/', 1);
 begin
-    if old.bucket_id is distinct from 'scores' or (select auth.uid ()) is null then
+    if old.bucket_id is distinct from 'scores' then
         return new;
     end if;
-    perform pg_advisory_xact_lock (hashtext('cleffy.assign_copies'), hashtext(v_folder));
+    if v_folder ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        perform 1 from public.documents d where d.id = v_folder::uuid for no key update;
+    end if;
     if exists (
         select 1
         from public.documents d
