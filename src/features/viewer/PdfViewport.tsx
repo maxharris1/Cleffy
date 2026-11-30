@@ -41,7 +41,12 @@ import {
     type ObscuredEdges,
     type PageColumns,
 } from '@/features/viewer/geometry';
-import { bottomDockHeight, bottomDocksPublished, useBottomDockHeight } from '@/features/viewer/bottomDock';
+import {
+    liveBottomDockSizes,
+    bottomDocksPublished,
+    subscribeBottomDocks,
+    useBottomDockHeight,
+} from '@/features/viewer/bottomDock';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
 import { HandwritingController } from '@/features/viewer/ink/handwriting/handwritingController';
@@ -478,47 +483,54 @@ export const PdfViewport = ({
      * before the first stays at the end, clear of the toolbar. A toolbar
      * report counts only when it moved by as much as the inset did since its
      * previous report; any other bottom-edge change drops the waiting one.
-     * The dock and viewport size are read live, each dock from its own box:
-     * their own observers, effects and the toolbar's resize listener may report
-     * after the second shift, and the end must not be taken against a size or
-     * dock that is already gone.
      */
     const insetShiftRef = useRef<{
         from: 'probe' | 'toolbar';
         shift: number;
         view: ViewState;
         atEnd: boolean;
-        geometry: string;
     } | null>(null);
     const toolbarInsetRef = useRef<number | null>(null);
+    const caughtUpEdgesRef = useRef<string | null>(null);
+    const liveEdges = useCallback((): { geometry: string; reported: boolean } | null => {
+        const el = containerRef.current;
+        if (!el) {
+            return null;
+        }
+        const inset = safeBottomProbeRef.current?.offsetHeight ?? 0;
+        const toolbar = el.querySelector('[data-toolbar]');
+        const bar = toolbar?.getBoundingClientRect();
+        const covered = bar && Math.round((toolbar?.parentElement ?? el).getBoundingClientRect().bottom - bar.top);
+        const toolbarReported =
+            toolbarEdgesRef.current.bottom === 0 ||
+            (covered === toolbarEdgesRef.current.bottom && toolbarInsetRef.current === inset);
+        const toolbarBox = bar && covered !== undefined ? `${Math.round(bar.height)} ${covered - inset}` : '-';
+        return {
+            geometry: `${liveBottomDockSizes()} | ${toolbarBox} | ${el.clientWidth} ${el.clientHeight}`,
+            reported: inset === safeBottomRef.current && toolbarReported && bottomDocksPublished(),
+        };
+    }, []);
+    const noteCaughtUpEdges = useCallback(() => {
+        const live = liveEdges();
+        if (live?.reported) {
+            caughtUpEdgesRef.current = live.geometry;
+        }
+    }, [liveEdges]);
     const followInsetShift = useCallback(
         (from: 'probe' | 'toolbar', shift: number, edgesBefore: ObscuredEdges): boolean => {
             const first = insetShiftRef.current;
             insetShiftRef.current = null;
             const { width, height } = viewportSizeRef.current;
-            const el = containerRef.current;
-            const geometry = `${bottomDockHeight()} ${el?.clientWidth} ${el?.clientHeight}`;
-            if (
-                !didFitRef.current ||
-                width === 0 ||
-                height === 0 ||
-                standModeRef.current ||
-                standReturnRef.current ||
-                !bottomDocksPublished() ||
-                geometry !== `${bottomDockRef.current} ${width} ${height}`
-            ) {
+            if (!didFitRef.current || width === 0 || height === 0 || standModeRef.current || standReturnRef.current) {
                 return false;
             }
             const { view: v, setView } = useViewerStore.getState();
             const end = (edges: ObscuredEdges) =>
                 clampScroll({ ...v, scrollY: Infinity }, layoutRef.current, width, height, edges);
-            if (
-                first &&
-                first.from !== from &&
-                first.view === v &&
-                first.geometry === geometry &&
-                Math.abs(first.shift - shift) < 0.5
-            ) {
+            if (first && first.from !== from && first.view === v && Math.abs(first.shift - shift) < 0.5) {
+                if (liveEdges()?.geometry !== caughtUpEdgesRef.current) {
+                    return false;
+                }
                 if (first.atEnd && !gestureRef.current?.pointerActive) {
                     cancelSettleGlide();
                     setView(end(obscuredRef.current));
@@ -532,11 +544,10 @@ export const PdfViewport = ({
                 shift,
                 view: v,
                 atEnd: Math.abs(v.scrollY - end(edgesBefore).scrollY) < 0.5,
-                geometry,
             };
             return false;
         },
-        [settleIntoBounds, cancelSettleGlide],
+        [settleIntoBounds, cancelSettleGlide, liveEdges],
     );
     const reportObscured = useCallback(
         (edges: ObscuredEdges) => {
@@ -552,8 +563,9 @@ export const PdfViewport = ({
             } else if (shift !== 0 || insetShift) {
                 insetShiftRef.current = null;
             }
+            noteCaughtUpEdges();
         },
-        [applyObscured, followInsetShift],
+        [applyObscured, followInsetShift, noteCaughtUpEdges],
     );
     useEffect(() => {
         const el = containerRef.current;
@@ -613,6 +625,7 @@ export const PdfViewport = ({
         applyObscured();
         settleIntoBounds();
     }, [bottomDock, applyObscured, settleIntoBounds]);
+    useEffect(() => subscribeBottomDocks(noteCaughtUpEdges), [noteCaughtUpEdges]);
 
     // Playhead overlay elements (inside the transformed wrapper) + controller.
     // These live in state, not refs: the overlay divs only exist once the PDF
@@ -690,6 +703,7 @@ export const PdfViewport = ({
                 settleIntoBounds();
             }
             setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+            noteCaughtUpEdges();
         };
         const observer = new ResizeObserver(measure);
         observer.observe(el);
@@ -698,7 +712,7 @@ export const PdfViewport = ({
         }
         measure();
         return () => observer.disconnect();
-    }, [applyObscured, settleIntoBounds, followInsetShift]);
+    }, [applyObscured, settleIntoBounds, followInsetShift, noteCaughtUpEdges]);
 
     // Fit the widest page to the viewport width once the document is ready.
     useEffect(() => {

@@ -1,9 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DemoValueCard } from '@/features/demo/DemoValueCard';
 import { useBottomDock } from '@/features/viewer/bottomDock';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
+import { SignedOutInkNotice } from '@/features/viewer/SignedOutInkNotice';
 import type { AnnotationStore } from '@/sync/annotationStore';
+import type * as InkRecovery from '@/sync/inkRecovery';
 import { useViewerStore } from '@/state/store';
 
 const PAGE_SIZES = [
@@ -16,9 +20,15 @@ vi.mock('@/features/viewer/pdf/pdfContext', () => ({
     usePdf: () => ({ doc: {}, pageSizes: PAGE_SIZES, status: 'ready', error: null }),
 }));
 vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => null }));
+vi.mock('@/sync/inkRecovery', async (importOriginal) => ({
+    ...(await importOriginal<typeof InkRecovery>()),
+    signedOutInk: () => [{ userId: 'user-1', reason: 'self', scores: [] }],
+}));
 
 const VIEWPORT = { width: 390, height: 664 };
 let dockPx = 100;
+let cardPx = 245;
+let noticePx = 56;
 let toolbarHeight = 54;
 let toolbarLift = 12;
 const PROBE = '.h-\\[var\\(--safe-bottom\\)\\]';
@@ -29,6 +39,8 @@ beforeEach(() => {
     VIEWPORT.width = 390;
     VIEWPORT.height = 664;
     dockPx = 100;
+    cardPx = 245;
+    noticePx = 56;
     toolbarHeight = 54;
     toolbarLift = 12;
     vi.stubGlobal('matchMedia', (query: string) => ({
@@ -64,8 +76,15 @@ beforeEach(() => {
             const top = VIEWPORT.height - toolbarHeight - toolbarLift - safeBottom;
             return DOMRect.fromRect({ x: 0, y: top, width: VIEWPORT.width, height: toolbarHeight });
         }
-        if (this.hasAttribute('data-dock')) {
-            return DOMRect.fromRect({ x: 0, y: VIEWPORT.height - dockPx, width: VIEWPORT.width, height: dockPx });
+        const docked = this.hasAttribute('data-dock')
+            ? dockPx
+            : this.matches('.demo-value-card')
+              ? cardPx
+              : this.matches('.fixed[role="status"]')
+                ? noticePx
+                : null;
+        if (docked !== null) {
+            return DOMRect.fromRect({ x: 0, y: VIEWPORT.height - docked, width: VIEWPORT.width, height: docked });
         }
         return DOMRect.fromRect({ x: 0, y: 0, ...VIEWPORT });
     });
@@ -378,6 +397,82 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         deliver(viewport, toolbar);
 
         expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+    });
+
+    async function mountWithDocksAtEnd(docId: string, card: boolean): Promise<void> {
+        render(
+            <MemoryRouter>
+                <PdfViewport docId={docId} />
+                {card && <DemoValueCard signUpTo="/signup" onSignUp={() => {}} onDismiss={() => {}} />}
+                <SignedOutInkNotice />
+            </MemoryRouter>,
+        );
+        await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));
+        const next = screen.getByRole('button', { name: 'Next page' });
+        for (let turns = 0; turns < 10 && !next.hasAttribute('disabled'); turns++) {
+            act(() => fireEvent.click(next));
+        }
+    }
+
+    function dockObserver(selector: string): ResizeObserverCallback {
+        const element = document.querySelector(selector);
+        expect(element).not.toBeNull();
+        return observers.find(({ targets }) => targets.includes(element!))!.callback;
+    }
+
+    for (const order of [
+        ['notice', 'toolbar', 'viewport'],
+        ['notice', 'viewport', 'toolbar'],
+    ] as const) {
+        it(`keeps the view where it is when a smaller dock grows with the inset, delivered ${order.join(', ')}`, async () => {
+            safeBottom = 0;
+            await mountWithDocksAtEnd(`doc-notice-grow-${order.join('-')}`, true);
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            const callbacks = { notice: dockObserver('.fixed[role="status"]'), ...probeObservers() };
+
+            noticePx = 84;
+            safeBottom = 34;
+            deliver(...order.map((name) => callbacks[name]));
+
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+        });
+    }
+
+    for (const [from, to, order, expected] of [
+        [34, 0, ['notice', 'viewport', 'toolbar'], 1023.1633987],
+        [0, 34, ['notice', 'toolbar', 'viewport'], 989.1633987],
+        [0, 34, ['notice', 'viewport', 'toolbar'], 989.1633987],
+    ] as const) {
+        it(`lands where #229 leaves it when the only dock shrinks as the inset goes ${from} → ${to}, each report on its own, ${order.join(', ')}`, async () => {
+            noticePx = 84;
+            safeBottom = from;
+            await mountWithDocksAtEnd(`doc-notice-shrink-${from}-${order.join('-')}`, false);
+            const callbacks = { notice: dockObserver('.fixed[role="status"]'), ...probeObservers() };
+
+            noticePx = 56;
+            safeBottom = to;
+            for (const name of order) {
+                deliver(callbacks[name]);
+            }
+
+            expect(scrollY()).toBeCloseTo(expected, 3);
+        });
+    }
+
+    it('keeps the view where it is when the toolbar shrinks between the inset growth reports', async () => {
+        safeBottom = 0;
+        await mountAtEnd('doc-toolbar-shrink-between');
+        expect(scrollY()).toBeCloseTo(933.1633987, 3);
+        const { viewport, toolbar } = probeObservers();
+
+        safeBottom = 34;
+        act(() => window.dispatchEvent(new Event('resize')));
+        toolbarHeight = 42;
+        deliver(viewport, toolbar);
+
+        expect(scrollY()).toBeCloseTo(933.1633987, 3);
+        expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
     });
 
     it('settles an inset shrink made just after leaving stand mode', async () => {

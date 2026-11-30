@@ -15,20 +15,24 @@ const publish = () => {
     listeners.forEach((listener) => listener());
 };
 
-const subscribe = (listener: () => void) => {
+export const subscribeBottomDocks = (listener: () => void) => {
     listeners.add(listener);
-    return () => listeners.delete(listener);
+    return () => {
+        listeners.delete(listener);
+    };
 };
 
 /** The tallest mounted dock's height: what --viewer-bottom-dock raises the phone pager and zoom row by. */
-export const bottomDockHeight = () => height;
+const bottomDockHeight = () => height;
 
 const measured = (element: Element) => Math.round(element.getBoundingClientRect().height);
+
+export const liveBottomDockSizes = () => [...docks.keys()].map(measured).join(' ');
 
 /** Whether every mounted dock is still the height it last published: false while a resize waits on its observer. */
 export const bottomDocksPublished = () => [...docks].every(([element, published]) => measured(element) === published);
 
-export const useBottomDockHeight = () => useSyncExternalStore(subscribe, bottomDockHeight);
+export const useBottomDockHeight = () => useSyncExternalStore(subscribeBottomDocks, bottomDockHeight);
 
 export const useBottomDock = () =>
     useCallback((element: HTMLElement | null) => {
