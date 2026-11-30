@@ -6,6 +6,7 @@ import {
     StudentAuthError,
     claimStudentAccount,
     fetchAccountDeleted,
+    fetchMyAssignments,
     fetchSignInStillValid,
     loginStudent,
 } from '@/features/student/studentApi';
@@ -16,12 +17,18 @@ const setSession = vi.fn();
 const rpc = vi.fn();
 /** What the caller's own managed_students read answers. */
 const rosterRead = vi.fn();
+/** Rows each plain table read answers. */
+const tableRows: Record<string, unknown[]> = {};
 
 vi.mock('@/lib/supabase', () => ({
     getSupabase: () => ({
         rpc: (...args: unknown[]) => rpc(...args),
-        from: () => ({
-            select: () => ({ limit: () => ({ maybeSingle: () => rosterRead() }) }),
+        from: (table: string) => ({
+            select: () => ({
+                limit: () => ({ maybeSingle: () => rosterRead() }),
+                order: () => Promise.resolve({ data: tableRows[table] ?? [], error: null }),
+                in: () => Promise.resolve({ data: tableRows[table] ?? [], error: null }),
+            }),
         }),
         auth: {
             signInWithPassword: (...args: unknown[]) => signInWithPassword(...args),
@@ -252,5 +259,17 @@ describe('fetchAccountDeleted', () => {
 
         rosterRead.mockRejectedValue(new TypeError('Failed to fetch'));
         await expect(fetchAccountDeleted()).resolves.toBe(false);
+    });
+});
+
+describe('fetchMyAssignments', () => {
+    it('opens the copy an assignment points at, on the PDF it shares with the original', async () => {
+        const copy = { id: 'copy-1', owner_id: 'teacher-1', title: 'Sonata', storage_path: 'original-1/original.pdf' };
+        tableRows.assignments = [{ id: 'a-1', document_id: 'copy-1', student_user_id: 'student-1' }];
+        tableRows.documents = [copy];
+
+        const cards = await fetchMyAssignments();
+
+        expect(cards).toEqual([{ assignment: tableRows.assignments[0], document: copy }]);
     });
 });

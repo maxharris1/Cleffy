@@ -316,7 +316,7 @@ export const LibraryPage = () => {
                     try {
                         const epochAtRetry = libraryMutationEpoch();
                         const [{ documents: docs, hasMore: more }, ids, tagRows, tagMap] = await Promise.all([
-                            listDocuments(),
+                            listDocuments(null, userId),
                             listFavoriteDocumentIds().catch(() => new Set<string>()),
                             listLibraryTags().catch(() => [] as LibraryTagRow[]),
                             listDocumentTagMap().catch(() => new Map<string, string[]>()),

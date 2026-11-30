@@ -1667,6 +1667,12 @@ describe('listDocuments', () => {
         expect(page.hasMore).toBe(true);
         expect(calls.or).not.toHaveBeenCalled();
     });
+
+    it("hides the viewer's own copies, keeping copies they were given", async () => {
+        const calls = makeStub({ restRows: [] });
+        await listDocuments(null, 'teacher-1');
+        expect(calls.or).toHaveBeenCalledWith('copy_kind.is.null,owner_id.neq.teacher-1');
+    });
 });
 
 describe('loadDocumentBytes with progress', () => {
@@ -2091,5 +2097,17 @@ describe('loadDocumentOffline', () => {
         const offline = await loadDocumentOffline(id, 'user-1');
         expect(offline?.role).toBe('viewer');
         expect(offline?.cachedRole).toBeNull();
+    });
+
+    it("keeps a copy's shared PDF path from the cached row", async () => {
+        await putCache(row({ myRole: 'editor', storagePath: 'original-id/original.pdf' }));
+        const offline = await loadDocumentOffline(id, 'user-1');
+        expect(offline?.doc.storage_path).toBe('original-id/original.pdf');
+    });
+
+    it('derives the path from the id for a row cached without one', async () => {
+        await putCache(row());
+        const offline = await loadDocumentOffline(id, 'user-1');
+        expect(offline?.doc.storage_path).toBe(`${id}/original.pdf`);
     });
 });

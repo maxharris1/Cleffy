@@ -67,8 +67,14 @@ const quoted = (value: string): string => `"${value.replace(/\\/g, '\\\\').repla
  * the id breaks ties, so a bulk update that stamps many rows with one
  * timestamp cannot make a page boundary skip or repeat a score.
  */
-export const listDocuments = async (after: LibraryCursor | null = null): Promise<LibraryPage> => {
+export const listDocuments = async (
+    after: LibraryCursor | null = null,
+    viewerId: string | null = null,
+): Promise<LibraryPage> => {
     let request = getSupabase().from('documents').select(DOCUMENT_COLUMNS);
+    if (viewerId) {
+        request = request.or(`copy_kind.is.null,owner_id.neq.${viewerId}`);
+    }
     if (after) {
         const ts = quoted(after.updated_at);
         request = request.or(`updated_at.lt.${ts},and(updated_at.eq.${ts},id.lt.${after.id})`);
@@ -181,11 +187,12 @@ export const documentRowFromCache = (cached: {
     cachedAt: string;
     contentRev?: number;
     archivedAt?: string | null;
+    storagePath?: string;
 }): DocumentRow => ({
     id: cached.id,
     owner_id: '',
     title: cached.title,
-    storage_path: `${cached.id}/original.pdf`,
+    storage_path: cached.storagePath ?? `${cached.id}/original.pdf`,
     page_count: null,
     content_rev: cached.contentRev ?? 0,
     thumb_rev: null,
@@ -215,6 +222,7 @@ export const loadDocumentOffline = async (docId: string, userId: string): Promis
             // answer is the same bytes it already painted.
             contentRev: cached.contentRev,
             archivedAt: cached.archivedAt,
+            storagePath: cached.storagePath,
         }),
         role: cachedRole ?? 'viewer',
         cachedRole,
