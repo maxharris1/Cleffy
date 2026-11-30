@@ -562,6 +562,51 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         });
     }
 
+    for (const order of [
+        ['notice', 'toolbar', 'viewport'],
+        ['notice', 'viewport', 'toolbar'],
+        ['toolbar', 'notice', 'viewport'],
+        ['toolbar', 'viewport', 'notice'],
+        ['viewport', 'notice', 'toolbar'],
+        ['viewport', 'toolbar', 'notice'],
+    ] as const) {
+        it(`keeps the view where it is when a smaller dock grows by under a pixel with the inset, delivered ${order.join(', ')}`, async () => {
+            safeBottom = 0;
+            await mountWithDocksAtEnd(`doc-notice-subpixel-${order.join('-')}`, true);
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            const callbacks = { notice: dockObserver('.fixed[role="status"]'), ...probeObservers() };
+
+            noticePx = 56.4375;
+            safeBottom = 34;
+            await deliver(...order.map((name) => callbacks[name]));
+
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+        });
+    }
+
+    for (const [part, grow, order] of [
+        ['height', () => (toolbarHeight = 54.375), ['toolbar', 'viewport']],
+        ['height', () => (toolbarHeight = 54.375), ['viewport', 'toolbar']],
+        ['lift', () => (toolbarLift = 12.375), ['toolbar', 'viewport']],
+        ['lift', () => (toolbarLift = 12.375), ['viewport', 'toolbar']],
+    ] as const) {
+        it(`keeps the view where it is when the toolbar ${part} grows by under a pixel after the inset growth reports, ${order.join(' first, then ')}`, async () => {
+            safeBottom = 0;
+            await mountAtEnd(`doc-toolbar-subpixel-${part}-${order.join('-')}`);
+            expect(scrollY()).toBeCloseTo(933.1633987, 3);
+            const callbacks = probeObservers();
+
+            safeBottom = 34;
+            deliverNow(...order.map((name) => callbacks[name]));
+            grow();
+            await deliver(callbacks.toolbar);
+
+            expect(scrollY()).toBeCloseTo(933.1633987, 3);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+        });
+    }
+
     it('settles an inset shrink made just after leaving stand mode', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {

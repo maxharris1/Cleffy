@@ -252,25 +252,28 @@ const liveEdgeGeometry = (el: HTMLElement, probe: HTMLElement | null, toolbarBot
     let toolbar: EdgeGeometry['toolbar'] = null;
     if (bar) {
         const box = bar.getBoundingClientRect();
-        const covered = Math.round((bar.parentElement ?? el).getBoundingClientRect().bottom - box.top);
-        if (covered !== toolbarBottom) {
+        const covered = (bar.parentElement ?? el).getBoundingClientRect().bottom - box.top;
+        if (Math.round(covered) !== toolbarBottom) {
             return null;
         }
-        toolbar = { height: Math.round(box.height), aboveInset: covered - inset };
+        toolbar = { height: box.height, aboveInset: covered - inset };
     }
     return { inset, toolbar, docks: liveBottomDocks(), width: el.clientWidth, height: el.clientHeight };
 };
+
+const SAME_PX = 0.01;
+const samePx = (a: number, b: number | undefined) => b !== undefined && Math.abs(a - b) < SAME_PX;
 
 const onlyInsetMoved = (from: EdgeGeometry, to: EdgeGeometry) =>
     from.inset !== to.inset &&
     from.toolbar !== null &&
     to.toolbar !== null &&
-    from.toolbar.height === to.toolbar.height &&
-    from.toolbar.aboveInset === to.toolbar.aboveInset &&
+    samePx(from.toolbar.height, to.toolbar.height) &&
+    samePx(from.toolbar.aboveInset, to.toolbar.aboveInset) &&
     from.width === to.width &&
     from.height === to.height &&
     from.docks.size === to.docks.size &&
-    [...from.docks].every(([dock, height]) => to.docks.get(dock) === height);
+    [...from.docks].every(([dock, height]) => samePx(height, to.docks.get(dock)));
 
 /**
  * The scrollable, zoomable, annotatable stack of PDF pages. Owns the gesture +
