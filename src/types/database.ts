@@ -68,7 +68,13 @@ export type DocumentRow = {
     /** IMSLP's license tag, verbatim, e.g. "Creative Commons Attribution 4.0". */
     source_license?: string | null;
     source_attribution?: DocumentSourceAttribution | null;
+    /** Null on an original. A copy is made by assign_copies and never counts toward cloud_scores. */
+    copy_kind?: CopyKind | null;
+    /** The original a copy was made from; null on an original, and on a copy whose original is gone. */
+    copy_of?: string | null;
 };
+
+export type CopyKind = 'student' | 'group';
 
 /** documents.source_attribution — who IMSLP credits for the file (mirrors _shared/imslpProvenance.ts). */
 export type DocumentSourceAttribution = {
@@ -983,6 +989,11 @@ export type Database = {
                 Args: { p_document_id: string; p_content_rev: number };
                 Returns: DocumentRow[];
             };
+            // Moves a copy onto {copyId}/original.pdf once that object exists.
+            repoint_copy_pdf: {
+                Args: { p_copy: string };
+                Returns: DocumentRow[];
+            };
             // Compatibility alias for older clients.
             detach_imslp_pdf: {
                 Args: { p_document_id: string; p_content_rev: number };
@@ -1074,6 +1085,20 @@ export type Database = {
                     p_due_at?: string | null;
                 };
                 Returns: string;
+            };
+            // One snapshot copy per student ('student') or one shared copy
+            // ('group') of an original the caller owns. Returns the copy ids.
+            assign_copies: {
+                Args: {
+                    p_document: string;
+                    p_students: string[];
+                    p_kind?: CopyKind;
+                    p_access?: AssignmentAccess;
+                    p_note?: string | null;
+                    p_due_at?: string | null;
+                    p_include_marks?: boolean;
+                };
+                Returns: string[];
             };
             unassign_score: {
                 Args: { p_document: string; p_student: string };

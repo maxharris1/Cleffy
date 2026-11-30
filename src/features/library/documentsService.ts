@@ -33,7 +33,7 @@ export { isCloudDocId } from '@/sync/docIds';
 export const LIBRARY_PAGE_SIZE = 100;
 
 const DOCUMENT_COLUMNS =
-    'id, owner_id, title, storage_path, page_count, content_rev, thumb_rev, created_at, updated_at, archived_at';
+    'id, owner_id, title, storage_path, page_count, content_rev, thumb_rev, created_at, updated_at, archived_at, copy_kind';
 
 /**
  * The last row a page ended on; the next page starts strictly after it. The
@@ -858,7 +858,7 @@ const currentLocalBytes = async (
         return { bytes: preloaded.bytes, cached: null };
     }
     const cached = await getCachedPdfMeta(doc.id);
-    if (cached && (cached.contentRev ?? 0) >= wantRev) {
+    if (cached && (cached.contentRev ?? 0) >= wantRev && readFromSamePath(cached, doc)) {
         const row = await getCachedPdf(doc.id);
         if (row) {
             await refresh(cached);
@@ -870,21 +870,51 @@ const currentLocalBytes = async (
     return { bytes: null, cached };
 };
 
+const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
+    cached.storagePath === undefined || cached.storagePath === doc.storage_path;
+
+/**
+ * A copy still on its original's PDF is moved onto its own file before that
+ * PDF is replaced, so bytes read through a row held from before the move may
+ * be the replacement. The copy's current row says where its own bytes are:
+ * null when the row could not be read, so the bytes cannot be vouched for.
+ */
+const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
+    if (!doc.copy_kind || doc.storage_path.startsWith(`${doc.id}/`)) {
+        return doc;
+    }
+    const { data, error } = await getSupabase()
+        .from('documents')
+        .select('storage_path, content_rev')
+        .eq('id', doc.id)
+        .maybeSingle();
+    if (error || !data) {
+        return null;
+    }
+    return data.storage_path === doc.storage_path && data.content_rev === doc.content_rev ? doc : { ...doc, ...data };
+};
+
 /** A cached copy's bytes, whatever its revision: when a download fails, a stale score beats none. */
 const staleCopy = async (cached: CachedPdfMeta | null): Promise<ArrayBuffer | null> => {
     const row = cached ? await getCachedPdf(cached.docId) : null;
     return row ? readCachedPdfBytes(row.bytes) : null;
 };
 
+type CacheWriteStamp = CacheStamp & { cached?: CachedPdfMeta | null };
+
 /**
  * Store a downloaded score as this device's offline copy. Best-effort, like
  * every cache write: a refused write costs the offline copy, not the score.
+ * A copy's bytes read through a row its current row no longer matches are
+ * not kept.
  */
-export const cacheDocumentBytes = async (
-    doc: DocumentRow,
-    bytes: ArrayBuffer,
-    stamp: CacheStamp & { cached?: CachedPdfMeta | null } = {},
-): Promise<void> => {
+export const cacheDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheWriteStamp = {}) => {
+    if ((await currentCopyRow(doc)) === doc) {
+        await storeDocumentBytes(doc, bytes, stamp);
+    }
+};
+
+const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheWriteStamp): Promise<void> => {
     const cached = stamp.cached === undefined ? await getCachedPdfMeta(doc.id) : stamp.cached;
     await putCachedPdf({
         docId: doc.id,
@@ -893,6 +923,7 @@ export const cacheDocumentBytes = async (
         cachedAt: new Date().toISOString(),
         myRole: stamp.role ?? cached?.myRole,
         contentRev: doc.content_rev ?? 0,
+        storagePath: doc.storage_path,
         archivedAt: doc.archived_at,
         userId: stamp.userId ?? cached?.userId,
     });
@@ -922,7 +953,7 @@ export const cacheStreamedDocument = (
             if (isCancelled()) {
                 return;
             }
-            if (cached && (cached.contentRev ?? 0) >= (doc.content_rev ?? 0)) {
+            if (cached && (cached.contentRev ?? 0) >= (doc.content_rev ?? 0) && readFromSamePath(cached, doc)) {
                 if (!cached.myRole && stamp.role && stamp.userId && cached.userId === stamp.userId) {
                     await updateCachedPdfMeta(doc.id, { myRole: stamp.role });
                 }
@@ -973,8 +1004,15 @@ export const loadDocumentBytes = async (
         }
         bytes = await data.arrayBuffer();
     }
+    const current = await currentCopyRow(doc);
+    if (current === null) {
+        return bytes;
+    }
+    if (current !== doc) {
+        return loadDocumentBytes(current, options);
+    }
     onDownloadPhase?.('downloaded');
-    await cacheDocumentBytes(doc, bytes, { userId, role, cached });
+    await storeDocumentBytes(doc, bytes, { userId, role, cached });
     onDownloadPhase?.('cached');
     return bytes;
 };
@@ -1040,6 +1078,81 @@ export const loadDocumentSource = async (
 /** Object name (within `{docId}/`) that preserves the pre-import original. */
 export const BACKUP_OBJECT_NAME = 'pre-import-original.pdf';
 
+/** Below PostgREST's max_rows, so a short page is the last one. */
+const COPY_PAGE_SIZE = 500;
+
+/** Give a copy its own file and repoint it there; any failure stops the replacement. */
+const moveCopyOntoOwnPdf = async (sharedPath: string, copyId: string): Promise<void> => {
+    const supabase = getSupabase();
+    const { error: copyError } = await supabase.storage.from('scores').copy(sharedPath, `${copyId}/original.pdf`);
+    if (copyError && !/exist|duplicate/i.test(copyError.message)) {
+        throw new Error(`Could not give a copy its own file: ${copyError.message}`);
+    }
+    const { error: repointError } = await supabase.rpc('repoint_copy_pdf', { p_copy: copyId });
+    if (repointError) {
+        throw new Error(`Could not move a copy onto its own file: ${repointError.message}`);
+    }
+};
+
+/**
+ * Copies made before their original's PDF was replaced still read the
+ * original's `{id}/original.pdf`. Each one, page by page, gets its own file
+ * before anything is uploaded over that path. Returns how many moved.
+ */
+const moveCopiesOntoOwnPdfs = async (documentId: string): Promise<number> => {
+    const supabase = getSupabase();
+    const sharedPath = `${documentId}/original.pdf`;
+    let moved = 0;
+    let after: string | null = null;
+    for (;;) {
+        let query = supabase
+            .from('documents')
+            .select('id')
+            .eq('copy_of', documentId)
+            .eq('storage_path', sharedPath)
+            .order('id');
+        if (after) {
+            query = query.gt('id', after);
+        }
+        const { data: copies, error: listError } = await query.limit(COPY_PAGE_SIZE);
+        if (listError) {
+            throw new Error(`Could not find this score's copies: ${listError.message}`);
+        }
+        const page = copies ?? [];
+        for (const copy of page) {
+            await moveCopyOntoOwnPdf(sharedPath, copy.id);
+        }
+        moved += page.length;
+        const last = page.at(-1);
+        if (page.length < COPY_PAGE_SIZE || !last) {
+            return moved;
+        }
+        after = last.id;
+    }
+};
+
+/**
+ * The server refuses to overwrite a PDF a copy still reads, so a copy
+ * assigned while this replacement was under way fails the upload: move it
+ * too and upload again.
+ */
+const uploadOverCopies = async (
+    documentId: string,
+    file: Blob,
+    onProgress?: (progress: UploadProgress) => void,
+): Promise<void> => {
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            await uploadPdfToStorage(`${documentId}/original.pdf`, file, onProgress);
+            return;
+        } catch (error) {
+            if (attempt === 3 || (await moveCopiesOntoOwnPdfs(documentId)) === 0) {
+                throw error;
+            }
+        }
+    }
+};
+
 /**
  * Replace a document's stored PDF with a cleaned copy (owner-only via storage
  * RLS). The very first replacement stashes the untouched original next to it
@@ -1055,6 +1168,7 @@ export const replaceDocumentPdf = async (
 ): Promise<DocumentRow> => {
     noteLibraryMutation();
     const supabase = getSupabase();
+    await moveCopiesOntoOwnPdfs(doc.id);
     const backupPath = `${doc.id}/${BACKUP_OBJECT_NAME}`;
     const { error: backupError } = await supabase.storage
         .from('scores')
@@ -1066,8 +1180,8 @@ export const replaceDocumentPdf = async (
         throw new Error(`Could not keep a backup of the original: ${backupError.message}`);
     }
 
-    await uploadPdfToStorage(
-        `${doc.id}/original.pdf`,
+    await uploadOverCopies(
+        doc.id,
         new Blob([newBytes as unknown as BlobPart], { type: 'application/pdf' }),
         onProgress,
     );
@@ -1091,6 +1205,7 @@ export const replaceDocumentPdf = async (
         cachedAt: new Date().toISOString(),
         myRole: cached?.myRole ?? 'owner',
         contentRev: updated.content_rev,
+        storagePath: updated.storage_path,
         userId: cached?.userId,
     });
 

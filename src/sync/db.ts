@@ -93,6 +93,12 @@ export interface CachedPdf {
      * re-download. Plain field, not indexed — no Dexie version bump needed.
      */
     contentRev?: number;
+    /**
+     * documents.storage_path the bytes were read from. A copy moves off its
+     * original's PDF when that PDF is replaced, so bytes read from another
+     * path are not the copy's, whatever their revision.
+     */
+    storagePath?: string;
     /** Last-known archive state — archived scores are read-only (billing, M6). */
     archivedAt?: string | null;
     /**

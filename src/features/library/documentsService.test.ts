@@ -265,6 +265,10 @@ interface StubOptions {
     signError?: string;
     /** What a `select().eq('id', id).maybeSingle()` read of the row returns. */
     selectedRow?: DocumentRow | null | ((id: string) => DocumentRow | null);
+    /** Copies a `documents` select finds on the original's own PDF. */
+    copyRows?: Array<{ id: string }>;
+    /** Storage copy() fails with this message. */
+    copyError?: string;
 }
 
 /** A query-builder stand-in that can be awaited directly or chained further. */
@@ -344,6 +348,10 @@ const makeStub = (options: StubOptions = {}) => {
                 error: null,
             });
         },
+        copy: (from: string, to: string) => {
+            calls.events.push(`storage:copy:${from}->${to}`);
+            return Promise.resolve({ data: null, error: options.copyError ? { message: options.copyError } : null });
+        },
         createSignedUrl: (path: string) => {
             calls.createSignedUrl(path);
             return Promise.resolve(
@@ -371,6 +379,9 @@ const makeStub = (options: StubOptions = {}) => {
                         : { data: options.tombstoneCleared ?? true, error: null },
                 );
             }
+            if (fn === 'repoint_copy_pdf') {
+                calls.events.push(`rpc:repoint_copy_pdf:${(args as { p_copy: string }).p_copy}`);
+            }
             if (fn !== 'library_documents') {
                 const result = options.rpcAnswer ?? { data: null, error: null };
                 return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
@@ -389,46 +400,50 @@ const makeStub = (options: StubOptions = {}) => {
                     table === 'document_storage_cleanup' ? (options.tombstones ?? []) : (options.restRows ?? []);
                 let eqValue = '';
                 const filters: [string, unknown][] = [];
-                const builder = {
-                    order: () => builder,
-                    eq: (column: string, value: string) => {
-                        eqValue = value;
-                        filters.push([column, value]);
-                        return builder;
+                const builder = thenable(
+                    { data: options.copyRows ?? [], error: null },
+                    {
+                        order: () => builder,
+                        gt: () => builder,
+                        eq: (column: string, value: string) => {
+                            eqValue = value;
+                            filters.push([column, value]);
+                            return builder;
+                        },
+                        or: (filter: string) => {
+                            calls.or(filter);
+                            return builder;
+                        },
+                        limit: (count: number) =>
+                            Promise.resolve({
+                                data:
+                                    table === 'document_storage_cleanup'
+                                        ? rows
+                                              .filter((row) =>
+                                                  filters.every(
+                                                      ([column, value]) =>
+                                                          !(column in row) ||
+                                                          (row as Record<string, unknown>)[column] === value,
+                                                  ),
+                                              )
+                                              .slice(0, count)
+                                        : (options.copyRows ?? rows),
+                                error: null,
+                            }),
+                        maybeSingle: () =>
+                            Promise.resolve({
+                                data:
+                                    options.selectedRow !== undefined
+                                        ? typeof options.selectedRow === 'function'
+                                            ? options.selectedRow(eqValue)
+                                            : options.selectedRow
+                                        : options.stillVisible
+                                          ? { id: 'x' }
+                                          : null,
+                                error: null,
+                            }),
                     },
-                    or: (filter: string) => {
-                        calls.or(filter);
-                        return builder;
-                    },
-                    limit: (count: number) =>
-                        Promise.resolve({
-                            data:
-                                table === 'document_storage_cleanup'
-                                    ? rows
-                                          .filter((row) =>
-                                              filters.every(
-                                                  ([column, value]) =>
-                                                      !(column in row) ||
-                                                      (row as Record<string, unknown>)[column] === value,
-                                              ),
-                                          )
-                                          .slice(0, count)
-                                    : rows,
-                            error: null,
-                        }),
-                    maybeSingle: () =>
-                        Promise.resolve({
-                            data:
-                                options.selectedRow !== undefined
-                                    ? typeof options.selectedRow === 'function'
-                                        ? options.selectedRow(eqValue)
-                                        : options.selectedRow
-                                    : options.stillVisible
-                                      ? { id: 'x' }
-                                      : null,
-                            error: null,
-                        }),
-                };
+                );
                 return builder;
             },
             insert: (row: Record<string, unknown>) => {
@@ -907,6 +922,108 @@ describe('cacheStreamedDocument (a first open closed mid-download)', () => {
     });
 });
 
+/**
+ * Storage by path and the documents rows a replacement reads, with PostgREST's
+ * 1,000-row cap and the server's refusal to overwrite a PDF a copy still reads.
+ */
+const fakeCopiesBackend = (documentId: string, copyIds: string[], { repointBumpsRev = true } = {}) => {
+    const sharedPath = `${documentId}/original.pdf`;
+    const files = new Map<string, string>([[sharedPath, 'before']]);
+    const copies = new Map(copyIds.map((id) => [id, sharedPath]));
+    const revs = new Map<string, number>();
+    const rpcs: string[] = [];
+    const backend = {
+        files,
+        rpcs,
+        onBackupUpload: () => undefined as void,
+        onUpload: () => undefined as void,
+        assign: (id: string) => {
+            copies.set(id, sharedPath);
+        },
+        read: (id: string) => files.get(copies.get(id) ?? ''),
+        row: (id: string): Partial<DocumentRow> => ({ storage_path: copies.get(id), content_rev: revs.get(id) ?? 0 }),
+        upload: async (path: string, file: Blob) => {
+            backend.onUpload();
+            if ([...copies.values()].includes(path)) {
+                throw new Error('A copy still reads this PDF: move it onto its own file first');
+            }
+            files.set(path, await file.text());
+        },
+        client: {
+            from: () => {
+                const filters: Array<(id: string, path: string) => boolean> = [];
+                const query = {
+                    select: () => query,
+                    eq: (column: string, value: string) => {
+                        if (column === 'storage_path') {
+                            filters.push((_, path) => path === value);
+                        }
+                        if (column === 'id') {
+                            filters.push((id) => id === value);
+                        }
+                        return query;
+                    },
+                    maybeSingle: () => {
+                        const id = [...copies.keys()].find((key) =>
+                            filters.every((keep) => keep(key, copies.get(key)!)),
+                        );
+                        return Promise.resolve({ data: id ? backend.row(id) : null, error: null });
+                    },
+                    order: () => query,
+                    gt: (_: string, value: string) => {
+                        filters.push((id) => id > value);
+                        return query;
+                    },
+                    limit: (count: number) => {
+                        const rows = [...copies]
+                            .filter(([id, path]) => filters.every((keep) => keep(id, path)))
+                            .map(([id]) => ({ id }))
+                            .sort((a, b) => a.id.localeCompare(b.id));
+                        return Promise.resolve({ data: rows.slice(0, Math.min(count, 1000)), error: null });
+                    },
+                    upsert: () => Promise.resolve({ error: null }),
+                };
+                return query;
+            },
+            storage: {
+                from: () => ({
+                    upload: (path: string) => {
+                        backend.onBackupUpload();
+                        files.set(path, 'backup');
+                        return Promise.resolve({ error: null });
+                    },
+                    copy: (from: string, to: string) => {
+                        files.set(to, files.get(from) ?? '');
+                        return Promise.resolve({ error: null });
+                    },
+                    download: (path: string) => {
+                        const text = files.get(path);
+                        return Promise.resolve(
+                            text === undefined
+                                ? { data: null, error: { message: 'Object not found' } }
+                                : { data: new Blob([text]), error: null },
+                        );
+                    },
+                    createSignedUrl: (path: string) =>
+                        Promise.resolve({ data: { signedUrl: `signed:${path}` }, error: null }),
+                }),
+            },
+            rpc: (name: string, args: { p_copy?: string }) => {
+                rpcs.push(name);
+                if (name === 'repoint_copy_pdf' && args.p_copy) {
+                    copies.set(args.p_copy, `${args.p_copy}/original.pdf`);
+                    revs.set(args.p_copy, (revs.get(args.p_copy) ?? 0) + (repointBumpsRev ? 1 : 0));
+                }
+                return thenable(
+                    { data: null, error: null },
+                    { single: () => Promise.resolve({ data: doc({ content_rev: 1 }), error: null }) },
+                );
+            },
+        },
+    };
+    return backend;
+};
+
 describe('replaceDocumentPdf', () => {
     it.each([true, false])(
         'commits replacement server-side even with a stale private path (shared path known: %s)',
@@ -959,11 +1076,165 @@ describe('replaceDocumentPdf', () => {
         expect(updated.content_rev).toBe(2);
     });
 
+    it('moves each copy on the original’s own PDF onto its own file before uploading over it', async () => {
+        const d = doc();
+        const calls = makeStub({ copyRows: [{ id: 'copy-a' }, { id: 'copy-b' }], updatedRow: doc({ content_rev: 1 }) });
+        vi.mocked(uploadPdfToStorage).mockImplementationOnce(async (path) => {
+            calls.events.push(`upload:${path}`);
+        });
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new Uint8Array([1, 2, 3]));
+        expect(calls.events).toEqual([
+            `storage:copy:${d.id}/original.pdf->copy-a/original.pdf`,
+            'rpc:repoint_copy_pdf:copy-a',
+            `storage:copy:${d.id}/original.pdf->copy-b/original.pdf`,
+            'rpc:repoint_copy_pdf:copy-b',
+            `upload:${d.id}/original.pdf`,
+        ]);
+    });
+
+    it('treats a copy’s file that already exists as moved, and still repoints it', async () => {
+        const d = doc();
+        const calls = makeStub({
+            copyRows: [{ id: 'copy-a' }],
+            copyError: 'The resource already exists',
+            updatedRow: doc({ content_rev: 1 }),
+        });
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new Uint8Array([1, 2, 3]));
+        expect(calls.events).toContain('rpc:repoint_copy_pdf:copy-a');
+        expect(vi.mocked(uploadPdfToStorage)).toHaveBeenCalledWith(
+            `${d.id}/original.pdf`,
+            expect.anything(),
+            undefined,
+        );
+    });
+
+    it('uploads nothing when a copy cannot be moved, so no copy points at a replaced file', async () => {
+        const calls = makeStub({ copyRows: [{ id: 'copy-a' }], copyError: 'permission denied' });
+        vi.mocked(uploadPdfToStorage).mockClear();
+        await expect(replaceDocumentPdf(doc(), new ArrayBuffer(4), new Uint8Array([1, 2, 3]))).rejects.toThrow(
+            /permission denied/,
+        );
+        expect(vi.mocked(uploadPdfToStorage)).not.toHaveBeenCalled();
+        expect(calls.rpc).not.toHaveBeenCalledWith('repoint_copy_pdf', expect.anything());
+        expect(calls.rpc).not.toHaveBeenCalledWith('commit_pdf_replacement', expect.anything());
+    });
+
+    it('uploads nothing when a copy cannot be repointed', async () => {
+        makeStub({
+            copyRows: [{ id: 'copy-a' }],
+            rpcAnswer: { data: null, error: { message: 'The copy’s own PDF is missing' } },
+        });
+        vi.mocked(uploadPdfToStorage).mockClear();
+        await expect(replaceDocumentPdf(doc(), new ArrayBuffer(4), new Uint8Array([1, 2, 3]))).rejects.toThrow(
+            /own PDF is missing/,
+        );
+        expect(vi.mocked(uploadPdfToStorage)).not.toHaveBeenCalled();
+    });
+
+    it('keeps the PDF of a student assigned while the original backup uploads', async () => {
+        const d = doc();
+        const backend = fakeCopiesBackend(d.id, []);
+        backend.onBackupUpload = () => backend.assign('copy-late');
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new TextEncoder().encode('after'));
+
+        expect(backend.read('copy-late')).toBe('before');
+        expect(backend.files.get(`${d.id}/original.pdf`)).toBe('after');
+    });
+
+    it('keeps every PDF when the teacher has accumulated more copies than one REST page', async () => {
+        const d = doc();
+        const ids = Array.from({ length: 1001 }, (_, n) => `copy-${String(n).padStart(4, '0')}`);
+        const backend = fakeCopiesBackend(d.id, ids);
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new TextEncoder().encode('after'));
+
+        expect(ids.filter((id) => backend.read(id) !== 'before')).toEqual([]);
+        expect(backend.files.get(`${d.id}/original.pdf`)).toBe('after');
+    });
+
+    it('stops when the server keeps refusing the overwrite', async () => {
+        const d = doc();
+        const backend = fakeCopiesBackend(d.id, []);
+        let late = 0;
+        backend.onUpload = () => backend.assign(`copy-late-${(late += 1)}`);
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        await expect(replaceDocumentPdf(d, new ArrayBuffer(4), new TextEncoder().encode('after'))).rejects.toThrow(
+            /copy still reads/,
+        );
+        expect(backend.files.get(`${d.id}/original.pdf`)).toBe('before');
+        expect(backend.rpcs).not.toContain('commit_pdf_replacement');
+    });
+
     it('fails hard when the backup fails for real reasons', async () => {
         makeStub({ backupError: 'permission denied' });
         await expect(replaceDocumentPdf(doc(), new ArrayBuffer(4), new Uint8Array([1, 2, 3]))).rejects.toThrow(
             /backup/,
         );
+    });
+});
+
+describe('reading a copy whose original was replaced', () => {
+    const text = (bytes: ArrayBuffer) => new TextDecoder().decode(bytes);
+    const original = doc();
+    const heldCopy = doc({ id: 'copy-a', storage_path: original.storage_path, copy_kind: 'student' });
+
+    const replaceWithCopy = async (repointBumpsRev: boolean) => {
+        const backend = fakeCopiesBackend(original.id, [heldCopy.id], { repointBumpsRev });
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+        await replaceDocumentPdf(original, new ArrayBuffer(4), new TextEncoder().encode('after'));
+        return { backend, fresh: { ...heldCopy, ...backend.row(heldCopy.id) } };
+    };
+
+    it.each([true, false])(
+        'reads the copy’s own PDF through a row held from before the replacement, and reopens it (revision bumped: %s)',
+        async (repointBumpsRev) => {
+            const { backend, fresh } = await replaceWithCopy(repointBumpsRev);
+
+            const read = text(await loadDocumentBytes(heldCopy, { userId: 'user-1', role: 'owner' }));
+            const reopen = text(await loadDocumentBytes(fresh, { userId: 'user-1', role: 'owner' }));
+
+            expect({ stored: backend.read(heldCopy.id), read, reopen }).toEqual({
+                stored: 'before',
+                read: 'before',
+                reopen: 'before',
+            });
+        },
+    );
+
+    it.each([true, false])(
+        'does not keep a first-open stream of the replaced PDF as the copy’s offline bytes (revision bumped: %s)',
+        async (repointBumpsRev) => {
+            const { backend, fresh } = await replaceWithCopy(repointBumpsRev);
+            cancelBackgroundPdfCache();
+
+            const source = await loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' });
+            const streamed = backend.files.get(String(source.url).replace(/^signed:/, '')) ?? '';
+            cacheStreamedDocument(
+                heldCopy,
+                { complete: Promise.resolve(new TextEncoder().encode(streamed).buffer), abort: () => undefined },
+                { userId: 'user-1', role: 'owner' },
+            );
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            const reopen = text(await loadDocumentBytes(fresh, { userId: 'user-1', role: 'owner' }));
+            expect({ streamed, reopen }).toEqual({ streamed: 'after', reopen: 'before' });
+        },
+    );
+
+    it('does not store bytes read through the held row as the copy’s, from a viewer’s finished stream', async () => {
+        await replaceWithCopy(true);
+
+        await cacheDocumentBytes(heldCopy, new TextEncoder().encode('after').buffer, { userId: 'user-1' });
+
+        expect(await getCachedPdf(heldCopy.id)).toBeNull();
     });
 });
 

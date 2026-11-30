@@ -778,7 +778,9 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const onStreamComplete = useCallback(
         (source: StreamedPdfSource, bytes: ArrayBuffer) => {
             const { doc, role } = streamStamp(source);
-            void cacheDocumentBytes(doc, bytes, { userId, role });
+            if (doc.storage_path === (source as ScoreStream).doc.storage_path) {
+                void cacheDocumentBytes(doc, bytes, { userId, role });
+            }
             setState((prev) => (prev?.pdf === source ? { ...prev, bytes } : prev));
             void ensureDocumentPageCount(doc, bytes)
                 .then((withPages) => {

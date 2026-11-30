@@ -182,6 +182,16 @@ describe('client-side cloud-score cap', () => {
         expect(cloudScoreCapReached(-1, [{ owner_id: me, archived_at: null }], me)).toBe(false);
     });
 
+    it('lets a Free teacher with one original and four student copies keep uploading', () => {
+        const me = 'teacher-1';
+        const original = { owner_id: me, archived_at: null, copy_kind: null };
+        const copy = { owner_id: me, archived_at: null, copy_kind: 'student' };
+        const copies = [copy, copy, copy, { ...copy, copy_kind: 'group' }];
+        expect(cloudScoreCapReached(3, [original, ...copies], me)).toBe(false);
+        expect(cloudScoreCapReached(3, [original, original, ...copies], me)).toBe(false);
+        expect(cloudScoreCapReached(3, [original, original, original, ...copies], me)).toBe(true);
+    });
+
     it('does not count shared documents toward the owner cap', () => {
         const me = 'user-1';
         const shared = { owner_id: 'someone-else', archived_at: null };
