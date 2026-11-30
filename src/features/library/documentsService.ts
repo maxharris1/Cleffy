@@ -902,7 +902,6 @@ const staleCopy = async (cached: CachedPdfMeta | null): Promise<ArrayBuffer | nu
     return row ? readCachedPdfBytes(row.bytes) : null;
 };
 
-/** A copy's current row when it has moved off the PDF `doc` reads, whose bytes may be gone or replaced. */
 const movedCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
     const current = await currentCopyRow(doc);
     return current === doc ? null : current;
@@ -1072,7 +1071,7 @@ export type DocumentSource = { bytes: ArrayBuffer; url?: undefined } | { url: st
  * before the file is in. The caller caches the bytes when the stream ends
  * (cacheDocumentBytes). A copy still on its original's PDF, or a URL that
  * cannot be minted, falls back to the whole download, stale-cache rules
- * included: a stream of a shared PDF may be its replacement.
+ * included.
  */
 export const loadDocumentSource = async (
     doc: DocumentRow,

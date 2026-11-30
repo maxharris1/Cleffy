@@ -758,12 +758,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return () => clearTimeout(timer);
     }, [online, awaitingServer, retryOpen, confirmAttempt, askAgain]);
 
-    /**
-     * What a streamed first open's offline copy is stamped with: the latest
-     * row while it still names the file and revision the stream reads, and the
-     * server's role if it has answered by now, else the one the stream started
-     * with.
-     */
     const streamStamp = useCallback((source: StreamedPdfSource) => {
         const stream = source as ScoreStream;
         const live = stateRef.current?.pdf === source ? stateRef.current : null;

@@ -57,7 +57,6 @@ const signOutDeletedAccount = vi.fn();
 const fetchSignInStillValid = vi.fn();
 const fetchAccountDeleted = vi.fn();
 
-/** The backend the real service reads, for tests that open a score through it. */
 const supabase = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock('@/lib/supabase', async (importOriginal) => {
     const actual = await importOriginal<typeof Supabase>();
@@ -563,7 +562,6 @@ describe('CloudViewer warm open', () => {
         const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
         const sharedPath = 'original-doc/original.pdf';
         const ownPath = `${DOC_ID}/original.pdf`;
-        // The replacement already moved the copy onto its own file and overwrote the shared one.
         const files = new Map([
             [sharedPath, 'replacement'],
             [ownPath, 'preserved'],
@@ -852,7 +850,6 @@ describe('CloudViewer stored role and reconnects', () => {
         await waitFor(() => expect(pdfProps.current?.data).toMatchObject({ url: expect.any(String) }));
         const stream = pdfProps.current!.data as { url: string };
 
-        // The row moved to another file while the stream was still reading the first.
         fetchDocument.mockResolvedValue(serverDoc({ storage_path: `${DOC_ID}/moved.pdf` }));
         fetchMyRole.mockResolvedValue('owner');
         await act(async () => {
