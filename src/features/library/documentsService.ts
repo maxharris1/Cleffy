@@ -33,7 +33,7 @@ export { isCloudDocId } from '@/sync/docIds';
 export const LIBRARY_PAGE_SIZE = 100;
 
 const DOCUMENT_COLUMNS =
-    'id, owner_id, title, storage_path, page_count, content_rev, thumb_rev, created_at, updated_at, archived_at';
+    'id, owner_id, title, storage_path, page_count, content_rev, thumb_rev, created_at, updated_at, archived_at, copy_kind';
 
 /**
  * The last row a page ended on; the next page starts strictly after it. The

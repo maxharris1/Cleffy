@@ -2,7 +2,7 @@ import { callEdgeFunction, limitErrorFrom } from '@/features/billing/billingApi'
 import { TEACHER_ATTESTATION_VERSION, consentAgeFor, teacherAttestationText } from '@/features/legal/consentAge';
 import { compareRosterStudents } from '@/features/roster/rosterOrder';
 import { getSupabase } from '@/lib/supabase';
-import type { AssignmentAccess, AssignmentRow, ManagedStudentRow, PracticeNoteRow } from '@/types/database';
+import type { AssignmentAccess, AssignmentRow, CopyKind, ManagedStudentRow, PracticeNoteRow } from '@/types/database';
 
 /**
  * The teacher's side of the roster: provisioning, assignments, and the practice
@@ -497,6 +497,39 @@ export const assignScore = async (
         throw new Error(rpcMessage(error.message, 'Could not assign that score:'));
     }
     return data;
+};
+
+export interface AssignCopiesOptions {
+    kind: CopyKind;
+    access: AssignmentAccess;
+    includeMarks: boolean;
+    note?: string | null;
+    dueAt?: string | null;
+}
+
+/**
+ * Assigns an original as one copy per student ('student') or one copy they all
+ * share ('group') and returns the new copy ids. A student who already holds a
+ * copy of this original is skipped, so it may return fewer ids than students.
+ */
+export const assignCopies = async (
+    documentId: string,
+    studentUserIds: string[],
+    { kind, access, includeMarks, note, dueAt }: AssignCopiesOptions,
+): Promise<string[]> => {
+    const { data, error } = await getSupabase().rpc('assign_copies', {
+        p_document: documentId,
+        p_students: studentUserIds,
+        p_kind: kind,
+        p_access: access,
+        p_note: note ?? null,
+        p_due_at: dueAt ?? null,
+        p_include_marks: includeMarks,
+    });
+    if (error) {
+        throw new Error(rpcMessage(error.message, 'Could not assign that score:'));
+    }
+    return data ?? [];
 };
 
 /** Withdraws the assignment and the membership it granted. Annotations stay. */

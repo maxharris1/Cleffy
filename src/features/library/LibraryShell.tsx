@@ -332,7 +332,7 @@ const LibraryFrame = ({
         return snap;
     };
 
-    const refreshCap = (docs: Array<{ owner_id: string; archived_at: string | null }>) => {
+    const refreshCap = (docs: Array<{ owner_id: string; archived_at: string | null; copy_kind?: string | null }>) => {
         const limit = entitlements?.limits.cloud_scores;
         if (limit === undefined || isUnlimited(limit)) {
             setCapReached(false);
