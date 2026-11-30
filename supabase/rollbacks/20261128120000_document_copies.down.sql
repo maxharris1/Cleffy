@@ -120,6 +120,7 @@ begin
     drop index if exists public.documents_copy_of;
     alter table public.documents drop constraint if exists documents_copy_of_needs_kind;
     alter table public.documents drop constraint if exists documents_copy_kind_known;
+    alter table public.documents drop column if exists copy_source;
     alter table public.documents drop column if exists copy_takedown;
     alter table public.documents drop column if exists copy_kind;
     alter table public.documents drop column if exists copy_of;

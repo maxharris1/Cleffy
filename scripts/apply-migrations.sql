@@ -30254,7 +30254,8 @@ grant execute on function public.web_route_patterns () to service_role;
 --    scores_shared_imslp_read), unless the original is taken down. Deleting
 --    an original under a live takedown records that takedown on its copies
 --    (copy_takedown) before copy_of goes null, so it still blocks them until
---    it is lifted.
+--    it is lifted. copy_source keeps the original's id after copy_of goes
+--    null, so its thumbnails stay readable until they are purged.
 --  * Deleting the original sets copy_of null on its copies. The shared PDF
 --    stays while a copy points at it: a client's removal of it is skipped,
 --    as thumbnails_keep_published_cover skips a published cover. The
@@ -30271,7 +30272,11 @@ grant execute on function public.web_route_patterns () to service_role;
 alter table public.documents
     add column if not exists copy_of uuid references public.documents (id) on delete set null,
     add column if not exists copy_kind text,
-    add column if not exists copy_takedown uuid references public.content_takedowns (id) on delete set null;
+    add column if not exists copy_takedown uuid references public.content_takedowns (id) on delete set null,
+    add column if not exists copy_source uuid;
+
+update public.documents set copy_source = copy_of
+where copy_kind is not null and copy_source is null and copy_of is not null;
 
 alter table public.documents drop constraint if exists documents_copy_kind_known;
 alter table public.documents add constraint documents_copy_kind_known
@@ -30304,6 +30309,7 @@ set search_path = public as $$
 declare
     v_path text;
 begin
+    new.copy_source := new.copy_of;
     if new.copy_kind is null then
         return new;
     end if;
@@ -30341,6 +30347,9 @@ begin
     if new.copy_takedown is distinct from old.copy_takedown then
         raise exception 'documents.copy_takedown cannot be changed' using errcode = '42501';
     end if;
+    if new.copy_source is distinct from old.copy_source then
+        raise exception 'documents.copy_source cannot be changed' using errcode = '42501';
+    end if;
     return new;
 end;
 $$;
@@ -30348,7 +30357,7 @@ $$;
 revoke all on function public.documents_guard_copy_columns () from public, anon, authenticated;
 
 drop trigger if exists documents_guard_copy_columns on public.documents;
-create trigger documents_guard_copy_columns before update of copy_of, copy_kind, copy_takedown on public.documents
+create trigger documents_guard_copy_columns before update of copy_of, copy_kind, copy_takedown, copy_source on public.documents
 for each row execute function public.documents_guard_copy_columns ();
 
 -- Runs before the foreign keys set copy_of and content_takedowns.document_id
@@ -30394,7 +30403,7 @@ set search_path = public as $$
         where d.copy_kind is not null
           and case p_bucket
               when 'scores' then d.storage_path = p_name
-              when 'thumbnails' then d.copy_of::text = split_part(p_name, '/', 1)
+              when 'thumbnails' then d.copy_source::text = split_part(p_name, '/', 1)
                   or d.storage_path = split_part(p_name, '/', 1) || '/original.pdf'
               else false
           end

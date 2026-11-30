@@ -95,7 +95,7 @@ insert into storage.objects (bucket_id, name, owner, metadata) values
 
 select pg_temp.chk('01 a rerun leaves the columns, and each copy trigger once', $q$
     select (select count(*) from information_schema.columns where table_schema = 'public'
-            and table_name = 'documents' and column_name in ('copy_of', 'copy_kind', 'copy_takedown')) = 3
+            and table_name = 'documents' and column_name in ('copy_of', 'copy_kind', 'copy_takedown', 'copy_source')) = 4
        and (select count(*) from pg_trigger where not tgisinternal and tgname in (
             'documents_copy_takes_source_pdf', 'documents_guard_copy_columns', 'documents_copy_keeps_takedown',
             'documents_queue_shared_pdf_cleanup', 'scores_keep_shared_pdf')) = 5$q$);
@@ -250,8 +250,17 @@ select pg_temp.as_user(8);
 select pg_temp.chk('26k lifting the deleted uploaded original''s takedown restores the copy member''s reads', $q$
     select pg_temp.sees('scores', pg_temp.u(70)::text || '/original.pdf')
        and pg_temp.sees('thumbnails', pg_temp.u(70)::text || '/1.jpg')$q$);
-select pg_temp.chk('26l lifting the deleted IMSLP original''s takedown restores the shared PDF', $q$
-    select pg_temp.sees_imslp()$q$);
+select pg_temp.chk('26l lifting the deleted IMSLP original''s takedown restores the copy member''s reads', $q$
+    select pg_temp.sees_imslp() and pg_temp.sees('thumbnails', pg_temp.u(72)::text || '/1.jpg')$q$);
+select pg_temp.as_user(7);
+select pg_temp.refused('26m the owner cannot repoint the source a copy keeps', $q$
+    update public.documents set copy_source = pg_temp.u(20) where id = pg_temp.u(73)$q$, '42501');
+insert into public.documents (id, owner_id, title, storage_path, copy_source)
+values (pg_temp.u(74), pg_temp.u(7), 'x', pg_temp.u(74)::text || '/original.pdf', pg_temp.u(72));
+select pg_temp.chk('26n a client''s score never names a source, so it reads no deleted original''s thumbnail', $q$
+    select (select copy_source is null from public.documents where id = pg_temp.u(74))$q$);
+select pg_temp.as_server();
+delete from public.documents where id = pg_temp.u(74);
 
 select pg_temp.as_server();
 delete from public.documents where id in (pg_temp.u(71), pg_temp.u(73));
@@ -366,7 +375,7 @@ create temp table t_catalog_down as select * from pg_temp.catalog();
 
 select pg_temp.chk('36 down removes every copy column, constraint, index, trigger, policy and function', $q$
     select not exists (select 1 from t_catalog_down where catalog ~
-        'copy_of|copy_kind|copy_takedown|copy_source_taken_down|documents_copy_|documents_guard_copy|keep_shared_pdf|queue_shared_pdf|hold_shared_pdf|can_read_through_copy')
+        'copy_of|copy_kind|copy_takedown|copy_source|documents_copy_|documents_guard_copy|keep_shared_pdf|queue_shared_pdf|hold_shared_pdf|can_read_through_copy')
        and not exists (select 1 from information_schema.columns where table_schema = 'public'
             and table_name = 'document_storage_cleanup' and column_name = 'held_by_copies')$q$);
 select pg_temp.chk('36b down restores finish_document_storage_cleanup without the hold', $q$
