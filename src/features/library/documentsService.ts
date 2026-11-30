@@ -1040,30 +1040,77 @@ export const loadDocumentSource = async (
 /** Object name (within `{docId}/`) that preserves the pre-import original. */
 export const BACKUP_OBJECT_NAME = 'pre-import-original.pdf';
 
+/** Below PostgREST's max_rows, so a short page is the last one. */
+const COPY_PAGE_SIZE = 500;
+
+/** Give a copy its own file and repoint it there; any failure stops the replacement. */
+const moveCopyOntoOwnPdf = async (sharedPath: string, copyId: string): Promise<void> => {
+    const supabase = getSupabase();
+    const { error: copyError } = await supabase.storage.from('scores').copy(sharedPath, `${copyId}/original.pdf`);
+    if (copyError && !/exist|duplicate/i.test(copyError.message)) {
+        throw new Error(`Could not give a copy its own file: ${copyError.message}`);
+    }
+    const { error: repointError } = await supabase.rpc('repoint_copy_pdf', { p_copy: copyId });
+    if (repointError) {
+        throw new Error(`Could not move a copy onto its own file: ${repointError.message}`);
+    }
+};
+
 /**
  * Copies made before their original's PDF was replaced still read the
- * original's `{id}/original.pdf`. Each gets its own file and is repointed at it
- * before anything is uploaded over that path; any failure stops the replacement.
+ * original's `{id}/original.pdf`. Each one, page by page, gets its own file
+ * before anything is uploaded over that path. Returns how many moved.
  */
-const moveCopiesOntoOwnPdfs = async (documentId: string): Promise<void> => {
+const moveCopiesOntoOwnPdfs = async (documentId: string): Promise<number> => {
     const supabase = getSupabase();
     const sharedPath = `${documentId}/original.pdf`;
-    const { data: copies, error: listError } = await supabase
-        .from('documents')
-        .select('id')
-        .eq('copy_of', documentId)
-        .eq('storage_path', sharedPath);
-    if (listError) {
-        throw new Error(`Could not find this score's copies: ${listError.message}`);
-    }
-    for (const copy of copies ?? []) {
-        const { error: copyError } = await supabase.storage.from('scores').copy(sharedPath, `${copy.id}/original.pdf`);
-        if (copyError && !/exist|duplicate/i.test(copyError.message)) {
-            throw new Error(`Could not give a copy its own file: ${copyError.message}`);
+    let moved = 0;
+    let after: string | null = null;
+    for (;;) {
+        let query = supabase
+            .from('documents')
+            .select('id')
+            .eq('copy_of', documentId)
+            .eq('storage_path', sharedPath)
+            .order('id');
+        if (after) {
+            query = query.gt('id', after);
         }
-        const { error: repointError } = await supabase.rpc('repoint_copy_pdf', { p_copy: copy.id });
-        if (repointError) {
-            throw new Error(`Could not move a copy onto its own file: ${repointError.message}`);
+        const { data: copies, error: listError } = await query.limit(COPY_PAGE_SIZE);
+        if (listError) {
+            throw new Error(`Could not find this score's copies: ${listError.message}`);
+        }
+        const page = copies ?? [];
+        for (const copy of page) {
+            await moveCopyOntoOwnPdf(sharedPath, copy.id);
+        }
+        moved += page.length;
+        const last = page.at(-1);
+        if (page.length < COPY_PAGE_SIZE || !last) {
+            return moved;
+        }
+        after = last.id;
+    }
+};
+
+/**
+ * The server refuses to overwrite a PDF a copy still reads, so a copy
+ * assigned while this replacement was under way fails the upload: move it
+ * too and upload again.
+ */
+const uploadOverCopies = async (
+    documentId: string,
+    file: Blob,
+    onProgress?: (progress: UploadProgress) => void,
+): Promise<void> => {
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            await uploadPdfToStorage(`${documentId}/original.pdf`, file, onProgress);
+            return;
+        } catch (error) {
+            if (attempt === 3 || (await moveCopiesOntoOwnPdfs(documentId)) === 0) {
+                throw error;
+            }
         }
     }
 };
@@ -1095,8 +1142,8 @@ export const replaceDocumentPdf = async (
         throw new Error(`Could not keep a backup of the original: ${backupError.message}`);
     }
 
-    await uploadPdfToStorage(
-        `${doc.id}/original.pdf`,
+    await uploadOverCopies(
+        doc.id,
         new Blob([newBytes as unknown as BlobPart], { type: 'application/pdf' }),
         onProgress,
     );

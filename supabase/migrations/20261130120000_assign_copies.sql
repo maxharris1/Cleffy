@@ -17,7 +17,11 @@
 --  * Replacing an original overwrites {id}/original.pdf, which its copies
 --    share. The client first copies that file to {copyId}/original.pdf, then
 --    repoint_copy_pdf moves the copy onto it, so a copy keeps the PDF its
---    marks were drawn on.
+--    marks were drawn on. scores_keep_copied_pdf refuses a signed-in
+--    overwrite of a PDF a copy still reads, so neither a copy assigned during
+--    a replacement nor a client that skips the move loses its file. It takes
+--    assign_copies' lock on the original, so an assign either lands before
+--    the overwrite and blocks it, or runs after it and copies the new file.
 --
 -- Rerunnable: every function is replaced.
 
@@ -180,6 +184,34 @@ $$;
 
 revoke all on function public.repoint_copy_pdf (uuid) from public, anon;
 grant execute on function public.repoint_copy_pdf (uuid) to authenticated;
+
+create or replace function public.scores_keep_copied_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.name, '/', 1);
+begin
+    if old.bucket_id is distinct from 'scores' or (select auth.uid ()) is null then
+        return new;
+    end if;
+    perform pg_advisory_xact_lock (hashtext('cleffy.assign_copies'), hashtext(v_folder));
+    if exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = old.name
+          and d.id::text <> v_folder
+    ) then
+        raise exception 'A copy still reads this PDF: move it onto its own file first' using errcode = '55006';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.scores_keep_copied_pdf () from public, anon, authenticated;
+
+drop trigger if exists scores_keep_copied_pdf on storage.objects;
+create trigger scores_keep_copied_pdf before update on storage.objects
+for each row execute function public.scores_keep_copied_pdf ();
 
 -- Redefined from 20261007120300_billing_correctness.sql: a copy claims no
 -- slot, and only originals are counted.

@@ -242,6 +242,31 @@ select pg_temp.chk('37 library rows carry copy_kind for the client''s cap check'
     select count(*) filter (where r ->> 'copy_kind' is null) = 4 and count(*) filter (where r ->> 'copy_kind' is not null) = 5
     from jsonb_array_elements(public.library_documents() -> 'documents') r$q$);
 
+select pg_temp.refused('38 the owner cannot overwrite the original''s PDF while a copy reads it', $q$
+    update storage.objects set metadata = '{"size": 200, "mimetype": "application/pdf"}'
+    where bucket_id = 'scores' and name = pg_temp.u(10)::text || '/original.pdf'$q$, '55006');
+select pg_temp.as_server();
+select pg_temp.chk('39 the refused overwrite left the shared PDF as it was', $q$
+    select metadata ->> 'size' = '100' from storage.objects
+    where bucket_id = 'scores' and name = pg_temp.u(10)::text || '/original.pdf'$q$);
+select pg_temp.as_user(1);
+select pg_temp.allowed('40 the teacher copies the shared PDF into every other copy''s folder', $q$
+    insert into storage.objects (bucket_id, name, owner, metadata)
+    select 'scores', d.id::text || '/original.pdf', pg_temp.u(1), '{"size": 100, "mimetype": "application/pdf"}'
+    from public.documents d
+    where d.copy_of = pg_temp.u(10) and d.storage_path = pg_temp.u(10)::text || '/original.pdf'$q$);
+select pg_temp.chk('41 the teacher moves every other copy onto its own file', $q$
+    select count(public.repoint_copy_pdf(d.id)) = 3
+    from public.documents d
+    where d.copy_of = pg_temp.u(10) and d.storage_path = pg_temp.u(10)::text || '/original.pdf'$q$);
+select pg_temp.chk('42 once no copy reads it, the owner can overwrite the original''s PDF', $q$
+    with replaced as (
+        update storage.objects set metadata = '{"size": 200, "mimetype": "application/pdf"}'
+        where bucket_id = 'scores' and name = pg_temp.u(10)::text || '/original.pdf'
+        returning 1
+    )
+    select count(*) = 1 from replaced$q$);
+
 select pg_temp.as_server();
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

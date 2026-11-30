@@ -404,6 +404,7 @@ const makeStub = (options: StubOptions = {}) => {
                     { data: options.copyRows ?? [], error: null },
                     {
                         order: () => builder,
+                        gt: () => builder,
                         eq: (column: string, value: string) => {
                             eqValue = value;
                             filters.push([column, value]);
@@ -426,7 +427,7 @@ const makeStub = (options: StubOptions = {}) => {
                                                   ),
                                               )
                                               .slice(0, count)
-                                        : rows,
+                                        : (options.copyRows ?? rows),
                                 error: null,
                             }),
                         maybeSingle: () =>
@@ -921,6 +922,86 @@ describe('cacheStreamedDocument (a first open closed mid-download)', () => {
     });
 });
 
+/**
+ * Storage by path and the documents rows a replacement reads, with PostgREST's
+ * 1,000-row cap and the server's refusal to overwrite a PDF a copy still reads.
+ */
+const fakeCopiesBackend = (documentId: string, copyIds: string[]) => {
+    const sharedPath = `${documentId}/original.pdf`;
+    const files = new Map<string, string>([[sharedPath, 'before']]);
+    const copies = new Map(copyIds.map((id) => [id, sharedPath]));
+    const rpcs: string[] = [];
+    const backend = {
+        files,
+        rpcs,
+        onBackupUpload: () => undefined as void,
+        onUpload: () => undefined as void,
+        assign: (id: string) => {
+            copies.set(id, sharedPath);
+        },
+        read: (id: string) => files.get(copies.get(id) ?? ''),
+        upload: async (path: string, file: Blob) => {
+            backend.onUpload();
+            if ([...copies.values()].includes(path)) {
+                throw new Error('A copy still reads this PDF: move it onto its own file first');
+            }
+            files.set(path, await file.text());
+        },
+        client: {
+            from: () => {
+                const filters: Array<(id: string, path: string) => boolean> = [];
+                const query = {
+                    select: () => query,
+                    eq: (column: string, value: string) => {
+                        if (column === 'storage_path') {
+                            filters.push((_, path) => path === value);
+                        }
+                        return query;
+                    },
+                    order: () => query,
+                    gt: (_: string, value: string) => {
+                        filters.push((id) => id > value);
+                        return query;
+                    },
+                    limit: (count: number) => {
+                        const rows = [...copies]
+                            .filter(([id, path]) => filters.every((keep) => keep(id, path)))
+                            .map(([id]) => ({ id }))
+                            .sort((a, b) => a.id.localeCompare(b.id));
+                        return Promise.resolve({ data: rows.slice(0, Math.min(count, 1000)), error: null });
+                    },
+                    upsert: () => Promise.resolve({ error: null }),
+                };
+                return query;
+            },
+            storage: {
+                from: () => ({
+                    upload: (path: string) => {
+                        backend.onBackupUpload();
+                        files.set(path, 'backup');
+                        return Promise.resolve({ error: null });
+                    },
+                    copy: (from: string, to: string) => {
+                        files.set(to, files.get(from) ?? '');
+                        return Promise.resolve({ error: null });
+                    },
+                }),
+            },
+            rpc: (name: string, args: { p_copy?: string }) => {
+                rpcs.push(name);
+                if (name === 'repoint_copy_pdf' && args.p_copy) {
+                    copies.set(args.p_copy, `${args.p_copy}/original.pdf`);
+                }
+                return thenable(
+                    { data: null, error: null },
+                    { single: () => Promise.resolve({ data: doc({ content_rev: 1 }), error: null }) },
+                );
+            },
+        },
+    };
+    return backend;
+};
+
 describe('replaceDocumentPdf', () => {
     it.each([true, false])(
         'commits replacement server-side even with a stale private path (shared path known: %s)',
@@ -1026,6 +1107,47 @@ describe('replaceDocumentPdf', () => {
             /own PDF is missing/,
         );
         expect(vi.mocked(uploadPdfToStorage)).not.toHaveBeenCalled();
+    });
+
+    it('keeps the PDF of a student assigned while the original backup uploads', async () => {
+        const d = doc();
+        const backend = fakeCopiesBackend(d.id, []);
+        backend.onBackupUpload = () => backend.assign('copy-late');
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new TextEncoder().encode('after'));
+
+        expect(backend.read('copy-late')).toBe('before');
+        expect(backend.files.get(`${d.id}/original.pdf`)).toBe('after');
+    });
+
+    it('keeps every PDF when the teacher has accumulated more copies than one REST page', async () => {
+        const d = doc();
+        const ids = Array.from({ length: 1001 }, (_, n) => `copy-${String(n).padStart(4, '0')}`);
+        const backend = fakeCopiesBackend(d.id, ids);
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new TextEncoder().encode('after'));
+
+        expect(ids.filter((id) => backend.read(id) !== 'before')).toEqual([]);
+        expect(backend.files.get(`${d.id}/original.pdf`)).toBe('after');
+    });
+
+    it('stops when the server keeps refusing the overwrite', async () => {
+        const d = doc();
+        const backend = fakeCopiesBackend(d.id, []);
+        let late = 0;
+        backend.onUpload = () => backend.assign(`copy-late-${(late += 1)}`);
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        await expect(replaceDocumentPdf(d, new ArrayBuffer(4), new TextEncoder().encode('after'))).rejects.toThrow(
+            /copy still reads/,
+        );
+        expect(backend.files.get(`${d.id}/original.pdf`)).toBe('before');
+        expect(backend.rpcs).not.toContain('commit_pdf_replacement');
     });
 
     it('fails hard when the backup fails for real reasons', async () => {
