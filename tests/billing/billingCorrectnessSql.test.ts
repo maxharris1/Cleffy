@@ -159,7 +159,7 @@ describe('billing-correctness RPC privileges', () => {
         );
         // The ordering and filter of the restore set itself, not only the row lock.
         expect(restore).toMatch(
-            /where\s+d\.owner_id\s*=\s*p_user\s+and\s+d\.archived_reason\s*=\s*'plan_lapse'\s+order\s+by\s+d\.updated_at\s+desc/i,
+            /where\s+d\.owner_id\s*=\s*p_user\s+and\s+d\.archived_reason\s*=\s*'plan_lapse'\s+and\s+d\.copy_kind\s+is\s+null\s+order\s+by\s+d\.updated_at\s+desc/i,
         );
         expect(restore).toMatch(/limit\s+v_slots/i);
     });

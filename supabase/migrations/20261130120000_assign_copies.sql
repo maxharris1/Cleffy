@@ -274,6 +274,11 @@ begin
 end;
 $$;
 
+revoke all on function public.apply_free_tier_archival (uuid) from public;
+revoke all on function public.apply_free_tier_archival (uuid) from anon;
+revoke all on function public.apply_free_tier_archival (uuid) from authenticated;
+grant execute on function public.apply_free_tier_archival (uuid) to service_role;
+
 -- Redefined from 20261007120300_billing_correctness.sql: free slots are
 -- counted over originals, and a lapse-archived copy comes back without one.
 create or replace function public.restore_user_plan_archived_scores (p_user uuid) returns int language plpgsql security definer
@@ -328,7 +333,12 @@ begin
 end;
 $$;
 
--- Redefined from 20261007120400_library_pagination.sql with copy_kind on each
+revoke all on function public.restore_user_plan_archived_scores (uuid) from public;
+revoke all on function public.restore_user_plan_archived_scores (uuid) from anon;
+revoke all on function public.restore_user_plan_archived_scores (uuid) from authenticated;
+grant execute on function public.restore_user_plan_archived_scores (uuid) to service_role;
+
+-- Redefined from 20261020150000_content_moderation.sql with copy_kind on each
 -- row, so the client's cap check can skip copies.
 create or replace function public.library_documents (
     p_sort text default 'recent',
@@ -354,6 +364,8 @@ declare
     v_pattern text;
     v_rows jsonb;
     v_count int;
+    -- Once per call, not per row: about the caller only.
+    v_revoked boolean := public.student_access_revoked ();
 begin
     if v_uid is null then
         raise exception 'not authenticated' using errcode = '42501';
@@ -390,16 +402,32 @@ begin
             d.archived_at,
             d.copy_kind
         from public.documents d
-        where (
-                d.owner_id = v_uid
-                or exists (
-                    select 1
-                    from public.document_members m
-                    where m.document_id = d.id
-                      and m.user_id = v_uid
-                )
-            )
+        -- The caller's own scores (documents_owner_id_idx) and memberships
+        -- (document_members_user), collected first and then looked up by
+        -- primary key. Written as `= any (array(...))` rather than a join so
+        -- the planner cannot turn it back into a scan: on a join it hashed the
+        -- candidates and still read every row of documents to apply a title
+        -- search, 31 ms where this takes 2.
+        where d.id = any (array(
+                select o.id
+                from public.documents o
+                where o.owner_id = v_uid
+                union
+                select m.document_id
+                from public.document_members m
+                where m.user_id = v_uid
+                  and not v_revoked
+            ))
           and (v_pattern is null or d.title ilike v_pattern)
+          -- Taken down (20261020150000): a restricted score lists for its owner
+          -- only, a removed one for nobody — the same answer document_role() gives.
+          and not exists (
+                select 1
+                from public.content_takedowns ct
+                where ct.document_id = d.id
+                  and ct.lifted_at is null
+                  and (ct.action = 'remove' or d.owner_id <> v_uid)
+            )
           and (
                 p_tag_id is null
                 or exists (
@@ -455,7 +483,6 @@ begin
     );
 end;
 $$;
-
 
 revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from public;
 revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from anon;

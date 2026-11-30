@@ -1041,6 +1041,34 @@ export const loadDocumentSource = async (
 export const BACKUP_OBJECT_NAME = 'pre-import-original.pdf';
 
 /**
+ * Copies made before their original's PDF was replaced still read the
+ * original's `{id}/original.pdf`. Each gets its own file and is repointed at it
+ * before anything is uploaded over that path; any failure stops the replacement.
+ */
+const moveCopiesOntoOwnPdfs = async (documentId: string): Promise<void> => {
+    const supabase = getSupabase();
+    const sharedPath = `${documentId}/original.pdf`;
+    const { data: copies, error: listError } = await supabase
+        .from('documents')
+        .select('id')
+        .eq('copy_of', documentId)
+        .eq('storage_path', sharedPath);
+    if (listError) {
+        throw new Error(`Could not find this score's copies: ${listError.message}`);
+    }
+    for (const copy of copies ?? []) {
+        const { error: copyError } = await supabase.storage.from('scores').copy(sharedPath, `${copy.id}/original.pdf`);
+        if (copyError && !/exist|duplicate/i.test(copyError.message)) {
+            throw new Error(`Could not give a copy its own file: ${copyError.message}`);
+        }
+        const { error: repointError } = await supabase.rpc('repoint_copy_pdf', { p_copy: copy.id });
+        if (repointError) {
+            throw new Error(`Could not move a copy onto its own file: ${repointError.message}`);
+        }
+    }
+};
+
+/**
  * Replace a document's stored PDF with a cleaned copy (owner-only via storage
  * RLS). The very first replacement stashes the untouched original next to it
  * (`upsert: false` — a later import can't clobber the true original), then
@@ -1055,6 +1083,7 @@ export const replaceDocumentPdf = async (
 ): Promise<DocumentRow> => {
     noteLibraryMutation();
     const supabase = getSupabase();
+    await moveCopiesOntoOwnPdfs(doc.id);
     const backupPath = `${doc.id}/${BACKUP_OBJECT_NAME}`;
     const { error: backupError } = await supabase.storage
         .from('scores')

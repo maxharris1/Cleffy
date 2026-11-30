@@ -70,6 +70,8 @@ export type DocumentRow = {
     source_attribution?: DocumentSourceAttribution | null;
     /** Null on an original. A copy is made by assign_copies and never counts toward cloud_scores. */
     copy_kind?: CopyKind | null;
+    /** The original a copy was made from; null on an original, and on a copy whose original is gone. */
+    copy_of?: string | null;
 };
 
 export type CopyKind = 'student' | 'group';

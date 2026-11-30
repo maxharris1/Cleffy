@@ -265,6 +265,10 @@ interface StubOptions {
     signError?: string;
     /** What a `select().eq('id', id).maybeSingle()` read of the row returns. */
     selectedRow?: DocumentRow | null | ((id: string) => DocumentRow | null);
+    /** Copies a `documents` select finds on the original's own PDF. */
+    copyRows?: Array<{ id: string }>;
+    /** Storage copy() fails with this message. */
+    copyError?: string;
 }
 
 /** A query-builder stand-in that can be awaited directly or chained further. */
@@ -344,6 +348,10 @@ const makeStub = (options: StubOptions = {}) => {
                 error: null,
             });
         },
+        copy: (from: string, to: string) => {
+            calls.events.push(`storage:copy:${from}->${to}`);
+            return Promise.resolve({ data: null, error: options.copyError ? { message: options.copyError } : null });
+        },
         createSignedUrl: (path: string) => {
             calls.createSignedUrl(path);
             return Promise.resolve(
@@ -371,6 +379,9 @@ const makeStub = (options: StubOptions = {}) => {
                         : { data: options.tombstoneCleared ?? true, error: null },
                 );
             }
+            if (fn === 'repoint_copy_pdf') {
+                calls.events.push(`rpc:repoint_copy_pdf:${(args as { p_copy: string }).p_copy}`);
+            }
             if (fn !== 'library_documents') {
                 const result = options.rpcAnswer ?? { data: null, error: null };
                 return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
@@ -389,46 +400,49 @@ const makeStub = (options: StubOptions = {}) => {
                     table === 'document_storage_cleanup' ? (options.tombstones ?? []) : (options.restRows ?? []);
                 let eqValue = '';
                 const filters: [string, unknown][] = [];
-                const builder = {
-                    order: () => builder,
-                    eq: (column: string, value: string) => {
-                        eqValue = value;
-                        filters.push([column, value]);
-                        return builder;
+                const builder = thenable(
+                    { data: options.copyRows ?? [], error: null },
+                    {
+                        order: () => builder,
+                        eq: (column: string, value: string) => {
+                            eqValue = value;
+                            filters.push([column, value]);
+                            return builder;
+                        },
+                        or: (filter: string) => {
+                            calls.or(filter);
+                            return builder;
+                        },
+                        limit: (count: number) =>
+                            Promise.resolve({
+                                data:
+                                    table === 'document_storage_cleanup'
+                                        ? rows
+                                              .filter((row) =>
+                                                  filters.every(
+                                                      ([column, value]) =>
+                                                          !(column in row) ||
+                                                          (row as Record<string, unknown>)[column] === value,
+                                                  ),
+                                              )
+                                              .slice(0, count)
+                                        : rows,
+                                error: null,
+                            }),
+                        maybeSingle: () =>
+                            Promise.resolve({
+                                data:
+                                    options.selectedRow !== undefined
+                                        ? typeof options.selectedRow === 'function'
+                                            ? options.selectedRow(eqValue)
+                                            : options.selectedRow
+                                        : options.stillVisible
+                                          ? { id: 'x' }
+                                          : null,
+                                error: null,
+                            }),
                     },
-                    or: (filter: string) => {
-                        calls.or(filter);
-                        return builder;
-                    },
-                    limit: (count: number) =>
-                        Promise.resolve({
-                            data:
-                                table === 'document_storage_cleanup'
-                                    ? rows
-                                          .filter((row) =>
-                                              filters.every(
-                                                  ([column, value]) =>
-                                                      !(column in row) ||
-                                                      (row as Record<string, unknown>)[column] === value,
-                                              ),
-                                          )
-                                          .slice(0, count)
-                                    : rows,
-                            error: null,
-                        }),
-                    maybeSingle: () =>
-                        Promise.resolve({
-                            data:
-                                options.selectedRow !== undefined
-                                    ? typeof options.selectedRow === 'function'
-                                        ? options.selectedRow(eqValue)
-                                        : options.selectedRow
-                                    : options.stillVisible
-                                      ? { id: 'x' }
-                                      : null,
-                            error: null,
-                        }),
-                };
+                );
                 return builder;
             },
             insert: (row: Record<string, unknown>) => {
@@ -957,6 +971,61 @@ describe('replaceDocumentPdf', () => {
             new TextEncoder().encode('cleaned2'),
         );
         expect(updated.content_rev).toBe(2);
+    });
+
+    it('moves each copy on the original’s own PDF onto its own file before uploading over it', async () => {
+        const d = doc();
+        const calls = makeStub({ copyRows: [{ id: 'copy-a' }, { id: 'copy-b' }], updatedRow: doc({ content_rev: 1 }) });
+        vi.mocked(uploadPdfToStorage).mockImplementationOnce(async (path) => {
+            calls.events.push(`upload:${path}`);
+        });
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new Uint8Array([1, 2, 3]));
+        expect(calls.events).toEqual([
+            `storage:copy:${d.id}/original.pdf->copy-a/original.pdf`,
+            'rpc:repoint_copy_pdf:copy-a',
+            `storage:copy:${d.id}/original.pdf->copy-b/original.pdf`,
+            'rpc:repoint_copy_pdf:copy-b',
+            `upload:${d.id}/original.pdf`,
+        ]);
+    });
+
+    it('treats a copy’s file that already exists as moved, and still repoints it', async () => {
+        const d = doc();
+        const calls = makeStub({
+            copyRows: [{ id: 'copy-a' }],
+            copyError: 'The resource already exists',
+            updatedRow: doc({ content_rev: 1 }),
+        });
+        await replaceDocumentPdf(d, new ArrayBuffer(4), new Uint8Array([1, 2, 3]));
+        expect(calls.events).toContain('rpc:repoint_copy_pdf:copy-a');
+        expect(vi.mocked(uploadPdfToStorage)).toHaveBeenCalledWith(
+            `${d.id}/original.pdf`,
+            expect.anything(),
+            undefined,
+        );
+    });
+
+    it('uploads nothing when a copy cannot be moved, so no copy points at a replaced file', async () => {
+        const calls = makeStub({ copyRows: [{ id: 'copy-a' }], copyError: 'permission denied' });
+        vi.mocked(uploadPdfToStorage).mockClear();
+        await expect(replaceDocumentPdf(doc(), new ArrayBuffer(4), new Uint8Array([1, 2, 3]))).rejects.toThrow(
+            /permission denied/,
+        );
+        expect(vi.mocked(uploadPdfToStorage)).not.toHaveBeenCalled();
+        expect(calls.rpc).not.toHaveBeenCalledWith('repoint_copy_pdf', expect.anything());
+        expect(calls.rpc).not.toHaveBeenCalledWith('commit_pdf_replacement', expect.anything());
+    });
+
+    it('uploads nothing when a copy cannot be repointed', async () => {
+        makeStub({
+            copyRows: [{ id: 'copy-a' }],
+            rpcAnswer: { data: null, error: { message: 'The copy’s own PDF is missing' } },
+        });
+        vi.mocked(uploadPdfToStorage).mockClear();
+        await expect(replaceDocumentPdf(doc(), new ArrayBuffer(4), new Uint8Array([1, 2, 3]))).rejects.toThrow(
+            /own PDF is missing/,
+        );
+        expect(vi.mocked(uploadPdfToStorage)).not.toHaveBeenCalled();
     });
 
     it('fails hard when the backup fails for real reasons', async () => {

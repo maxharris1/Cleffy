@@ -120,7 +120,7 @@ select pg_temp.chk('07 copies do not count: the Free teacher still has one cloud
 select pg_temp.as_user(1);
 select pg_temp.allowed('08 a mark added to the original afterwards', $q$
     insert into public.annotations (id, document_id, page, kind, color, payload, created_by)
-    values (pg_temp.u(23), pg_temp.u(10), 2, 'stroke', '#00f', '{"pts":[3,3,1],"w":0.01}', pg_temp.u(1))$q$);
+    values (pg_temp.u(23), pg_temp.u(10), 2, 'stroke', '#00f', '{"pts":[0.3,0.3,1],"w":0.01}', pg_temp.u(1))$q$);
 select pg_temp.as_server();
 select pg_temp.chk('09 never reaches a copy', $q$
     select (select count(*) from public.annotations a join public.documents d on d.id = a.document_id
@@ -182,13 +182,15 @@ select pg_temp.chk('22 on Free, restore finds no slot, because the five copies t
     select public.restore_user_plan_archived_scores(pg_temp.u(1)) = 0$q$);
 update public.subscriptions set status = 'active' where stripe_subscription_id = 'sub_assign_1';
 select pg_temp.chk('23 paying again restores the archived original', $q$
-    select public.restore_plan_archived_scores(pg_temp.u(1)) = 1
-       and not exists (select 1 from public.documents where owner_id = pg_temp.u(1) and archived_at is not null)$q$);
+    select public.restore_plan_archived_scores(pg_temp.u(1)) = 1$q$);
+select pg_temp.chk('23b and nothing of the teacher stays archived', $q$
+    select not exists (select 1 from public.documents where owner_id = pg_temp.u(1) and archived_at is not null)$q$);
 update public.subscriptions set status = 'canceled' where stripe_subscription_id = 'sub_assign_1';
 update public.documents set archived_at = now(), archived_reason = 'plan_lapse' where id = pg_temp.id('group');
 select pg_temp.chk('24 a lapse-archived copy comes back on restore without a slot', $q$
-    select public.restore_user_plan_archived_scores(pg_temp.u(1)) >= 1
-       and (select archived_at is null from public.documents where id = pg_temp.id('group'))$q$);
+    select public.restore_user_plan_archived_scores(pg_temp.u(1)) = 1$q$);
+select pg_temp.chk('24b the restored copy is the group copy', $q$
+    select archived_at is null from public.documents where id = pg_temp.id('group')$q$);
 
 select pg_temp.as_user(3);
 select pg_temp.allowed('25 the student marks their own copy', $q$
