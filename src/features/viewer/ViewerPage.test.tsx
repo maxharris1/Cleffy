@@ -277,13 +277,6 @@ const pdfOfPages = async (pages: number): Promise<ArrayBuffer> => {
     return (await pdf.save()).slice().buffer;
 };
 
-/**
- * An assigned copy still on its original's PDF, read through the real document
- * and cache services. The copy's own file has 2 pages; `replace` overwrites the
- * shared PDF with a 3-page one and repoints the copy, as a teacher replacing the
- * original on another device does. `pagesShown` is the page count of what the
- * PDF provider was last handed, a stream being read at the time it is called.
- */
 const copyOnSharedPdf = async () => {
     const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
     const sharedPath = 'original-doc/original.pdf';
@@ -294,13 +287,13 @@ const copyOnSharedPdf = async () => {
     let row = { storage_path: sharedPath, content_rev: 0 };
     const server = {
         onStorage: (_path: string): Promise<void> | void => undefined,
-        replace: () => {
+        replaceOriginalAndRepointCopy: () => {
             files.set(ownPath, preserved);
             files.set(sharedPath, replacement);
             row = { storage_path: ownPath, content_rev: 1 };
         },
         fetch: (url: string) => files.get(url.replace(/^signed:/, ''))!.slice(0),
-        pagesShown: async () => {
+        pageCountHandedToViewer: async () => {
             const data = pdfProps.current!.data;
             const bytes = 'url' in data ? server.fetch(data.url) : data;
             return (await PDFDocument.load(new Uint8Array(bytes))).getPageCount();
@@ -631,7 +624,7 @@ describe('CloudViewer warm open', () => {
 
     it('keeps the editable first-open of a copy on its own 2-page PDF when the original is replaced mid-open', async () => {
         const server = await copyOnSharedPdf();
-        server.onStorage = server.replace;
+        server.onStorage = server.replaceOriginalAndRepointCopy;
         loadDocumentOffline.mockResolvedValue(null);
 
         renderViewer();
@@ -644,7 +637,7 @@ describe('CloudViewer warm open', () => {
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
 
         expect({
-            viewportPages: await server.pagesShown(),
+            viewportPages: await server.pageCountHandedToViewer(),
             readonly: viewport().getAttribute('data-readonly'),
         }).toEqual({ viewportPages: 2, readonly: 'false' });
     });
@@ -902,7 +895,7 @@ describe('CloudViewer stored role and reconnects', () => {
 
         const { unmount } = renderViewer();
         await waitFor(() => expect(pdfProps.current).not.toBeNull());
-        server.replace();
+        server.replaceOriginalAndRepointCopy();
         server.onStorage = () => new Promise<void>(() => undefined);
         fetchMyRole.mockResolvedValue('owner');
         await act(async () => {
@@ -928,7 +921,7 @@ describe('CloudViewer stored role and reconnects', () => {
         renderViewer();
         await waitFor(() => expect(pdfProps.current?.data).not.toHaveProperty('url'));
 
-        expect(await server.pagesShown()).toBe(2);
+        expect(await server.pageCountHandedToViewer()).toBe(2);
     });
 
     it('keeps a stream left mid-download stamped with the file it reads after a reconnect moved the row', async () => {
