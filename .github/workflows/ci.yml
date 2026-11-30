@@ -255,6 +255,14 @@ jobs:
                   CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
                   CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
                       npx vitest run tests/analytics/webEventsLocal.test.ts
+            - name: A student's assigned copy (studentCopyLocal.test.ts against the local stack)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+                  CLEFFY_REQUIRE_LOCAL_DB=1 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
+                  CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                      npx vitest run tests/student/studentCopyLocal.test.ts
             - name: QA seeded states sign in (qaSeedStatesLocal.test.ts)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
