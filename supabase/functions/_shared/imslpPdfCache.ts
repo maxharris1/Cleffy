@@ -5,11 +5,6 @@ export const isSharedImslpPath = (path: string): boolean =>
 
 const FOLDER_PDF = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/original\.pdf$/;
 
-/**
- * A score reads its own folder's PDF, the shared IMSLP cache, or (a copy, or
- * an original backfilled from an assigned score) another folder's PDF that
- * can_read_through_copy lets the caller read.
- */
 export const scorePdfPathAllowed = async (
     documentId: string,
     storagePath: string,

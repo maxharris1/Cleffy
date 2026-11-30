@@ -278,8 +278,6 @@ begin
 
         update public.documents set copy_of = v_original, copy_source = v_original where id = v_legacy.id;
 
-        -- Copies assign_copies already took from L are copies of the teacher's
-        -- score, so they follow it to N and a later assign finds them.
         update public.documents set copy_of = v_original
         where copy_of = v_legacy.id and id <> v_legacy.id;
 

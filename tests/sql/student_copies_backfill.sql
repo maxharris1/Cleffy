@@ -264,7 +264,6 @@ select pg_temp.chk('19a the copy''s cleanup finishes as far as it can', $q$
 select pg_temp.chk('19 the copy''s cleanup is held while the original reads its PDF', $q$
     select held_by_copies from public.document_storage_cleanup where document_id = pg_temp.u(10)$q$);
 
--- The teacher replaces the new original's PDF: the old one has no reader left.
 select pg_temp.as_server();
 insert into storage.objects (bucket_id, name, owner, metadata) values
 ('scores', pg_temp.n()::text || '/original.pdf', pg_temp.u(1), '{"size": 120, "mimetype": "application/pdf"}');
