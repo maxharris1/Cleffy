@@ -257,8 +257,7 @@ begin
         order by d.id
         for update
     loop
-        perform pg_advisory_xact_lock_shared (public.account_deletion_lock_key (v_legacy.owner_id));
-        if exists (select 1 from public.account_deletions ad where ad.user_id = v_legacy.owner_id) then
+        if public.account_deletion_pending (v_legacy.owner_id) then
             continue;
         end if;
 

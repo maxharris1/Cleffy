@@ -9,6 +9,7 @@
 -- Every row should read `t`; the last line is `failures | total`.
 \set ON_ERROR_STOP on
 begin;
+select set_config('storage.allow_delete_query', 'true', true);
 create temp table t_results (name text, ok boolean, detail text);
 grant all on t_results to anon, authenticated, service_role;
 create function pg_temp.u(n int) returns uuid language sql immutable as $f$ select ('c0b30000-0c0b-4000-8000-' || lpad(n::text, 12, '0'))::uuid $f$;
@@ -57,7 +58,7 @@ language sql as $f$
 with legacy as (
     select d.id, d.owner_id from public.documents d
     where d.copy_kind is null and exists (select 1 from public.assignments a where a.document_id = d.id)
-      and not exists (select 1 from public.account_deletions ad where ad.user_id = d.owner_id)
+      and not public.account_deletion_pending (d.owner_id)
 )
 select
     (select count(*) from legacy),
@@ -95,7 +96,7 @@ insert into public.annotations (id, document_id, page, kind, color, payload, cre
 (pg_temp.u(20), pg_temp.u(10), 0, 'stroke', '#000', '{"pts":[0,0,1],"w":0.01}', pg_temp.u(1), null),
 (pg_temp.u(21), pg_temp.u(10), 1, 'stroke', '#f00', '{"pts":[1,1,1],"w":0.02}', pg_temp.u(1), null),
 (pg_temp.u(22), pg_temp.u(10), 0, 'stroke', '#0f0', '{"pts":[2,2,1],"w":0.03}', pg_temp.u(1), now()),
-(pg_temp.u(23), pg_temp.u(10), 2, 'stroke', '#00f', '{"pts":[3,3,1],"w":0.04}', pg_temp.u(3), null);
+(pg_temp.u(23), pg_temp.u(10), 2, 'stroke', '#00f', '{"pts":[1.5,1.5,1],"w":0.04}', pg_temp.u(3), null);
 insert into public.annotation_snapshots (id, document_id, captured_on, payload, created_by) values
 (pg_temp.u(40), pg_temp.u(10), '2026-11-01', '[]', pg_temp.u(1)),
 (pg_temp.u(41), pg_temp.u(10), '2026-11-02', '[{"id":"x"}]', pg_temp.u(3));
@@ -134,7 +135,7 @@ insert into public.assignments (id, document_id, student_user_id, assigned_by, a
 (pg_temp.u(74), pg_temp.u(71), pg_temp.u(5), pg_temp.u(2), 'edit'),
 (pg_temp.u(75), pg_temp.u(72), pg_temp.u(6), pg_temp.u(2), 'edit'),
 (pg_temp.u(81), pg_temp.u(80), pg_temp.u(9), pg_temp.u(8), 'edit');
-insert into public.account_deletions (user_id) values (pg_temp.u(8));
+insert into public.account_deletions (user_id, destructive_started_at) values (pg_temp.u(8), now());
 
 create temp table t_teacher2 as
 select d.id, d.created_at, d.updated_at, d.archived_at from public.documents d where d.id = pg_temp.u(70);
@@ -185,8 +186,10 @@ select pg_temp.chk('09 the teacher''s cloud-score count is unchanged, and the ne
     select (select count(*) from public.documents where owner_id = pg_temp.u(1) and archived_at is null and copy_kind is null) = (select originals from t_before)
        and (select row(d.title, d.storage_path, d.owner_id)::text from public.documents d where d.id = pg_temp.u(11)) = (select untouched from t_before)
        and (select copy_kind from public.documents where id = pg_temp.u(11)) is null$q$);
+create temp table t_originals as select legacy_id, original_id from public.student_copy_backfill;
+grant select on t_originals to anon, authenticated, service_role;
 create function pg_temp.original_of(p_legacy uuid) returns uuid language sql as $f$
-    select original_id from public.student_copy_backfill where legacy_id = p_legacy $f$;
+    select original_id from t_originals where legacy_id = p_legacy $f$;
 grant execute on function pg_temp.original_of(uuid) to anon, authenticated, service_role;
 
 select pg_temp.chk('09a an original backfilled from a lapsed score keeps its plan-lapse archive and its place by recency', $q$

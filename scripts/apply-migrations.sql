@@ -30290,12 +30290,17 @@ create index if not exists documents_copy_of on public.documents (copy_of) where
 create index if not exists documents_copy_storage_path on public.documents (storage_path)
 where copy_kind is not null;
 
--- Once 20261201120000 has added student_copy_backfill it owns this check: an
--- original backfilled from an assigned score holds that score's path, which
--- this narrower check would refuse on a replay.
+-- Once 20261201120000 has backfilled an original it owns this check: that
+-- original holds the assigned score's path, which this narrower check would
+-- refuse on a replay.
 do $$
+declare
+    v_backfilled boolean := false;
 begin
-    if to_regclass('public.student_copy_backfill') is null then
+    if to_regclass('public.student_copy_backfill') is not null then
+        execute 'select exists (select 1 from public.student_copy_backfill)' into v_backfilled;
+    end if;
+    if not v_backfilled then
         alter table public.documents drop constraint if exists documents_storage_path_derived;
         alter table public.documents add constraint documents_storage_path_derived check (
             storage_path = id::text || '/original.pdf'
@@ -31557,8 +31562,7 @@ begin
         order by d.id
         for update
     loop
-        perform pg_advisory_xact_lock_shared (public.account_deletion_lock_key (v_legacy.owner_id));
-        if exists (select 1 from public.account_deletions ad where ad.user_id = v_legacy.owner_id) then
+        if public.account_deletion_pending (v_legacy.owner_id) then
             continue;
         end if;
 
