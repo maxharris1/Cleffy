@@ -21,7 +21,9 @@ const subscribe = (listener: () => void) => {
 };
 
 /** The tallest mounted dock's height: what --viewer-bottom-dock raises the phone pager and zoom row by. */
-export const useBottomDockHeight = () => useSyncExternalStore(subscribe, () => height);
+export const bottomDockHeight = () => height;
+
+export const useBottomDockHeight = () => useSyncExternalStore(subscribe, bottomDockHeight);
 
 export const useBottomDock = () =>
     useCallback((element: HTMLElement | null) => {

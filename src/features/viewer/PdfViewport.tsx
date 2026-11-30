@@ -41,7 +41,7 @@ import {
     type ObscuredEdges,
     type PageColumns,
 } from '@/features/viewer/geometry';
-import { useBottomDockHeight } from '@/features/viewer/bottomDock';
+import { bottomDockHeight, useBottomDockHeight } from '@/features/viewer/bottomDock';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
 import { HandwritingController } from '@/features/viewer/ink/handwriting/handwritingController';
@@ -478,12 +478,16 @@ export const PdfViewport = ({
      * before the first stays at the end, clear of the toolbar. A toolbar
      * report counts only when it moved by as much as the inset did since its
      * previous report; any other bottom-edge change drops the waiting one.
+     * The dock and viewport size are read live: their own observers, effects
+     * and the toolbar's resize listener may report after the second shift, and
+     * the end must not be taken against a size or dock that is already gone.
      */
     const insetShiftRef = useRef<{
         from: 'probe' | 'toolbar';
         shift: number;
         view: ViewState;
         atEnd: boolean;
+        geometry: string;
     } | null>(null);
     const toolbarInsetRef = useRef<number | null>(null);
     const followInsetShift = useCallback(
@@ -491,13 +495,28 @@ export const PdfViewport = ({
             const first = insetShiftRef.current;
             insetShiftRef.current = null;
             const { width, height } = viewportSizeRef.current;
-            if (!didFitRef.current || width === 0 || height === 0 || standModeRef.current || standReturnRef.current) {
+            const el = containerRef.current;
+            const geometry = `${bottomDockHeight()} ${el?.clientWidth} ${el?.clientHeight}`;
+            if (
+                !didFitRef.current ||
+                width === 0 ||
+                height === 0 ||
+                standModeRef.current ||
+                standReturnRef.current ||
+                geometry !== `${bottomDockRef.current} ${width} ${height}`
+            ) {
                 return false;
             }
             const { view: v, setView } = useViewerStore.getState();
             const end = (edges: ObscuredEdges) =>
                 clampScroll({ ...v, scrollY: Infinity }, layoutRef.current, width, height, edges);
-            if (first && first.from !== from && first.view === v && Math.abs(first.shift - shift) < 0.5) {
+            if (
+                first &&
+                first.from !== from &&
+                first.view === v &&
+                first.geometry === geometry &&
+                Math.abs(first.shift - shift) < 0.5
+            ) {
                 if (first.atEnd && !gestureRef.current?.pointerActive) {
                     cancelSettleGlide();
                     setView(end(obscuredRef.current));
@@ -511,6 +530,7 @@ export const PdfViewport = ({
                 shift,
                 view: v,
                 atEnd: Math.abs(v.scrollY - end(edgesBefore).scrollY) < 0.5,
+                geometry,
             };
             return false;
         },

@@ -18,7 +18,7 @@ vi.mock('@/features/viewer/pdf/pdfContext', () => ({
 vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => null }));
 
 const VIEWPORT = { width: 390, height: 664 };
-const DOCK_PX = 100;
+let dockPx = 100;
 let toolbarHeight = 54;
 let toolbarLift = 12;
 const PROBE = '.h-\\[var\\(--safe-bottom\\)\\]';
@@ -26,7 +26,9 @@ let safeBottom = 34;
 const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
 
 beforeEach(() => {
+    VIEWPORT.width = 390;
     VIEWPORT.height = 664;
+    dockPx = 100;
     toolbarHeight = 54;
     toolbarLift = 12;
     vi.stubGlobal('matchMedia', (query: string) => ({
@@ -63,7 +65,7 @@ beforeEach(() => {
             return DOMRect.fromRect({ x: 0, y: top, width: VIEWPORT.width, height: toolbarHeight });
         }
         if (this.hasAttribute('data-dock')) {
-            return DOMRect.fromRect({ x: 0, y: VIEWPORT.height - DOCK_PX, width: VIEWPORT.width, height: DOCK_PX });
+            return DOMRect.fromRect({ x: 0, y: VIEWPORT.height - dockPx, width: VIEWPORT.width, height: dockPx });
         }
         return DOMRect.fromRect({ x: 0, y: 0, ...VIEWPORT });
     });
@@ -294,6 +296,65 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         deliver(viewport, toolbar);
 
         expect(scrollY()).toBeCloseTo(before, 3);
+    });
+
+    it('keeps the view where it is when the dock resizes in the same delivery as an inset growth', async () => {
+        safeBottom = 0;
+        render(
+            <>
+                <PdfViewport docId="doc-dock-resize-batched" />
+                <Dock />
+            </>,
+        );
+        await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));
+        const next = screen.getByRole('button', { name: 'Next page' });
+        for (let turns = 0; turns < 10 && !next.hasAttribute('disabled'); turns++) {
+            act(() => fireEvent.click(next));
+        }
+        expect(scrollY()).toBeCloseTo(1033.1633987, 3);
+        const { viewport, toolbar } = probeObservers();
+        const dock = observers.find(({ targets }) => targets.some((t) => t.hasAttribute('data-dock')))!.callback;
+
+        dockPx = 120;
+        safeBottom = 34;
+        deliver(dock, toolbar, viewport);
+
+        expect(scrollY()).toBeCloseTo(1033.1633987, 3);
+    });
+
+    for (const [from, to, size, expected] of [
+        [0, 34, { height: 500 }, 1015.1633987],
+        [34, 0, { height: 500 }, 1049.1633987],
+        [0, 34, { width: 420 }, 1035.7442148],
+        [34, 0, { width: 420 }, 1052.7712418],
+    ] as const) {
+        it(`keeps the reading centre when the viewport resizes to ${JSON.stringify(size)} between the inset ${from} → ${to} reports`, async () => {
+            safeBottom = from;
+            await mountAtEnd(`doc-resize-between-${from}-${to}-${JSON.stringify(size)}`);
+            const { viewport, toolbar } = probeObservers();
+
+            safeBottom = to;
+            deliver(viewport);
+            Object.assign(VIEWPORT, size);
+            act(() => window.dispatchEvent(new Event('resize')));
+            deliver(viewport, toolbar);
+
+            expect(scrollY()).toBeCloseTo(expected, 3);
+        });
+    }
+
+    it('leaves the view at the end when the width grows between the inset shrink reports', async () => {
+        safeBottom = 34;
+        await mountAtEnd('doc-width-between-shrink');
+        const { viewport, toolbar } = probeObservers();
+
+        safeBottom = 0;
+        deliver(viewport);
+        VIEWPORT.width = 420;
+        act(() => window.dispatchEvent(new Event('resize')));
+        deliver(viewport, toolbar);
+
+        expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
     });
 
     it('settles an inset shrink made just after leaving stand mode', async () => {
