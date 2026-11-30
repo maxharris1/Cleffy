@@ -27,7 +27,8 @@ const bottomDockHeight = () => height;
 
 const measured = (element: Element) => Math.round(element.getBoundingClientRect().height);
 
-export const liveBottomDockSizes = () => [...docks.keys()].map(measured).join(' ');
+export const liveBottomDocks = (): ReadonlyMap<Element, number> =>
+    new Map([...docks.keys()].map((element) => [element, measured(element)]));
 
 /** Whether every mounted dock is still the height it last published: false while a resize waits on its observer. */
 export const bottomDocksPublished = () => [...docks].every(([element, published]) => measured(element) === published);

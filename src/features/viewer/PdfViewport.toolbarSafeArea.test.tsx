@@ -98,6 +98,11 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+const nextFrame = () =>
+    act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+
 const Dock = () => <div ref={useBottomDock()} data-dock />;
 
 async function mountAtEnd(
@@ -112,6 +117,7 @@ async function mountAtEnd(
         act(() => fireEvent.click(next));
     }
     expect(screen.getByText(/^p\. \d+ \/ 3$/)).toHaveTextContent('p. 3 / 3');
+    await nextFrame();
     return mounted;
 }
 
@@ -132,12 +138,17 @@ function viewerObserver(): ResizeObserverCallback {
     return observers.find(({ targets }) => targets.includes(viewerProbe!))!.callback;
 }
 
-function deliver(...callbacks: ResizeObserverCallback[]) {
+function deliverNow(...callbacks: ResizeObserverCallback[]) {
     act(() => {
         for (const callback of callbacks) {
             callback([], {} as ResizeObserver);
         }
     });
+}
+
+async function deliver(...callbacks: ResizeObserverCallback[]) {
+    deliverNow(...callbacks);
+    await nextFrame();
 }
 
 function probeObservers(): { viewport: ResizeObserverCallback; toolbar: ResizeObserverCallback } {
@@ -149,12 +160,12 @@ function probeObservers(): { viewport: ResizeObserverCallback; toolbar: ResizeOb
     return { viewport: watching(viewerProbe!), toolbar: watching(toolbarProbe!) };
 }
 
-function changeInset(px: number, first: 'viewport' | 'toolbar') {
+async function changeInset(px: number, first: 'viewport' | 'toolbar') {
     const { viewport, toolbar } = probeObservers();
     safeBottom = px;
     const order = first === 'viewport' ? [viewport, toolbar] : [toolbar, viewport];
     for (const callback of order) {
-        act(() => callback([], {} as ResizeObserver));
+        await deliver(callback);
     }
 }
 
@@ -169,7 +180,7 @@ describe('PdfViewport with the annotation toolbar when only the bottom inset cha
             await mountAtEnd(`doc-inset-${first}`);
             expect(useViewerStore.getState().view.scrollY).toBeCloseTo(coldAt34, 1);
 
-            changeInset(0, first);
+            await changeInset(0, first);
             expect(useViewerStore.getState().view.scrollY).toBeCloseTo(coldAt0, 1);
             act(() => {
                 document
@@ -178,7 +189,7 @@ describe('PdfViewport with the annotation toolbar when only the bottom inset cha
             });
             expect(useViewerStore.getState().view.scrollY).toBeCloseTo(coldAt0, 1);
 
-            changeInset(34, first);
+            await changeInset(34, first);
             expect(useViewerStore.getState().view.scrollY).toBeCloseTo(coldAt34, 1);
             expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
         });
@@ -192,7 +203,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         const before = scrollY();
 
         safeBottom = 34;
-        deliver(viewerObserver());
+        await deliver(viewerObserver());
 
         expect(scrollY()).toBeCloseTo(before, 3);
     });
@@ -233,7 +244,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
 
         toolbarHeight = 67;
         toolbarLift = 15;
-        deliver(toolbar);
+        await deliver(toolbar);
 
         expect(scrollY()).toBeCloseTo(before, 3);
     });
@@ -247,11 +258,11 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
 
             toolbarHeight = 67;
             toolbarLift = 15;
-            deliver(toolbar);
+            await deliver(toolbar);
             expect(scrollY()).toBeCloseTo(before, 3);
             expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
 
-            changeInset(16, first);
+            await changeInset(16, first);
 
             expect(scrollY()).toBeCloseTo(before, 3);
         });
@@ -267,12 +278,12 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
 
             toolbarHeight = 60;
             safeBottom = 10;
-            deliver(...order);
+            await deliver(...order);
             expect(scrollY()).toBeCloseTo(before, 3);
             expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
 
             safeBottom = 26;
-            deliver(...order);
+            await deliver(...order);
 
             expect(scrollY()).toBeCloseTo(before, 3);
         });
@@ -285,7 +296,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         const { viewport, toolbar } = probeObservers();
 
         safeBottom = 0;
-        deliver(toolbar);
+        await deliver(toolbar);
         rerender(
             <>
                 <PdfViewport docId="doc-shrink-dock" />
@@ -293,7 +304,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
             </>,
         );
         expect(scrollY()).toBeCloseTo(before, 3);
-        deliver(viewport);
+        await deliver(viewport);
 
         expect(scrollY()).toBeCloseTo(before, 3);
     });
@@ -312,7 +323,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
                 <Dock />
             </>,
         );
-        deliver(viewport, toolbar);
+        await deliver(viewport, toolbar);
 
         expect(scrollY()).toBeCloseTo(before, 3);
     });
@@ -351,6 +362,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
             for (let turns = 0; turns < 10 && !next.hasAttribute('disabled'); turns++) {
                 act(() => fireEvent.click(next));
             }
+            await nextFrame();
             expect(scrollY()).toBeCloseTo(1033.1633987, 3);
             const { viewport, toolbar } = probeObservers();
             const dock = observers.find(({ targets }) => targets.some((t) => t.hasAttribute('data-dock')))!.callback;
@@ -358,7 +370,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
 
             dockPx = 120;
             safeBottom = 34;
-            deliver(...order.map((name) => callbacks[name]));
+            await deliver(...order.map((name) => callbacks[name]));
 
             expect(scrollY()).toBeCloseTo(1033.1633987, 3);
         });
@@ -376,10 +388,10 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
             const { viewport, toolbar } = probeObservers();
 
             safeBottom = to;
-            deliver(viewport);
+            await deliver(viewport);
             Object.assign(VIEWPORT, size);
             act(() => window.dispatchEvent(new Event('resize')));
-            deliver(viewport, toolbar);
+            await deliver(viewport, toolbar);
 
             expect(scrollY()).toBeCloseTo(expected, 3);
         });
@@ -391,27 +403,35 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         const { viewport, toolbar } = probeObservers();
 
         safeBottom = 0;
-        deliver(viewport);
+        await deliver(viewport);
         VIEWPORT.width = 420;
         act(() => window.dispatchEvent(new Event('resize')));
-        deliver(viewport, toolbar);
+        await deliver(viewport, toolbar);
 
         expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
     });
 
-    async function mountWithDocksAtEnd(docId: string, card: boolean): Promise<void> {
-        render(
-            <MemoryRouter>
-                <PdfViewport docId={docId} />
-                {card && <DemoValueCard signUpTo="/signup" onSignUp={() => {}} onDismiss={() => {}} />}
-                <SignedOutInkNotice />
-            </MemoryRouter>,
-        );
+    const docks = (docId: string, card: boolean, notice: string | null) => (
+        <MemoryRouter>
+            <PdfViewport docId={docId} />
+            {card && <DemoValueCard signUpTo="/signup" onSignUp={() => {}} onDismiss={() => {}} />}
+            {notice !== null && <SignedOutInkNotice key={notice} />}
+        </MemoryRouter>
+    );
+
+    async function mountWithDocksAtEnd(
+        docId: string,
+        card: boolean,
+        notice: string | null = 'notice',
+    ): Promise<ReturnType<typeof render>> {
+        const mounted = render(docks(docId, card, notice));
         await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));
         const next = screen.getByRole('button', { name: 'Next page' });
         for (let turns = 0; turns < 10 && !next.hasAttribute('disabled'); turns++) {
             act(() => fireEvent.click(next));
         }
+        await nextFrame();
+        return mounted;
     }
 
     function dockObserver(selector: string): ResizeObserverCallback {
@@ -432,7 +452,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
 
             noticePx = 84;
             safeBottom = 34;
-            deliver(...order.map((name) => callbacks[name]));
+            await deliver(...order.map((name) => callbacks[name]));
 
             expect(scrollY()).toBeCloseTo(1178.1633987, 3);
             expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
@@ -453,7 +473,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
             noticePx = 56;
             safeBottom = to;
             for (const name of order) {
-                deliver(callbacks[name]);
+                await deliver(callbacks[name]);
             }
 
             expect(scrollY()).toBeCloseTo(expected, 3);
@@ -469,11 +489,78 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
         safeBottom = 34;
         act(() => window.dispatchEvent(new Event('resize')));
         toolbarHeight = 42;
-        deliver(viewport, toolbar);
+        await deliver(viewport, toolbar);
 
         expect(scrollY()).toBeCloseTo(933.1633987, 3);
         expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
     });
+
+    it('keeps the view where it is when the toolbar shrinks after the inset growth reports in the same frame', async () => {
+        safeBottom = 0;
+        await mountAtEnd('doc-toolbar-shrink-same-frame');
+        expect(scrollY()).toBeCloseTo(933.1633987, 3);
+        const { viewport, toolbar } = probeObservers();
+
+        act(() => {
+            safeBottom = 34;
+            window.dispatchEvent(new Event('resize'));
+            viewport([], {} as ResizeObserver);
+            toolbarHeight = 42;
+            toolbar([], {} as ResizeObserver);
+        });
+        await nextFrame();
+
+        expect(scrollY()).toBeCloseTo(933.1633987, 3);
+        expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+    });
+
+    for (const [change, notice, after] of [
+        ['arrives', null, 'notice'],
+        ['goes', 'notice', null],
+        ['resizes', 'notice', 'notice'],
+    ] as const) {
+        it(`keeps the view where it is when a smaller dock ${change} after the inset growth reports, before the next frame`, async () => {
+            safeBottom = 0;
+            const docId = `doc-dock-${change}-same-frame`;
+            const { rerender } = await mountWithDocksAtEnd(docId, true, notice);
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            const { viewport, toolbar } = probeObservers();
+            const resized = notice === null ? null : dockObserver('.fixed[role="status"]');
+
+            safeBottom = 34;
+            deliverNow(toolbar, viewport);
+            if (resized) {
+                noticePx = 84;
+                deliverNow(resized);
+            }
+            rerender(docks(docId, true, after));
+            await nextFrame();
+
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+        });
+    }
+
+    for (const order of [
+        ['toolbar', 'viewport'],
+        ['viewport', 'toolbar'],
+    ] as const) {
+        it(`keeps the view where it is when a dock is replaced by one of the same height between the inset growth reports, ${order.join(' first, then ')}`, async () => {
+            safeBottom = 0;
+            const docId = `doc-dock-replaced-${order.join('-')}`;
+            const { rerender } = await mountWithDocksAtEnd(docId, true, 'first');
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            const callbacks = probeObservers();
+
+            safeBottom = 34;
+            deliverNow(callbacks[order[0]]);
+            rerender(docks(docId, true, 'second'));
+            await deliver(callbacks[order[1]]);
+
+            expect(scrollY()).toBeCloseTo(1178.1633987, 3);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+        });
+    }
 
     it('settles an inset shrink made just after leaving stand mode', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -485,7 +572,7 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
             act(() => useViewerStore.getState().setStandMode(true));
             act(() => useViewerStore.getState().setStandMode(false));
             safeBottom = 0;
-            deliver(viewerObserver());
+            await deliver(viewerObserver());
             act(() => vi.advanceTimersByTime(1100));
 
             expect(scrollY()).toBeCloseTo(coldAt0, 3);
@@ -497,20 +584,20 @@ describe('PdfViewport at the end of the score when other bottom edges change (as
 
 describe('PdfViewport with the annotation toolbar when the height and the inset change together at the end', () => {
     const orders = {
-        'window resize, then both observers': ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+        'window resize, then both observers': async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
             act(() => window.dispatchEvent(new Event('resize')));
-            deliver(viewport, toolbar);
+            await deliver(viewport, toolbar);
         },
-        'toolbar observer committed first': ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
-            deliver(toolbar);
-            deliver(viewport);
+        'toolbar observer committed first': async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+            await deliver(toolbar);
+            await deliver(viewport);
         },
-        'both observers in one commit': ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
-            deliver(toolbar, viewport);
+        'both observers in one commit': async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+            await deliver(toolbar, viewport);
         },
-        'viewport observer committed first': ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
-            deliver(viewport);
-            deliver(toolbar);
+        'viewport observer committed first': async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+            await deliver(viewport);
+            await deliver(toolbar);
         },
     };
     for (const [name, change] of Object.entries(orders)) {
@@ -522,7 +609,7 @@ describe('PdfViewport with the annotation toolbar when the height and the inset 
 
             VIEWPORT.height = 500;
             safeBottom = 0;
-            change(observed);
+            await change(observed);
 
             expect(scrollY()).toBeCloseTo(before + (664 - 500) / 2, 3);
         });
@@ -532,29 +619,29 @@ describe('PdfViewport with the annotation toolbar when the height and the inset 
 describe('PdfViewport with the annotation toolbar when the height and the inset grow together at the end', () => {
     const orders = {
         'window resize, then both observers': {
-            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+            change: async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
                 act(() => window.dispatchEvent(new Event('resize')));
-                deliver(viewport, toolbar);
+                await deliver(viewport, toolbar);
             },
             shift: -(700 - 664) / 2,
         },
         'toolbar observer committed first': {
-            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
-                deliver(toolbar);
-                deliver(viewport);
+            change: async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+                await deliver(toolbar);
+                await deliver(viewport);
             },
             shift: -(700 - 664) / 2,
         },
         'both observers in one commit': {
-            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
-                deliver(toolbar, viewport);
+            change: async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+                await deliver(toolbar, viewport);
             },
             shift: -(700 - 664) / 2,
         },
         'viewport observer committed first': {
-            change: ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
-                deliver(viewport);
-                deliver(toolbar);
+            change: async ({ viewport, toolbar }: ReturnType<typeof probeObservers>) => {
+                await deliver(viewport);
+                await deliver(toolbar);
             },
             shift: -(700 - 664),
         },
@@ -568,7 +655,7 @@ describe('PdfViewport with the annotation toolbar when the height and the inset 
 
             VIEWPORT.height = 700;
             safeBottom = 34;
-            change(observed);
+            await change(observed);
 
             expect(scrollY()).toBeCloseTo(before + shift, 3);
         });
