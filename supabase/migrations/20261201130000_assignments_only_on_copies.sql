@@ -9,14 +9,12 @@
 --    leaves its note and due date alone.
 --  * Assignments assign_score wrote onto an original after the #343 backfill
 --    ran are moved onto group copies by running that backfill again, under a
---    lock that holds off new assignments until the guard is on.
+--    lock that holds off new assignments until the guard is on. The lock, the
+--    backfill and the trigger share one do block: migrations run outside a
+--    transaction block, where a bare lock table is refused.
 --
 -- Rerunnable: the backfill skips scores it already moved, the function and
 -- trigger are replaced, the drop is if exists.
-
-lock table public.assignments in share row exclusive mode;
-
-select public.backfill_assignment_copies ();
 
 create or replace function public.assignments_only_on_copies () returns trigger language plpgsql security definer
 set search_path = public as $$
@@ -32,9 +30,15 @@ $$;
 
 revoke all on function public.assignments_only_on_copies () from public, anon, authenticated;
 
-drop trigger if exists assignments_only_on_copies on public.assignments;
-create trigger assignments_only_on_copies before insert or update of document_id on public.assignments
-for each row execute function public.assignments_only_on_copies ();
+do $$
+begin
+    lock table public.assignments in share row exclusive mode;
+    perform public.backfill_assignment_copies ();
+    drop trigger if exists assignments_only_on_copies on public.assignments;
+    create trigger assignments_only_on_copies before insert or update of document_id on public.assignments
+    for each row execute function public.assignments_only_on_copies ();
+end;
+$$;
 
 create or replace function public.set_assignment_access (p_document uuid, p_student uuid, p_access text) returns void language plpgsql security definer
 set search_path = public as $$
