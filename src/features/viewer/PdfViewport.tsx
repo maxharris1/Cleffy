@@ -573,27 +573,29 @@ export const PdfViewport = ({
             moved: false,
         };
         edgesDecisionRef.current ??= requestAnimationFrame(decideEdges);
+        return edgesFrameRef.current;
     }, [decideEdges]);
-    // The reader moving the view before the inset starts changing doesn't
-    // count; any move after that does, even one that comes back.
     useEffect(
         () =>
             useViewerStore.subscribe(({ view: v }, { view: prev }) => {
                 const frame = edgesFrameRef.current;
+                const settled = settledEdgesRef.current;
                 const el = containerRef.current;
                 if (
-                    !frame ||
-                    frame.moved ||
+                    (!frame && !settled) ||
+                    frame?.moved ||
                     !el ||
                     (v.scale === prev.scale && v.scrollX === prev.scrollX && v.scrollY === prev.scrollY)
                 ) {
                     return;
                 }
-                const settled = settledEdgesRef.current;
                 const live = liveEdgeGeometry(el, safeBottomProbeRef.current, toolbarEdgesRef.current.bottom);
-                frame.moved = !settled || !live || !sameEdges(settled, live);
+                const readerMovedWhileEdgesChange = !settled || !live || !sameEdges(settled, live);
+                if (readerMovedWhileEdgesChange) {
+                    edgesMoving().moved = true;
+                }
             }),
-        [],
+        [edgesMoving],
     );
     useEffect(
         () => () => {

@@ -317,6 +317,83 @@ describe('PdfViewport with the annotation toolbar when only the bottom inset cha
         expect(scrollY()).toBeCloseTo(atEnd, 6);
         expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
     });
+
+    const deliverInOrder = async (first: 'viewport' | 'toolbar', observed: ReturnType<typeof probeObservers>) => {
+        const order =
+            first === 'viewport' ? [observed.viewport, observed.toolbar] : [observed.toolbar, observed.viewport];
+        for (const callback of order) {
+            await deliver(callback);
+        }
+    };
+
+    for (const first of ['viewport', 'toolbar'] as const) {
+        it(`leaves the view where the reader wheels it away and back after the inset grows, before either report, ${first} observer first`, async () => {
+            safeBottom = 0;
+            await mountAtEnd(`doc-wheel-before-reports-${first}`);
+            const atEnd = scrollY();
+            const observed = probeObservers();
+            safeBottom = 34;
+            const viewerProbe = [...document.querySelectorAll<HTMLElement>(PROBE)].find(
+                (probe) => !probe.closest('[data-ui-overlay]'),
+            );
+            expect(viewerProbe!.offsetHeight).toBe(34);
+
+            wheelBy(-12);
+            expect(scrollY()).toBeCloseTo(atEnd - 12, 6);
+            wheelBy(12);
+            expect(scrollY()).toBeCloseTo(atEnd, 6);
+            await deliverInOrder(first, observed);
+
+            expect(scrollY()).toBeCloseTo(atEnd, 6);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+        });
+
+        it(`leaves the view where one wheel brings it back to the old end after the inset grows, before either report, ${first} observer first`, async () => {
+            safeBottom = 0;
+            await mountAtEnd(`doc-one-wheel-before-reports-${first}`);
+            const atEnd = scrollY();
+            const observed = probeObservers();
+            wheelBy(-12);
+            await nextFrame();
+            safeBottom = 34;
+
+            wheelBy(12);
+            expect(scrollY()).toBeCloseTo(atEnd, 6);
+            await deliverInOrder(first, observed);
+
+            expect(scrollY()).toBeCloseTo(atEnd, 6);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+        });
+
+        it(`lands where a cold mount at 34 does when a wheel clamps at the end after the inset grows, before either report, ${first} observer first`, async () => {
+            const cold = await coldScrollY(34);
+            safeBottom = 0;
+            await mountAtEnd(`doc-clamped-before-reports-${first}`);
+            const observed = probeObservers();
+            safeBottom = 34;
+
+            wheelBy(1);
+            await deliverInOrder(first, observed);
+
+            expect(scrollY()).toBeCloseTo(cold, 6);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+        });
+
+        it(`lands where a cold mount at 34 does when the reader wheels away and back before the inset grows, ${first} observer first`, async () => {
+            const cold = await coldScrollY(34);
+            safeBottom = 0;
+            await mountAtEnd(`doc-wheels-before-growth-${first}`);
+            const observed = probeObservers();
+            wheelBy(-12);
+            wheelBy(12);
+            safeBottom = 34;
+
+            await deliverInOrder(first, observed);
+
+            expect(scrollY()).toBeCloseTo(cold, 6);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+        });
+    }
 });
 
 describe('PdfViewport at the end of the score when other bottom edges change (as #229 leaves them)', () => {
