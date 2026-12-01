@@ -455,9 +455,9 @@ select pg_temp.refused (
 
 select pg_temp.refused (
     'no assigning their score to their own roster student',
-    $q$select public.assign_score ('d1700000-0000-4000-8000-0000000000d6', 'd1700000-0000-4000-8000-0000000000e6')$q$,
+    $q$select public.assign_copies ('d1700000-0000-4000-8000-0000000000d6', array['d1700000-0000-4000-8000-0000000000e6']::uuid[])$q$,
     '42501',
-    'this Academy seat is read-only'
+    'this account cannot assign scores'
 );
 
 select pg_temp.refused (
