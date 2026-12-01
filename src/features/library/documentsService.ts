@@ -841,19 +841,19 @@ export interface CacheStamp {
 
 /**
  * Bytes of `doc`'s current revision already on this device — the warm
- * open's, or the cache row's — with the row's archive flag and role brought
- * up to date. `cached` is the row's metadata, for the caller's fallbacks.
- * Only a current copy's bytes are read: the metadata says whether it is one.
+ * open's, or the cache row's — labelled with the row they came from, and the
+ * cache row's archive flag and role brought up to date. Only a current copy's bytes are
+ * read: the metadata says whether it is one.
  */
 const currentLocalBytes = async (
     doc: DocumentRow,
     preloaded: PreloadedBytes | undefined,
     role: MemberRole | undefined,
-): Promise<{ bytes: ArrayBuffer | null; cached: CachedPdfMeta | null }> => {
+): Promise<{ doc: DocumentRow; bytes: ArrayBuffer } | null> => {
     const wantRev = doc.content_rev ?? 0;
     // Refresh the archive flag from the row we were handed, same as fetchMyRole
     // does for the role — an offline open must know the score is read-only.
-    const refresh = async (cached: CachedPdfMeta | null): Promise<void> => {
+    const refresh = async (cached: Pick<CachedPdfMeta, 'archivedAt' | 'myRole'> | null): Promise<void> => {
         if (cached && (cached.archivedAt !== doc.archived_at || (role && cached.myRole !== role))) {
             await updateCachedPdfMeta(doc.id, { archivedAt: doc.archived_at, myRole: role ?? cached.myRole });
         }
@@ -864,22 +864,32 @@ const currentLocalBytes = async (
         if (preloaded.archivedAt !== doc.archived_at || role) {
             await refresh(await getCachedPdfMeta(doc.id));
         }
-        return { bytes: preloaded.bytes, cached: null };
+        return { doc: { ...doc, content_rev: preloaded.contentRev }, bytes: preloaded.bytes };
     }
-    const cached = await getCachedPdfMeta(doc.id);
-    if (cached && (cached.contentRev ?? 0) >= wantRev && readFromSamePath(cached, doc)) {
-        const row = await getCachedPdf(doc.id);
-        if (row) {
-            await refresh(cached);
-            return { bytes: await readCachedPdfBytes(row.bytes), cached };
-        }
-        // The metadata outlived its bytes (a delete that half failed).
-        return { bytes: null, cached: null };
+    const meta = await getCachedPdfMeta(doc.id);
+    if (!meta || !isCurrentFor(meta, doc)) {
+        return null;
     }
-    return { bytes: null, cached };
+    const row = await getCachedPdf(doc.id);
+    if (!row || !isCurrentFor(row, doc)) {
+        return null;
+    }
+    await refresh(row);
+    return { doc: cachedRow(doc, row), bytes: await readCachedPdfBytes(row.bytes) };
 };
 
-const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
+type CachedFile = Pick<CachedPdfMeta, 'contentRev' | 'storagePath'>;
+
+const isCurrentFor = (cached: CachedFile, doc: DocumentRow): boolean =>
+    (cached.contentRev ?? 0) >= (doc.content_rev ?? 0) && readFromSamePath(cached, doc);
+
+const cachedRow = (doc: DocumentRow, cached: CachedFile): DocumentRow => ({
+    ...doc,
+    content_rev: cached.contentRev ?? 0,
+    storage_path: cached.storagePath ?? doc.storage_path,
+});
+
+const readFromSamePath = (cached: CachedFile, doc: DocumentRow): boolean =>
     cached.storagePath === undefined || cached.storagePath === doc.storage_path;
 
 /** The shared IMSLP cache: content-addressed, and storage refuses to update or delete it. */
@@ -920,18 +930,9 @@ const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => 
 const rowForBytes = async (doc: DocumentRow): Promise<DocumentRow | null> =>
     (await currentCopyRow(doc)) ?? (readsMutableSharedPdf(doc) ? null : doc);
 
-const cachedRevision = async (
-    doc: DocumentRow,
-    cached: CachedPdfMeta | null,
-): Promise<{ doc: DocumentRow; bytes: ArrayBuffer } | null> => {
-    const row = cached ? await getCachedPdf(cached.docId) : null;
-    if (!cached || !row) {
-        return null;
-    }
-    return {
-        doc: { ...doc, content_rev: cached.contentRev ?? 0, storage_path: cached.storagePath ?? doc.storage_path },
-        bytes: await readCachedPdfBytes(row.bytes),
-    };
+const cachedRevision = async (doc: DocumentRow): Promise<{ doc: DocumentRow; bytes: ArrayBuffer } | null> => {
+    const row = await getCachedPdf(doc.id);
+    return row && { doc: cachedRow(doc, row), bytes: await readCachedPdfBytes(row.bytes) };
 };
 
 const movedCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
@@ -1010,9 +1011,10 @@ type LoadBytesOptions = CacheStamp & {
 /**
  * A copy on a shared PDF whose row moved reads the moved row's bytes, even
  * with an older revision on this device. A row lookup that fails leaves the
- * local bytes to open.
+ * local bytes to open. The returned row describes the bytes: a stale cached
+ * fallback carries its own revision and file, not the one asked for.
  */
-const loadRowBytes = async (
+export const loadDocumentFile = async (
     doc: DocumentRow,
     options: LoadBytesOptions,
 ): Promise<{ doc: DocumentRow; bytes: ArrayBuffer }> => {
@@ -1020,13 +1022,12 @@ const loadRowBytes = async (
     const role = options.role ?? undefined;
     const movedFirst = await movedCopyRow(doc);
     if (movedFirst) {
-        return loadRowBytes(movedFirst, options);
+        return loadDocumentFile(movedFirst, options);
     }
     const local = await currentLocalBytes(doc, preloaded, role);
-    if (local.bytes) {
-        return { doc, bytes: local.bytes };
+    if (local) {
+        return local;
     }
-    const { cached } = local;
     let bytes: ArrayBuffer;
     if (onProgress) {
         try {
@@ -1034,10 +1035,10 @@ const loadRowBytes = async (
         } catch (err) {
             const moved = await movedCopyRow(doc);
             if (moved) {
-                return loadRowBytes(moved, options);
+                return loadDocumentFile(moved, options);
             }
             // Same rule as below: a stale copy beats no score at all.
-            const stale = await cachedRevision(doc, cached);
+            const stale = await cachedRevision(doc);
             if (stale) {
                 return stale;
             }
@@ -1048,10 +1049,10 @@ const loadRowBytes = async (
         if (error || !data) {
             const moved = await movedCopyRow(doc);
             if (moved) {
-                return loadRowBytes(moved, options);
+                return loadDocumentFile(moved, options);
             }
             // Offline with a stale cache beats no score at all.
-            const stale = await cachedRevision(doc, cached);
+            const stale = await cachedRevision(doc);
             if (stale) {
                 return stale;
             }
@@ -1061,14 +1062,14 @@ const loadRowBytes = async (
     }
     const current = await rowForBytes(doc);
     if (current === null) {
-        const stale = await cachedRevision(doc, cached);
+        const stale = await cachedRevision(doc);
         if (stale) {
             return stale;
         }
         throw new Error('Could not confirm which file this copy reads');
     }
     if (current !== doc) {
-        return loadRowBytes(current, options);
+        return loadDocumentFile(current, options);
     }
     onDownloadPhase?.('downloaded');
     await storeDocumentBytes(doc, bytes, { userId, role });
@@ -1077,7 +1078,7 @@ const loadRowBytes = async (
 };
 
 export const loadDocumentBytes = async (doc: DocumentRow, options: LoadBytesOptions = {}): Promise<ArrayBuffer> =>
-    (await loadRowBytes(doc, options)).bytes;
+    (await loadDocumentFile(doc, options)).bytes;
 
 /**
  * How long a streamed score's signed URL is good for. The stream and its
@@ -1135,11 +1136,11 @@ export const loadDocumentSource = async (
         return loadDocumentSource(moved, stamp);
     }
     const local = await currentLocalBytes(doc, options.preloaded, options.role ?? undefined);
-    if (local.bytes) {
-        return { doc, bytes: local.bytes };
+    if (local) {
+        return local;
     }
     if (readsMutableSharedPdf(doc)) {
-        return loadRowBytes(doc, stamp);
+        return loadDocumentFile(doc, stamp);
     }
     const prefetched =
         options.prefetch && options.prefetch.path === doc.storage_path ? await options.prefetch.url : null;
@@ -1147,7 +1148,7 @@ export const loadDocumentSource = async (
     if (url) {
         return { doc, url };
     }
-    return loadRowBytes(doc, stamp);
+    return loadDocumentFile(doc, stamp);
 };
 
 /** Object name (within `{docId}/`) that preserves the pre-import original. */

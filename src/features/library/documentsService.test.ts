@@ -1358,6 +1358,7 @@ describe('reading a copy whose original was replaced', () => {
                 row: { storage_path: imslpPath, content_rev: 0 },
                 rowLookupFails: false,
                 storageFails: false,
+                onDownload: (): Promise<void> | void => undefined,
                 files,
             };
             const storageDown = { data: null, error: { message: 'Failed to fetch' } };
@@ -1383,15 +1384,14 @@ describe('reading a copy whose original was replaced', () => {
                             files.set(path, 'backup');
                             return Promise.resolve({ error: null });
                         },
-                        download: (path: string) => {
+                        download: async (path: string) => {
+                            await server.onDownload();
                             const file = files.get(path);
-                            return Promise.resolve(
-                                server.storageFails
-                                    ? storageDown
-                                    : file === undefined
-                                      ? { data: null, error: { message: 'Object not found' } }
-                                      : { data: new Blob([file]), error: null },
-                            );
+                            return server.storageFails
+                                ? storageDown
+                                : file === undefined
+                                  ? { data: null, error: { message: 'Object not found' } }
+                                  : { data: new Blob([file]), error: null };
                         },
                         createSignedUrl: (path: string) =>
                             Promise.resolve(
@@ -1533,6 +1533,34 @@ describe('reading a copy whose original was replaced', () => {
                 fallback: { bytes: 'old IMSLP', path: imslpPath, rev: 0 },
                 recovered: 'new private',
             });
+        });
+
+        it('reports the revision that supplied fallback bytes another open cached during the download', async () => {
+            const server = assignedImslpCopy();
+            await cacheDocumentBytes(assigned, encode('old IMSLP').buffer as ArrayBuffer, stamp);
+            const privatePath = `${assigned.id}/original.pdf`;
+            const moved = { ...assigned, storage_path: privatePath, content_rev: 1 };
+            server.row = { storage_path: privatePath, content_rev: 1 };
+            server.storageFails = true;
+            let started!: () => void;
+            const downloadStarted = new Promise<void>((resolve) => (started = resolve));
+            let release!: () => void;
+            server.onDownload = () => {
+                started();
+                return new Promise<void>((resolve) => (release = resolve));
+            };
+
+            const opening = loadDocumentSource(moved, stamp);
+            await downloadStarted;
+            await cacheDocumentBytes(moved, encode('private-r1').buffer as ArrayBuffer, stamp);
+            release();
+            const opened = await opening;
+
+            expect({
+                openedBytes: opened.bytes && text(opened.bytes),
+                path: opened.doc.storage_path,
+                revision: opened.doc.content_rev,
+            }).toEqual({ openedBytes: 'private-r1', path: privatePath, revision: 1 });
         });
     });
 });
