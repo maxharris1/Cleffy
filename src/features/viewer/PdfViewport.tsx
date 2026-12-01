@@ -530,42 +530,57 @@ export const PdfViewport = ({
     const settledEdgesRef = useRef<EdgeGeometry | null>(null);
     const edgesFrameRef = useRef<{ edges: ObscuredEdges; size: ViewportSize; moved: boolean } | null>(null);
     const edgesDecisionRef = useRef<number | null>(null);
-    const decideEdges = useCallback(() => {
-        edgesDecisionRef.current = null;
-        const el = containerRef.current;
-        const frame = edgesFrameRef.current;
-        if (!el || !frame) {
-            return;
-        }
-        const live = liveEdgeGeometry(el, safeBottomProbeRef.current, toolbarEdgesRef.current.bottom);
-        const size = viewportSizeRef.current;
-        if (!live || live.inset !== safeBottomRef.current || live.width !== size.width || live.height !== size.height) {
-            return;
-        }
-        const settled = settledEdgesRef.current;
-        settledEdgesRef.current = live;
-        edgesFrameRef.current = null;
-        const { view: v, setView } = useViewerStore.getState();
-        if (
-            !settled ||
-            !onlyInsetMoved(settled, live) ||
-            frame.moved ||
-            !didFitRef.current ||
-            size.width === 0 ||
-            size.height === 0 ||
-            standModeRef.current ||
-            standReturnRef.current ||
-            gestureRef.current?.pointerActive
-        ) {
-            return;
-        }
-        const end = (width: number, height: number, edges: ObscuredEdges) =>
-            clampScroll({ ...v, scrollY: Infinity }, layoutRef.current, width, height, edges);
-        if (Math.abs(v.scrollY - end(frame.size.width, frame.size.height, frame.edges).scrollY) < 0.5) {
-            cancelSettleGlide();
-            setView(end(size.width, size.height, obscuredRef.current));
-        }
-    }, [cancelSettleGlide]);
+    const decideEdges = useCallback(
+        function decide() {
+            edgesDecisionRef.current = null;
+            const el = containerRef.current;
+            const frame = edgesFrameRef.current;
+            if (!el || !frame) {
+                return;
+            }
+            const live = liveEdgeGeometry(el, safeBottomProbeRef.current, toolbarEdgesRef.current.bottom);
+            const settled = settledEdgesRef.current;
+            if (live && settled && sameEdges(settled, live)) {
+                edgesFrameRef.current = null;
+                return;
+            }
+            const size = viewportSizeRef.current;
+            if (
+                !live ||
+                live.inset !== safeBottomRef.current ||
+                live.width !== size.width ||
+                live.height !== size.height
+            ) {
+                // A size equal to the last one reported is never reported again,
+                // so the frame is checked again rather than left for an observer.
+                edgesDecisionRef.current = requestAnimationFrame(decide);
+                return;
+            }
+            settledEdgesRef.current = live;
+            edgesFrameRef.current = null;
+            const { view: v, setView } = useViewerStore.getState();
+            if (
+                !settled ||
+                !onlyInsetMoved(settled, live) ||
+                frame.moved ||
+                !didFitRef.current ||
+                size.width === 0 ||
+                size.height === 0 ||
+                standModeRef.current ||
+                standReturnRef.current ||
+                gestureRef.current?.pointerActive
+            ) {
+                return;
+            }
+            const end = (width: number, height: number, edges: ObscuredEdges) =>
+                clampScroll({ ...v, scrollY: Infinity }, layoutRef.current, width, height, edges);
+            if (Math.abs(v.scrollY - end(frame.size.width, frame.size.height, frame.edges).scrollY) < 0.5) {
+                cancelSettleGlide();
+                setView(end(size.width, size.height, obscuredRef.current));
+            }
+        },
+        [cancelSettleGlide],
+    );
     const edgesMoving = useCallback(() => {
         edgesFrameRef.current ??= {
             edges: obscuredRef.current,

@@ -393,6 +393,30 @@ describe('PdfViewport with the annotation toolbar when only the bottom inset cha
             expect(scrollY()).toBeCloseTo(cold, 6);
             expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
         });
+
+        it(`lands where a cold mount at 34 does after a reader moved during an inset change that reverted unreported, ${first} observer first`, async () => {
+            const cold = await coldScrollY(34);
+            safeBottom = 0;
+            await mountAtEnd(`doc-reverted-before-reports-${first}`);
+            const atEnd = scrollY();
+            wheelBy(-12);
+            await nextFrame();
+            safeBottom = 8;
+            wheelBy(12);
+            expect(scrollY()).toBeCloseTo(atEnd, 6);
+            requestAnimationFrame(() => {
+                safeBottom = 0;
+            });
+            await nextFrame();
+            await nextFrame();
+            await nextFrame();
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+
+            await changeInset(34, first);
+
+            expect(scrollY()).toBeCloseTo(cold, 6);
+            expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+        });
     }
 });
 
