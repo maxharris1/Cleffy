@@ -1336,6 +1336,132 @@ describe('reading a copy whose original was replaced', () => {
 
         expect(await getCachedPdf(heldCopy.id)).toBeNull();
     });
+
+    describe('an assigned IMSLP copy whose assignment moved onto its own newer PDF', () => {
+        const imslpPath = `00000000-0000-0000-0000-000000000000/${'b'.repeat(64)}.pdf`;
+        const assigned = doc({ id: 'copy-imslp', storage_path: imslpPath, copy_kind: 'student' });
+        const stamp = { userId: 'user-1', role: 'owner' } as const;
+        const encode = (value: string) => new TextEncoder().encode(value);
+        const cachedCopy = async () => {
+            const cached = await getCachedPdf(assigned.id);
+            return cached && { bytes: text(await readCachedPdfBytes(cached.bytes)), rev: cached.contentRev };
+        };
+
+        const assignedImslpCopy = () => {
+            const files = new Map([[imslpPath, 'imslp']]);
+            const server = { row: { storage_path: imslpPath, content_rev: 0 }, rowLookupFails: false, files };
+            const rows = {
+                select: () => rows,
+                eq: () => rows,
+                order: () => rows,
+                gt: () => rows,
+                limit: () => Promise.resolve({ data: [], error: null }),
+                maybeSingle: () =>
+                    Promise.resolve(
+                        server.rowLookupFails
+                            ? { data: null, error: { message: 'Failed to fetch' } }
+                            : { data: { ...server.row }, error: null },
+                    ),
+                upsert: () => Promise.resolve({ error: null }),
+            };
+            vi.mocked(getSupabase).mockReturnValue({
+                from: () => rows,
+                storage: {
+                    from: () => ({
+                        upload: (path: string) => {
+                            files.set(path, 'backup');
+                            return Promise.resolve({ error: null });
+                        },
+                        download: (path: string) => {
+                            const file = files.get(path);
+                            return Promise.resolve(
+                                file === undefined
+                                    ? { data: null, error: { message: 'Object not found' } }
+                                    : { data: new Blob([file]), error: null },
+                            );
+                        },
+                        createSignedUrl: (path: string) =>
+                            Promise.resolve({ data: { signedUrl: `signed:${path}` }, error: null }),
+                    }),
+                },
+                rpc: () => {
+                    server.row = { storage_path: `${assigned.id}/original.pdf`, content_rev: 1 };
+                    return thenable(
+                        { data: null, error: null },
+                        { single: () => Promise.resolve({ data: { ...assigned, ...server.row }, error: null }) },
+                    );
+                },
+            } as never);
+            vi.mocked(uploadPdfToStorage).mockImplementation(async (path: string, file: Blob) => {
+                files.set(path, await file.text());
+            });
+            return server;
+        };
+
+        const cleanTheCopy = () => replaceDocumentPdf(assigned, encode('imslp').buffer, encode('student-cleaned'));
+
+        it.each([
+            ['completed', false],
+            ['completed', true],
+            ['abandoned', false],
+            ['abandoned', true],
+        ] as const)(
+            'preserves the current offline PDF after its older IMSLP download is %s (copy row lookup fails: %s)',
+            async (end, rowLookupFails) => {
+                const server = assignedImslpCopy();
+                let finish: (bytes: ArrayBuffer) => void = () => undefined;
+                const complete = new Promise<ArrayBuffer>((resolve) => {
+                    finish = resolve;
+                });
+                if (end === 'abandoned') {
+                    cacheStreamedDocument(assigned, { complete, abort: vi.fn() }, stamp);
+                }
+
+                const current = await cleanTheCopy();
+                const before = await cachedCopy();
+                server.rowLookupFails = rowLookupFails;
+                if (end === 'completed') {
+                    await cacheDocumentBytes(assigned, encode('imslp').buffer as ArrayBuffer, stamp);
+                } else {
+                    finish(encode('imslp').buffer as ArrayBuffer);
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                }
+
+                expect({ current: current.content_rev, before, after: await cachedCopy() }).toEqual({
+                    current: 1,
+                    before: { bytes: 'student-cleaned', rev: 1 },
+                    after: { bytes: 'student-cleaned', rev: 1 },
+                });
+            },
+        );
+
+        it.each([true, false])(
+            'reads the newer private PDF through a held IMSLP row (old IMSLP object readable: %s)',
+            async (imslpReadable) => {
+                const server = assignedImslpCopy();
+                await cleanTheCopy();
+                memCache.delete(assigned.id);
+                if (!imslpReadable) {
+                    server.files.delete(imslpPath);
+                }
+
+                const source = await loadDocumentSource(assigned, stamp);
+                const read = text(await loadDocumentBytes(assigned, stamp));
+
+                expect({
+                    opened: source.bytes
+                        ? text(source.bytes)
+                        : server.files.get(String(source.url).replace(/^signed:/, '')),
+                    read,
+                    cached: await cachedCopy(),
+                }).toEqual({
+                    opened: 'student-cleaned',
+                    read: 'student-cleaned',
+                    cached: { bytes: 'student-cleaned', rev: 1 },
+                });
+            },
+        );
+    });
 });
 
 describe('deleteDocument', () => {

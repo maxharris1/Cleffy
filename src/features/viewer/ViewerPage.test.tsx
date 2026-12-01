@@ -277,9 +277,8 @@ const pdfOfPages = async (pages: number): Promise<ArrayBuffer> => {
     return (await pdf.save()).slice().buffer;
 };
 
-const copyOnSharedPdf = async () => {
+const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
     const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
-    const sharedPath = 'original-doc/original.pdf';
     const ownPath = `${DOC_ID}/original.pdf`;
     const preserved = await pdfOfPages(2);
     const replacement = await pdfOfPages(3);
@@ -290,6 +289,10 @@ const copyOnSharedPdf = async () => {
         replaceOriginalAndRepointCopy: () => {
             files.set(ownPath, preserved);
             files.set(sharedPath, replacement);
+            row = { storage_path: ownPath, content_rev: 1 };
+        },
+        moveCopyOntoNewerOwnPdf: () => {
+            files.set(ownPath, replacement);
             row = { storage_path: ownPath, content_rev: 1 };
         },
         fetch: (url: string) => files.get(url.replace(/^signed:/, ''))!.slice(0),
@@ -922,6 +925,53 @@ describe('CloudViewer stored role and reconnects', () => {
         await waitFor(() => expect(pdfProps.current?.data).not.toHaveProperty('url'));
 
         expect(await server.pageCountHandedToViewer()).toBe(2);
+    });
+
+    it('reopens offline on the copy’s newer own PDF after leaving an old immutable IMSLP stream mid-download', async () => {
+        const server = await copyOnSharedPdf(`00000000-0000-0000-0000-000000000000/${'c'.repeat(64)}.pdf`);
+        const onLine = vi.spyOn(navigator, 'onLine', 'get');
+
+        const first = renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('url'));
+        const old = pdfProps.current!;
+        first.unmount();
+        const oldDownload = deferred<ArrayBuffer>();
+        if ('url' in old.data) {
+            old.onStreamAbandoned!(old.data, { complete: oldDownload.promise, abort: vi.fn() });
+        }
+
+        server.moveCopyOntoNewerOwnPdf();
+        pdfProps.current = null;
+        const second = renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('url'));
+        const current = pdfProps.current!;
+        const stream = current.data;
+        if ('url' in stream) {
+            act(() => current.onStreamComplete!(stream, server.fetch(stream.url)));
+        }
+        await waitFor(async () => expect((await getDb().pdfMeta.get(DOC_ID))?.contentRev).toBe(1));
+        second.unmount();
+
+        if ('url' in old.data) {
+            oldDownload.resolve(server.fetch(old.data.url));
+        }
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+
+        pdfProps.current = null;
+        onLine.mockReturnValue(false);
+        fetchDocument.mockRejectedValue(new TypeError('Failed to fetch'));
+        fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+        renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).not.toHaveProperty('url'));
+        const offline = await getDb().pdfMeta.get(DOC_ID);
+
+        expect({
+            pages: await server.pageCountHandedToViewer(),
+            rev: offline?.contentRev,
+            path: offline?.storagePath,
+        }).toEqual({ pages: 3, rev: 1, path: `${DOC_ID}/original.pdf` });
     });
 
     it('keeps a stream left mid-download stamped with the file it reads after a reconnect moved the row', async () => {
