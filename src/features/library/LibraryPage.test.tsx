@@ -1983,6 +1983,12 @@ describe('LibraryPage student copies', () => {
         expect(fetchDocumentsByIds).toHaveBeenCalledWith(expect.arrayContaining(['c-leo-1', 'c-leo-2', 'c-group']));
     });
 
+    it('names a group copy from the picked student’s side', async () => {
+        renderLibrary('/library?copies=s-chloe');
+        expect(await screen.findByText('Chloe + Leo')).toBeInTheDocument();
+        expect(screen.queryByText('Leo + Chloe')).not.toBeInTheDocument();
+    });
+
     it('switches to a student’s copies and keeps the student in the URL', async () => {
         const user = userEvent.setup();
         renderLibrary();

@@ -553,8 +553,26 @@ export const LibraryPage = () => {
     const listDocs = copiesMode ? copyDocs : documents;
     // A student's copies arrive whole, so nothing about them is left to the server.
     const listHasMore = copiesMode ? false : hasMore;
-    const copyOf = (docId: string): ScoreCopy | undefined =>
-        copiesMode ? readyBook?.index.byCopy.get(docId) : undefined;
+    // A group copy is named from the picked student's side: "Leo + Chloe" on Leo's shelf.
+    const studentCopies = useMemo(
+        () =>
+            new Map(
+                (copiesStudentId === null ? [] : (readyBook?.index.byStudent.get(copiesStudentId) ?? [])).map(
+                    (copy) => [
+                        copy.id,
+                        {
+                            ...copy,
+                            members: [...copy.members].sort(
+                                (a, b) =>
+                                    Number(b.rosterId === copiesStudentId) - Number(a.rosterId === copiesStudentId),
+                            ),
+                        },
+                    ],
+                ),
+            ),
+        [readyBook, copiesStudentId],
+    );
+    const copyOf = (docId: string): ScoreCopy | undefined => (copiesMode ? studentCopies.get(docId) : undefined);
 
     const changeMode = (mode: LibraryMode) => {
         if (mode === 'copies') {
@@ -1271,7 +1289,7 @@ export const LibraryPage = () => {
                                 </div>
                             </div>
                             <div className="flex items-center gap-3.5 max-sm:justify-between">
-                                <p className="text-sm tabular-nums text-ink-muted" aria-live="polite">
+                                <p className="text-sm whitespace-nowrap tabular-nums text-ink-muted" aria-live="polite">
                                     {countLabel}
                                 </p>
                                 <ViewToggle view={view} onChange={changeView} />
