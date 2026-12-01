@@ -1354,7 +1354,13 @@ describe('reading a copy whose original was replaced', () => {
 
         const assignedImslpCopy = () => {
             const files = new Map([[imslpPath, 'imslp']]);
-            const server = { row: { storage_path: imslpPath, content_rev: 0 }, rowLookupFails: false, files };
+            const server = {
+                row: { storage_path: imslpPath, content_rev: 0 },
+                rowLookupFails: false,
+                storageFails: false,
+                files,
+            };
+            const storageDown = { data: null, error: { message: 'Failed to fetch' } };
             const rows = {
                 select: () => rows,
                 eq: () => rows,
@@ -1380,13 +1386,19 @@ describe('reading a copy whose original was replaced', () => {
                         download: (path: string) => {
                             const file = files.get(path);
                             return Promise.resolve(
-                                file === undefined
-                                    ? { data: null, error: { message: 'Object not found' } }
-                                    : { data: new Blob([file]), error: null },
+                                server.storageFails
+                                    ? storageDown
+                                    : file === undefined
+                                      ? { data: null, error: { message: 'Object not found' } }
+                                      : { data: new Blob([file]), error: null },
                             );
                         },
                         createSignedUrl: (path: string) =>
-                            Promise.resolve({ data: { signedUrl: `signed:${path}` }, error: null }),
+                            Promise.resolve(
+                                server.storageFails
+                                    ? storageDown
+                                    : { data: { signedUrl: `signed:${path}` }, error: null },
+                            ),
                     }),
                 },
                 rpc: () => {
@@ -1488,6 +1500,40 @@ describe('reading a copy whose original was replaced', () => {
                 }).toEqual({ open: 'private', read: 'private' });
             },
         );
+
+        it('recovers the private PDF after a moved-row download temporarily fails', async () => {
+            const server = assignedImslpCopy();
+            await cacheDocumentBytes(assigned, encode('old IMSLP').buffer as ArrayBuffer, stamp);
+            const privatePath = `${assigned.id}/original.pdf`;
+            server.files.set(privatePath, 'new private');
+            server.row = { storage_path: privatePath, content_rev: 1 };
+            server.storageFails = true;
+
+            const fallback = await loadDocumentSource(assigned, stamp);
+            server.storageFails = false;
+            const recovered = await loadDocumentSource(fallback.doc, {
+                ...stamp,
+                preloaded: {
+                    bytes: fallback.bytes!,
+                    contentRev: fallback.doc.content_rev ?? 0,
+                    archivedAt: fallback.doc.archived_at,
+                },
+            });
+
+            expect({
+                fallback: {
+                    bytes: fallback.bytes && text(fallback.bytes),
+                    path: fallback.doc.storage_path,
+                    rev: fallback.doc.content_rev,
+                },
+                recovered: recovered.bytes
+                    ? text(recovered.bytes)
+                    : server.files.get(recovered.url.replace(/^signed:/, '')),
+            }).toEqual({
+                fallback: { bytes: 'old IMSLP', path: imslpPath, rev: 0 },
+                recovered: 'new private',
+            });
+        });
     });
 });
 

@@ -920,10 +920,18 @@ const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => 
 const rowForBytes = async (doc: DocumentRow): Promise<DocumentRow | null> =>
     (await currentCopyRow(doc)) ?? (readsMutableSharedPdf(doc) ? null : doc);
 
-/** A cached copy's bytes, whatever its revision: when a download fails, a stale score beats none. */
-const staleCopy = async (cached: CachedPdfMeta | null): Promise<ArrayBuffer | null> => {
+const cachedRevision = async (
+    doc: DocumentRow,
+    cached: CachedPdfMeta | null,
+): Promise<{ doc: DocumentRow; bytes: ArrayBuffer } | null> => {
     const row = cached ? await getCachedPdf(cached.docId) : null;
-    return row ? readCachedPdfBytes(row.bytes) : null;
+    if (!cached || !row) {
+        return null;
+    }
+    return {
+        doc: { ...doc, content_rev: cached.contentRev ?? 0, storage_path: cached.storagePath ?? doc.storage_path },
+        bytes: await readCachedPdfBytes(row.bytes),
+    };
 };
 
 const movedCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
@@ -1029,9 +1037,9 @@ const loadRowBytes = async (
                 return loadRowBytes(moved, options);
             }
             // Same rule as below: a stale copy beats no score at all.
-            const stale = await staleCopy(cached);
+            const stale = await cachedRevision(doc, cached);
             if (stale) {
-                return { doc, bytes: stale };
+                return stale;
             }
             throw err;
         }
@@ -1043,9 +1051,9 @@ const loadRowBytes = async (
                 return loadRowBytes(moved, options);
             }
             // Offline with a stale cache beats no score at all.
-            const stale = await staleCopy(cached);
+            const stale = await cachedRevision(doc, cached);
             if (stale) {
-                return { doc, bytes: stale };
+                return stale;
             }
             throw new Error(`Could not download score: ${error?.message ?? 'unknown error'}`);
         }
@@ -1053,9 +1061,9 @@ const loadRowBytes = async (
     }
     const current = await rowForBytes(doc);
     if (current === null) {
-        const stale = await staleCopy(cached);
+        const stale = await cachedRevision(doc, cached);
         if (stale) {
-            return { doc, bytes: stale };
+            return stale;
         }
         throw new Error('Could not confirm which file this copy reads');
     }

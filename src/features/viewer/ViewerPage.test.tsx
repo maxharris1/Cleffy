@@ -1040,6 +1040,40 @@ describe('CloudViewer stored role and reconnects', () => {
         },
     );
 
+    it('recovers the moved PDF after a temporary storage failure during warm open', async () => {
+        const sharedPath = `00000000-0000-0000-0000-000000000000/${'e'.repeat(64)}.pdf`;
+        const server = await copyOnSharedPdf(sharedPath);
+        const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
+        await service.cacheDocumentBytes(
+            serverDoc({ storage_path: sharedPath, content_rev: 0, copy_kind: 'student' }),
+            await pdfOfPages(2),
+            { userId: 'user-1', role: 'owner' },
+        );
+        const client = supabase.client as { storage: unknown };
+        const storage = client.storage;
+        const storageDown = async () => ({ data: null, error: { message: 'Failed to fetch' } });
+        const role = deferred<string>();
+        fetchMyRole.mockReturnValueOnce(role.promise);
+
+        renderViewer();
+        await waitFor(() => expect(fetchMyRole).toHaveBeenCalled());
+        server.moveCopyOntoNewerOwnPdf();
+        client.storage = { from: () => ({ download: storageDown, createSignedUrl: storageDown }) };
+        role.reject(new TypeError('Failed to fetch'));
+        await waitFor(() => expect(ensureDocumentPageCount).toHaveBeenCalled());
+        const fallbackPages = await server.pageCountHandedToViewer();
+
+        client.storage = storage;
+        fetchMyRole.mockResolvedValue('owner');
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+        });
+        await waitFor(() => expect(loadDocumentSource).toHaveBeenCalledTimes(2));
+        await waitFor(async () => expect(await server.pageCountHandedToViewer()).toBe(3));
+
+        expect(fallbackPages).toBe(2);
+    });
+
     it('keeps a stream left mid-download stamped with the file it reads after a reconnect moved the row', async () => {
         const streamPath = `${DOC_ID}/original.pdf`;
         loadDocumentOffline.mockResolvedValue(null);
