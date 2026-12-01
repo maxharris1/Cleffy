@@ -258,6 +258,15 @@ describe('StudentDetailPage', () => {
         expect(screen.queryByText(/Your original stays clean/)).not.toBeInTheDocument();
     });
 
+    it('shows a student with nothing assigned without waiting on the studio’s copies', async () => {
+        listAssignmentsForStudent.mockResolvedValue([]);
+        fetchCopyIndex.mockReturnValue(new Promise(() => undefined));
+        renderAt('/students/s1');
+
+        expect(await screen.findByText('Sign-in and details')).toBeInTheDocument();
+        expect(fetchCopyIndex).not.toHaveBeenCalled();
+    });
+
     it('flips access on the existing assignment', async () => {
         const user = userEvent.setup();
         renderAt('/students/s1');

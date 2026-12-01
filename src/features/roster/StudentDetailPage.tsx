@@ -133,13 +133,12 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
 
 const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
     try {
-        const copiesRead = fetchCopyIndex().catch(() => null);
         const assignments = await listAssignmentsForStudent(student.student_user_id);
         const [thumbs, copies] = await Promise.all([
             documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
                 () => new Map<string, ThumbRevs>(),
             ),
-            copiesRead,
+            assignments.length === 0 ? null : fetchCopyIndex().catch(() => null),
         ]);
         return { status: 'ready', assignments, thumbs, copies };
     } catch (err) {
