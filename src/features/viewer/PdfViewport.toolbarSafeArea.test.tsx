@@ -245,6 +245,78 @@ describe('PdfViewport with the annotation toolbar when only the bottom inset cha
         expect(scrollY()).toBe(wheeled);
         expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
     });
+
+    const wheelBy = (deltaY: number) =>
+        act(() => {
+            document
+                .querySelector('.ink-surface')!
+                .dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
+        });
+
+    for (const [from, to] of [
+        [0, 34],
+        [34, 0],
+    ] as const) {
+        for (const first of ['viewport', 'toolbar'] as const) {
+            it(`lands where a cold mount at ${to} does when the reader wheels to the end after a still resize, ${from} → ${to}, ${first} observer first`, async () => {
+                const coldFrom = await coldScrollY(from);
+                const coldTo = await coldScrollY(to);
+                safeBottom = from;
+                await mountAtEnd(`doc-wheel-to-end-${from}-${first}`);
+                const next = screen.getByRole('button', { name: 'Next page' });
+                wheelBy(-40);
+                await nextFrame();
+
+                act(() => {
+                    window.dispatchEvent(new Event('resize'));
+                });
+                wheelBy(120);
+                expect(scrollY()).toBeCloseTo(coldFrom, 6);
+                expect(next).toBeDisabled();
+
+                await changeInset(to, first);
+                expect(scrollY()).toBeCloseTo(coldTo, 6);
+                wheelBy(1);
+                expect(scrollY()).toBeCloseTo(coldTo, 6);
+            });
+        }
+    }
+
+    it('leaves the view where the reader wheels it away and back between the inset growth reports', async () => {
+        safeBottom = 0;
+        await mountAtEnd('doc-wheel-away-and-back');
+        const atEnd = scrollY();
+        const { viewport, toolbar } = probeObservers();
+        safeBottom = 34;
+        await deliver(toolbar);
+
+        wheelBy(12);
+        expect(scrollY()).toBeCloseTo(atEnd + 12, 6);
+        await nextFrame();
+        wheelBy(-12);
+        expect(scrollY()).toBeCloseTo(atEnd, 6);
+        await deliver(viewport);
+
+        expect(scrollY()).toBeCloseTo(atEnd, 6);
+        expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+    });
+
+    it('leaves the view where the reader wheels it away and back before the inset growth settles', async () => {
+        safeBottom = 0;
+        await mountAtEnd('doc-wheel-away-and-back-batched');
+        const atEnd = scrollY();
+        const { viewport, toolbar } = probeObservers();
+        safeBottom = 34;
+        deliverNow(toolbar, viewport);
+
+        wheelBy(12);
+        expect(scrollY()).toBeCloseTo(atEnd + 12, 6);
+        wheelBy(-12);
+        await nextFrame();
+
+        expect(scrollY()).toBeCloseTo(atEnd, 6);
+        expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+    });
 });
 
 describe('PdfViewport at the end of the score when other bottom edges change (as #229 leaves them)', () => {

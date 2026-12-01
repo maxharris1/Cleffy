@@ -264,16 +264,21 @@ const liveEdgeGeometry = (el: HTMLElement, probe: HTMLElement | null, toolbarBot
 const SAME_PX = 0.01;
 const samePx = (a: number, b: number | undefined) => b !== undefined && Math.abs(a - b) < SAME_PX;
 
-const onlyInsetMoved = (from: EdgeGeometry, to: EdgeGeometry) =>
-    from.inset !== to.inset &&
-    from.toolbar !== null &&
-    to.toolbar !== null &&
-    samePx(from.toolbar.height, to.toolbar.height) &&
-    samePx(from.toolbar.aboveInset, to.toolbar.aboveInset) &&
+const sameBesideInset = (from: EdgeGeometry, to: EdgeGeometry) =>
+    (from.toolbar === null
+        ? to.toolbar === null
+        : to.toolbar !== null &&
+          samePx(from.toolbar.height, to.toolbar.height) &&
+          samePx(from.toolbar.aboveInset, to.toolbar.aboveInset)) &&
     from.width === to.width &&
     from.height === to.height &&
     from.docks.size === to.docks.size &&
     [...from.docks].every(([dock, height]) => samePx(height, to.docks.get(dock)));
+
+const onlyInsetMoved = (from: EdgeGeometry, to: EdgeGeometry) =>
+    from.inset !== to.inset && from.toolbar !== null && to.toolbar !== null && sameBesideInset(from, to);
+
+const sameEdges = (from: EdgeGeometry, to: EdgeGeometry) => from.inset === to.inset && sameBesideInset(from, to);
 
 /**
  * The scrollable, zoomable, annotatable stack of PDF pages. Owns the gesture +
@@ -523,7 +528,7 @@ export const PdfViewport = ({
      * landed, and follows only an inset that moved alone.
      */
     const settledEdgesRef = useRef<EdgeGeometry | null>(null);
-    const edgesFrameRef = useRef<{ view: ViewState; edges: ObscuredEdges; size: ViewportSize } | null>(null);
+    const edgesFrameRef = useRef<{ edges: ObscuredEdges; size: ViewportSize; moved: boolean } | null>(null);
     const edgesDecisionRef = useRef<number | null>(null);
     const decideEdges = useCallback(() => {
         edgesDecisionRef.current = null;
@@ -544,9 +549,7 @@ export const PdfViewport = ({
         if (
             !settled ||
             !onlyInsetMoved(settled, live) ||
-            v.scale !== frame.view.scale ||
-            v.scrollX !== frame.view.scrollX ||
-            v.scrollY !== frame.view.scrollY ||
+            frame.moved ||
             !didFitRef.current ||
             size.width === 0 ||
             size.height === 0 ||
@@ -565,12 +568,33 @@ export const PdfViewport = ({
     }, [cancelSettleGlide]);
     const edgesMoving = useCallback(() => {
         edgesFrameRef.current ??= {
-            view: useViewerStore.getState().view,
             edges: obscuredRef.current,
             size: viewportSizeRef.current,
+            moved: false,
         };
         edgesDecisionRef.current ??= requestAnimationFrame(decideEdges);
     }, [decideEdges]);
+    // The reader moving the view before the inset starts changing doesn't
+    // count; any move after that does, even one that comes back.
+    useEffect(
+        () =>
+            useViewerStore.subscribe(({ view: v }, { view: prev }) => {
+                const frame = edgesFrameRef.current;
+                const el = containerRef.current;
+                if (
+                    !frame ||
+                    frame.moved ||
+                    !el ||
+                    (v.scale === prev.scale && v.scrollX === prev.scrollX && v.scrollY === prev.scrollY)
+                ) {
+                    return;
+                }
+                const settled = settledEdgesRef.current;
+                const live = liveEdgeGeometry(el, safeBottomProbeRef.current, toolbarEdgesRef.current.bottom);
+                frame.moved = !settled || !live || !sameEdges(settled, live);
+            }),
+        [],
+    );
     useEffect(
         () => () => {
             if (edgesDecisionRef.current !== null) {
