@@ -1,6 +1,5 @@
 import { copyLabel, firstNameOf, type ScoreCopy } from '@/features/roster/copyIndex';
 
-/** Whose copy a score is: the first member's initial in a round avatar, then copyLabel's text. */
 export const CopyPill = ({ copy, className = '' }: { copy: ScoreCopy; className?: string }) => {
     const initial = firstNameOf(copy.members[0]?.name ?? '')
         .charAt(0)

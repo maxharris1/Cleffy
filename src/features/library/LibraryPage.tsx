@@ -114,7 +114,6 @@ interface RemoteResults {
 type CopyBook =
     { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex } | { status: 'failed'; message: string };
 
-/** One student's copies, keyed by whose they are so a slow answer for another student is never shown. */
 type CopyRows = { rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
 
 type LibraryMode = 'mine' | 'copies';
@@ -124,9 +123,21 @@ const MODE_OPTIONS: readonly SegmentedOption<LibraryMode>[] = [
     { value: 'copies', label: 'Student copies' },
 ];
 
-/** The student Student copies opens on: the first one with copies, else the first one. */
 const defaultCopiesStudent = (students: ManagedStudentRow[], index: CopyIndex): ManagedStudentRow | undefined =>
     students.find((student) => index.byStudent.has(student.id)) ?? students[0];
+
+const copiesLedBy = (index: CopyIndex | null, rosterId: string | null): Map<string, ScoreCopy> =>
+    new Map(
+        (rosterId === null ? [] : (index?.byStudent.get(rosterId) ?? [])).map((copy) => [
+            copy.id,
+            {
+                ...copy,
+                members: [...copy.members].sort(
+                    (a, b) => Number(b.rosterId === rosterId) - Number(a.rosterId === rosterId),
+                ),
+            },
+        ]),
+    );
 
 /** documents is null while unloaded and while only a page is loaded: neither length is the library's size. */
 const libraryEyebrow = (name: string, documents: DocumentRow[] | null): string =>
@@ -149,8 +160,6 @@ export const LibraryPage = () => {
     } = useOutletContext<LibraryOutletContext>();
     const [documents, setDocuments] = useState<DocumentRow[] | null>(null);
     const [searchParams, setSearchParams] = useSearchParams();
-    // `?copies=<rosterId>` is Student copies for that student; an empty value
-    // is the mode before a student is picked (or when there are none).
     const copiesParam = canManageStudents ? searchParams.get('copies') : null;
     const copiesMode = copiesParam !== null;
     const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
@@ -476,7 +485,6 @@ export const LibraryPage = () => {
     }, [copiesMode]);
 
     const readyBook = copyBook?.status === 'ready' ? copyBook : null;
-    // Archived students stay out of the picker unless a link points at one.
     const pickerStudents =
         readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
     const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
@@ -541,7 +549,6 @@ export const LibraryPage = () => {
             : shownCopyRows && 'error' in shownCopyRows
               ? shownCopyRows.error
               : null;
-    // Copies still on their way: the book, a picked student, or that student's rows.
     const copiesLoading =
         copiesMode &&
         copiesError === null &&
@@ -549,29 +556,10 @@ export const LibraryPage = () => {
             (copiesParam === '' && pickerStudents.length > 0) ||
             (copiesStudent !== null && copyDocs === null));
     const copiesNoStudents = copiesMode && readyBook !== null && pickerStudents.length === 0;
-    /** The one list the toolbar's search, sort, filters and grouping work on. */
     const listDocs = copiesMode ? copyDocs : documents;
-    // A student's copies arrive whole, so nothing about them is left to the server.
     const listHasMore = copiesMode ? false : hasMore;
-    // A group copy is named from the picked student's side: "Leo + Chloe" on Leo's shelf.
-    const studentCopies = useMemo(
-        () =>
-            new Map(
-                (copiesStudentId === null ? [] : (readyBook?.index.byStudent.get(copiesStudentId) ?? [])).map(
-                    (copy) => [
-                        copy.id,
-                        {
-                            ...copy,
-                            members: [...copy.members].sort(
-                                (a, b) =>
-                                    Number(b.rosterId === copiesStudentId) - Number(a.rosterId === copiesStudentId),
-                            ),
-                        },
-                    ],
-                ),
-            ),
-        [readyBook, copiesStudentId],
-    );
+    const copyIndex = readyBook?.index ?? null;
+    const studentCopies = useMemo(() => copiesLedBy(copyIndex, copiesParam || null), [copyIndex, copiesParam]);
     const copyOf = (docId: string): ScoreCopy | undefined => (copiesMode ? studentCopies.get(docId) : undefined);
 
     const changeMode = (mode: LibraryMode) => {
@@ -1645,7 +1633,6 @@ interface ScoreRowProps {
     isFavorite: boolean;
     isOwner: boolean;
     actions: ScoreActions;
-    /** Set when the row is a student's copy: labels whose it is. */
     copy?: ScoreCopy;
 }
 

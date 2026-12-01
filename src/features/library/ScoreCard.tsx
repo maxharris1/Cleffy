@@ -38,7 +38,6 @@ interface ScoreCardProps {
     isFavorite: boolean;
     isOwner: boolean;
     actions: ScoreActions;
-    /** Set when the card is a student's copy: labels whose it is. */
     copy?: ScoreCopy;
 }
 

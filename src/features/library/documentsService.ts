@@ -92,7 +92,6 @@ export const listDocuments = async (
     return { documents: hasMore ? data.slice(0, LIBRARY_PAGE_SIZE) : data, hasMore };
 };
 
-/** Rows for the given ids (in no particular order), e.g. a student's copies, which the library list leaves out. */
 export const fetchDocumentsByIds = async (ids: string[]): Promise<DocumentRow[]> => {
     const pages = await Promise.all(
         documentIdBatches(ids).map(async (batch) => {
