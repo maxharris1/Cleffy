@@ -35,12 +35,6 @@ export interface AssignDialogProps {
  * Archived students are absent entirely. Their seat is freed and their login is
  * refused, and assign_copies would reject them anyway.
  */
-/** "Assigned to Maya" for one student, "Assigned to 3 students" for more. */
-const assignedHeadline = (students: readonly ManagedStudentRow[]): string =>
-    students.length === 1 && students[0]
-        ? `Assigned to ${students[0].display_name}`
-        : `Assigned to ${students.length} students`;
-
 export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }: AssignDialogProps) => {
     const [roster, setRoster] = useState<ManagedStudentRow[] | null>(null);
     const [assigned, setAssigned] = useState<Set<string>>(new Set());
@@ -126,26 +120,19 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
             return;
         }
 
-        const holdings = await copiesHeld(documentId).catch(() => null);
         setBusy(false);
         if (copies.length === 0) {
             setError(`Nothing assigned: ${names(targets)} already ${targets.length === 1 ? 'has' : 'have'} a copy.`);
-            if (holdings) {
-                setAssigned(new Set(holdings.keys()));
-            }
+            setAssigned(await assignedStudentIds(documentId).catch(() => assigned));
             return;
         }
 
-        const matched = targets.filter((student) =>
-            copies.some((copy) => holdings?.get(student.student_user_id)?.has(copy)),
-        );
-        const landed = matched.length > 0 ? matched : null;
-        const skipped = landed ? targets.filter((student) => !landed.includes(student)) : [];
+        const { headline, skipped } = receipt(kind, targets, copies);
         onAssigned?.();
         // In the same tick as the close, so the dialog's exit and the toast's
         // entrance overlap and read as one hand-off.
-        toast.success(landed ? assignedHeadline(landed) : 'Assigned', {
-            description: skipped.length > 0 ? `${documentTitle}. ${names(skipped)} already had a copy.` : documentTitle,
+        toast.success(headline, {
+            description: skipped > 0 ? `${documentTitle}. ${skipped} skipped.` : documentTitle,
         });
         onClose();
     };
@@ -360,6 +347,27 @@ const copiesHeld = async (documentId: string): Promise<Map<string, Set<string>>>
 
 const assignedStudentIds = async (documentId: string): Promise<Set<string>> =>
     new Set((await copiesHeld(documentId)).keys());
+
+/**
+ * What assign_copies' return proves, and nothing a later read could contradict.
+ * It returns one id per copy made: one per assigned student for 'student', one
+ * for the whole group for 'group', so a shared copy never says who it skipped.
+ */
+const receipt = (
+    kind: CopyKind,
+    targets: readonly ManagedStudentRow[],
+    copies: readonly string[],
+): { headline: string; skipped: number } => {
+    const only = targets.length === 1 ? targets[0] : undefined;
+    if (only) {
+        return { headline: `Assigned to ${only.display_name}`, skipped: 0 };
+    }
+    if (kind === 'group') {
+        return { headline: 'Shared copy assigned', skipped: 0 };
+    }
+    const n = copies.length;
+    return { headline: `Assigned to ${n} ${n === 1 ? 'student' : 'students'}`, skipped: targets.length - n };
+};
 
 const names = (students: readonly ManagedStudentRow[]): string =>
     students.length === 1 && students[0] ? students[0].display_name : `${students.length} students`;

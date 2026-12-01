@@ -226,7 +226,49 @@ describe('AssignDialog', () => {
         expect(screen.getByRole('checkbox', { name: /Bo Diddley/ })).toBeDisabled();
     });
 
-    it('confirms only the students who got the copy, and names the ones skipped', async () => {
+    it.each([
+        { mode: 'a copy each', radio: /A copy each/, headline: 'Assigned to 2 students' },
+        { mode: 'one shared copy', radio: /One shared copy/, headline: 'Shared copy assigned' },
+    ])(
+        'confirms $mode from the write alone, not from a later read another tab changed',
+        async ({ radio, headline }) => {
+            const user = userEvent.setup();
+            const write = assignCopies.getMockImplementation()!;
+            assignCopies.mockImplementation(async (...args: Parameters<typeof write>) => {
+                const copies = await write(...args);
+                held.delete('s2-user');
+                return copies;
+            });
+            renderDialog();
+
+            await user.click(await screen.findByRole('checkbox', { name: /Ada Lovelace/ }));
+            await user.click(screen.getByRole('checkbox', { name: /Bo Diddley/ }));
+            await user.click(screen.getByRole('radio', { name: radio }));
+            await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
+
+            await waitFor(() =>
+                expect(toast.success).toHaveBeenCalledWith(headline, { description: 'Prelude and Fugue' }),
+            );
+        },
+    );
+
+    it('counts the students a copy each skipped, without guessing which', async () => {
+        const user = userEvent.setup();
+        renderDialog();
+
+        await user.click(await screen.findByRole('checkbox', { name: /Ada Lovelace/ }));
+        await user.click(screen.getByRole('checkbox', { name: /Bo Diddley/ }));
+        hold('s2-user', copyAssignment('other-tab', 'doc-1', 's2-user'));
+        await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
+
+        await waitFor(() =>
+            expect(toast.success).toHaveBeenCalledWith('Assigned to 1 student', {
+                description: 'Prelude and Fugue. 1 skipped.',
+            }),
+        );
+    });
+
+    it('confirms a shared copy that skipped someone without claiming who got it', async () => {
         const user = userEvent.setup();
         const onAssigned = vi.fn();
         render(
@@ -247,9 +289,7 @@ describe('AssignDialog', () => {
         await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
 
         await waitFor(() =>
-            expect(toast.success).toHaveBeenCalledWith('Assigned to Ada Lovelace', {
-                description: 'Prelude and Fugue. Bo Diddley already had a copy.',
-            }),
+            expect(toast.success).toHaveBeenCalledWith('Shared copy assigned', { description: 'Prelude and Fugue' }),
         );
         expect(onAssigned).toHaveBeenCalledTimes(1);
     });
