@@ -5,15 +5,20 @@ export const isSharedImslpPath = (path: string): boolean =>
 
 const FOLDER_PDF = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/original\.pdf$/;
 
-export const scorePdfPathAllowed = async (
+export type ScorePdfSource = 'own' | 'imslp' | 'read-through-copy';
+
+export const scorePdfSource = async (
     documentId: string,
     storagePath: string,
     readsThroughCopy: (storagePath: string) => Promise<boolean>,
-): Promise<boolean> => {
-    if (storagePath === `${documentId}/original.pdf` || isSharedImslpPath(storagePath)) {
-        return true;
+): Promise<ScorePdfSource | null> => {
+    if (storagePath === `${documentId}/original.pdf`) {
+        return 'own';
     }
-    return FOLDER_PDF.test(storagePath) && (await readsThroughCopy(storagePath));
+    if (isSharedImslpPath(storagePath)) {
+        return 'imslp';
+    }
+    return FOLDER_PDF.test(storagePath) && (await readsThroughCopy(storagePath)) ? 'read-through-copy' : null;
 };
 
 /** IMSLP embeds its stable file/edition number in normal PDF filenames. */

@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 
-import { runClaimedJob, runJob, type JobRequest } from './job.js';
+import { runClaimedJob, runJob } from './job.js';
+import { type JobRequest, validateJobRequest } from './jobRequest.js';
 import { claimJob, hasQueuedWork, newWorkerId, reapExpiredLeases } from './jobStore.js';
 import { JobQueue } from './queue.js';
 import { supabaseWriteback } from './writeback.js';
@@ -16,8 +17,6 @@ const DEV_POLL_MS = Number.parseInt(process.env.DEV_POLL_MS ?? '0', 10);
 const SELF_URL = (process.env.SELF_URL ?? '').replace(/\/$/, '');
 const POKE_SEND_RACE_MS = 250;
 
-const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const secretMatches = (header: string | undefined): boolean => {
     if (!SECRET || !header) {
         return false;
@@ -25,51 +24,6 @@ const secretMatches = (header: string | undefined): boolean => {
     const expected = Buffer.from(SECRET);
     const received = Buffer.from(header);
     return expected.length === received.length && timingSafeEqual(expected, received);
-};
-
-/**
- * Validate an incoming job request body. SSRF guard: SUPABASE_URL is required;
- * the PDF URL must share that origin, live under the scores signed-object path,
- * and include this job's documentId folder. Fail closed when misconfigured.
- */
-export const validateJobRequest = (raw: unknown, supabaseUrl: string | undefined): JobRequest | null => {
-    if (typeof raw !== 'object' || raw === null) {
-        return null;
-    }
-    const body = raw as Record<string, unknown>;
-    const documentId = typeof body.documentId === 'string' ? body.documentId : '';
-    const pdfSignedUrl = typeof body.pdfSignedUrl === 'string' ? body.pdfSignedUrl : '';
-    const pageCount =
-        typeof body.pageCount === 'number' && Number.isFinite(body.pageCount) ? Math.floor(body.pageCount) : null;
-    if (!uuidRe.test(documentId)) {
-        return null;
-    }
-    if (!supabaseUrl) {
-        return null;
-    }
-    let allowedOrigin: string;
-    try {
-        allowedOrigin = new URL(supabaseUrl).origin;
-    } catch {
-        return null;
-    }
-    let url: URL;
-    try {
-        url = new URL(pdfSignedUrl);
-    } catch {
-        return null;
-    }
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-        return null;
-    }
-    if (url.origin !== allowedOrigin) {
-        return null;
-    }
-    const expectedPath = `/storage/v1/object/sign/scores/${documentId}/`;
-    if (!url.pathname.startsWith(expectedPath)) {
-        return null;
-    }
-    return { documentId, pdfSignedUrl, pageCount };
 };
 
 const queue = new JobQueue<JobRequest>(MAX_QUEUE_DEPTH, (job) => runJob(job, supabaseWriteback));

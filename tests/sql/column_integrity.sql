@@ -204,13 +204,15 @@ select pg_temp.holds (
        where id = 'c1ef0000-0000-4000-8000-0000000000d3'$q$
 );
 
+-- Since 20261201120000 the documents_storage_path_derived check admits a
+-- backfilled original on another score's PDF; documents_insert_own_pdf is the guard.
 select pg_temp.refused (
     'documents: storage_path must be {id}/original.pdf on insert',
     $q$insert into public.documents (id, owner_id, title, storage_path)
        values ('c1ef0000-0000-4000-8000-0000000000d4', 'c1ef0000-0000-4000-8000-0000000000a1',
                'Pointing at D1', 'c1ef0000-0000-4000-8000-0000000000d1/original.pdf')$q$,
-    '23514',
-    '%documents_storage_path_derived%'
+    '42501',
+    '%documents_insert_own_pdf%'
 );
 
 select pg_temp.allowed (
