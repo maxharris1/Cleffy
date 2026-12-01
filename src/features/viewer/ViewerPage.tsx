@@ -758,15 +758,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return () => clearTimeout(timer);
     }, [online, awaitingServer, retryOpen, confirmAttempt, askAgain]);
 
-    /**
-     * What a streamed first open's offline copy is stamped with: the latest
-     * row, and the server's role if it has answered by now, else the one the
-     * stream started with.
-     */
     const streamStamp = useCallback((source: StreamedPdfSource) => {
         const stream = source as ScoreStream;
         const live = stateRef.current?.pdf === source ? stateRef.current : null;
-        const doc = live?.doc ?? stream.doc;
+        const doc =
+            live && live.doc.storage_path === stream.doc.storage_path && live.doc.content_rev === stream.doc.content_rev
+                ? live.doc
+                : stream.doc;
         const role = live && !live.provisional && !live.unconfirmed ? (live.role ?? undefined) : stream.role;
         return { doc, role };
     }, []);
@@ -778,9 +776,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const onStreamComplete = useCallback(
         (source: StreamedPdfSource, bytes: ArrayBuffer) => {
             const { doc, role } = streamStamp(source);
-            if (doc.storage_path === (source as ScoreStream).doc.storage_path) {
-                void cacheDocumentBytes(doc, bytes, { userId, role });
-            }
+            void cacheDocumentBytes(doc, bytes, { userId, role });
             setState((prev) => (prev?.pdf === source ? { ...prev, bytes } : prev));
             void ensureDocumentPageCount(doc, bytes)
                 .then((withPages) => {

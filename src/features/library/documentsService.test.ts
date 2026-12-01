@@ -190,7 +190,7 @@ import { libraryMutationEpoch } from '@/features/library/libraryCache';
 import { importImslpPdfToStorage } from '@/features/imslp/imslpApi';
 import { uploadPdfToStorage } from '@/lib/storageUpload';
 import { getSupabase } from '@/lib/supabase';
-import { cancelBackgroundPdfCache, getCachedPdf } from '@/sync/pdfCache';
+import { cancelBackgroundPdfCache, getCachedPdf, readCachedPdfBytes } from '@/sync/pdfCache';
 
 /**
  * A copy already on the device, written as an earlier build left it: the row
@@ -1210,22 +1210,122 @@ describe('reading a copy whose original was replaced', () => {
     );
 
     it.each([true, false])(
-        'does not keep a first-open stream of the replaced PDF as the copy’s offline bytes (revision bumped: %s)',
+        'opens a copy held from before the replacement from its own bytes, not a stream of the replaced PDF (revision bumped: %s)',
         async (repointBumpsRev) => {
-            const { backend, fresh } = await replaceWithCopy(repointBumpsRev);
+            const { fresh } = await replaceWithCopy(repointBumpsRev);
             cancelBackgroundPdfCache();
 
             const source = await loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' });
-            const streamed = backend.files.get(String(source.url).replace(/^signed:/, '')) ?? '';
-            cacheStreamedDocument(
-                heldCopy,
-                { complete: Promise.resolve(new TextEncoder().encode(streamed).buffer), abort: () => undefined },
-                { userId: 'user-1', role: 'owner' },
-            );
-            await new Promise((resolve) => setTimeout(resolve, 0));
-
             const reopen = text(await loadDocumentBytes(fresh, { userId: 'user-1', role: 'owner' }));
-            expect({ streamed, reopen }).toEqual({ streamed: 'after', reopen: 'before' });
+
+            expect({ url: source.url, opened: source.bytes && text(source.bytes), reopen }).toEqual({
+                url: undefined,
+                opened: 'before',
+                reopen: 'before',
+            });
+        },
+    );
+
+    it('opens a copy whose original is replaced while it is being read from its own bytes', async () => {
+        const backend = fakeCopiesBackend(original.id, [heldCopy.id]);
+        const storageFrom = backend.client.storage.from;
+        let replacing: Promise<unknown> | null = null;
+        backend.client.storage.from = () => {
+            const bucket = storageFrom();
+            return {
+                ...bucket,
+                download: async (path: string) => {
+                    if (path === original.storage_path && !replacing) {
+                        replacing = replaceDocumentPdf(original, new ArrayBuffer(4), new TextEncoder().encode('after'));
+                        await replacing;
+                    }
+                    return bucket.download(path);
+                },
+                createSignedUrl: async (path: string) => {
+                    replacing ??= replaceDocumentPdf(original, new ArrayBuffer(4), new TextEncoder().encode('after'));
+                    await replacing;
+                    return bucket.createSignedUrl(path);
+                },
+            };
+        };
+        vi.mocked(getSupabase).mockReturnValue(backend.client as never);
+        vi.mocked(uploadPdfToStorage).mockImplementation(backend.upload);
+
+        const source = await loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' });
+        const opened = source.bytes
+            ? text(source.bytes)
+            : backend.files.get(String(source.url).replace(/^signed:/, ''));
+
+        expect(opened).toBe('before');
+    });
+
+    it('reads a copy held from before the replacement when the replaced PDF is no longer readable to it', async () => {
+        const { backend } = await replaceWithCopy(true);
+        backend.files.delete(original.storage_path);
+
+        const read = text(await loadDocumentBytes(heldCopy, { userId: 'user-1', role: 'owner' }));
+
+        expect(read).toBe('before');
+    });
+
+    it('does not open the replaced PDF through a held row when the copy’s current row cannot be read', async () => {
+        const { backend } = await replaceWithCopy(true);
+        const rowLookupFails = {
+            select: () => rowLookupFails,
+            eq: () => rowLookupFails,
+            maybeSingle: () => Promise.resolve({ data: null, error: { message: 'Failed to fetch' } }),
+        };
+        backend.client.from = () => rowLookupFails as never;
+
+        const read = loadDocumentBytes(heldCopy, { userId: 'user-1', role: 'owner' }).then(text);
+        const source = loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' }).then((s) =>
+            s.bytes ? text(s.bytes) : s.url,
+        );
+
+        await expect(read).rejects.toThrow(/copy/);
+        await expect(source).rejects.toThrow(/copy/);
+        expect(await getCachedPdf(heldCopy.id)).toBeNull();
+    });
+
+    it.each([true, false])(
+        'opens and keeps a copy of an IMSLP score from its immutable shared PDF when the copy’s row cannot be read (URL signed: %s)',
+        async (signs) => {
+            const imslpCopy = doc({
+                id: 'copy-imslp',
+                storage_path: `00000000-0000-0000-0000-000000000000/${'a'.repeat(64)}.pdf`,
+                copy_kind: 'student',
+            });
+            const rowLookupFails = {
+                select: () => rowLookupFails,
+                eq: () => rowLookupFails,
+                maybeSingle: () => Promise.resolve({ data: null, error: { message: 'Failed to fetch' } }),
+            };
+            vi.mocked(getSupabase).mockReturnValue({
+                from: () => rowLookupFails,
+                storage: {
+                    from: () => ({
+                        download: () => Promise.resolve({ data: new Blob(['preserved']), error: null }),
+                        createSignedUrl: (path: string) =>
+                            Promise.resolve(
+                                signs
+                                    ? { data: { signedUrl: `signed:${path}` }, error: null }
+                                    : { data: null, error: { message: 'Failed to fetch' } },
+                            ),
+                    }),
+                },
+            } as never);
+
+            const source = await loadDocumentSource(imslpCopy, { userId: 'user-1', role: 'owner' });
+            await cacheDocumentBytes(imslpCopy, new TextEncoder().encode('preserved').buffer as ArrayBuffer);
+            const cached = await getCachedPdf(imslpCopy.id);
+
+            expect({
+                opened: source.bytes ? text(source.bytes) : source.url,
+                cached: cached && text(await readCachedPdfBytes(cached.bytes)),
+            }).toEqual({
+                opened: signs ? `signed:${imslpCopy.storage_path}` : 'preserved',
+                cached: 'preserved',
+            });
         },
     );
 
@@ -1235,6 +1335,132 @@ describe('reading a copy whose original was replaced', () => {
         await cacheDocumentBytes(heldCopy, new TextEncoder().encode('after').buffer, { userId: 'user-1' });
 
         expect(await getCachedPdf(heldCopy.id)).toBeNull();
+    });
+
+    describe('an assigned IMSLP copy whose assignment moved onto its own newer PDF', () => {
+        const imslpPath = `00000000-0000-0000-0000-000000000000/${'b'.repeat(64)}.pdf`;
+        const assigned = doc({ id: 'copy-imslp', storage_path: imslpPath, copy_kind: 'student' });
+        const stamp = { userId: 'user-1', role: 'owner' } as const;
+        const encode = (value: string) => new TextEncoder().encode(value);
+        const cachedCopy = async () => {
+            const cached = await getCachedPdf(assigned.id);
+            return cached && { bytes: text(await readCachedPdfBytes(cached.bytes)), rev: cached.contentRev };
+        };
+
+        const assignedImslpCopy = () => {
+            const files = new Map([[imslpPath, 'imslp']]);
+            const server = { row: { storage_path: imslpPath, content_rev: 0 }, rowLookupFails: false, files };
+            const rows = {
+                select: () => rows,
+                eq: () => rows,
+                order: () => rows,
+                gt: () => rows,
+                limit: () => Promise.resolve({ data: [], error: null }),
+                maybeSingle: () =>
+                    Promise.resolve(
+                        server.rowLookupFails
+                            ? { data: null, error: { message: 'Failed to fetch' } }
+                            : { data: { ...server.row }, error: null },
+                    ),
+                upsert: () => Promise.resolve({ error: null }),
+            };
+            vi.mocked(getSupabase).mockReturnValue({
+                from: () => rows,
+                storage: {
+                    from: () => ({
+                        upload: (path: string) => {
+                            files.set(path, 'backup');
+                            return Promise.resolve({ error: null });
+                        },
+                        download: (path: string) => {
+                            const file = files.get(path);
+                            return Promise.resolve(
+                                file === undefined
+                                    ? { data: null, error: { message: 'Object not found' } }
+                                    : { data: new Blob([file]), error: null },
+                            );
+                        },
+                        createSignedUrl: (path: string) =>
+                            Promise.resolve({ data: { signedUrl: `signed:${path}` }, error: null }),
+                    }),
+                },
+                rpc: () => {
+                    server.row = { storage_path: `${assigned.id}/original.pdf`, content_rev: 1 };
+                    return thenable(
+                        { data: null, error: null },
+                        { single: () => Promise.resolve({ data: { ...assigned, ...server.row }, error: null }) },
+                    );
+                },
+            } as never);
+            vi.mocked(uploadPdfToStorage).mockImplementation(async (path: string, file: Blob) => {
+                files.set(path, await file.text());
+            });
+            return server;
+        };
+
+        const cleanTheCopy = () => replaceDocumentPdf(assigned, encode('imslp').buffer, encode('student-cleaned'));
+
+        it.each([
+            ['completed', false],
+            ['completed', true],
+            ['abandoned', false],
+            ['abandoned', true],
+        ] as const)(
+            'preserves the current offline PDF after its older IMSLP download is %s (copy row lookup fails: %s)',
+            async (end, rowLookupFails) => {
+                const server = assignedImslpCopy();
+                let finish: (bytes: ArrayBuffer) => void = () => undefined;
+                const complete = new Promise<ArrayBuffer>((resolve) => {
+                    finish = resolve;
+                });
+                if (end === 'abandoned') {
+                    cacheStreamedDocument(assigned, { complete, abort: vi.fn() }, stamp);
+                }
+
+                const current = await cleanTheCopy();
+                const before = await cachedCopy();
+                server.rowLookupFails = rowLookupFails;
+                if (end === 'completed') {
+                    await cacheDocumentBytes(assigned, encode('imslp').buffer as ArrayBuffer, stamp);
+                } else {
+                    finish(encode('imslp').buffer as ArrayBuffer);
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                }
+
+                expect({ current: current.content_rev, before, after: await cachedCopy() }).toEqual({
+                    current: 1,
+                    before: { bytes: 'student-cleaned', rev: 1 },
+                    after: { bytes: 'student-cleaned', rev: 1 },
+                });
+            },
+        );
+
+        it.each([true, false])(
+            'reads the newer private PDF through a held IMSLP row (old IMSLP object readable: %s)',
+            async (imslpReadable) => {
+                const server = assignedImslpCopy();
+                await cleanTheCopy();
+                memCache.delete(assigned.id);
+                if (!imslpReadable) {
+                    server.files.delete(imslpPath);
+                }
+
+                const source = await loadDocumentSource(assigned, stamp);
+                const read = text(await loadDocumentBytes(assigned, stamp));
+
+                expect({
+                    opened: source.bytes
+                        ? text(source.bytes)
+                        : server.files.get(String(source.url).replace(/^signed:/, '')),
+                    read,
+                    cached: await cachedCopy(),
+                }).toEqual({
+                    opened: 'student-cleaned',
+                    read: 'student-cleaned',
+                    cached: { bytes: 'student-cleaned', rev: 1 },
+                });
+            },
+        );
     });
 });
 

@@ -873,6 +873,14 @@ const currentLocalBytes = async (
 const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
     cached.storagePath === undefined || cached.storagePath === doc.storage_path;
 
+/** The shared IMSLP cache: content-addressed, and storage refuses to update or delete it. */
+const IMMUTABLE_PDF_PATH = /^00000000-0000-0000-0000-000000000000\/[a-f0-9]{64}\.pdf$/;
+
+const readsSharedPdf = (doc: DocumentRow): boolean => !!doc.copy_kind && !doc.storage_path.startsWith(`${doc.id}/`);
+
+const readsMutableSharedPdf = (doc: DocumentRow): boolean =>
+    readsSharedPdf(doc) && !IMMUTABLE_PDF_PATH.test(doc.storage_path);
+
 /**
  * A copy still on its original's PDF is moved onto its own file before that
  * PDF is replaced, so bytes read through a row held from before the move may
@@ -880,7 +888,7 @@ const readFromSamePath = (cached: CachedPdfMeta, doc: DocumentRow): boolean =>
  * null when the row could not be read, so the bytes cannot be vouched for.
  */
 const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
-    if (!doc.copy_kind || doc.storage_path.startsWith(`${doc.id}/`)) {
+    if (!readsSharedPdf(doc)) {
         return doc;
     }
     const { data, error } = await getSupabase()
@@ -894,13 +902,25 @@ const currentCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => 
     return data.storage_path === doc.storage_path && data.content_rev === doc.content_rev ? doc : { ...doc, ...data };
 };
 
+/**
+ * The row `doc`'s downloaded bytes belong to, or null when they cannot be
+ * vouched for. An immutable shared PDF's bytes are still that PDF's when the
+ * copy's row cannot be read, but a row that moved off it is the copy's newer
+ * revision.
+ */
+const rowForBytes = async (doc: DocumentRow): Promise<DocumentRow | null> =>
+    (await currentCopyRow(doc)) ?? (readsMutableSharedPdf(doc) ? null : doc);
+
 /** A cached copy's bytes, whatever its revision: when a download fails, a stale score beats none. */
 const staleCopy = async (cached: CachedPdfMeta | null): Promise<ArrayBuffer | null> => {
     const row = cached ? await getCachedPdf(cached.docId) : null;
     return row ? readCachedPdfBytes(row.bytes) : null;
 };
 
-type CacheWriteStamp = CacheStamp & { cached?: CachedPdfMeta | null };
+const movedCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
+    const current = await currentCopyRow(doc);
+    return current === doc ? null : current;
+};
 
 /**
  * Store a downloaded score as this device's offline copy. Best-effort, like
@@ -908,14 +928,18 @@ type CacheWriteStamp = CacheStamp & { cached?: CachedPdfMeta | null };
  * A copy's bytes read through a row its current row no longer matches are
  * not kept.
  */
-export const cacheDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheWriteStamp = {}) => {
-    if ((await currentCopyRow(doc)) === doc) {
+export const cacheDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheStamp = {}) => {
+    if ((await rowForBytes(doc)) === doc) {
         await storeDocumentBytes(doc, bytes, stamp);
     }
 };
 
-const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheWriteStamp): Promise<void> => {
-    const cached = stamp.cached === undefined ? await getCachedPdfMeta(doc.id) : stamp.cached;
+/** A newer revision already on this device is kept: bytes of an older one never replace it. */
+const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheStamp): Promise<void> => {
+    const cached = await getCachedPdfMeta(doc.id);
+    if (cached && (cached.contentRev ?? 0) > (doc.content_rev ?? 0)) {
+        return;
+    }
     await putCachedPdf({
         docId: doc.id,
         bytes,
@@ -959,7 +983,7 @@ export const cacheStreamedDocument = (
                 }
                 return;
             }
-            await cacheDocumentBytes(doc, bytes, { ...stamp, cached });
+            await cacheDocumentBytes(doc, bytes, stamp);
         },
     );
 };
@@ -985,6 +1009,10 @@ export const loadDocumentBytes = async (
         try {
             bytes = await downloadScoreWithProgress(doc.storage_path, onProgress);
         } catch (err) {
+            const moved = await movedCopyRow(doc);
+            if (moved) {
+                return loadDocumentBytes(moved, options);
+            }
             // Same rule as below: a stale copy beats no score at all.
             const stale = await staleCopy(cached);
             if (stale) {
@@ -995,6 +1023,10 @@ export const loadDocumentBytes = async (
     } else {
         const { data, error } = await getSupabase().storage.from('scores').download(doc.storage_path);
         if (error || !data) {
+            const moved = await movedCopyRow(doc);
+            if (moved) {
+                return loadDocumentBytes(moved, options);
+            }
             // Offline with a stale cache beats no score at all.
             const stale = await staleCopy(cached);
             if (stale) {
@@ -1004,15 +1036,19 @@ export const loadDocumentBytes = async (
         }
         bytes = await data.arrayBuffer();
     }
-    const current = await currentCopyRow(doc);
+    const current = await rowForBytes(doc);
     if (current === null) {
-        return bytes;
+        const stale = await staleCopy(cached);
+        if (stale) {
+            return stale;
+        }
+        throw new Error('Could not confirm which file this copy reads');
     }
     if (current !== doc) {
         return loadDocumentBytes(current, options);
     }
     onDownloadPhase?.('downloaded');
-    await storeDocumentBytes(doc, bytes, { userId, role, cached });
+    await storeDocumentBytes(doc, bytes, { userId, role });
     onDownloadPhase?.('cached');
     return bytes;
 };
@@ -1054,8 +1090,9 @@ export type DocumentSource = { bytes: ArrayBuffer; url?: undefined } | { url: st
  * already holds for the current revision are returned as they are; otherwise
  * a signed URL the viewer streams from (PdfProvider), rendering page 1 long
  * before the file is in. The caller caches the bytes when the stream ends
- * (cacheDocumentBytes). A URL that cannot be minted falls back to the whole
- * download, stale-cache rules included.
+ * (cacheDocumentBytes). A copy still on its original's PDF, or a URL that
+ * cannot be minted, falls back to the whole download, stale-cache rules
+ * included.
  */
 export const loadDocumentSource = async (
     doc: DocumentRow,
@@ -1065,6 +1102,13 @@ export const loadDocumentSource = async (
     const local = await currentLocalBytes(doc, options.preloaded, role);
     if (local.bytes) {
         return { bytes: local.bytes };
+    }
+    if (readsMutableSharedPdf(doc)) {
+        return { bytes: await loadDocumentBytes(doc, { userId: options.userId, role: options.role }) };
+    }
+    const moved = await movedCopyRow(doc);
+    if (moved) {
+        return loadDocumentSource(moved, { userId: options.userId, role: options.role });
     }
     const prefetched =
         options.prefetch && options.prefetch.path === doc.storage_path ? await options.prefetch.url : null;
