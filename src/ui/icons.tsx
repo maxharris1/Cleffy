@@ -7,6 +7,7 @@ import {
     ChevronUp,
     Columns2,
     EllipsisVertical,
+    FileText,
     Hourglass,
     LayoutGrid,
     Link,
@@ -93,6 +94,7 @@ export const HourglassIcon = withBrandStroke(Hourglass);
 export const ChevronLeftIcon = withBrandStroke(ChevronLeft);
 export const ChevronRightIcon = withBrandStroke(ChevronRight);
 export const ChevronDownIcon = withBrandStroke(ChevronDown);
+export const FileTextIcon = withBrandStroke(FileText);
 export const ChevronUpIcon = withBrandStroke(ChevronUp);
 export const Volume2Icon = withBrandStroke(Volume2);
 export const VolumeXIcon = withBrandStroke(VolumeX);
