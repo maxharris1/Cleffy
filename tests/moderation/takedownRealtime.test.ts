@@ -98,7 +98,10 @@ describe('a takedown cuts off viewers already connected', () => {
         expect(bump).toBeLessThan(rotate.indexOf('realtime.send'));
         expect(rotate).toMatch(/public\.document_topic_at \('doc-db', p_document, v_epoch - 1\)/);
         expect(rotate).toMatch(/public\.document_topic_at \('doc', p_document, v_epoch - 1\)/);
-        expect(rotate.match(new RegExp(`'${TOPIC_ROTATED_EVENT}', -- event`, 'g'))).toHaveLength(2);
+        // Share v2 (20261113120100): a third hint on the old doc-view topic, for a
+        // score that has had a general link.
+        expect(rotate).toMatch(/public\.document_topic_at \('doc-view', p_document, v_epoch - 1\)/);
+        expect(rotate.match(new RegExp(`'${TOPIC_ROTATED_EVENT}', -- event`, 'g'))).toHaveLength(3);
         // The payload the client checks.
         expect(rotate).toMatch(/jsonb_build_object\('document_id', p_document\)/);
         expect(parseTopicRotated({ id: 'x', document_id: 'd' })).toEqual({ document_id: 'd' });
@@ -131,14 +134,14 @@ describe('a takedown cuts off viewers already connected', () => {
 
 describe("a restriction never makes the owner's devices skip marks", () => {
     it('the viewer holds the watermark before every gap-fill pull (reconnect, resync, topic move)', () => {
-        const viewer = readFileSync(resolve(process.cwd(), 'src/features/viewer/PdfViewport.tsx'), 'utf8');
+        const viewer = readFileSync(resolve(process.cwd(), 'src/features/viewer/ViewerBackendContext.ts'), 'utf8');
         for (const hook of ['onReconnect', 'onResync']) {
             const start = viewer.indexOf(`${hook}: () => {`);
             expect(start, `${hook} is wired`).toBeGreaterThan(-1);
             const body = viewer.slice(start, viewer.indexOf('},', start));
-            const hold = body.indexOf('engine?.noteGap();');
+            const hold = body.indexOf('engine.noteGap();');
             expect(hold, `${hook} notes the gap`).toBeGreaterThan(-1);
-            expect(hold).toBeLessThan(body.indexOf('engine?.sync();'));
+            expect(hold).toBeLessThan(body.indexOf('engine.sync();'));
         }
     });
 });

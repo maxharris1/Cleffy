@@ -32,7 +32,9 @@ import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/use
 import { signOutEndedStudent } from '@/features/student/endedSignIn';
 import { fetchAccountDeleted, fetchSignInStillValid } from '@/features/student/studentApi';
 import { LessonHistoryButton } from '@/features/viewer/history/LessonHistoryButton';
-import { PresenceBar } from '@/features/viewer/presence/PresenceBar';
+import { PlayAlongButton } from '@/features/viewer/PlayAlongButton';
+import { LinkViewerCount, PresenceBar } from '@/features/viewer/presence/PresenceBar';
+import { usePresenceMembers } from '@/features/viewer/presence/usePresenceMembers';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
 import { PdfProvider, type PdfSource, type StreamedPdfSource } from '@/features/viewer/pdf/PdfProvider';
 import { warmPdfWorker } from '@/features/viewer/pdf/pdfWorker';
@@ -47,6 +49,7 @@ import { ViewerHeader } from '@/features/viewer/ViewerHeader';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
 import { perfMark } from '@/lib/perf';
+import { linkViewerCount, presenceLabel } from '@/lib/presenceName';
 import { useDelayedFlag } from '@/lib/useDelayedFlag';
 import { isTransportFailure, useOnline } from '@/lib/useOnline';
 import type { AnnotationStore } from '@/sync/annotationStore';
@@ -59,9 +62,9 @@ import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
-import { SwapLabel } from '@/ui/SwapLabel';
+import { ACTIVE_LABEL_ONLY, SwapLabel } from '@/ui/SwapLabel';
 import { buttonClassName, linkClassName } from '@/ui/classNames';
-import { MusicIcon } from '@/ui/icons';
+import { INK_TEXT_ACTION } from '@/ui/onInk';
 
 /**
  * Play-along's transport loads on first open, and only in a build that ships
@@ -167,7 +170,9 @@ const firstOpenFailure = (err: unknown): string => {
 const accessChangedNotice = (role: MemberRole | null): string =>
     role === 'editor' || role === 'owner'
         ? 'Your access changed: you can now edit this score.'
-        : 'Your access changed: you can now only view this score.';
+        : features.shareV2
+          ? 'Your access changed to view only.'
+          : 'Your access changed: you can now only view this score.';
 
 /**
  * Shown when the server says this account can no longer see the score. Neutral
@@ -198,6 +203,9 @@ type AccessLoss = 'removed' | 'denied' | 'ended' | 'left';
 const CloudViewer = ({ docId }: { docId: string }) => {
     const { session, loading } = useSession();
     const navigate = useNavigate();
+    useEffect(() => {
+        perfMark('viewer-mount');
+    }, []);
     const [state, setState] = useState<CloudDocState | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [syncStatus, setSyncStatus] = useState<SyncStatus>('syncing');
@@ -750,15 +758,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return () => clearTimeout(timer);
     }, [online, awaitingServer, retryOpen, confirmAttempt, askAgain]);
 
-    /**
-     * What a streamed first open's offline copy is stamped with: the latest
-     * row, and the server's role if it has answered by now, else the one the
-     * stream started with.
-     */
     const streamStamp = useCallback((source: StreamedPdfSource) => {
         const stream = source as ScoreStream;
         const live = stateRef.current?.pdf === source ? stateRef.current : null;
-        const doc = live?.doc ?? stream.doc;
+        const doc =
+            live && live.doc.storage_path === stream.doc.storage_path && live.doc.content_rev === stream.doc.content_rev
+                ? live.doc
+                : stream.doc;
         const role = live && !live.provisional && !live.unconfirmed ? (live.role ?? undefined) : stream.role;
         return { doc, role };
     }, []);
@@ -851,6 +857,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         [docId, userId],
     );
     const onPeers = useCallback((next: PresencePeer[]) => setPeers(next), []);
+    const presenceMembers = usePresenceMembers(docId, state?.role, peers, features.shareV2);
     // Referentially stable — the review panel's scan effect depends on it.
     const classify = useMemo(() => makeCloudClassifyFn(docId), [docId]);
 
@@ -884,7 +891,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         const escapeTo = isRegisteredSession(session) ? '/library' : '/';
         const escapeLabel = isRegisteredSession(session) ? 'Back to library' : 'Back to home';
         return (
-            <main className="landing-page flex min-h-full flex-col items-center justify-center gap-3 p-8">
+            <main className="paper-page flex min-h-full flex-col items-center justify-center gap-3 p-8">
                 <ErrorText className="max-w-md text-center">{loadError}</ErrorText>
                 {RETRYABLE_OPEN_MESSAGES.has(loadError) ? (
                     <Button size="sm" variant="secondary" onClick={askAgain}>
@@ -899,8 +906,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }
     if (!state) {
         return (
-            <main className="flex min-h-full items-center justify-center p-8">
-                <LoadingText>Opening score…</LoadingText>
+            <main className="paper-page flex min-h-full items-center justify-center p-8">
+                <LoadingText className="text-[15px]">Opening score…</LoadingText>
             </main>
         );
     }
@@ -944,9 +951,29 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 backTo={backTo}
                 backLabel={backLabel}
                 title={state.doc.title}
-                titleAction={<StandModeButton />}
+                primary={
+                    confirmed && state.role === 'owner' ? (
+                        // "Share" is sharing the score with people (links, who has
+                        // access); sending a copy of it is "Export", beside it.
+                        <Button
+                            variant="inkPrimary"
+                            size="sm"
+                            className="lg:rounded-xl lg:px-[18px] lg:text-[15px]"
+                            title="Share this score — links, and who has access"
+                            onClick={() => setShareOpen(true)}
+                        >
+                            Share
+                        </Button>
+                    ) : null
+                }
             >
-                <PresenceBar peers={peers} selfUserId={resolvedUserId} />
+                <StandModeButton />
+                <PresenceBar
+                    peers={peers}
+                    selfUserId={resolvedUserId}
+                    labelOf={(peer) => presenceLabel(peer, presenceMembers)}
+                />
+                {features.shareV2 && state.role === 'owner' ? <LinkViewerCount peers={peers} /> : null}
                 {/* No engine yet (no role to sync under): say whether that is the network, or the server not having answered. */}
                 <SyncDot status={syncing ? syncStatus : !online ? 'offline' : awaitingServer ? 'waiting' : 'syncing'} />
                 {archived ? (
@@ -955,10 +982,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     </span>
                 ) : seatReadOnly ? (
                     <span title="View only — your Academy seat is read-only">
-                        <Badge>view only</Badge>
+                        <Badge tone="ink">view only</Badge>
                     </span>
                 ) : readOnly ? (
-                    <Badge>view only</Badge>
+                    <Badge tone="ink">view only</Badge>
                 ) : null}
                 {/* Needs the whole file: a first open shows it once the stream ends. */}
                 {/* Smart import is off at launch (features.smartImport). */}
@@ -989,38 +1016,12 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     type="button"
                     title="Practice notes — a journal by lesson day"
                     onClick={() => setNotesOpen(true)}
-                    className={buttonClassName('ghost', 'sm')}
+                    className={buttonClassName('inkGhost', 'sm', INK_TEXT_ACTION)}
                 >
                     Notes
                 </button>
                 {playAlongEnabled && analysisState.kind !== 'unavailable' ? (
-                    <button
-                        type="button"
-                        title={
-                            playAlongOpen
-                                ? 'Hide the play-along panel'
-                                : 'Play-along — listen to the score, or generate it'
-                        }
-                        aria-label="Play-along"
-                        aria-expanded={playAlongOpen}
-                        aria-controls="play-along-bar"
-                        onClick={togglePlayAlong}
-                        className={buttonClassName(
-                            'ghost',
-                            'sm',
-                            'relative aria-expanded:bg-accent-soft aria-expanded:text-accent',
-                        )}
-                    >
-                        <MusicIcon size={16} />
-                        <span className="hidden sm:inline">Play-along</span>
-                        {analysisInFlight ? (
-                            <span
-                                aria-hidden="true"
-                                title="Analyzing score…"
-                                className="absolute -right-0.5 -top-0.5 h-2 w-2 animate-pulse rounded-full bg-accent"
-                            />
-                        ) : null}
-                    </button>
+                    <PlayAlongButton open={playAlongOpen} analyzing={analysisInFlight} onToggle={togglePlayAlong} />
                 ) : null}
                 {/* IMSLP source, license and credits — for everyone on the score (CC-BY). */}
                 <ScoreSourceButton doc={state.doc} />
@@ -1037,24 +1038,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         openSignal={exportSignal}
                     />
                 ) : null}
-                {confirmed && state.role === 'owner' ? (
-                    // "Share" is sharing the score with people (links, who has
-                    // access); sending a copy of it is "Export", beside it.
-                    <Button
-                        size="sm"
-                        title="Share this score — links, and who has access"
-                        onClick={() => setShareOpen(true)}
-                    >
-                        Share
-                    </Button>
-                ) : confirmed && state.role && canLeave ? (
+                {confirmed && state.role !== 'owner' && state.role && canLeave ? (
                     // Members get the same dialog, minus the owner's controls:
                     // who else is here (editors) and a way to leave.
                     <button
                         type="button"
                         title="Who this score is shared with, and leaving it"
                         onClick={() => setShareOpen(true)}
-                        className={buttonClassName('ghost', 'sm')}
+                        className={buttonClassName('inkGhost', 'sm', INK_TEXT_ACTION)}
                     >
                         Sharing
                     </button>
@@ -1067,7 +1058,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     {/* Every notice floats over the score in one region, so one
                         coming or going never moves the music (ViewerNotice). */}
                     <ViewerNoticeRegion onInsetChange={setNoticeInset}>
-                        <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} />
+                        <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
                         {accessNotice ? (
                             <ViewerNotice>
                                 <p className="min-w-0 flex-1">{accessNotice}</p>
@@ -1162,6 +1153,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     role={state.role}
                     canLeave={canLeave}
                     isGuest={Boolean(session?.user.is_anonymous)}
+                    linkViewers={linkViewerCount(peers)}
                     onClose={() => setShareOpen(false)}
                     onLeft={() => {
                         setShareOpen(false);
@@ -1191,7 +1183,7 @@ type SyncDotStatus = SyncStatus | 'waiting';
 // that have gone on for minutes. A throttled or briefly unreachable server
 // is "retrying" — the marks are safe on this device either way.
 const SYNC_DOT_STYLES: Record<SyncDotStatus, { dot: string; short: string; label: string }> = {
-    synced: { dot: 'bg-emerald-500', short: 'Synced', label: 'Synced' },
+    synced: { dot: 'bg-tick-on-ink', short: 'Synced', label: 'Synced' },
     // Static, not pulsing: a loop in the corner of the eye all lesson, while
     // the teacher writes, is the wrong kind of motion.
     syncing: { dot: 'bg-amber-400', short: 'Syncing…', label: 'Syncing…' },
@@ -1226,15 +1218,15 @@ const SYNC_DOT_SHORTS = Object.fromEntries(SYNC_DOT_ORDER.map((key) => [key, SYN
 const SYNCING_SHOWN_AFTER_MS = 600;
 
 /**
- * The header's sync state: a dot, and from md up a word.
+ * The header's sync state: a dot and a word, so no state rests on colour alone.
  *
  * Calm on purpose, because it changes on every stroke (100+ a lesson).
  * "Syncing" only shows once a sync has lasted 600ms: a quick round trip
  * never leaves "Synced". Offline, retrying and error show at once. A
  * change of colour is a 200ms opacity crossfade between stacked dots
  * (compositor-only, rather than transitioning one dot's background), instant
- * under reduced motion; the word swaps in place at the width of the widest
- * ("Waiting for server", SwapLabel), so the header never reflows.
+ * under reduced motion. The word takes only its own width, so the header keeps
+ * the room "Waiting for server" would reserve for its actions.
  */
 export const SyncDot = ({ status }: { status: SyncDotStatus }) => {
     // The last state that was not "syncing": what a quick round trip keeps
@@ -1246,21 +1238,30 @@ export const SyncDot = ({ status }: { status: SyncDotStatus }) => {
     const longSync = useDelayedFlag(status === 'syncing', SYNCING_SHOWN_AFTER_MS);
     const shown: SyncDotStatus = status === 'syncing' && !longSync && settled !== null ? settled : status;
     return (
-        <span title={SYNC_DOT_STYLES[shown].label} className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="grid h-2.5 w-2.5">
+        <span
+            title={SYNC_DOT_STYLES[shown].label}
+            className="-order-1 flex grow basis-[min-content] items-center gap-[7px] text-[13px] text-on-ink-faint lg:mx-2.5 lg:grow-0 lg:basis-auto"
+        >
+            <span aria-hidden="true" className="grid h-2 w-2">
                 {SYNC_DOT_ORDER.map((key) => (
                     <span
                         key={key}
                         data-sync-dot={key}
                         data-active={key === shown || undefined}
-                        className={`h-2.5 w-2.5 rounded-full [grid-area:1/1] transition-opacity duration-200 ease-out motion-reduce:transition-none ${
+                        className={`h-2 w-2 rounded-full [grid-area:1/1] transition-opacity duration-(--duration-fade) ease-out motion-reduce:transition-none ${
                             SYNC_DOT_STYLES[key].dot
                         } ${key === shown ? 'opacity-100' : 'opacity-0'}`}
                     />
                 ))}
             </span>
-            <span className="sr-only text-xs text-stone-500 md:not-sr-only">
-                <SwapLabel labels={SYNC_DOT_SHORTS} active={shown} live={false} align="start" />
+            <span>
+                <SwapLabel
+                    labels={SYNC_DOT_SHORTS}
+                    active={shown}
+                    live={false}
+                    align="start"
+                    className={`${ACTIVE_LABEL_ONLY} [&>*]:whitespace-normal! lg:[&>*]:whitespace-nowrap!`}
+                />
             </span>
         </span>
     );
@@ -1304,7 +1305,7 @@ const LocalViewer = ({ docId }: { docId: string }) => {
 
     if (!bytes) {
         return (
-            <main className="landing-page flex min-h-full flex-col items-center justify-center p-8">
+            <main className="paper-page flex min-h-full flex-col items-center justify-center p-8">
                 <EmptyState
                     title="Re-open this score"
                     body="This score isn't loaded in this session. Re-open the same file to continue — your annotations are saved on this device."
@@ -1338,8 +1339,9 @@ const LocalViewer = ({ docId }: { docId: string }) => {
             bytes={bytes}
             onStoreReady={onStoreReady}
             header={
-                <ViewerHeader backTo="/" backLabel="Back to home" title="Local score" titleAction={<StandModeButton />}>
-                    <Badge>this device only</Badge>
+                <ViewerHeader backTo="/" backLabel="Back to home" title="Local score">
+                    <Badge tone="ink">this device only</Badge>
+                    <StandModeButton />
                     {features.smartImport && annotationStore ? (
                         <ImportScanButton
                             store={annotationStore}

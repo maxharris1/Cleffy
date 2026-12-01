@@ -1,4 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate, useOutletContext, useParams } from 'react-router';
@@ -7,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreLimitNotice } from '@/features/library/ScoreLimitNotice';
 import { features } from '@/lib/features';
+import { perfReport } from '@/lib/perf';
 import { dialogPanelModule } from '@/ui/lazyPrimitives';
 import type { Entitlements } from '@/types/database';
 
@@ -36,6 +40,7 @@ const sessionMocks = vi.hoisted(() => ({
 }));
 vi.mock('@/features/auth/session', () => ({
     displayNameOf: () => 'Ada Teacher',
+    storedDisplayNameOf: () => 'Ada Teacher',
     signOut: () => sessionMocks.signOut(),
     syncBeforeSignOut: () => sessionMocks.syncBeforeSignOut(),
 }));
@@ -211,6 +216,7 @@ const renderShell = (initialEntry = '/library') =>
                 <Route element={<LibraryShell />}>
                     <Route path="/library" element={<ShellPage name="library page" />} />
                     <Route path="/students" element={<ShellPage name="students page" />} />
+                    <Route path="/students/:studentId" element={<ShellPage name="student page" />} />
                     <Route path="/search" element={<ImportPage />} />
                 </Route>
                 <Route path="/doc/:id" element={<DocPage />} />
@@ -222,6 +228,7 @@ const renderShell = (initialEntry = '/library') =>
 afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    performance.clearMarks();
 });
 
 describe('LibraryShell', () => {
@@ -295,6 +302,7 @@ describe('LibraryShell', () => {
             onStage: undefined,
             signal: importControl.controller.signal,
         });
+        expect(perfReport().map((row) => row.mark)).toEqual(['imslp-navigate']);
     });
 
     it('keeps a score that lands after the user cancelled, without pulling them back to it', async () => {
@@ -317,6 +325,7 @@ describe('LibraryShell', () => {
         await waitFor(() => expect(prependCachedLibraryDocument).toHaveBeenCalledWith('teacher-1', null, document));
         expect(screen.getByText('search page')).toBeInTheDocument();
         expect(screen.queryByText('viewer page')).not.toBeInTheDocument();
+        expect(perfReport()).toEqual([]);
     });
 
     it('reports a failed IMSLP import, but not one the user cancelled while queued', async () => {
@@ -333,6 +342,17 @@ describe('LibraryShell', () => {
         await user.click(screen.getByRole('button', { name: 'import' }));
         // A toast: the import is over, and nothing on the page waits on it.
         await waitFor(() => expect(toast.error).toHaveBeenCalledWith('IMSLP is down'));
+    });
+
+    it('opens the account menu on paper, as the viewer’s Export menu does', async () => {
+        const user = userEvent.setup();
+        renderShell();
+
+        await user.click(await screen.findByRole('button', { name: /Account menu/ }));
+
+        const menu = await screen.findByRole('menu', { name: 'Account' });
+        expect(menu).toHaveClass('bg-paper', 'rounded-[18px]');
+        expect(menu).not.toHaveClass('bg-white');
     });
 
     it('keeps the account menu closed after coming back to the route it was opened on', async () => {
@@ -384,11 +404,60 @@ describe('LibraryShell', () => {
         expect(screen.queryByRole('status')).not.toBeInTheDocument();
     });
 
+    it('keeps the saving status and its progress inside the bar, off the page below', async () => {
+        const user = userEvent.setup();
+        sessionMocks.syncBeforeSignOut.mockReturnValue(new Promise(() => undefined));
+        renderShell('/search');
+
+        await user.click(await screen.findByRole('button', { name: /Account menu/ }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }));
+
+        const status = screen.getByRole('status');
+        expect(status).toHaveClass('absolute', 'bottom-px', 'pointer-events-none');
+        expect(status).not.toHaveClass('sm:top-full');
+        expect(status.closest('.relative')).toHaveClass('sm:h-16');
+        const progress = screen.getByRole('progressbar', { name: 'Saving changes before signing out' });
+        expect(progress).toHaveClass('sm:top-[var(--safe-top)]', 'sm:bottom-auto', 'sm:pointer-events-none');
+        expect(progress).not.toHaveClass('sm:top-full');
+    });
+
+    it('lets the side safe-area insets share the gutter from sm up instead of adding to it', async () => {
+        const user = userEvent.setup();
+        sessionMocks.syncBeforeSignOut.mockReturnValue(new Promise(() => undefined));
+        renderShell('/search');
+
+        await user.click(await screen.findByRole('button', { name: /Account menu/ }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }));
+
+        expect(screen.getByRole('banner')).toHaveClass('sm:pl-0', 'sm:pr-0');
+        const row = screen.getByRole('navigation', { name: 'Main' }).parentElement;
+        expect(row).toHaveClass(
+            'sm:pl-[max(1.5rem,var(--safe-left))]',
+            'sm:pr-[max(1.5rem,var(--safe-right))]',
+            'lg:pl-[max(2.5rem,var(--safe-left))]',
+            'lg:pr-[max(2.5rem,var(--safe-right))]',
+        );
+        expect(screen.getByRole('status')).toHaveClass(
+            'sm:right-[max(1.5rem,var(--safe-right))]',
+            'lg:right-[max(2.5rem,var(--safe-right))]',
+        );
+    });
+
     it('offers help and the legal pages from the account menu', async () => {
         const user = userEvent.setup();
         renderShell();
 
         await user.click(await screen.findByRole('button', { name: /Account menu/ }));
+        expect(
+            within(await screen.findByRole('menu', { name: 'Account' }))
+                .getAllByRole('menuitem')
+                .filter(
+                    (item) =>
+                        !item.classList.contains('pointer-coarse:min-h-11') &&
+                        !item.classList.contains('pointer-coarse:hit-44'),
+                )
+                .map((item) => item.textContent),
+        ).toEqual([]);
         expect(await screen.findByRole('menuitem', { name: 'Help & support' })).toHaveAttribute(
             'href',
             'mailto:support@cleffy.io',
@@ -397,6 +466,38 @@ describe('LibraryShell', () => {
         expect(await screen.findByRole('menuitem', { name: 'Terms' })).toHaveAttribute('href', '/terms');
         expect(await screen.findByRole('menuitem', { name: 'Refunds' })).toHaveAttribute('href', '/refunds');
         expect(await screen.findByRole('menuitem', { name: 'Copyright' })).toHaveAttribute('href', '/copyright');
+    });
+
+    it('marks only the current tab as the current page', () => {
+        renderShell('/search');
+        const nav = screen.getByRole('navigation', { name: 'Main' });
+        expect(within(nav).getByRole('link', { name: 'Find a score' })).toHaveAttribute('aria-current', 'page');
+        expect(within(nav).getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-current');
+    });
+
+    it('keeps the Students tab current on one student’s page', async () => {
+        renderShell('/students/student-1');
+        const nav = screen.getByRole('navigation', { name: 'Main' });
+        expect(await within(nav).findByRole('link', { name: 'Students' })).toHaveAttribute('aria-current', 'page');
+        expect(within(nav).getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-current');
+    });
+
+    it('tabs through the wordmark, the nav, the upload and the account menu in that order', async () => {
+        const user = userEvent.setup();
+        renderShell('/search');
+        const nav = () => screen.getByRole('navigation', { name: 'Main' });
+        const expected = [
+            () => screen.getByRole('link', { name: 'Cleffy' }),
+            () => within(nav()).getByRole('link', { name: 'Library' }),
+            () => within(nav()).getByRole('link', { name: 'Students' }),
+            () => within(nav()).getByRole('link', { name: 'Find a score' }),
+            () => screen.getByLabelText('Upload score'),
+            () => screen.getByRole('button', { name: /Account menu/ }),
+        ];
+        for (const element of expected) {
+            await user.tab();
+            expect(document.activeElement).toBe(element());
+        }
     });
 
     it('pads the chrome for the iPhone status bar', () => {
@@ -773,6 +874,22 @@ describe('LibraryShell upload bar', () => {
         });
     });
 
+    it('runs the upload bar along the top of the bar from sm up, off the current tab underline', async () => {
+        uploadReaching(40);
+        renderShell();
+        pickFile();
+        await elapse(0);
+        expect(bar()).toHaveClass('sm:top-[var(--safe-top)]', 'sm:bottom-auto');
+    });
+
+    it('runs the IMSLP import bar along the top of the bar from sm up, off the current tab underline', async () => {
+        importDocumentFromImslp.mockResolvedValue({ ok: true, document: { id: 'd3', title: 'Sonata' } });
+        renderShell('/search');
+        fireEvent.click(screen.getByRole('button', { name: 'import' }));
+        await elapse(0);
+        expect(bar('Importing score')).toHaveClass('sm:top-[var(--safe-top)]', 'sm:bottom-auto');
+    });
+
     it('turns the IMSLP sweep into a full bar for the same beat before opening the score', async () => {
         importDocumentFromImslp.mockResolvedValue({ ok: true, document: { id: 'd3', title: 'Sonata' } });
         renderShell('/search');
@@ -893,5 +1010,51 @@ describe('LibraryShell upload bar', () => {
         expect(screen.getByText('terms page')).toBeInTheDocument();
         expect(screen.queryByText('viewer page')).not.toBeInTheDocument();
         expect(toast.success).toHaveBeenCalledWith('Score imported', { description: 'Sonata' });
+    });
+});
+
+const INDEX_CSS = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+
+const luminance = (color: string) => {
+    const channel = (i: number) => {
+        const v = parseInt(color.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+};
+
+const contrast = (a: string, b: string) => {
+    const [la, lb] = [luminance(a), luminance(b)];
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+describe('LibraryShell account menu trigger', () => {
+    beforeEach(() => {
+        entitlementsState.current = entitlementsState.unlimited;
+        fetchLibraryBootstrap.mockResolvedValue(listSnapshot([]));
+        readCachedLibraryList.mockResolvedValue(null);
+    });
+
+    it('paints the avatar teacher red #dc2626 with white initials at 4.5:1 or better', async () => {
+        renderShell();
+
+        const trigger = await screen.findByRole('button', { name: /Account menu/ });
+        const avatar = trigger.querySelector('[aria-hidden="true"]');
+        expect(avatar?.classList).toContain('bg-teacher-red');
+        expect(avatar?.classList).toContain('text-white');
+        expect([...(avatar?.classList ?? [])].filter((c) => c.startsWith('bg-red-'))).toEqual([]);
+
+        const teacherRed = INDEX_CSS.match(/--color-teacher-red:\s*(#[0-9a-f]{6});/)?.[1];
+        expect(teacherRed).toBe('#dc2626');
+        expect(contrast(teacherRed ?? '', '#ffffff')).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it('gives coarse pointers a 44px hit area at every width', async () => {
+        renderShell();
+
+        const trigger = await screen.findByRole('button', { name: /Account menu/ });
+        const tokens = [...trigger.classList];
+        expect(tokens).toContain('pointer-coarse:hit-44');
+        expect(tokens.filter((c) => c.endsWith(':hit-44') && c !== 'pointer-coarse:hit-44')).toEqual([]);
     });
 });

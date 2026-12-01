@@ -19,4 +19,6 @@ export const features = {
      * (analyze-annotations → Anthropic). Off at launch.
      */
     smartImport: flag(import.meta.env.VITE_FEATURE_SMART_IMPORT),
+    /** Share v2: Google-Docs-style sharing (general access link, specific people). Off until Max turns it on. */
+    shareV2: flag(import.meta.env.VITE_FEATURE_SHARE_V2),
 } as const;

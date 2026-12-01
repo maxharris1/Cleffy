@@ -1,15 +1,38 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { Dialog } from '@/ui/Dialog';
+import { dialogPanelModule } from '@/ui/lazyPrimitives';
+
+// Load the panel before any vi.resetModules(), so it shares Dialog's dialogStack.
+beforeAll(() => dialogPanelModule.load());
 
 afterEach(() => {
     cleanup();
 });
 
 describe('Dialog', () => {
+    it('takes a Flow reference width on desktop and keeps max-w-md by default', async () => {
+        const { unmount } = render(
+            <Dialog label="Wide" onClose={() => {}} maxWidth={500}>
+                <p>Body</p>
+            </Dialog>,
+        );
+        const wide = await screen.findByRole('dialog', { name: 'Wide' });
+        expect(wide).toHaveClass('max-w-[500px]');
+        expect(wide).not.toHaveClass('max-w-md');
+        unmount();
+
+        render(
+            <Dialog label="Default" onClose={() => {}}>
+                <p>Body</p>
+            </Dialog>,
+        );
+        expect(await screen.findByRole('dialog', { name: 'Default' })).toHaveClass('max-w-md');
+    });
+
     it('renders an aria-modal dialog with a visible title and closes on Escape', async () => {
         const user = userEvent.setup();
         const onClose = vi.fn();
@@ -118,6 +141,25 @@ describe('Dialog', () => {
         expect(onClose).not.toHaveBeenCalled();
         await user.keyboard('{Escape}');
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders a wide panel with size="wide" and the 448px panel by default', async () => {
+        const { unmount } = render(
+            <Dialog label="Plans" onClose={() => {}} size="wide">
+                <p>Body</p>
+            </Dialog>,
+        );
+        const wide = await screen.findByRole('dialog', { name: 'Plans' });
+        expect(wide).toHaveClass('max-w-[1120px]', 'rounded-[24px]');
+        expect(wide).not.toHaveClass('max-w-md');
+        unmount();
+
+        render(
+            <Dialog label="Rename score" onClose={() => {}}>
+                <p>Body</p>
+            </Dialog>,
+        );
+        expect(await screen.findByRole('dialog', { name: 'Rename score' })).toHaveClass('max-w-md', 'rounded-[22px]');
     });
 
     it('closes a phone sheet dragged down by its grab bar, and springs back from a short drag', async () => {
@@ -339,5 +381,24 @@ describe('Dialog, Escape while its panel is loading', () => {
         await userEvent.keyboard('{Escape}');
         expect(onCloseBelow).toHaveBeenCalledTimes(1);
         expect(onCloseTop).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the 448 px panel by default and takes a design width when given one', async () => {
+        const { unmount } = render(
+            <Dialog label="Rename" onClose={() => {}}>
+                <p>Body</p>
+            </Dialog>,
+        );
+        expect(await screen.findByRole('dialog', { name: 'Rename' })).toHaveClass('max-w-md');
+        unmount();
+
+        render(
+            <Dialog label="Setup card" onClose={() => {}} maxWidth={480}>
+                <p>Body</p>
+            </Dialog>,
+        );
+        const wide = await screen.findByRole('dialog', { name: 'Setup card' });
+        expect(wide).toHaveClass('max-w-[480px]');
+        expect(wide).not.toHaveClass('max-w-md');
     });
 });

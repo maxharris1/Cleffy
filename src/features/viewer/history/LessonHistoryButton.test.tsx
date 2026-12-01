@@ -23,6 +23,7 @@ vi.mock('@/features/viewer/history/snapshotService', () => ({
 }));
 
 import { LessonHistoryButton } from '@/features/viewer/history/LessonHistoryButton';
+import { OnInkContext } from '@/ui/onInk';
 
 const SNAPSHOT: LocalAnnotationSnapshot = {
     id: 'snap-1',
@@ -64,6 +65,22 @@ const restore = async () => {
 };
 
 describe('LessonHistoryButton', () => {
+    it('opens at the Lesson history reference width', async () => {
+        render(<LessonHistoryButton store={storeWith(vi.fn(async () => undefined))} canRestore />);
+        await userEvent.setup().click(screen.getByRole('button', { name: 'History' }));
+        expect(await screen.findByRole('dialog', { name: 'Lesson history' })).toHaveClass('max-w-[460px]');
+    });
+
+    it('keeps View and Restore together as one unshrinking pair in each day row', async () => {
+        render(<LessonHistoryButton store={storeWith(vi.fn(async () => undefined))} canRestore />);
+        await userEvent.setup().click(screen.getByRole('button', { name: 'History' }));
+        const pair = (await screen.findByRole('button', { name: 'View' })).parentElement as HTMLElement;
+
+        expect(screen.getByRole('button', { name: 'Restore' }).parentElement).toBe(pair);
+        expect(pair).toHaveClass('flex', 'shrink-0');
+        expect(pair).not.toHaveClass('flex-wrap');
+    });
+
     it('confirms a restore with a toast as the dialog closes', async () => {
         const restoreFromSnapshot = vi.fn(async () => undefined);
         render(<LessonHistoryButton store={storeWith(restoreFromSnapshot)} canRestore />);
@@ -89,5 +106,14 @@ describe('LessonHistoryButton', () => {
 
         expect(await screen.findByText('Restore failed: storage full')).toBeInTheDocument();
         expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("uses the header's 15px, weight 500 type when it sits in the ink header", () => {
+        render(
+            <OnInkContext.Provider value>
+                <LessonHistoryButton store={storeWith(vi.fn())} canRestore />
+            </OnInkContext.Provider>,
+        );
+        expect(screen.getByRole('button', { name: 'History' })).toHaveClass('text-[15px]!', 'font-medium!');
     });
 });

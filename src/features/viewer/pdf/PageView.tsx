@@ -3,6 +3,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 
 import { bitmapDims, INK_MAX_DPR, type PageLayout } from '@/features/viewer/geometry';
 import type { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
+import { perfImportSummaryIfDev, perfMark } from '@/lib/perf';
 
 export interface PageViewProps {
     doc: PDFDocumentProxy;
@@ -38,6 +39,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
             return;
         }
         let renderTask: RenderTask | null = null;
+        let paintFrame: number | null = null;
         let cancelled = false;
         setRenderFailed(false);
 
@@ -59,6 +61,12 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 // paper white ourselves so scans and vector pages look the same.
                 renderTask = page.render({ canvasContext: ctx, viewport, canvas, background: 'rgba(255,255,255,1)' });
                 await renderTask.promise;
+                if (pageIndex === 0 && !cancelled) {
+                    paintFrame = requestAnimationFrame(() => {
+                        perfMark('pdf-page1-painted');
+                        perfImportSummaryIfDev();
+                    });
+                }
             } catch (err) {
                 if (!(err instanceof RenderingCancelledException) && !cancelled) {
                     // Leave the canvas blank but surface a product-level failure.
@@ -71,6 +79,9 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         return () => {
             cancelled = true;
             renderTask?.cancel();
+            if (paintFrame !== null) {
+                cancelAnimationFrame(paintFrame);
+            }
             // Required to actually free canvas memory on iOS.
             canvas.width = 0;
             canvas.height = 0;
@@ -104,7 +115,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
 
     return (
         <div
-            className="absolute bg-white shadow-md"
+            className="absolute bg-white shadow-[0_0_0_1px_rgba(28,25,23,0.08),0_20px_40px_-24px_rgba(28,25,23,0.5)] sm:shadow-[0_0_0_1px_rgba(28,25,23,0.08),0_30px_60px_-30px_rgba(28,25,23,0.45)]"
             style={{
                 top: layout.top * scale,
                 left: layout.left * scale,

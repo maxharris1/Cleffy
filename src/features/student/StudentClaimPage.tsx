@@ -3,15 +3,16 @@ import { Link, Navigate, useNavigate } from 'react-router';
 
 import { useSession, userTypeOf } from '@/features/auth/session';
 import { TurnstileField } from '@/features/auth/TurnstileField';
-import { isTurnstileEnabled } from '@/features/auth/turnstile';
+import { useTurnstileToken } from '@/features/auth/useTurnstileToken';
 import { AgreementNote } from '@/features/legal/AgreementNote';
+import { StudentSignInArt } from '@/features/student/StudentSignInArt';
 import { StudentAuthError, claimStudentAccount } from '@/features/student/studentApi';
 import { refuseInput } from '@/lib/shake';
-import { BrandLoading, BrandShell } from '@/ui/BrandShell';
+import { BrandLoading, SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
 import { ErrorText } from '@/ui/ErrorText';
 import { TextField } from '@/ui/TextField';
-import { fieldClassName, fieldLabelClassName, linkClassName } from '@/ui/classNames';
+import { fieldClassName, fieldLabelClassName, formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 // Imported across the app/server boundary on purpose: studentCodes.ts and
 // passwordPolicy.ts are written dependency-free precisely so Deno, vitest and
@@ -64,6 +65,17 @@ const CODE_INPUT_CLASS = fieldClassName('md', 'mt-1.5 text-center font-mono text
 
 const USERNAME_HINT = `${USERNAME_MIN}-${USERNAME_MAX} lowercase letters, numbers and underscores`;
 
+const StepIndicator = ({ step }: { step: 1 | 2 }) => (
+    <div className="mb-[22px] flex items-center gap-1.5">
+        <span aria-hidden="true" className="h-[3px] w-7 rounded-[2px] bg-accent" />
+        <span
+            aria-hidden="true"
+            className={`h-[3px] w-7 rounded-[2px] ${step === 2 ? 'bg-accent' : 'bg-field-line'}`}
+        />
+        <p className="ml-2 text-[13px] font-semibold text-ink-muted">Step {step} of 2</p>
+    </div>
+);
+
 const ClaimFlow = () => {
     const navigate = useNavigate();
     const [step, setStep] = useState<1 | 2>(1);
@@ -87,9 +99,7 @@ const ClaimFlow = () => {
      * browser, and a challenge in front of a child typing a code off paper
      * would be a gate on nothing.
      */
-    const [captchaToken, setCaptchaToken] = useState<string | null>(null);
-    const [captchaRound, setCaptchaRound] = useState(0);
-    const captchaRequired = isTurnstileEnabled();
+    const captcha = useTurnstileToken();
     const usernameRef = useRef<HTMLInputElement | null>(null);
     /**
      * How many times the server has refused the code. Each refusal shakes the
@@ -132,6 +142,11 @@ const ClaimFlow = () => {
         setStep(2);
     };
 
+    const backToCode = () => {
+        captcha.renew();
+        setStep(1);
+    };
+
     const claim = async () => {
         if (!isValidUsername(normalizedUsername)) {
             setUsernameError(`Pick a username of ${USERNAME_HINT}.`);
@@ -151,15 +166,18 @@ const ClaimFlow = () => {
             setError('Passwords do not match.');
             return;
         }
-        // Last of the form checks, so a mistyped password is not answered with
-        // a complaint about the robot check. Never reached without a site key.
-        if (captchaRequired && !captchaToken) {
-            setError('Finish the “I’m human” check, then try again.');
-            return;
-        }
         setError(null);
         setUsernameError(null);
         setBusy(true);
+        // After the form checks, so a mistyped password is not answered with a
+        // complaint about the robot check.
+        const wait = await captcha.waitForToken();
+        if (!wait.ok) {
+            setError(wait.message);
+            setBusy(false);
+            return;
+        }
+        const captchaToken = wait.token;
         try {
             // The code goes as typed — the function folds case and dashes itself.
             // The username goes normalized, because that spelling is the one the
@@ -168,14 +186,13 @@ const ClaimFlow = () => {
             navigate('/assignments', { replace: true });
         } catch (err) {
             setBusy(false);
-            if (captchaRequired) {
+            if (captcha.required) {
                 // Spent on redemption whatever else the request met, so the
                 // retry this failure invites needs a fresh challenge. Done for
                 // every failure, including the ones handled below: the code is
                 // still live in all of them (student-claim signs the student in
                 // BEFORE it spends it), so every one of them is retryable.
-                setCaptchaToken(null);
-                setCaptchaRound((round) => round + 1);
+                captcha.renew();
             }
             if (err instanceof StudentAuthError) {
                 // The code is the only thing step one owns, so a refusal of it
@@ -222,18 +239,20 @@ const ClaimFlow = () => {
 
     if (strandedMessage) {
         return (
-            <BrandShell title="Your account is ready" subtitle={strandedMessage}>
-                <p className="text-center text-sm text-stone-600">
-                    <Link to="/student" className={linkClassName}>
+            <SplitBrandShell art={<StudentSignInArt />} title="Your account is ready" subtitle={strandedMessage}>
+                <p className={formNoteClassName}>
+                    <Link to="/student" className={formNoteLinkClassName}>
                         Go to sign in
                     </Link>
                 </p>
-            </BrandShell>
+            </SplitBrandShell>
         );
     }
 
     return (
-        <BrandShell
+        <SplitBrandShell
+            art={<StudentSignInArt />}
+            aboveTitle={<StepIndicator step={step} />}
             title="Set up your account"
             subtitle={
                 step === 1
@@ -271,7 +290,7 @@ const ClaimFlow = () => {
                                 className={CODE_INPUT_CLASS}
                             />
                         </div>
-                        <Button type="submit" className="mt-4 w-full">
+                        <Button type="submit" size="lg" className="mt-4 w-full">
                             Next
                         </Button>
                     </>
@@ -327,11 +346,16 @@ const ClaimFlow = () => {
                             autoComplete="new-password"
                             spaced
                         />
-                        <TurnstileField key={captchaRound} action="student-claim" onToken={setCaptchaToken} />
-                        <Button type="submit" disabled={busy} className="mt-4 w-full">
+                        <TurnstileField
+                            key={captcha.round}
+                            action="student-claim"
+                            onToken={captcha.onToken}
+                            onNeedsUser={captcha.onNeedsUser}
+                        />
+                        <Button type="submit" size="lg" disabled={busy} className="mt-4 w-full">
                             {busy ? 'Setting up…' : 'Create my account'}
                         </Button>
-                        <AgreementNote action="creating your account" className="mt-3 text-center" />
+                        <AgreementNote action="creating your account" tone="form-note" className="mt-3" />
                     </>
                 )}
                 {error ? (
@@ -340,17 +364,17 @@ const ClaimFlow = () => {
                     </ErrorText>
                 ) : null}
             </form>
-            <p className="mt-6 text-center text-sm text-stone-600">
+            <p className={`mt-6 ${formNoteClassName}`}>
                 {step === 2 ? (
-                    <button type="button" onClick={() => setStep(1)} className={`cursor-pointer ${linkClassName}`}>
+                    <button type="button" onClick={backToCode} className={`cursor-pointer ${formNoteLinkClassName}`}>
                         Back to the code
                     </button>
                 ) : (
-                    <Link to="/student" className={linkClassName}>
+                    <Link to="/student" className={formNoteLinkClassName}>
                         I already have a username
                     </Link>
                 )}
             </p>
-        </BrandShell>
+        </SplitBrandShell>
     );
 };

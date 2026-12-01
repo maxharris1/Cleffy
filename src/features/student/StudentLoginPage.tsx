@@ -3,17 +3,19 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 
 import { useSession, userTypeOf } from '@/features/auth/session';
 import { TurnstileField } from '@/features/auth/TurnstileField';
-import { isTurnstileEnabled } from '@/features/auth/turnstile';
+import { useTurnstileToken } from '@/features/auth/useTurnstileToken';
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import type { SignedOutByTeacherState } from '@/features/student/endedSignIn';
 import { discardedChangesNotice, keptChangesNotice } from '@/features/student/keptChangesNotice';
+import { StudentSignInArt } from '@/features/student/StudentSignInArt';
 import { StudentAuthError, loginStudent } from '@/features/student/studentApi';
 import { refuseInput } from '@/lib/shake';
-import { BrandLoading, BrandShell } from '@/ui/BrandShell';
+import { BrandLoading, SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
 import { ErrorText } from '@/ui/ErrorText';
 import { TextField } from '@/ui/TextField';
-import { linkClassName } from '@/ui/classNames';
+import { SwapLabel } from '@/ui/SwapLabel';
+import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 /**
  * The student front door: the credential they chose, not the card they were given.
@@ -80,9 +82,7 @@ const CredentialEntry = () => {
      * at the sign-in box — the function has accepted a token since it was
      * written, and nothing was producing one.
      */
-    const [captchaToken, setCaptchaToken] = useState<string | null>(null);
-    const [captchaRound, setCaptchaRound] = useState(0);
-    const captchaRequired = isTurnstileEnabled();
+    const captcha = useTurnstileToken();
     /**
      * How many times the server has said "that username and password did not
      * work". Each one shakes the two fields once they are enabled again (the
@@ -111,14 +111,17 @@ const CredentialEntry = () => {
             setError('Type your username and password.');
             return;
         }
-        // After the fields, so a child who left one empty is not first told off
-        // about the robot check. Never reached on a build with no site key.
-        if (captchaRequired && !captchaToken) {
-            setError('Finish the “I’m human” check, then try again.');
-            return;
-        }
         setError(null);
         setBusy(true);
+        // After the fields, so a child who left one empty is not first told off
+        // about the robot check.
+        const wait = await captcha.waitForToken();
+        if (!wait.ok) {
+            setError(wait.message);
+            setBusy(false);
+            return;
+        }
+        const captchaToken = wait.token;
         try {
             // Sent exactly as typed. The server folds case and space itself, so
             // reshaping it here could only ever turn a sign-in that would have
@@ -134,27 +137,31 @@ const CredentialEntry = () => {
                 setRefused(true);
                 setRefusals((n) => n + 1);
             }
-            if (captchaRequired) {
+            if (captcha.required) {
                 // The token is spent the moment it is redeemed, whatever became
                 // of the credential beside it, so a retry needs a new challenge
                 // rather than the dead proof in hand.
-                setCaptchaToken(null);
-                setCaptchaRound((round) => round + 1);
+                captcha.renew();
             }
         }
     };
 
     return (
-        <BrandShell title="Your music" subtitle="Sign in with the username or email you use for Cleffy.">
+        <SplitBrandShell
+            art={<StudentSignInArt />}
+            title="Your music"
+            subtitle="Sign in with the username or email you use for Cleffy."
+            footer={<LegalLinks className="justify-center lg:justify-start" />}
+        >
             {/* Stays up through a failed sign-in: what became of the queued
                 changes is still true, and still the thing to know. */}
             {signedOutByTeacher && accountDeleted ? (
-                <p className="mb-4 text-sm text-amber-800" role="status">
+                <p className="mb-4 rounded-xl bg-amber-100 px-4 py-3 text-sm text-due" role="status">
                     {ACCOUNT_DELETED}
                     {discardedChanges > 0 ? ` ${discardedChangesNotice(discardedChanges)}` : null}
                 </p>
             ) : signedOutByTeacher ? (
-                <p className="mb-4 text-sm text-amber-800" role="status">
+                <p className="mb-4 rounded-xl bg-amber-100 px-4 py-3 text-sm text-due" role="status">
                     {SIGNED_OUT_BY_TEACHER}
                     {keptChanges > 0 ? ` ${keptChangesNotice(keptChanges)}` : null}
                 </p>
@@ -196,9 +203,14 @@ const CredentialEntry = () => {
                         spaced
                     />
                 </div>
-                <TurnstileField key={captchaRound} action="student-login" onToken={setCaptchaToken} />
-                <Button type="submit" disabled={busy} className="mt-4 w-full">
-                    {busy ? 'Opening…' : 'Open my music'}
+                <TurnstileField
+                    key={captcha.round}
+                    action="student-login"
+                    onToken={captcha.onToken}
+                    onNeedsUser={captcha.onNeedsUser}
+                />
+                <Button type="submit" size="lg" disabled={busy} className="mt-4 w-full">
+                    <SwapLabel labels={{ idle: 'Open my music', busy: 'Opening…' }} active={busy ? 'busy' : 'idle'} />
                 </Button>
                 {error ? (
                     <ErrorText key={`refusal-${refusals}`} className="mt-2.5">
@@ -206,27 +218,26 @@ const CredentialEntry = () => {
                     </ErrorText>
                 ) : null}
             </form>
-            <p className="mt-6 text-center text-sm text-stone-600">
-                <Link to="/student/claim" className={linkClassName}>
+            <p className={`mt-6 ${formNoteClassName}`}>
+                <Link to="/student/claim" className={formNoteLinkClassName}>
                     Have a setup code from your teacher?
                 </Link>
             </p>
-            <p className="mt-4 text-center text-sm text-stone-600 pointer-coarse:mt-6">
-                <Link to="/forgot-password" className={linkClassName}>
+            <p className={`mt-4 pointer-coarse:mt-6 ${formNoteClassName}`}>
+                <Link to="/forgot-password" className={formNoteLinkClassName}>
                     Forgot your password?
                 </Link>
             </p>
             {/* A username has no inbox behind it, so the reset email above cannot
                 reach that half of the roster — their teacher is the reset. */}
-            <p className="mt-1 text-center text-xs text-stone-500">
+            <p className={`mt-1 ${formNoteClassName}`}>
                 Sign in with a username? Ask your teacher to reset your access.
             </p>
-            <p className="mt-6 text-center text-sm text-stone-600">
-                <Link to="/login" className={linkClassName}>
+            <p className={`mt-6 ${formNoteClassName}`}>
+                <Link to="/login" className={formNoteLinkClassName}>
                     I am a teacher
                 </Link>
             </p>
-            <LegalLinks className="mt-6 justify-center" />
-        </BrandShell>
+        </SplitBrandShell>
     );
 };

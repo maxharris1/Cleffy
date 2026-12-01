@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { randomUUID } from 'node:crypto';
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -27,7 +26,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
  *     (20261022101000).
  *
  * Needs the local stack (`npm run cloud:up`), so the root `npm run test` skips
- * it unless the three settings are there. CI's supabase-local job runs it with
+ * it unless the three settings are there. CI runs it with
  * CLEFFY_REQUIRE_LOCAL_DB=1, which turns a missing setting into a failure:
  *
  *     CLEFFY_LOCAL_SUPABASE_URL=http://127.0.0.1:54421 \
@@ -42,7 +41,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 const URL = process.env.CLEFFY_LOCAL_SUPABASE_URL ?? '';
 const ANON_KEY = process.env.CLEFFY_LOCAL_ANON_KEY ?? '';
 const SERVICE_KEY = process.env.CLEFFY_LOCAL_SERVICE_ROLE_KEY ?? '';
-/** Set by CI's supabase-local job: there, a stack that is not configured fails the run. */
+/** Set in CI: there, a stack that is not configured fails the run. */
 const REQUIRED = process.env.CLEFFY_REQUIRE_LOCAL_DB === '1';
 
 const state = vi.hoisted(() => ({ client: null as SupabaseClient | null }));
@@ -124,6 +123,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))('Storage accou
             email,
             password,
             email_confirm: true,
+            user_metadata: { age_gate: { country: 'US', min_age: 13, source: 'self', v: 1 } },
         });
         expect(createError).toBeNull();
         userId = created.user!.id;
@@ -160,10 +160,11 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))('Storage accou
     });
 
     it('keeps a deleted score’s bytes on the owner’s quota until its files are gone', async () => {
+        const before = await usage();
         const id = await createScore();
         expect((await user.storage.from('scores').upload(`${id}/original.pdf`, pdf(700))).error).toBeNull();
         expect((await user.from('documents').delete().eq('id', id)).error).toBeNull();
-        expect(await usage()).toBe(700);
+        expect(await usage()).toBe(before + 700);
 
         const refused = await user.from('document_storage_cleanup').delete().eq('document_id', id);
         expect(refused.error?.code).toBe('42501');
@@ -172,23 +173,24 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))('Storage accou
             .select('document_id')
             .eq('document_id', id);
         expect(marker).toHaveLength(1);
-        expect(await usage()).toBe(700);
+        expect(await usage()).toBe(before + 700);
 
         const early = await user.rpc('finish_document_storage_cleanup', { p_document_id: id });
         expect(early).toMatchObject({ data: false, error: null });
-        expect(await usage()).toBe(700);
+        expect(await usage()).toBe(before + 700);
 
         const removed = await user.storage.from('scores').remove([`${id}/original.pdf`]);
         expect(removed.error).toBeNull();
         expect(removed.data).toHaveLength(1);
         const done = await user.rpc('finish_document_storage_cleanup', { p_document_id: id });
         expect(done).toMatchObject({ data: true, error: null });
-        expect(await usage()).toBe(0);
+        expect(await usage()).toBe(before);
         const { data: after } = await user.from('document_storage_cleanup').select('document_id').eq('document_id', id);
         expect(after).toHaveLength(0);
     });
 
     it('lets an over-quota owner shrink a file through the upload API, and refuses growing it', async () => {
+        const before = await usage();
         const id = await createScore();
         const path = `${id}/original.pdf`;
         expect((await user.storage.from('scores').upload(path, pdf(3000))).error).toBeNull();
@@ -200,12 +202,12 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))('Storage accou
             expect(shrunk.error).toBeNull();
             const updated = await user.storage.from('scores').update(path, pdf(1500));
             expect(updated.error).toBeNull();
-            expect(await usage()).toBe(2500);
+            expect(await usage()).toBe(before + 2500);
 
             const grown = await user.storage.from('scores').upload(path, pdf(1600), { upsert: true });
             expect(grown.error?.message).toMatch(/storage_quota_exceeded/);
             expect(String((grown.error as { statusCode?: string } | null)?.statusCode)).toBe('403');
-            expect(await usage()).toBe(2500);
+            expect(await usage()).toBe(before + 2500);
         } finally {
             await setFreeQuota(1_000_000);
         }
@@ -240,8 +242,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))('Storage accou
         // 1 (never the published 0) and lands; its purge then removes 0.
         await expect(publishThumbnail(id, 2, jpeg())).resolves.toBe(true);
         expect(await thumbRev(id)).toBe(2);
-        await settle();
-        expect(await covers(id)).toEqual(['2.jpg']);
+        await expect.poll(() => covers(id), { timeout: 4_000, interval: 100 }).toEqual(['2.jpg']);
 
         // A claimed cover cannot be published: claim 3 (about to write 4), then
         // a late thumb_rev update for 3 is refused.

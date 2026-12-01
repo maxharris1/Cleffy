@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import {
@@ -9,10 +9,15 @@ import {
     type AgeGate,
 } from '@/features/auth/ageCheck';
 import { countryOptions } from '@/features/legal/countries';
-import { BrandShell } from '@/ui/BrandShell';
+import { features } from '@/lib/features';
+import { BrandShell, SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
 import { ErrorText } from '@/ui/ErrorText';
 import { fieldClassName, fieldLabelClassName, linkClassName } from '@/ui/classNames';
+
+/** The guest-upgrade overlay passes no art and keeps the centred column. */
+const Shell = ({ art, ...props }: ComponentProps<typeof BrandShell> & { art?: ReactNode }) =>
+    art ? <SplitBrandShell art={art} {...props} /> : <BrandShell {...props} />;
 
 /** How far back the year list goes. */
 const YEARS_SHOWN = 100;
@@ -28,6 +33,7 @@ export interface AgeScreenProps {
     onPass: (gate: AgeGate) => void;
     /** Under the form, e.g. the sign-up page's "Already have an account?". */
     footer?: ReactNode;
+    art?: ReactNode;
 }
 
 /**
@@ -43,7 +49,7 @@ export interface AgeScreenProps {
  * Only the outcome leaves this component: `{ country, min_age }`. The month
  * and year live in its state until it unmounts, and are never sent anywhere.
  */
-export const AgeScreen = ({ purpose, onPass, footer }: AgeScreenProps) => {
+export const AgeScreen = ({ purpose, onPass, footer, art }: AgeScreenProps) => {
     const [blocked, setBlocked] = useState(() => ageCheckBlocked());
     const [country, setCountry] = useState('');
     const [month, setMonth] = useState('');
@@ -65,16 +71,22 @@ export const AgeScreen = ({ purpose, onPass, footer }: AgeScreenProps) => {
 
     if (blocked) {
         return (
-            <BrandShell title="Sorry" subtitle="You can’t create a Cleffy account at this time.">
+            <Shell
+                art={art}
+                title="Sorry"
+                subtitle="Cleffy accounts are for people who meet the minimum age where they live."
+            >
+                {/* No age, number or year here, whichever purpose: the refusal must not hint at what would pass. */}
                 <p className="text-center text-sm leading-relaxed text-stone-600">
-                    Cleffy is for people who meet the minimum age where they live.
+                    If your teacher uses Cleffy, ask them to show your score on their screen
+                    {features.shareV2 ? ' or send you a view link' : ''}.
                 </p>
                 <p className="mt-6 text-center">
                     <Link to="/" className={linkClassName}>
                         Back to home
                     </Link>
                 </p>
-            </BrandShell>
+            </Shell>
         );
     }
 
@@ -97,7 +109,7 @@ export const AgeScreen = ({ purpose, onPass, footer }: AgeScreenProps) => {
     const selectClass = fieldClassName('md', 'mt-1.5');
 
     return (
-        <BrandShell title={title} subtitle={subtitle}>
+        <Shell art={art} title={title} subtitle={subtitle}>
             <form noValidate onSubmit={submit}>
                 <label htmlFor="age-country" className={fieldLabelClassName}>
                     Where do you live?
@@ -152,7 +164,7 @@ export const AgeScreen = ({ purpose, onPass, footer }: AgeScreenProps) => {
                 </fieldset>
 
                 {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
-                <Button type="submit" className="mt-6 w-full">
+                <Button type="submit" size={art ? 'lg' : 'md'} className="mt-6 w-full">
                     Continue
                 </Button>
                 <p className="mt-3 text-xs leading-relaxed text-stone-600">
@@ -160,6 +172,6 @@ export const AgeScreen = ({ purpose, onPass, footer }: AgeScreenProps) => {
                 </p>
             </form>
             {footer}
-        </BrandShell>
+        </Shell>
     );
 };

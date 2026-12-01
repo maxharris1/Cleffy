@@ -8,8 +8,9 @@ import { RequireGuest } from '@/features/auth/AuthGates';
 import { ResendConfirmation } from '@/features/auth/ResendConfirmation';
 import { signUpWithPassword } from '@/features/auth/session';
 import { AgreementNote } from '@/features/legal/AgreementNote';
-import { BrandShell } from '@/ui/BrandShell';
-import { linkClassName } from '@/ui/classNames';
+import { SignInArt } from '@/features/marketing/SignInArt';
+import { SplitBrandShell } from '@/ui/BrandShell';
+import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 export const RegisterPage = () => (
     <RequireGuest>
@@ -26,10 +27,14 @@ const RegisterForm = () => {
 
     if (needsConfirm) {
         return (
-            <BrandShell title="Check your email" subtitle={`We sent a confirmation link to ${email}.`}>
-                <p className="text-center text-sm text-stone-600">
+            <SplitBrandShell
+                art={<SignInArt sentence="register" />}
+                title="Check your email"
+                subtitle={`We sent a confirmation link to ${email}.`}
+            >
+                <p className={formNoteClassName}>
                     After confirming, you can{' '}
-                    <Link to="/login" className={linkClassName}>
+                    <Link to="/login" className={formNoteLinkClassName}>
                         log in
                     </Link>
                     . The link works once and expires after an hour.
@@ -39,16 +44,27 @@ const RegisterForm = () => {
                     already exists, try signing in" — and then signing in,
                     which answers "email not confirmed". */}
                 <ResendConfirmation email={email} className="mt-5" />
-            </BrandShell>
+            </SplitBrandShell>
         );
     }
 
     if (!ageGate) {
-        return <AgeScreen purpose="register" onPass={setAgeGate} footer={<SignInInstead />} />;
+        return (
+            <AgeScreen
+                art={<SignInArt sentence="register" />}
+                purpose="register"
+                onPass={setAgeGate}
+                footer={<SignInInstead />}
+            />
+        );
     }
 
     return (
-        <BrandShell title="Create account" subtitle="Upload scores, annotate, and share with your class.">
+        <SplitBrandShell
+            art={<SignInArt sentence="register" />}
+            title="Create account"
+            subtitle="Upload scores, annotate, and share with your class."
+        >
             <AuthCredentialsForm
                 email
                 password
@@ -62,7 +78,7 @@ const RegisterForm = () => {
                 captchaAction="signup"
                 footer={
                     <>
-                        <AgreementNote action="creating an account" className="mt-4 text-center" />
+                        <AgreementNote action="creating an account" tone="form-note" className="mt-4" />
                         <SignInInstead />
                     </>
                 }
@@ -76,14 +92,14 @@ const RegisterForm = () => {
                     navigate('/library', { replace: true });
                 }}
             />
-        </BrandShell>
+        </SplitBrandShell>
     );
 };
 
 const SignInInstead = () => (
-    <p className="mt-6 text-center text-sm text-stone-600">
+    <p className={`mt-6 ${formNoteClassName}`}>
         Already have an account?{' '}
-        <Link to="/login" className={linkClassName}>
+        <Link to="/login" className={formNoteLinkClassName}>
             Log in
         </Link>
     </p>

@@ -1,7 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { useLayoutEffect, useRef } from 'react';
 
-import { menuItemClassName } from '@/ui/classNames';
+import { menuItemClassName, menuPopupClassName } from '@/ui/classNames';
 import { CheckIcon } from '@/ui/icons';
 import type {
     MenuCheckboxItemProps,
@@ -84,7 +84,9 @@ export const MenuBase = ({
                 <BaseMenu.Positioner side={side} align="end" sideOffset={4} collisionPadding={16} className="z-50">
                     <BaseMenu.Popup
                         aria-label={menuLabel}
-                        className={`ui-menu-pop max-h-[var(--available-height)] overflow-y-auto overscroll-contain rounded-xl border border-stone-200 bg-white py-1 shadow-lg outline-none ${popupClassName}`}
+                        className={menuPopupClassName(
+                            `max-h-[var(--available-height)] overflow-y-auto overscroll-contain ${popupClassName}`,
+                        )}
                     >
                         {children}
                     </BaseMenu.Popup>
@@ -114,7 +116,7 @@ export const MenuBaseItem = ({
     </BaseMenu.Item>
 );
 
-export const MenuBaseSeparator = () => <BaseMenu.Separator className="my-1 border-t border-stone-200" />;
+export const MenuBaseSeparator = () => <BaseMenu.Separator className="my-1 border-t border-stone-600" />;
 
 /** One choice of several, inside the menu: Base UI's radio group, labelled. */
 export const MenuBaseRadioGroup = ({ label, value, onValueChange, children }: MenuRadioGroupProps) => (

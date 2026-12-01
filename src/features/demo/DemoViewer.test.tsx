@@ -16,6 +16,7 @@ import { ScribblerDb } from '@/sync/db';
 import type * as DbModule from '@/sync/db';
 import { resetInkRecoveryForTests } from '@/sync/inkRecovery';
 import { stubAnimate } from '@/test/animate';
+import { useViewport } from '@/test/touchLayout';
 import type { Annotation } from '@/types/models';
 
 /**
@@ -33,7 +34,10 @@ const h = vi.hoisted(() => ({
     gate: null as Promise<void> | null,
     /** The stub viewport renders the real Toolbar on its store, as PdfViewport does. */
     withToolbar: false,
+    track: vi.fn(),
 }));
+
+vi.mock('@/lib/webEvents', () => ({ track: h.track }));
 
 vi.mock('@/sync/db', async (importOriginal) => ({
     ...(await importOriginal<typeof DbModule>()),
@@ -145,6 +149,7 @@ beforeEach(() => {
     h.stores = [];
     h.gate = null;
     h.withToolbar = false;
+    useViewerStore.setState({ penSeen: false, touchSeen: false });
     window.sessionStorage.clear();
     window.localStorage.clear();
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -156,6 +161,7 @@ afterEach(() => {
     vi.restoreAllMocks();
     resetInkRecoveryForTests();
     useViewerStore.getState().setFingerDraws(false);
+    useViewerStore.setState({ penSeen: false, touchSeen: false });
 });
 
 describe('DemoViewer, opening a session', () => {
@@ -173,7 +179,8 @@ describe('DemoViewer, opening a session', () => {
         gate.resolve();
 
         expect(await screen.findByTestId('viewport')).toBeInTheDocument();
-        expect(h.events).toEqual(['purge', 'purged', 'mount']);
+        // mount is recorded in useEffect, after the viewport is in the DOM.
+        await waitFor(() => expect(h.events).toEqual(['purge', 'purged', 'mount']));
         await latestStore().load();
         expect(latestStore().annotatedPages()).toEqual([]);
         expect(window.sessionStorage.getItem(DEMO_SESSION_KEY)).toBe('1');
@@ -305,7 +312,8 @@ describe('DemoViewer, Start over', () => {
         gate.resolve();
 
         expect(await screen.findByTestId('viewport')).toBeInTheDocument();
-        expect(h.events).toEqual(['unmount', 'purge', 'purged', 'mount']);
+        // mount is recorded in useEffect, after the viewport is in the DOM.
+        await waitFor(() => expect(h.events).toEqual(['unmount', 'purge', 'purged', 'mount']));
         const fresh = latestStore();
         expect(fresh).not.toBe(first);
         await fresh.load();
@@ -398,6 +406,102 @@ describe('DemoViewer, finger drawing', () => {
     });
 });
 
+describe('DemoViewer, toolbar', () => {
+    it('offers the Scroll | Draw switch on a touch screen, set to Draw, with no Pan or Finger button', async () => {
+        useViewport({ width: 390, coarse: true });
+        h.withToolbar = true;
+        renderDemo();
+        await screen.findByTestId('viewport');
+
+        const group = screen.getByRole('group', { name: 'What a finger does' });
+        expect(within(group).getByRole('button', { name: 'Finger draws' })).toHaveAttribute('aria-pressed', 'true');
+        expect(within(group).getByRole('button', { name: 'Finger scrolls' })).toHaveAttribute('aria-pressed', 'false');
+        for (const name of ['Pan', 'Draw with finger']) {
+            expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+        }
+        vi.unstubAllGlobals();
+    });
+});
+
+describe('DemoViewer, a stylus seen before the score', () => {
+    beforeEach(() => {
+        h.withToolbar = true;
+        useViewport({ width: 1024, coarse: true });
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    const penTapTitle = () => {
+        const title = screen.getByRole('button', { name: 'Für Elise — demo' });
+        fireEvent.pointerDown(title, { pointerType: 'pen' });
+        fireEvent.pointerUp(title, { pointerType: 'pen' });
+    };
+
+    const expectScoreWithoutSwitch = async (fingerDraws: boolean) => {
+        expect(await screen.findByTestId('viewport')).toBeInTheDocument();
+        expect(screen.queryByRole('group', { name: 'What a finger does' })).not.toBeInTheDocument();
+        expect(useViewerStore.getState().fingerDraws).toBe(fingerDraws);
+    };
+
+    it.each([true, false])(
+        'a pen tap on the header while loading hides the switch, Finger-draw %s',
+        async (fingerDraws) => {
+            const gate = deferred();
+            h.gate = gate.promise;
+            renderDemo();
+            expect(screen.getByText('Loading demo…')).toBeInTheDocument();
+            expect(screen.queryByTestId('viewport')).not.toBeInTheDocument();
+
+            act(() => useViewerStore.getState().setFingerDraws(fingerDraws));
+            expect(useViewerStore.getState().fingerDraws).toBe(fingerDraws);
+
+            penTapTitle();
+
+            expect(useViewerStore.getState().penSeen).toBe(true);
+            gate.resolve();
+            await expectScoreWithoutSwitch(fingerDraws);
+        },
+    );
+
+    it.each([true, false])(
+        'a pen tap on the header while Start over clears hides the switch, Finger-draw %s',
+        async (fingerDraws) => {
+            renderDemo();
+            await screen.findByTestId('viewport');
+            fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
+            const gate = deferred();
+            h.gate = gate.promise;
+            fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+            expect(await screen.findByText('Clearing your markings…')).toBeInTheDocument();
+            expect(screen.queryByTestId('viewport')).not.toBeInTheDocument();
+
+            act(() => useViewerStore.getState().setFingerDraws(fingerDraws));
+            expect(useViewerStore.getState().fingerDraws).toBe(fingerDraws);
+
+            penTapTitle();
+
+            expect(useViewerStore.getState().penSeen).toBe(true);
+            gate.resolve();
+            await expectScoreWithoutSwitch(fingerDraws);
+        },
+    );
+
+    it('shows the switch on the same touch screen when no pen was used', async () => {
+        const gate = deferred();
+        h.gate = gate.promise;
+        renderDemo();
+        expect(screen.getByText('Loading demo…')).toBeInTheDocument();
+
+        gate.resolve();
+
+        expect(await screen.findByTestId('viewport')).toBeInTheDocument();
+        expect(screen.getByRole('group', { name: 'What a finger does' })).toBeInTheDocument();
+        expect(useViewerStore.getState().penSeen).toBe(false);
+    });
+});
+
 describe('DemoViewer, keep my markings', () => {
     const keepToggle = () => screen.getByRole('button', { name: 'Keep my markings' });
 
@@ -443,6 +547,20 @@ describe('DemoViewer, keep my markings', () => {
             'title',
             'This browser isn’t keeping site data, so your markings clear if you reload or leave.',
         );
+    });
+});
+
+describe('DemoViewer, Demo options', () => {
+    it('opens on paper, as the viewer’s Export menu does', async () => {
+        const user = userEvent.setup();
+        renderDemo();
+        await screen.findByTestId('viewport');
+
+        await user.click(screen.getByRole('button', { name: 'Demo options' }));
+
+        const menu = await screen.findByRole('menu');
+        expect(menu).toHaveClass('bg-paper', 'rounded-[18px]');
+        expect(menu).not.toHaveClass('bg-white');
     });
 });
 
@@ -596,9 +714,10 @@ describe('DemoViewer, the value card', () => {
         expect(window.sessionStorage.getItem(DEMO_VALUE_CARD_KEY)).toBeNull();
     });
 
-    it('Start free goes where the header’s Start free goes', async () => {
+    it('Start free goes where the header’s Start free goes, query and all, and counts the click', async () => {
+        h.track.mockReset();
         render(
-            <MemoryRouter initialEntries={['/try']}>
+            <MemoryRouter initialEntries={['/try?utm_campaign=launch_v1&utm_content=hero_a']}>
                 <Routes>
                     <Route path="/try" element={<DemoViewer bytes={new ArrayBuffer(8)} />} />
                     <Route path="/register" element={<p>Sign-up page</p>} />
@@ -615,13 +734,16 @@ describe('DemoViewer, the value card', () => {
             name: 'Start free',
         });
         const cardStartFree = within(shown).getByRole('link', { name: 'Start free' });
-        expect(cardStartFree).toHaveAttribute('href', '/register');
+        expect(cardStartFree).toHaveAttribute('href', '/register?utm_campaign=launch_v1&utm_content=hero_a');
         expect(cardStartFree).toHaveAttribute('href', headerStartFree.getAttribute('href'));
+        expect(h.track).not.toHaveBeenCalled();
 
         fireEvent.click(cardStartFree);
 
         expect(await screen.findByText('Sign-up page')).toBeInTheDocument();
         expect(window.sessionStorage.getItem(DEMO_VALUE_CARD_KEY)).toBe('1');
+        expect(h.track).toHaveBeenCalledTimes(1);
+        expect(h.track).toHaveBeenCalledWith('signup_click');
     });
 
     it('comes up after the fallback time for a visitor who never draws', async () => {
@@ -857,5 +979,29 @@ describe('DemoViewer, the value card', () => {
 
         expect(await screen.findByRole('heading', { name: 'Couldn’t clear your markings' })).toBeInTheDocument();
         expect(card()).not.toBeInTheDocument();
+    });
+});
+
+describe('DemoViewer, the header’s Start free', () => {
+    it('keeps the query it arrived with and counts the click', async () => {
+        h.track.mockReset();
+        render(
+            <MemoryRouter initialEntries={['/try?utm_source=newsletter']}>
+                <Routes>
+                    <Route path="/try" element={<DemoViewer bytes={new ArrayBuffer(8)} />} />
+                    <Route path="/register" element={<p>Sign-up page</p>} />
+                </Routes>
+            </MemoryRouter>,
+        );
+        await screen.findByTestId('viewport');
+        const startFree = within(screen.getByRole('navigation', { name: 'Score' })).getByRole('link', {
+            name: 'Start free',
+        });
+        expect(startFree).toHaveAttribute('href', '/register?utm_source=newsletter');
+
+        fireEvent.click(startFree);
+
+        expect(await screen.findByText('Sign-up page')).toBeInTheDocument();
+        expect(h.track).toHaveBeenCalledWith('signup_click');
     });
 });

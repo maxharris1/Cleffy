@@ -1,10 +1,14 @@
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 
-import type { AgeGate } from '@/features/auth/ageCheck';
+import type { AgeGate, LinkGuestGate } from '@/features/auth/ageCheck';
+import { readAttribution } from '@/lib/attribution';
 import { perfMark } from '@/lib/perf';
-import { safePresenceName } from '@/lib/presenceName';
+import { anonymousName } from '@/features/share/anonymousAnimals';
+import { features } from '@/lib/features';
+import { chosenPresenceName, safePresenceName } from '@/lib/presenceName';
 import { getSupabase, type TypedSupabaseClient } from '@/lib/supabase';
+import { track } from '@/lib/webEvents';
 import { noteAccountSignedIn } from '@/sync/inkRecoverySignal';
 
 export interface SessionState {
@@ -134,12 +138,20 @@ export const signUpWithPassword = async (
         password,
         // age_gate is what the before_user_created hook checks
         // (20261021120000_consent_age.sql): country and the age it requires,
-        // never the birthday the age screen compared it with.
-        options: { emailRedirectTo: authCallbackUrl(), data: { age_gate: ageGate }, ...captchaOptions(captchaToken) },
+        // never the birthday the age screen compared it with. attribution is
+        // the first-touch campaign tags (lib/attribution), copied into
+        // signup_attribution by a trigger (20261112120000_web_events.sql);
+        // undefined, and so left out of the request, when there are none.
+        options: {
+            emailRedirectTo: authCallbackUrl(),
+            data: { age_gate: ageGate, attribution: readAttribution() ?? undefined },
+            ...captchaOptions(captchaToken),
+        },
     });
     if (error) {
         throw error;
     }
+    track('signup_completed');
     // When confirmations are enabled, session is null until the user clicks the email link.
     return { needsEmailConfirmation: !data.session };
 };
@@ -215,15 +227,16 @@ export const updatePassword = async (password: string): Promise<void> => {
  * would stop a child getting into the score their teacher just shared.
  */
 export const signInAnonymouslyWithName = async (
-    displayName: string,
+    displayName: string | undefined,
     captchaToken: string | null | undefined,
-    ageGate: AgeGate,
+    ageGate: AgeGate | LinkGuestGate,
 ): Promise<void> => {
     const supabase = getSupabase();
     // A guest is a new auth user like any other, so the hook checks its
-    // age_gate too.
+    // age_gate too. An editor-link guest may leave the name blank.
+    const data = displayName === undefined ? { age_gate: ageGate } : { display_name: displayName, age_gate: ageGate };
     const { error } = await supabase.auth.signInAnonymously({
-        options: { data: { display_name: displayName, age_gate: ageGate }, ...captchaOptions(captchaToken) },
+        options: { data, ...captchaOptions(captchaToken) },
     });
     if (error) {
         throw error;
@@ -618,8 +631,18 @@ export const clearAccountCachesFromDevice = async ({
  * The name this account announces in a score's presence bar: its display name,
  * else "Guest" / "Collaborator" — never its email (src/lib/presenceName.ts).
  */
-export const presenceNameOf = (session: Session | null): string =>
-    safePresenceName(storedDisplayNameOf(session), Boolean(session?.user.is_anonymous));
+export const presenceNameOf = (session: Session | null): string => {
+    const isAnonymous = Boolean(session?.user.is_anonymous);
+    const chosen = chosenPresenceName(storedDisplayNameOf(session));
+    if (chosen) {
+        return chosen;
+    }
+    // Share v2: a link guest who left the name blank is "Anonymous <animal>".
+    if (features.shareV2 && isAnonymous && session) {
+        return anonymousName(session.user.id);
+    }
+    return safePresenceName(null, isAnonymous);
+};
 
 /**
  * This account's own label (top bar, account page): metadata name, else email,

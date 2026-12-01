@@ -9,19 +9,24 @@ import {
     EllipsisVertical,
     Hourglass,
     LayoutGrid,
+    Link,
+    Library,
     List,
     LocateFixed,
     Maximize,
     Minus,
+    MoveVertical,
     Music,
     Pause,
     Play,
     Plus,
     Pointer,
+    Printer,
     RectangleVertical,
     Redo2,
     RefreshCw,
     Repeat,
+    Search,
     Settings2,
     Share,
     SkipBack,
@@ -32,6 +37,7 @@ import {
     Timer,
     Undo2,
     Upload,
+    Users,
     Volume2,
     VolumeX,
     WandSparkles,
@@ -52,15 +58,19 @@ const withBrandStroke = (Icon: LucideIcon) => {
 export const ArrowLeftIcon = withBrandStroke(ArrowLeft);
 export const CloseIcon = withBrandStroke(X);
 export const CheckIcon = withBrandStroke(Check);
+export const LinkIcon = withBrandStroke(Link);
 export const UndoIcon = withBrandStroke(Undo2);
 export const RedoIcon = withBrandStroke(Redo2);
 export const ZoomInIcon = withBrandStroke(Plus);
+export const PlusIcon = withBrandStroke(Plus);
 export const ZoomOutIcon = withBrandStroke(Minus);
 export const SinglePageIcon = withBrandStroke(RectangleVertical);
 export const TwoPagesIcon = withBrandStroke(Columns2);
 export const CheckboxIcon = withBrandStroke(Square);
 export const CheckboxCheckedIcon = withBrandStroke(SquareCheck);
 export const PointerIcon = withBrandStroke(Pointer);
+export const ScrollIcon = withBrandStroke(MoveVertical);
+export const PrinterIcon = withBrandStroke(Printer);
 export const PrintHandwritingIcon = withBrandStroke(WandSparkles);
 export const StarIcon = withBrandStroke(Star);
 export const TagIcon = withBrandStroke(Tags);
@@ -70,6 +80,9 @@ export const UploadIcon = withBrandStroke(Upload);
 export const ShareIcon = withBrandStroke(Share);
 export const LayoutGridIcon = withBrandStroke(LayoutGrid);
 export const ListIcon = withBrandStroke(List);
+export const LibraryIcon = withBrandStroke(Library);
+export const StudentsIcon = withBrandStroke(Users);
+export const SearchIcon = withBrandStroke(Search);
 
 // Play-along transport.
 export const PlayIcon = withBrandStroke(Play);

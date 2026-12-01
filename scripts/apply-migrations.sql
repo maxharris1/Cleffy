@@ -27494,11 +27494,22 @@ create policy scores_shared_imslp_update on storage.objects as restrictive for u
 using (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%')
 with check (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%');
 
-alter table public.documents drop constraint if exists documents_storage_path_derived;
-alter table public.documents add constraint documents_storage_path_derived check (
-    storage_path = id::text || '/original.pdf'
-    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
-);
+-- Once 20261128120000 has added copy_kind it owns this check: a copy holds its
+-- source's path, which this narrower check would refuse on a replay.
+do $$
+begin
+    if not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'documents' and column_name = 'copy_kind'
+    ) then
+        alter table public.documents drop constraint if exists documents_storage_path_derived;
+        alter table public.documents add constraint documents_storage_path_derived check (
+            storage_path = id::text || '/original.pdf'
+            or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+        );
+    end if;
+end;
+$$;
 alter table public.documents drop constraint if exists documents_cache_folder_reserved;
 alter table public.documents add constraint documents_cache_folder_reserved
     check (id <> '00000000-0000-0000-0000-000000000000'::uuid);
@@ -27593,3 +27604,3686 @@ begin
     return null;
 end;
 $$;
+
+-- ===== supabase/migrations/20261111170000_age_gate_auth_users_insert.sql =====
+-- Age-gate backstop on auth.users INSERT.
+--
+-- 20261021120000_consent_age.sql's before_user_created hook is what GoTrue
+-- calls for email sign-up, anonymous guest sign-in, and inviteUserByEmail.
+-- The comment on that migration also named the admin API's createUser. That
+-- is wrong: GoTrue does not run before_user_created for admin createUser, so
+-- a service-role createUser with no age_gate succeeds (prod smoke test,
+-- 2026-11-11). This trigger is the database backstop for that path.
+--
+-- It fires only when the inserting role is supabase_auth_admin — GoTrue's
+-- role for every creation, including admin createUser. Direct SQL as
+-- postgres / supabase_admin is the documented exemption: seed.sql, SQL
+-- fixtures, and migrations insert fixture users without an age_gate and
+-- must keep working. Those roles never serve a request.
+--
+-- The one app path that uses admin createUser is student-provision's code
+-- method. It already writes the teacher's attestation as user_metadata
+-- age_gate (source: "teacher"); this trigger accepts that the same way the
+-- hook accepts a self sign-up's age_gate. inviteUserByEmail already goes
+-- through the hook and still passes this check.
+--
+-- Anonymous guests are unchanged: signInAnonymously still carries age_gate,
+-- GoTrue still inserts as supabase_auth_admin, and a passing gate gets
+-- through here the same as through the hook.
+
+create or replace function public.enforce_age_gate_on_user () returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+    problem text;
+begin
+    if current_user is distinct from 'supabase_auth_admin' then
+        return new;
+    end if;
+    problem := public.age_gate_problem (coalesce(new.raw_user_meta_data, '{}'::jsonb));
+    if problem is null then
+        return new;
+    end if;
+    if problem = 'age_check_missing' then
+        raise exception 'Sign-up needs the age check first. Reload the page and try again.'
+            using errcode = '22023';
+    end if;
+    raise exception 'Sorry, you can’t create a Cleffy account.'
+        using errcode = '42501';
+end;
+$$;
+
+revoke all on function public.enforce_age_gate_on_user () from public, anon, authenticated, service_role;
+grant execute on function public.enforce_age_gate_on_user () to supabase_auth_admin;
+
+drop trigger if exists enforce_age_gate_on_user on auth.users;
+create trigger enforce_age_gate_on_user
+before insert on auth.users
+for each row
+execute function public.enforce_age_gate_on_user ();
+
+-- ===== supabase/migrations/20261111180000_age_gate_problem_missing_min_age.sql =====
+-- age_gate_problem failed open when min_age was absent.
+--
+-- 20261021120000 used `jsonb_typeof(gate -> 'min_age') <> 'number'`. A missing
+-- key makes jsonb_typeof NULL, and NULL <> 'number' is NULL, so IF does not
+-- fire. The numeric comparison then also yields NULL, and the function
+-- returns NULL = allowed. `{"country":"DE"}` was therefore accepted;
+-- `{"country":"DE","min_age":null}` was already refused (`'null' <> 'number'`).
+--
+-- This redefines the check with `is distinct from`, which treats SQL NULL as
+-- not a number. The same style is used for the gate object and country so a
+-- missing field cannot skip the IF. Grep of supabase/migrations for
+-- `jsonb_typeof(.*->.*) <>` found only this site; other `jsonb_typeof(...) <>`
+-- uses are on a value already shown non-null, or sit behind an `is null` OR.
+--
+-- There is no TypeScript/Edge copy of this validator: the browser builds a
+-- complete AgeGate (min_age always a number) and student-provision writes
+-- ageGateOf(attestation) the same way. Enforcement stays in SQL.
+--
+-- GoTrue's admin createUser (the path this backstop exists for) maps ANY
+-- INSERT exception to HTTP 500, error_code unexpected_failure, message
+-- "Database error creating new user". It does not forward this function's
+-- SQLSTATE or RAISE text. Sign-up and anonymous guests still go through
+-- before_user_created, which returns 400/403 with the clear wording.
+--
+-- Future GoTrue internals that INSERT into auth.users as supabase_auth_admin
+-- without a passing age_gate will be refused by enforce_age_gate_on_user.
+-- To exempt a path: write a valid age_gate into raw_user_meta_data, or INSERT
+-- as postgres / supabase_admin (the seed.sql / SQL-fixture exemption). Do not
+-- disable the trigger and do not GRANT supabase_auth_admin to a client role.
+
+create or replace function public.age_gate_problem (p_user_metadata jsonb) returns text
+language plpgsql immutable
+set search_path = '' as $$
+declare
+    gate jsonb := p_user_metadata -> 'age_gate';
+    country text;
+begin
+    -- jsonb_typeof(NULL) is NULL; NULL <> 'object' is NULL; IF would skip.
+    if jsonb_typeof(gate) is distinct from 'object' then
+        return 'age_check_missing';
+    end if;
+    country := gate ->> 'country';
+    if jsonb_typeof(gate -> 'country') is distinct from 'string'
+        or country !~ '^[A-Za-z]{2}$' then
+        return 'age_check_missing';
+    end if;
+    if jsonb_typeof(gate -> 'min_age') is distinct from 'number' then
+        return 'age_check_missing';
+    end if;
+    if (gate ->> 'min_age')::numeric < public.consent_age (country) then
+        return 'below_consent_age';
+    end if;
+    return null;
+end;
+$$;
+
+revoke all on function public.age_gate_problem (jsonb) from public, anon, authenticated;
+grant execute on function public.age_gate_problem (jsonb) to service_role, supabase_auth_admin;
+
+create or replace function public.enforce_age_gate_on_user () returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+    problem text;
+begin
+    -- supabase_auth_admin is GoTrue, including admin createUser and any future
+    -- internal INSERT GoTrue grows. postgres / supabase_admin skip this check
+    -- (seed, fixtures, migrations). That is the exemption: INSERT as those
+    -- roles, or put a passing age_gate on the row. Not a GUC, not a disable.
+    if current_user is distinct from 'supabase_auth_admin' then
+        return new;
+    end if;
+    problem := public.age_gate_problem (coalesce(new.raw_user_meta_data, '{}'::jsonb));
+    if problem is null then
+        return new;
+    end if;
+    -- RAISE text matches the hook. GoTrue createUser still answers 500
+    -- "Database error creating new user" / unexpected_failure and does not
+    -- forward this SQLSTATE; the hook path (sign-up, anonymous) still does.
+    if problem = 'age_check_missing' then
+        raise exception 'Sign-up needs the age check first. Reload the page and try again.'
+            using errcode = '22023';
+    end if;
+    raise exception 'Sorry, you can’t create a Cleffy account.'
+        using errcode = '42501';
+end;
+$$;
+
+revoke all on function public.enforce_age_gate_on_user () from public, anon, authenticated, service_role;
+grant execute on function public.enforce_age_gate_on_user () to supabase_auth_admin;
+
+comment on function public.enforce_age_gate_on_user () is
+    'Age-gate INSERT backstop for GoTrue (supabase_auth_admin). '
+    'Exempt by inserting as postgres/supabase_admin, or by writing a valid age_gate. '
+    'GoTrue createUser surfaces a refusal as HTTP 500 unexpected_failure, not this RAISE.';
+
+-- ===== supabase/migrations/20261112120000_web_events.sql =====
+-- First-party web events and sign-up attribution.
+--
+-- What it answers: an email click -> /try -> sign-up -> paid, counted in our
+-- own database. No IP address, no user agent, no third-party tracker, and no
+-- user id for a visitor who is not signed in.
+--
+-- * public.web_events: one row per page view or funnel action. The browser
+--   sends them in batches through public.record_web_events (src/lib/webEvents.ts).
+-- * public.signup_attribution: the first-touch campaign tags a sign-up carried
+--   (src/lib/attribution.ts -> options.data.attribution in signUpWithPassword),
+--   written by an AFTER INSERT trigger on auth.users.
+--
+-- Who is never recorded, enforced here and not only in the browser: roster
+-- students (app_metadata.user_type = 'student', admin-set by
+-- student-provision -- the flag userTypeOf() and monitoringUserIdOf() read)
+-- and guests (anonymous accounts, is_anonymous). The RPC drops every event
+-- from such a JWT, and also when the caller's auth.users row says so, so a
+-- token minted before the flag was set cannot slip through. The trigger skips
+-- them the same way.
+--
+-- Neither table has a policy or a client grant: nobody reads them but the
+-- service role (the weekly aggregate in the PR description). Explicit grants,
+-- as 20261022100000_explicit_service_role_grants.sql (BL-3): hosted projects'
+-- default ACL hands anon and authenticated everything on a new table, so the
+-- revoke is load-bearing there.
+--
+-- Paths: only a route pattern listed in public.web_route_patterns() is ever
+-- stored (record_web_events drops any other event; the trigger leaves
+-- landing_path null). The browser sends the same patterns (routePatternOf), so
+-- this only bites a hand-made call: it can never store a raw /join/<token> or
+-- /doc/<uuid>.
+--
+-- Retention: events older than 13 months are purged daily by pg_cron. An
+-- account's attribution and events go with the account (on delete cascade).
+--
+-- Rerunnable: if not exists / create or replace / drop ... if exists.
+
+create table if not exists public.web_events (
+    id bigint generated always as identity primary key,
+    occurred_at timestamptz not null default now(),
+    event text not null constraint web_events_event_check
+        check (event in ('page_view', 'demo_visit', 'signup_click', 'signup_completed')),
+    -- A route pattern from src/app/routes.tsx ('/join/:token'), or '*' for an
+    -- unknown path: never a token, an id or a query string.
+    path text constraint web_events_path_check
+        check (char_length(path) <= 200 and path ~ '^(\*|/[A-Za-z0-9/:._-]*)$'),
+    utm_source text constraint web_events_utm_source_check check (utm_source ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_medium text constraint web_events_utm_medium_check check (utm_medium ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_campaign text constraint web_events_utm_campaign_check check (utm_campaign ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_content text constraint web_events_utm_content_check check (utm_content ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_term text constraint web_events_utm_term_check check (utm_term ~ '^[A-Za-z0-9._-]{1,100}$'),
+    -- The referring page's host name only, lower case; never its URL.
+    referrer_host text constraint web_events_referrer_host_check
+        check (referrer_host ~ '^[a-z0-9.-]{1,253}$'),
+    device_class text constraint web_events_device_class_check
+        check (device_class in ('mobile', 'tablet', 'desktop')),
+    -- Random per browser tab (sessionStorage); not tied to the account.
+    session_key uuid not null,
+    -- Only ever auth.uid(), set by record_web_events.
+    user_id uuid references auth.users (id) on delete cascade
+);
+
+create index if not exists web_events_event_occurred_at_idx on public.web_events (event, occurred_at);
+
+create index if not exists web_events_session_key_occurred_at_idx on public.web_events (session_key, occurred_at);
+
+-- For the per-user daily cap in record_web_events, and the cascade on account
+-- deletion, which would otherwise scan the table.
+create index if not exists web_events_user_id_occurred_at_idx on public.web_events (user_id, occurred_at)
+where user_id is not null;
+
+create table if not exists public.signup_attribution (
+    user_id uuid primary key references auth.users (id) on delete cascade,
+    utm_source text constraint signup_attribution_utm_source_check check (utm_source ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_medium text constraint signup_attribution_utm_medium_check check (utm_medium ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_campaign text constraint signup_attribution_utm_campaign_check check (utm_campaign ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_content text constraint signup_attribution_utm_content_check check (utm_content ~ '^[A-Za-z0-9._-]{1,100}$'),
+    utm_term text constraint signup_attribution_utm_term_check check (utm_term ~ '^[A-Za-z0-9._-]{1,100}$'),
+    landing_path text constraint signup_attribution_landing_path_check
+        check (char_length(landing_path) <= 200 and landing_path ~ '^(\*|/[A-Za-z0-9/:._-]*)$'),
+    first_seen_at timestamptz,
+    created_at timestamptz not null default now()
+);
+
+alter table public.web_events enable row level security;
+
+alter table public.signup_attribution enable row level security;
+
+revoke all on table public.web_events, public.signup_attribution from public, anon, authenticated;
+
+grant all on table public.web_events, public.signup_attribution to service_role;
+
+-- ---------------------------------------------------------------------------
+-- web_route_patterns: the route patterns a web event's path or a sign-up's
+-- landing_path may hold, besides '*' (the not-found route). This is
+-- ROUTE_PATTERNS in src/app/routePatterns.ts, which is every path routes.tsx
+-- declares; src/app/routePatterns.test.ts fails when they differ. A new route
+-- therefore needs a migration that redefines this function. Until it lands,
+-- events on that route are dropped and its landing_path is null: data is
+-- lost, nothing breaks.
+-- ---------------------------------------------------------------------------
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;
+
+-- ---------------------------------------------------------------------------
+-- record_web_events: the browser's only way in.
+--
+-- A batch is up to 20 events. Every event is checked before any is stored,
+-- and one bad event refuses the whole batch (22023): the browser validates
+-- the same rules, so a refusal is a bug to see, not data to half-keep. An
+-- event may carry only the keys below -- no user_id, no timestamp.
+--
+-- A path must also be '*' or listed in web_route_patterns(). One that has the
+-- right shape but is not listed (a raw /join/<token>, /doc/<uuid>, or a route
+-- this database does not know yet) drops that event only, quietly: a client
+-- a deploy ahead of the migration loses those events, not its whole batch.
+--
+-- user_id is auth.uid(): null for a visitor with no session. A guest, a
+-- roster student or any anonymous JWT gets nothing stored and no error.
+--
+-- Caps, the rest dropped quietly; advisory locks make the counts exact under
+-- concurrent calls (the user's lock first, then each session's):
+-- * 500 rows per session_key in any 24 hours;
+-- * 1000 rows per signed-in user in any 24 hours, whatever session_key they
+--   send, so rotating keys does not get a signed-in caller past the cap.
+-- A visitor with no session has only the session_key cap, and session_key is
+-- the caller's choice: a script with the public anon key can mint keys and
+-- add rows without limit. There is deliberately no global cap for those
+-- visitors: one script could fill it and blank out every real visitor's
+-- funnel for the day. The rows hold no personal data (strict patterns, no free
+-- text), so the cost is table growth and noisy counts; the defence is a rate
+-- limit in front of PostgREST, not here.
+-- ---------------------------------------------------------------------------
+create or replace function public.record_web_events (p_events jsonb) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    c_tag constant text := '^[A-Za-z0-9._-]{1,100}$';
+    c_path constant text := '^(\*|/[A-Za-z0-9/:._-]*)$';
+    c_utm constant text[] := array['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+    c_keys constant text[] := array['event', 'path', 'session_key', 'referrer_host', 'device_class',
+        'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+    v_uid uuid := auth.uid();
+    v_claims jsonb := coalesce(auth.jwt(), '{}'::jsonb);
+    v_patterns constant text[] := public.web_route_patterns();
+    v_event jsonb;
+    v_key text;
+    v_session uuid;
+    v_count bigint;
+    v_user_count bigint := 0;
+begin
+    if p_events is null or jsonb_typeof(p_events) <> 'array' then
+        raise exception 'web events must be a JSON array' using errcode = '22023';
+    end if;
+    if jsonb_array_length(p_events) > 20 then
+        raise exception 'at most 20 web events per call' using errcode = '22023';
+    end if;
+
+    for v_event in select e from jsonb_array_elements(p_events) e loop
+        if jsonb_typeof(v_event) <> 'object' then
+            raise exception 'a web event must be an object' using errcode = '22023';
+        end if;
+        for v_key in select k from jsonb_object_keys(v_event) k loop
+            if not v_key = any (c_keys) then
+                raise exception 'unknown web event field %', v_key using errcode = '22023';
+            end if;
+        end loop;
+        if not coalesce(v_event ->> 'event' in ('page_view', 'demo_visit', 'signup_click', 'signup_completed')
+                        and jsonb_typeof(v_event -> 'event') = 'string', false) then
+            raise exception 'unknown web event' using errcode = '22023';
+        end if;
+        if jsonb_typeof(v_event -> 'session_key') is distinct from 'string'
+           or v_event ->> 'session_key' !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+            raise exception 'a web event needs a session_key uuid' using errcode = '22023';
+        end if;
+        if jsonb_typeof(v_event -> 'path') = 'string' then
+            if char_length(v_event ->> 'path') > 200 or v_event ->> 'path' !~ c_path then
+                raise exception 'a web event path must be a route pattern' using errcode = '22023';
+            end if;
+        elsif coalesce(jsonb_typeof(v_event -> 'path'), 'null') <> 'null' then
+            raise exception 'a web event path must be a route pattern' using errcode = '22023';
+        end if;
+        foreach v_key in array c_utm loop
+            if coalesce(jsonb_typeof(v_event -> v_key), 'null') <> 'null'
+               and (jsonb_typeof(v_event -> v_key) <> 'string' or v_event ->> v_key !~ c_tag) then
+                raise exception '% must match %', v_key, c_tag using errcode = '22023';
+            end if;
+        end loop;
+        if coalesce(jsonb_typeof(v_event -> 'referrer_host'), 'null') <> 'null'
+           and (jsonb_typeof(v_event -> 'referrer_host') <> 'string'
+                or v_event ->> 'referrer_host' !~ '^[a-z0-9.-]{1,253}$') then
+            raise exception 'referrer_host must be a lower-case host name' using errcode = '22023';
+        end if;
+        if coalesce(jsonb_typeof(v_event -> 'device_class'), 'null') <> 'null'
+           and not coalesce(jsonb_typeof(v_event -> 'device_class') = 'string'
+                            and v_event ->> 'device_class' in ('mobile', 'tablet', 'desktop'), false) then
+            raise exception 'device_class must be mobile, tablet or desktop' using errcode = '22023';
+        end if;
+    end loop;
+
+    -- Guests, roster students and anonymous JWTs: nothing is stored.
+    if v_claims ->> 'is_anonymous' = 'true'
+       or v_claims -> 'app_metadata' ->> 'user_type' = 'student' then
+        return;
+    end if;
+    if v_uid is not null and exists (
+        select 1 from auth.users u
+        where u.id = v_uid
+          and (u.is_anonymous or u.raw_app_meta_data ->> 'user_type' = 'student')
+    ) then
+        return;
+    end if;
+
+    if v_uid is not null then
+        perform pg_advisory_xact_lock(hashtextextended('web_events:user:' || v_uid::text, 0));
+        select count(*) into v_user_count
+        from public.web_events w
+        where w.user_id = v_uid and w.occurred_at > now() - interval '1 day';
+    end if;
+
+    for v_event in select e from jsonb_array_elements(p_events) e loop
+        if v_event ->> 'path' is not null
+           and v_event ->> 'path' <> '*'
+           and not (v_event ->> 'path') = any (v_patterns) then
+            continue;
+        end if;
+        if v_uid is not null and v_user_count >= 1000 then
+            exit;
+        end if;
+        v_session := (v_event ->> 'session_key')::uuid;
+        perform pg_advisory_xact_lock(hashtextextended('web_events:' || v_session::text, 0));
+        select count(*) into v_count
+        from public.web_events w
+        where w.session_key = v_session and w.occurred_at > now() - interval '1 day';
+        if v_count >= 500 then
+            continue;
+        end if;
+        insert into public.web_events (event, path, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+                                       referrer_host, device_class, session_key, user_id)
+        values (v_event ->> 'event', v_event ->> 'path',
+                v_event ->> 'utm_source', v_event ->> 'utm_medium', v_event ->> 'utm_campaign',
+                v_event ->> 'utm_content', v_event ->> 'utm_term',
+                v_event ->> 'referrer_host', v_event ->> 'device_class', v_session, v_uid);
+        v_user_count := v_user_count + 1;
+    end loop;
+end;
+$$;
+
+revoke all on function public.record_web_events (jsonb) from public, anon, authenticated, service_role;
+
+grant execute on function public.record_web_events (jsonb) to anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- record_signup_attribution: AFTER INSERT on auth.users.
+--
+-- Fires for every creation path (email sign-up, admin createUser, anonymous
+-- sign-in) but acts only for a user whose user_metadata carries
+-- `attribution`, who is not anonymous and not a roster student. Each value
+-- is checked on its own and a bad one is left out; with no valid utm tag
+-- left, nothing is written. landing_path must be '*' or listed in
+-- web_route_patterns(), else it is left null. It must never raise -- a bad
+-- tag must not block a sign-up -- so any error is swallowed.
+-- ---------------------------------------------------------------------------
+create or replace function public.record_signup_attribution () returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    c_tag constant text := '^[A-Za-z0-9._-]{1,100}$';
+    a jsonb;
+    v_tags jsonb := '{}'::jsonb;
+    v_key text;
+    v_landing text;
+    v_first timestamptz;
+begin
+    if not coalesce(new.raw_user_meta_data ? 'attribution', false)
+       or coalesce(new.is_anonymous, false)
+       or (new.raw_app_meta_data ->> 'user_type') is not distinct from 'student' then
+        return null;
+    end if;
+    begin
+        a := new.raw_user_meta_data -> 'attribution';
+        if jsonb_typeof(a) is distinct from 'object' then
+            return null;
+        end if;
+        foreach v_key in array array['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] loop
+            if jsonb_typeof(a -> v_key) = 'string' and a ->> v_key ~ c_tag then
+                v_tags := v_tags || jsonb_build_object(v_key, a ->> v_key);
+            end if;
+        end loop;
+        if v_tags = '{}'::jsonb then
+            return null;
+        end if;
+        if jsonb_typeof(a -> 'landing_path') = 'string'
+           and (a ->> 'landing_path' = '*' or a ->> 'landing_path' = any (public.web_route_patterns())) then
+            v_landing := a ->> 'landing_path';
+        end if;
+        if jsonb_typeof(a -> 'first_seen_at') = 'string' then
+            begin
+                v_first := (a ->> 'first_seen_at')::timestamptz;
+            exception when others then
+                v_first := null;
+            end;
+            if v_first > now() + interval '1 day' or v_first < now() - interval '1 year' then
+                v_first := null;
+            end if;
+        end if;
+        insert into public.signup_attribution (user_id, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+                                               landing_path, first_seen_at)
+        values (new.id, v_tags ->> 'utm_source', v_tags ->> 'utm_medium', v_tags ->> 'utm_campaign',
+                v_tags ->> 'utm_content', v_tags ->> 'utm_term', v_landing, v_first)
+        on conflict (user_id) do nothing;
+    exception when others then
+        raise warning 'record_signup_attribution skipped for %: %', new.id, sqlerrm;
+    end;
+    return null;
+end;
+$$;
+
+revoke all on function public.record_signup_attribution () from public, anon, authenticated, service_role;
+
+grant execute on function public.record_signup_attribution () to supabase_auth_admin;
+
+drop trigger if exists record_signup_attribution on auth.users;
+
+create trigger record_signup_attribution
+after insert on auth.users
+for each row
+execute function public.record_signup_attribution ();
+
+-- ---------------------------------------------------------------------------
+-- Retention: web events are kept 13 months (privacy policy, "How long we keep
+-- information"). Daily, off the hour and clear of the other retention jobs
+-- (03:17-04:23).
+-- ---------------------------------------------------------------------------
+create or replace function public.retention_purge_web_events (p_older_than interval default interval '13 months')
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    purged int;
+begin
+    delete from public.web_events where occurred_at < now() - p_older_than;
+    get diagnostics purged = row_count;
+    return purged;
+end;
+$$;
+
+revoke all on function public.retention_purge_web_events (interval) from public, anon, authenticated;
+
+grant execute on function public.retention_purge_web_events (interval) to service_role;
+
+do $$
+begin
+    perform cron.unschedule (jobid) from cron.job where jobname = 'retention-web-events';
+exception
+    when undefined_table then null;
+    when others then null;
+end;
+$$;
+
+select cron.schedule ('retention-web-events', '13 5 * * *', $$select public.retention_purge_web_events ()$$);
+
+-- ===== supabase/migrations/20261113120000_share_v2_links.sql =====
+-- Share v2, part 1 of 4: one "General access" link per score (#104, plan 6.1,
+-- 6.6 and D15).
+--
+-- A score gets at most one live general link, created and changed only through
+-- the owner RPCs below, so every change that ends or narrows it also rotates
+-- the score's realtime generation (20261022120000) and withdraws or demotes the
+-- members who joined through it. Links made before this (general = false) stay
+-- as they are: owners copy and revoke them, and /join keeps working (D2).
+--
+-- The rules each have one owner here, and everything else calls it:
+--   share_link_state       live | revoked | expired | unavailable | invalid
+--   share_assert_owner     who may share a score (D6)
+--   share_link_expiry      1 hour to 365 days, or never; 7 days by default (D15)
+--
+-- Inert until the Share v2 UI calls the RPCs: today's client keeps inserting
+-- legacy links directly, and the expiry choices it offers (7 d, 30 d, never)
+-- are all inside the new bounds.
+--
+-- Safe to run twice (CI re-applies every migration from 20261022100000 on).
+
+-- ---------------------------------------------------------------------------
+-- 6.6: PR #98's view links never reached dev. If a database has them, drop
+-- them; on every other database each step is a no-op.
+-- ---------------------------------------------------------------------------
+do $$
+begin
+    perform cron.unschedule (jobid) from cron.job where jobname = 'retention-view-links';
+exception
+    when undefined_table then null;
+end;
+$$;
+
+drop table if exists public.view_links cascade;
+
+do $$
+declare
+    v_fn regprocedure;
+begin
+    for v_fn in
+        select p.oid::regprocedure
+        from pg_proc p
+        where p.pronamespace = 'public'::regnamespace
+          and (
+              p.proname like 'view\_link\_%'
+              or p.proname like '%\_view\_link'
+              or p.proname in ('view_mark_for_viewer', 'view_links_retention_purge')
+          )
+    loop
+        execute format('drop function if exists %s', v_fn);
+    end loop;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- share_links: an id, the general flag, and a 7-day default
+-- ---------------------------------------------------------------------------
+alter table public.share_links add column if not exists id uuid not null default gen_random_uuid ();
+alter table public.share_links add column if not exists general boolean not null default false;
+alter table public.share_links add column if not exists updated_at timestamptz;
+alter table public.share_links alter column expires_at set default now() + interval '7 days';
+
+create unique index if not exists share_links_id_key on public.share_links (id);
+
+create unique index if not exists share_links_one_general on public.share_links (document_id)
+where
+    general
+    and revoked_at is null;
+
+-- 20261007120100's guard, plus the two new columns. A client never sets id or
+-- general, and never updates a general link: those changes go through the
+-- RPCs below, which rotate and withdraw as they must.
+create or replace function public.share_links_guard_columns () returns trigger language plpgsql
+set search_path = public as $$
+declare
+    v_col text;
+begin
+    if current_user not in ('authenticated', 'anon') then
+        if tg_op = 'UPDATE' then
+            new.updated_at := now();
+        end if;
+        return new;
+    end if;
+
+    if tg_op = 'INSERT' then
+        if new.general then
+            raise exception 'a general link is made with set_general_access' using errcode = '42501';
+        end if;
+        new.token := rtrim(
+            replace(replace(encode(extensions.gen_random_bytes(16), 'base64'), '+', '-'), '/', '_'),
+            '='
+        );
+        new.id := gen_random_uuid ();
+        new.created_at := now();
+        new.updated_at := null;
+        return new;
+    end if;
+
+    if old.general then
+        raise exception 'a general link changes only through the sharing RPCs' using errcode = '42501';
+    end if;
+
+    if new.token is distinct from old.token then
+        v_col := 'token';
+    elsif new.document_id is distinct from old.document_id then
+        v_col := 'document_id';
+    elsif new.created_by is distinct from old.created_by then
+        v_col := 'created_by';
+    elsif new.created_at is distinct from old.created_at then
+        v_col := 'created_at';
+    elsif new.id is distinct from old.id then
+        v_col := 'id';
+    elsif new.general is distinct from old.general then
+        v_col := 'general';
+    end if;
+
+    if v_col is not null then
+        raise exception 'share_links.% cannot be changed', v_col using errcode = '42501';
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+-- Deleting a general link would skip the same rotation and withdrawal.
+create or replace function public.share_links_guard_general_delete () returns trigger language plpgsql
+set search_path = '' as $$
+begin
+    if old.general and current_user in ('authenticated', 'anon') then
+        raise exception 'a general link changes only through the sharing RPCs' using errcode = '42501';
+    end if;
+    return old;
+end;
+$$;
+
+revoke all on function public.share_links_guard_general_delete () from public, anon, authenticated;
+
+drop trigger if exists share_links_guard_general_delete on public.share_links;
+create trigger share_links_guard_general_delete
+before delete on public.share_links
+for each row
+execute function public.share_links_guard_general_delete ();
+
+-- ---------------------------------------------------------------------------
+-- D15: link expiry bounds
+-- ---------------------------------------------------------------------------
+-- When a link that expires should expire, for an owner's choice: null (never),
+-- or 1 hour to 365 days from now. Anything else is refused with a code the UI
+-- can show. Note PostgreSQL compares a month as 30 days, so pass '365 days'
+-- for a year rather than '1 year' (which compares as 360 days).
+create or replace function public.share_link_expiry (p_expires_in interval) returns timestamptz language plpgsql stable
+set search_path = '' as $$
+begin
+    if p_expires_in is null then
+        return null;
+    end if;
+    if p_expires_in < interval '1 hour' or p_expires_in > interval '365 days' then
+        raise exception 'a link expires between 1 hour and 365 days from now, or never'
+            using errcode = '22023',
+                  detail = json_build_object('code', 'invalid_link_expiry')::text;
+    end if;
+    return now() + p_expires_in;
+end;
+$$;
+
+revoke all on function public.share_link_expiry (interval) from public, anon, authenticated;
+
+-- The same bounds on the links a client still inserts and updates directly,
+-- with five minutes of slack for the client's clock.
+create or replace function public.share_links_expiry_bounds () returns trigger language plpgsql
+set search_path = '' as $$
+begin
+    if current_user not in ('authenticated', 'anon') or new.expires_at is null then
+        return new;
+    end if;
+    if tg_op = 'UPDATE' and new.expires_at is not distinct from old.expires_at then
+        return new;
+    end if;
+    if new.expires_at < now() + interval '55 minutes'
+       or new.expires_at > now() + interval '365 days 5 minutes' then
+        raise exception 'a link expires between 1 hour and 365 days from now, or never'
+            using errcode = '22023',
+                  detail = json_build_object('code', 'invalid_link_expiry')::text;
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.share_links_expiry_bounds () from public, anon, authenticated;
+
+drop trigger if exists share_links_expiry_bounds on public.share_links;
+create trigger share_links_expiry_bounds
+before insert or update of expires_at on public.share_links
+for each row
+execute function public.share_links_expiry_bounds ();
+
+-- ---------------------------------------------------------------------------
+-- Link state
+-- ---------------------------------------------------------------------------
+-- Whether a score may be shown through a link at all: it exists, is not
+-- archived, and has no live takedown of either kind (PR #98's
+-- view_link_document_live, by maxharris1).
+create or replace function public.link_view_document_live (p_document uuid) returns boolean language sql stable security definer
+set search_path = '' as $$
+    select exists (
+        select 1
+        from public.documents d
+        where d.id = p_document
+          and d.archived_at is null
+          and not exists (
+              select 1
+              from public.content_takedowns ct
+              where ct.document_id = d.id
+                and ct.lifted_at is null
+          )
+    );
+$$;
+
+revoke all on function public.link_view_document_live (uuid) from public, anon, authenticated;
+
+-- The one answer to "is this link live, and if not, why". Order matters: a
+-- revoked link reads revoked even after it would also have expired.
+create or replace function public.share_link_state (p_link public.share_links) returns text language sql stable security definer
+set search_path = '' as $$
+    select case
+        when p_link.token is null then 'invalid'
+        when p_link.revoked_at is not null then 'revoked'
+        when p_link.expires_at is not null and p_link.expires_at <= now() then 'expired'
+        when not public.link_view_document_live (p_link.document_id) then 'unavailable'
+        else 'live'
+    end;
+$$;
+
+revoke all on function public.share_link_state (public.share_links) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Who may share (D6)
+-- ---------------------------------------------------------------------------
+-- The score's owner, signed in, not a guest, not a roster student, not on a
+-- read-only seat, and the score live. One message for every refusal, so it
+-- does not say which test failed. Takes the user so the service-role invite
+-- RPCs can ask on a caller's behalf (PR #98's view_link_assert_owner).
+create or replace function public.share_assert_owner (p_document uuid, p_uid uuid) returns void language plpgsql stable security definer
+set search_path = '' as $$
+begin
+    if p_uid is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+    if exists (select 1 from auth.users u where u.id = p_uid and u.is_anonymous)
+       or exists (select 1 from public.managed_students ms where ms.student_user_id = p_uid)
+       or not exists (select 1 from public.documents d where d.id = p_document and d.owner_id = p_uid)
+       or public.seat_read_only (p_uid)
+       or not public.link_view_document_live (p_document) then
+        raise exception 'only the owner of a live score can share it' using errcode = '42501';
+    end if;
+end;
+$$;
+
+revoke all on function public.share_assert_owner (uuid, uuid) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- What a link did for the people who joined through it
+-- ---------------------------------------------------------------------------
+-- 20261007120000 revoke_share_link's loop, unchanged: everyone the link let in
+-- loses the score, except a roster student, who falls back to their
+-- assignment's access. Deleting a member queues the score's rotation.
+create or replace function public.share_link_withdraw_members (p_document uuid, p_token text) returns integer language plpgsql security definer
+set search_path = public as $$
+declare
+    v_member record;
+    v_withdrawn int := 0;
+begin
+    for v_member in
+        select r.user_id, dm.role, a.access as assignment_access
+        from public.share_link_redemptions r
+        join public.document_members dm
+            on dm.document_id = r.document_id
+           and dm.user_id = r.user_id
+        left join public.assignments a
+            on a.document_id = r.document_id
+           and a.student_user_id = r.user_id
+        where r.token = p_token
+          and r.document_id = p_document
+        for update of dm
+    loop
+        if v_member.role = 'owner' then
+            continue;
+        end if;
+
+        if v_member.assignment_access is not null then
+            update public.document_members
+            set role = case when v_member.assignment_access = 'view' then 'viewer' else 'editor' end
+            where document_id = p_document and user_id = v_member.user_id;
+
+            delete from public.share_link_redemptions
+            where document_id = p_document and user_id = v_member.user_id;
+        else
+            delete from public.document_members
+            where document_id = p_document and user_id = v_member.user_id;
+
+            perform public.forget_document_for_user (p_document, v_member.user_id);
+        end if;
+
+        v_withdrawn := v_withdrawn + 1;
+    end loop;
+
+    return v_withdrawn;
+end;
+$$;
+
+revoke all on function public.share_link_withdraw_members (uuid, text) from public, anon, authenticated;
+
+-- An editor link turned viewer: the editors it made become viewers. A role the
+-- owner set by hand (a role lock) stays; a roster student falls back to their
+-- assignment's access, as in the withdraw loop. A demotion queues the rotation.
+create or replace function public.share_link_demote_members (p_document uuid, p_token text) returns integer language plpgsql security definer
+set search_path = public as $$
+declare
+    v_member record;
+    v_demoted int := 0;
+begin
+    for v_member in
+        select r.user_id, dm.role, a.access as assignment_access
+        from public.share_link_redemptions r
+        join public.document_members dm
+            on dm.document_id = r.document_id
+           and dm.user_id = r.user_id
+        left join public.assignments a
+            on a.document_id = r.document_id
+           and a.student_user_id = r.user_id
+        where r.token = p_token
+          and r.document_id = p_document
+          and dm.role = 'editor'
+          and not exists (
+              select 1 from public.document_member_role_locks l
+              where l.document_id = r.document_id and l.user_id = r.user_id
+          )
+        for update of dm
+    loop
+        if v_member.assignment_access is not null then
+            update public.document_members
+            set role = case when v_member.assignment_access = 'view' then 'viewer' else 'editor' end
+            where document_id = p_document and user_id = v_member.user_id;
+
+            delete from public.share_link_redemptions
+            where document_id = p_document and user_id = v_member.user_id;
+        else
+            update public.document_members
+            set role = 'viewer'
+            where document_id = p_document and user_id = v_member.user_id;
+        end if;
+
+        v_demoted := v_demoted + 1;
+    end loop;
+
+    return v_demoted;
+end;
+$$;
+
+revoke all on function public.share_link_demote_members (uuid, text) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- The owner RPCs
+-- ---------------------------------------------------------------------------
+-- One general-link change per score at a time, so two at once cannot both
+-- create a link or both decide what to withdraw.
+create or replace function public.share_lock_general (p_document uuid) returns void language sql volatile
+set search_path = '' as $$
+    select pg_advisory_xact_lock (hashtextextended ('share_links_general:' || p_document::text, 0));
+$$;
+
+revoke all on function public.share_lock_general (uuid) from public, anon, authenticated;
+
+-- "General access" for a score. 'restricted' revokes the general link,
+-- withdraws everyone it let in and rotates. 'anyone' creates the link, or
+-- updates its role and expiry: editor to viewer demotes the link's editors and
+-- rotates; viewer to editor rotates too, so signed-out viewers on the link
+-- stop hearing the score at once. A changed expiry alone moves nothing.
+-- p_expires_in null means never.
+create or replace function public.set_general_access (
+    p_document uuid,
+    p_mode text,
+    p_role text default 'viewer',
+    p_expires_in interval default interval '7 days'
+) returns table (link_id uuid, token text, role text, expires_at timestamptz) language plpgsql security definer
+set search_path = public as $$
+#variable_conflict use_column
+declare
+    v_uid uuid := auth.uid();
+    v_link public.share_links;
+    v_expires timestamptz;
+begin
+    perform public.share_assert_owner (p_document, v_uid);
+    if p_mode is null or p_mode not in ('restricted', 'anyone') then
+        raise exception 'general access is restricted or anyone'
+            using errcode = '22023', detail = json_build_object('code', 'invalid_mode')::text;
+    end if;
+
+    perform public.share_lock_general (p_document);
+    select * into v_link
+    from public.share_links sl
+    where sl.document_id = p_document and sl.general and sl.revoked_at is null
+    for update;
+
+    if p_mode = 'restricted' then
+        if v_link.id is not null then
+            update public.share_links sl set revoked_at = now() where sl.id = v_link.id;
+            perform public.share_link_withdraw_members (p_document, v_link.token);
+            perform public.queue_document_realtime_rotation (p_document);
+        end if;
+        return;
+    end if;
+
+    if p_role is null or p_role not in ('viewer', 'editor') then
+        raise exception 'a link role is viewer or editor'
+            using errcode = '22023', detail = json_build_object('code', 'invalid_role')::text;
+    end if;
+    v_expires := public.share_link_expiry (p_expires_in);
+
+    if v_link.id is null then
+        insert into public.share_links as sl (document_id, role, created_by, expires_at, general)
+        values (p_document, p_role, v_uid, v_expires, true)
+        returning sl.* into v_link;
+    else
+        update public.share_links sl
+        set role = p_role, expires_at = v_expires
+        where sl.id = v_link.id;
+
+        if v_link.role = 'editor' and p_role = 'viewer' then
+            perform public.share_link_demote_members (p_document, v_link.token);
+            perform public.queue_document_realtime_rotation (p_document);
+        elsif v_link.role = 'viewer' and p_role = 'editor' then
+            perform public.queue_document_realtime_rotation (p_document);
+        end if;
+    end if;
+
+    return query select v_link.id, v_link.token, p_role, v_expires;
+end;
+$$;
+
+revoke all on function public.set_general_access (uuid, text, text, interval) from public, anon;
+grant execute on function public.set_general_access (uuid, text, text, interval) to authenticated;
+
+-- A new address for the general link: the old token stops working, the people
+-- who joined through it keep the score (now recorded against the new link),
+-- and everyone on the score's realtime moves, so a signed-out viewer holding
+-- the old link is cut off. Same role; same expiry, or 7 days if it had lapsed.
+create or replace function public.reset_general_link (p_document uuid) returns table (
+    link_id uuid,
+    token text,
+    role text,
+    expires_at timestamptz
+) language plpgsql security definer
+set search_path = public as $$
+#variable_conflict use_column
+declare
+    v_uid uuid := auth.uid();
+    v_old public.share_links;
+    v_new public.share_links;
+begin
+    perform public.share_assert_owner (p_document, v_uid);
+    perform public.share_lock_general (p_document);
+
+    select * into v_old
+    from public.share_links sl
+    where sl.document_id = p_document and sl.general and sl.revoked_at is null
+    for update;
+    if v_old.id is null then
+        raise exception 'this score has no general link to reset'
+            using errcode = 'P0002', detail = json_build_object('code', 'no_general_link')::text;
+    end if;
+
+    update public.share_links sl set revoked_at = now() where sl.id = v_old.id;
+
+    insert into public.share_links as sl (document_id, role, created_by, expires_at, general)
+    values (
+        p_document,
+        v_old.role,
+        v_uid,
+        case
+            when v_old.expires_at is null or v_old.expires_at > now() then v_old.expires_at
+            else public.share_link_expiry (interval '7 days')
+        end,
+        true
+    )
+    returning sl.* into v_new;
+
+    update public.share_link_redemptions r
+    set token = v_new.token
+    where r.document_id = p_document and r.token = v_old.token;
+
+    perform public.queue_document_realtime_rotation (p_document);
+    return query select v_new.id, v_new.token, v_new.role, v_new.expires_at;
+end;
+$$;
+
+revoke all on function public.reset_general_link (uuid) from public, anon;
+grant execute on function public.reset_general_link (uuid) to authenticated;
+
+-- A new expiry for a link, general or older: an expired link becomes live
+-- again. A revoked one stays revoked. Renewing only widens access, so nothing
+-- rotates. p_expires_in null means never.
+create or replace function public.renew_share_link (p_link uuid, p_expires_in interval default interval '7 days') returns timestamptz language plpgsql security definer
+set search_path = public as $$
+declare
+    v_uid uuid := auth.uid();
+    v_link public.share_links;
+    v_expires timestamptz;
+begin
+    if v_uid is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+    select * into v_link from public.share_links sl where sl.id = p_link;
+    if v_link.id is null then
+        raise exception 'only the owner of a live score can share it' using errcode = '42501';
+    end if;
+    perform public.share_assert_owner (v_link.document_id, v_uid);
+    perform public.share_lock_general (v_link.document_id);
+
+    select * into v_link from public.share_links sl where sl.id = p_link for update;
+    if v_link.revoked_at is not null then
+        raise exception 'a revoked link cannot be renewed'
+            using errcode = '22023', detail = json_build_object('code', 'link_revoked')::text;
+    end if;
+    v_expires := public.share_link_expiry (p_expires_in);
+
+    update public.share_links sl set expires_at = v_expires where sl.id = p_link;
+    return v_expires;
+end;
+$$;
+
+revoke all on function public.renew_share_link (uuid, interval) from public, anon;
+grant execute on function public.renew_share_link (uuid, interval) to authenticated;
+
+-- 20261007120000's revoke, same signature and the same answer for "no such
+-- link" and "not your link". An older link behaves exactly as before. A
+-- general link always takes its members with it, needs share_assert_owner,
+-- and its first revoke rotates the score (a repeat changes nothing).
+create or replace function public.revoke_share_link (p_token text, p_remove_members boolean default false) returns integer language plpgsql security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_link public.share_links;
+begin
+    if v_caller is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+
+    select * into v_link
+    from public.share_links sl
+    where sl.token = p_token
+    for update;
+
+    if v_link.document_id is null or public.document_role (v_link.document_id) is distinct from 'owner' then
+        raise exception 'only the score owner can revoke its links' using errcode = '42501';
+    end if;
+
+    if v_link.general then
+        perform public.share_assert_owner (v_link.document_id, v_caller);
+        if v_link.revoked_at is null then
+            update public.share_links sl set revoked_at = now() where sl.id = v_link.id;
+            perform public.queue_document_realtime_rotation (v_link.document_id);
+        end if;
+        return public.share_link_withdraw_members (v_link.document_id, p_token);
+    end if;
+
+    update public.share_links
+    set revoked_at = coalesce(revoked_at, now())
+    where token = p_token;
+
+    if not coalesce(p_remove_members, false) then
+        return 0;
+    end if;
+    return public.share_link_withdraw_members (v_link.document_id, p_token);
+end;
+$$;
+
+revoke all on function public.revoke_share_link (text, boolean) from public, anon;
+grant execute on function public.revoke_share_link (text, boolean) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- peek and redeem
+-- ---------------------------------------------------------------------------
+-- 20261009120200's peek plus a state. `valid` keeps exactly its old meaning
+-- (not revoked, not expired), so today's callers read the same answer.
+drop function if exists public.peek_share_link (text);
+
+create or replace function public.peek_share_link (p_token text) returns table (valid boolean, role text, state text) language sql stable security definer
+set search_path = public as $$
+    select
+        l.token is not null and l.revoked_at is null and (l.expires_at is null or l.expires_at > now()),
+        case when l.revoked_at is null and (l.expires_at is null or l.expires_at > now()) then l.role end,
+        public.share_link_state (l)
+    from (select 1) as one
+    left join public.share_links l
+        on length(p_token) between 1 and 64
+       and l.token = p_token;
+$$;
+
+revoke all on function public.peek_share_link (text) from public;
+grant execute on function public.peek_share_link (text) to anon;
+grant execute on function public.peek_share_link (text) to authenticated;
+
+-- 20261022120200's redeem. The refusal's detail now carries the link's state
+-- beside the code the client matches on. The live link row is held FOR SHARE
+-- until commit, after the score row (deletion's order) and before the roster
+-- and membership rows. Revoke, Restricted, reset and a role change all update
+-- that row: they wait for a join in flight and then withdraw or demote it, or
+-- the join waits for them and reads the link as they left it.
+create or replace function public.redeem_share_link (p_token text) returns table (document_id uuid, granted_role text) language plpgsql security definer
+set search_path = public as $$
+#variable_conflict use_column
+declare
+    v_uid uuid := auth.uid();
+    link record;
+    v_prev_role text;
+    v_new_role text;
+begin
+    if v_uid is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+
+    perform 1
+    from public.documents d
+    where d.id = (select sl.document_id from public.share_links sl where sl.token = p_token)
+    for key share;
+
+    select sl.document_id, sl.role into link
+    from public.share_links sl
+    where sl.token = p_token
+      and sl.revoked_at is null
+      and (sl.expires_at is null or sl.expires_at > now())
+    for share;
+
+    if not found then
+        raise exception 'invalid or expired share link'
+            using errcode = 'PT404',
+                  detail = json_build_object(
+                      'code', 'invalid_share_link',
+                      'state', coalesce((select public.share_link_state (sl) from public.share_links sl where sl.token = p_token), 'invalid')
+                  )::text;
+    end if;
+
+    perform public.lock_student_for_grant (v_uid);
+
+    select dm.role into v_prev_role
+    from public.document_members dm
+    where dm.document_id = link.document_id and dm.user_id = v_uid
+    for update;
+
+    if v_prev_role is not null and exists (
+        select 1 from public.document_member_role_locks l
+        where l.document_id = link.document_id and l.user_id = v_uid
+    ) then
+        return query select link.document_id, v_prev_role;
+        return;
+    end if;
+
+    insert into public.document_members (document_id, user_id, role)
+    values (link.document_id, v_uid, link.role)
+    on conflict (document_id, user_id) do update
+        set role = case
+            when public.document_members.role = 'owner' then 'owner'
+            when public.document_members.role = 'editor' then 'editor'
+            else excluded.role
+        end
+    returning role into v_new_role;
+
+    if v_new_role <> 'owner' and v_prev_role is distinct from v_new_role then
+        insert into public.share_link_redemptions (document_id, user_id, token)
+        values (link.document_id, v_uid, p_token)
+        on conflict (document_id, user_id) do update
+            set token = excluded.token,
+                redeemed_at = now();
+    end if;
+
+    return query select link.document_id, v_new_role;
+end;
+$$;
+
+revoke all on function public.redeem_share_link (text) from public;
+revoke all on function public.redeem_share_link (text) from anon;
+grant execute on function public.redeem_share_link (text) to authenticated;
+
+-- ===== supabase/migrations/20261113120100_share_v2_viewer_auth.sql =====
+-- Share v2, part 2 of 4: signed-out viewers of a general viewer link (#104,
+-- plan 6.2 to 6.4).
+--
+-- A signed-out visitor opening "Anyone with the link: Viewer" never gets an
+-- account. share-session (an Edge Function, the only holder of the signing
+-- key) checks the link and mints a 10-minute token for the anon role:
+--
+--   { iss: 'cleffy-share', role: 'anon', exp, cleffy_link: { doc, link, v: 1 } }
+--
+-- with no `sub`. Everything here reads that claim and nothing else, and
+-- re-checks the link on every request and every Realtime join, so revoking,
+-- resetting, restricting or expiring the link ends the viewer's access at
+-- once (the rotation in part 1 moves Realtime) or at its next renewal.
+--
+-- What the token may do:
+--   * link_view_access / link_view_snapshot: the score's title, page count
+--     and its marks, each cut down to what the renderer draws (link_view_mark)
+--   * Realtime: read broadcast on doc:{id} (live ink) and doc-view:{id}
+--     (saved marks, below) at the score's current generation; send presence
+--     on doc:{id} only, so the owner sees an anonymous viewer. No broadcast
+--     send anywhere, nothing on doc-db:{id}, no presence read (D13).
+--   * Nothing else: anon holds no table, and every public function anon could
+--     execute is listed at the bottom.
+--
+-- Spike (b) on the local stack showed Realtime admits a presence write with no
+-- presence-read policy, so viewers track presence natively (no R5 fallback).
+--
+-- Safe to run twice.
+
+-- ---------------------------------------------------------------------------
+-- The claim
+-- ---------------------------------------------------------------------------
+-- The viewer token's score and link, or no row. Only for the anon role, with
+-- iss cleffy-share and version 1, and both ids well-formed: an authenticated
+-- token carrying a forged cleffy_link gets nothing. Never throws.
+create or replace function public.link_view_claims () returns table (doc uuid, link uuid) language plpgsql stable security definer
+set search_path = '' as $$
+declare
+    v_claims jsonb := auth.jwt ();
+    v_link jsonb := v_claims -> 'cleffy_link';
+    v_uuid constant text := '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+begin
+    if coalesce(current_setting('role', true), '') <> 'anon'
+       or coalesce(v_claims ->> 'role', '') <> 'anon'
+       or coalesce(v_claims ->> 'iss', '') <> 'cleffy-share'
+       or jsonb_typeof(v_link) is distinct from 'object'
+       or v_link -> 'v' is distinct from '1'::jsonb
+       or coalesce(v_link ->> 'doc', '') !~ v_uuid
+       or coalesce(v_link ->> 'link', '') !~ v_uuid then
+        return;
+    end if;
+    return query select (v_link ->> 'doc')::uuid, (v_link ->> 'link')::uuid;
+end;
+$$;
+
+revoke all on function public.link_view_claims () from public, anon, authenticated;
+
+-- The claim's link and its state: 'invalid' unless the claim names a general
+-- viewer link of the claimed score.
+create or replace function public.link_view_link_state () returns table (doc uuid, state text, expires_at timestamptz) language sql stable security definer
+set search_path = '' as $$
+    select c.doc,
+           coalesce(public.share_link_state (l), 'invalid'),
+           l.expires_at
+    from public.link_view_claims () c
+    left join public.share_links l
+        on l.id = c.link
+       and l.document_id = c.doc
+       and l.general
+       and l.role = 'viewer';
+$$;
+
+revoke all on function public.link_view_link_state () from public, anon, authenticated;
+
+-- The score the viewer token may see right now, or null.
+create or replace function public.link_view_document () returns uuid language sql stable security definer
+set search_path = '' as $$
+    select s.doc from public.link_view_link_state () s where s.state = 'live';
+$$;
+
+revoke all on function public.link_view_document () from public, anon, authenticated;
+
+-- What the viewer app asks before it joins: the generation to join, or why not.
+create or replace function public.link_view_access () returns jsonb language sql stable security definer
+set search_path = '' as $$
+    select case
+        when s.state is null then jsonb_build_object('status', 'invalid')
+        when s.state = 'live' then jsonb_build_object(
+            'status', 'open',
+            'epoch', public.document_realtime_epoch (s.doc),
+            'doc', s.doc,
+            'link_expires_at', s.expires_at
+        )
+        else jsonb_build_object('status', s.state)
+    end
+    from (select 1) as one
+    left join public.link_view_link_state () s on true;
+$$;
+
+revoke all on function public.link_view_access () from public, authenticated;
+grant execute on function public.link_view_access () to anon;
+
+-- ---------------------------------------------------------------------------
+-- What a viewer may see of one mark (PR #98's view_mark_for_viewer, by
+-- maxharris1, unchanged): exactly id, page, kind, color, seq, deleted=false
+-- and a payload rebuilt from the keys the renderer draws with -- pts, w, sp
+-- for ink; x, y, size, text, hw, font, bold, italic for text. An erased mark
+-- is only {id, seq, deleted:true}: none of its content reaches a viewer.
+-- ---------------------------------------------------------------------------
+create or replace function public.link_view_mark (
+    p_id uuid,
+    p_page integer,
+    p_kind text,
+    p_color text,
+    p_payload jsonb,
+    p_seq bigint,
+    p_deleted_at timestamptz
+) returns jsonb language sql immutable parallel safe
+set search_path = '' as $$
+    select case
+        when p_deleted_at is not null then
+            jsonb_build_object('id', p_id, 'seq', p_seq, 'deleted', true)
+        else
+            jsonb_build_object(
+                'id', p_id,
+                'page', p_page,
+                'kind', p_kind,
+                'color', p_color,
+                'payload', jsonb_strip_nulls(case
+                    when p_kind = 'text' then jsonb_build_object(
+                        'x', p_payload -> 'x',
+                        'y', p_payload -> 'y',
+                        'size', p_payload -> 'size',
+                        'text', p_payload -> 'text',
+                        'hw', p_payload -> 'hw',
+                        'font', p_payload -> 'font',
+                        'bold', p_payload -> 'bold',
+                        'italic', p_payload -> 'italic'
+                    )
+                    else jsonb_build_object(
+                        'pts', p_payload -> 'pts',
+                        'w', p_payload -> 'w',
+                        'sp', p_payload -> 'sp'
+                    )
+                end),
+                'seq', p_seq,
+                'deleted', false
+            )
+    end;
+$$;
+
+revoke all on function public.link_view_mark (uuid, integer, text, text, jsonb, bigint, timestamptz) from public, anon, authenticated;
+
+-- The score and its marks with seq > p_since, oldest first, at most p_limit
+-- (up to 1000), tombstones included. `more` says another page is waiting;
+-- max_seq is the watermark of what was sent (PR #98's view_link_poll). A token
+-- whose link is not live is refused with HTTP 403 and the link's state.
+create or replace function public.link_view_snapshot (p_since bigint default 0, p_limit integer default 500) returns jsonb language plpgsql stable security definer
+set search_path = '' as $$
+declare
+    v_access jsonb := public.link_view_access ();
+    v_doc uuid := public.link_view_document ();
+    v_limit integer := least(greatest(coalesce(p_limit, 500), 1), 1000);
+    v_since bigint := greatest(coalesce(p_since, 0), 0);
+    v_marks jsonb;
+    v_count integer;
+    v_max bigint;
+    v_more boolean;
+    v_meta jsonb;
+begin
+    if v_doc is null then
+        raise exception 'this link does not open the score'
+            using errcode = 'PT403',
+                  detail = json_build_object('code', coalesce(v_access ->> 'status', 'invalid'))::text;
+    end if;
+
+    select
+        coalesce(jsonb_agg(public.link_view_mark (
+            a.id, a.page, a.kind, a.color, a.payload, a.seq, a.deleted_at
+        ) order by a.seq), '[]'::jsonb),
+        count(*),
+        max(a.seq)
+    into v_marks, v_count, v_max
+    from (
+        select an.id, an.page, an.kind, an.color, an.payload, an.seq, an.deleted_at
+        from public.annotations an
+        where an.document_id = v_doc
+          and an.seq > v_since
+        order by an.seq
+        limit v_limit
+    ) a;
+
+    v_more := v_count = v_limit and exists (
+        select 1 from public.annotations an
+        where an.document_id = v_doc and an.seq > coalesce(v_max, v_since)
+    );
+
+    select jsonb_build_object('title', d.title, 'page_count', d.page_count, 'content_rev', d.content_rev)
+    into v_meta
+    from public.documents d
+    where d.id = v_doc;
+
+    return jsonb_build_object(
+        'doc', v_meta,
+        'marks', v_marks,
+        'max_seq', coalesce(v_max, v_since),
+        'more', v_more
+    );
+end;
+$$;
+
+revoke all on function public.link_view_snapshot (bigint, integer) from public, authenticated;
+grant execute on function public.link_view_snapshot (bigint, integer) to anon;
+
+-- ---------------------------------------------------------------------------
+-- Realtime (plan 6.3)
+-- ---------------------------------------------------------------------------
+-- Whether `topic` is `{prefix}:{doc}[:{generation}]` at the current
+-- generation for the score the viewer token may see. Granted to anon because
+-- the policies below run their expressions as the querying role.
+create or replace function public.link_view_topic_ok (topic text, prefix text) returns boolean language sql stable security definer
+set search_path = '' as $$
+    select public.realtime_topic_document (topic, prefix) is not null
+       and public.realtime_topic_document (topic, prefix) = public.link_view_document ();
+$$;
+
+revoke all on function public.link_view_topic_ok (text, text) from public, authenticated;
+grant execute on function public.link_view_topic_ok (text, text) to anon;
+
+drop policy if exists link_view_receive on realtime.messages;
+create policy link_view_receive on realtime.messages for select to anon using (
+    realtime.messages.extension = 'broadcast'
+    and (
+        public.link_view_topic_ok (realtime.topic (), 'doc')
+        or public.link_view_topic_ok (realtime.topic (), 'doc-view')
+    )
+);
+
+-- No anon policy on doc-db:*, and no anon broadcast insert anywhere.
+drop policy if exists link_view_presence on realtime.messages;
+create policy link_view_presence on realtime.messages for insert to anon with check (
+    realtime.messages.extension = 'presence'
+    and public.link_view_topic_ok (realtime.topic (), 'doc')
+);
+
+-- ---------------------------------------------------------------------------
+-- Fan-out to doc-view (plan 6.4)
+-- ---------------------------------------------------------------------------
+-- The viewer topic at the score's current generation, the twin of
+-- document_db_topic. Members do not join it; viewers only receive on it.
+create or replace function public.document_view_topic (doc uuid) returns text language sql stable security definer
+set search_path = public as $$
+    select public.document_topic_at ('doc-view', doc, public.document_realtime_epoch (doc));
+$$;
+
+revoke all on function public.document_view_topic (uuid) from public, anon, authenticated;
+
+-- Whether a signed-out viewer could be listening: a live general viewer link
+-- on a live score.
+create or replace function public.document_has_live_viewer_link (doc uuid) returns boolean language sql stable security definer
+set search_path = '' as $$
+    select exists (
+        select 1
+        from public.share_links l
+        where l.document_id = doc
+          and l.general
+          and l.revoked_at is null
+          and l.role = 'viewer'
+          and (l.expires_at is null or l.expires_at > now())
+    ) and public.link_view_document_live (doc);
+$$;
+
+revoke all on function public.document_has_live_viewer_link (uuid) from public, anon, authenticated;
+
+-- 20261020150100's annotation fan-out, plus the viewer's copy of the mark.
+create or replace function public.broadcast_annotation_changes () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if public.content_removed (new.document_id) then
+        return null;
+    end if;
+    perform realtime.broadcast_changes(
+        public.document_db_topic (new.document_id), -- doc-db:{id}[:{generation}] (receive-only for clients)
+        tg_op,                                      -- event name ('INSERT' | 'UPDATE')
+        tg_op,                                      -- operation
+        tg_table_name,
+        tg_table_schema,
+        new,
+        old
+    );
+    if public.document_has_live_viewer_link (new.document_id) then
+        perform realtime.send(
+            public.link_view_mark (new.id, new.page, new.kind, new.color, new.payload, new.seq, new.deleted_at),
+            'mark', -- event
+            public.document_view_topic (new.document_id), -- doc-view:{id}[:{generation}] (receive-only)
+            true -- private
+        );
+    end if;
+    return null;
+end;
+$$;
+
+-- 20261020150100's score fan-out, plus a new content revision for viewers.
+create or replace function public.broadcast_document_changes () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if public.content_removed (new.id) then
+        return null;
+    end if;
+    perform realtime.broadcast_changes(
+        public.document_db_topic (new.id), -- doc-db:{id}[:{generation}] (receive-only for clients)
+        tg_op, tg_op, tg_table_name, tg_table_schema, new, old
+    );
+    if tg_op = 'UPDATE'
+       and old.content_rev is distinct from new.content_rev
+       and public.document_has_live_viewer_link (new.id) then
+        perform realtime.send(
+            jsonb_build_object('content_rev', new.content_rev),
+            'doc', -- event
+            public.document_view_topic (new.id),
+            true -- private
+        );
+    end if;
+    return null;
+end;
+$$;
+
+revoke all on function public.broadcast_annotation_changes () from public, anon, authenticated;
+revoke all on function public.broadcast_document_changes () from public, anon, authenticated;
+
+-- 20261022120100's rotation, plus the hint on the old doc-view topic for a
+-- score that has ever had a general link (a revoked one included: that is
+-- when its viewers most need the hint).
+create or replace function public.rotate_document_realtime (p_document uuid) returns integer language plpgsql security definer
+set search_path = public as $$
+declare
+    v_epoch integer;
+begin
+    insert into public.document_realtime_epochs as e (document_id, epoch)
+    values (p_document, 1)
+    on conflict (document_id) do update set epoch = e.epoch + 1, rotated_at = now()
+    returning e.epoch into v_epoch;
+
+    -- A hint, on both old topics: doc-db:{id} because no client can forge it
+    -- there, doc:{id} because a device whose doc-db channel is down is still
+    -- on it. The app never trusts the payload; it re-reads the generation.
+    perform realtime.send (
+        jsonb_build_object('document_id', p_document),
+        'topic_rotated', -- event
+        public.document_topic_at ('doc-db', p_document, v_epoch - 1), -- topic
+        true -- private
+    );
+    perform realtime.send (
+        jsonb_build_object('document_id', p_document),
+        'topic_rotated', -- event
+        public.document_topic_at ('doc', p_document, v_epoch - 1), -- topic
+        true -- private
+    );
+    if exists (select 1 from public.share_links l where l.document_id = p_document and l.general) then
+        perform realtime.send (
+            jsonb_build_object('document_id', p_document),
+            'topic_rotated', -- event
+            public.document_topic_at ('doc-view', p_document, v_epoch - 1), -- topic
+            true -- private
+        );
+    end if;
+    return v_epoch;
+end;
+$$;
+
+revoke all on function public.rotate_document_realtime (uuid) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- share-session's one read (service role only)
+-- ---------------------------------------------------------------------------
+-- What a token names, for the Edge Function: {state:'invalid'} for anything
+-- but a general link; {state, link_id} for a general link that is not live;
+-- the score's facts and the PDF's storage path for a live one. Older links
+-- keep the /join path (D2), so they read invalid here.
+create or replace function public.share_session_resolve (p_token text) returns jsonb language plpgsql stable security definer
+set search_path = '' as $$
+declare
+    v_link public.share_links;
+    v_state text;
+begin
+    if p_token is null or p_token !~ '^[A-Za-z0-9_-]{22}$' then
+        return jsonb_build_object('state', 'invalid');
+    end if;
+    select * into v_link from public.share_links l where l.token = p_token;
+    if v_link.id is null or not v_link.general then
+        return jsonb_build_object('state', 'invalid');
+    end if;
+    v_state := public.share_link_state (v_link);
+    if v_state <> 'live' then
+        return jsonb_build_object('state', v_state, 'link_id', v_link.id);
+    end if;
+    return (
+        select jsonb_build_object(
+            'state', 'live',
+            'role', v_link.role,
+            'link_id', v_link.id,
+            'doc', jsonb_build_object(
+                'id', d.id,
+                'title', d.title,
+                'page_count', d.page_count,
+                'content_rev', d.content_rev
+            ),
+            'pdf_path', d.storage_path,
+            'link_expires_at', v_link.expires_at
+        )
+        from public.documents d
+        where d.id = v_link.document_id
+    );
+end;
+$$;
+
+revoke all on function public.share_session_resolve (text) from public, anon, authenticated;
+grant execute on function public.share_session_resolve (text) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- What anon may execute
+-- ---------------------------------------------------------------------------
+-- A viewer token runs as anon, so anon executes exactly: consent_age (the age
+-- screen), peek_share_link (/join), record_web_events (signed-out page
+-- events) and the three viewer functions above. content_notice_time was the
+-- one other: an internal helper no signed-out path calls.
+revoke execute on function public.content_notice_time (timestamptz) from public, anon;
+
+-- And a function created later does not reach anon through this schema's
+-- default privileges (each migration still revokes PUBLIC itself).
+alter default privileges for role postgres in schema public revoke execute on functions from anon;
+
+-- ===== supabase/migrations/20261113120200_share_v2_invites.sql =====
+-- Share v2, part 3 of 4: "Specific people" invites, and retention for links
+-- and invites (#104, plan 6.5, D5 and D7).
+--
+-- The owner invites an email address as a viewer or an editor (share-invite):
+--   * an existing account gets the membership at once, with a role lock so a
+--     share link never changes what the owner chose;
+--   * a new address gets a pending invite for 14 days. Only the sha256 of its
+--     32-byte token is stored; the token itself is only in the email. Opening
+--     /invite#<token> shows the invite (share-invite-accept peek), and
+--     accepting it creates the account (age screen and password) and attaches
+--     the membership in one step (D5).
+-- A roster student's address is refused unless the inviter is their teacher,
+-- who should use Assign instead (D7), when the invite is sent, resent and
+-- accepted.
+--
+-- Every write goes through the service-role RPCs below, each starting with
+-- share_assert_owner for the caller; the Edge Function checks ownership under
+-- the caller's own JWT first (share_owner_ready).
+--
+-- Safe to run twice.
+
+create table if not exists public.document_invites (
+    id uuid primary key default gen_random_uuid (),
+    document_id uuid not null references public.documents (id) on delete cascade,
+    email text not null,
+    role text not null,
+    invited_by uuid not null references auth.users (id) on delete cascade,
+    token_hash bytea not null unique,
+    created_at timestamptz not null default now(),
+    expires_at timestamptz not null default now() + interval '14 days',
+    accepted_at timestamptz,
+    accepted_by uuid references auth.users (id) on delete set null,
+    revoked_at timestamptz,
+    constraint document_invites_email_shape check (email = lower(btrim(email)) and length(email) between 3 and 320),
+    constraint document_invites_role check (role in ('viewer', 'editor')),
+    constraint document_invites_token_hash_length check (length(token_hash) = 32)
+);
+
+create unique index if not exists document_invites_one_pending on public.document_invites (document_id, email)
+where
+    accepted_at is null
+    and revoked_at is null;
+
+create index if not exists document_invites_document on public.document_invites (document_id);
+
+alter table public.document_invites enable row level security;
+
+drop policy if exists document_invites_owner_select on public.document_invites;
+create policy document_invites_owner_select on public.document_invites for select to authenticated using (
+    exists (
+        select 1 from public.documents d
+        where d.id = document_invites.document_id and d.owner_id = (select auth.uid ())
+    )
+);
+
+-- The owner lists invites; nobody but the service role writes them, and the
+-- token hash is not readable from a client.
+revoke all on table public.document_invites from public, anon, authenticated;
+grant select (id, document_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_by, revoked_at)
+    on table public.document_invites to authenticated;
+grant select, insert, update, delete on table public.document_invites to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+create or replace function public.share_invite_state (p_invite public.document_invites) returns text language sql stable
+set search_path = '' as $$
+    select case
+        when p_invite.id is null then 'invalid'
+        when p_invite.accepted_at is not null then 'used'
+        when p_invite.revoked_at is not null then 'cancelled'
+        when p_invite.expires_at <= now() then 'expired'
+        else 'pending'
+    end;
+$$;
+
+revoke all on function public.share_invite_state (public.document_invites) from public, anon, authenticated;
+
+create or replace function public.share_display_name (p_user uuid) returns text language sql stable security definer
+set search_path = '' as $$
+    select nullif(btrim(coalesce(u.raw_user_meta_data ->> 'display_name', '')), '')
+    from auth.users u
+    where u.id = p_user;
+$$;
+
+revoke all on function public.share_display_name (uuid) from public, anon, authenticated;
+
+-- D7: p_email (or p_user's account) is a roster student of a teacher other
+-- than p_inviter.
+create or replace function public.share_invite_roster_refused (p_email text, p_inviter uuid, p_user uuid default null) returns boolean language sql stable security definer
+set search_path = '' as $$
+    select exists (
+        select 1
+        from public.managed_students ms
+        left join auth.users su on su.id = ms.student_user_id
+        where (lower(ms.student_email) = p_email or lower(su.email) = p_email or ms.student_user_id = p_user)
+          and ms.teacher_id <> p_inviter
+    );
+$$;
+
+revoke all on function public.share_invite_roster_refused (text, uuid, uuid) from public, anon, authenticated;
+
+-- Give p_user the score as p_role, recorded as the owner's choice (a role
+-- lock), as set_document_member_role does. An existing owner row is never
+-- changed. The person now has the score by invite, not through a link: its
+-- redemption goes, so Restricted no longer withdraws them, and a role the link
+-- gave yields to p_role; any other editor is not lowered by a viewer invite.
+-- A roster student's row is locked first, as redeem_share_link does.
+create or replace function public.share_invite_grant (p_document uuid, p_user uuid, p_role text) returns void language plpgsql security definer
+set search_path = public as $$
+declare
+    v_via_link boolean;
+begin
+    perform public.lock_student_for_grant (p_user);
+    delete from public.share_link_redemptions r
+    where r.document_id = p_document and r.user_id = p_user
+    returning true into v_via_link;
+    insert into public.document_members (document_id, user_id, role)
+    values (p_document, p_user, p_role)
+    on conflict (document_id, user_id) do update
+        set role = case
+            when public.document_members.role = 'owner' then 'owner'
+            when public.document_members.role = 'editor' and v_via_link is null then 'editor'
+            else excluded.role
+        end;
+    if not exists (
+        select 1 from public.document_members dm
+        where dm.document_id = p_document and dm.user_id = p_user and dm.role = 'owner'
+    ) then
+        insert into public.document_member_role_locks (document_id, user_id)
+        values (p_document, p_user)
+        on conflict do nothing;
+    end if;
+end;
+$$;
+
+revoke all on function public.share_invite_grant (uuid, uuid, text) from public, anon, authenticated;
+
+-- The owner has just chosen p_user's access to p_document (invited the
+-- account, set its role or removed it): a pending invite for the account's
+-- address would undo that choice when accepted, so it is cancelled. Called
+-- before the membership row is locked, the order share_invite_consume takes.
+create or replace function public.share_invite_retire (p_document uuid, p_user uuid) returns void language sql security definer
+set search_path = '' as $$
+    update public.document_invites i
+    set revoked_at = now()
+    where i.document_id = p_document
+      and i.accepted_at is null
+      and i.revoked_at is null
+      and i.email = (select lower(u.email) from auth.users u where u.id = p_user);
+$$;
+
+revoke all on function public.share_invite_retire (uuid, uuid) from public, anon, authenticated;
+
+-- 20261007120000's set_document_member_role and remove_document_member, each
+-- cancelling a pending invite for the member's address first.
+create or replace function public.set_document_member_role (p_document uuid, p_user uuid, p_role text) returns void language plpgsql security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_current text;
+begin
+    if v_caller is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+
+    -- document_role() reads auth.uid(), which is still the CALLER inside a
+    -- definer function (see assign_score).
+    if public.document_role (p_document) is distinct from 'owner' then
+        raise exception 'only the score owner can change roles' using errcode = '42501';
+    end if;
+
+    -- 'owner' is not on offer: there is one owner, fixed by documents.owner_id,
+    -- and handing the role out here would make a second one RLS would believe.
+    if p_role is null or p_role not in ('editor', 'viewer') then
+        raise exception 'role must be editor or viewer' using errcode = '22023';
+    end if;
+
+    perform public.share_invite_retire (p_document, p_user);
+
+    select dm.role into v_current
+    from public.document_members dm
+    where dm.document_id = p_document and dm.user_id = p_user
+    for update;
+
+    if not found then
+        raise exception 'not a member of this score' using errcode = 'P0002';
+    end if;
+
+    if v_current = 'owner' or exists (
+        select 1 from public.documents d where d.id = p_document and d.owner_id = p_user
+    ) then
+        raise exception 'the owner''s access cannot be changed' using errcode = '42501';
+    end if;
+
+    -- Recorded even when the role is unchanged: the owner looked at this
+    -- member and chose this role, and a link opened later must not change it
+    -- (see document_member_role_locks).
+    insert into public.document_member_role_locks (document_id, user_id)
+    values (p_document, p_user)
+    on conflict (document_id, user_id) do update
+        set locked_at = now();
+
+    if v_current = p_role then
+        return;
+    end if;
+
+    update public.document_members
+    set role = p_role
+    where document_id = p_document and user_id = p_user;
+
+    -- A roster student's access is the assignment's access. Keep them in step
+    -- so the next assign_score (which re-applies `access`) does not silently
+    -- undo this, and the teacher's Assign dialog shows what is true.
+    update public.assignments
+    set access = case when p_role = 'viewer' then 'view' else 'edit' end,
+        updated_at = now()
+    where document_id = p_document and student_user_id = p_user;
+end;
+$$;
+
+revoke all on function public.set_document_member_role (uuid, uuid, text) from public;
+revoke all on function public.set_document_member_role (uuid, uuid, text) from anon;
+grant execute on function public.set_document_member_role (uuid, uuid, text) to authenticated;
+
+create or replace function public.remove_document_member (p_document uuid, p_user uuid) returns void language plpgsql security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_current text;
+begin
+    if v_caller is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+
+    if public.document_role (p_document) is distinct from 'owner' then
+        raise exception 'only the score owner can remove collaborators' using errcode = '42501';
+    end if;
+
+    perform public.share_invite_retire (p_document, p_user);
+
+    select dm.role into v_current
+    from public.document_members dm
+    where dm.document_id = p_document and dm.user_id = p_user
+    for update;
+
+    if not found then
+        raise exception 'not a member of this score' using errcode = 'P0002';
+    end if;
+
+    if v_current = 'owner' or exists (
+        select 1 from public.documents d where d.id = p_document and d.owner_id = p_user
+    ) then
+        raise exception 'the owner cannot be removed from their own score' using errcode = '42501';
+    end if;
+
+    -- The assignment goes with the membership: an assignment whose score the
+    -- student can no longer open is the drift unassign_score exists to prevent.
+    delete from public.assignments
+    where document_id = p_document and student_user_id = p_user;
+
+    delete from public.document_members
+    where document_id = p_document and user_id = p_user;
+
+    perform public.forget_document_for_user (p_document, p_user);
+end;
+$$;
+
+revoke all on function public.remove_document_member (uuid, uuid) from public;
+revoke all on function public.remove_document_member (uuid, uuid) from anon;
+grant execute on function public.remove_document_member (uuid, uuid) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- The owner's check, under the caller's JWT
+-- ---------------------------------------------------------------------------
+create or replace function public.share_owner_ready (p_document uuid) returns boolean language plpgsql stable security definer
+set search_path = '' as $$
+begin
+    perform public.share_assert_owner (p_document, auth.uid ());
+    return true;
+end;
+$$;
+
+revoke all on function public.share_owner_ready (uuid) from public, anon;
+grant execute on function public.share_owner_ready (uuid) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- The service-role RPCs behind share-invite and share-invite-accept
+-- ---------------------------------------------------------------------------
+-- Invite p_email to p_document. Answers one of:
+--   {kind:'roster_refused'}                  a roster student of another teacher (D7)
+--   {kind:'member', title, inviter_name}     an existing account, now a member
+--   {kind:'invite', invite_id, title, inviter_name}   a pending invite (re-inviting
+--                                            the same address reissues its token)
+create or replace function public.share_invite_create (
+    p_caller uuid,
+    p_document uuid,
+    p_email text,
+    p_role text,
+    p_token_hash bytea
+) returns jsonb language plpgsql security definer
+set search_path = public as $$
+declare
+    v_email text := lower(btrim(coalesce(p_email, '')));
+    v_user uuid;
+    v_anonymous boolean;
+    v_invite uuid;
+    v_title text;
+begin
+    perform public.share_assert_owner (p_document, p_caller);
+    if p_role is null or p_role not in ('viewer', 'editor') then
+        raise exception 'an invite role is viewer or editor'
+            using errcode = '22023', detail = json_build_object('code', 'invalid_role')::text;
+    end if;
+    if length(v_email) not between 3 and 320 or position('@' in v_email) = 0 then
+        raise exception 'not an email address'
+            using errcode = '22023', detail = json_build_object('code', 'invalid_email')::text;
+    end if;
+
+    if public.share_invite_roster_refused (v_email, p_caller) then
+        return jsonb_build_object('kind', 'roster_refused');
+    end if;
+
+    select d.title into v_title from public.documents d where d.id = p_document;
+
+    select u.id, u.is_anonymous into v_user, v_anonymous
+    from auth.users u
+    where lower(u.email) = v_email and u.deleted_at is null
+    limit 1;
+
+    if v_user is not null and not v_anonymous then
+        if v_user <> p_caller then
+            perform public.share_invite_retire (p_document, v_user);
+            perform public.share_invite_grant (p_document, v_user, p_role);
+        end if;
+        return jsonb_build_object(
+            'kind', 'member',
+            'title', v_title,
+            'inviter_name', public.share_display_name (p_caller)
+        );
+    end if;
+
+    insert into public.document_invites as i (document_id, email, role, invited_by, token_hash)
+    values (p_document, v_email, p_role, p_caller, p_token_hash)
+    on conflict (document_id, email) where accepted_at is null and revoked_at is null do update
+        set role = excluded.role,
+            invited_by = excluded.invited_by,
+            token_hash = excluded.token_hash,
+            created_at = now(),
+            expires_at = now() + interval '14 days'
+    returning i.id into v_invite;
+
+    return jsonb_build_object(
+        'kind', 'invite',
+        'invite_id', v_invite,
+        'title', v_title,
+        'inviter_name', public.share_display_name (p_caller)
+    );
+end;
+$$;
+
+revoke all on function public.share_invite_create (uuid, uuid, text, text, bytea) from public, anon, authenticated;
+grant execute on function public.share_invite_create (uuid, uuid, text, text, bytea) to service_role;
+
+-- Resend: a new token for a pending (or lapsed, never used or cancelled)
+-- invite, good for another 14 days. Null when there is nothing to resend;
+-- {kind:'roster_refused'}, the token unchanged, when the address has since
+-- become another teacher's roster student (D7).
+create or replace function public.share_invite_reissue (p_caller uuid, p_invite uuid, p_token_hash bytea) returns jsonb language plpgsql security definer
+set search_path = public as $$
+declare
+    v_invite public.document_invites;
+begin
+    select * into v_invite from public.document_invites i where i.id = p_invite for update;
+    if v_invite.id is null then
+        return null;
+    end if;
+    perform public.share_assert_owner (v_invite.document_id, p_caller);
+    if v_invite.accepted_at is not null or v_invite.revoked_at is not null then
+        return null;
+    end if;
+    if public.share_invite_roster_refused (v_invite.email, p_caller) then
+        return jsonb_build_object('kind', 'roster_refused');
+    end if;
+
+    update public.document_invites i
+    set token_hash = p_token_hash, expires_at = now() + interval '14 days'
+    where i.id = p_invite;
+
+    return jsonb_build_object(
+        'kind', 'invite',
+        'invite_id', v_invite.id,
+        'email', v_invite.email,
+        'role', v_invite.role,
+        'title', (select d.title from public.documents d where d.id = v_invite.document_id),
+        'inviter_name', public.share_display_name (p_caller)
+    );
+end;
+$$;
+
+revoke all on function public.share_invite_reissue (uuid, uuid, bytea) from public, anon, authenticated;
+grant execute on function public.share_invite_reissue (uuid, uuid, bytea) to service_role;
+
+-- Cancel: the invite's token stops working. True when it was pending.
+create or replace function public.share_invite_cancel (p_caller uuid, p_invite uuid) returns boolean language plpgsql security definer
+set search_path = public as $$
+declare
+    v_invite public.document_invites;
+begin
+    select * into v_invite from public.document_invites i where i.id = p_invite for update;
+    if v_invite.id is null then
+        return false;
+    end if;
+    perform public.share_assert_owner (v_invite.document_id, p_caller);
+    if v_invite.accepted_at is not null or v_invite.revoked_at is not null then
+        return false;
+    end if;
+    update public.document_invites i set revoked_at = now() where i.id = p_invite;
+    return true;
+end;
+$$;
+
+revoke all on function public.share_invite_cancel (uuid, uuid) from public, anon, authenticated;
+grant execute on function public.share_invite_cancel (uuid, uuid) to service_role;
+
+-- What /invite shows: the invite's state, and for a pending one the score's
+-- title, who invited, the role and the address (the Edge Function masks it).
+create or replace function public.share_invite_peek (p_token_hash bytea) returns jsonb language sql stable security definer
+set search_path = '' as $$
+    select case
+        when public.share_invite_state (i) <> 'pending' then
+            jsonb_build_object('state', public.share_invite_state (i))
+        else jsonb_build_object(
+            'state', 'pending',
+            'title', (select d.title from public.documents d where d.id = i.document_id),
+            'inviter_name', public.share_display_name (i.invited_by),
+            'role', i.role,
+            'email', i.email
+        )
+    end
+    from (select 1) as one
+    left join public.document_invites i on i.token_hash = p_token_hash;
+$$;
+
+revoke all on function public.share_invite_peek (bytea) from public, anon, authenticated;
+grant execute on function public.share_invite_peek (bytea) to service_role;
+
+-- Accept: p_user, whose address must be the invite's, gets the score. Answers
+-- {ok:true, document_id} or {ok:false, state} (state 'email_mismatch' for
+-- another account, 'roster_refused' for another teacher's roster student, D7,
+-- asked with their roster row locked). A pending invite is used once.
+create or replace function public.share_invite_consume (p_token_hash bytea, p_user uuid) returns jsonb language plpgsql security definer
+set search_path = public as $$
+declare
+    v_invite public.document_invites;
+    v_state text;
+begin
+    select * into v_invite from public.document_invites i where i.token_hash = p_token_hash for update;
+    v_state := public.share_invite_state (v_invite);
+    if v_state <> 'pending' then
+        return jsonb_build_object('ok', false, 'state', v_state);
+    end if;
+    if not exists (
+        select 1 from auth.users u
+        where u.id = p_user and lower(u.email) = v_invite.email and not u.is_anonymous
+    ) then
+        return jsonb_build_object('ok', false, 'state', 'email_mismatch');
+    end if;
+    perform public.lock_student_for_grant (p_user);
+    if public.share_invite_roster_refused (v_invite.email, v_invite.invited_by, p_user) then
+        return jsonb_build_object('ok', false, 'state', 'roster_refused');
+    end if;
+
+    perform public.share_invite_grant (v_invite.document_id, p_user, v_invite.role);
+    update public.document_invites i
+    set accepted_at = now(), accepted_by = p_user
+    where i.id = v_invite.id;
+    return jsonb_build_object('ok', true, 'document_id', v_invite.document_id);
+end;
+$$;
+
+revoke all on function public.share_invite_consume (bytea, uuid) from public, anon, authenticated;
+grant execute on function public.share_invite_consume (bytea, uuid) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Retention
+-- ---------------------------------------------------------------------------
+-- Links revoked or expired more than 30 days ago (their redemptions cascade;
+-- the members they made keep the score as ordinary members).
+create or replace function public.retention_purge_share_links (p_batch integer default 5000) returns integer language plpgsql security definer
+set search_path = '' as $$
+declare
+    v_deleted integer;
+begin
+    with doomed as (
+        select l.token
+        from public.share_links l
+        where l.revoked_at < now() - interval '30 days'
+           or l.expires_at < now() - interval '30 days'
+        limit greatest(p_batch, 0)
+    )
+    delete from public.share_links l
+    using doomed
+    where l.token = doomed.token;
+    get diagnostics v_deleted = row_count;
+    return v_deleted;
+end;
+$$;
+
+revoke all on function public.retention_purge_share_links (integer) from public, anon, authenticated;
+grant execute on function public.retention_purge_share_links (integer) to service_role;
+
+-- Invites 30 days after they were accepted, cancelled or expired.
+create or replace function public.retention_purge_share_invites (p_batch integer default 5000) returns integer language plpgsql security definer
+set search_path = '' as $$
+declare
+    v_deleted integer;
+begin
+    with doomed as (
+        select i.id
+        from public.document_invites i
+        where coalesce(i.accepted_at, i.revoked_at, i.expires_at) < now() - interval '30 days'
+        limit greatest(p_batch, 0)
+    )
+    delete from public.document_invites i
+    using doomed
+    where i.id = doomed.id;
+    get diagnostics v_deleted = row_count;
+    return v_deleted;
+end;
+$$;
+
+revoke all on function public.retention_purge_share_invites (integer) from public, anon, authenticated;
+grant execute on function public.retention_purge_share_invites (integer) to service_role;
+
+do $$
+begin
+    perform cron.unschedule (jobid) from cron.job where jobname in ('retention-share-links', 'retention-share-invites');
+exception
+    when undefined_table then null;
+end;
+$$;
+
+select cron.schedule ('retention-share-links', '53 3 * * *', $$select public.retention_purge_share_links ()$$);
+select cron.schedule ('retention-share-invites', '3 4 * * *', $$select public.retention_purge_share_invites ()$$);
+
+-- ===== supabase/migrations/20261113120300_share_v2_link_guests.sql =====
+-- Share v2, part 4 of 4: editor-link guests (#104, D8, and the age gate for
+-- "Anyone with the link: Editor").
+--
+-- An editor link's visitor may type a name and goes straight to editing, with
+-- no age screen (Max, 2026-11-13). The app signs them in as an anonymous guest
+-- whose age gate is exactly {"source":"link_guest","v":2}. That gate is
+-- accepted only for an anonymous user, in the hook and in the auth.users
+-- insert trigger alike; it never creates a registered account. Turning any
+-- guest into an account (guest-email-confirm) takes a passing age gate: the
+-- gate is the guest's own user_metadata, which they can remove or change, so
+-- the database refuses to clear is_anonymous unless age_gate_problem passes,
+-- and guest-email-confirm asks the age screen first when it would not.
+--
+-- D8: idle link guests are deleted after a window each score owner sets (1 to
+-- 90 days, 30 by default). A guest on several owners' scores is kept until the
+-- longest of their windows passes, never beyond 90 days; every other guest
+-- stays at 90 days.
+--
+-- Safe to run twice.
+
+-- ---------------------------------------------------------------------------
+-- The age gate
+-- ---------------------------------------------------------------------------
+-- age_gate_problem (20261111180000), with the one gate that skips the age
+-- screen: an anonymous link guest's.
+create or replace function public.age_gate_problem_for (p_user_metadata jsonb, p_is_anonymous boolean) returns text language plpgsql immutable
+set search_path = '' as $$
+begin
+    if p_user_metadata -> 'age_gate' = '{"source": "link_guest", "v": 2}'::jsonb then
+        return case when coalesce(p_is_anonymous, false) then null else 'age_check_missing' end;
+    end if;
+    return public.age_gate_problem (p_user_metadata);
+end;
+$$;
+
+revoke all on function public.age_gate_problem_for (jsonb, boolean) from public, anon, authenticated;
+grant execute on function public.age_gate_problem_for (jsonb, boolean) to service_role, supabase_auth_admin;
+
+-- 20261021120000's hook: the event carries is_anonymous (spike e).
+create or replace function public.hook_before_user_created (event jsonb) returns jsonb language plpgsql stable
+set search_path = '' as $$
+declare
+    problem text := public.age_gate_problem_for (
+        coalesce(event -> 'user' -> 'user_metadata', '{}'::jsonb),
+        coalesce(event -> 'user' -> 'is_anonymous', 'false'::jsonb) = 'true'::jsonb
+    );
+begin
+    if problem is null then
+        return '{}'::jsonb;
+    end if;
+    if problem = 'age_check_missing' then
+        return jsonb_build_object(
+            'error',
+            jsonb_build_object(
+                'http_code', 400,
+                'message', 'Sign-up needs the age check first. Reload the page and try again.'
+            )
+        );
+    end if;
+    return jsonb_build_object(
+        'error',
+        jsonb_build_object('http_code', 403, 'message', 'Sorry, you can’t create a Cleffy account.')
+    );
+end;
+$$;
+
+-- 20261111180000's insert trigger, reading the row's own is_anonymous.
+create or replace function public.enforce_age_gate_on_user () returns trigger language plpgsql
+set search_path = '' as $$
+declare
+    problem text;
+begin
+    if current_user is distinct from 'supabase_auth_admin' then
+        return new;
+    end if;
+    problem := public.age_gate_problem_for (coalesce(new.raw_user_meta_data, '{}'::jsonb), new.is_anonymous);
+    if problem is null then
+        return new;
+    end if;
+    if problem = 'age_check_missing' then
+        raise exception 'Sign-up needs the age check first. Reload the page and try again.'
+            using errcode = '22023';
+    end if;
+    raise exception 'Sorry, you can’t create a Cleffy account.'
+        using errcode = '42501';
+end;
+$$;
+
+-- 20261010120200's guard, plus: a guest leaves anonymity only with a passing
+-- age gate. guest-email-confirm writes the age screen's gate first.
+create or replace function public.guard_guest_email () returns trigger language plpgsql security definer
+set search_path = '' as $$
+declare
+    v_upgrades text := coalesce(current_setting('cleffy.guest_upgrades', true), '');
+    v_leaving boolean := old.is_anonymous and not new.is_anonymous;
+    v_email_changes boolean := nullif(new.email, '') is not null
+        and lower(coalesce(old.email, '')) is distinct from lower(new.email);
+    v_proven text;
+begin
+    if not (v_leaving or v_email_changes) or new.deleted_at is not null then
+        return new;
+    end if;
+    if v_leaving and public.age_gate_problem (coalesce(new.raw_user_meta_data, '{}'::jsonb)) is not null then
+        raise exception 'a guest takes the age check before getting an account'
+            using errcode = '42501';
+    end if;
+    if not (old.is_anonymous or new.is_anonymous or strpos(v_upgrades, new.id::text) > 0) then
+        return new;
+    end if;
+
+    select g.verified_email into v_proven
+    from public.guest_email_verifications g
+    where g.user_id = new.id
+        and g.verified_at > clock_timestamp() - interval '10 minutes';
+    if not found then
+        raise exception 'a guest account gets an email address only through guest-email-confirm'
+            using errcode = '42501';
+    end if;
+    if v_email_changes and lower(new.email) <> v_proven then
+        raise exception 'that is not the address the guest proved'
+            using errcode = '42501';
+    end if;
+
+    if v_leaving then
+        perform set_config('cleffy.guest_upgrades', v_upgrades || new.id::text || ',', true);
+    end if;
+    return new;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- D8: the owner's idle window for link guests
+-- ---------------------------------------------------------------------------
+create table if not exists public.share_owner_settings (
+    owner_id uuid primary key references auth.users (id) on delete cascade,
+    link_guest_idle_days integer not null default 30 check (link_guest_idle_days between 1 and 90),
+    updated_at timestamptz not null default now()
+);
+
+alter table public.share_owner_settings enable row level security;
+revoke all on table public.share_owner_settings from public, anon, authenticated;
+grant select, insert, update, delete on table public.share_owner_settings to service_role;
+
+create or replace function public.share_settings_assert_caller () returns uuid language plpgsql stable security definer
+set search_path = '' as $$
+declare
+    v_uid uuid := auth.uid ();
+begin
+    if v_uid is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+    if exists (select 1 from auth.users u where u.id = v_uid and u.is_anonymous)
+       or exists (select 1 from public.managed_students ms where ms.student_user_id = v_uid) then
+        raise exception 'only a score owner''s account has sharing settings' using errcode = '42501';
+    end if;
+    return v_uid;
+end;
+$$;
+
+revoke all on function public.share_settings_assert_caller () from public, anon, authenticated;
+
+create or replace function public.set_link_guest_retention (p_days integer) returns integer language plpgsql security definer
+set search_path = '' as $$
+declare
+    v_uid uuid := public.share_settings_assert_caller ();
+begin
+    if p_days is null or p_days not between 1 and 90 then
+        raise exception 'idle link guests are deleted after 1 to 90 days'
+            using errcode = '22023', detail = json_build_object('code', 'invalid_retention_days')::text;
+    end if;
+    insert into public.share_owner_settings as s (owner_id, link_guest_idle_days)
+    values (v_uid, p_days)
+    on conflict (owner_id) do update set link_guest_idle_days = excluded.link_guest_idle_days, updated_at = now();
+    return p_days;
+end;
+$$;
+
+revoke all on function public.set_link_guest_retention (integer) from public, anon;
+grant execute on function public.set_link_guest_retention (integer) to authenticated;
+
+create or replace function public.my_share_settings () returns jsonb language sql stable security definer
+set search_path = '' as $$
+    select jsonb_build_object(
+        'link_guest_idle_days',
+        coalesce(
+            (select s.link_guest_idle_days from public.share_owner_settings s where s.owner_id = public.share_settings_assert_caller ()),
+            30
+        )
+    );
+$$;
+
+revoke all on function public.my_share_settings () from public, anon;
+grant execute on function public.my_share_settings () to authenticated;
+
+-- How long p_user may sit idle before the purge: for a link guest, the longest
+-- window among the owners of the scores they are on (30 days for an owner who
+-- never chose), at most 90 days; for anyone else, p_default.
+create or replace function public.retention_guest_idle_window (p_user uuid, p_default interval) returns interval language sql stable security definer
+set search_path = '' as $$
+    select case
+        when u.raw_user_meta_data -> 'age_gate' ->> 'source' is distinct from 'link_guest' then p_default
+        else least(
+            interval '90 days',
+            make_interval(days => coalesce((
+                select max(coalesce(s.link_guest_idle_days, 30))
+                from public.document_members dm
+                join public.documents d on d.id = dm.document_id
+                left join public.share_owner_settings s on s.owner_id = d.owner_id
+                where dm.user_id = u.id
+            ), 30))
+        )
+    end
+    from auth.users u
+    where u.id = p_user;
+$$;
+
+revoke all on function public.retention_guest_idle_window (uuid, interval) from public, anon, authenticated;
+
+-- 20261021120500's purge, with each guest's own window (the cron passes 90
+-- days, which stays every other guest's). The scan asks the full question, so
+-- a batch is never filled with guests still inside their window.
+create or replace function public.retention_purge_stale_guests (p_idle interval default '90 days', p_batch integer default 1000) returns integer language plpgsql security definer
+set search_path = public as $$
+declare
+    candidate record;
+    v_floor timestamptz := now() - least(p_idle, interval '1 day');
+    purged int := 0;
+begin
+    for candidate in
+        select u.id
+        from auth.users u
+        where u.is_anonymous
+          and public.retention_guest_last_active (u.id) < v_floor
+          and public.retention_guest_last_active (u.id) < now() - public.retention_guest_idle_window (u.id, p_idle)
+        order by u.created_at
+        limit greatest(p_batch, 0)
+    loop
+        perform 1
+        from auth.users u
+        where u.id = candidate.id
+          and u.is_anonymous
+          and public.retention_guest_last_active (u.id) < now() - public.retention_guest_idle_window (u.id, p_idle)
+        for update skip locked;
+
+        if not found then
+            continue;
+        end if;
+
+        delete from auth.users where id = candidate.id;
+        purged := purged + 1;
+    end loop;
+    return purged;
+end;
+$$;
+
+-- ===== supabase/migrations/20261114120000_share_v2_resolve_expiry.sql =====
+-- Share v2 (#105): share_session_resolve's `expired` answer carries the date
+-- the link stopped, so a signed-out visitor on /s reads "This link expired on
+-- <date>". 20261113120100's function otherwise unchanged; every other dead
+-- state still says only its state and link id.
+--
+-- Safe to run twice (create or replace).
+
+create or replace function public.share_session_resolve (p_token text) returns jsonb language plpgsql stable security definer
+set search_path = '' as $$
+declare
+    v_link public.share_links;
+    v_state text;
+begin
+    if p_token is null or p_token !~ '^[A-Za-z0-9_-]{22}$' then
+        return jsonb_build_object('state', 'invalid');
+    end if;
+    select * into v_link from public.share_links l where l.token = p_token;
+    if v_link.id is null or not v_link.general then
+        return jsonb_build_object('state', 'invalid');
+    end if;
+    v_state := public.share_link_state (v_link);
+    if v_state = 'expired' then
+        return jsonb_build_object('state', v_state, 'link_id', v_link.id, 'link_expires_at', v_link.expires_at);
+    end if;
+    if v_state <> 'live' then
+        return jsonb_build_object('state', v_state, 'link_id', v_link.id);
+    end if;
+    return (
+        select jsonb_build_object(
+            'state', 'live',
+            'role', v_link.role,
+            'link_id', v_link.id,
+            'doc', jsonb_build_object(
+                'id', d.id,
+                'title', d.title,
+                'page_count', d.page_count,
+                'content_rev', d.content_rev
+            ),
+            'pdf_path', d.storage_path,
+            'link_expires_at', v_link.expires_at
+        )
+        from public.documents d
+        where d.id = v_link.document_id
+    );
+end;
+$$;
+
+revoke all on function public.share_session_resolve (text) from public, anon, authenticated;
+grant execute on function public.share_session_resolve (text) to service_role;
+
+-- ===== supabase/migrations/20261114120100_share_v2_route_patterns.sql =====
+-- Share v2 UI (#105): the app gains /s (a general link, token in the
+-- fragment) and /invite (an email invite, token in the fragment).
+-- web_route_patterns() stays equal to src/app/routePatterns.ts
+-- (routePatterns.test.ts). Neither path ever sends a web event (webEvents
+-- excludes both) and boot on /s captures no attribution, so this only keeps
+-- the two lists equal. create or replace: safe to run twice.
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/s',
+        '/invite',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;
+
+-- ===== supabase/migrations/20261127120000_student_detail_route_pattern.sql =====
+-- One student's page (#198): the app gains /students/:studentId.
+-- web_route_patterns() stays equal to src/app/routePatterns.ts
+-- (routePatterns.test.ts). The pattern carries no student id, so a page view
+-- records which page was seen, never whose. create or replace: safe to run twice.
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/students/:studentId',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/s',
+        '/invite',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;
+
+-- ===== supabase/migrations/20261128120000_document_copies.sql =====
+-- Student copies, part 1 (#341, from the #178 plan): the copy model.
+--
+-- A copy is a documents row taken from an original. copy_of names the
+-- original (null once it is deleted), and copy_kind says who it is for:
+-- 'student' (one student) or 'group' (several). A null copy_kind is an
+-- original. A copy shares its original's PDF: its storage_path is the
+-- original's, pinned at insert, so no bytes are uploaded twice.
+--
+--  * Clients never insert a copy, nor change copy_of or copy_kind. Copies
+--    come from a security definer RPC (part 2).
+--  * A copy's members read the shared PDF and the original's thumbnails
+--    through scores_read and thumbnails_read (and an IMSLP PDF through
+--    scores_shared_imslp_read), unless the original is taken down. Deleting
+--    an original under a live takedown records that takedown on its copies
+--    (copy_takedown) before copy_of goes null, so it still blocks them until
+--    it is lifted. copy_source keeps the original's id after copy_of goes
+--    null, so its thumbnails stay readable until they are purged.
+--  * Deleting the original sets copy_of null on its copies. The shared PDF
+--    stays while a copy points at it: a client's removal of it is skipped,
+--    as thumbnails_keep_published_cover skips a published cover. The
+--    original's other files are purged as usual. Once its folder holds only
+--    the shared PDF, finish_document_storage_cleanup holds its
+--    document_storage_cleanup row (held_by_copies) instead of clearing it, so
+--    the sweep skips it and reaches folders it can empty. When the last copy
+--    goes, the row is released, or queued if it is not queued already.
+--
+-- Rerunnable: columns and indexes if not exists, constraints, policies and
+-- triggers dropped before they are created, functions replaced. The down
+-- script is supabase/rollbacks/20261128120000_document_copies.down.sql.
+
+alter table public.documents
+    add column if not exists copy_of uuid references public.documents (id) on delete set null,
+    add column if not exists copy_kind text,
+    add column if not exists copy_takedown uuid references public.content_takedowns (id) on delete set null,
+    add column if not exists copy_source uuid;
+
+update public.documents set copy_source = copy_of
+where copy_kind is not null and copy_source is null and copy_of is not null;
+
+alter table public.documents drop constraint if exists documents_copy_kind_known;
+alter table public.documents add constraint documents_copy_kind_known
+    check (copy_kind in ('student', 'group'));
+
+alter table public.documents drop constraint if exists documents_copy_of_needs_kind;
+alter table public.documents add constraint documents_copy_of_needs_kind
+    check (copy_of is null or (copy_kind is not null and copy_of <> id));
+
+create index if not exists documents_copy_of on public.documents (copy_of) where copy_of is not null;
+create index if not exists documents_copy_storage_path on public.documents (storage_path)
+where copy_kind is not null;
+
+alter table public.documents drop constraint if exists documents_storage_path_derived;
+alter table public.documents add constraint documents_storage_path_derived check (
+    storage_path = id::text || '/original.pdf'
+    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+    or (
+        copy_kind is not null
+        and storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+    )
+);
+
+drop policy if exists documents_copy_insert on public.documents;
+create policy documents_copy_insert on public.documents as restrictive for insert to authenticated
+with check (copy_of is null and copy_kind is null and copy_takedown is null);
+
+create or replace function public.documents_copy_takes_source_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_path text;
+begin
+    new.copy_source := new.copy_of;
+    if new.copy_kind is null then
+        return new;
+    end if;
+    if new.copy_of is null then
+        raise exception 'a copy names the score it was taken from' using errcode = '23514';
+    end if;
+    select d.storage_path into v_path from public.documents d where d.id = new.copy_of;
+    if not found then
+        raise exception 'the score this copy is taken from does not exist' using errcode = '23503';
+    end if;
+    new.storage_path := v_path;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_copy_takes_source_pdf () from public, anon, authenticated;
+
+drop trigger if exists documents_copy_takes_source_pdf on public.documents;
+create trigger documents_copy_takes_source_pdf before insert on public.documents
+for each row execute function public.documents_copy_takes_source_pdf ();
+
+-- The foreign key's on delete set null runs as the table owner, so it passes.
+create or replace function public.documents_guard_copy_columns () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if current_user not in ('authenticated', 'anon') then
+        return new;
+    end if;
+    if new.copy_of is distinct from old.copy_of then
+        raise exception 'documents.copy_of cannot be changed' using errcode = '42501';
+    end if;
+    if new.copy_kind is distinct from old.copy_kind then
+        raise exception 'documents.copy_kind cannot be changed' using errcode = '42501';
+    end if;
+    if new.copy_takedown is distinct from old.copy_takedown then
+        raise exception 'documents.copy_takedown cannot be changed' using errcode = '42501';
+    end if;
+    if new.copy_source is distinct from old.copy_source then
+        raise exception 'documents.copy_source cannot be changed' using errcode = '42501';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_guard_copy_columns () from public, anon, authenticated;
+
+drop trigger if exists documents_guard_copy_columns on public.documents;
+create trigger documents_guard_copy_columns before update of copy_of, copy_kind, copy_takedown, copy_source on public.documents
+for each row execute function public.documents_guard_copy_columns ();
+
+-- Runs before the foreign keys set copy_of and content_takedowns.document_id
+-- null, while the takedown can still be found by the original's id.
+create or replace function public.documents_copy_keeps_takedown () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    update public.documents d
+    set copy_takedown = ct.id
+    from public.content_takedowns ct
+    where d.copy_of = old.id
+      and ct.document_id = old.id
+      and ct.lifted_at is null;
+    return old;
+end;
+$$;
+
+revoke all on function public.documents_copy_keeps_takedown () from public, anon, authenticated;
+
+drop trigger if exists documents_copy_keeps_takedown on public.documents;
+create trigger documents_copy_keeps_takedown before delete on public.documents
+for each row execute function public.documents_copy_keeps_takedown ();
+
+create or replace function public.copy_source_taken_down (p_copy_of uuid, p_copy_takedown uuid) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1
+        from public.content_takedowns ct
+        where ct.lifted_at is null
+          and (ct.document_id = p_copy_of or ct.id = p_copy_takedown)
+    );
+$$;
+
+revoke all on function public.copy_source_taken_down (uuid, uuid) from public, anon, authenticated;
+
+create or replace function public.can_read_through_copy (p_bucket text, p_name text) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and case p_bucket
+              when 'scores' then d.storage_path = p_name
+              when 'thumbnails' then d.copy_source::text = split_part(p_name, '/', 1)
+                  or d.storage_path = split_part(p_name, '/', 1) || '/original.pdf'
+              else false
+          end
+          and public.document_role (d.id) is not null
+          and not public.copy_source_taken_down (d.copy_of, d.copy_takedown)
+    ) and not exists (
+        select 1
+        from public.content_takedowns ct
+        where ct.document_id::text = split_part(p_name, '/', 1)
+          and ct.lifted_at is null
+    );
+$$;
+
+revoke all on function public.can_read_through_copy (text, text) from public, anon;
+grant execute on function public.can_read_through_copy (text, text) to authenticated;
+
+create or replace function imslp_private.can_read_pdf (p_path text) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1 from public.imslp_pdf_cache c
+        where c.storage_path = p_path and c.blocked_at is null
+    ) and not exists (
+        select 1 from public.imslp_pdf_cache c
+        left join public.imslp_file_licenses l on l.filename = c.filename
+        where c.storage_path = p_path and (c.blocked_at is not null or l.downloadable = false)
+    ) and exists (
+        select 1 from public.documents d where d.storage_path = p_path
+          and d.storage_path like '00000000-0000-0000-0000-000000000000/%'
+          and public.document_role (d.id) is not null
+          and (d.copy_kind is null or not public.copy_source_taken_down (d.copy_of, d.copy_takedown))
+    );
+$$;
+
+revoke all on function imslp_private.can_read_pdf (text) from public, anon, authenticated;
+grant execute on function imslp_private.can_read_pdf (text) to authenticated;
+
+drop policy if exists scores_read on storage.objects;
+create policy scores_read on storage.objects for select to authenticated
+using (
+    bucket_id = 'scores'
+    and (
+        public.document_role (((storage.foldername (name))[1])::uuid) is not null
+        or public.can_read_through_copy (bucket_id, name)
+    )
+);
+
+drop policy if exists thumbnails_read on storage.objects;
+create policy thumbnails_read on storage.objects for select to authenticated
+using (
+    bucket_id = 'thumbnails'
+    and (
+        public.document_role (((storage.foldername (name))[1])::uuid) is not null
+        or public.can_read_through_copy (bucket_id, name)
+    )
+);
+
+create or replace function public.scores_keep_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if old.bucket_id is distinct from 'scores' or (select auth.uid ()) is null then
+        return old;
+    end if;
+    if exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = old.name
+          and d.id::text <> split_part(old.name, '/', 1)
+    ) then
+        return null;
+    end if;
+    return old;
+end;
+$$;
+
+revoke all on function public.scores_keep_shared_pdf () from public, anon, authenticated;
+
+drop trigger if exists scores_keep_shared_pdf on storage.objects;
+create trigger scores_keep_shared_pdf before delete on storage.objects
+for each row execute function public.scores_keep_shared_pdf ();
+
+create or replace function public.documents_queue_shared_pdf_cleanup () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.storage_path, '/', 1);
+begin
+    if old.copy_kind is null or v_folder = old.id::text
+       or old.storage_path like '00000000-0000-0000-0000-000000000000/%' then
+        return old;
+    end if;
+    perform pg_advisory_xact_lock (hashtext('cleffy.shared_pdf_last_copy'), hashtext(old.storage_path));
+    if exists (select 1 from public.documents d where d.storage_path = old.storage_path)
+       or exists (select 1 from public.documents d where d.id::text = v_folder) then
+        return old;
+    end if;
+    insert into public.document_storage_cleanup (document_id, owner_id, storage_path, thumb_rev)
+    values (v_folder::uuid, old.owner_id, old.storage_path, null)
+    on conflict (document_id) do update set held_by_copies = false;
+    return old;
+end;
+$$;
+
+revoke all on function public.documents_queue_shared_pdf_cleanup () from public, anon, authenticated;
+
+drop trigger if exists documents_queue_shared_pdf_cleanup on public.documents;
+create trigger documents_queue_shared_pdf_cleanup after delete on public.documents
+for each row execute function public.documents_queue_shared_pdf_cleanup ();
+
+alter table public.document_storage_cleanup
+    add column if not exists held_by_copies boolean not null default false;
+
+create or replace function public.document_storage_cleanup_hold_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if new.held_by_copies and not exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = new.document_id::text || '/original.pdf'
+    ) then
+        new.held_by_copies := false;
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.document_storage_cleanup_hold_shared_pdf () from public, anon, authenticated;
+
+drop trigger if exists document_storage_cleanup_hold_shared_pdf on public.document_storage_cleanup;
+create trigger document_storage_cleanup_hold_shared_pdf before insert or update on public.document_storage_cleanup
+for each row execute function public.document_storage_cleanup_hold_shared_pdf ();
+
+update public.document_storage_cleanup c
+set held_by_copies = false
+where c.held_by_copies
+  and not exists (
+      select 1
+      from public.documents d
+      where d.copy_kind is not null
+        and d.storage_path = c.document_id::text || '/original.pdf'
+  );
+
+create or replace function public.finish_document_storage_cleanup (p_document_id uuid) returns boolean
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_owner uuid := (select auth.uid ());
+    v_shared text := p_document_id::text || '/original.pdf';
+    v_held boolean;
+begin
+    if v_owner is null or p_document_id is null then
+        return false;
+    end if;
+    if not exists (
+        select 1 from public.document_storage_cleanup c
+        where c.document_id = p_document_id and c.owner_id = v_owner
+    ) then
+        return true;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.storage_quota'), hashtext(v_owner::text));
+
+    perform 1 from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner
+    for update;
+    if not found then
+        return true;
+    end if;
+
+    if not exists (select 1 from public.documents d where d.id = p_document_id) then
+        v_held := exists (
+            select 1 from public.documents d
+            where d.copy_kind is not null and d.storage_path = v_shared
+        );
+        if exists (
+            select 1
+            from storage.objects o
+            where o.bucket_id in ('scores', 'thumbnails')
+              and o.name collate "C" >= (p_document_id::text || '/') collate "C"
+              and o.name collate "C" < (p_document_id::text || '0') collate "C"
+              and not (v_held and o.bucket_id = 'scores' and o.name = v_shared)
+        ) then
+            return false;
+        end if;
+        if v_held and exists (select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_shared) then
+            update public.document_storage_cleanup c set held_by_copies = true
+            where c.document_id = p_document_id and c.owner_id = v_owner;
+            return true;
+        end if;
+    end if;
+
+    delete from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner;
+    return true;
+end;
+$$;
+
+revoke all on function public.finish_document_storage_cleanup (uuid) from public, anon;
+grant execute on function public.finish_document_storage_cleanup (uuid) to authenticated, service_role;
+
+-- ===== supabase/migrations/20261130120000_assign_copies.sql =====
+-- Student copies, part 2 (#342, from the #178 plan): assigning makes copies,
+-- and copies leave the cloud-score cap.
+--
+--  * assign_copies makes one 'student' copy per student ("A copy each") or one
+--    'group' copy for all of them ("One shared copy") from an original the
+--    caller owns. A copy starts clean; with p_include_marks it takes the
+--    original's live marks at that moment, under new ids, so later marks on
+--    the original never reach it. A student who already holds a copy of the
+--    original is skipped. Each student gets an assignments row and the
+--    document_members row it grants, exactly as assign_score gives them.
+--  * unassign_score is unchanged: called with a copy's id, it withdraws that
+--    student's assignment and membership and leaves the copy and its marks.
+--  * The cap counts originals only: documents_enforce_score_cap, the lapse
+--    (apply_free_tier_archival) and the restore
+--    (restore_user_plan_archived_scores) skip copies, and library_documents
+--    returns copy_kind so the client's cloudScoreCapReached can skip them too.
+--  * Replacing an original overwrites {id}/original.pdf, which its copies
+--    share. The client first copies that file to {copyId}/original.pdf, then
+--    repoint_copy_pdf moves the copy onto it, so a copy keeps the PDF its
+--    marks were drawn on. repoint_copy_pdf bumps the copy's content_rev, so
+--    a reader holding the copy's old row cannot keep the replacement as the
+--    copy's current revision. scores_keep_copied_pdf refuses any overwrite
+--    of a PDF a copy still reads, whoever persists it: Storage writes the
+--    object on its own connection after the caller's probe rolls back, so
+--    the guard cannot lean on auth.uid(). It row-locks the original, which
+--    assign_copies share-locks, so an assign either lands before the
+--    overwrite and blocks it, or runs after it and copies the new file.
+--
+-- Rerunnable: every function is replaced.
+
+create or replace function public.assign_copies (
+    p_document uuid,
+    p_students uuid[],
+    p_kind text default 'student',
+    p_access text default 'edit',
+    p_note text default null,
+    p_due_at timestamptz default null,
+    p_include_marks boolean default false
+) returns setof uuid language plpgsql security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_source public.documents;
+    v_students uuid[];
+    v_members uuid[];
+    v_copy uuid;
+    v_role text;
+begin
+    if v_caller is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+    if public.account_deletion_pending (v_caller) or public.caller_seat_read_only () then
+        raise exception 'this account cannot assign scores' using errcode = '42501';
+    end if;
+    if p_kind is null or p_kind not in ('student', 'group') then
+        raise exception 'kind must be student or group' using errcode = '22023';
+    end if;
+    if p_access is null or p_access not in ('edit', 'view') then
+        raise exception 'access must be edit or view' using errcode = '22023';
+    end if;
+
+    select * into v_source from public.documents d where d.id = p_document for share;
+    if not found or v_source.owner_id is distinct from v_caller
+       or public.document_role (p_document) is distinct from 'owner' then
+        raise exception 'only the score owner can assign it' using errcode = '42501';
+    end if;
+    if v_source.copy_kind is not null then
+        raise exception 'assign the original score, not a copy' using errcode = '22023';
+    end if;
+    if v_source.archived_at is not null then
+        raise exception 'an archived score cannot be assigned' using errcode = '42501';
+    end if;
+
+    v_students := array(select distinct s from unnest(p_students) s where s is not null order by s);
+    if coalesce(cardinality(v_students), 0) = 0 then
+        raise exception 'name at least one student' using errcode = '22023';
+    end if;
+    if exists (
+        select 1
+        from unnest(v_students) s
+        where not exists (
+            select 1
+            from public.managed_students ms
+            where ms.teacher_id = v_caller
+              and ms.student_user_id = s
+              and ms.archived_at is null
+        )
+    ) then
+        raise exception 'not on your roster' using errcode = 'P0002';
+    end if;
+
+    -- Two assigns of one score at once would both find a student without a copy.
+    perform pg_advisory_xact_lock (hashtext('cleffy.assign_copies'), hashtext(p_document::text));
+
+    v_students := array(
+        select s
+        from unnest(v_students) s
+        where not exists (
+            select 1
+            from public.assignments a
+            join public.documents d on d.id = a.document_id
+            where a.student_user_id = s
+              and d.copy_of = p_document
+        )
+        order by s
+    );
+    if cardinality(v_students) = 0 then
+        return;
+    end if;
+
+    v_role := case when p_access = 'view' then 'viewer' else 'editor' end;
+
+    for v_members in
+        select array[s] from unnest(v_students) s where p_kind = 'student'
+        union all
+        select v_students where p_kind = 'group'
+    loop
+        v_copy := gen_random_uuid();
+
+        insert into public.documents (
+            id, owner_id, title, storage_path, page_count, content_rev, thumb_rev,
+            source_url, source_filename, source_license, source_attribution, copy_of, copy_kind
+        ) values (
+            v_copy, v_caller, v_source.title, v_source.storage_path, v_source.page_count,
+            v_source.content_rev, v_source.thumb_rev, v_source.source_url, v_source.source_filename,
+            v_source.source_license, v_source.source_attribution, p_document, p_kind
+        );
+
+        insert into public.assignments (id, document_id, student_user_id, assigned_by, note, due_at, access)
+        select gen_random_uuid(), v_copy, m, v_caller, p_note, p_due_at, p_access
+        from unnest(v_members) m;
+
+        insert into public.document_members (document_id, user_id, role)
+        select v_copy, m, v_role
+        from unnest(v_members) m
+        on conflict (document_id, user_id) do update
+            set role = case
+                when public.document_members.role = 'owner' then 'owner'
+                else excluded.role
+            end;
+
+        if coalesce(p_include_marks, false) then
+            insert into public.annotations (id, document_id, page, kind, color, payload, created_by, created_at)
+            select gen_random_uuid(), v_copy, a.page, a.kind, a.color, a.payload, a.created_by, a.created_at
+            from public.annotations a
+            where a.document_id = p_document
+              and a.deleted_at is null;
+        end if;
+
+        return next v_copy;
+    end loop;
+end;
+$$;
+
+revoke all on function public.assign_copies (uuid, uuid[], text, text, text, timestamptz, boolean) from public, anon;
+grant execute on function public.assign_copies (uuid, uuid[], text, text, text, timestamptz, boolean) to authenticated;
+
+-- Only while the original lives: then the shared file is its folder's live
+-- PDF, never a held cleanup row that the copy leaving it would have to release.
+create or replace function public.repoint_copy_pdf (p_copy uuid) returns public.documents language plpgsql security definer
+set search_path = public as $$
+declare
+    v_doc public.documents;
+    v_path text := p_copy::text || '/original.pdf';
+begin
+    if auth.uid () is null or public.account_deletion_pending (auth.uid ()) then
+        raise exception 'This account cannot move a copy''s PDF' using errcode = '42501';
+    end if;
+    select * into v_doc from public.documents where id = p_copy for update;
+    if not found or v_doc.copy_kind is null or v_doc.owner_id is distinct from auth.uid ()
+       or public.document_role (v_doc.id) is distinct from 'owner' then
+        raise exception 'Only the owner of a copy can move its PDF' using errcode = '42501';
+    end if;
+    if v_doc.storage_path = v_path then
+        return v_doc;
+    end if;
+    if v_doc.copy_of is null then
+        raise exception 'The copy''s original is gone' using errcode = '22023';
+    end if;
+    if not exists (select 1 from storage.objects where bucket_id = 'scores' and name = v_path) then
+        raise exception 'The copy''s own PDF is missing' using errcode = '22023';
+    end if;
+    update public.documents set storage_path = v_path, content_rev = content_rev + 1
+    where id = p_copy returning * into v_doc;
+    return v_doc;
+end;
+$$;
+
+revoke all on function public.repoint_copy_pdf (uuid) from public, anon;
+grant execute on function public.repoint_copy_pdf (uuid) to authenticated;
+
+create or replace function public.scores_keep_copied_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.name, '/', 1);
+begin
+    if old.bucket_id is distinct from 'scores' then
+        return new;
+    end if;
+    if v_folder ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        perform 1 from public.documents d where d.id = v_folder::uuid for no key update;
+    end if;
+    if exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = old.name
+          and d.id::text <> v_folder
+    ) then
+        raise exception 'A copy still reads this PDF: move it onto its own file first' using errcode = '55006';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.scores_keep_copied_pdf () from public, anon, authenticated;
+
+drop trigger if exists scores_keep_copied_pdf on storage.objects;
+create trigger scores_keep_copied_pdf before update on storage.objects
+for each row execute function public.scores_keep_copied_pdf ();
+
+-- Redefined from 20261007120300_billing_correctness.sql: a copy claims no
+-- slot, and only originals are counted.
+create or replace function public.documents_enforce_score_cap () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_ent jsonb;
+    v_tier text;
+    v_limit int;
+    v_count int;
+begin
+    if new.archived_at is not null or new.copy_kind is not null then
+        return null;
+    end if;
+    if tg_op = 'UPDATE' and old.archived_at is null then
+        return null;
+    end if;
+
+    v_ent := public.resolve_entitlements (new.owner_id);
+    v_tier := v_ent ->> 'tier';
+    v_limit := (v_ent -> 'limits' ->> 'cloud_scores')::int;
+
+    if v_limit < 0 then
+        return null;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.documents_score_cap'), hashtext(new.owner_id::text));
+
+    select count(*)::int into v_count
+    from public.documents d
+    where d.owner_id = new.owner_id
+      and d.archived_at is null
+      and d.copy_kind is null;
+
+    if v_count > v_limit then
+        raise exception 'limit_reached'
+            using errcode = 'P0001',
+                  detail = json_build_object(
+                      'code', 'limit_reached',
+                      'metric', 'cloud_scores',
+                      'limit', v_limit,
+                      'tier', v_tier
+                  )::text,
+                  hint = 'Upgrade for unlimited cloud scores.';
+    end if;
+
+    return null;
+end;
+$$;
+
+-- Redefined from 20261007120300_billing_correctness.sql: a lapse keeps the
+-- newest originals up to the cap and archives no copy.
+create or replace function public.apply_free_tier_archival (p_user uuid) returns int language plpgsql security definer
+set search_path = public as $$
+declare
+    v_limit int;
+    v_archived int;
+begin
+    if p_user is null then
+        raise exception 'apply_free_tier_archival requires p_user' using errcode = '22023';
+    end if;
+
+    perform 1
+    from public.documents d
+    where d.owner_id = p_user and d.archived_at is null
+    for update;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.documents_score_cap'), hashtext(p_user::text));
+
+    v_limit := (public.resolve_entitlements (p_user) -> 'limits' ->> 'cloud_scores')::int;
+    if v_limit < 0 then
+        return 0;
+    end if;
+
+    with keep as (
+        select d.id
+        from public.documents d
+        where d.owner_id = p_user and d.archived_at is null and d.copy_kind is null
+        order by d.updated_at desc, d.id
+        limit v_limit
+    )
+    update public.documents d
+    set archived_at = now(),
+        archived_reason = 'plan_lapse'
+    where d.owner_id = p_user
+      and d.archived_at is null
+      and d.copy_kind is null
+      and not exists (select 1 from keep k where k.id = d.id);
+
+    get diagnostics v_archived = row_count;
+    return v_archived;
+end;
+$$;
+
+revoke all on function public.apply_free_tier_archival (uuid) from public;
+revoke all on function public.apply_free_tier_archival (uuid) from anon;
+revoke all on function public.apply_free_tier_archival (uuid) from authenticated;
+grant execute on function public.apply_free_tier_archival (uuid) to service_role;
+
+-- Redefined from 20261007120300_billing_correctness.sql: free slots are
+-- counted over originals, and a lapse-archived copy comes back without one.
+create or replace function public.restore_user_plan_archived_scores (p_user uuid) returns int language plpgsql security definer
+set search_path = public as $$
+declare
+    v_limit int;
+    v_active int;
+    v_slots int;
+    v_restored int;
+begin
+    if p_user is null then
+        raise exception 'restore_user_plan_archived_scores requires p_user' using errcode = '22023';
+    end if;
+
+    perform 1
+    from public.documents d
+    where d.owner_id = p_user and d.archived_reason = 'plan_lapse'
+    for update;
+
+    if not found then
+        return 0;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.documents_score_cap'), hashtext(p_user::text));
+
+    v_limit := (public.resolve_entitlements (p_user) -> 'limits' ->> 'cloud_scores')::int;
+    if v_limit < 0 then
+        v_slots := null;
+    else
+        select count(*)::int into v_active
+        from public.documents d
+        where d.owner_id = p_user and d.archived_at is null and d.copy_kind is null;
+
+        v_slots := greatest(0, v_limit - v_active);
+    end if;
+
+    with restore as (
+        select d.id
+        from public.documents d
+        where d.owner_id = p_user and d.archived_reason = 'plan_lapse' and d.copy_kind is null
+        order by d.updated_at desc, d.id
+        limit v_slots
+    )
+    update public.documents d
+    set archived_at = null
+    where d.owner_id = p_user
+      and d.archived_reason = 'plan_lapse'
+      and (d.copy_kind is not null or d.id in (select r.id from restore r));
+
+    get diagnostics v_restored = row_count;
+    return v_restored;
+end;
+$$;
+
+revoke all on function public.restore_user_plan_archived_scores (uuid) from public;
+revoke all on function public.restore_user_plan_archived_scores (uuid) from anon;
+revoke all on function public.restore_user_plan_archived_scores (uuid) from authenticated;
+grant execute on function public.restore_user_plan_archived_scores (uuid) to service_role;
+
+-- Redefined from 20261020150000_content_moderation.sql with copy_kind on each
+-- row, so the client's cap check can skip copies.
+create or replace function public.library_documents (
+    p_sort text default 'recent',
+    p_after_updated_at timestamptz default null,
+    p_after_title text default null,
+    p_after_id uuid default null,
+    p_query text default null,
+    p_tag_id uuid default null,
+    p_favorites_only boolean default false,
+    p_limit integer default 100
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_sort text := coalesce(p_sort, 'recent');
+    v_limit int := least(greatest(coalesce(p_limit, 100), 1), 200);
+    v_query text := nullif(btrim(coalesce(p_query, '')), '');
+    v_pattern text;
+    v_rows jsonb;
+    v_count int;
+    -- Once per call, not per row: about the caller only.
+    v_revoked boolean := public.student_access_revoked ();
+begin
+    if v_uid is null then
+        raise exception 'not authenticated' using errcode = '42501';
+    end if;
+    if v_sort not in ('recent', 'title') then
+        raise exception 'unknown library sort: %', v_sort using errcode = '22023';
+    end if;
+    -- A half cursor would compare against null and silently return nothing.
+    if p_after_id is not null
+       and ((v_sort = 'recent' and p_after_updated_at is null)
+            or (v_sort = 'title' and p_after_title is null)) then
+        raise exception 'library cursor is incomplete' using errcode = '22023';
+    end if;
+
+    if v_query is not null then
+        -- Titles are short; a pasted paragraph is not a search worth running.
+        -- Escape ilike's own wildcards so "50%" or "op_1" match literally.
+        v_pattern := '%'
+            || replace(replace(replace(left(v_query, 200), '\', '\\'), '%', '\%'), '_', '\_')
+            || '%';
+    end if;
+
+    with visible as (
+        select
+            d.id,
+            d.owner_id,
+            d.title,
+            d.storage_path,
+            d.page_count,
+            d.content_rev,
+            d.thumb_rev,
+            d.created_at,
+            d.updated_at,
+            d.archived_at,
+            d.copy_kind
+        from public.documents d
+        -- The caller's own scores (documents_owner_id_idx) and memberships
+        -- (document_members_user), collected first and then looked up by
+        -- primary key. Written as `= any (array(...))` rather than a join so
+        -- the planner cannot turn it back into a scan: on a join it hashed the
+        -- candidates and still read every row of documents to apply a title
+        -- search, 31 ms where this takes 2.
+        where d.id = any (array(
+                select o.id
+                from public.documents o
+                where o.owner_id = v_uid
+                union
+                select m.document_id
+                from public.document_members m
+                where m.user_id = v_uid
+                  and not v_revoked
+            ))
+          and (v_pattern is null or d.title ilike v_pattern)
+          -- Taken down (20261020150000): a restricted score lists for its owner
+          -- only, a removed one for nobody — the same answer document_role() gives.
+          and not exists (
+                select 1
+                from public.content_takedowns ct
+                where ct.document_id = d.id
+                  and ct.lifted_at is null
+                  and (ct.action = 'remove' or d.owner_id <> v_uid)
+            )
+          and (
+                p_tag_id is null
+                or exists (
+                    select 1
+                    from public.document_tags dt
+                    join public.library_tags t on t.id = dt.tag_id
+                    where dt.document_id = d.id
+                      and dt.tag_id = p_tag_id
+                      and t.user_id = v_uid
+                )
+            )
+          and (
+                not coalesce(p_favorites_only, false)
+                or exists (
+                    select 1
+                    from public.document_favorites f
+                    where f.document_id = d.id
+                      and f.user_id = v_uid
+                )
+            )
+          and (
+                p_after_id is null
+                or (v_sort = 'recent' and (d.updated_at, d.id) < (p_after_updated_at, p_after_id))
+                or (v_sort = 'title' and (lower(d.title), d.id) > (lower(p_after_title), p_after_id))
+            )
+    ),
+    ordered as (
+        select
+            v.*,
+            row_number() over (
+                order by
+                    case when v_sort = 'title' then lower(v.title) end asc,
+                    case when v_sort = 'title' then v.id end asc,
+                    case when v_sort = 'recent' then v.updated_at end desc,
+                    case when v_sort = 'recent' then v.id end desc
+            ) as rn
+        from visible v
+    ),
+    page as (
+        select * from ordered where rn <= v_limit + 1
+    )
+    select
+        coalesce(
+            (select jsonb_agg(to_jsonb(p) - 'rn' order by p.rn) from page p where p.rn <= v_limit),
+            '[]'::jsonb
+        ),
+        (select count(*)::int from page)
+    into v_rows, v_count;
+
+    return jsonb_build_object(
+        'documents', v_rows,
+        'has_more', v_count > v_limit
+    );
+end;
+$$;
+
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from public;
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from anon;
+grant execute on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) to authenticated;
+
+-- ===== supabase/migrations/20261130130000_library_hides_own_copies.sql =====
+-- assign_copies makes the teacher owner and member of every copy, so the
+-- library hides copies the caller owns. A student still lists the copy they
+-- were given, as its member.
+
+create or replace function public.library_documents (
+    p_sort text default 'recent',
+    p_after_updated_at timestamptz default null,
+    p_after_title text default null,
+    p_after_id uuid default null,
+    p_query text default null,
+    p_tag_id uuid default null,
+    p_favorites_only boolean default false,
+    p_limit integer default 100
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_sort text := coalesce(p_sort, 'recent');
+    v_limit int := least(greatest(coalesce(p_limit, 100), 1), 200);
+    v_query text := nullif(btrim(coalesce(p_query, '')), '');
+    v_pattern text;
+    v_rows jsonb;
+    v_count int;
+    -- Once per call, not per row: about the caller only.
+    v_revoked boolean := public.student_access_revoked ();
+begin
+    if v_uid is null then
+        raise exception 'not authenticated' using errcode = '42501';
+    end if;
+    if v_sort not in ('recent', 'title') then
+        raise exception 'unknown library sort: %', v_sort using errcode = '22023';
+    end if;
+    -- A half cursor would compare against null and silently return nothing.
+    if p_after_id is not null
+       and ((v_sort = 'recent' and p_after_updated_at is null)
+            or (v_sort = 'title' and p_after_title is null)) then
+        raise exception 'library cursor is incomplete' using errcode = '22023';
+    end if;
+
+    if v_query is not null then
+        -- Titles are short; a pasted paragraph is not a search worth running.
+        -- Escape ilike's own wildcards so "50%" or "op_1" match literally.
+        v_pattern := '%'
+            || replace(replace(replace(left(v_query, 200), '\', '\\'), '%', '\%'), '_', '\_')
+            || '%';
+    end if;
+
+    with visible as (
+        select
+            d.id,
+            d.owner_id,
+            d.title,
+            d.storage_path,
+            d.page_count,
+            d.content_rev,
+            d.thumb_rev,
+            d.created_at,
+            d.updated_at,
+            d.archived_at,
+            d.copy_kind
+        from public.documents d
+        -- The caller's own scores (documents_owner_id_idx) and memberships
+        -- (document_members_user), collected first and then looked up by
+        -- primary key. Written as `= any (array(...))` rather than a join so
+        -- the planner cannot turn it back into a scan: on a join it hashed the
+        -- candidates and still read every row of documents to apply a title
+        -- search, 31 ms where this takes 2.
+        where d.id = any (array(
+                select o.id
+                from public.documents o
+                where o.owner_id = v_uid
+                union
+                select m.document_id
+                from public.document_members m
+                where m.user_id = v_uid
+                  and not v_revoked
+            ))
+          and (d.copy_kind is null or d.owner_id <> v_uid)
+          and (v_pattern is null or d.title ilike v_pattern)
+          -- Taken down (20261020150000): a restricted score lists for its owner
+          -- only, a removed one for nobody — the same answer document_role() gives.
+          and not exists (
+                select 1
+                from public.content_takedowns ct
+                where ct.document_id = d.id
+                  and ct.lifted_at is null
+                  and (ct.action = 'remove' or d.owner_id <> v_uid)
+            )
+          and (
+                p_tag_id is null
+                or exists (
+                    select 1
+                    from public.document_tags dt
+                    join public.library_tags t on t.id = dt.tag_id
+                    where dt.document_id = d.id
+                      and dt.tag_id = p_tag_id
+                      and t.user_id = v_uid
+                )
+            )
+          and (
+                not coalesce(p_favorites_only, false)
+                or exists (
+                    select 1
+                    from public.document_favorites f
+                    where f.document_id = d.id
+                      and f.user_id = v_uid
+                )
+            )
+          and (
+                p_after_id is null
+                or (v_sort = 'recent' and (d.updated_at, d.id) < (p_after_updated_at, p_after_id))
+                or (v_sort = 'title' and (lower(d.title), d.id) > (lower(p_after_title), p_after_id))
+            )
+    ),
+    ordered as (
+        select
+            v.*,
+            row_number() over (
+                order by
+                    case when v_sort = 'title' then lower(v.title) end asc,
+                    case when v_sort = 'title' then v.id end asc,
+                    case when v_sort = 'recent' then v.updated_at end desc,
+                    case when v_sort = 'recent' then v.id end desc
+            ) as rn
+        from visible v
+    ),
+    page as (
+        select * from ordered where rn <= v_limit + 1
+    )
+    select
+        coalesce(
+            (select jsonb_agg(to_jsonb(p) - 'rn' order by p.rn) from page p where p.rn <= v_limit),
+            '[]'::jsonb
+        ),
+        (select count(*)::int from page)
+    into v_rows, v_count;
+
+    return jsonb_build_object(
+        'documents', v_rows,
+        'has_more', v_count > v_limit
+    );
+end;
+$$;
+
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from public;
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from anon;
+grant execute on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) to authenticated;

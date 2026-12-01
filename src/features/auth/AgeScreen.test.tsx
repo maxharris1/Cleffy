@@ -6,9 +6,34 @@ import { ageCheckBlocked, ageGateFor, isCertainlyAtLeast, rememberAgeCheckRefusa
 import { AgeScreen } from '@/features/auth/AgeScreen';
 import { passAgeScreen } from '@/test/ageScreen';
 
+/** Release flags (src/lib/features.ts), flipped per test; read at render. */
+const flags = vi.hoisted(() => ({ shareV2: false }));
+vi.mock('@/lib/features', () => ({ features: flags }));
+
+const REFUSAL_SUBTITLE = 'Cleffy accounts are for people who meet the minimum age where they live.';
+const REFUSAL_BODY = /^If your teacher uses Cleffy, ask them to show your score on their screen\.$/;
+
+/** Attributes that carry words a reader or a screen reader can meet, besides aria-*. */
+const WORDED_ATTRIBUTES = ['title', 'alt', 'placeholder', 'value', 'data-testid'];
+
+/**
+ * Every string on the page someone could read: its text, and each worded
+ * attribute as `name="value"`. Styling attributes (class, svg geometry) are
+ * left out, they are not copy.
+ */
+const readableStrings = (): string[] => [
+    document.body.textContent ?? '',
+    ...[...document.body.querySelectorAll('*')].flatMap((element) =>
+        [...element.attributes]
+            .filter(({ name }) => name.startsWith('aria-') || WORDED_ATTRIBUTES.includes(name))
+            .map(({ name, value }) => `${name}="${value}"`),
+    ),
+];
+
 afterEach(() => {
     cleanup();
     window.localStorage.clear();
+    flags.shareV2 = false;
 });
 
 describe('isCertainlyAtLeast', () => {
@@ -54,15 +79,30 @@ describe('the refusal memory', () => {
 });
 
 describe('AgeScreen', () => {
-    const renderScreen = () => {
+    const renderScreen = (purpose: 'register' | 'join' = 'register') => {
         const onPass = vi.fn();
         render(
             <MemoryRouter>
-                <AgeScreen purpose="register" onPass={onPass} />
+                <AgeScreen purpose={purpose} onPass={onPass} />
             </MemoryRouter>,
         );
         return onPass;
     };
+
+    it('sets Continue at 52px beside art on the split layout, and at the stock size in the centred column', () => {
+        render(
+            <MemoryRouter>
+                <AgeScreen purpose="register" onPass={vi.fn()} art={<p>art</p>} />
+            </MemoryRouter>,
+        );
+        expect(screen.getByRole('main')).toHaveClass('safe-split-pane');
+        expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('min-h-13', 'text-base');
+        cleanup();
+
+        renderScreen();
+        expect(screen.getByRole('main')).not.toHaveClass('safe-split-pane');
+        expect(screen.getByRole('button', { name: 'Continue' })).not.toHaveClass('min-h-13');
+    });
 
     it('asks for all three answers before checking anything', () => {
         const onPass = renderScreen();
@@ -81,7 +121,8 @@ describe('AgeScreen', () => {
         const onPass = renderScreen();
         await passAgeScreen('DE', String(new Date().getFullYear() - 14));
         expect(onPass).not.toHaveBeenCalled();
-        expect(screen.getByText('You can’t create a Cleffy account at this time.')).toBeInTheDocument();
+        expect(screen.getByText(REFUSAL_SUBTITLE)).toBeInTheDocument();
+        expect(screen.getByText(REFUSAL_BODY)).toBeInTheDocument();
         expect(document.body.textContent).not.toMatch(/\b1[3-6]\b/);
         expect(ageCheckBlocked()).toBe(true);
 
@@ -89,7 +130,47 @@ describe('AgeScreen', () => {
         cleanup();
         renderScreen();
         expect(screen.queryByLabelText('Where do you live?')).not.toBeInTheDocument();
-        expect(screen.getByText('You can’t create a Cleffy account at this time.')).toBeInTheDocument();
+        expect(screen.getByText(REFUSAL_SUBTITLE)).toBeInTheDocument();
+    });
+
+    it.each(['register', 'join'] as const)('shows the same refusal for %s', async (purpose) => {
+        renderScreen(purpose);
+        await passAgeScreen('US', String(new Date().getFullYear() - 5));
+        expect(screen.getByRole('heading', { level: 1, name: 'Sorry' })).toBeInTheDocument();
+        expect(screen.getByText(REFUSAL_SUBTITLE)).toBeInTheDocument();
+        expect(screen.getByText(REFUSAL_BODY)).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Back to home' })).toHaveAttribute('href', '/');
+        expect(document.body.textContent).not.toMatch(/view link/i);
+    });
+
+    it.each([
+        ['register', false],
+        ['join', false],
+        ['register', true],
+        ['join', true],
+    ] as const)('puts no digit in the refusal for %s, view links on: %s', async (purpose, viewLinks) => {
+        flags.shareV2 = viewLinks;
+        renderScreen(purpose);
+        await passAgeScreen('US', String(new Date().getFullYear() - 5));
+        expect(screen.getByRole('heading', { level: 1, name: 'Sorry' })).toBeInTheDocument();
+        // No age, number or year, in the text or in an attribute (aria-*, title,
+        // data-testid…): nothing on the refusal hints at what would pass.
+        const strings = readableStrings();
+        expect(strings.length).toBeGreaterThan(1);
+        for (const text of strings) {
+            expect(text).not.toMatch(/\d/);
+        }
+    });
+
+    it('offers a view link only when view links are switched on', async () => {
+        flags.shareV2 = true;
+        renderScreen();
+        await passAgeScreen('US', String(new Date().getFullYear() - 5));
+        expect(
+            screen.getByText(
+                'If your teacher uses Cleffy, ask them to show your score on their screen or send you a view link.',
+            ),
+        ).toBeInTheDocument();
     });
 
     it('lets a 15-year-old through where the age is 13', async () => {

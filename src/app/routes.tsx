@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 
 import { RequireGuest } from '@/features/auth/AuthGates';
@@ -6,6 +6,9 @@ import { AuthCallbackPage } from '@/features/auth/AuthCallbackPage';
 import { LibraryPage } from '@/features/library/LibraryPage';
 import { LibraryShell } from '@/features/library/LibraryShell';
 import { NotFoundPage } from '@/features/marketing/NotFoundPage';
+import { useRecordPointerKinds } from '@/features/viewer/useRecordPointerKinds';
+import { features } from '@/lib/features';
+import { trackPointerKinds } from '@/state/store';
 import { BrandLoading } from '@/ui/BrandShell';
 import { LoadingText } from '@/ui/Loading';
 
@@ -28,6 +31,11 @@ const UpdatePasswordPage = lazy(() =>
 const SearchPage = lazy(() => import('@/features/library/SearchPage').then((m) => ({ default: m.SearchPage })));
 // Lazy: the invite landing is reached once per share link, by a guest.
 const JoinPage = lazy(() => import('@/features/share/JoinPage').then((m) => ({ default: m.JoinPage })));
+const ShareLinkPage = lazy(() => import('@/features/share/ShareLinkPage').then((m) => ({ default: m.ShareLinkPage })));
+const LinkUnavailable = lazy(() =>
+    import('@/features/share/ShareLinkPage').then((m) => ({ default: m.LinkUnavailable })),
+);
+const InvitePage = lazy(() => import('@/features/share/InvitePage').then((m) => ({ default: m.InvitePage })));
 
 // Lazy: the /try demo is where the ads land. Its viewer (pdf.js and the ink
 // stack) is a further chunk the page requests itself (features/demo/DemoPage).
@@ -54,6 +62,9 @@ const AssignmentsPage = lazy(() =>
 
 // Lazy: the legal pages are long, rarely read, and reached from links only.
 const PrivacyPage = lazy(() => import('@/features/legal/LegalPage').then((m) => ({ default: m.PrivacyPage })));
+const ChildrenPrivacyPage = lazy(() =>
+    import('@/features/legal/LegalPage').then((m) => ({ default: m.ChildrenPrivacyPage })),
+);
 const TermsPage = lazy(() => import('@/features/legal/LegalPage').then((m) => ({ default: m.TermsPage })));
 const CancelPage = lazy(() => import('@/features/billing/CancelPage').then((m) => ({ default: m.CancelPage })));
 const RefundPolicyPage = lazy(() =>
@@ -76,6 +87,9 @@ const AccountDeletedPage = lazy(() =>
 
 // Lazy: the roster is a Teacher/Academy-only surface — personal accounts never open it.
 const RosterPage = lazy(() => import('@/features/roster/RosterPage').then((m) => ({ default: m.RosterPage })));
+const StudentDetailPage = lazy(() =>
+    import('@/features/roster/StudentDetailPage').then((m) => ({ default: m.StudentDetailPage })),
+);
 
 /**
  * The billing surface moved to /account, but Stripe returns users to /settings:
@@ -96,7 +110,13 @@ const PageFallback = ({ label }: { label: string }) => (
     </main>
 );
 
+const ViewerRoute = ({ label, children }: { label: string; children: ReactNode }) => {
+    useRecordPointerKinds();
+    return <Suspense fallback={<PageFallback label={label} />}>{children}</Suspense>;
+};
+
 export const AppRoutes = () => {
+    useEffect(() => trackPointerKinds(document), []);
     return (
         <Routes>
             {/* Gate before the lazy chunk: a registered knownSession redirects
@@ -202,6 +222,14 @@ export const AppRoutes = () => {
                     }
                 />
                 <Route
+                    path="/students/:studentId"
+                    element={
+                        <Suspense fallback={<LoadingText className="mt-10">Loading student…</LoadingText>}>
+                            <StudentDetailPage />
+                        </Suspense>
+                    }
+                />
+                <Route
                     path="/account"
                     element={
                         <Suspense fallback={<LoadingText className="mt-10">Loading account…</LoadingText>}>
@@ -224,26 +252,44 @@ export const AppRoutes = () => {
             <Route
                 path="/doc/:documentId"
                 element={
-                    <Suspense fallback={<PageFallback label="Loading viewer…" />}>
+                    <ViewerRoute label="Loading viewer…">
                         <ViewerPage />
-                    </Suspense>
+                    </ViewerRoute>
                 }
             />
             {/* Public and not behind RequireGuest: a signed-in teacher who taps
-                an ad link still gets the demo. Nothing in it touches the server. */}
+                an ad link still gets the demo. Nothing in it touches the server
+                but a first-party demo_visit count (lib/webEvents). */}
             <Route
                 path="/try"
                 element={
-                    <Suspense fallback={<PageFallback label="Loading demo…" />}>
+                    <ViewerRoute label="Loading demo…">
                         <DemoPage />
-                    </Suspense>
+                    </ViewerRoute>
                 }
             />
             <Route
                 path="/join/:token"
                 element={
                     <Suspense fallback={<PageFallback label="Opening invite…" />}>
-                        <JoinPage />
+                        {features.shareV2 ? <ShareLinkPage /> : <JoinPage />}
+                    </Suspense>
+                }
+            />
+            {/* Share v2: the token rides in the fragment (D14), which never reaches a server. */}
+            <Route
+                path="/s"
+                element={
+                    <Suspense fallback={<PageFallback label="Opening the score…" />}>
+                        {features.shareV2 ? <ShareLinkPage /> : <LinkUnavailable />}
+                    </Suspense>
+                }
+            />
+            <Route
+                path="/invite"
+                element={
+                    <Suspense fallback={<PageFallback label="Opening invite…" />}>
+                        {features.shareV2 ? <InvitePage /> : <LinkUnavailable />}
                     </Suspense>
                 }
             />
@@ -255,6 +301,14 @@ export const AppRoutes = () => {
                 element={
                     <Suspense fallback={<PageFallback label="Loading…" />}>
                         <PrivacyPage />
+                    </Suspense>
+                }
+            />
+            <Route
+                path="/children-privacy"
+                element={
+                    <Suspense fallback={<PageFallback label="Loading…" />}>
+                        <ChildrenPrivacyPage />
                     </Suspense>
                 }
             />

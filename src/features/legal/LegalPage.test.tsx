@@ -1,13 +1,17 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
+import type { ComponentType } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { AppRoutes } from '@/app/routes';
 import { sendsToAnthropic } from '@/features/legal/aiFeatures';
 import {
+    CHILDREN_NOTICE,
     COPYRIGHT_POLICY,
     LEGAL_DOCUMENTS,
     LEGAL_DOCUMENTS_ARE_DRAFTS,
     LEGAL_ENTITY,
+    LEGAL_PATHS,
     LEGAL_VERSIONS,
     PRIVACY_POLICY,
     REFUND_POLICY,
@@ -15,8 +19,16 @@ import {
     legalText,
     type LegalDocument,
 } from '@/features/legal/legalContent';
-import { CopyrightPolicyPage, PrivacyPage, RefundPolicyPage, TermsPage } from '@/features/legal/LegalPage';
+import { LegalLinks } from '@/features/legal/LegalLinks';
+import {
+    ChildrenPrivacyPage,
+    CopyrightPolicyPage,
+    PrivacyPage,
+    RefundPolicyPage,
+    TermsPage,
+} from '@/features/legal/LegalPage';
 import { LEGAL_DOCUMENT_IDS } from '@/features/legal/legalVersions';
+import { ReportContentPage } from '@/features/moderation/ReportContentPage';
 import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
 import { clearCloudAnnotationData } from '@/sync/signOutSync';
@@ -79,7 +91,7 @@ describe('legal content', () => {
         for (const id of LEGAL_DOCUMENT_IDS) {
             expect(LEGAL_VERSIONS[id], id).toMatch(/^\d{4}-\d{2}-\d{2}-draft$/);
         }
-        for (const doc of [PRIVACY_POLICY, TERMS_OF_SERVICE, REFUND_POLICY, COPYRIGHT_POLICY]) {
+        for (const doc of [PRIVACY_POLICY, CHILDREN_NOTICE, TERMS_OF_SERVICE, REFUND_POLICY, COPYRIGHT_POLICY]) {
             const placeholders = doc.sections.flatMap((section) =>
                 section.blocks.filter((block) => block.kind === 'placeholder'),
             );
@@ -89,7 +101,7 @@ describe('legal content', () => {
 
     it('names every processor the code actually sends data to', () => {
         const text = legalText(PRIVACY_POLICY);
-        for (const processor of ['Supabase', 'Vercel', 'Stripe', 'Resend', 'Sentry']) {
+        for (const processor of ['Supabase', 'Vercel', 'Stripe', 'Resend', 'Sentry', 'Cloudflare']) {
             expect(text).toContain(processor);
         }
     });
@@ -146,6 +158,34 @@ describe('legal content', () => {
         for (const text of [sectionText(PRIVACY_POLICY, 'children'), sectionText(TERMS_OF_SERVICE, 'accounts')]) {
             expect(text).toMatch(/at least 13/);
             expect(text).toMatch(/up to 16/);
+        }
+    });
+
+    it('says under-13s cannot have accounts and points to the children’s notice, as drafts', () => {
+        const privacy = PRIVACY_POLICY.sections.find((section) => section.id === 'children');
+        const privacyText = sectionText(PRIVACY_POLICY, 'children');
+        expect(privacyText).toMatch(/^Cleffy accounts are not available to children under 13\./m);
+        expect(privacyText).not.toMatch(/not directed at children/);
+        expect(privacyText).toMatch(/See our Children’s Privacy Notice/);
+        expect(privacy?.blocks).toContainEqual({
+            kind: 'placeholder',
+            text: 'DRAFT — under-13 wording awaiting legal review.',
+        });
+
+        const teachers = TERMS_OF_SERVICE.sections.find((section) => section.id === 'teachers');
+        expect(sectionText(TERMS_OF_SERVICE, 'teachers')).toMatch(
+            /Students under the minimum age may not have accounts or join as guests\. You may show them scores on your own screen\. Don’t use Cleffy to collect information from them\./,
+        );
+        expect(teachers?.blocks).toContainEqual({
+            kind: 'placeholder',
+            text: 'DRAFT — teacher clause awaiting legal review.',
+        });
+    });
+
+    it('mentions no view link on any public page while view links are off', () => {
+        for (const id of LEGAL_DOCUMENT_IDS) {
+            const doc = LEGAL_DOCUMENTS[id];
+            expect(`${doc.summary}\n${legalText(doc)}`, id).not.toMatch(/view link/i);
         }
     });
 
@@ -277,11 +317,26 @@ describe('LegalPage', () => {
         expect(screen.getAllByText(/Placeholder — awaiting legal review:/).length).toBeGreaterThan(0);
     });
 
+    it('names Cloudflare Turnstile and links its privacy addendum', () => {
+        render(
+            <MemoryRouter>
+                <PrivacyPage />
+            </MemoryRouter>,
+        );
+        const addendum = screen.getByRole('link', { name: 'https://www.cloudflare.com/turnstile-privacy-policy/' });
+        expect(addendum).toHaveAttribute('href', 'https://www.cloudflare.com/turnstile-privacy-policy/');
+        // The full stop after the URL stays text, not part of the link.
+        expect(addendum.closest('li')).toHaveTextContent(
+            /Cloudflare, Inc\. \(Turnstile\).*turnstile-privacy-policy\/\.$/,
+        );
+    });
+
     it.each([
-        [TermsPage, 'Terms of Service', 'Terms'],
-        [RefundPolicyPage, 'Refund Policy', 'Refunds'],
-        [CopyrightPolicyPage, 'Copyright and Content Policy', 'Copyright'],
-    ])('renders %#: %s, linking to the other three policies', (Page, title, current) => {
+        [TermsPage, 'Terms of Service', 'terms'],
+        [RefundPolicyPage, 'Refund Policy', 'refunds'],
+        [CopyrightPolicyPage, 'Copyright and Content Policy', 'copyright'],
+        [ChildrenPrivacyPage, 'Children’s Privacy Notice', 'children'],
+    ] as const)('renders %#: %s, linking to the other policies', (Page, title, current) => {
         render(
             <MemoryRouter>
                 <Page />
@@ -289,14 +344,39 @@ describe('LegalPage', () => {
         );
         expect(screen.getByRole('heading', { level: 1, name: title })).toBeInTheDocument();
         const nav = screen.getByRole('navigation', { name: 'Policies' });
-        expect(within(nav).getByText(current)).toHaveAttribute('aria-current', 'page');
+        expect(within(nav).getByText(LEGAL_DOCUMENTS[current].shortTitle)).toHaveAttribute('aria-current', 'page');
         const hrefs = within(nav)
             .getAllByRole('link')
             .map((link) => link.getAttribute('href'));
-        expect(hrefs).toHaveLength(3);
-        expect(new Set([...hrefs, `/${current === 'Refunds' ? 'refunds' : current.toLowerCase()}`])).toEqual(
-            new Set(['/privacy', '/terms', '/refunds', '/copyright']),
+        expect(hrefs).toHaveLength(LEGAL_DOCUMENT_IDS.length - 1);
+        expect(new Set([...hrefs, LEGAL_PATHS[current]])).toEqual(
+            new Set(['/privacy', '/children-privacy', '/terms', '/refunds', '/copyright']),
         );
+    });
+
+    it('serves the children’s privacy notice at /children-privacy, as a draft that is not in effect', async () => {
+        // Through the app's own routes, so dropping the route fails here too.
+        render(
+            <MemoryRouter initialEntries={['/children-privacy']}>
+                <AppRoutes />
+            </MemoryRouter>,
+        );
+        expect(await screen.findByRole('heading', { level: 1, name: 'Children’s Privacy Notice' })).toBeInTheDocument();
+        expect(screen.getByText(/Version 2026-11-12-draft/)).toBeInTheDocument();
+        expect(screen.getByRole('note')).toHaveTextContent(/awaiting final legal review/);
+        expect(screen.getByText('DRAFT — awaiting legal review. Not in effect.')).toBeInTheDocument();
+    });
+
+    it('lists the children’s privacy notice in the footer, after Privacy', () => {
+        render(
+            <MemoryRouter>
+                <LegalLinks />
+            </MemoryRouter>,
+        );
+        const links = screen.getAllByRole('link');
+        const children = screen.getByRole('link', { name: 'Children’s privacy' });
+        expect(children).toHaveAttribute('href', '/children-privacy');
+        expect(links.indexOf(children)).toBe(links.indexOf(screen.getByRole('link', { name: 'Privacy' })) + 1);
     });
 
     it('offers the report form from the copyright policy', () => {
@@ -306,5 +386,44 @@ describe('LegalPage', () => {
             </MemoryRouter>,
         );
         expect(screen.getByRole('link', { name: 'Report content' })).toHaveAttribute('href', '/report');
+    });
+});
+
+describe('legal page headings', () => {
+    afterEach(cleanup);
+
+    const headingsIn = (selector: string, Page: ComponentType) => {
+        const { container } = render(
+            <MemoryRouter>
+                <Page />
+            </MemoryRouter>,
+        );
+        return [...container.querySelectorAll(selector)];
+    };
+
+    it.each([
+        ['privacy', PrivacyPage],
+        ['children’s privacy', ChildrenPrivacyPage],
+        ['terms', TermsPage],
+        ['refund', RefundPolicyPage],
+        ['copyright', CopyrightPolicyPage],
+    ])('sets every %s heading in the display face', (_name, Page) => {
+        const headings = headingsIn('article :is(h1,h2,h3)', Page);
+        expect(headings.length).toBeGreaterThan(0);
+        for (const heading of headings) {
+            expect(heading).toHaveClass('font-display');
+        }
+    });
+
+    it('has subheadings on the privacy policy', () => {
+        expect(headingsIn('article h3', PrivacyPage).length).toBeGreaterThan(0);
+    });
+
+    it('sets every report form heading in the display face', () => {
+        const headings = headingsIn('main :is(h1,h2,h3)', ReportContentPage);
+        expect(headings.length).toBeGreaterThan(0);
+        for (const heading of headings) {
+            expect(heading).toHaveClass('font-display');
+        }
     });
 });

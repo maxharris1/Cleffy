@@ -121,6 +121,7 @@ const sessionFor = (displayName?: string) => ({
 const outletContext: LibraryOutletContext = {
     canManageStudents: true,
     userId: 'teacher-1',
+    userLabel: 'Ada Teacher',
     uploadPct: null,
     uploading: false,
     onUpload: vi.fn(),
@@ -180,6 +181,30 @@ describe('AccountPage', () => {
         expect(screen.getByText('AD')).toBeInTheDocument();
         // Locale decides the month's spelling; the year is the part under test.
         expect(screen.getByText(/^Member since .*2026$/)).toBeInTheDocument();
+        expect(screen.getByText('ada@example.com · Free plan')).toBeInTheDocument();
+    });
+
+    it('says what signing out removes from this device and that unsaved changes upload first', async () => {
+        await renderSettled();
+
+        expect(
+            screen.queryByText(
+                'Signing out removes your cached plan, downloaded scores and the offline copy of your marks from this device. Everything stays in your account; changes not yet saved to it are uploaded first.',
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it('stacks Sign out under the title, aligned to its left edge, until the head is wide enough to sit it on the right', async () => {
+        await renderSettled();
+
+        const note = screen.getByText(/^Signing out removes your cached plan/);
+        const column = note.parentElement!;
+        expect(column).toContainElement(screen.getByRole('button', { name: 'Sign out' }));
+        expect(column).toHaveClass('items-start', 'lg:items-end');
+        expect(column).not.toHaveClass('sm:items-end');
+        expect(note).toHaveClass('lg:text-right');
+        expect(note).not.toHaveClass('sm:text-right');
+        expect(column.parentElement).toHaveClass('w-full', 'lg:w-auto');
     });
 
     it('prefers the stored display name for the avatar and seeds the field with it', async () => {
@@ -413,6 +438,21 @@ describe('AccountPage', () => {
         expect(clearOfflineStorage).toHaveBeenCalledOnce();
         expect(await screen.findByText('Downloaded scores removed.')).toBeInTheDocument();
         expect(screen.getByText('No scores are downloaded to this device yet.')).toBeInTheDocument();
+    });
+
+    it('swaps Remove downloaded scores for Removing… in place while it clears', async () => {
+        const user = userEvent.setup();
+        clearOfflineStorage.mockReturnValue(new Promise(() => undefined));
+        await renderSettled();
+
+        const remove = await screen.findByRole('button', { name: 'Remove downloaded scores' });
+        await waitFor(() => expect(remove).toBeEnabled());
+        await user.click(remove);
+        await user.click(await screen.findByRole('button', { name: 'Remove' }));
+
+        const removing = await screen.findByRole('button', { name: 'Removing…' });
+        expect(removing).toBeDisabled();
+        expect(within(removing).getByText('Remove downloaded scores')).toHaveAttribute('aria-hidden', 'true');
     });
 
     it('drops the cached plan before signing out', async () => {

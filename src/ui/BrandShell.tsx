@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import { LoadingText } from '@/ui/Loading';
+import { Wordmark } from '@/ui/Wordmark';
 
 interface BrandShellProps {
     title: string;
@@ -9,10 +10,27 @@ interface BrandShellProps {
     children?: ReactNode;
 }
 
+interface SplitBrandShellProps extends BrandShellProps {
+    art: ReactNode;
+    aboveTitle?: ReactNode;
+    footer?: ReactNode;
+    titleKind?: TitleKind;
+}
+
+/** heading: a short name ("Log in"). sentence: a full-sentence title, set smaller. */
+type TitleKind = 'heading' | 'sentence';
+
+/* The column wraps with overflow-wrap:anywhere, which splits inside ordinary
+   words of a long sentence; break-word only splits a word wider than the column. */
+const SPLIT_TITLE_CLASSES: Record<TitleKind, string> = {
+    heading: 'text-[44px] leading-[1.02] tracking-[-0.02em] text-balance sm:text-[60px]',
+    sentence: 'text-[28px] leading-[1.12] tracking-[-0.01em] text-pretty [overflow-wrap:break-word] sm:text-[36px]',
+};
+
 const BRAND_CLASS = 'landing-brand font-display text-3xl font-semibold leading-none';
 
 const BrandFrame = ({ brand, title, subtitle, children }: BrandShellProps & { brand: ReactNode }) => (
-    <main className="landing-page safe-brand-shell flex min-h-full flex-col items-center justify-center">
+    <main className="paper-page safe-brand-shell flex min-h-full flex-col items-center justify-center">
         <div className="brand-enter w-full max-w-sm text-center">
             {brand}
             <div className="brand-rule mx-auto" aria-hidden="true" />
@@ -23,6 +41,47 @@ const BrandFrame = ({ brand, title, subtitle, children }: BrandShellProps & { br
             {children ? <div className="mt-8 text-left">{children}</div> : null}
         </div>
     </main>
+);
+
+export const SplitBrandShell = ({
+    title,
+    subtitle,
+    children,
+    art,
+    aboveTitle,
+    footer,
+    titleKind = 'heading',
+}: SplitBrandShellProps) => (
+    <div className="paper-page flex min-h-full">
+        <main className="safe-split-pane flex min-w-0 flex-1 flex-col lg:flex-[1_1_420px]">
+            <div>
+                <Link
+                    to="/"
+                    className="inline-flex text-[30px] leading-none pointer-coarse:-my-[7px] pointer-coarse:py-[7px]"
+                >
+                    <Wordmark />
+                </Link>
+            </div>
+            <div className="brand-enter mx-auto my-auto w-full max-w-[400px] min-w-0 py-10 [overflow-wrap:anywhere] lg:mx-0">
+                {aboveTitle}
+                <h1 className={`display-opsz font-display font-semibold text-ink ${SPLIT_TITLE_CLASSES[titleKind]}`}>
+                    {title}
+                </h1>
+                {subtitle ? (
+                    <p className="mt-3.5 text-[17px] leading-normal text-pretty text-stone-600">{subtitle}</p>
+                ) : null}
+                {children ? <div className="mt-[30px]">{children}</div> : null}
+            </div>
+            {footer}
+        </main>
+        <aside
+            aria-hidden="true"
+            inert
+            className="hidden min-w-0 flex-[1.15_1_460px] flex-col items-center justify-center bg-ink px-14 py-16 text-paper select-none lg:flex"
+        >
+            {art}
+        </aside>
+    </div>
 );
 
 /** Cleffy brand frame used by auth, join, and empty/error surfaces. */
@@ -56,7 +115,7 @@ export const StaticBrandShell = (props: BrandShellProps) => (
 );
 
 export const BrandLoading = () => (
-    <main className="landing-page flex min-h-full items-center justify-center pt-[var(--safe-top)]">
+    <main className="paper-page flex min-h-full items-center justify-center pt-[var(--safe-top)]">
         <LoadingText>Loading…</LoadingText>
     </main>
 );

@@ -1,7 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router';
 
+import { demoViewerModule } from '@/features/demo/demoPreload';
 import { DEMO_DOC_ID } from '@/features/demo/demoScore';
+import { sendDemoVisitOnce } from '@/features/demo/demoVisit';
 import { DemoScoreUnavailableError, loadDemoScore } from '@/features/demo/loadDemoScore';
 import { getLocalDoc } from '@/lib/localDocs';
 import { isChunkLoadError, reloadForStaleChunk } from '@/lib/staleChunk';
@@ -9,15 +11,6 @@ import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { LoadingText } from '@/ui/Loading';
 import { linkClassName } from '@/ui/classNames';
-import { lazyModule } from '@/ui/lazyModule';
-
-/**
- * The viewer (pdf.js, the ink stack, Dexie) is its own chunk, requested the
- * moment this page mounts, so it downloads while the score does rather than
- * after it. A lazyModule rather than React.lazy, so a failed import shows the
- * demo's own error state rather than the app's crash screen.
- */
-const demoViewerModule = lazyModule(() => import('@/features/demo/DemoViewer'));
 
 const DEMO_DOCUMENT_TITLE = 'Try Cleffy';
 
@@ -45,9 +38,10 @@ const DemoLoading = () => (
 
 /**
  * /try: where the ads land. Straight into a score with the pen ready — no
- * account, no form, nothing sent anywhere. Public and ungated on purpose: a
- * signed-in teacher who taps an ad gets the demo too. The URL stays /try (and
- * keeps whatever UTM query it came with) for the whole visit.
+ * account, no form. The only thing sent is a first-party demo_visit count
+ * (never the score or the ink). Public and ungated on purpose: a signed-in
+ * teacher who taps an ad gets the demo too. The URL stays /try (and keeps
+ * whatever UTM query it came with) for the whole visit.
  */
 export const DemoPage = () => {
     // A return to /try in the same page load already has the bytes.
@@ -62,6 +56,10 @@ export const DemoPage = () => {
     const [viewerFailed, setViewerFailed] = useState(false);
     /** Bumped by Try again. */
     const [attempt, setAttempt] = useState(0);
+
+    useEffect(() => {
+        sendDemoVisitOnce();
+    }, []);
 
     useEffect(() => {
         const previous = document.title;
@@ -80,7 +78,11 @@ export const DemoPage = () => {
                 setFailure((current) => (current === 'missing' ? current : kind));
             }
         };
-        // Both at once, either failing shows the same state, and Try again retries whichever is missing.
+        // The viewer's chunk (demoPreload) is requested the moment this page
+        // mounts, if the landing page has not already started it, so it
+        // downloads while the score does rather than after it. Both at once,
+        // either failing shows the same state, and Try again retries whichever
+        // is missing.
         loadDemoScore()
             .then((loaded) => {
                 if (!cancelled) {
@@ -106,7 +108,7 @@ export const DemoPage = () => {
 
     if (failure) {
         return (
-            <main className="landing-page flex min-h-full flex-col items-center justify-center p-8">
+            <main className="paper-page flex min-h-full flex-col items-center justify-center p-8">
                 <EmptyState title="Couldn’t load the demo score" body={failureCopy(failure)}>
                     <Button
                         onClick={() => {

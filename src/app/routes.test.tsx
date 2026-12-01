@@ -57,11 +57,32 @@ describe('AppRoutes guest gate', () => {
     });
 });
 
+describe('AppRoutes /students/:studentId', () => {
+    afterEach(() => {
+        cleanup();
+        auth.signedOut = false;
+    });
+
+    it('sits behind the same shell gate as /students', async () => {
+        for (const path of ['/students', '/students/student-1']) {
+            render(
+                <MemoryRouter initialEntries={[path]}>
+                    <AppRoutes />
+                </MemoryRouter>,
+            );
+            expect(await screen.findByText('library-shell')).toBeInTheDocument();
+            expect(screen.queryByText('Tacet')).not.toBeInTheDocument();
+            cleanup();
+        }
+    });
+});
+
 describe('AppRoutes public pages', () => {
     afterEach(cleanup);
 
     it.each([
         ['/privacy', 'Privacy Policy'],
+        ['/children-privacy', 'Children’s Privacy Notice'],
         ['/terms', 'Terms of Service'],
         ['/refunds', 'Refund Policy'],
         ['/copyright', 'Copyright and Content Policy'],
@@ -184,5 +205,18 @@ describe('AppRoutes /try demo, score unavailable', () => {
         ).toBeInTheDocument();
         expect(screen.queryByText(/connection|offline/i)).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    });
+});
+
+describe('AppRoutes with Share v2 off', () => {
+    afterEach(cleanup);
+
+    it.each(['/s#abcdefghijklmnopqrstuv', '/invite#' + 'a'.repeat(43)])('says %s is not available', async (entry) => {
+        render(
+            <MemoryRouter initialEntries={[entry]}>
+                <AppRoutes />
+            </MemoryRouter>,
+        );
+        expect(await screen.findByText("This link isn't available.")).toBeInTheDocument();
     });
 });

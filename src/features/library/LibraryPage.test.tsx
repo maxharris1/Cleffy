@@ -8,6 +8,7 @@ import { libraryMutationEpoch, noteLibraryMutation } from '@/features/library/li
 import { LibraryPage } from '@/features/library/LibraryPage';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import type { DocumentRow, LibraryTagRow } from '@/types/database';
+import { effectiveBox, expectOwnTouchTargets, useViewport } from '@/test/touchLayout';
 
 const toast = vi.hoisted(() => ({
     success: vi.fn(),
@@ -96,6 +97,10 @@ const doc = (id: string, title: string): DocumentRow => ({
     archived_at: null,
 });
 
+const TOUCH_TARGET_PX = 44;
+const STAR_ICON_PX = 16;
+const ROW_GAP_PX = 2;
+
 const tag = (id: string, name: string): LibraryTagRow => ({
     id,
     user_id: 'teacher-1',
@@ -146,6 +151,7 @@ const mockBootstrap = (
 
 const outletContext: LibraryOutletContext = {
     userId: 'teacher-1',
+    userLabel: 'Ada Teacher',
     uploadPct: null,
     uploading: false,
     onUpload: vi.fn(),
@@ -238,6 +244,8 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 describe('LibraryPage', () => {
@@ -249,6 +257,71 @@ describe('LibraryPage', () => {
         expect(screen.getAllByRole('button', { name: 'Score actions' })).toHaveLength(2);
         expect(screen.getByRole('button', { name: 'Add a tag…' })).toBeInTheDocument();
         expect(screen.getByRole('heading', { level: 1, name: 'Library' })).toBeInTheDocument();
+        expect(screen.getByText('Ada Teacher · 2 scores')).toBeInTheDocument();
+    });
+
+    it('opens the Score actions menu on paper, as the viewer’s Export menu does', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+
+        await openScoreMenu(user);
+
+        const menu = screen.getByRole('menu');
+        expect(menu).toHaveClass('bg-paper', 'rounded-[18px]');
+        expect(menu).not.toHaveClass('bg-white');
+    });
+
+    it('gives each Favorites-row chip, even a one-letter tag, its own unclipped 44px target on a coarse phone', async () => {
+        useViewport({ width: 390, coarse: true });
+        const tags = [tag('t-i', 'i'), tag('t-l', 'l')];
+        listLibraryTags.mockResolvedValue(tags);
+        mockBootstrap({ tags, documentTags: new Map() });
+        renderLibrary();
+        await screen.findByRole('button', { name: 'l', pressed: false });
+        const row = screen.getByRole('button', { name: 'Favorites' }).parentElement as HTMLElement;
+        expect(Array.from(row.querySelectorAll('button'), (b) => b.textContent)).toEqual([
+            'Favorites',
+            'i',
+            'l',
+            'Add a tag…',
+            'Manage',
+        ]);
+        expectOwnTouchTargets(row);
+    });
+
+    it('gives each row’s star a 44px touch target that stays clear of the title', async () => {
+        useViewport({ width: 360, coarse: true });
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        const stars = screen.getAllByRole('button', { name: 'Add to favorites' });
+        expect(stars).toHaveLength(2);
+        for (const star of stars) {
+            const box = effectiveBox(star);
+            expect(box.hit44).toBe(true);
+            const overhang = (TOUCH_TARGET_PX - (box.paddingTop + STAR_ICON_PX + box.paddingBottom)) / 2;
+            const textBlock = star.previousElementSibling as HTMLElement;
+            expect(effectiveBox(textBlock).marginRight + ROW_GAP_PX).toBeGreaterThanOrEqual(overhang);
+        }
+    });
+
+    it('leaves the row’s star and title spacing alone on a fine pointer', async () => {
+        useViewport({ width: 1024, coarse: false });
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        for (const star of screen.getAllByRole('button', { name: 'Add to favorites' })) {
+            expect(effectiveBox(star).hit44).toBe(false);
+            expect(effectiveBox(star.previousElementSibling as HTMLElement).marginRight).toBe(0);
+        }
+    });
+
+    it('keeps the Favorites row compact on desktop', async () => {
+        useViewport({ width: 1024, coarse: false });
+        renderLibrary();
+        const favorites = await screen.findByRole('button', { name: 'Favorites' });
+        const row = favorites.parentElement as HTMLElement;
+        expect(effectiveBox(row)).toMatchObject({ paddingTop: 2, paddingBottom: 2 });
+        expect(effectiveBox(favorites)).toMatchObject({ height: 34, minWidth: 0 });
     });
 
     it('says “1 page”, not “1 pages”, for a single-page score', async () => {
@@ -638,6 +711,36 @@ describe('LibraryPage', () => {
         expect(await screen.findByText('BWV 855')).toBeInTheDocument();
     });
 
+    it('swaps Save changes for Saving… in place while a rename saves', async () => {
+        const user = userEvent.setup();
+        renameDocument.mockReturnValue(new Promise(() => undefined));
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+        await openScoreMenu(user, 0);
+        await user.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+        await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+
+        const saving = await screen.findByRole('button', { name: 'Saving…' });
+        expect(saving).toBeDisabled();
+        expect(within(saving).getByText('Save changes')).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('swaps the empty library’s Upload score caption in place while a score uploads', async () => {
+        mockBootstrap({ documents: [] });
+        outletContext.uploading = true;
+        try {
+            renderLibrary();
+            await screen.findByText('No scores yet');
+            const input = screen.getByLabelText('Uploading…', { selector: 'input' });
+            expect(input).toBeDisabled();
+            const caption = screen.getByText('Uploading…', { selector: '[data-swap-active]' });
+            expect(caption.parentElement).toHaveClass('swap-label');
+            expect(screen.getByText('Upload score', { selector: 'span' })).toHaveAttribute('aria-hidden', 'true');
+        } finally {
+            outletContext.uploading = false;
+        }
+    });
+
     it('deletes after confirmation', async () => {
         const user = userEvent.setup();
         deleteDocument.mockResolvedValue(undefined);
@@ -746,6 +849,16 @@ describe('LibraryPage', () => {
             expect(await screen.findByText('Couldn’t load your scores')).toBeInTheDocument();
             expect(screen.queryByText('Someone else’s score')).not.toBeInTheDocument();
             expect(writeCachedLibraryList).not.toHaveBeenCalled();
+        });
+
+        it('leaves the score count out of the head when a never-loaded library cannot be reached', async () => {
+            fetchLibraryBootstrap.mockRejectedValue(new Error('offline'));
+            listDocuments.mockRejectedValue(new Error('offline'));
+            renderLibrary();
+
+            expect(await screen.findByText('Couldn’t load your scores')).toBeInTheDocument();
+            expect(screen.getByText('Ada Teacher')).toBeInTheDocument();
+            expect(screen.queryByText(/\d+ scores?$/)).not.toBeInTheDocument();
         });
 
         it('says it is offline, not empty, when a never-loaded library cannot be reached', async () => {
@@ -1178,12 +1291,14 @@ describe('pagination and server search', () => {
         await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
         expect(screen.getByText('Showing 2 most recent')).toBeInTheDocument();
         expect(screen.queryByText(/showing latest 100/)).not.toBeInTheDocument();
+        expect(screen.getByText('Ada Teacher')).toBeInTheDocument();
 
         await user.click(screen.getByRole('button', { name: 'Load more scores' }));
         expect(await screen.findByText('Gymnopédie (Satie, Erik)')).toBeInTheDocument();
         // The cursor is the last row on screen, in the bootstrap's own order.
-        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1] });
+        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1], viewerId: 'teacher-1' });
         expect(screen.getByText('3 scores')).toBeInTheDocument();
+        expect(screen.getByText('Ada Teacher · 3 scores')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Load more scores' })).not.toBeInTheDocument();
     });
 
@@ -1212,7 +1327,11 @@ describe('pagination and server search', () => {
         ).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByText('Gymnopédie (Satie, Erik)')).toBeInTheDocument();
-        expect(fetchLibraryPage).toHaveBeenLastCalledWith({ sort: 'recent', after: firstPage[1] });
+        expect(fetchLibraryPage).toHaveBeenLastCalledWith({
+            sort: 'recent',
+            after: firstPage[1],
+            viewerId: 'teacher-1',
+        });
     });
 
     it('searches the server when not every score is loaded', async () => {
@@ -1229,6 +1348,7 @@ describe('pagination and server search', () => {
             query: 'gymno',
             tagId: null,
             favoritesOnly: false,
+            viewerId: 'teacher-1',
         });
         // Debounced: one request for the settled query, not one per keystroke.
         expect(fetchLibraryPage).toHaveBeenCalledTimes(1);
@@ -1260,6 +1380,7 @@ describe('pagination and server search', () => {
             query: '',
             tagId: 't-recital',
             favoritesOnly: false,
+            viewerId: 'teacher-1',
         });
     });
 
@@ -1408,7 +1529,7 @@ describe('pagination and server search', () => {
         });
         expect(await screen.findByText('Gymnopédie (Satie, Erik)')).toBeInTheDocument();
         expect(screen.queryByText('Prelude and Fugue (Bach, Johann Sebastian)')).not.toBeInTheDocument();
-        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1] });
+        expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: firstPage[1], viewerId: 'teacher-1' });
     });
 
     it('scrolls into the next page once the last slice of a long first page is on screen', async () => {
@@ -1432,7 +1553,7 @@ describe('pagination and server search', () => {
             renderLibrary();
             await screen.findByText('Study 0');
             await screen.findByText('Gymnopédie (Satie, Erik)', undefined, { timeout: 15_000 });
-            expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: many[59] });
+            expect(fetchLibraryPage).toHaveBeenCalledWith({ sort: 'recent', after: many[59], viewerId: 'teacher-1' });
         } finally {
             vi.unstubAllGlobals();
             vi.stubGlobal('localStorage', memoryStorage());
@@ -1548,6 +1669,25 @@ describe('grid view', () => {
         expect(screen.getAllByRole('button', { name: 'Score actions' })).toHaveLength(2);
     });
 
+    it('gives each card’s star a 44px touch target only on a coarse pointer', async () => {
+        useViewport({ width: 390, coarse: true });
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+        const stars = screen.getAllByRole('button', { name: 'Add to favorites' });
+        expect(stars).toHaveLength(2);
+        for (const star of stars) {
+            expect(effectiveBox(star)).toMatchObject({ paddingTop: 4, paddingBottom: 4, hit44: true });
+        }
+
+        cleanup();
+        useViewport({ width: 1024, coarse: false });
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+        for (const star of screen.getAllByRole('button', { name: 'Add to favorites' })) {
+            expect(effectiveBox(star).hit44).toBe(false);
+        }
+    });
+
     it('does not set a native title tooltip on the grid card', async () => {
         renderLibrary();
         const link = await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
@@ -1584,6 +1724,59 @@ describe('grid view', () => {
 
         await user.type(screen.getByLabelText('Search scores'), 'chloe');
         expect(screen.queryByText('Add a score')).not.toBeInTheDocument();
+    });
+
+    it('lists each composer group as ruled rows, not cards, from the shelf', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+        await user.click(screen.getByRole('button', { name: 'Group by composer' }));
+
+        const mozart = screen.getByRole('heading', { name: 'Mozart, Wolfgang Amadeus' }).closest('section')!;
+        expect(within(mozart).getAllByRole('listitem')).toHaveLength(1);
+        expect(mozart.querySelector('.library-card')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('renders one filter chip per tag, however many tags there are', async () => {
+        const tags = Array.from({ length: 9 }, (_, i) => tag(`t-${i}`, `Tag ${i + 1}`));
+        listLibraryTags.mockResolvedValue(tags);
+        mockBootstrap({ tags, documentTags: new Map() });
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+
+        for (const t of tags) {
+            expect(await screen.findByRole('button', { name: t.name, pressed: false })).toBeInTheDocument();
+        }
+        expect(screen.queryByRole('combobox', { name: 'Filter by tag' })).not.toBeInTheDocument();
+    });
+
+    it('truncates a long tag inside its own chip, keeps its full name, and still filters by it', async () => {
+        const user = userEvent.setup();
+        const longName =
+            'Advanced intermediate piano repertoire for the winter studio recital and regional music festival audition preparation and sight-reading practice';
+        const tags = [...Array.from({ length: 8 }, (_, i) => tag(`t-${i}`, `Tag ${i + 1}`)), tag('t-long', longName)];
+        listLibraryTags.mockResolvedValue(tags);
+        mockBootstrap({ tags, documentTags: new Map([['d1', ['t-long']]]) });
+        renderLibrary();
+        await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
+
+        const chip = await screen.findByRole('button', { name: longName, pressed: false });
+        const row = screen.getByRole('button', { name: 'Favorites' }).parentElement as HTMLElement;
+        expect(row).toContainElement(chip);
+        expect(row).toHaveClass('min-w-0');
+        expect(chip).toHaveAttribute('title', longName);
+        expect(chip).toHaveClass('max-w-full');
+        expect(screen.getByText(longName, { selector: 'button > span' })).toHaveClass('truncate');
+
+        await user.click(chip);
+        expect(screen.getByRole('button', { name: longName, pressed: true })).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Prelude and Fugue (Bach, Johann Sebastian)' })).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' })).not.toBeInTheDocument();
+
+        await user.click(chip);
+        expect(screen.getByRole('button', { name: longName, pressed: false })).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' })).toBeInTheDocument();
     });
 
     it('hides the tile under a grouping, where it would have to pick a group', async () => {

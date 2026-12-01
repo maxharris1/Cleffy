@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
+import { useBottomDock } from '@/features/viewer/bottomDock';
 import { prefersReducedMotion } from '@/lib/motion';
 import { Button } from '@/ui/Button';
 import { CloseButton } from '@/ui/CloseButton';
@@ -108,9 +109,25 @@ const LiveInkIllustration = ({ animate }: { animate: boolean }) => {
  * this card. Escape, ✕ and Keep playing put it away; Start free goes where
  * the header's does.
  */
-export const DemoValueCard = ({ signUpTo, onDismiss }: { signUpTo: string; onDismiss: () => void }) => {
+export const DemoValueCard = ({
+    signUpTo,
+    onSignUp,
+    onDismiss,
+}: {
+    signUpTo: string;
+    onSignUp: () => void;
+    onDismiss: () => void;
+}) => {
     const titleId = useId();
     const cardRef = useRef<HTMLElement>(null);
+    const dock = useBottomDock();
+    const dockCard = useCallback(
+        (card: HTMLElement | null) => {
+            cardRef.current = card;
+            return dock(card);
+        },
+        [dock],
+    );
     // Read once, as it appears: the stylesheet handles a later change.
     const [animate] = useState(() => !prefersReducedMotion());
 
@@ -132,7 +149,7 @@ export const DemoValueCard = ({ signUpTo, onDismiss }: { signUpTo: string; onDis
     return (
         <div className="demo-value-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center">
             <section
-                ref={cardRef}
+                ref={dockCard}
                 role="dialog"
                 aria-modal="false"
                 aria-labelledby={titleId}
@@ -166,7 +183,14 @@ export const DemoValueCard = ({ signUpTo, onDismiss }: { signUpTo: string; onDis
                     <Button variant="ghost" size="sm" className={HIT_Y} onClick={onDismiss}>
                         Keep playing
                     </Button>
-                    <Link to={signUpTo} onClick={onDismiss} className={buttonClassName('primary', 'sm', HIT_Y)}>
+                    <Link
+                        to={signUpTo}
+                        onClick={() => {
+                            onSignUp();
+                            onDismiss();
+                        }}
+                        className={buttonClassName('primary', 'sm', HIT_Y)}
+                    >
                         Start free
                     </Link>
                 </div>

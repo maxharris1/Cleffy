@@ -85,7 +85,7 @@ describe('status text colours', () => {
     });
 
     it('the pricing note still uses the token', () => {
-        expect(read('src/features/billing/PricingDialog.tsx')).toMatch(/text-xs text-ok/);
+        expect(read('src/features/billing/PlanCard.tsx')).toMatch(/note: 'text-ok'/);
     });
 });
 
@@ -115,9 +115,143 @@ describe('danger text colour', () => {
 
     it('white text on a danger button reads at AA, hovered or not', () => {
         expect(contrastOnWhite(resolveColor('danger'))).toBeGreaterThanOrEqual(4.5);
-        const hover = read('src/ui/classNames.ts').match(/danger: 'bg-danger text-white hover:bg-(red-\d+)'/)?.[1];
+        const hover = read('src/ui/classNames.ts').match(
+            /\bdanger: '[^']*\bbg-danger text-white\b[^']*\bhover:bg-(red-\d+)'/,
+        )?.[1];
         expect(hover).toBeDefined();
         const stock = TAILWIND_THEME.match(new RegExp(`--color-${hover}:\\s*([^;]+);`))?.[1]?.trim() ?? '';
         expect(contrastOnWhite(stock)).toBeGreaterThanOrEqual(4.5);
+    });
+});
+
+const hexContrast = (fg: string, bg: string) => {
+    const [a, b] = [relativeLuminance(hexToLinearSrgb(fg)), relativeLuminance(hexToLinearSrgb(bg))];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+};
+
+const linearToSrgb = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+const srgbToLinear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+
+/** A `--color-<name>` as linear sRGB: our own hex, or Tailwind's stock oklch. */
+const hexOrStock = (name: string): [number, number, number] => {
+    const own = INDEX_CSS.match(new RegExp(`--color-${name}:\\s*(#[0-9a-f]{6});`))?.[1];
+    if (own) {
+        return hexToLinearSrgb(own);
+    }
+    const stock = TAILWIND_THEME.match(new RegExp(`--color-${name}:\\s*([^;]+);`))?.[1]?.trim();
+    expect(stock, `--color-${name} is neither ours nor Tailwind's`).toBeDefined();
+    return oklchToLinearSrgb(stock ?? '');
+};
+
+describe('dialog text on the paper panel', () => {
+    const paper = ownHex('paper');
+    const dialogStone500 = INDEX_CSS.match(/\.dialog-paper\s*\{[^}]*--color-stone-500:\s*(#[0-9a-f]{6});/)?.[1] ?? '';
+
+    it('reproduces the failure review reported, so the arithmetic below can be trusted', () => {
+        expect(contrastOn(TAILWIND_THEME.match(/--color-stone-500:\s*([^;]+);/)?.[1] ?? '', paper)).toBeCloseTo(
+            4.41,
+            1,
+        );
+    });
+
+    it('every dialog panel carries the paper text palette', () => {
+        expect(read('src/ui/DialogPanel.tsx')).toMatch(/\bdialog-paper\b/);
+    });
+
+    it('text-stone-500 inside a dialog reads at AA on paper', () => {
+        expect(dialogStone500).toMatch(/^#/);
+        expect(hexContrast(dialogStone500, paper)).toBeGreaterThanOrEqual(4.5);
+    });
+
+    /** Each Badge tone's text on its own tint, laid over the surfaces a badge sits on. */
+    const BADGE = read('src/ui/Badge.tsx');
+    const toneOf = (tone: string) => {
+        const [, bg, alpha, text] = BADGE.match(new RegExp(`${tone}: 'bg-([\\w-]+)(?:/(\\d+))? text-([\\w-]+)'`)) ?? [];
+        expect(text, `Badge tone ${tone}`).toBeDefined();
+        return { bg: hexOrStock(bg ?? ''), alpha: alpha ? Number(alpha) / 100 : 1, text: hexOrStock(text ?? '') };
+    };
+
+    it.each(['ok', 'warn', 'neutral'].flatMap((tone) => [[tone, 'paper'] as const, [tone, 'white'] as const]))(
+        'the %s badge reads at AA on %s',
+        (tone, surface) => {
+            const { bg, alpha, text } = toneOf(tone);
+            const under = hexToLinearSrgb(surface === 'paper' ? paper : '#ffffff');
+            const [r, g, b] = bg.map((v, i) =>
+                srgbToLinear(linearToSrgb(v) * alpha + linearToSrgb(under[i] ?? 0) * (1 - alpha)),
+            );
+            const fg = relativeLuminance(text);
+            const back = relativeLuminance([r ?? 0, g ?? 0, b ?? 0]);
+            expect((Math.max(fg, back) + 0.05) / (Math.min(fg, back) + 0.05)).toBeGreaterThanOrEqual(4.5);
+        },
+    );
+});
+
+describe('hovered dialog row', () => {
+    const alpha = Number(read('src/features/library/TagManageDialog.tsx').match(/hover:bg-ink\/(\d+)/)?.[1]) / 100;
+    const ink = hexOrStock('ink');
+    const washOver = (surface: string): [number, number, number] => {
+        const under = hexToLinearSrgb(surface);
+        const [r, g, b] = ink.map((v, i) =>
+            srgbToLinear(linearToSrgb(v) * alpha + linearToSrgb(under[i] ?? 0) * (1 - alpha)),
+        );
+        return [r ?? 0, g ?? 0, b ?? 0];
+    };
+    const contrast = (fg: [number, number, number], bg: [number, number, number]) => {
+        const [a, b] = [relativeLuminance(fg), relativeLuminance(bg)];
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    };
+    const dialogStone500 = INDEX_CSS.match(/\.dialog-paper\s*\{[^}]*--color-stone-500:\s*(#[0-9a-f]{6});/)?.[1] ?? '';
+    const surfaces = { paper: ownHex('paper'), white: '#ffffff' };
+
+    it('reproduces the failure review reported, so the arithmetic below can be trusted', () => {
+        expect(alpha).toBeGreaterThan(0);
+        expect(contrast(hexToLinearSrgb('#736b65'), washOver(surfaces.paper))).toBeCloseTo(4.3, 1);
+    });
+
+    it.each(Object.entries(surfaces))(
+        'text-stone-500 inside a dialog reads at AA on a hovered row over %s',
+        (_n, s) => {
+            expect(contrast(hexToLinearSrgb(dialogStone500), washOver(s))).toBeGreaterThanOrEqual(4.5);
+        },
+    );
+
+    it.each(Object.entries(surfaces))('text-danger reads at AA on a hovered row over %s', (_n, s) => {
+        expect(contrast(oklchToLinearSrgb(resolveColor('danger')), washOver(s))).toBeGreaterThanOrEqual(4.5);
+    });
+});
+
+describe('menu rules and indicators on paper', () => {
+    const paper = hexToLinearSrgb(ownHex('paper'));
+    const alpha = Number(read('src/ui/classNames.ts').match(/data-highlighted:bg-ink\/(\d+)/)?.[1]) / 100;
+    const ink = hexOrStock('ink');
+    const highlight = ink.map((v, i) =>
+        srgbToLinear(linearToSrgb(v) * alpha + linearToSrgb(paper[i] ?? 0) * (1 - alpha)),
+    ) as [number, number, number];
+    const contrast = (fg: [number, number, number], bg: [number, number, number]) => {
+        const [a, b] = [relativeLuminance(fg), relativeLuminance(bg)];
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    };
+    const separator = read('src/ui/MenuBase.tsx').match(/<BaseMenu\.Separator[^>]*\bborder-([\w-]+)"/)?.[1] ?? '';
+    const uncheckedKeepBox =
+        read('src/features/demo/DemoViewer.tsx').match(/const KeepBox[\s\S]*?: '[^']*\bborder-([\w-]+)[^']*'/)?.[1] ??
+        '';
+
+    it('reproduces the failure review reported, so the arithmetic below can be trusted', () => {
+        expect(alpha).toBeGreaterThan(0);
+        expect(contrast(hexOrStock('stone-200'), paper)).toBeCloseTo(1.15, 1);
+        expect(contrast(hexOrStock('stone-400'), highlight)).toBeCloseTo(2.15, 1);
+    });
+
+    it('the menu separator reads at 4.5:1 on paper', () => {
+        expect(separator).not.toBe('');
+        expect(contrast(hexOrStock(separator), paper)).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it.each([
+        ['paper', paper],
+        ['the highlighted row', highlight],
+    ] as const)('the unchecked keep box reads at 4.5:1 on %s', (_name, background) => {
+        expect(uncheckedKeepBox).not.toBe('');
+        expect(contrast(hexOrStock(uncheckedKeepBox), background)).toBeGreaterThanOrEqual(4.5);
     });
 });

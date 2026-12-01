@@ -12,6 +12,20 @@ import type { Annotation, AnnotationKind, AnnotationPayload } from '@/types/mode
 import type { ScoreData } from '@/types/scoreData';
 
 export type MemberRole = 'owner' | 'editor' | 'viewer';
+
+/** One event as record_web_events accepts it (src/lib/webEvents.ts builds them). */
+export type WebEventInput = {
+    event: 'page_view' | 'demo_visit' | 'signup_click' | 'signup_completed';
+    path: string;
+    session_key: string;
+    device_class?: 'mobile' | 'tablet' | 'desktop';
+    referrer_host?: string;
+    utm_source?: string;
+    utm_medium?: string;
+    utm_campaign?: string;
+    utm_content?: string;
+    utm_term?: string;
+};
 export type ShareRole = 'editor' | 'viewer';
 
 export type DocumentRow = {
@@ -54,7 +68,13 @@ export type DocumentRow = {
     /** IMSLP's license tag, verbatim, e.g. "Creative Commons Attribution 4.0". */
     source_license?: string | null;
     source_attribution?: DocumentSourceAttribution | null;
+    /** Null on an original. A copy is made by assign_copies and never counts toward cloud_scores. */
+    copy_kind?: CopyKind | null;
+    /** The original a copy was made from; null on an original, and on a copy whose original is gone. */
+    copy_of?: string | null;
 };
+
+export type CopyKind = 'student' | 'group';
 
 /** documents.source_attribution — who IMSLP credits for the file (mirrors _shared/imslpProvenance.ts). */
 export type DocumentSourceAttribution = {
@@ -100,6 +120,7 @@ export type DocumentStorageCleanupRow = {
     storage_path: string;
     thumb_rev: number | null;
     deleted_at: string;
+    held_by_copies: boolean;
 };
 
 /**
@@ -195,6 +216,23 @@ export type ShareLinkRow = {
     created_at: string;
     expires_at: string | null;
     revoked_at: string | null;
+    /** Share v2 (20261113120000): the row's id, and whether it is the score's General access link. */
+    id?: string;
+    general?: boolean;
+};
+
+/** An invite by email (Share v2, 20261113120200). The owner reads them; only the server writes them. */
+export type DocumentInviteRow = {
+    id: string;
+    document_id: string;
+    email: string;
+    role: ShareRole;
+    invited_by: string;
+    created_at: string;
+    expires_at: string;
+    accepted_at: string | null;
+    accepted_by: string | null;
+    revoked_at: string | null;
 };
 
 /**
@@ -219,6 +257,9 @@ export type DocumentMemberListing = {
     joined_via_link: string | null;
     joined_at: string;
 };
+
+/** Why a share link does or does not open its score (share_link_state). */
+export type ShareLinkState = 'live' | 'revoked' | 'expired' | 'unavailable' | 'invalid';
 
 /** The token is always minted by the server (share_links_guard_columns). */
 export type ShareLinkInsert = {
@@ -646,6 +687,12 @@ export type Database = {
                 Update: DocumentImportUpdate;
                 Relationships: [];
             };
+            document_invites: {
+                Row: DocumentInviteRow;
+                Insert: never;
+                Update: never;
+                Relationships: [];
+            };
             share_links: {
                 Row: ShareLinkRow;
                 Insert: ShareLinkInsert;
@@ -806,7 +853,50 @@ export type Database = {
             // Anon-callable; exactly one row, role null unless valid (20261009120200).
             peek_share_link: {
                 Args: { p_token: string };
-                Returns: Array<{ valid: boolean; role: ShareRole | null }>;
+                Returns: Array<{ valid: boolean; role: ShareRole | null; state: ShareLinkState }>;
+            };
+            // Share v2 (#104). Owner only; p_expires_in is an interval ('7 days'),
+            // null for never, 1 hour to 365 days otherwise.
+            set_general_access: {
+                Args: {
+                    p_document: string;
+                    p_mode: 'restricted' | 'anyone';
+                    p_role?: ShareRole;
+                    p_expires_in?: string | null;
+                };
+                Returns: Array<{ link_id: string; token: string; role: ShareRole; expires_at: string | null }>;
+            };
+            reset_general_link: {
+                Args: { p_document: string };
+                Returns: Array<{ link_id: string; token: string; role: ShareRole; expires_at: string | null }>;
+            };
+            renew_share_link: {
+                Args: { p_link: string; p_expires_in?: string | null };
+                Returns: string | null;
+            };
+            my_share_settings: {
+                Args: Record<string, never>;
+                Returns: { link_guest_idle_days: number };
+            };
+            set_link_guest_retention: {
+                Args: { p_days: number };
+                Returns: number;
+            };
+            // A signed-out viewer token's reads (anon, cleffy_link claim).
+            link_view_access: {
+                Args: Record<string, never>;
+                Returns:
+                    | { status: 'open'; epoch: number; doc: string; link_expires_at: string | null }
+                    | { status: Exclude<ShareLinkState, 'live'> };
+            };
+            link_view_snapshot: {
+                Args: { p_since?: number; p_limit?: number };
+                Returns: {
+                    doc: { title: string; page_count: number | null; content_rev: number };
+                    marks: Array<Record<string, unknown>>;
+                    max_seq: number;
+                    more: boolean;
+                };
             };
             // Owners and editors only; see DocumentMemberListing for what each sees.
             list_document_members: {
@@ -897,6 +987,11 @@ export type Database = {
             // Owner-only: derive the stored path and commit any uploaded replacement.
             commit_pdf_replacement: {
                 Args: { p_document_id: string; p_content_rev: number };
+                Returns: DocumentRow[];
+            };
+            // Moves a copy onto {copyId}/original.pdf once that object exists.
+            repoint_copy_pdf: {
+                Args: { p_copy: string };
                 Returns: DocumentRow[];
             };
             // Compatibility alias for older clients.
@@ -991,6 +1086,20 @@ export type Database = {
                 };
                 Returns: string;
             };
+            // One snapshot copy per student ('student') or one shared copy
+            // ('group') of an original the caller owns. Returns the copy ids.
+            assign_copies: {
+                Args: {
+                    p_document: string;
+                    p_students: string[];
+                    p_kind?: CopyKind;
+                    p_access?: AssignmentAccess;
+                    p_note?: string | null;
+                    p_due_at?: string | null;
+                    p_include_marks?: boolean;
+                };
+                Returns: string[];
+            };
             unassign_score: {
                 Args: { p_document: string; p_student: string };
                 Returns: undefined;
@@ -1076,6 +1185,15 @@ export type Database = {
             };
             set_document_page_count: {
                 Args: { doc: string; pages: number };
+                Returns: undefined;
+            };
+            // First-party web events (20261112120000_web_events.sql): up to 20
+            // per call, validated server-side; user_id is auth.uid(), never
+            // sent. Dropped for guests and roster students. web_events and
+            // signup_attribution themselves are service-role only, so they
+            // have no Tables entry here.
+            record_web_events: {
+                Args: { p_events: WebEventInput[] };
                 Returns: undefined;
             };
         };

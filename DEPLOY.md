@@ -12,38 +12,40 @@ the steps that need a human because no API exposes them — each one says why.
 
 ## Status
 
-| Piece                                                                  | State                                                                                                                 |
-| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Billing schema (`billing`, `roster` migrations)                        | ✅ applied to production                                                                                              |
-| Edge Functions (checkout, portal, webhook, student ×2, metered imslp)  | ✅ deployed, ACTIVE                                                                                                   |
-| Stripe functions redeployed at v2 with the self-configuring catalogue  | ✅ verified live                                                                                                      |
-| Stripe sandbox catalogue (3 products, 7 prices)                        | ✅ created                                                                                                            |
-| Stripe **live** catalogue (3 products, 7 prices)                       | ✅ created                                                                                                            |
-| Stripe webhook endpoint → `stripe-webhook` (sandbox)                   | ⚠️ enabled with 5 events; needs all 9 the webhook handles (_Go-live 2026-10_, _Stripe webhook events_)                |
-| Stripe webhook endpoint → `stripe-webhook` (live)                      | ⚠️ enabled with 5 events; needs all 9 the webhook handles (_Go-live 2026-10_, _Stripe webhook events_)                |
-| Price ids: client ↔ Edge Function, both modes                          | ✅ committed, drift-guarded by tests                                                                                  |
-| Stripe Customer portal configuration (sandbox)                         | ✅ created, `is_default: true`; plan switching **not verified** (§1)                                                  |
-| Stripe Customer portal configuration (live)                            | ✅ `bpc_1U9juu4eZ6RX0W0gPrUkrH6S`, default + active, plan switching on                                                |
-| Edge secrets (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `APP_URL`) | ✅ set on production                                                                                                  |
-| Edge secret `STRIPE_WEBHOOK_SECRET_LIVE` (production)                  | ✅ set                                                                                                                |
-| Edge secret `STRIPE_SECRET_KEY_LIVE` (production)                      | ✅ set 2026-08-28                                                                                                     |
-| Stripe secrets on the `dev` branch project                             | ✅ key, webhook secret and `APP_URL` set 2026-08-29                                                                   |
-| Vercel project, linked to `main`, auto-deploying                       | ✅ created and verified live                                                                                          |
-| `dev` branch deploy config (SPA rewrite + Supabase env)                | ✅ pushed, preview verified live                                                                                      |
-| cleffy.io / dev.cleffy.io attached, certs issued                       | ✅ live                                                                                                               |
-| Separate dev Supabase backend                                          | ✅ persistent `dev` branch, `qdbnlrgylelelvwbkvnm` (§5)                                                               |
-| dev.cleffy.io actually pointed at that backend                         | ✅ by hostname in the bundle — **was production until 2026-08-28 (§5)**                                               |
-| Edge secret `STRIPE_MODES` (both projects)                             | ✅ `live` on production, `test` on the branch                                                                         |
-| Sandbox webhook endpoint retargeted to the branch                      | ✅ `we_1U9fnx9EqxUjgZtnXnAvtJH3`; the superseded one is disabled                                                      |
-| Billing migration `20260828180000` applied to production               | ✅ applied and recorded                                                                                               |
-| `entitling_billing_modes()` narrowed on production                     | ✅ `{live}`                                                                                                           |
-| Stripe functions redeployed mode-aware                                 | ✅ v7 ACTIVE on production                                                                                            |
-| Migrations `20260827150000` + `20260828120000` on production           | ✅ applied 2026-08-29 (history drift repaired again 2026-10-08, step 1)                                               |
-| Supabase plan (realtime quota, connections, pausing)                   | ✅ **Pro** (org "Cleffy"); watch realtime usage after launch (§10)                                                    |
-| QA round 3 migrations `20261010120200` … `20261010120302`              | ✅ dev branch project (latest `20261010120302`); ⏳ production has none of the 2026-10 migrations (release checklist) |
-| QA round 4 migrations `20261011120100`, `20261011120101`               | ⏳ not applied on either project (release checklist)                                                                  |
-| Recovery path (history replay, corpus tables, logical restore)         | ⚠️ four known gaps, none blocking the push (_Recovery and disaster recovery_)                                         |
-| Production go-live: wipe, reset to `main`, gated manual push           | ⏳ not started (_Go-live 2026-10: fresh production_)                                                                  |
+| Piece                                                                  | State                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Billing schema (`billing`, `roster` migrations)                        | ✅ applied to production (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                       |
+| Edge Functions (checkout, portal, webhook, student ×2, metered imslp)  | ✅ deployed, ACTIVE (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                            |
+| Stripe functions redeployed at v2 with the self-configuring catalogue  | ✅ verified live (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                               |
+| Stripe sandbox catalogue (3 products, 7 prices)                        | ✅ created (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                                     |
+| Stripe **live** catalogue (3 products, 7 prices)                       | ✅ created (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                                     |
+| Stripe webhook endpoint → `stripe-webhook` (sandbox)                   | ⚠️ enabled with 5 events; needs all 9 the webhook handles (_Go-live 2026-10_, _Stripe webhook events_) (unverified since 2026-11-11)                                                                                                                                                                                                         |
+| Stripe webhook endpoint → `stripe-webhook` (live)                      | ⚠️ enabled with 5 events; needs all 9 the webhook handles (_Go-live 2026-10_, _Stripe webhook events_) (unverified since 2026-11-11)                                                                                                                                                                                                         |
+| `stripe-webhook` code: events handled                                  | ✅ all 9: `checkout.session.completed`, `customer.subscription.created`, `.updated`, `.paused`, `.resumed`, `.deleted`, `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed` (`switch (event.type)` in `supabase/functions/_shared/stripeEvents.ts`). Subscribing both endpoints to them is a Stripe dashboard step for Max |
+| Price ids: client ↔ Edge Function, both modes                          | ✅ committed, drift-guarded by tests                                                                                                                                                                                                                                                                                                         |
+| Stripe Customer portal configuration (sandbox)                         | ✅ created, `is_default: true`; plan switching **not verified** (§1) (unverified since 2026-11-11)                                                                                                                                                                                                                                           |
+| Stripe Customer portal configuration (live)                            | ✅ `bpc_1U9juu4eZ6RX0W0gPrUkrH6S`, default + active, plan switching on (unverified since 2026-11-11)                                                                                                                                                                                                                                         |
+| Edge secrets (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `APP_URL`) | ✅ set on production (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                           |
+| Edge secret `STRIPE_WEBHOOK_SECRET_LIVE` (production)                  | ✅ set (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                                         |
+| Edge secret `STRIPE_SECRET_KEY_LIVE` (production)                      | ✅ set 2026-08-28 (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                              |
+| Stripe secrets on the `dev` branch project                             | ✅ key, webhook secret and `APP_URL` set 2026-08-29 (unverified since 2026-11-11)                                                                                                                                                                                                                                                            |
+| Vercel project, linked to `main`, auto-deploying                       | ✅ created and verified live (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                   |
+| `dev` branch deploy config (SPA rewrite + Supabase env)                | ✅ pushed, preview verified live                                                                                                                                                                                                                                                                                                             |
+| cleffy.io / dev.cleffy.io attached, certs issued                       | ✅ live (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                                        |
+| Separate dev Supabase backend                                          | ✅ persistent `dev` branch, `qdbnlrgylelelvwbkvnm` (§5) (unverified since 2026-11-11)                                                                                                                                                                                                                                                        |
+| dev.cleffy.io actually pointed at that backend                         | ✅ by hostname in the bundle — **was production until 2026-08-28 (§5)**                                                                                                                                                                                                                                                                      |
+| Edge secret `STRIPE_MODES` (both projects)                             | ✅ `live` on production, `test` on the branch (unverified since 2026-11-11)                                                                                                                                                                                                                                                                  |
+| Sandbox webhook endpoint retargeted to the branch                      | ✅ `we_1U9fnx9EqxUjgZtnXnAvtJH3`; the superseded one is disabled (unverified since 2026-11-11)                                                                                                                                                                                                                                               |
+| Billing migration `20260828180000` applied to production               | ✅ applied and recorded (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                        |
+| `entitling_billing_modes()` narrowed on production                     | ✅ `{live}` (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                                    |
+| Stripe functions redeployed mode-aware                                 | ✅ v7 ACTIVE on production (unverified since 2026-11-11)                                                                                                                                                                                                                                                                                     |
+| Migrations `20260827150000` + `20260828120000` on production           | ✅ applied 2026-08-29 (history drift repaired again 2026-10-08, step 1) (unverified since 2026-11-11)                                                                                                                                                                                                                                        |
+| Supabase plan (realtime quota, connections, pausing)                   | ✅ **Pro** (org "Cleffy"); watch realtime usage after launch (§10) (unverified since 2026-11-11)                                                                                                                                                                                                                                             |
+| QA round 3 migrations `20261010120200` … `20261010120302`              | ✅ dev branch project (latest `20261010120302`); ⏳ production has none of the 2026-10 migrations (release checklist) (unverified since 2026-11-11); the files are in `main` since #54 (`8c17ab0`)                                                                                                                                           |
+| QA round 4 migrations `20261011120100`, `20261011120101`               | ⏳ not applied on either project (release checklist) (unverified since 2026-11-11); the files are in `main` since #54 (`8c17ab0`)                                                                                                                                                                                                            |
+| Recovery path (history replay, corpus tables, logical restore)         | ⚠️ four known gaps, none blocking the push (_Recovery and disaster recovery_) (unverified since 2026-11-11)                                                                                                                                                                                                                                  |
+| Production go-live: wipe, reset to `main`, gated manual push           | ✅ done 2026-11-11: release PR #54 (`dev` → `main`) merged; `main` at `8c17ab0` (_Go-live 2026-10: fresh production_)                                                                                                                                                                                                                        |
+| Next release: in `dev`, not yet in `main`                              | ⏳ 10 migrations, `20261111170000` … `20261127120000`; new Edge Functions `share-session`, `share-invite`, `share-invite-accept` (inert until `SHARE_V2_ENABLED=1`, _Share v2_); changed `guest-email-confirm` and `student-provision` (age gate)                                                                                             |
 
 ---
 
@@ -226,7 +228,9 @@ It is turned back on in step 19, after the smoke tests pass.
   billing period" (that is what `/cancel` does too).
 - **Stripe webhook events, both endpoints.** Subscribe `we_1U9V8T4eZ6RX0W0glk3BZIOi`
   (live) and `we_1U9fnx9EqxUjgZtnXnAvtJH3` (sandbox) to all nine events in
-  _Stripe webhook events_ below. As of the status table they carry five.
+  _Stripe webhook events_ below, and to `charge.refunded`. The status table
+  records five (unverified since 2026-11-11). The code handles all of them;
+  subscribing them is a Stripe dashboard step for Max.
 - **DNS for cleffy.io mail.** Check SPF, DKIM and DMARC for the sending domains
   (`cleffy.io` for `noreply@`, and `send.cleffy.io` for support forwards). Look
   them up with `dig TXT`. In Resend, every domain must show **Verified**. Never
@@ -928,8 +932,8 @@ recovery_ lists each part's rollback.
         is disabled. Step 18 lists them and records them as cancelled here.
         It does **not** resend them, because the new production has no
         account for these customers. A refund also sends `charge.refunded`.
-        The webhook does not handle that type, so step 18's lists leave it
-        out.
+        Step 18's lists leave it out: the subscription it would cancel is
+        already cancelled here.
 
     **The reconciliation table.** It is kept in Max's private ops log, outside
     the repository. Every Stripe object that this step or step 18 lists gets
@@ -1978,8 +1982,9 @@ proves nothing, so stop and run it again.
    **`ENABLE_UNIX`**. Stripe delivers events created from then on by itself.
    The replay window is `FREEZE_AT` to `ENABLE_AT`. Record both in the
    reconciliation table.
-2. **List every event the window holds**, of the nine types in _Stripe
-   webhook events_. Add every event from the three days before `FREEZE_AT`
+2. **List every event the window holds**, of the nine subscription and
+   invoice types in _Stripe webhook events_ (not `charge.refunded`, as step
+   6.7 says). Add every event from the three days before `FREEZE_AT`
    whose delivery had not succeeded. Stripe retries a delivery for up to
    three days, and stopped when it found the endpoint disabled.
 
@@ -2610,9 +2615,10 @@ unless a duplicate in the team inbox is acceptable.
 
 ### Stripe webhook events
 
-`stripe-webhook` handles nine event types
-(`dispatchStripeEvent` in `supabase/functions/_shared/stripeEvents.ts`).
-**Subscribe both endpoints to all nine**, the live one
+`stripe-webhook` handles nine subscription and invoice event types, plus
+`charge.refunded` (`dispatchStripeEvent` in
+`supabase/functions/_shared/stripeEvents.ts`). **Subscribe both endpoints to
+all nine and to `charge.refunded`**, the live one
 (`we_1U9V8T4eZ6RX0W0glk3BZIOi`, production) and the sandbox one
 (`we_1U9fnx9EqxUjgZtnXnAvtJH3`, `dev` branch):
 
@@ -2625,6 +2631,7 @@ unless a duplicate in the team inbox is acceptable.
 - `invoice.paid`
 - `invoice.payment_succeeded`
 - `invoice.payment_failed`
+- `charge.refunded`
 
 Each missing event has a cost:
 
@@ -2632,9 +2639,10 @@ Each missing event has a cost:
 - Without `invoice.paid` / `invoice.payment_succeeded`, a renewal leaves the
   old period end in place. The teacher then drops to free limits until some
   other event arrives (QA round 4, D6).
+- Without `charge.refunded`, a refund leaves the subscription active,
+  entitled and renewing, so it has to be cancelled by hand (_Refunds_).
 
-Anything else is acknowledged and ignored. There is **no `charge.refunded`
-handler**, so a refund changes nothing in Cleffy (_Refunds_).
+Anything else is acknowledged and ignored.
 
 ### Refunds — a manual step
 
@@ -2644,9 +2652,33 @@ After the refund, the subscription is cancelled and the account returns to free.
 Requests arrive at support@. The `/cancel` page's "request my 14-day refund"
 emails support@ with Reply-To set to the buyer.
 
-Nothing in Cleffy reacts to a refund, because no `charge.refunded` handler
-exists. A refund alone leaves the subscription **active, entitled and renewing**.
-So every refund is two Stripe actions plus a log line:
+The refund is the one manual step. Cancellation follows by itself: a full
+refund sends `charge.refunded`, and `stripe-webhook` cancels the subscription
+the refunded charge paid for, immediately and in the same mode (live or
+sandbox) as the event. Stripe then sends `customer.subscription.deleted`,
+which sets the row `canceled`, and the account drops to free limits. Its
+scores past those limits become read-only; nothing is deleted.
+
+**This needs `charge.refunded` on both endpoints**, the live one
+(`we_1U9V8T4eZ6RX0W0glk3BZIOi`) and the sandbox one
+(`we_1U9fnx9EqxUjgZtnXnAvtJH3`). Subscribing them is a Stripe dashboard step
+for Max: Developers → Webhooks → the endpoint → edit its events → add
+`charge.refunded`. **Until both are subscribed, also cancel by hand** (step 3).
+
+The webhook acts only on a **full** refund of a charge that paid a
+subscription's invoice, while that subscription has not ended (any status
+but `canceled` or `incomplete_expired`). It cancels on any such invoice, not
+only the first one, so a goodwill full refund of a later month also ends the
+subscription. To
+compensate a customer without cancelling, refund part of the charge. It
+logs one line and cancels nothing for a partial refund, a charge that paid
+no invoice or no subscription's invoice, a subscription already ended
+(Stripe's "cancel and refund" dialog lands here), and a refund that the
+duplicate-subscription undo issued itself (`duplicate_refunds`). A
+redelivered or second refund event for the same subscription cancels at most
+once.
+
+Every refund is one Stripe action, a check and a log line:
 
 1. **Check eligibility.** It must be the customer's first paid subscription,
    and the request must come within 14 days of it. Check the subscription's
@@ -2655,16 +2687,18 @@ So every refund is two Stripe actions plus a log line:
    days, and Academy (placeholder in the policy).
 2. **Refund the full amount**, tax included. Stripe → Payments → the charge →
    Refund → full amount.
-3. **Cancel the subscription immediately**, not at period end. Stripe →
-   Subscriptions → Cancel → Immediately. Stripe's cancel dialog can also refund
-   the last payment. Either order works, as long as both are done.
-   `customer.subscription.deleted` then sets the row `canceled`, and the
-   account drops to free limits. Its scores past those limits become read-only;
-   nothing is deleted.
+3. **Only if an endpoint is not yet subscribed to `charge.refunded`**, cancel
+   the subscription immediately, not at period end. Stripe → Subscriptions →
+   Cancel → Immediately. Once both endpoints are subscribed, skip this step:
+   the webhook does it.
 4. **Verify.** In Stripe the charge shows Refunded and the subscription shows
    Canceled. In the database:
    `select status from public.subscriptions where stripe_subscription_id = '<sub_…>'`
-   returns `canceled`.
+   returns `canceled`. If the subscription is still active a minute after the
+   refund, read the `charge.refunded` delivery's response body (Webhooks →
+   the endpoint → the delivery). `applied: subscription_cancelled` means it
+   worked; any `ignored: …` names why it did nothing. Then cancel by hand as
+   in step 3.
 5. **Log it.** Write a line in the refunds log:
     - date;
     - customer email;
@@ -2693,9 +2727,9 @@ migrations against production. Use the commands in step 7.1, check the files
 as in step 7.3, and keep the dump until the next release is known good. The
 go-live does not restore its dump (step 7), and nothing in this file
 rehearses a restore. For a later release that might need one, rehearse it on
-a local stack first. Any restore must follow **R3**'s `omr_jobs` note: `id` is
-`generated always as identity`. A copy written as `insert … select` needs
-`overriding system value`, and then the `setval`. The CLI's `COPY` dump
+a local stack first. Any restore must follow **R3**'s `omr_jobs` note (and the
+same for `web_events`): `id` is `generated always as identity`. A copy written
+as `insert … select` needs `overriding system value`, and then the `setval`. The CLI's `COPY` dump
 carries both, but run the `setval` check after any restore anyway.
 
 ### STRIPE_MODES
@@ -4274,6 +4308,84 @@ At ~500 msg/s, one 10-person lesson where everyone draws at once already
 reaches Pro's limit; the realistic patterns in the table above fit ~20 such
 lessons at once.
 
+## Share v2 — off until Max turns it on
+
+Google-Docs-style sharing (#104 backend; the UI and the privacy docs follow in
+their own PRs). Everything ships inert: the four migrations
+(`20261113120000`-`20261113120300`) only add tables, columns, functions,
+policies and two retention jobs, and the three Edge Functions answer 404 until
+`SHARE_V2_ENABLED=1`. `VITE_FEATURE_SHARE_V2` replaces the retired
+`VITE_FEATURE_VIEW_LINKS` (PR #98 is not merged; its view links never existed
+on any project).
+
+**Switches.** Both default off; turn on the backend first.
+
+| Where                       | Name                    | Value                                                                       |
+| --------------------------- | ----------------------- | --------------------------------------------------------------------------- |
+| Edge secret                 | `SHARE_V2_ENABLED`      | `1` turns on `share-session`, `share-invite` and `share-invite-accept`      |
+| Vercel (Production/Preview) | `VITE_FEATURE_SHARE_V2` | `1` shows the new Share dialog (UI PR); also drives the legal text's switch |
+
+**Secrets** (`supabase secrets set …`, per project; never in the repo):
+
+- **The viewer token's signing key (D9), one of:**
+    - `SHARE_JWT_SECRET`: the project's legacy HS256 JWT secret (Dashboard →
+      Project Settings → JWT Keys → "Legacy JWT secret"). Use this while the
+      project still verifies with the shared secret.
+    - `SHARE_JWT_PRIVATE_JWK`: if the project has moved to asymmetric JWT
+      signing keys, create a standby ES256 (or RS256) key in Dashboard → JWT
+      Keys, import it so Supabase trusts it, and set its private JWK here
+      (with its `kid`). Only `share-session` reads it (R1).
+    - Check which one applies in Dashboard → JWT Keys before prod; the local
+      stack and today's projects are HS256.
+- `SHARE_VIEWER_CAP` (optional, default `40`): new signed-out viewers a link
+  admits per 10 minutes (D10). A viewer renewing its own token is not counted
+  again. Above the cap the page shows "busy, retry".
+- `SHARE_INVITE_SECRET` (optional): HMAC key for the per-recipient invite
+  limit; falls back to the service-role key.
+- `SHARE_INVITE_FROM` (optional, default `Cleffy <noreply@cleffy.io>`) and the
+  existing `APP_URL` (links in invite mail) and `RESEND_API_KEY`.
+
+**Mail budget.** `share-invite` takes 10/hour and 50/day out of
+`LAUNCH_MAIL_SPLIT` (guest codes 9/60, content-report acks 6/25, support
+inbound 6/25, student account mail 5/25); the total stays 60/300.
+
+**Cron jobs** (scheduled by `20261113120200`, nothing to do by hand):
+
+- `retention-share-links` at 03:53 UTC: links revoked or expired more than
+  30 days ago (their redemptions cascade; members keep the score).
+- `retention-share-invites` at 04:03 UTC: invites 30 days after they were
+  accepted, cancelled or expired.
+- `retention-stale-guests` (unchanged schedule) now deletes idle editor-link
+  guests after their score owners' window (D8: 1-90 days, default 30); every
+  other guest stays at 90 days.
+
+**Functions.** `share-session` and `share-invite-accept` take no JWT
+(`verify_jwt = false` in `supabase/config.toml`); `share-invite` does:
+
+```bash
+supabase functions deploy share-session --no-verify-jwt
+supabase functions deploy share-invite-accept --no-verify-jwt
+supabase functions deploy share-invite
+supabase functions deploy guest-email-confirm   # link-guest age step
+```
+
+**Rollout, by Max:**
+
+1. Merge `dev` → `main`. The migrations go out with the GitHub integration,
+   inert.
+2. Check Dashboard → JWT Keys and set the signing secret above, then
+   `SHARE_V2_ENABLED=1` on the `dev` project first.
+3. Deploy the four functions. Smoke-test on dev: open a viewer link signed out
+   (the score and live ink appear), restrict it (the page is cut off within
+   seconds), invite an address, accept the invite.
+4. When the UI PR has landed and counsel has answered (D11), set
+   `VITE_FEATURE_SHARE_V2=1` on Vercel and bump the Privacy Policy and
+   Children's Notice versions (D12).
+
+**Rollback.** Unset `VITE_FEATURE_SHARE_V2` and `SHARE_V2_ENABLED`. Optionally
+rotate the signing secret; outstanding viewer tokens die within 10 minutes
+anyway. The migrations can stay: with no general links, nothing reads them.
+
 ## Migration history — reconciled 2026-08-27
 
 Production and the `dev` branch were both hard-reset and rebuilt from
@@ -4620,6 +4732,10 @@ skipped `setval` would surface as a primary-key collision on the next enqueue.
 `tests/migrationRecoverability.test.ts` pins both halves — that the column is
 defined `generated always` in exactly one migration, and that no migration
 relaxes or drops that identity afterwards.
+
+**`public.web_events.id` is the second such column** (`20261112120000_web_events.sql`,
+first-party web events). A restore of it needs the same two statements with
+`public.web_events` in place of `public.omr_jobs`; the test pins it the same way.
 
 This is the step that makes "we can restore production" false rather than slow.
 Combined with **R2** (the largest tables are not in any migration, so a rebuilt

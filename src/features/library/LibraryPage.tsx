@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useOutletContext } from 'react-router';
 
 import { HomeScreenPromptBanner } from '@/features/install/HomeScreenPromptBanner';
@@ -65,15 +65,16 @@ import { Dialog } from '@/ui/Dialog';
 import { EmptyState } from '@/ui/EmptyState';
 import { ErrorText } from '@/ui/ErrorText';
 import { ProgressBar } from '@/ui/ProgressBar';
+import { PageHead } from '@/ui/PageHead';
 import { LibrarySkeleton } from '@/ui/Skeleton';
+import { SwapLabel } from '@/ui/SwapLabel';
 import { TextField } from '@/ui/TextField';
 import { toast } from '@/ui/toast';
+import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 import { ViewToggle } from '@/ui/ViewToggle';
-import { buttonClassName, chipClassName, fieldClassName } from '@/ui/classNames';
-import { SettingsIcon, StarIcon, TagIcon, UploadIcon } from '@/ui/icons';
+import { buttonClassName, chipClassName, chipRowClassName } from '@/ui/classNames';
+import { PlusIcon, SearchIcon, SettingsIcon, StarIcon, TagIcon, UploadIcon } from '@/ui/icons';
 
-/** Above this count, tag filters switch from chips to a select. */
-const TAG_CHIP_LIMIT = 8;
 /** Max assigned tag names shown under a score title before “+N”. */
 const INLINE_TAG_LIMIT = 3;
 /** Quiet time after the last keystroke before the search goes to the server. */
@@ -106,9 +107,14 @@ interface RemoteResults {
     cursor: DocumentRow | null;
 }
 
+/** documents is null while unloaded and while only a page is loaded: neither length is the library's size. */
+const libraryEyebrow = (name: string, documents: DocumentRow[] | null): string =>
+    documents === null ? name : `${name} · ${documents.length} ${documents.length === 1 ? 'score' : 'scores'}`;
+
 export const LibraryPage = () => {
     const {
         userId,
+        userLabel,
         uploading,
         uploadPct,
         onUpload,
@@ -310,7 +316,7 @@ export const LibraryPage = () => {
                     try {
                         const epochAtRetry = libraryMutationEpoch();
                         const [{ documents: docs, hasMore: more }, ids, tagRows, tagMap] = await Promise.all([
-                            listDocuments(),
+                            listDocuments(null, userId),
                             listFavoriteDocumentIds().catch(() => new Set<string>()),
                             listLibraryTags().catch(() => [] as LibraryTagRow[]),
                             listDocumentTagMap().catch(() => new Map<string, string[]>()),
@@ -458,7 +464,7 @@ export const LibraryPage = () => {
             return;
         }
         const requestId = ++remoteRequest.current;
-        fetchLibraryPage({ sort, query: debouncedQuery, tagId: activeTagId, favoritesOnly })
+        fetchLibraryPage({ sort, query: debouncedQuery, tagId: activeTagId, favoritesOnly, viewerId: userId })
             .then((page) => {
                 if (remoteRequest.current === requestId) {
                     setRemote({ key: remoteKey, ...page, cursor: page.documents[page.documents.length - 1] ?? null });
@@ -476,7 +482,7 @@ export const LibraryPage = () => {
                     });
                 }
             });
-    }, [remoteKey, remoteAttempt, sort, debouncedQuery, activeTagId, favoritesOnly]);
+    }, [remoteKey, remoteAttempt, sort, debouncedQuery, activeTagId, favoritesOnly, userId]);
 
     const remoteResults = remoteKey !== null && remote?.key === remoteKey ? remote : null;
     // Results on screen outrank an older failure of the same question.
@@ -563,6 +569,7 @@ export const LibraryPage = () => {
                     tagId: activeTagId,
                     favoritesOnly,
                     after: cursor,
+                    viewerId: userId,
                 });
                 // A server that says "more" but sends nothing would have the
                 // next request ask the same question; treat it as the end.
@@ -584,7 +591,7 @@ export const LibraryPage = () => {
             if (!cursor) {
                 return;
             }
-            const page = await fetchLibraryPage({ sort: 'recent', after: cursor });
+            const page = await fetchLibraryPage({ sort: 'recent', after: cursor, viewerId: userId });
             if (mainCursorRef.current !== cursor) {
                 // The list was repainted from the server while this page was
                 // in flight; it no longer continues from here.
@@ -670,7 +677,6 @@ export const LibraryPage = () => {
         };
     }, [hasScores]);
     const statusError = error;
-    const useTagSelect = tags.length > TAG_CHIP_LIMIT;
     /**
      * The upload tile is the last cell of the shelf, so it only makes sense
      * when the shelf is the whole library: under a filter it would look like a
@@ -965,7 +971,7 @@ export const LibraryPage = () => {
             disabled={uploading || quotaExhausted}
             onFile={(file) => void onUpload(file).catch(() => undefined)}
         >
-            <div>
+            <div className="mx-auto max-w-[1280px]">
                 <HomeScreenPromptBanner />
                 {/*
                   No upload button in the header: the shell's top bar carries a
@@ -973,11 +979,19 @@ export const LibraryPage = () => {
                   local-only path has no other home, so it rides alongside the
                   subtitle rather than standing alone where the button used to be.
                 */}
-                <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <h1 className="font-display text-2xl font-semibold tracking-tight text-stone-800">Library</h1>
-                    <p className="text-sm text-stone-500">Upload, organize, and share the scores you teach from.</p>
-                    {hasScores ? <LocalOpenControl label="Open locally without uploading" subtle /> : null}
-                </header>
+                <PageHead
+                    width="wide"
+                    // Unloaded pages leave documents.length short of the library's size, and a failed
+                    // first load leaves an empty placeholder, not an empty library.
+                    eyebrow={libraryEyebrow(userLabel, hasMore || loadFailure ? null : documents)}
+                    title="Library"
+                    subtitle={
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                            <p>Upload, organize, and share the scores you teach from.</p>
+                            {hasScores ? <LocalOpenControl label="Open locally without uploading" page /> : null}
+                        </div>
+                    }
+                />
 
                 {hasScores ? (
                     uploading && uploadPct !== null ? (
@@ -1014,6 +1028,7 @@ export const LibraryPage = () => {
                     upgradeHint={quotaUpgradeHint}
                     onUpgrade={openPricing}
                     className="mt-5"
+                    surface="panel"
                 />
                 {statusError ? (
                     isCachedListNotice ? (
@@ -1029,28 +1044,35 @@ export const LibraryPage = () => {
                     <LibrarySkeleton view={view} label="Loading scores…" />
                 ) : hasScores ? (
                     <section className="mt-8">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
                             <label className="sr-only" htmlFor="library-search">
                                 Search scores
                             </label>
-                            <input
-                                id="library-search"
-                                type="search"
-                                value={query}
-                                onChange={(e) => setQuery(e.target.value)}
-                                placeholder="Search by title…"
-                                className={fieldClassName('sm', 'sm:max-w-xs')}
-                            />
-                            <div className="flex items-center gap-3">
-                                <p className="text-xs tabular-nums text-stone-600" aria-live="polite">
+                            <div className="relative min-w-0 sm:w-[300px]">
+                                <SearchIcon
+                                    size={18}
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-muted"
+                                />
+                                <input
+                                    id="library-search"
+                                    type="search"
+                                    value={query}
+                                    onChange={(e) => setQuery(e.target.value)}
+                                    placeholder="Search by title…"
+                                    className={SEARCH_FIELD_CLASS}
+                                />
+                            </div>
+                            <div className="flex items-center gap-3.5 max-sm:justify-between">
+                                <p className="text-sm tabular-nums text-ink-muted" aria-live="polite">
                                     {countLabel}
                                 </p>
                                 <ViewToggle view={view} onChange={changeView} />
                             </div>
                         </div>
 
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                            <SortToggle sort={sort} onChange={setSort} />
+                        <div className="mt-4 flex flex-wrap items-center gap-2.5 pointer-coarse:gap-y-3">
+                            <Segmented label="Sort" value={sort} options={SORT_OPTIONS} onChange={setSort} size="sm" />
                             <FilterChip
                                 active={groupComposer}
                                 onClick={() => {
@@ -1071,58 +1093,44 @@ export const LibraryPage = () => {
                                     Group by tag
                                 </FilterChip>
                             ) : null}
-                        </div>
-
-                        <div className="no-scrollbar -mx-4 mt-2 flex items-center gap-2 overflow-x-auto overscroll-x-contain px-4 py-0.5 sm:mx-0 sm:flex-wrap sm:overflow-x-visible sm:px-0">
-                            <FilterChip active={favoritesOnly} onClick={() => setFavoritesOnly((v) => !v)}>
-                                Favorites
-                            </FilterChip>
-                            <span className="shrink-0 text-xs text-stone-500">Tags</span>
-                            {tags.length === 0 ? (
+                            <span aria-hidden="true" className="mx-1 hidden h-[22px] w-px bg-hairline sm:block" />
+                            <div className={`${chipRowClassName} py-0.5 sm:gap-2.5 max-sm:basis-[calc(100%+2rem)]`}>
+                                <FilterChip
+                                    active={favoritesOnly}
+                                    icon={<StarIcon size={14} />}
+                                    onClick={() => setFavoritesOnly((v) => !v)}
+                                >
+                                    Favorites
+                                </FilterChip>
+                                <span className="sr-only">Tags</span>
+                                {tags.map((tag) => (
+                                    <FilterChip
+                                        key={tag.id}
+                                        active={activeTagId === tag.id}
+                                        icon={<TagIcon size={14} />}
+                                        onClick={() => setActiveTagId((id) => (id === tag.id ? null : tag.id))}
+                                    >
+                                        {tag.name}
+                                    </FilterChip>
+                                ))}
                                 <button
                                     type="button"
                                     onClick={() => setManageTagsOpen(true)}
-                                    className={chipClassName(false)}
+                                    className={TAG_LINK_CLASS}
                                 >
                                     Add a tag…
                                 </button>
-                            ) : (
-                                <>
-                                    {useTagSelect ? (
-                                        <select
-                                            aria-label="Filter by tag"
-                                            value={activeTagId ?? ''}
-                                            onChange={(e) => setActiveTagId(e.target.value || null)}
-                                            className={fieldClassName('xs', 'h-8 w-auto max-w-[10rem]')}
-                                        >
-                                            <option value="">All tags</option>
-                                            {tags.map((tag) => (
-                                                <option key={tag.id} value={tag.id}>
-                                                    {tag.name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    ) : (
-                                        tags.map((tag) => (
-                                            <FilterChip
-                                                key={tag.id}
-                                                active={activeTagId === tag.id}
-                                                onClick={() => setActiveTagId((id) => (id === tag.id ? null : tag.id))}
-                                            >
-                                                {tag.name}
-                                            </FilterChip>
-                                        ))
-                                    )}
+                                {tags.length > 0 ? (
                                     <button
                                         type="button"
                                         onClick={() => setManageTagsOpen(true)}
-                                        className={chipClassName(false)}
+                                        className={TAG_LINK_CLASS}
                                     >
                                         <SettingsIcon size={14} />
                                         Manage
                                     </button>
-                                </>
-                            )}
+                                ) : null}
+                            </div>
                         </div>
 
                         {serverMode && offline && !isCachedListNotice ? (
@@ -1153,7 +1161,7 @@ export const LibraryPage = () => {
 
                         {visible && visible.length === 0 ? (
                             <p
-                                className="mt-8 text-sm text-stone-500 [overflow-wrap:anywhere]"
+                                className="mt-[30px] rounded-2xl border border-panel-line px-6 py-10 text-center text-[15px] text-ink-muted [overflow-wrap:anywhere]"
                                 role={searching ? 'status' : undefined}
                             >
                                 {searching
@@ -1168,12 +1176,12 @@ export const LibraryPage = () => {
                             shownGroups?.map((group) => (
                                 <section key={group.label ?? 'all'}>
                                     {group.label ? (
-                                        <h3 className="mt-7 border-b border-stone-300/50 pb-1.5 text-xs font-medium uppercase tracking-[0.08em] text-stone-500 [overflow-wrap:anywhere]">
+                                        <h3 className="mt-9 text-xs font-semibold uppercase tracking-[0.08em] text-ink-muted [overflow-wrap:anywhere]">
                                             {group.label}
                                         </h3>
                                     ) : null}
-                                    {view === 'grid' ? (
-                                        <div className="mt-4 grid grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                                    {view === 'grid' && !groupComposer ? (
+                                        <div className={`${group.label ? 'mt-4' : 'mt-[30px]'} ${SHELF_GRID}`}>
                                             {group.documents.map((doc) => (
                                                 <ScoreCard
                                                     key={`${group.label ?? 'all'}-${doc.id}`}
@@ -1194,7 +1202,9 @@ export const LibraryPage = () => {
                                             ) : null}
                                         </div>
                                     ) : (
-                                        <ul className={group.label ? '' : 'mt-4'}>
+                                        <ul
+                                            className={`border-b border-hairline ${group.label ? 'mt-3' : 'mt-[30px]'}`}
+                                        >
                                             {group.documents.map((doc) => (
                                                 <ScoreRow
                                                     key={`${group.label ?? 'all'}-${doc.id}`}
@@ -1305,40 +1315,42 @@ export const LibraryPage = () => {
     );
 };
 
-const FilterChip = ({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) => (
-    <button type="button" aria-pressed={active} onClick={onClick} className={chipClassName(active)}>
-        {children}
+const FilterChip = ({
+    active,
+    icon,
+    onClick,
+    children,
+}: {
+    active: boolean;
+    icon?: ReactNode;
+    onClick: () => void;
+    children: string;
+}) => (
+    <button
+        type="button"
+        aria-pressed={active}
+        onClick={onClick}
+        title={children}
+        className={chipClassName(active, 'max-w-full [&>svg]:shrink-0')}
+    >
+        {icon}
+        <span className="truncate">{children}</span>
     </button>
 );
 
-const SortToggle = ({ sort, onChange }: { sort: LibrarySort; onChange: (s: LibrarySort) => void }) => (
-    <div
-        role="group"
-        aria-label="Sort"
-        className="flex h-8 shrink-0 items-center rounded-lg border border-stone-200 p-0.5 text-xs"
-    >
-        {(
-            [
-                ['recent', 'Recent'],
-                ['title', 'A–Z'],
-            ] as const
-        ).map(([value, label]) => (
-            <button
-                key={value}
-                type="button"
-                aria-pressed={sort === value}
-                onClick={() => onChange(value)}
-                // On touch the hit area reaches past the 26px pill, up and down
-                // into the gaps around the toolbar row.
-                className={`relative h-full rounded-md px-2.5 font-medium transition-colors pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5 ${
-                    sort === value ? 'bg-accent-soft text-accent' : 'text-stone-600 hover:text-stone-800'
-                }`}
-            >
-                {label}
-            </button>
-        ))}
-    </div>
-);
+const SEARCH_FIELD_CLASS =
+    'landing-input h-[46px] w-full rounded-xl border-[1.5px] border-field-line bg-white pr-3.5 pl-[42px] text-base text-ink outline-none transition-colors placeholder:text-ink-muted';
+
+const SORT_OPTIONS = [
+    { value: 'recent', label: 'Recent' },
+    { value: 'title', label: 'A–Z' },
+] as const satisfies readonly SegmentedOption<LibrarySort>[];
+
+const TAG_LINK_CLASS =
+    'relative inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 px-1 text-[13px] font-medium whitespace-nowrap text-ink-muted underline underline-offset-[3px] transition-colors hover:text-ink pointer-coarse:hit-44 max-sm:pointer-coarse:min-w-11';
+
+const SHELF_GRID =
+    'grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-[repeat(auto-fill,minmax(190px,1fr))] sm:gap-x-7 sm:gap-y-9';
 
 /**
  * Last cell of the shelf. A <label> around a file input rather than a button,
@@ -1359,14 +1371,12 @@ const AddScoreTile = ({
     onUpload: (file: File) => Promise<void>;
 }) => (
     <label
-        className={`flex aspect-[1/1.414] cursor-pointer flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-stone-300 text-stone-500 transition-colors hover:border-accent hover:text-accent focus-within:border-accent focus-within:text-accent ${
+        className={`flex aspect-[1275/1650] cursor-pointer flex-col items-center justify-center gap-2 rounded-md border-[1.5px] border-dashed border-[#b8b2a4] text-sm font-medium text-ink-muted transition-colors hover:border-accent hover:text-accent focus-within:border-accent focus-within:text-accent ${
             uploading || quotaExhausted ? 'pointer-events-none opacity-60' : ''
         }`}
     >
-        <span aria-hidden="true" className="text-3xl font-light leading-none">
-            +
-        </span>
-        <span className="px-2 text-center text-xs font-medium">Add a score</span>
+        <PlusIcon size={20} aria-hidden="true" />
+        <span className="px-2 text-center">Add a score</span>
         <input
             type="file"
             accept={UPLOAD_ACCEPT}
@@ -1398,7 +1408,7 @@ interface ScoreRowProps {
 }
 
 /** The list view's row. Memoized like ScoreCard, for the same reason. */
-const ScoreRow = memo(
+export const ScoreRow = memo(
     ({ doc, index, stripComposer, assignedTags, isFavorite, isOwner, actions }: ScoreRowProps) => {
         const hasTags = assignedTags.length > 0;
         const visibleTags = assignedTags.slice(0, INLINE_TAG_LIMIT);
@@ -1411,19 +1421,19 @@ const ScoreRow = memo(
                 className={`library-list-item${entranceDelay === null ? ' library-card-settled' : ''}`}
                 style={entranceDelay === null ? undefined : { animationDelay: `${entranceDelay}ms` }}
             >
-                <div className="group relative flex items-center gap-0.5 border-b border-stone-300/50 transition-colors hover:border-accent/40 hover:bg-ink/[0.03]">
+                <div className="group relative flex items-center gap-0.5 border-t border-hairline px-1 transition-colors pointer-coarse:pr-2 hover:bg-ink/[0.03]">
                     {/*
                       Sibling of the text block, not a child of it: that block turns
                       into a column on phones, which would stack the thumbnail above
                       the title instead of beside it.
                     */}
                     <ScoreThumb docId={doc.id} contentRev={doc.content_rev ?? 0} thumbRev={doc.thumb_rev ?? null} />
-                    <div className="ml-3 flex min-w-0 flex-1 flex-col gap-1 py-2.5 sm:flex-row sm:items-center sm:gap-4 sm:py-3">
+                    <div className="ml-3 pointer-coarse:mr-1 flex min-w-0 flex-1 flex-col gap-1 py-2.5 sm:flex-row sm:items-center sm:gap-4 sm:py-3">
                         <div className="min-w-0 flex-1">
                             <div className="flex min-w-0 items-center gap-2">
                                 <Link
                                     to={`/doc/${doc.id}`}
-                                    className="min-w-0 font-medium text-stone-800 transition-colors line-clamp-2 group-hover:text-accent-hover sm:line-clamp-none sm:block sm:truncate after:absolute after:inset-0 after:content-['']"
+                                    className="min-w-0 text-[15px] font-semibold text-ink transition-colors line-clamp-2 group-hover:text-accent-hover sm:line-clamp-none sm:block sm:truncate after:absolute after:inset-0 after:content-['']"
                                 >
                                     {stripComposer ? displayTitleOf(doc.title) : doc.title}
                                 </Link>
@@ -1447,7 +1457,7 @@ const ScoreRow = memo(
                                             <button
                                                 type="button"
                                                 onClick={() => actions.filterTag(tag.id)}
-                                                className="relative max-w-[8rem] text-xs text-stone-500 transition-colors hover:text-stone-700 hover:underline pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2"
+                                                className="relative max-w-[8rem] text-xs text-ink-muted transition-colors hover:text-ink hover:underline pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2"
                                                 title={`Filter by ${tag.name}`}
                                             >
                                                 {/* Truncated inside, not on the button: its overflow
@@ -1465,7 +1475,7 @@ const ScoreRow = memo(
                                         <button
                                             type="button"
                                             onClick={onTags}
-                                            className="text-xs text-stone-400 transition-colors hover:text-stone-600"
+                                            className="text-xs text-ink-muted transition-colors hover:text-ink"
                                             aria-label={`Edit tags, ${overflow} more`}
                                         >
                                             +{overflow}
@@ -1474,7 +1484,7 @@ const ScoreRow = memo(
                                 </div>
                             ) : null}
                         </div>
-                        <span className="text-xs text-stone-500 sm:shrink-0">
+                        <span className="text-[13px] text-ink-muted tabular-nums sm:shrink-0">
                             {/* The reason, in words: a title tooltip never shows on touch. */}
                             {doc.archived_at ? (
                                 <span className="text-amber-700">Read-only: over plan limit · </span>
@@ -1485,9 +1495,9 @@ const ScoreRow = memo(
                     </div>
                     {/*
                       On touch the icons stay 32px (no sm: shrink) and each gets an
-                      invisible 40x44 hit area over itself and the gap to its right;
-                      the gaps widen just enough for that. Growing the buttons
-                      instead cost the title ~40px on phones.
+                      invisible 44x44 hit area centred on itself; the gaps widen
+                      just enough that neighbouring areas never overlap. Growing
+                      the buttons instead cost the title ~40px on phones.
                     */}
                     <button
                         type="button"
@@ -1495,7 +1505,7 @@ const ScoreRow = memo(
                         aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
                         title={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
                         onClick={() => actions.toggleFavorite(doc, !isFavorite)}
-                        className={`relative grid place-items-center rounded-lg p-2 transition-colors hover:bg-ink/5 sm:p-1.5 sm:pointer-coarse:p-2 pointer-coarse:before:absolute pointer-coarse:before:left-0 pointer-coarse:before:-right-2 pointer-coarse:before:-inset-y-1.5 ${
+                        className={`relative grid place-items-center rounded-lg p-2 transition-colors hover:bg-ink/5 sm:p-1.5 sm:pointer-coarse:p-2 pointer-coarse:mr-2.5 pointer-coarse:hit-44 ${
                             isFavorite ? 'text-amber-500' : 'text-stone-300 hover:text-stone-500'
                         }`}
                     >
@@ -1506,7 +1516,7 @@ const ScoreRow = memo(
                         aria-label={hasTags ? 'Edit tags' : 'Add tags'}
                         title={hasTags ? 'Edit tags' : 'Add tags'}
                         onClick={onTags}
-                        className={`relative grid place-items-center rounded-lg p-2 transition-colors hover:bg-ink/5 sm:p-1.5 sm:pointer-coarse:p-2 pointer-coarse:mx-1.5 pointer-coarse:before:absolute pointer-coarse:before:left-0 pointer-coarse:before:-right-2 pointer-coarse:before:-inset-y-1.5 ${
+                        className={`relative grid place-items-center rounded-lg p-2 transition-colors hover:bg-ink/5 sm:p-1.5 sm:pointer-coarse:p-2 pointer-coarse:mr-2.5 pointer-coarse:hit-44 ${
                             hasTags ? 'text-accent' : 'text-stone-300 hover:text-stone-500'
                         }`}
                     >
@@ -1585,7 +1595,7 @@ const RenameDialog = ({
                     Cancel
                 </Button>
                 <Button size="sm" onClick={() => void submit()} disabled={busy}>
-                    {busy ? 'Saving…' : 'Save changes'}
+                    <SwapLabel labels={{ idle: 'Save changes', busy: 'Saving…' }} active={busy ? 'busy' : 'idle'} />
                 </Button>
             </div>
         </Dialog>
@@ -1609,10 +1619,13 @@ const UploadButton = ({
         )}
     >
         <UploadIcon size={16} />
-        {uploading ? 'Uploading…' : 'Upload score'}
+        <SwapLabel labels={{ idle: 'Upload score', busy: 'Uploading…' }} active={uploading ? 'busy' : 'idle'} />
         <input
             type="file"
             accept={UPLOAD_ACCEPT}
+            // Named outright: the wrapping label carries the inactive caption
+            // too (aria-hidden), which a plain text match would read as one.
+            aria-label={uploading ? 'Uploading…' : 'Upload score'}
             className="hidden"
             disabled={uploading || quotaExhausted}
             onChange={(e) => {
@@ -1680,20 +1693,20 @@ const LIBRARY_UNAVAILABLE_COPY: Record<LoadFailure, { title: string; body: strin
 };
 
 /** The list could not be loaded and this device holds no copy of it. */
-const LibraryUnavailable = ({ reason, onRetry }: { reason: LoadFailure; onRetry: () => void }) => (
-    <EmptyState
-        className="library-empty mt-8 md:mt-16"
-        title={LIBRARY_UNAVAILABLE_COPY[reason].title}
-        body={LIBRARY_UNAVAILABLE_COPY[reason].body}
-    >
-        <Button size="sm" variant="secondary" onClick={onRetry}>
-            Try again
-        </Button>
-        <LocalOpenControl label="Or open a PDF locally without uploading" subtle />
-    </EmptyState>
+export const LibraryUnavailable = ({ reason, onRetry }: { reason: LoadFailure; onRetry: () => void }) => (
+    <div className={EMPTY_PANEL}>
+        <EmptyState title={LIBRARY_UNAVAILABLE_COPY[reason].title} body={LIBRARY_UNAVAILABLE_COPY[reason].body}>
+            <Button size="sm" variant="secondary" onClick={onRetry}>
+                Try again
+            </Button>
+            <LocalOpenControl label="Or open a PDF locally without uploading" page />
+        </EmptyState>
+    </div>
 );
 
-const EmptyLibrary = ({
+const EMPTY_PANEL = 'library-empty mt-8 rounded-2xl border border-panel-line px-6 py-12 md:py-16';
+
+export const EmptyLibrary = ({
     uploading,
     quotaExhausted,
     uploadPct,
@@ -1706,20 +1719,23 @@ const EmptyLibrary = ({
     uploadFading: boolean;
     onUpload: (file: File) => Promise<void>;
 }) => (
-    <EmptyState
-        className="library-empty mt-8 md:mt-16"
-        title="No scores yet"
-        body="Find a score or upload a PDF or photo to start annotating."
-    >
-        <div className="flex flex-wrap items-center justify-center gap-3">
-            <Link to="/search" className={buttonClassName('primary', 'sm')}>
-                Find a score
-            </Link>
-            <UploadButton uploading={uploading} quotaExhausted={quotaExhausted} onUpload={onUpload} />
-        </div>
-        {uploading && uploadPct !== null ? (
-            <ProgressBar value={uploadPct} label="Uploading score" done={uploadFading} className="w-full max-w-xs" />
-        ) : null}
-        <LocalOpenControl label="Or open a PDF locally without uploading" subtle />
-    </EmptyState>
+    <div className={EMPTY_PANEL}>
+        <EmptyState title="No scores yet" body="Find a score or upload a PDF or photo to start annotating.">
+            <div className="flex flex-wrap items-center justify-center gap-3">
+                <Link to="/search" className={buttonClassName('primary', 'sm')}>
+                    Find a score
+                </Link>
+                <UploadButton uploading={uploading} quotaExhausted={quotaExhausted} onUpload={onUpload} />
+            </div>
+            {uploading && uploadPct !== null ? (
+                <ProgressBar
+                    value={uploadPct}
+                    label="Uploading score"
+                    done={uploadFading}
+                    className="w-full max-w-xs"
+                />
+            ) : null}
+            <LocalOpenControl label="Or open a PDF locally without uploading" page />
+        </EmptyState>
+    </div>
 );

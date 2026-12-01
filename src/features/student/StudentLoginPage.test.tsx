@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -81,6 +81,17 @@ describe('StudentLoginPage', () => {
         expect(screen.getByRole('link', { name: 'I am a teacher' })).toHaveAttribute('href', '/login');
         // A student account exists because a teacher made it; there is nothing to register.
         expect(screen.queryByRole('link', { name: /Create one/ })).not.toBeInTheDocument();
+    });
+
+    it('sets the lines under the form left-aligned at 15px and the submit at 52px', () => {
+        renderLogin();
+        for (const name of [/setup code/, /Forgot your password/, 'I am a teacher']) {
+            const line = screen.getByRole('link', { name }).closest('p');
+            expect(line).toHaveClass('text-left', 'text-[15px]');
+            expect(line).not.toHaveClass('text-center');
+        }
+        expect(screen.getByRole('button', { name: 'Open my music' })).toHaveClass('min-h-13');
+        expect(screen.getByText(/Sign in with a username/)).toHaveClass('text-left', 'text-[15px]', 'text-ink-muted');
     });
 
     it('sends the identifier exactly as typed and opens the assignments', async () => {
@@ -210,7 +221,10 @@ describe('StudentLoginPage', () => {
         await user.type(screen.getByLabelText('Password'), 'hunter2hunter2');
         await user.click(screen.getByRole('button', { name: 'Open my music' }));
 
-        expect(screen.getByRole('button', { name: 'Opening…' })).toBeDisabled();
+        const opening = screen.getByRole('button', { name: 'Opening…' });
+        expect(opening).toBeDisabled();
+        // Swapped in place (ui/SwapLabel): the idle label stays, hidden, holding the width.
+        expect(within(opening).getByText('Open my music')).toHaveAttribute('aria-hidden', 'true');
         expect(screen.getByLabelText('Username or email')).toBeDisabled();
         expect(screen.getByLabelText('Password')).toBeDisabled();
     });
@@ -232,6 +246,17 @@ describe('StudentLoginPage', () => {
 
         renderLogin({ signedOutByTeacher: true, keptChanges: 0 });
         expect(screen.getByRole('status')).not.toHaveTextContent('kept on this device');
+    });
+
+    it('sets the kept-changes and deleted-account notices in the same amber panel as the student home', () => {
+        renderLogin({ signedOutByTeacher: true, keptChanges: 3 });
+        expect(screen.getByRole('status')).toHaveClass('rounded-xl', 'bg-amber-100', 'text-due');
+        expect(screen.getByRole('status')).not.toHaveClass('text-amber-800');
+        cleanup();
+
+        renderLogin({ signedOutByTeacher: true, accountDeleted: true, discardedChanges: 2 });
+        expect(screen.getByRole('status')).toHaveClass('rounded-xl', 'bg-amber-100', 'text-due');
+        expect(screen.getByRole('status')).not.toHaveClass('text-amber-800');
     });
 
     it('keeps saying where the kept changes are after a sign-in fails, beside the reason it failed', async () => {
@@ -294,9 +319,13 @@ describe('StudentLoginPage with Turnstile on', () => {
     });
 
     it('asks for the check last, after the fields, and sends nothing without it', async () => {
-        withTurnstile();
+        const rendered = withTurnstile();
         const user = userEvent.setup();
         renderLogin();
+        // Cloudflare decided this visitor gets a challenge, so there is one on
+        // screen to point at.
+        await waitFor(() => expect(rendered).toHaveLength(1));
+        act(() => rendered[0]!['before-interactive-callback']!());
 
         // A child who left a field empty hears about the field first.
         await user.click(screen.getByRole('button', { name: 'Open my music' }));
@@ -306,7 +335,7 @@ describe('StudentLoginPage with Turnstile on', () => {
         await user.type(screen.getByLabelText('Password'), 'hunter2hunter2');
         await user.click(screen.getByRole('button', { name: 'Open my music' }));
 
-        expect(screen.getByRole('status')).toHaveTextContent('Finish the “I’m human” check');
+        expect(await screen.findByText(/Finish the “I’m human” check/)).toBeInTheDocument();
         expect(loginStudent).not.toHaveBeenCalled();
     });
 

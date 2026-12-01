@@ -17,6 +17,7 @@
 }
 
 @theme {
+    --animate-loading-pulse: loading-pulse 2s ease-in-out infinite;
     --font-display: 'Bodoni Moda Variable', ui-serif, Georgia, 'Times New Roman', serif;
     --font-sans: 'Instrument Sans Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 
@@ -34,6 +35,32 @@
     --color-accent-soft: rgb(67 56 202 / 0.1);
     --color-scrim: rgb(28 25 23 / 0.45);
 
+    --color-ink-soft: #44403c;
+    --color-hairline: #e3dfd3;
+    --color-panel-line: #d9d4c6;
+    --color-field-line: #cfc9bb;
+    --color-button-line: #bdb6a6;
+    --color-trough: #e4dfd2;
+    --color-accent-tint: #e9e8fb;
+    --color-on-ink-muted: #d6d3d1;
+    --color-on-ink-faint: #a8a29e;
+    --color-desk: #ebe8df;
+    --color-destructive: #b91c1c;
+    --color-due: #854d0e;
+    --color-done: #166534;
+    --color-teacher-red: #dc2626;
+
+    /* The landing page's ink bands (features/marketing/landing.css). The
+       accent is too dark on ink, so the filled button there is indigo-600;
+       handwriting on ink is yellow, on paper the danger red. */
+    --font-hand: 'Caveat', 'Bradley Hand', cursive;
+    --color-ink-cta: #4f46e5;
+    --color-ink-rule: #818cf8;
+    --color-ink-hand: #facc15;
+    --color-highlighter: #fde047;
+    --color-tick: #15803d;
+    --color-tick-on-ink: #4ade80;
+
     /* Motion. One strong ease-out for anything entering or responding (UI
        motion should start fast and settle), a drawer curve for sheets, and
        short durations: a press is felt, not watched. */
@@ -47,6 +74,8 @@
        exits are quicker than entrances. */
     --duration-ui: 180ms;
     --duration-exit: 150ms;
+    /* An opacity-only arrival or colour change: a cover, a status dot. */
+    --duration-fade: 200ms;
 }
 
 /*
@@ -60,6 +89,19 @@
         &:hover {
             @slot;
         }
+    }
+}
+
+/*
+ * touch-ui: touch-sized controls on a coarse primary pointer, and inside a
+ * [data-touch-ui] surface once a finger has been seen on a fine-pointer device.
+ */
+@custom-variant touch-ui {
+    @media (pointer: coarse) {
+        @slot;
+    }
+    &:where([data-touch-ui] *) {
+        @slot;
     }
 }
 
@@ -121,6 +163,20 @@
     padding-right: max(1.5rem, var(--safe-right));
 }
 
+.safe-split-pane {
+    padding-top: max(2.25rem, var(--safe-top));
+    padding-bottom: max(2rem, var(--safe-bottom));
+    padding-left: max(1.5rem, var(--safe-left));
+    padding-right: max(1.5rem, var(--safe-right));
+}
+
+@media (min-width: 64rem) {
+    .safe-split-pane {
+        padding-left: max(3.5rem, var(--safe-left));
+        padding-right: 3.5rem;
+    }
+}
+
 html,
 body,
 #root {
@@ -139,7 +195,7 @@ body {
 @layer base {
     /* Visible keyboard focus everywhere by default; utilities may still override. */
     :where(:focus-visible) {
-        outline: 2px solid var(--color-accent);
+        outline: 2px solid var(--focus-ring, var(--color-accent));
         outline-offset: 2px;
     }
 
@@ -160,6 +216,10 @@ body {
 
     :where(a[href]) {
         touch-action: manipulation;
+    }
+
+    :where(input[type='checkbox'], input[type='radio']) {
+        accent-color: var(--color-accent);
     }
 }
 
@@ -197,6 +257,12 @@ body {
     }
 }
 
+/* Dialogs sit on paper, where stock stone-500 text is 4.4:1; this shade keeps
+   their small grey text at WCAG AA, on hovered rows too (statusColorContrast.test.ts). */
+.dialog-paper {
+    --color-stone-500: #6b635d;
+}
+
 /* Annotation surfaces manage their own gestures. */
 .ink-surface {
     touch-action: none;
@@ -205,11 +271,6 @@ body {
     -webkit-touch-callout: none;
 }
 
-/*
- * Paper wash + engraved five-line staves — for sparse surfaces only
- * (marketing, auth, join, 404). Dense app surfaces use .paper-page, where
- * the staves would fight the content.
- */
 .landing-page {
     background-color: var(--color-paper);
     background-image:
@@ -240,12 +301,8 @@ body {
         );
 }
 
-/* Quiet paper for dense app surfaces: the wash without the staves. */
 .paper-page {
     background-color: var(--color-paper);
-    background-image:
-        radial-gradient(ellipse 90% 55% at 50% -10%, rgb(255 255 255 / 0.75), transparent 60%),
-        linear-gradient(180deg, transparent 0%, var(--color-paper-deep) 100%);
 }
 
 .landing-hero {
@@ -270,6 +327,10 @@ body {
     color: var(--color-ink);
     /* Didone displays want near-neutral tracking; the old serif ran -0.03em. */
     letter-spacing: -0.01em;
+}
+
+.display-opsz {
+    font-variation-settings: 'opsz' 10;
 }
 
 .landing-rule {
@@ -347,6 +408,20 @@ body {
 
 :where(.is-inview) .hero-chip {
     animation: hero-chip-in 0.35s var(--ease-out) var(--d, 0s) forwards;
+}
+
+.score-ink-still .hero-ink {
+    stroke-dashoffset: 0;
+    animation: none;
+}
+
+.score-ink-still .ink-write {
+    transform: none;
+    animation: none;
+}
+
+.score-ink-pending .font-hand {
+    visibility: hidden;
 }
 
 @keyframes hero-draw {
@@ -451,6 +526,18 @@ body {
 }
 
 /*
+ * Unlayered on purpose: Tailwind 4 puts its utilities in `@layer utilities`,
+ * and this has to outrank the margin utilities on whatever follows the head.
+ * Two levels down too: Account and Search wrap their first content, and a
+ * nested top margin collapses through the wrapper into the head's gap.
+ */
+.page-head + *,
+.page-head + * > :first-child,
+.page-head + * > :first-child > :first-child {
+    margin-top: 0;
+}
+
+/*
  * Upload progress hugging the bottom edge of the top bar. The shared
  * ProgressBar is a standalone pill (h-1.5, rounded, grey track); pinned to a
  * hairline border it has to read as part of that border instead, so the track
@@ -478,7 +565,7 @@ body {
 }
 
 .shell-upload:has(:focus-visible) {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--focus-ring, var(--color-accent));
     outline-offset: 2px;
 }
 
@@ -488,7 +575,7 @@ body {
  * glow. Class+pseudo beats the utility, so keyboard focus gets a real ring.
  */
 .landing-input:focus-visible {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--focus-ring, var(--color-accent));
     outline-offset: 1px;
 }
 
@@ -501,7 +588,7 @@ body {
 }
 
 .label-focus-ring:has(:focus-visible) {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--focus-ring, var(--color-accent));
     outline-offset: 2px;
 }
 
@@ -509,6 +596,16 @@ body {
    Linear: a loop that eases in and out reads as stalling at each end. */
 .progress-indeterminate {
     animation: progress-sweep 1.2s linear infinite;
+}
+
+@keyframes loading-pulse {
+    50% {
+        color: var(--color-ink-muted);
+    }
+    0%,
+    100% {
+        color: var(--color-ink);
+    }
 }
 
 @keyframes progress-breathe {
@@ -530,14 +627,14 @@ body {
 }
 
 /*
- * How much of the viewport the sticky top bar owns: one 4rem row, plus a
- * second row for the nav strip below sm. Anything inside the shell that sticks
- * to the top of the page has to start below it, or it parks itself out of
- * sight behind the bar — the offset belongs to the bar, so it is published
- * from here rather than hard-coded into each surface.
+ * How much of the viewport the sticky top bar owns: one row, since below sm
+ * the nav is the tab bar at the bottom edge instead. Anything
+ * inside the shell that sticks to the top of the page has to start below it,
+ * or it parks itself out of sight behind the bar — the offset belongs to the
+ * bar, so it is published from here rather than hard-coded into each surface.
  */
 .library-shell {
-    --shell-bar-height: calc(6.0625rem + var(--safe-top));
+    --shell-bar-height: calc(3.875rem + var(--safe-top));
 }
 
 @media (min-width: 40rem) {
@@ -616,9 +713,6 @@ body {
 @media (hover: hover) and (pointer: fine) {
     .library-card:hover .library-card-cover {
         transform: translateY(-2px);
-        box-shadow:
-            0 4px 6px -1px rgb(28 25 23 / 0.1),
-            0 2px 4px -2px rgb(28 25 23 / 0.08);
     }
 }
 
@@ -651,7 +745,29 @@ body {
     padding-bottom: 0.25rem;
     background: color-mix(in srgb, var(--color-paper) 88%, transparent);
     backdrop-filter: blur(6px);
-    border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 8%, transparent);
+}
+
+@media (max-width: 39.99rem) {
+    :root {
+        --shell-tabs-height: calc(61px + var(--safe-bottom));
+    }
+
+    html:has(.shell-tabs) {
+        scroll-padding-bottom: var(--shell-tabs-height);
+    }
+
+    .shell-tabs {
+        height: var(--shell-tabs-height);
+    }
+
+    .shell-content {
+        padding-bottom: calc(2rem + var(--shell-tabs-height));
+    }
+
+    .shell-content .imslp-action-footer {
+        bottom: var(--shell-tabs-height);
+        padding-bottom: 0.75rem;
+    }
 }
 
 /* Edition picker's Add and legal line. Below sm an open edition list runs
@@ -746,7 +862,7 @@ body {
 
     /* Shelf: no entrance stagger, and the cover stays flat on hover. The
        :hover selector is repeated so this matches the lift's specificity and
-       wins on source order; the shadow still changes, which is not motion. */
+       wins on source order. */
     .library-card {
         animation: none;
     }
@@ -773,13 +889,12 @@ body {
 
 /*
  * Translucent, blurred chrome reads as mush to anyone who asked the system for
- * less transparency or more contrast: it goes opaque. .chrome-paper sits on the
- * paper wash, .chrome-glass on white.
+ * less transparency or more contrast: it goes opaque. The IMSLP bars sit on
+ * the paper wash, .chrome-glass on white.
  */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
     .imslp-search-sticky,
-    .imslp-action-footer,
-    .chrome-paper {
+    .imslp-action-footer {
         -webkit-backdrop-filter: none;
         backdrop-filter: none;
         background-color: var(--color-paper);
@@ -792,16 +907,57 @@ body {
     }
 }
 
+/* Chrome that is always ink. The accent is under 3:1 on ink, so focus rings use the ink rule. */
+.chrome-ink {
+    --focus-ring: var(--color-ink-rule);
+}
+
+/*
+ * The top bar is ink. The accent is under 3:1 on ink, so focus rings and the
+ * progress fill use the wordmark's ink rule instead. Below sm the nav inside
+ * it is the paper tab bar, which takes the accent back.
+ */
+.shell-bar {
+    --focus-ring: var(--color-ink-rule);
+    background-color: var(--color-ink);
+    color: var(--color-paper);
+}
+
+.shell-bar .shell-progress {
+    background-color: var(--color-ink);
+    border-radius: 0;
+}
+
+.shell-bar .shell-progress > div {
+    background-color: var(--color-ink-rule);
+}
+
+@media (max-width: 39.99rem) {
+    .shell-tabs {
+        --focus-ring: var(--color-accent);
+    }
+}
+
+@media (max-width: 39.99rem) {
+    :root:has(.shell-bar[data-route='library']) {
+        --toast-top: calc(var(--safe-top) + max(3.5rem, 0.625rem + 44px));
+    }
+
+    :root:has(.shell-bar[data-route='library']) [data-sonner-toaster][data-y-position='top'] {
+        clip-path: inset(0 -100vmax -100vmax);
+    }
+}
+
 /*
  * Toasts keep Sonner's own motion (ui/AppToaster). Under reduced motion Sonner
  * drops every transition, so a toast would pop in and out: keep the fade, drop
  * the travel. Transforms (which also lay the stack out) land at once, opacity
- * eases over 200ms. More specific than Sonner's own `transition: none
+ * eases over --duration-fade. More specific than Sonner's own `transition: none
  * !important`, so it wins.
  */
 @media (prefers-reduced-motion: reduce) {
     [data-sonner-toaster] [data-sonner-toast] {
-        transition: opacity 200ms ease !important;
+        transition: opacity var(--duration-fade) ease !important;
     }
 }
 
@@ -860,7 +1016,7 @@ body {
  */
 .cover-fade {
     opacity: 0;
-    transition: opacity 200ms var(--ease-out);
+    transition: opacity var(--duration-fade) var(--ease-out);
 }
 
 .cover-fade[data-loaded] {

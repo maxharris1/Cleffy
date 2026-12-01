@@ -30,7 +30,12 @@ describe('Button', () => {
     });
 
     it('exposes class strings for link- and label-shaped CTAs', () => {
-        expect(buttonClassName('primary')).toContain('landing-cta');
+        expect(buttonClassName('primary')).toContain('bg-accent');
         expect(buttonClassName('ghost', 'sm')).toContain('text-sm');
+    });
+
+    it('has a 52px lg size with a 16px label for the split sign-in pages', () => {
+        render(<Button size="lg">Log in</Button>);
+        expect(screen.getByRole('button', { name: 'Log in' })).toHaveClass('min-h-13', 'text-base');
     });
 });

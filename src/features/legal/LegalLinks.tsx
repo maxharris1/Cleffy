@@ -12,14 +12,29 @@ interface LegalLinksProps {
      * pricing dialog, a half-filled sign-up form.
      */
     newTab?: boolean;
+    tone?: 'paper' | 'ink';
 }
 
-// Same touch hit area as linkClassName: ~44px tall on coarse pointers, text unmoved.
-const LINK =
-    'relative transition-colors hover:text-accent hover:underline underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3.5';
+const LINK_BASE =
+    'relative transition-colors underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-3.5';
+
+// On ink the accent is under 3:1, so hover goes to paper instead.
+const TONE = {
+    paper: {
+        line: 'gap-x-3 gap-y-1 text-xs text-stone-500 pointer-coarse:gap-x-5',
+        link: `${LINK_BASE} pointer-coarse:after:inset-x-[min(-4px,calc(50%-22px))] hover:text-accent hover:underline`,
+        separator: '·',
+    },
+    ink: {
+        line: 'text-[13px] leading-[1.9] text-on-ink-faint',
+        link: `${LINK_BASE} pointer-coarse:after:inset-x-[min(-3px,calc(50%-22px))] underline hover:text-paper`,
+        separator: ' · ',
+    },
+} as const;
 
 const FOOTER_LINKS = [
     { to: '/privacy', label: 'Privacy' },
+    { to: '/children-privacy', label: 'Children’s privacy' },
     { to: '/terms', label: 'Terms' },
     { to: '/refunds', label: 'Refunds' },
     { to: '/copyright', label: 'Copyright' },
@@ -27,25 +42,35 @@ const FOOTER_LINKS = [
     { to: '/report', label: 'Report content' },
 ] as const;
 
-/** The quiet "Privacy · Terms · Refunds · Copyright · Report content" line used in footers. */
-export const LegalLinks = ({ className = '', withContact = false, newTab = false }: LegalLinksProps) => {
+/** The quiet "Privacy · Children’s privacy · Terms · Refunds · Copyright · Report content" line used in footers. */
+export const LegalLinks = ({
+    className = '',
+    withContact = false,
+    newTab = false,
+    tone = 'paper',
+}: LegalLinksProps) => {
+    const { line, link, separator } = TONE[tone];
     const target = newTab ? { target: '_blank', rel: 'noopener noreferrer' } : {};
     return (
-        <p
-            className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs pointer-coarse:gap-x-5 pointer-coarse:gap-y-3 text-stone-500 ${className}`}
-        >
+        <p className={`flex flex-wrap items-center pointer-coarse:gap-y-7 ${line} ${className}`}>
             {FOOTER_LINKS.map(({ to, label }, index) => (
                 <Fragment key={to}>
-                    {index > 0 ? <span aria-hidden="true">·</span> : null}
-                    <Link to={to} className={LINK} {...target}>
+                    {index > 0 ? (
+                        <span aria-hidden="true" className="whitespace-pre">
+                            {separator}
+                        </span>
+                    ) : null}
+                    <Link to={to} className={link} {...target}>
                         {label}
                     </Link>
                 </Fragment>
             ))}
             {withContact ? (
                 <>
-                    <span aria-hidden="true">·</span>
-                    <a href={`mailto:${LEGAL_ENTITY.contactEmail}`} className={LINK}>
+                    <span aria-hidden="true" className="whitespace-pre">
+                        {separator}
+                    </span>
+                    <a href={`mailto:${LEGAL_ENTITY.contactEmail}`} className={link}>
                         {LEGAL_ENTITY.contactEmail}
                     </a>
                 </>

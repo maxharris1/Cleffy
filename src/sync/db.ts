@@ -1,4 +1,4 @@
-import Dexie, { type Table } from 'dexie';
+import Dexie, { type DexieOptions, type Table } from 'dexie';
 
 import type { RecognizedRegion } from '@/features/fingering/model';
 import type { LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
@@ -93,6 +93,12 @@ export interface CachedPdf {
      * re-download. Plain field, not indexed — no Dexie version bump needed.
      */
     contentRev?: number;
+    /**
+     * documents.storage_path the bytes were read from. A copy moves off its
+     * original's PDF when that PDF is replaced, so bytes read from another
+     * path are not the copy's, whatever their revision.
+     */
+    storagePath?: string;
     /** Last-known archive state — archived scores are read-only (billing, M6). */
     archivedAt?: string | null;
     /**
@@ -230,8 +236,9 @@ export class ScribblerDb extends Dexie {
     rosterCache!: Table<CachedRoster, string>;
     assignmentsCache!: Table<CachedAssignments, string>;
 
-    constructor(name = 'scribbler') {
-        super(name);
+    /** `options` carries Dexie's IndexedDB factory: the link viewer's database lives in memory. */
+    constructor(name = 'scribbler', options?: Pick<DexieOptions, 'indexedDB' | 'IDBKeyRange'>) {
+        super(name, options);
         this.version(1).stores({
             annotations: 'id, docId, [docId+page], [docId+seq]',
             ops: '++opId, docId',

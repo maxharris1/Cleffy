@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto';
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -23,7 +22,7 @@ import { FakeResend } from './fakeResend';
  * store; this is what holds that store to it.
  *
  * Needs the local stack (`npm run cloud:up`), so the root `npm run test` skips
- * it unless both are set. CI's supabase-local job boots that stack and runs it
+ * it unless both are set. CI boots that stack and runs it
  * with CLEFFY_REQUIRE_LOCAL_DB=1, which turns a missing setting into a failure
  * rather than a silent skip:
  *
@@ -36,7 +35,7 @@ import { FakeResend } from './fakeResend';
 
 const URL = process.env.CLEFFY_LOCAL_SUPABASE_URL ?? '';
 const SERVICE_KEY = process.env.CLEFFY_LOCAL_SERVICE_ROLE_KEY ?? '';
-/** Set by CI's supabase-local job: there, a stack that is not configured fails the run. */
+/** Set in CI: there, a stack that is not configured fails the run. */
 const REQUIRED = process.env.CLEFFY_REQUIRE_LOCAL_DB === '1';
 const HOUR = 60 * 60_000;
 
@@ -151,7 +150,11 @@ describe.skipIf(!REQUIRED && (!URL || !SERVICE_KEY))('the cancel link against th
     /** A subscriber, and their cancel-link request written down as billing-cancel does. */
     const subscriber = async () => {
         const email = `lc-${randomUUID().slice(0, 8)}@cancel-link-store.test`;
-        const created = await db.auth.admin.createUser({ email, email_confirm: true });
+        const created = await db.auth.admin.createUser({
+            email,
+            email_confirm: true,
+            user_metadata: { age_gate: { country: 'US', min_age: 13, source: 'self', v: 1 } },
+        });
         if (created.error || !created.data.user) {
             throw new Error(`create user: ${created.error?.message ?? 'no user'}`);
         }

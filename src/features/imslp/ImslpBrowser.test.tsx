@@ -27,6 +27,7 @@ import {
 import { moonlightFilenames, moonlightWorkDetail } from '../../../tests/imslp/moonlightEditions';
 import { groupPopularByComposer, POPULAR_WORKS, popularWorkTags } from '@/features/imslp/popularWorks';
 import { buildSearchFilters, hasActiveFilters, labelsForCategories } from '@/features/imslp/searchFacets';
+import { effectiveBox, expectOwnTouchTargets, useViewport } from '@/test/touchLayout';
 
 /**
  * Node defines a `localStorage` global whose getter returns undefined unless
@@ -480,6 +481,7 @@ describe('search facets', () => {
 
 describe('ImslpBrowser', () => {
     beforeEach(() => {
+        window.localStorage.clear();
         vi.stubEnv('VITE_SUPABASE_URL', 'https://example.supabase.co');
         vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'test-anon-key');
     });
@@ -488,7 +490,9 @@ describe('ImslpBrowser', () => {
         const { cleanup } = await import('@testing-library/react');
         cleanup();
         vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
         vi.restoreAllMocks();
+        performance.clearMarks();
     });
 
     const renderBrowser = async (props: Partial<ImslpBrowserProps> = {}, initialEntry = '/search') => {
@@ -500,6 +504,29 @@ describe('ImslpBrowser', () => {
             </MemoryRouter>,
         );
     };
+
+    const facetRows = async () => {
+        const { screen } = await import('@testing-library/react');
+        await renderBrowser();
+        screen.getByRole('button', { name: 'Instrument' }).click();
+        const piano = await screen.findByRole('button', { name: 'Piano' });
+        return [screen.getByRole('group', { name: 'Filter by' }), piano.closest('[role="group"]') as HTMLElement];
+    };
+
+    it('gives every facet chip its own unclipped 44px target on a coarse phone', async () => {
+        useViewport({ width: 390, coarse: true });
+        for (const row of await facetRows()) expectOwnTouchTargets(row);
+    });
+
+    it('keeps the facet rows compact on desktop', async () => {
+        useViewport({ width: 1024, coarse: false });
+        for (const row of await facetRows()) {
+            expect(effectiveBox(row)).toMatchObject({ paddingTop: 0, paddingBottom: 0 });
+            for (const chip of row.querySelectorAll('button')) {
+                expect(effectiveBox(chip)).toMatchObject({ height: 34, minWidth: 0 });
+            }
+        }
+    });
 
     it('starts piano-scoped with the curated list and no network call', async () => {
         const { screen } = await import('@testing-library/react');
@@ -755,7 +782,7 @@ describe('ImslpBrowser', () => {
     /** The card above the toggle: the edition Add will import. */
     const editionCard = async () => {
         const { screen } = await import('@testing-library/react');
-        return screen.getByRole('button', { name: /^Choose a different edition/ }).closest('.rounded-xl')!
+        return screen.getByRole('button', { name: /^Choose a different edition/ }).closest('.rounded-2xl')!
             .firstElementChild as HTMLElement;
     };
 
@@ -934,6 +961,33 @@ describe('ImslpBrowser', () => {
         const recommendedRow = within(list).getByText('Recommended').closest('li');
         expect(recommendedRow).toHaveTextContent('clean-scan');
         expect(within(recommendedRow!).getByRole('radio')).toBeChecked();
+    });
+
+    it('marks the work opening and loaded, then one Add click however many land', async () => {
+        const { screen, fireEvent } = await import('@testing-library/react');
+        const api = await import('@/features/imslp/imslpApi');
+        const { perfReport } = await import('@/lib/perf');
+        const work: ImslpWorkDetail = {
+            title: 'Nocturnes, Op.9 (Chopin, Frédéric)',
+            composer: 'Chopin, Frédéric',
+            imslpUrl: 'https://imslp.org/wiki/Nocturnes',
+            editions: [edition('a.pdf')],
+        };
+        vi.spyOn(api, 'fetchImslpWork').mockResolvedValue(work);
+        const onImportImslp = vi.fn().mockImplementation(() => new Promise(() => {}));
+
+        await renderBrowser({ onImportImslp }, `/search?work=${encodeURIComponent(work.title)}`);
+        await waitForWork();
+        const add = screen.getByRole('button', { name: 'Add to my library' });
+        fireEvent.click(add);
+        fireEvent.click(add);
+
+        expect(onImportImslp).toHaveBeenCalledTimes(1);
+        expect(perfReport().map((row) => row.mark)).toEqual([
+            'imslp-work-click',
+            'imslp-work-ready',
+            'imslp-add-click',
+        ]);
     });
 
     it('freezes the rows while a download is in flight and ignores a second click in the same tick', async () => {
@@ -1814,10 +1868,6 @@ describe('ImslpBrowser', () => {
     });
 
     describe('card view', () => {
-        beforeEach(() => {
-            window.localStorage.removeItem('cleffy:imslp-view');
-        });
-
         it('defaults to rows, with the view toggle in the sticky header', async () => {
             const { screen } = await import('@testing-library/react');
 
@@ -1826,6 +1876,21 @@ describe('ImslpBrowser', () => {
             expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true');
             expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'false');
             expect(screen.getByText('Moonlight Sonata').closest('ul')?.className ?? '').not.toContain('grid-cols');
+        });
+
+        it('pins the search and view toggle, while the facet dimensions scroll with their values', async () => {
+            const { screen } = await import('@testing-library/react');
+            const userEvent = (await import('@testing-library/user-event')).default;
+
+            await renderBrowser();
+            await userEvent.click(screen.getByRole('button', { name: 'Instrument' }));
+
+            const stickyOf = (el: HTMLElement) => el.closest('.imslp-search-sticky');
+            const sticky = stickyOf(screen.getByRole('search'));
+            expect(sticky).not.toBeNull();
+            expect(stickyOf(screen.getByRole('button', { name: 'Grid view' }))).toBe(sticky);
+            expect(stickyOf(screen.getByRole('group', { name: 'Filter by' }))).toBeNull();
+            expect(stickyOf(screen.getByRole('group', { name: 'instrument values' }))).toBeNull();
         });
 
         it('switches Popular to cards with real tags, and remembers the choice', async () => {

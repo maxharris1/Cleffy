@@ -20,6 +20,7 @@ import {
     MIN_SCALE,
     NO_OBSCURED,
     PAGE_GAP,
+    SM_BREAKPOINT,
     bitmapBudgetFactor,
     clampScroll,
     computeDocumentLayout,
@@ -31,6 +32,7 @@ import {
     pageTopView,
     pageTurnView,
     reanchorView,
+    rowTopScrollY,
     turnFromPageIndex,
     viewportToPagePoint,
     visiblePageRange,
@@ -39,7 +41,7 @@ import {
     type ObscuredEdges,
     type PageColumns,
 } from '@/features/viewer/geometry';
-import { installSnapshotRetry } from '@/features/viewer/history/snapshotService';
+import { useBottomDockHeight } from '@/features/viewer/bottomDock';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
 import { HandwritingController } from '@/features/viewer/ink/handwriting/handwritingController';
@@ -64,20 +66,12 @@ import {
 } from '@/features/viewer/stand/standMode';
 import { StandOverlay } from '@/features/viewer/stand/StandOverlay';
 import { Toolbar } from '@/features/viewer/toolbar/Toolbar';
+import { useViewerBackend, type ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
 import { features } from '@/lib/features';
 import { prefersReducedMotion } from '@/lib/motion';
-import { getSupabase } from '@/lib/supabase';
 import { peerColor } from '@/lib/colors';
 import { AnnotationStore, settleEdit } from '@/sync/annotationStore';
-import { getDb } from '@/sync/db';
-import { DocRealtimeChannel, fetchRealtimeTopicEpoch } from '@/sync/realtimeChannel';
-import {
-    createSupabaseAnnotationsApi,
-    SyncEngine,
-    type SyncHold,
-    type SyncRejection,
-    type SyncStatus,
-} from '@/sync/syncEngine';
+import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
 import type { PresencePeer, ScoreAnalysisBroadcast } from '@/sync/wire';
 import { useViewerStore } from '@/state/store';
 import { clampTextNote, isTextPayload, type ViewState } from '@/types/models';
@@ -120,18 +114,16 @@ const wrapperTransform = (view: ViewState, renderScale: number): string =>
 /** Default text-note size as a fraction of page width. */
 const DEFAULT_TEXT_SIZE = 0.018;
 
-/** Tailwind's `sm` breakpoint (px): below it the viewer uses its phone layout. */
-const SM_BREAKPOINT = 640;
-
 /**
- * Phones: the strip (px) the pager and zoom row cover at the top of the
- * viewport (top-2 + one 44px control + 4px), kept clear of page 1 the way a
- * toolbar docked at the top is.
+ * Phones: the strip (px) the pager and zoom row cover above the bottom
+ * toolbar (0.5rem + one 44px control + 4px), so the top of the viewport is
+ * left to page 1.
  */
 const PHONE_CONTROLS_STRIP = 56;
+const controlsStripFor = (width: number) => (width > 0 && width < SM_BREAKPOINT ? PHONE_CONTROLS_STRIP : 0);
 
 /** Larger screens: the strip (px) the pager and zoom row cover above the bottom safe area. */
-const FLOATING_CONTROLS_STRIP = 60;
+const FLOATING_CONTROLS_STRIP = 66;
 
 /**
  * A tap in the left/right margin strip of the viewport turns the page (the
@@ -157,12 +149,13 @@ const pageTurnDirection = (e: KeyboardEvent): -1 | 1 | null => {
         case 'ArrowUp':
         case 'PageUp':
             return e.shiftKey ? null : -1;
-        case ' ':
-            return e.shiftKey ? -1 : 1;
         default:
             return null;
     }
 };
+
+const spaceTurnDirection = (e: KeyboardEvent): -1 | 1 | null =>
+    e.key !== ' ' || e.ctrlKey || e.metaKey || e.altKey ? null : e.shiftKey ? -1 : 1;
 
 /** A horizontal drag this far (px), and mostly sideways, turns the page in stand mode. */
 const STAND_SWIPE_PX = 60;
@@ -216,6 +209,8 @@ export interface PdfViewportProps {
         userId: string;
         name: string;
         isAnonymous: boolean;
+        /** 'link': a signed-out view-link visitor (counted by the owner's dialog). */
+        via?: 'link';
         canWrite: boolean;
         /** Only the document owner may fire the metered text-note transcribe. */
         isOwner?: boolean;
@@ -248,6 +243,7 @@ export const PdfViewport = ({
     sync,
 }: PdfViewportProps) => {
     const { doc, pageSizes, status, error } = usePdf();
+    const backend = useViewerBackend();
     /**
      * React's copy of the view: settled, not live. Pan, pinch, wheel and the
      * follow glide write the store every frame; the subscription below puts
@@ -302,7 +298,7 @@ export const PdfViewport = ({
     // the first paint (see the setAuthor effect below).
     const author = authorId !== undefined ? authorId : (sync?.userId ?? null);
     const [annotationStore] = useState(() => {
-        const store = new AnnotationStore(getDb(), docId);
+        const store = new AnnotationStore(backend.db, docId);
         store.setAuthor(author);
         return store;
     });
@@ -318,6 +314,11 @@ export const PdfViewport = ({
     const viewportSizeRef = useRef(viewportSize);
     const obscuredRef = useRef(obscured);
     const readOnlyRef = useRef(effectiveReadOnly);
+    const spaceRef = useRef<{ held: boolean; turnOnRelease: -1 | 1 | null; panGesture: boolean }>({
+        held: false,
+        turnOnRelease: null,
+        panGesture: false,
+    });
     const renderScaleRef = useRef(renderScale);
     const playbackRef = useRef(playback);
     const textIntentRef = useRef(textIntent);
@@ -361,20 +362,32 @@ export const PdfViewport = ({
     // the document and reports (child effects first) in the same commit as the
     // first fit, which must already see it. Syncing it from state in the effect
     // above would put the stale value back before the fit reads it.
-    // Phones add the pager/zoom strip to the top edge (see PHONE_CONTROLS_STRIP),
-    // and any notices floating over the score extend it (noticeInset).
+    // Phones add the pager/zoom strip to the bottom edge (see PHONE_CONTROLS_STRIP),
+    // above the toolbar or, without one, above the safe area the strip sits on,
+    // and above any bottom dock that raises it (useBottomDockHeight);
+    // any notices floating over the score extend the top edge (noticeInset).
     const toolbarEdgesRef = useRef<ObscuredEdges>(NO_OBSCURED);
     const controlsStripRef = useRef(0);
+    const safeBottomProbeRef = useRef<HTMLDivElement | null>(null);
+    const safeBottomRef = useRef(0);
     const noticeInsetRef = useRef(noticeInset);
-    const applyObscured = useCallback(() => {
+    const bottomDock = useBottomDockHeight();
+    const bottomDockRef = useRef(bottomDock);
+    const obscuredWithStrip = useCallback((strip: number): ObscuredEdges => {
         const toolbar = toolbarEdgesRef.current;
-        const edges = {
-            top: Math.max(toolbar.top, controlsStripRef.current, noticeInsetRef.current),
-            bottom: toolbar.bottom,
+        return {
+            top: Math.max(toolbar.top, noticeInsetRef.current),
+            bottom:
+                strip > 0
+                    ? Math.max(toolbar.bottom, safeBottomRef.current) + bottomDockRef.current + strip
+                    : toolbar.bottom,
         };
+    }, []);
+    const applyObscured = useCallback(() => {
+        const edges = obscuredWithStrip(controlsStripRef.current);
         obscuredRef.current = edges;
         setObscured((prev) => (prev.top === edges.top && prev.bottom === edges.bottom ? prev : edges));
-    }, []);
+    }, [obscuredWithStrip]);
     const reportObscured = useCallback(
         (edges: ObscuredEdges) => {
             toolbarEdgesRef.current = edges;
@@ -384,11 +397,12 @@ export const PdfViewport = ({
     );
     const gestureRef = useRef<GestureController | null>(null);
     /**
-     * How far above the top bound a pan may keep the view while the bound
-     * tightened under it (a notice went away mid-gesture): never further out
-     * than it already was, so nothing jumps under the finger. Null otherwise.
+     * How far past a bound (top or bottom) a pan may keep the view while the
+     * bound tightened under it (a notice or dock went away mid-gesture): never
+     * further out than it already was, so nothing jumps under the finger.
+     * Null otherwise.
      */
-    const slackTopRef = useRef<number | null>(null);
+    const slackRef = useRef<number | null>(null);
     /**
      * A settle into the bounds that a pointer on the score held off (or cut
      * short), in either direction: it resumes once the last pointer lifts.
@@ -411,7 +425,7 @@ export const PdfViewport = ({
         cancelSettleGlide();
         if (standModeRef.current) {
             // Stand mode places its page whole and centred, outside these bounds.
-            slackTopRef.current = null;
+            slackRef.current = null;
             settlePendingRef.current = false;
             return;
         }
@@ -422,17 +436,17 @@ export const PdfViewport = ({
         const { view: from, setView } = useViewerStore.getState();
         const target = clampScroll(from, layoutRef.current, width, height, obscuredRef.current);
         if (Math.abs(target.scrollY - from.scrollY) < 0.5 && Math.abs(target.scrollX - from.scrollX) < 0.5) {
-            slackTopRef.current = null;
+            slackRef.current = null;
             settlePendingRef.current = false;
             return;
         }
         if (gestureRef.current?.pointerActive) {
             // Settles once the last pointer lifts (below).
-            slackTopRef.current ??= from.scrollY;
+            slackRef.current ??= from.scrollY;
             settlePendingRef.current = true;
             return;
         }
-        slackTopRef.current = null;
+        slackRef.current = null;
         settlePendingRef.current = false;
         if (prefersReducedMotion()) {
             setView(target);
@@ -469,7 +483,7 @@ export const PdfViewport = ({
         // it is — a stroke must not start on a page gliding under the pen, nor
         // a pan's first move snap the rest of the way — and leaves what is left
         // to settle once the last pointer lifts (below), whichever way it was
-        // going; above the top bound, as slack too. Ahead of the gesture
+        // going; past a bound, as slack too. Ahead of the gesture
         // controller, so the slack is in place for its first move.
         const onPointerDown = (e: PointerEvent) => {
             if (e.target instanceof Element && e.target.closest('[data-ui-overlay]')) {
@@ -487,13 +501,13 @@ export const PdfViewport = ({
             if (Math.abs(v.scrollY - bound.scrollY) >= 0.5 || Math.abs(v.scrollX - bound.scrollX) >= 0.5) {
                 settlePendingRef.current = true;
             }
-            if (v.scrollY < bound.scrollY - 0.5) {
-                slackTopRef.current ??= v.scrollY;
+            if (Math.abs(v.scrollY - bound.scrollY) >= 0.5) {
+                slackRef.current ??= v.scrollY;
             }
         };
         // After the controller has seen the pointer go (it listens on the score).
         const onPointerEnd = () => {
-            if (settlePendingRef.current || slackTopRef.current !== null) {
+            if (settlePendingRef.current || slackRef.current !== null) {
                 settleIntoBounds();
             }
         };
@@ -515,6 +529,11 @@ export const PdfViewport = ({
         applyObscured();
         settleIntoBounds();
     }, [noticeInset, applyObscured, settleIntoBounds]);
+    useLayoutEffect(() => {
+        bottomDockRef.current = bottomDock;
+        applyObscured();
+        settleIntoBounds();
+    }, [bottomDock, applyObscured, settleIntoBounds]);
 
     // Playhead overlay elements (inside the transformed wrapper) + controller.
     // These live in state, not refs: the overlay divs only exist once the PDF
@@ -545,6 +564,7 @@ export const PdfViewport = ({
     const syncUserId = sync?.userId;
     const syncName = sync?.name;
     const syncIsAnonymous = sync?.isAnonymous ?? false;
+    const syncVia = sync?.via;
     const syncCanWrite = sync?.canWrite ?? false;
     const syncOnStatus = sync?.onStatus;
     const syncOnRejected = sync?.onRejected;
@@ -553,7 +573,7 @@ export const PdfViewport = ({
     const syncOnDocReplaced = sync?.onDocReplaced;
     const syncOnScoreAnalysis = sync?.onScoreAnalysis;
     const syncOnMembershipChanged = sync?.onMembershipChanged;
-    const channelRef = useRef<DocRealtimeChannel | null>(null);
+    const channelRef = useRef<ViewerSyncHandle | null>(null);
 
     // Changes queued here are this account's: every engine uploads only those
     // (PendingOp.userId), and the store draws no other account's queued marks
@@ -575,16 +595,27 @@ export const PdfViewport = ({
             const height = el.clientHeight;
             // Before the size reaches state, so the first fit already sees it.
             // Stand mode hides the pager and zoom row.
-            controlsStripRef.current =
-                width > 0 && width < SM_BREAKPOINT && !standModeRef.current ? PHONE_CONTROLS_STRIP : 0;
+            controlsStripRef.current = standModeRef.current ? 0 : controlsStripFor(width);
+            const safeBottom = safeBottomProbeRef.current?.offsetHeight ?? 0;
+            const safeBottomChanged = safeBottom !== safeBottomRef.current;
+            safeBottomRef.current = safeBottom;
             applyObscured();
+            // A resize in the same delivery clamps against the new size (below);
+            // settling now would clamp against the old one first.
+            const sized = viewportSizeRef.current;
+            if (safeBottomChanged && sized.width === width && sized.height === height) {
+                settleIntoBounds();
+            }
             setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
         };
         const observer = new ResizeObserver(measure);
         observer.observe(el);
+        if (safeBottomProbeRef.current) {
+            observer.observe(safeBottomProbeRef.current);
+        }
         measure();
         return () => observer.disconnect();
-    }, [applyObscured]);
+    }, [applyObscured, settleIntoBounds]);
 
     // Fit the widest page to the viewport width once the document is ready.
     useEffect(() => {
@@ -598,7 +629,7 @@ export const PdfViewport = ({
         // Start with the top of page 1 below a toolbar docked at the top.
         const edges = obscuredRef.current;
         const fitted = clampScroll(
-            { scale, scrollX: 0, scrollY: -edges.top },
+            { scale, scrollX: 0, scrollY: rowTopScrollY(PAGE_GAP, scale, viewportSize.width, edges) },
             layout,
             viewportSize.width,
             viewportSize.height,
@@ -635,14 +666,19 @@ export const PdfViewport = ({
             // page that was being read starts the view, as a layout switch
             // does, at the same multiple of fit-width.
             const prevLayout = computeDocumentLayout(pageSizes, prevColumns, spreadCover);
-            const focused = focusedPageIndex(v, prev.height, prevLayout.layouts, obscuredRef.current);
+            const prevEdges = obscuredWithStrip(controlsStripFor(prev.width));
+            const focused = focusedPageIndex(v, prev.height, prevLayout.layouts, prevEdges, prev.width);
             const relative = v.scale / fitPageWidthScale(prevLayout, prev.width);
             const scale = Math.min(
                 MAX_SCALE,
                 Math.max(MIN_SCALE, fitPageWidthScale(layout, viewportSize.width) * relative),
             );
             const top = layout.layouts[focused]?.top ?? PAGE_GAP;
-            next = { scale, scrollX: 0, scrollY: (top - PAGE_GAP) * scale - obscuredRef.current.top };
+            next = {
+                scale,
+                scrollX: 0,
+                scrollY: rowTopScrollY(top, scale, viewportSize.width, obscuredRef.current),
+            };
         } else {
             const ratio = fitPageWidthScale(layout, viewportSize.width) / fitPageWidthScale(layout, prev.width);
             const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * ratio));
@@ -657,7 +693,7 @@ export const PdfViewport = ({
         next = clampScroll(next, layout, viewportSize.width, viewportSize.height, obscuredRef.current);
         setView(next);
         setRenderScale(next.scale);
-    }, [viewportSize, layout, pageColumns, pageSizes, spreadCover, standMode]);
+    }, [viewportSize, layout, pageColumns, pageSizes, spreadCover, standMode, obscuredWithStrip]);
 
     // Entering stand mode starts on the page being read; leaving it comes
     // back to the page it was showing. Before paint, and before the refs
@@ -668,13 +704,13 @@ export const PdfViewport = ({
             const v = useViewerStore.getState().view;
             const before = layoutRef.current;
             const size = viewportSizeRef.current;
-            const page = focusedPageIndex(v, size.height, before.layouts, obscuredRef.current);
+            const page = focusedPageIndex(v, size.height, before.layouts, obscuredRef.current, size.width);
             standEntryRef.current = { view: v, page, relative: v.scale / fitPageWidthScale(before, size.width), size };
             standReturnRef.current = null;
             // Nothing else moves the view while stand mode has it: a settle
             // under way stops here (a follow glide, on its next frame).
             cancelSettleGlide();
-            slackTopRef.current = null;
+            slackRef.current = null;
             settlePendingRef.current = false;
             standPageRef.current = page;
             setStandPage(page);
@@ -687,13 +723,16 @@ export const PdfViewport = ({
             }
             return;
         }
+        // A resize while it was on (the safe area, say) measured no strip.
+        controlsStripRef.current = controlsStripFor(containerRef.current?.clientWidth ?? 0);
+        applyObscured();
         const entry = standEntryRef.current;
         if (entry) {
             standEntryRef.current = null;
             standReturnRef.current = { page: standPageRef.current, entry };
             setStandMenu((m) => ({ ...m, open: false }));
         }
-    }, [standMode, cancelSettleGlide]);
+    }, [standMode, cancelSettleGlide, applyObscured]);
 
     // Stand mode: the page or spread, whole and centred, at every size full
     // screen passes through. Then, once it ends, that page back at the top of the
@@ -816,7 +855,7 @@ export const PdfViewport = ({
         standReturnRef.current = null;
         const { view: v, setView } = useViewerStore.getState();
         const { width, height } = viewportSizeRef.current;
-        const current = turnFromPageIndex(v, height, layoutRef.current.layouts, obscuredRef.current);
+        const current = turnFromPageIndex(v, height, layoutRef.current.layouts, obscuredRef.current, width);
         const next = pageTurnView(v, layoutRef.current, current, direction, width, height, obscuredRef.current);
         if (!next) {
             return;
@@ -835,7 +874,7 @@ export const PdfViewport = ({
         const { view: v, setView, setPageColumns, setSpreadCover } = useViewerStore.getState();
         const { width, height } = viewportSize;
         const nextLayout = computeDocumentLayout(pageSizes, columns, coverPage);
-        const focused = focusedPageIndex(v, height, layout.layouts, obscured);
+        const focused = focusedPageIndex(v, height, layout.layouts, obscured, width);
         const scale = fitPageWidthScale(nextLayout, width);
         const top = nextLayout.layouts[focused]?.top ?? PAGE_GAP;
         fittedViewportRef.current = viewportSize;
@@ -844,7 +883,7 @@ export const PdfViewport = ({
         setSpreadCover(coverPage);
         setView(
             clampScroll(
-                { scale, scrollX: 0, scrollY: (top - PAGE_GAP) * scale - obscured.top },
+                { scale, scrollX: 0, scrollY: rowTopScrollY(top, scale, width, obscured) },
                 nextLayout,
                 width,
                 height,
@@ -937,6 +976,7 @@ export const PdfViewport = ({
             store: annotationStore,
             registry,
             isReadOnly: () => readOnlyRef.current,
+            panKeyHeld: () => spaceRef.current.held && !standModeRef.current,
             getView: () => useViewerStore.getState().view,
             getLayout: () => layoutRef.current,
             toLocal,
@@ -967,14 +1007,19 @@ export const PdfViewport = ({
                 viewportSizeRef.current.height,
                 obscuredRef.current,
             );
-            const slack = slackTopRef.current;
-            if (slack === null || v.scrollY >= clamped.scrollY) {
+            const slack = slackRef.current;
+            if (slack === null) {
                 return clamped;
             }
-            // Above a top bound that tightened mid-gesture: free to move back
-            // in, never further out. The rest settles when the gesture ends.
-            const scrollY = Math.max(slack, v.scrollY);
-            slackTopRef.current = scrollY;
+            const past = Math.sign(v.scrollY - clamped.scrollY);
+            if (past === 0 || past !== Math.sign(slack - clamped.scrollY)) {
+                slackRef.current = null;
+                return clamped;
+            }
+            // Past a bound that tightened mid-gesture: free to move back in,
+            // never further out. The rest settles when the gesture ends.
+            const scrollY = past < 0 ? Math.max(slack, v.scrollY) : Math.min(slack, v.scrollY);
+            slackRef.current = scrollY;
             return { ...clamped, scrollY };
         };
 
@@ -996,6 +1041,7 @@ export const PdfViewport = ({
                     return;
                 }
                 playheadControllerRef.current?.notifyUserGesture();
+                slackRef.current = null;
                 const { view: v, setView } = useViewerStore.getState();
                 setView(clamp(zoomAt(v, v.scale * factor, cx, cy)));
             },
@@ -1031,6 +1077,9 @@ export const PdfViewport = ({
                     }
                     return;
                 }
+                if (spaceRef.current.panGesture) {
+                    return;
+                }
                 // A tap in the margin strip turns the page, whatever the tool:
                 // only pointers the ink layer declined get here.
                 const strip = edgeTapStripPx(viewportSizeRef.current.width);
@@ -1042,14 +1091,14 @@ export const PdfViewport = ({
                     turnPage(1);
                     return;
                 }
-                // Tap a measure to seek there — with the pan tool (or as a
+                // Tap a measure to seek there — with no tool in hand (or as a
                 // read-only viewer, whose taps can't mean anything else).
                 const feature = playbackRef.current;
                 if (!feature?.score) {
                     return;
                 }
                 const state = useViewerStore.getState();
-                if (!readOnlyRef.current && state.tool !== 'pan') {
+                if (!readOnlyRef.current && state.tool !== null) {
                     return;
                 }
                 const point = viewportToPagePoint(state.view, layoutRef.current.layouts, x, y);
@@ -1086,71 +1135,37 @@ export const PdfViewport = ({
 
         // Cloud documents additionally get the sync engine + realtime channel,
         // wired to the same store and ink controller (plan §realtime).
-        let engine: SyncEngine | null = null;
-        let channel: DocRealtimeChannel | null = null;
+        let connection: ViewerSyncHandle | null = null;
         if (syncUserId && syncName !== undefined) {
-            engine = new SyncEngine({
-                db: getDb(),
+            connection = backend.connect({
+                docId,
                 store: annotationStore,
-                api: createSupabaseAnnotationsApi(getSupabase()),
-                docId,
-                getUserId: () => syncUserId,
-                onStatus: syncOnStatus,
-                onRejected: syncOnRejected,
-                onHeld: syncOnHeld,
-            });
-            channel = new DocRealtimeChannel({
-                supabase: getSupabase(),
-                docId,
+                ink,
                 self: {
                     userId: syncUserId,
                     name: syncName,
                     color: peerColor(syncUserId),
                     page: 0,
                     isAnonymous: syncIsAnonymous,
+                    ...(syncVia ? { via: syncVia } : {}),
                 },
-                onRemoteInk: (msg) => ink.applyRemoteInk(msg),
-                onDbChange: (row) => {
-                    void engine?.applyServerRow(row);
-                    ink.remoteInkCommitted(row.id);
+                canWrite: syncCanWrite,
+                callbacks: {
+                    onStatus: syncOnStatus,
+                    onRejected: syncOnRejected,
+                    onHeld: syncOnHeld,
+                    onPeers: syncOnPeers,
+                    onDocReplaced: syncOnDocReplaced,
+                    onScoreAnalysis: syncOnScoreAnalysis,
+                    onMembershipChanged: syncOnMembershipChanged,
                 },
-                onPeers: (peers) => syncOnPeers?.(peers),
-                onReconnect: () => {
-                    ink.clearRemoteInk();
-                    // Committed rows may have gone unheard meanwhile (a drop, or
-                    // a takedown moving the score's topics): live rows must not
-                    // move the watermark past them before this pull lands.
-                    engine?.noteGap();
-                    void engine?.sync();
-                    installSnapshotRetry();
-                    // A role change made while the connection was down sent
-                    // its broadcast to nobody.
-                    syncOnMembershipChanged?.();
-                },
-                onResync: () => {
-                    engine?.noteGap();
-                    void engine?.sync();
-                },
-                onDocReplaced: (contentRev) => syncOnDocReplaced?.(contentRev),
-                onScoreAnalysis: (msg) => syncOnScoreAnalysis?.(msg),
-                onMembershipChanged: () => syncOnMembershipChanged?.(),
-                fetchTopicEpoch: () => fetchRealtimeTopicEpoch(getSupabase(), docId),
             });
-            if (syncCanWrite) {
-                ink.setLivePublisher(channel.publisher);
-            }
-            engine.start();
-            channel.start();
-            // Lesson-history snapshots whose upload failed earlier (offline,
-            // a closed tab) go up now, and again whenever the browser is back online.
-            installSnapshotRetry();
-            channelRef.current = channel;
+            channelRef.current = connection;
         }
 
         return () => {
             channelRef.current = null;
-            channel?.stop();
-            engine?.stop();
+            connection?.stop();
             gestureRef.current = null;
             controller.destroy();
             ink.destroy();
@@ -1167,7 +1182,9 @@ export const PdfViewport = ({
         syncUserId,
         syncName,
         syncIsAnonymous,
+        syncVia,
         syncCanWrite,
+        backend,
         syncOnStatus,
         syncOnRejected,
         syncOnHeld,
@@ -1214,10 +1231,12 @@ export const PdfViewport = ({
             channelRef.current?.setPage(Math.max(0, range.start));
             useViewerStore
                 .getState()
-                .setFocusedPageIndex(focusedPageIndex(view, viewportSize.height, layout.layouts, obscured));
+                .setFocusedPageIndex(
+                    focusedPageIndex(view, viewportSize.height, layout.layouts, obscured, viewportSize.width),
+                );
         }, 400);
         return () => clearTimeout(timer);
-    }, [view, viewportSize.height, layout, obscured]);
+    }, [view, viewportSize.height, viewportSize.width, layout, obscured]);
 
     // Keyboard: page turns (any role — pedals send these keys) and undo/redo.
     // None while a dialog is open, wherever its keys land: a page turned or a
@@ -1248,6 +1267,12 @@ export const PdfViewport = ({
             if (keyTargetsControl(e.target)) {
                 return;
             }
+            const spaceTurn = spaceTurnDirection(e);
+            if (spaceTurn !== null) {
+                e.preventDefault();
+                spaceRef.current.turnOnRelease = spaceTurn;
+                return;
+            }
             const direction = pageTurnDirection(e);
             if (direction !== null) {
                 e.preventDefault();
@@ -1266,8 +1291,48 @@ export const PdfViewport = ({
                 settleEdit(annotationStore.redoLast());
             }
         };
+        const onSpaceDownBeforeTextNote = (e: KeyboardEvent) => {
+            if (e.key === ' ' && !e.repeat) {
+                const panGesture = spaceRef.current.panGesture && gestureRef.current?.pointerActive === true;
+                spaceRef.current = { held: true, turnOnRelease: null, panGesture };
+            }
+        };
+        const onKeyUp = (e: KeyboardEvent) => {
+            if (e.key !== ' ') {
+                return;
+            }
+            const { turnOnRelease, panGesture } = spaceRef.current;
+            spaceRef.current = { held: false, turnOnRelease: null, panGesture };
+            if (turnOnRelease !== null && !panGesture && !isDialogOpen()) {
+                turnPage(turnOnRelease);
+            }
+        };
+        const onBlur = () => {
+            spaceRef.current = { held: false, turnOnRelease: null, panGesture: false };
+        };
+        const onScorePointerDown = (e: PointerEvent) => {
+            if (e.target instanceof Element && e.target.closest('[data-ui-overlay]')) {
+                return;
+            }
+            const { held } = spaceRef.current;
+            const touchJoiningActiveGesture = !held && gestureRef.current?.pointerActive;
+            if (!touchJoiningActiveGesture) {
+                spaceRef.current.panGesture = held;
+            }
+        };
+        const container = containerRef.current;
+        window.addEventListener('keydown', onSpaceDownBeforeTextNote, true);
         window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
+        window.addEventListener('keyup', onKeyUp);
+        window.addEventListener('blur', onBlur);
+        container?.addEventListener('pointerdown', onScorePointerDown, true);
+        return () => {
+            window.removeEventListener('keydown', onSpaceDownBeforeTextNote, true);
+            window.removeEventListener('keydown', onKeyDown);
+            window.removeEventListener('keyup', onKeyUp);
+            window.removeEventListener('blur', onBlur);
+            container?.removeEventListener('pointerdown', onScorePointerDown, true);
+        };
     }, [annotationStore, turnPage, standTurn]);
 
     const commitText = (text: string, at?: { nx: number; ny: number }) => {
@@ -1394,8 +1459,13 @@ export const PdfViewport = ({
         <div
             ref={containerRef}
             data-stand-mode={standMode || undefined}
-            className="ink-surface relative h-full overflow-clip bg-stone-200 data-stand-mode:fixed data-stand-mode:inset-x-0 data-stand-mode:top-0 data-stand-mode:z-[60] data-stand-mode:h-dvh"
+            className="ink-surface relative h-full overflow-clip bg-desk data-stand-mode:fixed data-stand-mode:inset-x-0 data-stand-mode:top-0 data-stand-mode:z-[60] data-stand-mode:h-dvh"
         >
+            <div
+                ref={safeBottomProbeRef}
+                aria-hidden
+                className="invisible absolute bottom-0 h-[var(--safe-bottom)] w-0"
+            />
             {status === 'loading' ? (
                 <div className="flex h-full items-center justify-center">
                     <LoadingText>Loading score…</LoadingText>
@@ -1438,15 +1508,14 @@ export const PdfViewport = ({
                     {overlayMode === 'history' && !standMode ? (
                         <div
                             data-ui-overlay
-                            // Phones: below the pager/zoom strip (PHONE_CONTROLS_STRIP), not over it.
-                            className="pointer-events-none absolute inset-x-0 top-14 z-20 flex justify-center sm:top-3"
+                            className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center sm:top-3"
                         >
-                            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm text-amber-950 shadow">
+                            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-panel-line bg-paper px-3 py-1.5 text-sm text-ink shadow">
                                 <span>Viewing day starting point</span>
                                 <button
                                     type="button"
                                     onClick={() => annotationStore.setHistoryOverlay(null)}
-                                    className="rounded-full bg-amber-800 px-2.5 py-0.5 text-xs font-medium text-white hover:bg-amber-700"
+                                    className="rounded-full bg-ink px-2.5 py-0.5 text-xs font-medium text-paper hover:bg-ink-soft"
                                 >
                                     Back to current
                                 </button>
@@ -1555,7 +1624,7 @@ const ReadOnlyFingeringToggle = () => {
                 type="button"
                 aria-pressed={active}
                 title={active ? 'Stop selecting' : 'Fingering — drag over a chord or phrase'}
-                onClick={() => useViewerStore.getState().setTool(active ? 'pan' : 'fingering')}
+                onClick={() => useViewerStore.getState().setTool(active ? null : 'fingering')}
                 className={`chrome-glass pointer-events-auto flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg ${
                     active
                         ? 'border-accent bg-accent-soft text-accent'
@@ -1597,16 +1666,16 @@ const Pager = ({
     onTurn: (direction: -1 | 1) => void;
 }) => {
     const view = useViewerStore((s) => s.view);
-    const pageIndex = focusedPageIndex(view, viewportSize.height, layout.layouts, obscured);
+    const pageIndex = focusedPageIndex(view, viewportSize.height, layout.layouts, obscured, viewportSize.width);
     const pageCount = layout.layouts.length;
     // Turns step from the row at the top (see turnPage), not the labelled one.
-    const turnFrom = turnFromPageIndex(view, viewportSize.height, layout.layouts, obscured);
+    const turnFrom = turnFromPageIndex(view, viewportSize.height, layout.layouts, obscured, viewportSize.width);
     const canTurn = (direction: -1 | 1) =>
         pageTurnView(view, layout, turnFrom, direction, viewportSize.width, viewportSize.height, obscured) !== null;
     return (
         <div
             data-ui-overlay
-            className="absolute left-[max(0.5rem,var(--safe-left))] top-2 z-10 flex items-center gap-1 tabular-nums sm:bottom-[calc(1rem+var(--safe-bottom))] sm:left-[max(1rem,var(--safe-left))] sm:top-auto"
+            className="absolute bottom-[calc(var(--toolbar-bottom-clearance,var(--safe-bottom))+var(--viewer-bottom-dock,0px)+0.5rem)] left-[max(0.5rem,var(--safe-left))] z-10 flex items-center gap-1 tabular-nums sm:bottom-[calc(1.25rem+var(--safe-bottom))] sm:left-[max(1.25rem,var(--safe-left))] sm:gap-2"
         >
             <button
                 type="button"
@@ -1617,7 +1686,7 @@ const Pager = ({
             >
                 <ChevronLeftIcon size={20} />
             </button>
-            <span className="rounded-full border border-stone-200 bg-white/95 px-2.5 py-1 text-xs font-medium tabular-nums text-stone-600 shadow-sm">
+            <span className="inline-flex h-[34px] items-center rounded-full bg-white px-3 text-[13px] font-semibold tabular-nums text-ink shadow-[0_0_0_1px_rgba(28,25,23,0.08)]">
                 p. {Math.min(pageIndex + 1, pageCount)} / {pageCount}
             </span>
             <button
@@ -1635,7 +1704,7 @@ const Pager = ({
 
 /* Pager and zoom keys: a press dips the key (scale .97) as well as greying it. */
 const roundControlClassName =
-    'flex h-11 w-11 items-center justify-center rounded-full bg-white text-stone-700 shadow-md transition-[scale] duration-(--duration-press) ease-out active:scale-[0.97] active:bg-stone-100';
+    'flex h-11 w-11 items-center justify-center rounded-full bg-white text-ink-soft shadow-[0_0_0_1px_rgba(28,25,23,0.08),0_10px_22px_-12px_rgba(28,25,23,0.45)] transition-[scale] duration-(--duration-press) ease-out active:scale-[0.97] active:bg-stone-100 sm:h-[46px] sm:w-[46px]';
 
 const pagerButtonClassName = `${roundControlClassName} disabled:opacity-40 disabled:active:scale-100 disabled:active:bg-white`;
 
@@ -1656,12 +1725,11 @@ const ZoomControls = ({
     return (
         <div
             data-ui-overlay
-            // Phones: a row at the top-right, beside the pager, clear of the
-            // bottom toolbar; page 1 starts below the strip they share
-            // (PHONE_CONTROLS_STRIP). Larger screens: a column at the
+            // Phones: a row at the bottom-right, beside the pager, above the
+            // bottom toolbar (PHONE_CONTROLS_STRIP). Larger screens: a column at the
             // bottom-right — a row again on short landscape screens, where the
             // column would climb under the toolbar.
-            className="absolute right-[max(0.5rem,var(--safe-right))] top-2 flex flex-row items-center gap-2 sm:bottom-[calc(1rem+var(--safe-bottom))] sm:right-[max(1rem,var(--safe-right))] sm:top-auto sm:flex-col sm:items-end sm:[@media(max-height:500px)]:flex-row sm:[@media(max-height:500px)]:items-center"
+            className="absolute bottom-[calc(var(--toolbar-bottom-clearance,var(--safe-bottom))+var(--viewer-bottom-dock,0px)+0.5rem)] right-[max(0.5rem,var(--safe-right))] flex flex-row items-center gap-2 sm:bottom-[calc(1.25rem+var(--safe-bottom))] sm:right-[max(1.25rem,var(--safe-right))] sm:flex-col sm:items-end sm:[@media(max-height:500px)]:flex-row sm:[@media(max-height:500px)]:items-center"
         >
             {pageColumns !== null ? (
                 <PageLayoutMenu

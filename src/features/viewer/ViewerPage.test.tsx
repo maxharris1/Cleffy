@@ -1,13 +1,18 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import { PDFDocument } from 'pdf-lib';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as DocumentsService from '@/features/library/documentsService';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
+import type * as Supabase from '@/lib/supabase';
+import { perfReport } from '@/lib/perf';
 import { AnnotationStore } from '@/sync/annotationStore';
-import { ScribblerDb } from '@/sync/db';
+import { getDb, ScribblerDb } from '@/sync/db';
 import { holdOps, resetInkRecoveryForTests } from '@/sync/inkRecovery';
+import type { PresencePeer } from '@/sync/wire';
 import type { DocumentRow } from '@/types/database';
 
 const fetchDocument = vi.fn();
@@ -53,6 +58,12 @@ const signOutDeletedAccount = vi.fn();
 const fetchSignInStillValid = vi.fn();
 const fetchAccountDeleted = vi.fn();
 
+const supabase = vi.hoisted(() => ({ client: null as unknown }));
+vi.mock('@/lib/supabase', async (importOriginal) => {
+    const actual = await importOriginal<typeof Supabase>();
+    return { ...actual, getSupabase: () => supabase.client ?? actual.getSupabase() };
+});
+
 vi.mock('@/features/auth/session', () => ({
     useSession: () => ({ session: SESSION, loading: false, lastEvent: null }),
     isRegisteredSession: () => true,
@@ -68,7 +79,9 @@ vi.mock('@/features/student/studentApi', () => ({
 }));
 
 /** The sync wiring the viewer last handed the viewport, for driving realtime callbacks. */
-const viewportSync: { current: { onMembershipChanged?: () => void } | undefined } = { current: undefined };
+const viewportSync: {
+    current: { onMembershipChanged?: () => void; onPeers?: (peers: PresencePeer[]) => void } | undefined;
+} = { current: undefined };
 
 /** What the viewer last handed the PDF provider: the source, and the stream callbacks. */
 const pdfProps = vi.hoisted(() => ({
@@ -134,15 +147,28 @@ vi.mock('@/features/viewer/PdfViewport', () => ({
 }));
 
 vi.mock('@/features/viewer/ViewerHeader', () => ({
-    ViewerHeader: ({ title, children }: { title: string; children: ReactNode }) => (
+    ViewerHeader: ({ title, children, primary }: { title: string; children: ReactNode; primary?: ReactNode }) => (
         <header>
             <h1>{title}</h1>
             {children}
+            {primary}
         </header>
     ),
 }));
 
-vi.mock('@/features/viewer/presence/PresenceBar', () => ({ PresenceBar: () => null }));
+vi.mock('@/features/viewer/presence/PresenceBar', () => ({
+    PresenceBar: ({ peers, selfUserId }: { peers: PresencePeer[]; selfUserId: string }) => (
+        <div>
+            {peers
+                .filter((peer) => peer.userId !== selfUserId)
+                .map((peer) => (
+                    <button key={peer.userId} type="button" aria-label={`${peer.name}, on page ${peer.page + 1}`}>
+                        {peer.name}
+                    </button>
+                ))}
+        </div>
+    ),
+}));
 vi.mock('@/features/viewer/history/LessonHistoryButton', () => ({ LessonHistoryButton: () => null }));
 vi.mock('@/features/export/ShareExportMenu', () => ({
     ShareExportMenu: ({
@@ -243,6 +269,72 @@ const deferred = <T,>() => {
     return { promise, resolve, reject };
 };
 
+const pdfOfPages = async (pages: number): Promise<ArrayBuffer> => {
+    const pdf = await PDFDocument.create();
+    for (let page = 0; page < pages; page += 1) {
+        pdf.addPage();
+    }
+    return (await pdf.save()).slice().buffer;
+};
+
+const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
+    const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
+    const ownPath = `${DOC_ID}/original.pdf`;
+    const preserved = await pdfOfPages(2);
+    const replacement = await pdfOfPages(3);
+    const files = new Map([[sharedPath, preserved]]);
+    let row = { storage_path: sharedPath, content_rev: 0 };
+    const server = {
+        onStorage: (_path: string): Promise<void> | void => undefined,
+        replaceOriginalAndRepointCopy: () => {
+            files.set(ownPath, preserved);
+            files.set(sharedPath, replacement);
+            row = { storage_path: ownPath, content_rev: 1 };
+        },
+        moveCopyOntoNewerOwnPdf: () => {
+            files.set(ownPath, replacement);
+            row = { storage_path: ownPath, content_rev: 1 };
+        },
+        fetch: (url: string) => files.get(url.replace(/^signed:/, ''))!.slice(0),
+        pageCountHandedToViewer: async () => {
+            const data = pdfProps.current!.data;
+            const bytes = 'url' in data ? server.fetch(data.url) : data;
+            return (await PDFDocument.load(new Uint8Array(bytes))).getPageCount();
+        },
+    };
+    const query = {
+        select: () => query,
+        eq: () => query,
+        maybeSingle: () => Promise.resolve({ data: row, error: null }),
+    };
+    supabase.client = {
+        from: () => query,
+        storage: {
+            from: () => ({
+                download: async (path: string) => {
+                    await server.onStorage(path);
+                    const file = files.get(path);
+                    return file
+                        ? { data: new Blob([file]), error: null }
+                        : { data: null, error: { message: 'Object not found' } };
+                },
+                createSignedUrl: async (path: string) => {
+                    await server.onStorage(path);
+                    return { data: { signedUrl: `signed:${path}` }, error: null };
+                },
+            }),
+        },
+    };
+    await getDb().pdfCache.clear();
+    await getDb().pdfMeta.clear();
+    fetchDocument.mockImplementation(async () => serverDoc({ ...row, copy_kind: 'student' }));
+    loadDocumentSource.mockImplementation(service.loadDocumentSource);
+    loadDocumentOffline.mockImplementation(service.loadDocumentOffline);
+    cacheDocumentBytes.mockImplementation(service.cacheDocumentBytes);
+    cacheStreamedDocument.mockImplementation(service.cacheStreamedDocument);
+    return server;
+};
+
 const renderViewer = (entry = `/doc/${DOC_ID}`) =>
     render(
         <MemoryRouter initialEntries={[entry]}>
@@ -290,6 +382,7 @@ beforeEach(() => {
     storeReady.enabled = false;
     storeReady.store = storeReady.stub;
     pdfProps.current = null;
+    supabase.client = null;
     loadDocumentBytes.mockResolvedValue(new ArrayBuffer(16));
     loadDocumentSource.mockResolvedValue({ bytes: new ArrayBuffer(16) });
     cacheDocumentBytes.mockResolvedValue(undefined);
@@ -305,6 +398,7 @@ afterEach(() => {
     cleanup();
     vi.useRealTimers();
     resetInkRecoveryForTests();
+    performance.clearMarks();
 });
 
 describe('CloudViewer warm open', () => {
@@ -381,6 +475,21 @@ describe('CloudViewer warm open', () => {
         await waitFor(() => expect(screen.getByText('Nocturne (Chopin)')).toBeInTheDocument());
         expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
         expect(screen.getByTestId('share-export-menu')).toBeInTheDocument();
+    });
+
+    it('marks the viewer mounting before it paints from the cache and confirms', async () => {
+        loadDocumentOffline.mockResolvedValue(cachedOpen());
+        fetchDocument.mockResolvedValue(serverDoc());
+
+        renderViewer();
+
+        await waitFor(() =>
+            expect(perfReport().map((row) => row.mark)).toEqual([
+                'viewer-mount',
+                'viewer-cache-paint',
+                'viewer-confirmed',
+            ]),
+        );
     });
 
     it('confirms the warm paint against the fresh archive flag, not the cached one', async () => {
@@ -514,6 +623,26 @@ describe('CloudViewer warm open', () => {
             expect.objectContaining({ userId: 'teacher-1', role: 'owner' }),
         );
         expect(download.abort).not.toHaveBeenCalled();
+    });
+
+    it('keeps the editable first-open of a copy on its own 2-page PDF when the original is replaced mid-open', async () => {
+        const server = await copyOnSharedPdf();
+        server.onStorage = server.replaceOriginalAndRepointCopy;
+        loadDocumentOffline.mockResolvedValue(null);
+
+        renderViewer();
+
+        await waitFor(() => expect(pdfProps.current).not.toBeNull());
+        const data = pdfProps.current!.data;
+        if ('url' in data) {
+            act(() => pdfProps.current!.onStreamComplete!(data, server.fetch(data.url)));
+        }
+        await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+
+        expect({
+            viewportPages: await server.pageCountHandedToViewer(),
+            readonly: viewport().getAttribute('data-readonly'),
+        }).toEqual({ viewportPages: 2, readonly: 'false' });
     });
 
     it('downloads the file whole when the stream fails', async () => {
@@ -762,6 +891,119 @@ describe('CloudViewer stored role and reconnects', () => {
         expect(screen.getByText('Your access changed: you can now only view this score.')).toBeInTheDocument();
     });
 
+    it('reopens offline on the copy’s own PDF after closing a stream during a reconnect that repointed the copy', async () => {
+        const server = await copyOnSharedPdf();
+        const onLine = vi.spyOn(navigator, 'onLine', 'get');
+        fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+
+        const { unmount } = renderViewer();
+        await waitFor(() => expect(pdfProps.current).not.toBeNull());
+        server.replaceOriginalAndRepointCopy();
+        server.onStorage = () => new Promise<void>(() => undefined);
+        fetchMyRole.mockResolvedValue('owner');
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+        });
+        await waitFor(() => expect(fetchMyRole).toHaveBeenCalledTimes(2));
+        await act(async () => undefined);
+        unmount();
+
+        const left = pdfProps.current!;
+        if ('url' in left.data) {
+            left.onStreamAbandoned!(left.data, {
+                complete: Promise.resolve(server.fetch(left.data.url)),
+                abort: vi.fn(),
+            });
+            await waitFor(async () => expect(await getDb().pdfMeta.get(DOC_ID)).toBeDefined());
+        }
+
+        pdfProps.current = null;
+        onLine.mockReturnValue(false);
+        fetchDocument.mockRejectedValue(new TypeError('Failed to fetch'));
+        fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+        renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).not.toHaveProperty('url'));
+
+        expect(await server.pageCountHandedToViewer()).toBe(2);
+    });
+
+    it('reopens offline on the copy’s newer own PDF after leaving an old immutable IMSLP stream mid-download', async () => {
+        const server = await copyOnSharedPdf(`00000000-0000-0000-0000-000000000000/${'c'.repeat(64)}.pdf`);
+        const onLine = vi.spyOn(navigator, 'onLine', 'get');
+
+        const first = renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('url'));
+        const old = pdfProps.current!;
+        first.unmount();
+        const oldDownload = deferred<ArrayBuffer>();
+        if ('url' in old.data) {
+            old.onStreamAbandoned!(old.data, { complete: oldDownload.promise, abort: vi.fn() });
+        }
+
+        server.moveCopyOntoNewerOwnPdf();
+        pdfProps.current = null;
+        const second = renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('url'));
+        const current = pdfProps.current!;
+        const stream = current.data;
+        if ('url' in stream) {
+            act(() => current.onStreamComplete!(stream, server.fetch(stream.url)));
+        }
+        await waitFor(async () => expect((await getDb().pdfMeta.get(DOC_ID))?.contentRev).toBe(1));
+        second.unmount();
+
+        if ('url' in old.data) {
+            oldDownload.resolve(server.fetch(old.data.url));
+        }
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+
+        pdfProps.current = null;
+        onLine.mockReturnValue(false);
+        fetchDocument.mockRejectedValue(new TypeError('Failed to fetch'));
+        fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+        renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).not.toHaveProperty('url'));
+        const offline = await getDb().pdfMeta.get(DOC_ID);
+
+        expect({
+            pages: await server.pageCountHandedToViewer(),
+            rev: offline?.contentRev,
+            path: offline?.storagePath,
+        }).toEqual({ pages: 3, rev: 1, path: `${DOC_ID}/original.pdf` });
+    });
+
+    it('keeps a stream left mid-download stamped with the file it reads after a reconnect moved the row', async () => {
+        const streamPath = `${DOC_ID}/original.pdf`;
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc({ storage_path: streamPath }));
+        fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+        loadDocumentSource.mockResolvedValue({ url: `https://storage.example/signed/${streamPath}` });
+
+        const { unmount } = renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).toMatchObject({ url: expect.any(String) }));
+        const stream = pdfProps.current!.data as { url: string };
+
+        fetchDocument.mockResolvedValue(serverDoc({ storage_path: `${DOC_ID}/moved.pdf` }));
+        fetchMyRole.mockResolvedValue('owner');
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+        });
+        await waitFor(() => expect(fetchMyRole).toHaveBeenCalledTimes(2));
+        await act(async () => undefined);
+        unmount();
+
+        const download = { complete: new Promise<ArrayBuffer>(() => undefined), abort: vi.fn() };
+        pdfProps.current!.onStreamAbandoned!(stream, download);
+
+        expect(cacheStreamedDocument).toHaveBeenCalledWith(
+            expect.objectContaining({ storage_path: streamPath }),
+            download,
+            expect.anything(),
+        );
+    });
+
     it('does not ask again on reconnect once the server has confirmed', async () => {
         loadDocumentOffline.mockResolvedValue(cachedOpen('owner'));
         fetchDocument.mockResolvedValue(serverDoc());
@@ -877,6 +1119,14 @@ describe('SyncDot', () => {
         vi.useRealTimers();
     });
 
+    it('keeps no room for inactive words at any width, so the desktop header stays one row', () => {
+        render(<SyncDot status="synced" />);
+        const label = document.querySelector('.swap-label')!;
+        expect(label).toHaveClass('[&>:not([data-swap-active])]:hidden');
+        expect(label.className).not.toMatch(/\b(max-)?(sm|md|lg|xl):\[&>:not/);
+        expect(activeLabel()).toBe('Synced');
+    });
+
     it('shows a retryable failure calmly and keeps red for errors', () => {
         const { rerender } = render(<SyncDot status="retrying" />);
         expect(activeLabel()).toBe('Retrying…');
@@ -939,9 +1189,12 @@ describe('SyncDot', () => {
         expect(synced).toHaveClass(
             'opacity-100',
             'transition-opacity',
-            'duration-200',
+            'duration-(--duration-fade)',
             'motion-reduce:transition-none',
         );
+        for (const dot of document.querySelectorAll('[data-sync-dot]')) {
+            expect(dot).toHaveClass('duration-(--duration-fade)');
+        }
         expect(offline).toHaveClass('opacity-0');
         rerender(<SyncDot status="offline" />);
         // The same nodes, so a quick flip back retargets mid-fade.
@@ -1135,6 +1388,55 @@ describe('CloudViewer membership changes', () => {
         expect(screen.queryByRole('button', { name: 'Invite' })).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Share' }));
         expect(screen.getByTestId('share-dialog')).toHaveAttribute('data-role', 'owner');
+    });
+
+    it('tabs through the header as before the restyle: Full screen, then the presence chips, then Share last', async () => {
+        const user = userEvent.setup();
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc());
+        fetchMyRole.mockResolvedValue('owner');
+        renderViewer();
+        await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+        act(() =>
+            viewportSync.current?.onPeers?.([
+                { userId: 'ada', name: 'Ada', color: '#000', page: 0, isAnonymous: false },
+            ]),
+        );
+        expect(screen.getByRole('button', { name: 'Ada, on page 1' })).toBeInTheDocument();
+
+        const visited: string[] = [];
+        while (!visited.includes('Share') && visited.length < 20) {
+            await user.tab();
+            const focused = document.activeElement as HTMLElement;
+            visited.push(focused.getAttribute('aria-label') ?? focused.textContent ?? '');
+        }
+        const at = (name: string) => visited.indexOf(name);
+        expect(at('Full screen')).toBeGreaterThanOrEqual(0);
+        expect(at('Full screen')).toBeLessThan(at('Ada, on page 1'));
+        expect(at('Ada, on page 1')).toBeLessThan(at('Share'));
+    });
+
+    it('lays the owner header out as Flow-Viewer and Flow-Phone-Viewer: sync before Full screen, 15px actions and Share', async () => {
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc());
+        fetchMyRole.mockResolvedValue('owner');
+        renderViewer();
+        await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+
+        expect(document.querySelector('[data-sync-dot]')?.closest('[title]')).toHaveClass(
+            '-order-1',
+            'grow',
+            'basis-[min-content]',
+            'lg:grow-0',
+            'lg:basis-auto',
+        );
+        expect(screen.getByRole('button', { name: 'Full screen' }).className).not.toMatch(/-order-1/);
+        expect(screen.getByRole('button', { name: 'Notes' })).toHaveClass('text-[15px]!', 'font-medium!');
+        expect(screen.getByRole('button', { name: 'Share' })).toHaveClass(
+            'lg:text-[15px]',
+            'lg:px-[18px]',
+            'lg:rounded-xl',
+        );
     });
 
     it('offers the owner no smart import while the feature is off, even on the post-upload ?import=1', async () => {

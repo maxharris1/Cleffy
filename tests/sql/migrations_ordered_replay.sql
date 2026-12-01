@@ -137,6 +137,15 @@ delete from auth.users where id = pg_temp.u ('c1');
 insert into auth.users (id, aud, role, email, is_anonymous)
 values (pg_temp.u ('c2'), 'authenticated', 'authenticated', 'replay-uploader@example.invalid', false);
 
+-- An uploaded original and a student copy holding its PDF path (20261128120000).
+insert into public.documents (id, owner_id, title, storage_path)
+values ('d5200000-0000-4000-8000-00000000d0c1', pg_temp.u ('c2'), 'Original',
+        'd5200000-0000-4000-8000-00000000d0c1/original.pdf');
+
+insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind)
+values ('d5200000-0000-4000-8000-00000000d0c2', pg_temp.u ('c2'), 'Copy', 'ignored',
+        'd5200000-0000-4000-8000-00000000d0c1', 'student');
+
 -- What the replay must keep.
 create temp table before_log as select * from public.district_retention_log;
 
@@ -230,6 +239,19 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261022160000_cancel_link_release_for_deletion.sql
 \ir ../../supabase/migrations/20261028120000_imslp_shared_pdf_cache.sql
 \ir ../../supabase/migrations/20261111124000_restrict_student_write_allowed_execute.sql
+\ir ../../supabase/migrations/20261111170000_age_gate_auth_users_insert.sql
+\ir ../../supabase/migrations/20261111180000_age_gate_problem_missing_min_age.sql
+\ir ../../supabase/migrations/20261112120000_web_events.sql
+\ir ../../supabase/migrations/20261113120000_share_v2_links.sql
+\ir ../../supabase/migrations/20261113120100_share_v2_viewer_auth.sql
+\ir ../../supabase/migrations/20261113120200_share_v2_invites.sql
+\ir ../../supabase/migrations/20261113120300_share_v2_link_guests.sql
+\ir ../../supabase/migrations/20261114120000_share_v2_resolve_expiry.sql
+\ir ../../supabase/migrations/20261114120100_share_v2_route_patterns.sql
+\ir ../../supabase/migrations/20261127120000_student_detail_route_pattern.sql
+\ir ../../supabase/migrations/20261128120000_document_copies.sql
+\ir ../../supabase/migrations/20261130120000_assign_copies.sql
+\ir ../../supabase/migrations/20261130130000_library_hides_own_copies.sql
 
 reset client_min_messages;
 
@@ -241,6 +263,11 @@ select pg_temp.chk ('10 every district retention log row is still there, unchang
                                                  join before_log b using (id)
                                                  where l.step = b.step and l.counts = b.counts
                                                    and l.studio_id = b.studio_id and l.at = b.at)$q$);
+
+select pg_temp.chk ('11b the student copy still holds its original''s PDF path', $q$
+    select copy_of = 'd5200000-0000-4000-8000-00000000d0c1' and copy_kind = 'student'
+       and storage_path = 'd5200000-0000-4000-8000-00000000d0c1/original.pdf'
+    from public.documents where id = 'd5200000-0000-4000-8000-00000000d0c2'$q$);
 
 select pg_temp.chk ('11 the carried-over restore and the strikes are unchanged', $q$
     select not exists (select * from before_restores except select * from public.district_retention_restores)

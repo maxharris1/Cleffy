@@ -1,9 +1,9 @@
 import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router';
+import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
 import { RequireRegistered } from '@/features/auth/AuthGates';
-import { displayNameOf, signOut } from '@/features/auth/session';
+import { displayNameOf, signOut, storedDisplayNameOf } from '@/features/auth/session';
 import { useGuardedSignOut } from '@/features/auth/useGuardedSignOut';
 import { recordImportStatus, shouldOfferImport } from '@/features/import/importPromptService';
 import { LEGAL_ENTITY } from '@/features/legal/legalEntity';
@@ -18,6 +18,7 @@ import {
     type LibraryListSnapshot,
 } from '@/features/library/libraryBootstrap';
 import { features } from '@/lib/features';
+import { perfMark } from '@/lib/perf';
 import { prefersReducedMotion } from '@/lib/motion';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import type { DocumentRow, EffectiveTier } from '@/types/database';
@@ -33,12 +34,13 @@ import {
 } from '@/features/billing/limitErrors';
 import { ownSubscriptionOf } from '@/features/billing/planStatus';
 import { useEntitlements } from '@/features/billing/useEntitlements';
-import { buttonClassName } from '@/ui/classNames';
-import { ChevronDownIcon, UploadIcon } from '@/ui/icons';
+import { buttonClassName, menuLinkChipClassName } from '@/ui/classNames';
+import { ChevronDownIcon, LibraryIcon, SearchIcon, StudentsIcon, UploadIcon } from '@/ui/icons';
 import { Menu, MenuItem, MenuSeparator } from '@/ui/Menu';
 import { ProgressBar } from '@/ui/ProgressBar';
 import { SwapLabel } from '@/ui/SwapLabel';
 import { toast } from '@/ui/toast';
+import { Wordmark } from '@/ui/Wordmark';
 
 /** The legal documents, as the account menu's last row lists them. */
 const LEGAL_MENU_LINKS = [
@@ -55,6 +57,9 @@ const PricingDialog = lazy(() =>
 
 export type LibraryOutletContext = {
     userId: string;
+    userLabel: string;
+    /** The account's stored display name, '' when it never set one (no email fallback). */
+    teacherName?: string;
     uploadPct: number | null;
     uploading: boolean;
     onUpload: (file: File) => Promise<void>;
@@ -120,10 +125,16 @@ const BAR_FADE_MS = 150;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const NAV_ITEMS: { to: string; label: string; end: boolean; needsStudents?: boolean }[] = [
-    { to: '/library', label: 'Library', end: true },
-    { to: '/students', label: 'Students', end: true, needsStudents: true },
-    { to: '/search', label: 'Find a score', end: true },
+const NAV_ITEMS: {
+    to: string;
+    label: string;
+    icon: typeof LibraryIcon;
+    end: boolean;
+    needsStudents?: boolean;
+}[] = [
+    { to: '/library', label: 'Library', icon: LibraryIcon, end: true },
+    { to: '/students', label: 'Students', icon: StudentsIcon, end: false, needsStudents: true },
+    { to: '/search', label: 'Find a score', icon: SearchIcon, end: true },
 ];
 
 /**
@@ -133,10 +144,19 @@ const NAV_ITEMS: { to: string; label: string; end: boolean; needsStudents?: bool
  * 896px of dead space a max-w-5xl column left behind.
  */
 const SHELL_CONTAINER = 'mx-auto w-full max-w-[100rem] px-4 sm:px-6 lg:px-10';
+const BAR_CONTAINER =
+    'mx-auto w-full max-w-[85rem] px-4 sm:pl-[max(1.5rem,var(--safe-left))] sm:pr-[max(1.5rem,var(--safe-right))] lg:pl-[max(2.5rem,var(--safe-left))] lg:pr-[max(2.5rem,var(--safe-right))]';
 
-const NAV_LINK_BASE = 'shrink-0 rounded-lg px-3 py-1.5 text-sm transition-colors';
-const NAV_LINK_ACTIVE = 'bg-white/70 font-medium text-stone-900 shadow-sm ring-1 ring-stone-300/50';
-const NAV_LINK_IDLE = 'text-stone-600 hover:bg-ink/5 hover:text-stone-900';
+// From sm up the strip runs along the top of the bar's row: the current tab's
+// underline owns the bottom edge, and below the bar it would sit over the page.
+const SHELL_PROGRESS =
+    'shell-progress absolute inset-x-0 bottom-0 sm:pointer-events-none sm:top-[var(--safe-top)] sm:bottom-auto';
+
+const NAV_LINK_BASE =
+    'flex flex-1 flex-col items-center justify-center gap-1 border-t-2 text-[11px] font-semibold transition-colors focus-visible:-outline-offset-4 sm:min-h-16 sm:flex-none sm:flex-row sm:gap-0 sm:border-t-0 sm:border-b-2 sm:px-0.5 sm:text-[15px] sm:leading-[calc(1.25/0.875)]';
+const NAV_LINK_ACTIVE = 'border-accent text-ink sm:border-ink-hand sm:font-semibold sm:text-paper';
+const NAV_LINK_IDLE =
+    'border-transparent text-ink-muted hover:text-ink sm:border-transparent sm:font-medium sm:text-on-ink-muted sm:hover:text-paper';
 
 /** Authenticated app chrome: top bar + shared upload for library/search. */
 export const LibraryShell = () => {
@@ -150,13 +170,24 @@ export const LibraryShell = () => {
                     userId={session.user.id}
                     userLabel={displayNameOf(session)}
                     userEmail={session.user.email ?? ''}
+                    teacherName={storedDisplayNameOf(session)}
                 />
             )}
         </RequireRegistered>
     );
 };
 
-const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLabel: string; userEmail: string }) => {
+const LibraryFrame = ({
+    userId,
+    userLabel,
+    userEmail,
+    teacherName,
+}: {
+    userId: string;
+    userLabel: string;
+    userEmail: string;
+    teacherName: string;
+}) => {
     const [uploadPct, setUploadPct] = useState<number | null>(null);
     const [importingImslp, setImportingImslp] = useState(false);
     /** The IMSLP import landed: its sweep becomes a full bar for the finishing beat. */
@@ -196,6 +227,7 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
     // Where the teacher is, read by an upload that finishes later: a bar they
     // have navigated away from has no one to finish in front of.
     const { pathname } = useLocation();
+    const libraryMatch = useMatch('/library');
     const pathnameRef = useRef(pathname);
     useEffect(() => {
         pathnameRef.current = pathname;
@@ -300,7 +332,7 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
         return snap;
     };
 
-    const refreshCap = (docs: Array<{ owner_id: string; archived_at: string | null }>) => {
+    const refreshCap = (docs: Array<{ owner_id: string; archived_at: string | null; copy_kind?: string | null }>) => {
         const limit = entitlements?.limits.cloud_scores;
         if (limit === undefined || isUnlimited(limit)) {
             setCapReached(false);
@@ -489,6 +521,7 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
                 // unmounting aborts the import, and this is no longer the page
                 // it started on (nor, past the shell, a page of it at all).
                 if (!signal?.aborted && stillOn(startedAt)) {
+                    perfMark('imslp-navigate');
                     navigate(`/doc/${result.document.id}`);
                 }
             }
@@ -512,6 +545,8 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
 
     const outlet: LibraryOutletContext = {
         userId,
+        userLabel,
+        teacherName,
         uploadPct,
         uploading,
         onUpload,
@@ -534,23 +569,19 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
                 progress and the account menu stay reachable from any page. */}
             <header
                 ref={headerRef}
-                className="chrome-paper sticky top-0 z-30 border-b border-line bg-paper/85 pt-[var(--safe-top)] pl-[var(--safe-left)] pr-[var(--safe-right)] backdrop-blur"
+                data-route={libraryMatch ? 'library' : undefined}
+                className="shell-bar sticky top-0 z-30 pt-[var(--safe-top)] pl-[var(--safe-left)] pr-[var(--safe-right)] sm:pl-0 sm:pr-0"
             >
                 <div
-                    className={`${SHELL_CONTAINER} flex flex-wrap items-center gap-x-4 gap-y-2 py-2.5 sm:h-16 sm:flex-nowrap sm:gap-x-6 sm:py-0`}
+                    className={`${BAR_CONTAINER} relative flex items-center gap-x-4 pt-2.5 pb-2 max-sm:pl-[18px] sm:h-16 sm:gap-x-3 sm:py-0 md:gap-x-6 lg:gap-x-10`}
                 >
-                    <Link to="/library" className="landing-brand shrink-0 font-display text-2xl font-semibold">
-                        Cleffy
+                    <Link to="/library" className="shrink-0">
+                        <Wordmark tone="ink" className="text-[26px] sm:text-[28px]" />
                     </Link>
 
-                    {/* Below sm the strip drops to its own row (order-last) and scrolls
-                        sideways rather than wrapping. The negative margin cancels the
-                        container's gutter so the strip runs edge to edge, and the
-                        matching width keeps it that wide — a plain w-full would stop
-                        one gutter short and strand the last link behind a dead margin. */}
                     <nav
                         aria-label="Main"
-                        className="no-scrollbar order-last -mx-4 flex w-[calc(100%+2rem)] items-center gap-1 overflow-x-auto overscroll-x-contain px-4 sm:order-none sm:mx-0 sm:w-auto sm:overflow-x-visible sm:px-0"
+                        className="shell-tabs fixed inset-x-0 bottom-0 z-30 flex border-t border-hairline bg-paper/97 pb-[var(--safe-bottom)] pl-[var(--safe-left)] pr-[var(--safe-right)] sm:static sm:flex-1 sm:items-center sm:gap-3 sm:border-t-0 sm:bg-transparent sm:p-0 md:gap-5 lg:gap-7"
                     >
                         {navItems.map((item) => (
                             <NavLink
@@ -561,18 +592,25 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
                                     `${NAV_LINK_BASE} ${isActive ? NAV_LINK_ACTIVE : NAV_LINK_IDLE}`
                                 }
                             >
+                                <item.icon size={21} strokeWidth={1.7} className="sm:hidden" />
                                 {item.label}
                             </NavLink>
                         ))}
                     </nav>
 
-                    <div className="ml-auto flex shrink-0 items-center gap-2">
+                    <div className="ml-auto flex shrink-0 items-center gap-2 max-sm:gap-[8px] lg:gap-3.5">
                         <ShellUploadButton uploading={uploading} quotaExhausted={quotaExhausted} onUpload={onUpload} />
                         {/* The menu closes on click, and the upload before sign-out can
                             take seconds on a slow connection: say what is happening
-                            where the menu was, or the click looks like it did nothing. */}
+                            where the menu was, or the click looks like it did nothing.
+                            It sits in the band under the controls: inline, it pushed
+                            the row past the viewport at 640-700px, and below the bar
+                            it covered the page's sticky controls. */}
                         {savingBeforeSignOut ? (
-                            <span role="status" className="text-sm text-stone-600">
+                            <span
+                                role="status"
+                                className="pointer-events-none absolute right-4 bottom-px text-[10px] leading-none text-on-ink-muted sm:right-[max(1.5rem,var(--safe-right))] lg:right-[max(2.5rem,var(--safe-right))]"
+                            >
                                 Saving changes…
                             </span>
                         ) : null}
@@ -590,7 +628,7 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
                         value={uploadPct}
                         label="Uploading score"
                         done={barFading}
-                        className="shell-progress absolute inset-x-0 bottom-0"
+                        className={SHELL_PROGRESS}
                     />
                 ) : importingImslp ? (
                     <ProgressBar
@@ -598,18 +636,14 @@ const LibraryFrame = ({ userId, userLabel, userEmail }: { userId: string; userLa
                         value={100}
                         label="Importing score"
                         done={barFading}
-                        className="shell-progress absolute inset-x-0 bottom-0"
+                        className={SHELL_PROGRESS}
                     />
                 ) : savingBeforeSignOut ? (
-                    <ProgressBar
-                        indeterminate
-                        label="Saving changes before signing out"
-                        className="shell-progress absolute inset-x-0 bottom-0"
-                    />
+                    <ProgressBar indeterminate label="Saving changes before signing out" className={SHELL_PROGRESS} />
                 ) : null}
             </header>
 
-            <div className={`${SHELL_CONTAINER} py-8 lg:py-10`}>
+            <div className={`${SHELL_CONTAINER} shell-content py-8 lg:py-10`}>
                 <div
                     className="library-shell min-w-0"
                     style={barHeight ? ({ '--shell-bar-height': `${barHeight}px` } as CSSProperties) : undefined}
@@ -663,12 +697,12 @@ const ShellUploadButton = ({
 }) => (
     <label
         className={buttonClassName(
-            'primary',
+            'inkPrimary',
             'sm',
-            `shell-upload${uploading || quotaExhausted ? ' pointer-events-none opacity-80' : ''}`,
+            `shell-upload max-sm:hit-44 max-sm:size-[44px] max-sm:min-h-[44px] max-sm:rounded-xl max-sm:px-0 max-sm:shadow-none sm:hover:bg-accent-hover lg:rounded-xl lg:px-[18px] lg:text-[15px]${uploading || quotaExhausted ? ' pointer-events-none opacity-80' : ''}`,
         )}
     >
-        <UploadIcon size={16} />
+        <UploadIcon size={16} className="max-sm:size-[19px]" />
         <SwapLabel
             labels={{ idle: 'Upload score', busy: 'Uploading…' }}
             active={uploading ? 'busy' : 'idle'}
@@ -699,7 +733,7 @@ const ShellUploadButton = ({
  * press, Escape, arrow keys, focus back on the avatar), and also closed by a
  * route change so it can never outlive the page it was opened from.
  */
-const AccountMenu = ({
+export const AccountMenu = ({
     userLabel,
     userEmail,
     tier,
@@ -740,16 +774,16 @@ const AccountMenu = ({
             popupClassName="w-64"
             open={open}
             onOpenChange={(next) => setOpenedAt(next ? pathname : null)}
-            triggerClassName="flex cursor-pointer items-center gap-1 rounded-full p-0.5 transition-colors hover:bg-ink/5 sm:pr-1.5"
+            triggerClassName="flex cursor-pointer items-center gap-1 rounded-full p-0.5 transition-colors hover:bg-paper/10 max-sm:p-[2px] pointer-coarse:hit-44 sm:pr-1.5"
             triggerContent={
                 <>
                     <span
                         aria-hidden="true"
-                        className="grid h-8 w-8 place-items-center rounded-full bg-accent-soft text-xs font-semibold text-accent"
+                        className="grid h-9 w-9 place-items-center rounded-full bg-teacher-red max-sm:size-[36px] text-xs font-semibold text-white shadow-[0_0_0_2px_var(--color-ink)]"
                     >
                         {initialsOf(userLabel)}
                     </span>
-                    <ChevronDownIcon size={16} className="hidden text-stone-500 sm:block" />
+                    <ChevronDownIcon size={16} className="hidden text-on-ink-faint sm:block" />
                 </>
             }
         >
@@ -769,14 +803,9 @@ const AccountMenu = ({
                 {signingOut ? 'Saving changes…' : 'Sign out'}
             </MenuItem>
             <MenuSeparator />
-            <div className="flex flex-wrap gap-1 px-1.5 pb-0.5">
+            <div className="flex flex-wrap px-1.5 pb-0.5 pointer-coarse:gap-1">
                 {LEGAL_MENU_LINKS.map(({ to, label }) => (
-                    <MenuItem
-                        key={to}
-                        render={<Link to={to} />}
-                        onClick={close}
-                        className="rounded-md px-1.5 py-1 text-xs text-stone-500 outline-none data-highlighted:bg-ink/5"
-                    >
+                    <MenuItem key={to} render={<Link to={to} />} onClick={close} className={menuLinkChipClassName}>
                         {label}
                     </MenuItem>
                 ))}

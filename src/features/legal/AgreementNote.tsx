@@ -1,13 +1,18 @@
-import { linkClassName } from '@/ui/classNames';
+import { formNoteClassName, formNoteLinkClassName, linkClassName } from '@/ui/classNames';
+
+type AgreementTone = 'small-print' | 'form-note';
 
 interface AgreementNoteProps {
     /** What the person is about to do, completing "By … you agree": "creating an account". */
     action: string;
+    tone?: AgreementTone;
     className?: string;
 }
 
-// No wrap on touch: a link split across two lines can't carry linkClassName's enlarged hit area.
-const LINK = `${linkClassName} text-xs pointer-coarse:whitespace-nowrap`;
+const TONE_CLASSES: Record<AgreementTone, { note: string; link: string }> = {
+    'small-print': { note: 'text-xs text-stone-500', link: `${linkClassName} text-xs` },
+    'form-note': { note: formNoteClassName, link: formNoteLinkClassName },
+};
 
 /**
  * "By creating an account you agree to the Terms of Service and Privacy Policy."
@@ -19,17 +24,22 @@ const LINK = `${linkClassName} text-xs pointer-coarse:whitespace-nowrap`;
  * either way, and this way the note needs no router above it (the pricing
  * dialog is mounted from places that have none in tests).
  */
-export const AgreementNote = ({ action, className = '' }: AgreementNoteProps) => (
-    // Looser lines on touch so the two links' enlarged hit areas don't cover each other when they stack.
-    <p className={`text-xs leading-relaxed text-stone-500 pointer-coarse:leading-8 ${className}`}>
-        By {action} you agree to the{' '}
-        <a href="/terms" target="_blank" rel="noopener noreferrer" className={LINK}>
-            Terms of Service
-        </a>{' '}
-        and{' '}
-        <a href="/privacy" target="_blank" rel="noopener noreferrer" className={LINK}>
-            Privacy Policy
-        </a>
-        .
-    </p>
-);
+export const AgreementNote = ({ action, tone = 'small-print', className = '' }: AgreementNoteProps) => {
+    const { note, link } = TONE_CLASSES[tone];
+    // No wrap on touch: a link split across two lines can't carry the enlarged hit area.
+    const linkClass = `${link} pointer-coarse:whitespace-nowrap`;
+    return (
+        // Looser lines on touch so the two links' enlarged hit areas don't cover each other when they stack.
+        <p className={`${note} leading-relaxed pointer-coarse:leading-8 ${className}`}>
+            By {action} you agree to the{' '}
+            <a href="/terms" target="_blank" rel="noopener noreferrer" className={linkClass}>
+                Terms of Service
+            </a>{' '}
+            and{' '}
+            <a href="/privacy" target="_blank" rel="noopener noreferrer" className={linkClass}>
+                Privacy Policy
+            </a>
+            .
+        </p>
+    );
+};

@@ -96,6 +96,35 @@ describe('ShareDialog for the owner', () => {
         await waitFor(() => expect(createShareLink).toHaveBeenCalledWith('doc-1', 'viewer', 'owner-1', '7d'));
     });
 
+    it('swaps Create link & copy for Working… in place while the link is made', async () => {
+        const user = userEvent.setup();
+        createShareLink.mockReturnValue(new Promise(() => undefined));
+        renderOwner();
+
+        await user.click(await screen.findByRole('button', { name: 'Create link & copy' }));
+
+        const working = await screen.findByRole('button', { name: 'Working…' });
+        expect(working).toBeDisabled();
+        expect(within(working).getByText('Create link & copy')).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('leads Create link & copy with the link icon, idle and while busy, without changing its name', async () => {
+        const user = userEvent.setup();
+        createShareLink.mockReturnValue(new Promise(() => undefined));
+        renderOwner();
+
+        const button = await screen.findByRole('button', { name: 'Create link & copy' });
+        const leadingIcon = (el: HTMLElement) => {
+            const first = el.firstElementChild as Element;
+            expect(first.tagName.toLowerCase()).toBe('svg');
+            expect(first).toHaveAttribute('aria-hidden', 'true');
+        };
+        leadingIcon(button);
+
+        await user.click(button);
+        leadingIcon(await screen.findByRole('button', { name: 'Working…' }));
+    });
+
     it('creates the link the owner picked', async () => {
         const user = userEvent.setup();
         createShareLink.mockResolvedValue(link('tok-new'));
@@ -118,6 +147,37 @@ describe('ShareDialog for the owner', () => {
         expect(editLink).toHaveTextContent('Never expires · 2 joined');
         expect(oldLink).toHaveTextContent('Expired');
         expect(within(oldLink).getByRole('button', { name: 'Copy' })).toBeDisabled();
+    });
+
+    it('keeps Copy and Revoke together as one unshrinking pair in each link row', async () => {
+        renderOwner();
+        const items = await screen.findAllByRole('listitem');
+        const editLink = items.find((li) => li.textContent?.includes('/join/tok-edit')) as HTMLElement;
+        const pair = within(editLink).getByRole('button', { name: 'Copy' }).parentElement as HTMLElement;
+
+        expect(within(editLink).getByRole('button', { name: 'Revoke' }).parentElement).toBe(pair);
+        expect(pair).toHaveClass('flex', 'shrink-0');
+        expect(pair).not.toHaveClass('flex-wrap');
+    });
+
+    it('keeps each link’s token ending visible so two links read differently', async () => {
+        const expiresAt = new Date(Date.now() + 5 * DAY).toISOString();
+        listShareLinks.mockResolvedValue([
+            link('a'.repeat(26), { expires_at: expiresAt }),
+            link('b'.repeat(26), { expires_at: expiresAt }),
+        ]);
+        renderOwner();
+        const items = await screen.findAllByRole('listitem');
+        const aLink = items.find((li) => li.textContent?.includes('a'.repeat(26))) as HTMLElement;
+        const bLink = items.find((li) => li.textContent?.includes('b'.repeat(26))) as HTMLElement;
+
+        expect(within(aLink).getByText('aaaaaaaa')).toHaveClass('shrink-0');
+        expect(within(bLink).getByText('bbbbbbbb')).toHaveClass('shrink-0');
+    });
+
+    it('opens at the Share reference width', async () => {
+        renderOwner();
+        expect(await screen.findByRole('dialog', { name: 'Share this score' })).toHaveClass('max-w-[500px]');
     });
 
     it('lists people with their access, the owner fixed and labelled', async () => {
@@ -265,7 +325,7 @@ describe('ShareDialog for the owner', () => {
         listShareLinks.mockRejectedValue(new Error('Could not load share links: timeout'));
         await user.click(screen.getByRole('button', { name: 'Create link & copy' }));
 
-        await waitFor(() => expect(screen.getByText(/\/join\/tok-new/)).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByTitle(/\/join\/tok-new$/)).toHaveTextContent(/\/join\/tok-new$/));
         expect(await navigator.clipboard.readText()).toContain('/join/tok-new');
         expect(screen.getByRole('button', { name: 'Copied!' })).toBeInTheDocument();
         expect(screen.queryByText(/Could not create the link/)).not.toBeInTheDocument();

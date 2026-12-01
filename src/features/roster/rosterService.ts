@@ -1,7 +1,8 @@
 import { callEdgeFunction, limitErrorFrom } from '@/features/billing/billingApi';
 import { TEACHER_ATTESTATION_VERSION, consentAgeFor, teacherAttestationText } from '@/features/legal/consentAge';
+import { compareRosterStudents } from '@/features/roster/rosterOrder';
 import { getSupabase } from '@/lib/supabase';
-import type { AssignmentAccess, AssignmentRow, ManagedStudentRow, PracticeNoteRow } from '@/types/database';
+import type { AssignmentAccess, AssignmentRow, CopyKind, ManagedStudentRow, PracticeNoteRow } from '@/types/database';
 
 /**
  * The teacher's side of the roster: provisioning, assignments, and the practice
@@ -328,26 +329,81 @@ export const listRoster = async (): Promise<ManagedStudentRow[]> => {
     if (error) {
         throw new Error(`Could not load your roster: ${error.message}`);
     }
-    return [...(data ?? [])].sort((a, b) => {
-        const archived = Number(a.archived_at !== null) - Number(b.archived_at !== null);
-        return archived !== 0 ? archived : a.display_name.localeCompare(b.display_name);
-    });
+    return [...(data ?? [])].sort(compareRosterStudents);
 };
 
-/** Titles for a set of score ids, in one query — the client-side half of the joins below. */
-const documentTitles = async (documentIds: string[]): Promise<Map<string, string>> => {
-    const unique = [...new Set(documentIds)];
-    if (unique.length === 0) {
-        return new Map();
+const isUuid = (value: string): boolean =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+export const findRosterStudent = async (studentId: string): Promise<ManagedStudentRow | null> => {
+    if (!isUuid(studentId)) {
+        return null;
     }
-    const { data, error } = await getSupabase().from('documents').select('id, title').in('id', unique);
+    const { data, error } = await getSupabase()
+        .from('managed_students')
+        .select(MANAGED_STUDENT_COLUMNS)
+        .eq('id', studentId)
+        .maybeSingle();
     if (error) {
-        throw new Error(`Could not load score titles: ${error.message}`);
+        throw new Error(`Could not load this student: ${error.message}`);
     }
-    return new Map((data ?? []).map((row) => [row.id, row.title]));
+    return data;
+};
+
+const DOCUMENT_ID_BATCH = 100;
+
+/**
+ * Splits score ids into batches small enough that neither the response row cap
+ * nor the request URL length cuts a batch short.
+ */
+const documentIdBatches = (documentIds: string[]): string[][] => {
+    const unique = [...new Set(documentIds)];
+    const batches: string[][] = [];
+    for (let from = 0; from < unique.length; from += DOCUMENT_ID_BATCH) {
+        batches.push(unique.slice(from, from + DOCUMENT_ID_BATCH));
+    }
+    return batches;
+};
+
+const documentTitles = async (documentIds: string[]): Promise<Map<string, string>> => {
+    const pages = await Promise.all(
+        documentIdBatches(documentIds).map(async (ids) => {
+            const { data, error } = await getSupabase().from('documents').select('id, title').in('id', ids);
+            if (error) {
+                throw new Error(`Could not load score titles: ${error.message}`);
+            }
+            return data ?? [];
+        }),
+    );
+    return new Map(pages.flat().map((row) => [row.id, row.title]));
 };
 
 const UNKNOWN_TITLE = 'Untitled score';
+
+export interface ThumbRevs {
+    contentRev: number;
+    thumbRev: number | null;
+}
+
+export const documentThumbRevs = async (documentIds: string[]): Promise<Map<string, ThumbRevs>> => {
+    const pages = await Promise.all(
+        documentIdBatches(documentIds).map(async (ids) => {
+            const { data, error } = await getSupabase()
+                .from('documents')
+                .select('id, content_rev, thumb_rev')
+                .in('id', ids);
+            if (error) {
+                throw new Error(`Could not load score previews: ${error.message}`);
+            }
+            return data ?? [];
+        }),
+    );
+    return new Map(
+        pages.flat().map((row) => [row.id, { contentRev: row.content_rev ?? 0, thumbRev: row.thumb_rev ?? null }]),
+    );
+};
+
+const POSTGREST_MAX_ROWS = 1000;
 
 /**
  * Every assignment the teacher owns, grouped by the student it belongs to.
@@ -356,24 +412,48 @@ const UNKNOWN_TITLE = 'Untitled score';
  * score owner, or mine as the student", and a teacher is never the latter.
  */
 export const listAssignmentsForStudents = async (): Promise<Map<string, RosterAssignment[]>> => {
-    const { data, error } = await getSupabase()
-        .from('assignments')
-        .select('*')
-        .order('created_at', { ascending: false });
-    if (error) {
-        throw new Error(`Could not load assignments: ${error.message}`);
-    }
-
-    const rows = data ?? [];
-    const titles = await documentTitles(rows.map((row) => row.document_id));
     const grouped = new Map<string, RosterAssignment[]>();
-    for (const assignment of rows) {
-        const forStudent = grouped.get(assignment.student_user_id) ?? [];
-        forStudent.push({ assignment, documentTitle: titles.get(assignment.document_id) ?? UNKNOWN_TITLE });
-        grouped.set(assignment.student_user_id, forStudent);
+    for (const row of await withTitles(await readAssignments())) {
+        const forStudent = grouped.get(row.assignment.student_user_id) ?? [];
+        forStudent.push(row);
+        grouped.set(row.assignment.student_user_id, forStudent);
     }
     return grouped;
 };
+
+/** Every page, not just the first: PostgREST caps each response at max_rows. */
+const readAssignments = async (studentUserId?: string): Promise<AssignmentRow[]> => {
+    const rows: AssignmentRow[] = [];
+    for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
+        let query = getSupabase().from('assignments').select('*');
+        if (studentUserId !== undefined) {
+            query = query.eq('student_user_id', studentUserId);
+        }
+        const { data, error } = await query
+            .order('created_at', { ascending: false })
+            .order('id')
+            .range(from, from + POSTGREST_MAX_ROWS - 1);
+        if (error) {
+            throw new Error(`Could not load assignments: ${error.message}`);
+        }
+        const page = data ?? [];
+        rows.push(...page);
+        if (page.length < POSTGREST_MAX_ROWS) {
+            return rows;
+        }
+    }
+};
+
+const withTitles = async (rows: AssignmentRow[]): Promise<RosterAssignment[]> => {
+    const titles = await documentTitles(rows.map((row) => row.document_id));
+    return rows.map((assignment) => ({
+        assignment,
+        documentTitle: titles.get(assignment.document_id) ?? UNKNOWN_TITLE,
+    }));
+};
+
+export const listAssignmentsForStudent = async (studentUserId: string): Promise<RosterAssignment[]> =>
+    withTitles(await readAssignments(studentUserId));
 
 /** The RPCs raise structured errors; these are the ones a teacher can act on. */
 const rpcMessage = (raw: string, fallback: string): string => {
@@ -417,6 +497,39 @@ export const assignScore = async (
         throw new Error(rpcMessage(error.message, 'Could not assign that score:'));
     }
     return data;
+};
+
+export interface AssignCopiesOptions {
+    kind: CopyKind;
+    access: AssignmentAccess;
+    includeMarks: boolean;
+    note?: string | null;
+    dueAt?: string | null;
+}
+
+/**
+ * Assigns an original as one copy per student ('student') or one copy they all
+ * share ('group') and returns the new copy ids. A student who already holds a
+ * copy of this original is skipped, so it may return fewer ids than students.
+ */
+export const assignCopies = async (
+    documentId: string,
+    studentUserIds: string[],
+    { kind, access, includeMarks, note, dueAt }: AssignCopiesOptions,
+): Promise<string[]> => {
+    const { data, error } = await getSupabase().rpc('assign_copies', {
+        p_document: documentId,
+        p_students: studentUserIds,
+        p_kind: kind,
+        p_access: access,
+        p_note: note ?? null,
+        p_due_at: dueAt ?? null,
+        p_include_marks: includeMarks,
+    });
+    if (error) {
+        throw new Error(rpcMessage(error.message, 'Could not assign that score:'));
+    }
+    return data ?? [];
 };
 
 /** Withdraws the assignment and the membership it granted. Annotations stay. */
