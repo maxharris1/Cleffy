@@ -13,6 +13,7 @@ import { noteLibraryMutationCommitted, noteLibraryMutation } from '@/features/li
 import { readCachedEntitlements } from '@/features/billing/entitlementsService';
 import { parsePostgrestLimitError, type LimitReachedError } from '@/features/billing/limitErrors';
 import { leaveDocument } from '@/features/share/shareService';
+import { documentIdBatches } from '@/features/roster/rosterService';
 import { getDb } from '@/sync/db';
 import { closeDocInk, forgetDocInk } from '@/sync/inkRecovery';
 import {
@@ -89,6 +90,20 @@ export const listDocuments = async (
     }
     const hasMore = data.length > LIBRARY_PAGE_SIZE;
     return { documents: hasMore ? data.slice(0, LIBRARY_PAGE_SIZE) : data, hasMore };
+};
+
+/** Rows for the given ids (in no particular order), e.g. a student's copies, which the library list leaves out. */
+export const fetchDocumentsByIds = async (ids: string[]): Promise<DocumentRow[]> => {
+    const pages = await Promise.all(
+        documentIdBatches(ids).map(async (batch) => {
+            const { data, error } = await getSupabase().from('documents').select(DOCUMENT_COLUMNS).in('id', batch);
+            if (error) {
+                throw new Error(`Could not load documents: ${error.message}`);
+            }
+            return data;
+        }),
+    );
+    return pages.flat();
 };
 
 /** PostgREST's "no such function" (schema cache) and Postgres's own. */
