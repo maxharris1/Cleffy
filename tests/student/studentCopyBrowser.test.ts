@@ -165,7 +165,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY || !CHROMIUM))(
         };
 
         const draw = async (page: Page) => {
-            const box = (await page.locator(COMMITTED).boundingBox())!;
+            const box = (await page.locator(COMMITTED).first().boundingBox())!;
             const x = box.x + box.width * 0.3;
             const y = box.y + box.height * 0.3;
             await page.mouse.move(x, y);
