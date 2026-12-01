@@ -40,7 +40,7 @@ vi.mock('@/lib/supabase', () => ({ getSupabase: () => state.client }));
 import { listNotes, createNote, todayIsoDate } from '@/features/notes/notesService';
 import { fetchMyAssignments } from '@/features/student/studentApi';
 
-const PDF_BYTES = new Uint8Array(readFileSync('e2e-fixtures/test-score.pdf'));
+const PDF_BYTES = new Uint8Array(readFileSync('e2e-fixtures/one-page-score.pdf'));
 const ageGate = { country: 'US', min_age: 13, source: 'self', v: 1 };
 
 const client = (key: string) => createClient(URL, key, { auth: { persistSession: false, autoRefreshToken: false } });

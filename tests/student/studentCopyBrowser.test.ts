@@ -34,7 +34,7 @@ vi.mock('@/lib/supabase', () => ({ getSupabase: () => state.client }));
 
 import { createNote, todayIsoDate } from '@/features/notes/notesService';
 
-const PDF_BYTES = new Uint8Array(readFileSync('e2e-fixtures/test-score.pdf'));
+const PDF_BYTES = new Uint8Array(readFileSync('e2e-fixtures/one-page-score.pdf'));
 const NOTE = 'Slow the left hand in bar 12';
 const TITLE = `Student copy journey ${randomUUID().slice(0, 8)}`;
 const ageGate = { country: 'US', min_age: 13, source: 'self', v: 1 };
