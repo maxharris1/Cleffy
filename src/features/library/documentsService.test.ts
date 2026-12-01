@@ -1830,7 +1830,7 @@ describe('fetchLibraryPage', () => {
 
     it('continues a recent page from (updated_at, id), passed back verbatim', async () => {
         const calls = makeStub({ rpcResult: { documents: [doc()], has_more: true } });
-        const page = await fetchLibraryPage({ after: row });
+        const page = await fetchLibraryPage({ after: row, viewerId: 'u1' });
         expect(page).toEqual({ documents: [doc()], hasMore: true });
         expect(calls.rpc).toHaveBeenCalledWith('library_documents', {
             p_sort: 'recent',
@@ -1846,7 +1846,14 @@ describe('fetchLibraryPage', () => {
 
     it('continues an A–Z page from (title, id) and sends the trimmed query and filters', async () => {
         const calls = makeStub();
-        await fetchLibraryPage({ sort: 'title', after: row, query: '  bach ', tagId: 't1', favoritesOnly: true });
+        await fetchLibraryPage({
+            sort: 'title',
+            after: row,
+            query: '  bach ',
+            tagId: 't1',
+            favoritesOnly: true,
+            viewerId: 'u1',
+        });
         expect(calls.rpc).toHaveBeenCalledWith(
             'library_documents',
             expect.objectContaining({
@@ -1866,21 +1873,52 @@ describe('fetchLibraryPage', () => {
             rpcError: { code: 'PGRST202', message: 'Could not find the function' },
             restRows: [doc()],
         });
-        const page = await fetchLibraryPage({ after: row });
+        const page = await fetchLibraryPage({ after: row, viewerId: 'u1' });
         expect(page).toEqual({ documents: [doc()], hasMore: false });
         expect(calls.or).toHaveBeenCalledWith(
             'updated_at.lt."2026-01-01T00:00:00.123456+00:00",and(updated_at.eq."2026-01-01T00:00:00.123456+00:00",id.lt.d9)',
         );
     });
 
+    it("hides the viewer's own copies when Load more falls back to REST", async () => {
+        const ownCopy = doc({ id: 'own-copy', owner_id: 'teacher-1', copy_kind: 'student' });
+        const givenCopy = doc({ id: 'given-copy', owner_id: 'teacher-2', copy_kind: 'group' });
+        const restUrls: URL[] = [];
+        const fakeFetch = (input: RequestInfo | URL): Promise<Response> => {
+            const url = new URL(String(input));
+            if (url.pathname.endsWith('/rpc/library_documents')) {
+                return Promise.resolve(
+                    Response.json({ code: 'PGRST202', message: 'Could not find the function' }, { status: 404 }),
+                );
+            }
+            restUrls.push(url);
+            const hidesOwnCopies = url.searchParams.getAll('or').includes('(copy_kind.is.null,owner_id.neq.teacher-1)');
+            return Promise.resolve(Response.json(hidesOwnCopies ? [givenCopy] : [ownCopy, givenCopy]));
+        };
+        const client = createClient('http://supabase.test', 'anon-key', {
+            auth: { persistSession: false, autoRefreshToken: false },
+            global: { fetch: fakeFetch as typeof fetch },
+        });
+        vi.mocked(getSupabase).mockReturnValue(client as never);
+
+        const page = await fetchLibraryPage({ sort: 'recent', after: row, viewerId: 'teacher-1' });
+
+        expect(page.documents.map((d) => d.id)).toEqual(['given-copy']);
+        expect(restUrls).toHaveLength(1);
+        expect(restUrls[0]?.searchParams.getAll('or')).toEqual([
+            '(copy_kind.is.null,owner_id.neq.teacher-1)',
+            '(updated_at.lt."2026-01-01T00:00:00.123456+00:00",and(updated_at.eq."2026-01-01T00:00:00.123456+00:00",id.lt.d9))',
+        ]);
+    });
+
     it('does not pretend a filtered search succeeded when the RPC is missing', async () => {
         makeStub({ rpcError: { code: 'PGRST202', message: 'Could not find the function' } });
-        await expect(fetchLibraryPage({ query: 'bach' })).rejects.toThrow('Could not load scores');
+        await expect(fetchLibraryPage({ query: 'bach', viewerId: 'u1' })).rejects.toThrow('Could not load scores');
     });
 
     it('surfaces any other RPC failure', async () => {
         makeStub({ rpcError: { code: '57014', message: 'timeout' } });
-        await expect(fetchLibraryPage()).rejects.toThrow('Could not load scores: timeout');
+        await expect(fetchLibraryPage({ viewerId: 'u1' })).rejects.toThrow('Could not load scores: timeout');
     });
 });
 
@@ -1892,6 +1930,12 @@ describe('listDocuments', () => {
         expect(page.documents).toHaveLength(100);
         expect(page.hasMore).toBe(true);
         expect(calls.or).not.toHaveBeenCalled();
+    });
+
+    it("hides the viewer's own copies, keeping copies they were given", async () => {
+        const calls = makeStub({ restRows: [] });
+        await listDocuments(null, 'teacher-1');
+        expect(calls.or).toHaveBeenCalledWith('copy_kind.is.null,owner_id.neq.teacher-1');
     });
 });
 
@@ -2317,5 +2361,17 @@ describe('loadDocumentOffline', () => {
         const offline = await loadDocumentOffline(id, 'user-1');
         expect(offline?.role).toBe('viewer');
         expect(offline?.cachedRole).toBeNull();
+    });
+
+    it("keeps a copy's shared PDF path from the cached row", async () => {
+        await putCache(row({ myRole: 'editor', storagePath: 'original-id/original.pdf' }));
+        const offline = await loadDocumentOffline(id, 'user-1');
+        expect(offline?.doc.storage_path).toBe('original-id/original.pdf');
+    });
+
+    it('derives the path from the id for a row cached without one', async () => {
+        await putCache(row());
+        const offline = await loadDocumentOffline(id, 'user-1');
+        expect(offline?.doc.storage_path).toBe(`${id}/original.pdf`);
     });
 });

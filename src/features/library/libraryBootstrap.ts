@@ -163,7 +163,8 @@ export const readCachedLibraryList = async (userId: string): Promise<LibraryList
         return null;
     }
     return {
-        documents: row.documents,
+        // An older version cached the viewer's own copies before the library hid them.
+        documents: row.documents.filter((doc) => doc.copy_kind == null || doc.owner_id !== userId),
         hasMore: row.hasMore,
         favoriteIds: new Set(row.favoriteIds),
         tags: row.tags,
