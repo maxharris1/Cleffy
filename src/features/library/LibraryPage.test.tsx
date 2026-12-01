@@ -10,7 +10,8 @@ import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import type * as copyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
 import type * as rosterServiceModule from '@/features/roster/rosterService';
-import type { DocumentRow, LibraryTagRow, ManagedStudentRow } from '@/types/database';
+import type * as shareServiceModule from '@/features/share/shareService';
+import type { DocumentMemberListing, DocumentRow, LibraryTagRow, ManagedStudentRow } from '@/types/database';
 import { effectiveBox, expectOwnTouchTargets, useViewport } from '@/test/touchLayout';
 
 const toast = vi.hoisted(() => ({
@@ -45,6 +46,9 @@ const listRoster = vi.fn();
 const assignCopies = vi.fn();
 const countLiveMarks = vi.fn();
 const listAssignmentsForStudents = vi.fn();
+const listShareLinks = vi.fn();
+const listDocumentMembers = vi.fn();
+const removeMember = vi.fn();
 
 vi.mock('@/features/roster/copyIndex', async (importActual) => ({
     ...(await importActual<typeof copyIndexModule>()),
@@ -93,8 +97,11 @@ vi.mock('@/features/library/tagsService', () => ({
 vi.mock('@/features/library/thumbnailService', () => ({
     getThumbnail: vi.fn(() => Promise.resolve(null)),
 }));
-vi.mock('@/features/share/ShareDialog', () => ({
-    ShareDialog: ({ docId }: { docId: string }) => <div data-testid="share-dialog">{docId}</div>,
+vi.mock('@/features/share/shareService', async (importActual) => ({
+    ...(await importActual<typeof shareServiceModule>()),
+    listShareLinks: (...args: unknown[]) => listShareLinks(...args),
+    listDocumentMembers: (...args: unknown[]) => listDocumentMembers(...args),
+    removeMember: (...args: unknown[]) => removeMember(...args),
 }));
 
 const resolveInstallSurface = vi.fn((_canPromptInstall = false): InstallSurfaceModule.InstallSurface => 'other');
@@ -269,6 +276,8 @@ beforeEach(() => {
     setDocumentTag.mockResolvedValue(undefined);
     fetchLibraryPage.mockResolvedValue({ documents: [], hasMore: false });
     sweepPendingStorageCleanup.mockResolvedValue(undefined);
+    listShareLinks.mockResolvedValue([]);
+    listDocumentMembers.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -1223,7 +1232,8 @@ describe('LibraryPage', () => {
         await screen.findByRole('link', { name: 'An Chloe (Mozart, Wolfgang Amadeus)' });
         await openScoreMenu(user, 0);
         await user.click(await screen.findByRole('menuitem', { name: 'Share…' }));
-        expect(screen.getByTestId('share-dialog')).toHaveTextContent('d1');
+        expect(await screen.findByRole('dialog', { name: 'Share this score' })).toBeInTheDocument();
+        await waitFor(() => expect(listDocumentMembers).toHaveBeenCalledWith('d1'));
     });
 
     it('opens manage tags from Add a tag… bootstrap', async () => {
@@ -2100,6 +2110,95 @@ describe('LibraryPage student copies', () => {
         await user.selectOptions(screen.getByRole('combobox', { name: 'Student' }), 's-mia');
         expect(await screen.findByText('Freshly assigned')).toBeInTheDocument();
         expect(screen.queryByText('No copies for Mia yet.')).not.toBeInTheDocument();
+    });
+
+    describe('when Share withdraws a student', () => {
+        const links = [
+            { document_id: 'c-leo-1', student_user_id: 's-leo-user' },
+            { document_id: 'c-group', student_user_id: 's-leo-user' },
+            { document_id: 'c-group', student_user_id: 's-chloe-user' },
+            { document_id: 'c-chloe', student_user_id: 's-chloe-user' },
+        ];
+        const copies = [
+            { id: 'c-leo-1', copy_of: 'd1', copy_kind: 'student' as const },
+            { id: 'c-group', copy_of: 'd1', copy_kind: 'group' as const },
+            { id: 'c-chloe', copy_of: 'd2', copy_kind: 'student' as const },
+        ];
+        let assigned: typeof links;
+
+        const memberOf = (student: ManagedStudentRow): DocumentMemberListing => ({
+            user_id: student.student_user_id,
+            role: 'viewer',
+            display_name: student.display_name,
+            email: null,
+            is_anonymous: false,
+            is_assigned: true,
+            joined_via_link: null,
+            joined_at: '2026-08-01T00:00:00Z',
+        });
+
+        beforeEach(() => {
+            assigned = [...links];
+            fetchCopyIndex.mockImplementation(async () => buildCopyIndex(assigned, copies, roster));
+            listDocumentMembers.mockImplementation(async (docId: string) =>
+                roster
+                    .filter((s) =>
+                        assigned.some((a) => a.document_id === docId && a.student_user_id === s.student_user_id),
+                    )
+                    .map(memberOf),
+            );
+            removeMember.mockImplementation(async (docId: string, userId: string) => {
+                assigned = assigned.filter((a) => !(a.document_id === docId && a.student_user_id === userId));
+            });
+        });
+
+        const removeFromShare = async (user: ReturnType<typeof userEvent.setup>, title: string, name: string) => {
+            const row = screen.getByText(title).closest('li') as HTMLElement;
+            await user.click(within(row).getByRole('button', { name: 'Score actions' }));
+            await user.click(await screen.findByRole('menuitem', { name: 'Share…' }));
+            const share = await screen.findByRole('dialog', { name: 'Share this score' });
+            await user.click(await within(share).findByRole('button', { name: `Remove ${name}` }));
+            await user.click(
+                within(await screen.findByRole('alertdialog', { name: `Remove ${name}?` })).getByRole('button', {
+                    name: 'Remove',
+                }),
+            );
+            await waitFor(() =>
+                expect(within(share).queryByRole('button', { name: `Remove ${name}` })).not.toBeInTheDocument(),
+            );
+            await user.click(within(share).getByRole('button', { name: 'Close' }));
+        };
+
+        it('drops the withdrawn copy from the student’s shelf', async () => {
+            const user = userEvent.setup();
+            renderLibrary('/library?copies=s-leo');
+            await screen.findByText('Gymnopédie No. 1 (Satie, Erik)');
+
+            await removeFromShare(user, 'Gymnopédie No. 1 (Satie, Erik)', 'Leo Martin');
+            await user.click(screen.getByRole('button', { name: 'My scores' }));
+            await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+            await user.click(screen.getByRole('button', { name: 'Student copies' }));
+            await user.selectOptions(await screen.findByRole('combobox', { name: 'Student' }), 's-leo');
+
+            expect(await screen.findByText('Canon in D (Pachelbel, Johann)')).toBeInTheDocument();
+            expect(screen.queryByText('Gymnopédie No. 1 (Satie, Erik)')).not.toBeInTheDocument();
+            expect(screen.getByText('1 copy')).toBeInTheDocument();
+        });
+
+        it('drops a group copy from the shelf of the member Share removed', async () => {
+            const user = userEvent.setup();
+            renderLibrary('/library?copies=s-chloe');
+            await screen.findByText('Chloe + Leo');
+
+            await removeFromShare(user, 'Canon in D (Pachelbel, Johann)', 'Leo Martin');
+            await waitFor(() => expect(screen.queryByText('Chloe + Leo')).not.toBeInTheDocument());
+            expect(await screen.findByText('Canon in D (Pachelbel, Johann)')).toBeInTheDocument();
+            expect(screen.getByTestId('location')).toHaveTextContent('/library?copies=s-chloe');
+
+            await user.selectOptions(screen.getByRole('combobox', { name: 'Student' }), 's-leo');
+            expect(await screen.findByText('Gymnopédie No. 1 (Satie, Erik)')).toBeInTheDocument();
+            expect(screen.queryByText('Canon in D (Pachelbel, Johann)')).not.toBeInTheDocument();
+        });
     });
 
     it('points to Students when there are none yet', async () => {

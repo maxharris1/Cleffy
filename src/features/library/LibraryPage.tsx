@@ -1531,7 +1531,10 @@ export const LibraryPage = () => {
                         docId={shareTarget.id}
                         userId={userId}
                         role="owner"
-                        onClose={() => setShareTarget(null)}
+                        onClose={() => {
+                            setShareTarget(null);
+                            forgetCopyBook();
+                        }}
                     />
                 ) : null}
                 {assignTarget ? (
