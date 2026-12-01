@@ -1230,7 +1230,7 @@ export const LibraryPage = () => {
                 {(copiesMode ? !copiesLoading && copiesError === null : hasScores) ? (
                     <section className="mt-8">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-                            <div className="flex min-w-0 flex-wrap items-center gap-3">
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
                                 {canManageStudents ? (
                                     <Segmented
                                         label="Whose scores"
@@ -1276,7 +1276,7 @@ export const LibraryPage = () => {
                                     />
                                 </div>
                             </div>
-                            <div className="flex items-center gap-3.5 max-sm:justify-between">
+                            <div className="flex shrink-0 items-center gap-3.5 max-sm:justify-between">
                                 <p className="text-sm whitespace-nowrap tabular-nums text-ink-muted" aria-live="polite">
                                     {countLabel}
                                 </p>
