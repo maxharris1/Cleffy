@@ -91,13 +91,11 @@ export const buildCopyIndex = (
 
 const firstNames = (members: CopyMember[]): string[] => members.map(({ name }) => firstNameOf(name));
 
-/** "Leo’s copy" for a student copy, "Leo + Chloe" for a group copy. */
 export const copyLabel = (copy: ScoreCopy): string => {
     const names = firstNames(copy.members);
     return copy.kind === 'student' ? `${names[0] ?? 'A student'}’s copy` : names.join(' + ');
 };
 
-/** Who else holds the copy; with `forRosterId`, worded from that student's side. */
 export const copyMenuDetail = (copy: ScoreCopy, forRosterId?: string): string => {
     if (copy.kind === 'student') {
         return OWN_COPY;
