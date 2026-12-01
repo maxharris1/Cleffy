@@ -9,6 +9,8 @@ interface ViewerHeaderProps {
     backTo: string;
     backLabel: string;
     title: string;
+    /** Beside the title, which truncates first: whose copy of the score is open. */
+    copy?: ReactNode;
     /** Right-side chrome: presence, sync status, badges, actions. */
     children?: ReactNode;
     primary?: ReactNode;
@@ -39,7 +41,7 @@ const ScoreTitle = ({ title }: { title: string }) => {
  * Share onto a row of its own at the far left, and the title and Share sit on
  * the cluster's first row rather than centred on all of its rows.
  */
-export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: ViewerHeaderProps) => {
+export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary }: ViewerHeaderProps) => {
     const [titleOpen, setTitleOpen] = useState(false);
     useRecordPointerKinds();
     return (
@@ -68,6 +70,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: Vi
                         >
                             <ScoreTitle title={title} />
                         </button>
+                        {copy}
                     </div>
                     {children ? (
                         <nav

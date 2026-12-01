@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as DocumentsService from '@/features/library/documentsService';
+import type * as CopyIndexModule from '@/features/roster/copyIndex';
+import { buildCopyIndex } from '@/features/roster/copyIndex';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
 import type * as Supabase from '@/lib/supabase';
 import { perfReport } from '@/lib/perf';
@@ -147,13 +149,35 @@ vi.mock('@/features/viewer/PdfViewport', () => ({
 }));
 
 vi.mock('@/features/viewer/ViewerHeader', () => ({
-    ViewerHeader: ({ title, children, primary }: { title: string; children: ReactNode; primary?: ReactNode }) => (
+    ViewerHeader: ({
+        title,
+        backTo,
+        backLabel,
+        copy,
+        children,
+        primary,
+    }: {
+        title: string;
+        backTo: string;
+        backLabel: string;
+        copy?: ReactNode;
+        children: ReactNode;
+        primary?: ReactNode;
+    }) => (
         <header>
+            <a href={backTo}>{backLabel}</a>
             <h1>{title}</h1>
+            {copy}
             {children}
             {primary}
         </header>
     ),
+}));
+
+const fetchCopyIndex = vi.fn();
+vi.mock('@/features/roster/copyIndex', async (importOriginal) => ({
+    ...(await importOriginal<typeof CopyIndexModule>()),
+    fetchCopyIndex: () => fetchCopyIndex(),
 }));
 
 vi.mock('@/features/viewer/presence/PresenceBar', () => ({
@@ -388,6 +412,7 @@ beforeEach(() => {
     cacheDocumentBytes.mockResolvedValue(undefined);
     ensureDocumentPageCount.mockImplementation(async (doc: DocumentRow) => doc);
     fetchMyRole.mockResolvedValue('owner');
+    fetchCopyIndex.mockResolvedValue(buildCopyIndex([], [], []));
     prefetchScoreUrl.mockImplementation((docId: string) => ({
         path: `${docId}/original.pdf`,
         url: Promise.resolve(null),
@@ -1791,5 +1816,46 @@ describe('CloudViewer: marks this device could not store (SF-1)', () => {
         await store.load();
         await openWith(store);
         expect(screen.queryByText(/couldn’t be saved/)).not.toBeInTheDocument();
+    });
+});
+
+describe('CloudViewer on a score with copies', () => {
+    const leosCopy = () =>
+        buildCopyIndex(
+            [{ document_id: DOC_ID, student_user_id: 'u-leo' }],
+            [{ id: DOC_ID, copy_of: 'orig-1', copy_kind: 'student' }],
+            [{ id: 'r-leo', student_user_id: 'u-leo', display_name: 'Leo Park' }],
+        );
+    const open = (role: 'owner' | 'editor' = 'owner') => {
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc());
+        fetchMyRole.mockResolvedValue(role);
+        renderViewer();
+    };
+
+    it('shows the teacher whose copy is open and goes back to that student', async () => {
+        fetchCopyIndex.mockResolvedValue(leosCopy());
+        open();
+
+        expect(await screen.findByRole('button', { name: 'Whose copy: Leo’s copy. Switch copy' })).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Back to Leo Park' })).toHaveAttribute('href', '/students/r-leo');
+    });
+
+    it('goes back to the library from a score without copies, with no pill', async () => {
+        open();
+
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalled());
+        expect(screen.getByRole('link', { name: 'Back to library' })).toHaveAttribute('href', '/library');
+        expect(screen.queryByRole('button', { name: /^Whose copy/ })).not.toBeInTheDocument();
+    });
+
+    it('never looks up copies for a student', async () => {
+        sessionKind.userType = 'student';
+        fetchCopyIndex.mockResolvedValue(leosCopy());
+        open('editor');
+
+        await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+        expect(fetchCopyIndex).not.toHaveBeenCalled();
+        expect(screen.queryByRole('button', { name: /^Whose copy/ })).not.toBeInTheDocument();
     });
 });

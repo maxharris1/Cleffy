@@ -26,6 +26,7 @@ import { removeCachedLibraryDocument } from '@/features/library/libraryBootstrap
 import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis } from '@/features/playback/useScoreAnalysis';
 import { NotesPanel } from '@/features/notes/NotesPanel';
+import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
 import { ShareDialog } from '@/features/share/ShareDialog';
 import { EndedSignInInkPrompt } from '@/features/student/EndedSignInInkPrompt';
 import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/useEndedSignInInkPrompt';
@@ -46,6 +47,7 @@ import { LocalViewerFrame } from '@/features/viewer/LocalViewerFrame';
 import { ViewerNotice, ViewerNoticeRegion } from '@/features/viewer/ViewerNotice';
 import { SyncHeldNotice, SyncRejectedNotice } from '@/features/viewer/SyncRejectedNotice';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
+import { backLinkFor, useScoreCopies } from '@/features/viewer/useScoreCopies';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
 import { perfMark } from '@/lib/perf';
@@ -860,6 +862,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const presenceMembers = usePresenceMembers(docId, state?.role, peers, features.shareV2);
     // Referentially stable — the review panel's scan effect depends on it.
     const classify = useMemo(() => makeCloudClassifyFn(docId), [docId]);
+    const scoreCopies = useScoreCopies(
+        docId,
+        state?.role === 'owner' &&
+            !state.provisional &&
+            !state.unconfirmed &&
+            userTypeOf(session) !== 'student' &&
+            isRegisteredSession(session),
+    );
 
     // ?import=1 (post-upload prompt) auto-opens the import panel once; the
     // param is consumed so a refresh doesn't rescan (the AI pass costs money).
@@ -937,8 +947,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     // CloudDocState.unconfirmed.
     const confirmed = !state.provisional && !state.unconfirmed;
     const syncing = Boolean(resolvedUserId) && !state.provisional;
-    const backTo = isRegisteredSession(session) ? '/library' : '/';
-    const backLabel = isRegisteredSession(session) ? 'Back to library' : 'Back to home';
+    const back = backLinkFor(scoreCopies?.current ?? null, isRegisteredSession(session));
     // A roster student's scores are their teacher's to assign and withdraw
     // (leave_document refuses an assigned score), so they get no Leave.
     const canLeave = userTypeOf(session) !== 'student';
@@ -948,9 +957,19 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         // Lifted over floating UI while the score is in stand mode (PdfViewport).
         <div className="fixed inset-0 flex flex-col has-[[data-stand-mode]]:z-[60]">
             <ViewerHeader
-                backTo={backTo}
-                backLabel={backLabel}
+                backTo={back.to}
+                backLabel={back.label}
                 title={state.doc.title}
+                copy={
+                    scoreCopies ? (
+                        <CopySwitcherMenu
+                            title={state.doc.title}
+                            current={docId}
+                            originalId={scoreCopies.originalId}
+                            copies={scoreCopies.copies}
+                        />
+                    ) : null
+                }
                 primary={
                     confirmed && state.role === 'owner' ? (
                         // "Share" is sharing the score with people (links, who has
