@@ -1,0 +1,169 @@
+import { createClient } from '@supabase/supabase-js';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+    buildCopyIndex,
+    copyLabel,
+    copyMenuDetail,
+    fetchCopyIndex,
+    type CopyMember,
+    type ScoreCopy,
+} from '@/features/roster/copyIndex';
+import type { CopyKind } from '@/types/database';
+
+const roster = [
+    { id: 'r-ana', student_user_id: 'u-ana', display_name: 'Ana Ruiz' },
+    { id: 'r-chloe', student_user_id: 'u-chloe', display_name: 'Chloe Martin' },
+    { id: 'r-dev', student_user_id: 'u-dev', display_name: 'Dev Patel' },
+    { id: 'r-leo', student_user_id: 'u-leo', display_name: 'Leo' },
+];
+
+const assigned = (documentId: string, ...students: string[]) =>
+    students.map((student) => ({ document_id: documentId, student_user_id: student }));
+
+const copyRow = (id: string, kind: CopyKind | null, copyOf: string | null = `orig-${id}`) => ({
+    id,
+    copy_of: copyOf,
+    copy_kind: kind,
+});
+
+const member = (name: string): CopyMember => {
+    const row = roster.find((student) => student.display_name.startsWith(name));
+    if (!row) {
+        throw new Error(`no roster row for ${name}`);
+    }
+    return { studentUserId: row.student_user_id, rosterId: row.id, name: row.display_name };
+};
+
+const copy = (kind: CopyKind, ...names: string[]): ScoreCopy => ({
+    id: 'c',
+    originalId: 'o',
+    kind,
+    members: names.map(member),
+});
+
+describe('buildCopyIndex', () => {
+    it('indexes a student copy by original, by student and by copy', () => {
+        const index = buildCopyIndex(assigned('c1', 'u-leo'), [copyRow('c1', 'student', 'o1')], roster);
+
+        const expected: ScoreCopy = { id: 'c1', originalId: 'o1', kind: 'student', members: [member('Leo')] };
+        expect(index.byCopy.get('c1')).toEqual(expected);
+        expect(index.byOriginal.get('o1')).toEqual([expected]);
+        expect(index.byStudent.get('r-leo')).toEqual([expected]);
+    });
+
+    it('gives a group copy every member in roster order, once each', () => {
+        const index = buildCopyIndex(
+            assigned('g1', 'u-leo', 'u-ana', 'u-chloe', 'u-ana'),
+            [copyRow('g1', 'group')],
+            roster,
+        );
+
+        expect(index.byCopy.get('g1')?.members.map(({ rosterId }) => rosterId)).toEqual(['r-ana', 'r-chloe', 'r-leo']);
+        expect(index.byStudent.get('r-chloe')?.map(({ id }) => id)).toEqual(['g1']);
+        expect(index.byStudent.get('r-leo')?.map(({ id }) => id)).toEqual(['g1']);
+    });
+
+    it('adds no member for a student who is not on the roster', () => {
+        const index = buildCopyIndex(assigned('g1', 'u-gone', 'u-dev'), [copyRow('g1', 'group')], roster);
+
+        expect(index.byCopy.get('g1')?.members).toEqual([member('Dev')]);
+        expect(index.byStudent.has('u-gone')).toBe(false);
+    });
+
+    it('leaves out documents that are not copies', () => {
+        const index = buildCopyIndex(
+            [...assigned('plain', 'u-leo'), ...assigned('unread', 'u-leo')],
+            [copyRow('plain', null)],
+            roster,
+        );
+
+        expect(index.byCopy.size).toBe(0);
+        expect(index.byOriginal.size).toBe(0);
+        expect(index.byStudent.size).toBe(0);
+    });
+
+    it('keeps a copy whose original was deleted, but not under any original', () => {
+        const index = buildCopyIndex(assigned('c1', 'u-leo'), [copyRow('c1', 'student', null)], roster);
+
+        expect(index.byOriginal.size).toBe(0);
+        expect(index.byCopy.get('c1')?.originalId).toBeNull();
+        expect(index.byStudent.get('r-leo')?.map(({ id }) => id)).toEqual(['c1']);
+    });
+
+    it('lists every copy of one original', () => {
+        const index = buildCopyIndex(
+            [...assigned('c1', 'u-leo'), ...assigned('c2', 'u-ana', 'u-dev')],
+            [copyRow('c1', 'student', 'o1'), copyRow('c2', 'group', 'o1')],
+            roster,
+        );
+
+        expect(index.byOriginal.get('o1')?.map(({ id }) => id)).toEqual(['c1', 'c2']);
+    });
+});
+
+describe('copyLabel', () => {
+    it('names a student copy after its student', () => {
+        expect(copyLabel(copy('student', 'Leo'))).toBe('Leo’s copy');
+    });
+
+    it('joins a group copy’s first names', () => {
+        expect(copyLabel(copy('group', 'Leo', 'Chloe'))).toBe('Leo + Chloe');
+    });
+});
+
+describe('copyMenuDetail', () => {
+    it('calls a student copy an own copy', () => {
+        expect(copyMenuDetail(copy('student', 'Leo'))).toBe('Own copy');
+        expect(copyMenuDetail(copy('student', 'Leo'), 'r-leo')).toBe('Own copy');
+    });
+
+    it('lists who shares a group copy', () => {
+        expect(copyMenuDetail(copy('group', 'Ana'))).toBe('Shared by Ana');
+        expect(copyMenuDetail(copy('group', 'Ana', 'Dev'))).toBe('Shared by Ana and Dev');
+        expect(copyMenuDetail(copy('group', 'Ana', 'Chloe', 'Dev'))).toBe('Shared by Ana, Chloe and Dev');
+    });
+
+    it('names the other members for one student', () => {
+        expect(copyMenuDetail(copy('group', 'Leo', 'Chloe'), 'r-leo')).toBe('Shared with Chloe');
+        expect(copyMenuDetail(copy('group', 'Ana', 'Chloe', 'Leo'), 'r-chloe')).toBe('Shared with Ana and Leo');
+    });
+
+    it('calls a group copy with no one else in it an own copy', () => {
+        expect(copyMenuDetail(copy('group', 'Leo'), 'r-leo')).toBe('Own copy');
+    });
+});
+
+const transport = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith('/assignments')) {
+        return Response.json([...assigned('g1', 'u-leo', 'u-chloe'), ...assigned('c1', 'u-ana')]);
+    }
+    if (url.pathname.endsWith('/managed_students')) {
+        return Response.json(roster.map((row) => ({ ...row, archived_at: null })));
+    }
+    if (url.pathname.endsWith('/documents')) {
+        const ids = (url.searchParams.get('id') ?? '').replace(/^in\.\(|\)$/g, '').split(',');
+        const rows = [copyRow('g1', 'group', 'o1'), copyRow('c1', 'student', 'o1')];
+        return Response.json(rows.filter((row) => ids.includes(row.id)));
+    }
+    return new Response('not found', { status: 404 });
+});
+
+const client = createClient('http://postgrest.test', 'anon-key', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: transport },
+});
+
+vi.mock('@/lib/supabase', () => ({ getSupabase: () => client }));
+
+describe('fetchCopyIndex', () => {
+    it('labels every copy the teacher assigned from the live rows', async () => {
+        const index = await fetchCopyIndex();
+
+        expect(index.byOriginal.get('o1')?.map(copyLabel)).toEqual(['Chloe + Leo', 'Ana’s copy']);
+        expect(index.byStudent.get('r-leo')?.map((found) => copyMenuDetail(found, 'r-leo'))).toEqual([
+            'Shared with Chloe',
+        ]);
+    });
+});

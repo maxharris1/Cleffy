@@ -10,6 +10,14 @@ import { ScoreThumb } from '@/features/library/ScoreThumb';
 import { NotFoundPage } from '@/features/marketing/NotFoundPage';
 import { AgeAttestationFields } from '@/features/roster/AgeAttestationFields';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
+import {
+    OWN_COPY,
+    copyMenuDetail,
+    fetchCopyIndex,
+    firstNameOf,
+    type CopyIndex,
+    type ScoreCopy,
+} from '@/features/roster/copyIndex';
 import { formatDue, nextDueOf } from '@/features/roster/nextDue';
 import { persistAssignmentCount, persistRosterStudent } from '@/features/roster/rosterCache';
 import {
@@ -50,7 +58,7 @@ import { buttonClassName } from '@/ui/classNames';
 import { ArrowLeftIcon, PlusIcon } from '@/ui/icons';
 
 type Scores =
-    | { status: 'ready'; assignments: RosterAssignment[]; thumbs: Map<string, ThumbRevs> }
+    | { status: 'ready'; assignments: RosterAssignment[]; thumbs: Map<string, ThumbRevs>; copies: CopyIndex | null }
     | { status: 'failed'; message: string };
 
 /** The student row and their scores load apart, so a failed score read leaves the account actions reachable. */
@@ -101,8 +109,6 @@ const possessive = (name: string): string => `${name}’s`;
  */
 const hasLongWord = (name: string): boolean => name.split(/[\s-]+/).some((word) => word.length > 12);
 
-const firstNameOf = (name: string): string => name.trim().split(/\s+/)[0] ?? name;
-
 const signInFactsOf = (student: ManagedStudentRow): Array<{ label: string; value: string }> => {
     const signsInWith =
         student.auth_method === 'email'
@@ -128,10 +134,13 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
 const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
     try {
         const assignments = await listAssignmentsForStudent(student.student_user_id);
-        const thumbs = await documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
-            () => new Map<string, ThumbRevs>(),
-        );
-        return { status: 'ready', assignments, thumbs };
+        const [thumbs, copies] = await Promise.all([
+            documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
+                () => new Map<string, ThumbRevs>(),
+            ),
+            assignments.length === 0 ? null : fetchCopyIndex().catch(() => null),
+        ]);
+        return { status: 'ready', assignments, thumbs, copies };
     } catch (err) {
         return {
             status: 'failed',
@@ -467,9 +476,16 @@ const StudentDetail = ({
 
             <div className="mt-10 flex flex-wrap items-start gap-x-16 gap-y-10">
                 <section className="min-w-0 flex-[999_1_560px]">
-                    <h2 className="display-opsz text-balance font-display [overflow-wrap:anywhere] text-[30px] font-semibold leading-[1.15] tracking-[-0.01em] text-ink">
-                        {possessive(student.display_name)} scores
-                    </h2>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h2 className="display-opsz text-balance font-display [overflow-wrap:anywhere] text-[30px] font-semibold leading-[1.15] tracking-[-0.01em] text-ink">
+                            {possessive(student.display_name)} scores
+                        </h2>
+                        {scores.status === 'ready' && count > 0 ? (
+                            <p className="text-sm leading-normal text-pretty text-ink-soft">
+                                Each one is their copy. Your original stays clean.
+                            </p>
+                        ) : null}
+                    </div>
                     {actionError ? <ErrorText className="mt-4">{actionError}</ErrorText> : null}
                     {scores.status === 'failed' ? (
                         <ErrorText className="mt-4">{scores.message}</ErrorText>
@@ -485,6 +501,8 @@ const StudentDetail = ({
                                     assignment={assignment}
                                     title={documentTitle}
                                     thumb={scores.thumbs.get(assignment.document_id)}
+                                    copy={scores.copies?.byCopy.get(assignment.document_id)}
+                                    rosterId={student.id}
                                     disabled={busy || archived}
                                     busy={busy}
                                     onSetAccess={onSetAccess}
@@ -699,6 +717,8 @@ const AssignmentItem = ({
     assignment,
     title,
     thumb,
+    copy,
+    rosterId,
     disabled,
     busy,
     onSetAccess,
@@ -707,12 +727,15 @@ const AssignmentItem = ({
     assignment: AssignmentRow;
     title: string;
     thumb: ThumbRevs | undefined;
+    copy: ScoreCopy | undefined;
+    rosterId: string;
     disabled: boolean;
     busy: boolean;
     onSetAccess: (assignment: AssignmentRow, access: AssignmentAccess) => void;
     onUnassign: (assignment: AssignmentRow) => void;
 }) => {
     const href = `/doc/${assignment.document_id}`;
+    const copyDetail = copy ? copyMenuDetail(copy, rosterId) : null;
     return (
         <li className="flex flex-wrap items-center gap-x-5 gap-y-3.5 border-t border-hairline py-4">
             <Link to={href} tabIndex={-1} aria-hidden="true" className="block w-[72px] shrink-0">
@@ -730,9 +753,12 @@ const AssignmentItem = ({
                 >
                     {title}
                 </Link>
-                {assignment.due_at ? (
+                {copyDetail || assignment.due_at ? (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        <Badge tone="warn">Due {formatDue(assignment.due_at)}</Badge>
+                        {copyDetail ? (
+                            <Badge tone={copyDetail === OWN_COPY ? 'neutral' : 'accent'}>{copyDetail}</Badge>
+                        ) : null}
+                        {assignment.due_at ? <Badge tone="warn">Due {formatDue(assignment.due_at)}</Badge> : null}
                     </div>
                 ) : null}
                 {assignment.note ? (
