@@ -55,7 +55,7 @@ describe('the read-only seat check', () => {
         expect(SQL).toMatch(/realtime\.topic \(\) not like 'doc:%'/);
     });
 
-    it('reaches assign_score (SECURITY DEFINER) and a score’s rename or new file by trigger', () => {
+    it('reaches assign_copies (SECURITY DEFINER) and a score’s rename or new file by trigger', () => {
         expect(SQL).toMatch(/create trigger assignments_refuse_read_only_seat before insert on public\.assignments/);
         expect(SQL).toMatch(/create trigger documents_refuse_read_only_seat before update on public\.documents/);
         expect(SQL).toMatch(

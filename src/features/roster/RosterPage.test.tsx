@@ -60,6 +60,7 @@ const rosterAssignment = (documentId: string, documentTitle: string, studentUser
         updated_at: '2026-08-01T00:00:00Z',
     },
     documentTitle,
+    copyOf: null,
 });
 
 const deferred = <T,>() => {
