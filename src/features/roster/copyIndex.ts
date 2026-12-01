@@ -89,6 +89,34 @@ export const buildCopyIndex = (
     return index;
 };
 
+export interface ScoreCopies {
+    originalId: string | null;
+    /** The copy open now; null on the original. */
+    current: ScoreCopy | null;
+    /** Student copies first, then group copies. */
+    copies: ScoreCopy[];
+}
+
+const KIND_ORDER: Record<CopyKind, number> = { student: 0, group: 1 };
+
+/** The original and every copy of the score `docId` belongs to; null when it has none. */
+export const copiesOfScore = (index: CopyIndex, docId: string): ScoreCopies | null => {
+    const current = index.byCopy.get(docId) ?? null;
+    if (current?.originalId === null) {
+        return { originalId: null, current, copies: [current] };
+    }
+    const originalId = current?.originalId ?? docId;
+    const copies = index.byOriginal.get(originalId) ?? [];
+    if (copies.length === 0) {
+        return null;
+    }
+    return {
+        originalId,
+        current,
+        copies: [...copies].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
+    };
+};
+
 const firstNames = (members: CopyMember[]): string[] => members.map(({ name }) => firstNameOf(name));
 
 export const copyLabel = (copy: ScoreCopy): string => {
