@@ -199,13 +199,13 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
 
                     <fieldset className="mt-[18px]">
                         <legend className={`${fieldLabelClassName} mb-2`}>What do they get?</legend>
-                        <div className="flex flex-col gap-2">
+                        <div className="flex flex-wrap gap-2.5">
                             {COPY_KINDS.map((option) => (
                                 <label
                                     key={option.kind}
-                                    className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-[10px] border-[1.5px] px-3 py-2.5 transition-colors ${
+                                    className={`flex min-h-11 flex-[1_1_180px] cursor-pointer items-start gap-3 rounded-[14px] border-[1.5px] p-3.5 transition-colors ${
                                         kind === option.kind
-                                            ? 'border-accent bg-accent/7'
+                                            ? 'border-accent bg-[#f6f5fe]'
                                             : 'border-field-line bg-white hover:border-button-line'
                                     }`}
                                 >
@@ -216,7 +216,7 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
                                         checked={kind === option.kind}
                                         disabled={busy}
                                         onChange={() => setKind(option.kind)}
-                                        className="mt-0.5 size-5 shrink-0 accent-accent"
+                                        className="mt-0.5 size-5 shrink-0 appearance-none rounded-full border-[1.5px] border-field-line bg-white checked:border-accent checked:bg-accent checked:shadow-[inset_0_0_0_3.5px_#fff]"
                                     />
                                     <span>
                                         <span className="block text-[15px] font-semibold text-ink">{option.title}</span>
