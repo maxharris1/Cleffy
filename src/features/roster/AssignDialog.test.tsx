@@ -411,6 +411,30 @@ describe('AssignDialog', () => {
         }
     });
 
+    it('lays the two copy cards side by side in one wrapping row, the picked one highlighted', async () => {
+        const user = userEvent.setup();
+        renderDialog();
+
+        const group = await screen.findByRole('group', { name: 'What do they get?' });
+        const each = within(group).getByRole('radio', { name: /A copy each/ });
+        const shared = within(group).getByRole('radio', { name: /One shared copy/ });
+        const eachCard = each.closest('label');
+        const sharedCard = shared.closest('label');
+        const row = eachCard?.parentElement;
+        expect(sharedCard?.parentElement).toBe(row);
+        expect(row).toHaveClass('flex', 'flex-wrap', 'gap-2.5');
+        expect(row).not.toHaveClass('flex-col');
+        for (const card of [eachCard, sharedCard]) {
+            expect(card).toHaveClass('flex-[1_1_180px]', 'rounded-[14px]', 'border-[1.5px]', 'p-3.5');
+        }
+        expect(eachCard).toHaveClass('border-accent', 'bg-[#f6f5fe]');
+        expect(sharedCard).toHaveClass('border-field-line', 'bg-white');
+
+        await user.click(shared);
+        expect(sharedCard).toHaveClass('border-accent', 'bg-[#f6f5fe]');
+        expect(eachCard).toHaveClass('border-field-line', 'bg-white');
+    });
+
     it('sums up what the assignment makes for the picked students', async () => {
         const user = userEvent.setup();
         listRoster.mockResolvedValue([student('s1', 'Chloe Park'), student('s2', 'Leo Diaz')]);
