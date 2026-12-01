@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -251,6 +251,45 @@ describe('AssignDialog', () => {
             );
         },
     );
+
+    it.each([
+        { outcome: 'nothing was left to assign', fail: false },
+        { outcome: 'the write failed', fail: true },
+    ])('keeps the latest roster when an older refresh after $outcome lands last', async ({ fail }) => {
+        const user = userEvent.setup();
+        if (fail) {
+            assignCopies.mockRejectedValue(new Error('offline'));
+        }
+        renderDialog();
+        const ada = await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
+        const bo = screen.getByRole('checkbox', { name: /Bo Diddley/ });
+
+        await user.click(ada);
+        hold('s1-user', copyAssignment('other-tab-1', 'doc-1', 's1-user'));
+        const adaOnly = new Map(held);
+        let releaseFirst: () => void = () => undefined;
+        listAssignmentsForStudents.mockImplementationOnce(
+            () =>
+                new Promise<Map<string, RosterAssignment[]>>((resolve) => {
+                    releaseFirst = () => resolve(adaOnly);
+                }),
+        );
+        await user.click(screen.getByRole('button', { name: 'Assign' }));
+        await waitFor(() => expect(listAssignmentsForStudents).toHaveBeenCalledTimes(2));
+
+        await user.click(bo);
+        hold('s2-user', copyAssignment('other-tab-2', 'doc-1', 's2-user'));
+        await user.click(screen.getByRole('button', { name: /^Assign/ }));
+        await waitFor(() => expect(bo).toBeDisabled());
+
+        await act(async () => releaseFirst());
+
+        expect(ada).toBeChecked();
+        expect(ada).toBeDisabled();
+        expect(bo).toBeChecked();
+        expect(bo).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Assign' })).toBeDisabled();
+    });
 
     it('counts the students a copy each skipped, without guessing which', async () => {
         const user = userEvent.setup();

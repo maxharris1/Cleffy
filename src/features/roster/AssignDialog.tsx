@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
 import { assignCopies, countLiveMarks, listAssignmentsForStudents, listRoster } from '@/features/roster/rosterService';
@@ -47,6 +47,14 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
     const [due, setDue] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const readAssigned = useRef(latestOnly(assignedStudentIds));
+
+    const refreshAssigned = async () => {
+        const ids = await readAssigned.current(documentId).catch(() => null);
+        if (ids) {
+            setAssigned(ids);
+        }
+    };
 
     useEffect(() => {
         let mounted = true;
@@ -56,14 +64,16 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
                 // already holds a copy would show unticked and enabled.
                 const [roster, already, marks] = await Promise.all([
                     listRoster(),
-                    assignedStudentIds(documentId),
+                    readAssigned.current(documentId),
                     countLiveMarks(documentId),
                 ]);
                 if (!mounted) {
                     return;
                 }
                 setRoster(roster.filter((student) => student.archived_at === null));
-                setAssigned(already);
+                if (already) {
+                    setAssigned(already);
+                }
                 setLiveMarks(marks);
             } catch (err) {
                 if (mounted) {
@@ -116,14 +126,14 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Something went wrong.');
             setBusy(false);
-            setAssigned(await assignedStudentIds(documentId).catch(() => assigned));
+            await refreshAssigned();
             return;
         }
 
         setBusy(false);
         if (copies.length === 0) {
             setError(`Nothing assigned: ${names(targets)} already ${targets.length === 1 ? 'has' : 'have'} a copy.`);
-            setAssigned(await assignedStudentIds(documentId).catch(() => assigned));
+            await refreshAssigned();
             return;
         }
 
@@ -325,28 +335,40 @@ const ACCESS_HINT: Record<AssignmentAccess, Record<CopyKind, string>> = {
 };
 
 /**
- * The documents through which each student holds this score: their copies of
- * it, or the score itself for an assignment written before the copy model.
+ * The students who hold this score: through a copy of it, or through the score
+ * itself for an assignment written before the copy model.
  *
  * Read from the teacher's whole assignment map rather than a per-document
  * query: it is the same call the roster page makes, rosters are dozens of rows
  * at most, and it keeps the service surface to the one grouped read.
  */
-const copiesHeld = async (documentId: string): Promise<Map<string, Set<string>>> => {
-    const held = new Map<string, Set<string>>();
+const assignedStudentIds = async (documentId: string): Promise<Set<string>> => {
+    const held = new Set<string>();
     for (const [studentUserId, entries] of await listAssignmentsForStudents()) {
-        const ids = entries
-            .filter((entry) => entry.copyOf === documentId || entry.assignment.document_id === documentId)
-            .map((entry) => entry.assignment.document_id);
-        if (ids.length > 0) {
-            held.set(studentUserId, new Set(ids));
+        if (entries.some((entry) => entry.copyOf === documentId || entry.assignment.document_id === documentId)) {
+            held.add(studentUserId);
         }
     }
     return held;
 };
 
-const assignedStudentIds = async (documentId: string): Promise<Set<string>> =>
-    new Set((await copiesHeld(documentId)).keys());
+/**
+ * Wraps a read whose calls can land out of order: a result that lands after a
+ * newer call's has resolves null, so an older read never overwrites a newer one.
+ */
+const latestOnly = <A extends unknown[], T>(read: (...args: A) => Promise<T>) => {
+    let requested = 0;
+    let applied = 0;
+    return async (...args: A): Promise<T | null> => {
+        const call = ++requested;
+        const result = await read(...args);
+        if (call < applied) {
+            return null;
+        }
+        applied = call;
+        return result;
+    };
+};
 
 /**
  * What assign_copies' return proves, and nothing a later read could contradict.
