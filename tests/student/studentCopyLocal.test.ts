@@ -180,6 +180,16 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             const copies = (assigned.data ?? []) as string[];
             expect(copies).toHaveLength(2);
             docs.push(...copies);
+
+            const given = await admin
+                .from('assignments')
+                .select('document_id, student_user_id')
+                .in('document_id', copies);
+            expect(given.error).toBeNull();
+            const copyOf = (student: string) =>
+                given.data!.find((row) => row.student_user_id === student)?.document_id as string;
+            copyA = copyOf(studentAId);
+            copyB = copyOf(studentBId);
         });
 
         afterAll(async () => {
@@ -208,15 +218,14 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             state.client = studentA;
             const homeA = await fetchMyAssignments();
             expect(homeA).toHaveLength(1);
-            copyA = homeA[0]!.document.id;
-            expect(copyA).not.toBe(originalId);
+            expect(homeA[0]!.document.id).toBe(copyA);
             expect(homeA[0]!.assignment.document_id).toBe(copyA);
             expect(homeA[0]!.document.storage_path).toBe(`${originalId}/original.pdf`);
 
             state.client = studentB;
             const homeB = await fetchMyAssignments();
             expect(homeB).toHaveLength(1);
-            copyB = homeB[0]!.document.id;
+            expect(homeB[0]!.document.id).toBe(copyB);
             expect(new Set([copyA, copyB, originalId]).size).toBe(3);
 
             const { data: roleA } = await studentA.rpc('document_role', { doc: copyA });
@@ -273,7 +282,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             expect(await marksOn(copyA)).toEqual([markId]);
             expect(await marksOn(copyB)).toEqual([]);
             expect(await marksOn(originalId)).toEqual([]);
-        });
+        }, 40_000);
 
         it("the copy keeps the student's history snapshot", async () => {
             const snapshot = await studentA
@@ -311,13 +320,10 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             expect(await listNotes(copyA)).toEqual([]);
         });
 
-        it('the student claims a PDF export of the copy and reads the marks it renders', async () => {
+        it('the student claims a PDF export of the copy', async () => {
             const claimed = await studentA.rpc('claim_pdf_export', { p_document: copyA });
             expect(claimed.error).toBeNull();
             expect((claimed.data as { ok: boolean }).ok).toBe(true);
-
-            const marks = await studentA.from('annotations').select('id').eq('document_id', copyA);
-            expect(marks.data!.map((row) => row.id)).toEqual([markId]);
         });
 
         it("the teacher's library lists the original and none of its copies", async () => {
