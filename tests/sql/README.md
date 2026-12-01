@@ -815,7 +815,7 @@ score, or loses write on it, moves the score to its next realtime topic
 generation (the takedown's rotation, `20261020150100`), once per score per
 transaction and only at commit (a deferred trigger; the proof fires it with
 `SET CONSTRAINTS … IMMEDIATE`, as COMMIT would). Paths: editor -> viewer
-(`set_document_member_role`, and `assign_score` flipping to view-only),
+(`set_document_member_role`, and `set_assignment_access` flipping to view-only),
 `remove_document_member` and `leave_document` in one transaction,
 `revoke_share_link` withdrawing two members, `unassign_score`,
 `end_student_sessions` (a reset) across two scores, an archive (the stamp,

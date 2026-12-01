@@ -17,6 +17,9 @@
 -- clean run is exactly one row reading 'ALL n CHECKS PASSED'.
 
 begin;
+-- Seeds assignments on originals, the shape every assignment had before
+-- 20261201130000 turned on assignments_only_on_copies.
+alter table public.assignments disable trigger assignments_only_on_copies;
 
 create temp table integrity_results (
     n serial primary key,
