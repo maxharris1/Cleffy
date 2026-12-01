@@ -117,12 +117,14 @@ const storeReady = vi.hoisted(() => {
 
 vi.mock('@/features/viewer/PdfViewport', () => ({
     PdfViewport: ({
+        docId,
         readOnly,
         authorId,
         sync,
         playback,
         onStoreReady,
     }: {
+        docId: string;
         readOnly?: boolean;
         authorId?: string | null;
         sync?: { onMembershipChanged?: () => void; onScoreAnalysis?: unknown } & NonNullable<typeof lastSync.current>;
@@ -138,6 +140,7 @@ vi.mock('@/features/viewer/PdfViewport', () => ({
         return (
             <div
                 data-testid="pdf-viewport"
+                data-doc={docId}
                 data-readonly={String(Boolean(readOnly))}
                 data-author={authorId ?? ''}
                 data-sync={sync ? 'on' : 'off'}
@@ -175,9 +178,11 @@ vi.mock('@/features/viewer/ViewerHeader', () => ({
 }));
 
 const fetchCopyIndex = vi.fn();
+const fetchCopyStudent = vi.fn();
 vi.mock('@/features/roster/copyIndex', async (importOriginal) => ({
     ...(await importOriginal<typeof CopyIndexModule>()),
     fetchCopyIndex: () => fetchCopyIndex(),
+    fetchCopyStudent: (documentId: string) => fetchCopyStudent(documentId),
 }));
 
 vi.mock('@/features/viewer/presence/PresenceBar', () => ({
@@ -413,6 +418,7 @@ beforeEach(() => {
     ensureDocumentPageCount.mockImplementation(async (doc: DocumentRow) => doc);
     fetchMyRole.mockResolvedValue('owner');
     fetchCopyIndex.mockResolvedValue(buildCopyIndex([], [], []));
+    fetchCopyStudent.mockResolvedValue(null);
     prefetchScoreUrl.mockImplementation((docId: string) => ({
         path: `${docId}/original.pdf`,
         url: Promise.resolve(null),
@@ -1857,5 +1863,102 @@ describe('CloudViewer on a score with copies', () => {
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
         expect(fetchCopyIndex).not.toHaveBeenCalled();
         expect(screen.queryByRole('button', { name: /^Whose copy/ })).not.toBeInTheDocument();
+    });
+});
+
+describe('CloudViewer switching between copies of a score', () => {
+    const LEO_ID = '22222222-2222-4222-8222-222222222222';
+    const leo = { id: 'r-leo', student_user_id: 'u-leo', display_name: 'Leo Park' };
+    const family = () =>
+        buildCopyIndex(
+            [{ document_id: LEO_ID, student_user_id: 'u-leo' }],
+            [{ id: LEO_ID, copy_of: DOC_ID, copy_kind: 'student' }],
+            [leo],
+        );
+    const leosDoc = () => serverDoc({ id: LEO_ID, title: 'Nocturne (Chopin)', copy_kind: 'student', copy_of: DOC_ID });
+    const pdfOf: Record<string, ArrayBuffer> = { [DOC_ID]: new ArrayBuffer(8), [LEO_ID]: new ArrayBuffer(24) };
+    const never = () => new Promise<never>(() => undefined);
+
+    beforeEach(() => {
+        loadDocumentOffline.mockResolvedValue(null);
+        loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({ bytes: pdfOf[doc.id] }));
+    });
+
+    /** Which score the viewport edits, the pill names, and the PDF shows, if any. */
+    const onScreen = () => ({
+        editing: screen.queryByTestId('pdf-viewport')?.getAttribute('data-doc') ?? null,
+        pill: screen.queryByRole('button', { name: /^Whose copy/ })?.getAttribute('aria-label') ?? null,
+        pdf: screen.queryByTestId('pdf-viewport')
+            ? (Object.entries(pdfOf).find(([, bytes]) => bytes === pdfProps.current?.data)?.[0] ?? null)
+            : null,
+    });
+
+    const switchToLeo = async () => {
+        await userEvent.click(await screen.findByRole('button', { name: 'Whose copy: Original. Switch copy' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /Leo Park/ }));
+    };
+
+    it('never pairs Leo’s copy with the original’s pages while his copy loads', async () => {
+        let openLeo: (doc: DocumentRow) => void = () => undefined;
+        fetchDocument.mockImplementation((id: string) =>
+            id === LEO_ID ? new Promise<DocumentRow>((resolve) => (openLeo = resolve)) : Promise.resolve(serverDoc()),
+        );
+        fetchCopyIndex.mockResolvedValue(family());
+        renderViewer();
+
+        await switchToLeo();
+        await waitFor(() => expect(fetchDocument).toHaveBeenCalledWith(LEO_ID));
+        await act(async () => undefined);
+        expect(onScreen().editing).not.toBe(LEO_ID);
+        expect(onScreen().pill ?? '').not.toMatch(/Leo/);
+
+        act(() => openLeo(leosDoc()));
+        await waitFor(() =>
+            expect(onScreen()).toEqual({
+                editing: LEO_ID,
+                pill: 'Whose copy: Leo’s copy. Switch copy',
+                pdf: LEO_ID,
+            }),
+        );
+    });
+
+    it.each([
+        ['still loading', never],
+        ['failed', () => Promise.reject(new Error('offline'))],
+    ])('goes back to the student from their copy while the copy list is %s', async (_, copyIndex) => {
+        fetchDocument.mockResolvedValue(leosDoc());
+        fetchCopyIndex.mockImplementation(copyIndex);
+        fetchCopyStudent.mockResolvedValue({ studentUserId: 'u-leo', rosterId: 'r-leo', name: 'Leo Park' });
+        renderViewer(`/doc/${LEO_ID}`);
+
+        expect(await screen.findByRole('link', { name: 'Back to Leo Park' })).toHaveAttribute(
+            'href',
+            '/students/r-leo',
+        );
+        expect(fetchCopyStudent).toHaveBeenCalledWith(LEO_ID);
+    });
+
+    it('never offers the library as the way back from a student’s copy it has not placed yet', async () => {
+        fetchDocument.mockResolvedValue(leosDoc());
+        fetchCopyIndex.mockImplementation(never);
+        fetchCopyStudent.mockImplementation(never);
+        renderViewer(`/doc/${LEO_ID}`);
+
+        await screen.findByTestId('pdf-viewport');
+        expect(screen.queryByRole('link', { name: 'Back to library' })).not.toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Back to students' })).toHaveAttribute('href', '/students');
+    });
+
+    it('keeps the copy list it has when switching, so Back from Leo’s copy goes to Leo', async () => {
+        fetchDocument.mockImplementation(async (id: string) => (id === LEO_ID ? leosDoc() : serverDoc()));
+        fetchCopyIndex.mockResolvedValueOnce(family()).mockImplementation(never);
+        fetchCopyStudent.mockImplementation(never);
+        renderViewer();
+
+        await switchToLeo();
+
+        await waitFor(() => expect(onScreen().editing).toBe(LEO_ID));
+        expect(screen.getByRole('link', { name: 'Back to Leo Park' })).toHaveAttribute('href', '/students/r-leo');
+        expect(onScreen().pill).toBe('Whose copy: Leo’s copy. Switch copy');
     });
 });

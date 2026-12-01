@@ -47,7 +47,7 @@ import { LocalViewerFrame } from '@/features/viewer/LocalViewerFrame';
 import { ViewerNotice, ViewerNoticeRegion } from '@/features/viewer/ViewerNotice';
 import { SyncHeldNotice, SyncRejectedNotice } from '@/features/viewer/SyncRejectedNotice';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
-import { backLinkFor, useScoreCopies } from '@/features/viewer/useScoreCopies';
+import { backLinkFor, useCopyStudent, useScoreCopies } from '@/features/viewer/useScoreCopies';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
 import { perfMark } from '@/lib/perf';
@@ -208,7 +208,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     useEffect(() => {
         perfMark('viewer-mount');
     }, []);
-    const [state, setState] = useState<CloudDocState | null>(null);
+    /**
+     * CloudViewer is not keyed by docId: on a switch to another score, the
+     * last one's state stands until the new one's loads. Nothing reads it
+     * meanwhile, so its pages are never shown under the new score's ink.
+     */
+    const [loadedState, setState] = useState<CloudDocState | null>(null);
+    const state = loadedState?.doc.id === docId ? loadedState : null;
     const [loadError, setLoadError] = useState<string | null>(null);
     const [syncStatus, setSyncStatus] = useState<SyncStatus>('syncing');
     const online = useOnline();
@@ -862,14 +868,15 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const presenceMembers = usePresenceMembers(docId, state?.role, peers, features.shareV2);
     // Referentially stable — the review panel's scan effect depends on it.
     const classify = useMemo(() => makeCloudClassifyFn(docId), [docId]);
-    const scoreCopies = useScoreCopies(
-        docId,
+    const teachesCopies =
         state?.role === 'owner' &&
-            !state.provisional &&
-            !state.unconfirmed &&
-            userTypeOf(session) !== 'student' &&
-            isRegisteredSession(session),
-    );
+        !state.provisional &&
+        !state.unconfirmed &&
+        userTypeOf(session) !== 'student' &&
+        isRegisteredSession(session);
+    const scoreCopies = useScoreCopies(docId, teachesCopies);
+    const studentCopy = teachesCopies && state.doc.copy_kind === 'student';
+    const copyStudent = useCopyStudent(docId, studentCopy, scoreCopies);
 
     // ?import=1 (post-upload prompt) auto-opens the import panel once; the
     // param is consumed so a refresh doesn't rescan (the AI pass costs money).
@@ -947,7 +954,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     // CloudDocState.unconfirmed.
     const confirmed = !state.provisional && !state.unconfirmed;
     const syncing = Boolean(resolvedUserId) && !state.provisional;
-    const back = backLinkFor(scoreCopies?.current ?? null, isRegisteredSession(session));
+    const back = backLinkFor(copyStudent, studentCopy, isRegisteredSession(session));
     // A roster student's scores are their teacher's to assign and withdraw
     // (leave_document refuses an assigned score), so they get no Leave.
     const canLeave = userTypeOf(session) !== 'student';
