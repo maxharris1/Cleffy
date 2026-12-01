@@ -1220,6 +1220,12 @@ curl -sS -X PATCH "https://api.supabase.com/v1/projects/jibgwgosihadbjgxdsfe/con
   it: `RegisterPage` shows "check your email", and `/auth/callback` finishes it.
   See QA round 3's _Owner decision_ in the old checklist for why.
 - **Password policy**: 8+ characters, letters and digits (§8).
+- **Leaked-password protection is ON** (`password_hibp_enabled: true`) on
+  production and on `dev`. Keep it on. GoTrue then refuses a breached or
+  common password with `weak_password`, and `student-claim` answers that with
+  a 422 `{ code: 'weak_password' }` whose message tells the student to choose
+  a different one. The setup code stays live for the retry. See "8. Auth
+  password policy" below.
 - **Redirect URLs**: `https://cleffy.io/**` **and** `https://www.cleffy.io/**`.
   The wildcard covers `/auth/callback`, `/update-password` and
   `/student/welcome`. If the `GET` shows other entries, keep them. Check that
