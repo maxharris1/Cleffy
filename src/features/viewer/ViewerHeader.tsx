@@ -64,7 +64,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary
                             aria-expanded={titleOpen}
                             title={titleOpen ? undefined : title}
                             onClick={() => setTitleOpen((open) => !open)}
-                            className={`min-w-0 flex-1 cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:min-h-11 sm:text-[22px] ${
+                            className={`min-w-0 ${copy ? 'flex-initial' : 'flex-1'} cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:min-h-11 sm:text-[22px] ${
                                 titleOpen ? '[overflow-wrap:anywhere]' : 'truncate'
                             }`}
                         >
