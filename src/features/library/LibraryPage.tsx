@@ -163,7 +163,6 @@ export const LibraryPage = () => {
     const copiesParam = canManageStudents ? searchParams.get('copies') : null;
     const copiesMode = copiesParam !== null;
     const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
-    const copyBookRequested = useRef(false);
     const [copyRows, setCopyRows] = useState<CopyRows | null>(null);
     const [favorites, setFavorites] = useState<Set<string>>(new Set());
     const [tags, setTags] = useState<LibraryTagRow[]>([]);
@@ -470,19 +469,33 @@ export const LibraryPage = () => {
     const offline = !online || isCachedListNotice;
 
     useEffect(() => {
-        if (!copiesMode || copyBookRequested.current) {
+        if (!copiesMode || copyBook !== null) {
             return;
         }
-        copyBookRequested.current = true;
+        let cancelled = false;
         Promise.all([listRoster(), fetchCopyIndex()])
-            .then(([roster, index]) => setCopyBook({ status: 'ready', students: roster, index }))
-            .catch((err: unknown) =>
-                setCopyBook({
-                    status: 'failed',
-                    message: err instanceof Error ? err.message : 'Could not load student copies.',
-                }),
-            );
-    }, [copiesMode]);
+            .then(([roster, index]) => {
+                if (!cancelled) {
+                    setCopyBook({ status: 'ready', students: roster, index });
+                }
+            })
+            .catch((err: unknown) => {
+                if (!cancelled) {
+                    setCopyBook({
+                        status: 'failed',
+                        message: err instanceof Error ? err.message : 'Could not load student copies.',
+                    });
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [copiesMode, copyBook]);
+
+    const forgetCopyBook = () => {
+        setCopyBook(null);
+        setCopyRows(null);
+    };
 
     const readyBook = copyBook?.status === 'ready' ? copyBook : null;
     const pickerStudents =
@@ -1121,6 +1134,38 @@ export const LibraryPage = () => {
     }, [tags, assignments]);
     const docTags = (docId: string): LibraryTagRow[] => tagsByDoc.get(docId) ?? NO_TAGS;
 
+    const listShown = copiesMode ? !copiesLoading && copiesError === null : hasScores;
+    const modeControls = (
+        <>
+            {canManageStudents ? (
+                <Segmented
+                    label="Whose scores"
+                    value={copiesMode ? 'copies' : 'mine'}
+                    options={MODE_OPTIONS}
+                    onChange={changeMode}
+                    size="md"
+                />
+            ) : null}
+            {copiesMode && pickerStudents.length > 0 ? (
+                <label className="inline-flex items-center gap-2 text-sm text-ink-muted">
+                    Student
+                    <select
+                        value={copiesStudent?.id ?? ''}
+                        onChange={(e) => showCopiesOf(e.target.value, true)}
+                        className="h-[46px] min-w-0 rounded-xl border-[1.5px] border-field-line bg-white px-3 text-[15px] font-semibold text-ink"
+                    >
+                        {copiesStudent ? null : <option value="">Choose a student</option>}
+                        {pickerStudents.map((student) => (
+                            <option key={student.id} value={student.id}>
+                                {student.display_name}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            ) : null}
+        </>
+    );
+
     let rowIndex = 0;
 
     return (
@@ -1170,6 +1215,10 @@ export const LibraryPage = () => {
                         )
                     }
                 />
+
+                {canManageStudents && !listShown ? (
+                    <div className="mt-8 flex flex-wrap items-center gap-3">{modeControls}</div>
+                ) : null}
 
                 {hasScores ? (
                     uploading && uploadPct !== null ? (
@@ -1227,36 +1276,11 @@ export const LibraryPage = () => {
                 ) : documents === null ? (
                     <LibrarySkeleton view={view} label="Loading scores…" />
                 ) : null}
-                {(copiesMode ? !copiesLoading && copiesError === null : hasScores) ? (
+                {listShown ? (
                     <section className="mt-8">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
                             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-                                {canManageStudents ? (
-                                    <Segmented
-                                        label="Whose scores"
-                                        value={copiesMode ? 'copies' : 'mine'}
-                                        options={MODE_OPTIONS}
-                                        onChange={changeMode}
-                                        size="md"
-                                    />
-                                ) : null}
-                                {copiesMode && pickerStudents.length > 0 ? (
-                                    <label className="inline-flex items-center gap-2 text-sm text-ink-muted">
-                                        Student
-                                        <select
-                                            value={copiesStudent?.id ?? ''}
-                                            onChange={(e) => showCopiesOf(e.target.value, true)}
-                                            className="h-[46px] min-w-0 rounded-xl border-[1.5px] border-field-line bg-white px-3 text-[15px] font-semibold text-ink"
-                                        >
-                                            {copiesStudent ? null : <option value="">Choose a student</option>}
-                                            {pickerStudents.map((student) => (
-                                                <option key={student.id} value={student.id}>
-                                                    {student.display_name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
-                                ) : null}
+                                {modeControls}
                                 <label className="sr-only" htmlFor="library-search">
                                     Search scores
                                 </label>
@@ -1515,6 +1539,7 @@ export const LibraryPage = () => {
                         documentId={assignTarget.id}
                         documentTitle={assignTarget.title}
                         onClose={() => setAssignTarget(null)}
+                        onAssigned={forgetCopyBook}
                     />
                 ) : null}
                 {tagTarget ? (

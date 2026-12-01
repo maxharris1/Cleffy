@@ -42,6 +42,9 @@ const writeCachedLibraryList = vi.fn();
 const fetchDocumentsByIds = vi.fn();
 const fetchCopyIndex = vi.fn();
 const listRoster = vi.fn();
+const assignCopies = vi.fn();
+const countLiveMarks = vi.fn();
+const listAssignmentsForStudents = vi.fn();
 
 vi.mock('@/features/roster/copyIndex', async (importActual) => ({
     ...(await importActual<typeof copyIndexModule>()),
@@ -51,6 +54,9 @@ vi.mock('@/features/roster/copyIndex', async (importActual) => ({
 vi.mock('@/features/roster/rosterService', async (importActual) => ({
     ...(await importActual<typeof rosterServiceModule>()),
     listRoster: (...args: unknown[]) => listRoster(...args),
+    assignCopies: (...args: unknown[]) => assignCopies(...args),
+    countLiveMarks: (...args: unknown[]) => countLiveMarks(...args),
+    listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
 }));
 
 vi.mock('@/features/library/documentsService', () => ({
@@ -2027,6 +2033,73 @@ describe('LibraryPage student copies', () => {
         renderLibrary('/library?copies=s-mia');
         expect(await screen.findByText('No copies for Mia yet.')).toBeInTheDocument();
         expect(screen.getByRole('combobox', { name: 'Student' })).toHaveValue('s-mia');
+    });
+
+    it('offers Student copies to a teacher whose originals are all gone', async () => {
+        mockBootstrap({ documents: [] });
+        renderLibrary();
+        expect(await screen.findByText('Ada Teacher · 0 scores')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Student copies' })).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('keeps the mode control when a student’s copies fail to load', async () => {
+        const user = userEvent.setup();
+        fetchDocumentsByIds.mockRejectedValue(new Error('no connection'));
+        renderLibrary('/library?copies=s-leo');
+        expect(await screen.findByText('no connection')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'My scores' }));
+        expect(await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)')).toBeInTheDocument();
+        expect(screen.getByTestId('location')).toHaveTextContent(/^\/library$/);
+    });
+
+    it('keeps the student when the pressed mode is pressed again', async () => {
+        const user = userEvent.setup();
+        renderLibrary('/library?copies=s-chloe');
+        await screen.findByText('Chloe + Leo');
+
+        await user.click(screen.getByRole('button', { name: 'Student copies' }));
+        expect(screen.getByTestId('location')).toHaveTextContent('/library?copies=s-chloe');
+        expect(screen.getByText('Student copies · Chloe Park')).toBeInTheDocument();
+    });
+
+    it('shows a copy assigned from My scores on the student’s shelf', async () => {
+        const user = userEvent.setup();
+        const mia = student('s-mia', 'Mia Lopez');
+        const people = [...roster, mia];
+        const links = [{ document_id: 'c-leo-1', student_user_id: 's-leo-user' }];
+        const copies = [{ id: 'c-leo-1', copy_of: 'd1', copy_kind: 'student' as const }];
+        const fresh = { ...doc('c-mia', 'Freshly assigned'), copy_kind: 'student' as const };
+        listRoster.mockResolvedValue(people);
+        fetchCopyIndex.mockImplementation(async () => buildCopyIndex(links, copies, people));
+        fetchDocumentsByIds.mockImplementation(async (ids: string[]) =>
+            [...copyDocs, fresh].filter((row) => ids.includes(row.id)),
+        );
+        countLiveMarks.mockResolvedValue(0);
+        listAssignmentsForStudents.mockResolvedValue(new Map());
+        assignCopies.mockImplementation(async () => {
+            links.push({ document_id: 'c-mia', student_user_id: 's-mia-user' });
+            copies.push({ id: 'c-mia', copy_of: 'd2', copy_kind: 'student' });
+            return ['c-mia'];
+        });
+
+        renderLibrary('/library?copies=s-mia');
+        expect(await screen.findByText('No copies for Mia yet.')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'My scores' }));
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        await openScoreMenu(user, 1);
+        await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Assign to students' });
+        await user.click(await within(dialog).findByRole('checkbox', { name: /Mia Lopez/ }));
+        await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+        await user.click(screen.getByRole('button', { name: 'Student copies' }));
+        await screen.findByText('Gymnopédie No. 1 (Satie, Erik)');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Student' }), 's-mia');
+        expect(await screen.findByText('Freshly assigned')).toBeInTheDocument();
+        expect(screen.queryByText('No copies for Mia yet.')).not.toBeInTheDocument();
     });
 
     it('points to Students when there are none yet', async () => {
