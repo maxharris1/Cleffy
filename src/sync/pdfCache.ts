@@ -119,21 +119,32 @@ const keepLegacyOpsWith = async (
  * Cache a document's bytes, returning whether they actually landed. Legacy
  * Blob rows are normalized on the way through, so any write path also
  * migrates a row that a pre-ArrayBuffer build left behind. The metadata is
- * written beside it, in the same transaction.
+ * written beside it, in the same transaction. A newer revision already cached
+ * is kept, compared in that transaction so concurrent writers cannot both
+ * pass it; a role or owner the row leaves out is kept from the cached copy.
  */
 export const putCachedPdf = async (row: CachedPdf): Promise<boolean> => {
     try {
         const db = getDb();
         // Before the transaction: awaiting a Blob read inside one would let
         // IndexedDB commit it early.
-        const stored = { ...row, bytes: await readCachedPdfBytes(row.bytes) };
-        await db.transaction('rw', db.pdfCache, db.pdfMeta, db.ops, async () => {
-            const previous = (await readCachedPdfMeta(db, row.docId))?.userId;
-            await keepLegacyOpsWith(db, row.docId, previous, row.userId);
+        const bytes = await readCachedPdfBytes(row.bytes);
+        return await db.transaction('rw', db.pdfCache, db.pdfMeta, db.ops, async () => {
+            const previous = await readCachedPdfMeta(db, row.docId);
+            if ((previous?.contentRev ?? 0) > (row.contentRev ?? 0)) {
+                return false;
+            }
+            const stored = {
+                ...row,
+                bytes,
+                myRole: row.myRole ?? previous?.myRole,
+                userId: row.userId ?? previous?.userId,
+            };
+            await keepLegacyOpsWith(db, row.docId, previous?.userId, stored.userId);
             await db.pdfCache.put(stored);
             await db.pdfMeta.put(metaOf(stored));
+            return true;
         });
-        return true;
     } catch (err) {
         // Private browsing, a denied quota, evicted storage — all mean "no
         // offline copy", none mean "this score is unopenable".

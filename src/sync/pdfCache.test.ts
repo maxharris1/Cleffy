@@ -61,6 +61,15 @@ beforeEach(() => {
 });
 
 describe('putCachedPdf', () => {
+    it('keeps the newer revision when an older one is written at the same time', async () => {
+        const newer = putCachedPdf({ ...cacheRow(A), bytes: new ArrayBuffer(1), contentRev: 1 });
+        const older = putCachedPdf({ ...cacheRow(A), bytes: new ArrayBuffer(2), contentRev: 0 });
+
+        expect(await Promise.all([newer, older])).toEqual([true, false]);
+        const kept = await getCachedPdf(DOC);
+        expect({ rev: kept?.contentRev, size: (kept?.bytes as ArrayBuffer).byteLength }).toEqual({ rev: 1, size: 1 });
+    });
+
     it('keeps unstamped ops with the account that cached the score when another one opens it', async () => {
         await db.pdfCache.put(cacheRow(A));
         await queueUnstamped('legacy');

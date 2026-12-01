@@ -943,22 +943,17 @@ export const cacheDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, s
     }
 };
 
-/** A newer revision already on this device is kept: bytes of an older one never replace it. */
 const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheStamp): Promise<void> => {
-    const cached = await getCachedPdfMeta(doc.id);
-    if (cached && (cached.contentRev ?? 0) > (doc.content_rev ?? 0)) {
-        return;
-    }
     await putCachedPdf({
         docId: doc.id,
         bytes,
         title: doc.title,
         cachedAt: new Date().toISOString(),
-        myRole: stamp.role ?? cached?.myRole,
+        myRole: stamp.role ?? undefined,
         contentRev: doc.content_rev ?? 0,
         storagePath: doc.storage_path,
         archivedAt: doc.archived_at,
-        userId: stamp.userId ?? cached?.userId,
+        userId: stamp.userId,
     });
 };
 
