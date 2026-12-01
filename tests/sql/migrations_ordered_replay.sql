@@ -35,6 +35,9 @@
 \set ON_ERROR_STOP 1
 
 begin;
+-- Seeds assignments on originals, the shape every assignment had before
+-- 20261201130000 turned on assignments_only_on_copies.
+alter table public.assignments disable trigger assignments_only_on_copies;
 
 create temp table t_results (name text primary key, ok boolean not null, detail text);
 
@@ -277,6 +280,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261130120000_assign_copies.sql
 \ir ../../supabase/migrations/20261130130000_library_hides_own_copies.sql
 \ir ../../supabase/migrations/20261201120000_backfill_assignment_copies.sql
+\ir ../../supabase/migrations/20261201130000_assignments_only_on_copies.sql
 
 reset client_min_messages;
 

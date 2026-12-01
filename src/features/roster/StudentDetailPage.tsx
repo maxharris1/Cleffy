@@ -14,7 +14,6 @@ import { formatDue, nextDueOf } from '@/features/roster/nextDue';
 import { persistAssignmentCount, persistRosterStudent } from '@/features/roster/rosterCache';
 import {
     archiveStudent,
-    assignScore,
     attestationFor,
     attestationProblem,
     deleteStudent,
@@ -24,6 +23,7 @@ import {
     listAssignmentsForStudent,
     resetStudentAccess,
     restoreStudent,
+    setAssignmentAccess,
     unassignScore,
     type RosterAssignment,
     type TeacherAttestation,
@@ -221,20 +221,10 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         }
     };
 
-    /**
-     * Flipping access re-runs the assignment, which overwrites everything it is
-     * given, so the note and due date go back in unchanged.
-     */
+    /** Flips access on the student's existing copy; note and due date stay as they are. */
     const setAccess = (assignment: AssignmentRow, access: AssignmentAccess) =>
         commitThenRefresh(
-            () =>
-                assignScore(
-                    assignment.document_id,
-                    assignment.student_user_id,
-                    access,
-                    assignment.note,
-                    assignment.due_at,
-                ),
+            () => setAssignmentAccess(assignment.document_id, assignment.student_user_id, access),
             (rows) =>
                 rows.map((row) =>
                     row.assignment.id === assignment.id ? { ...row, assignment: { ...row.assignment, access } } : row,

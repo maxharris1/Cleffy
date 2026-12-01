@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,12 +18,14 @@ vi.mock('@/ui/toast', async (importOriginal) => ({ ...(await importOriginal<obje
 
 const listRoster = vi.fn();
 const listAssignmentsForStudents = vi.fn();
-const assignScore = vi.fn();
+const assignCopies = vi.fn();
+const countLiveMarks = vi.fn();
 
 vi.mock('@/features/roster/rosterService', () => ({
     listRoster: (...args: unknown[]) => listRoster(...args),
     listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
-    assignScore: (...args: unknown[]) => assignScore(...args),
+    assignCopies: (...args: unknown[]) => assignCopies(...args),
+    countLiveMarks: (...args: unknown[]) => countLiveMarks(...args),
 }));
 
 const student = (id: string, displayName: string, archivedAt: string | null = null): ManagedStudentRow => ({
@@ -44,10 +46,10 @@ const student = (id: string, displayName: string, archivedAt: string | null = nu
     age_attested_min_age: null,
 });
 
-const rosterAssignment = (documentId: string, studentUserId: string): RosterAssignment => ({
+const rosterAssignment = (originalId: string, studentUserId: string): RosterAssignment => ({
     assignment: {
-        id: `assignment-${documentId}`,
-        document_id: documentId,
+        id: `assignment-copy-of-${originalId}`,
+        document_id: `copy-of-${originalId}`,
         student_user_id: studentUserId,
         assigned_by: 'teacher-1',
         note: 'Bars 12–24, hands separately',
@@ -57,6 +59,7 @@ const rosterAssignment = (documentId: string, studentUserId: string): RosterAssi
         updated_at: '2026-08-01T00:00:00Z',
     },
     documentTitle: 'Prelude and Fugue',
+    copyOf: originalId,
 });
 
 const renderDialog = (onClose: () => void = vi.fn()) =>
@@ -66,11 +69,37 @@ const renderDialog = (onClose: () => void = vi.fn()) =>
         </MemoryRouter>,
     );
 
+/** The teacher's assignments as the server holds them; assignCopies writes copies into it. */
+let held: Map<string, RosterAssignment[]>;
+
+const hold = (studentUserId: string, entry: RosterAssignment) => {
+    held.set(studentUserId, [...(held.get(studentUserId) ?? []), entry]);
+};
+
+const copyAssignment = (copyId: string, originalId: string, studentUserId: string): RosterAssignment => {
+    const entry = rosterAssignment(originalId, studentUserId);
+    return { ...entry, assignment: { ...entry.assignment, id: `assignment-${copyId}`, document_id: copyId } };
+};
+
 beforeEach(() => {
     vi.clearAllMocks();
+    held = new Map();
     listRoster.mockResolvedValue([student('s1', 'Ada Lovelace'), student('s2', 'Bo Diddley')]);
-    listAssignmentsForStudents.mockResolvedValue(new Map());
-    assignScore.mockResolvedValue('assignment-1');
+    listAssignmentsForStudents.mockImplementation(async () => new Map(held));
+    assignCopies.mockImplementation(
+        async (documentId: string, studentUserIds: string[], { kind }: { kind: string }) => {
+            const fresh = studentUserIds.filter(
+                (id) => !(held.get(id) ?? []).some((entry) => entry.copyOf === documentId),
+            );
+            const groups = kind === 'group' ? (fresh.length > 0 ? [fresh] : []) : fresh.map((id) => [id]);
+            return groups.map((members, index) => {
+                const copyId = `copy-${index + 1}`;
+                members.forEach((id) => hold(id, copyAssignment(copyId, documentId, id)));
+                return copyId;
+            });
+        },
+    );
+    countLiveMarks.mockResolvedValue(0);
 });
 
 afterEach(() => {
@@ -79,12 +108,6 @@ afterEach(() => {
 
 describe('AssignDialog', () => {
     it('never shows the roster before it knows who already has the score', async () => {
-        // The race this closes: the roster resolves first, the list goes
-        // interactive with `assigned` still empty, and Ada — who already has this
-        // score, with a note and a due date — renders unticked, enabled and
-        // badge-less. Assigning her in that window re-runs the upsert, whose
-        // `do update set note = excluded.note, due_at = excluded.due_at` writes
-        // this dialog's blank fields over what she was given last time.
         let releaseAssignments: (value: Map<string, RosterAssignment[]>) => void = () => undefined;
         listAssignmentsForStudents.mockReturnValue(
             new Promise<Map<string, RosterAssignment[]>>((resolve) => {
@@ -110,7 +133,7 @@ describe('AssignDialog', () => {
 
     it('swaps the Assign label for Assigning… in place while it saves', async () => {
         const user = userEvent.setup();
-        assignScore.mockReturnValue(new Promise(() => undefined));
+        assignCopies.mockReturnValue(new Promise(() => undefined));
         renderDialog();
 
         await user.click(await screen.findByRole('checkbox', { name: /Ada Lovelace/ }));
@@ -130,8 +153,14 @@ describe('AssignDialog', () => {
         await user.click(await screen.findByRole('checkbox', { name: /Bo Diddley/ }));
         await user.click(screen.getByRole('button', { name: 'Assign' }));
 
-        await waitFor(() => expect(assignScore).toHaveBeenCalledTimes(1));
-        expect(assignScore).toHaveBeenCalledWith('doc-1', 's2-user', 'edit', null, null);
+        await waitFor(() => expect(assignCopies).toHaveBeenCalledTimes(1));
+        expect(assignCopies).toHaveBeenCalledWith('doc-1', ['s2-user'], {
+            kind: 'student',
+            access: 'edit',
+            includeMarks: false,
+            note: null,
+            dueAt: null,
+        });
     });
 
     it('confirms one student by name, in the same tick as the close', async () => {
@@ -168,9 +197,145 @@ describe('AssignDialog', () => {
         );
     });
 
-    it('does not confirm a batch that failed part-way', async () => {
+    it('recognizes an assignment written onto the original before the copy model', async () => {
+        const legacy = rosterAssignment('doc-1', 's1-user');
+        hold('s1-user', { ...legacy, assignment: { ...legacy.assignment, document_id: 'doc-1' }, copyOf: null });
+        renderDialog();
+
+        const ada = await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
+        expect(ada).toBeChecked();
+        expect(ada).toBeDisabled();
+    });
+
+    it('does not confirm a shared copy when another tab already gave everyone their own', async () => {
         const user = userEvent.setup();
-        assignScore.mockResolvedValueOnce('assignment-1').mockRejectedValueOnce(new Error('offline'));
+        const onClose = vi.fn();
+        renderDialog(onClose);
+
+        await user.click(await screen.findByRole('checkbox', { name: /Ada Lovelace/ }));
+        await user.click(screen.getByRole('checkbox', { name: /Bo Diddley/ }));
+        await user.click(screen.getByRole('radio', { name: /One shared copy/ }));
+        hold('s1-user', copyAssignment('other-tab-1', 'doc-1', 's1-user'));
+        hold('s2-user', copyAssignment('other-tab-2', 'doc-1', 's2-user'));
+        await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
+
+        expect(await screen.findByText('Nothing assigned: 2 students already have a copy.')).toBeInTheDocument();
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getByRole('checkbox', { name: /Ada Lovelace/ })).toBeDisabled();
+        expect(screen.getByRole('checkbox', { name: /Bo Diddley/ })).toBeDisabled();
+    });
+
+    it.each([
+        { mode: 'a copy each', radio: /A copy each/, headline: 'Assigned to 2 students' },
+        { mode: 'one shared copy', radio: /One shared copy/, headline: 'Shared copy assigned' },
+    ])(
+        'confirms $mode from the write alone, not from a later read another tab changed',
+        async ({ radio, headline }) => {
+            const user = userEvent.setup();
+            const write = assignCopies.getMockImplementation()!;
+            assignCopies.mockImplementation(async (...args: Parameters<typeof write>) => {
+                const copies = await write(...args);
+                held.delete('s2-user');
+                return copies;
+            });
+            renderDialog();
+
+            await user.click(await screen.findByRole('checkbox', { name: /Ada Lovelace/ }));
+            await user.click(screen.getByRole('checkbox', { name: /Bo Diddley/ }));
+            await user.click(screen.getByRole('radio', { name: radio }));
+            await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
+
+            await waitFor(() =>
+                expect(toast.success).toHaveBeenCalledWith(headline, { description: 'Prelude and Fugue' }),
+            );
+        },
+    );
+
+    it.each([
+        { outcome: 'nothing was left to assign', fail: false },
+        { outcome: 'the write failed', fail: true },
+    ])('keeps the latest roster when an older refresh after $outcome lands last', async ({ fail }) => {
+        const user = userEvent.setup();
+        if (fail) {
+            assignCopies.mockRejectedValue(new Error('offline'));
+        }
+        renderDialog();
+        const ada = await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
+        const bo = screen.getByRole('checkbox', { name: /Bo Diddley/ });
+
+        await user.click(ada);
+        hold('s1-user', copyAssignment('other-tab-1', 'doc-1', 's1-user'));
+        const adaOnly = new Map(held);
+        let releaseFirst: () => void = () => undefined;
+        listAssignmentsForStudents.mockImplementationOnce(
+            () =>
+                new Promise<Map<string, RosterAssignment[]>>((resolve) => {
+                    releaseFirst = () => resolve(adaOnly);
+                }),
+        );
+        await user.click(screen.getByRole('button', { name: 'Assign' }));
+        await waitFor(() => expect(listAssignmentsForStudents).toHaveBeenCalledTimes(2));
+
+        await user.click(bo);
+        hold('s2-user', copyAssignment('other-tab-2', 'doc-1', 's2-user'));
+        await user.click(screen.getByRole('button', { name: /^Assign/ }));
+        await waitFor(() => expect(bo).toBeDisabled());
+
+        await act(async () => releaseFirst());
+
+        expect(ada).toBeChecked();
+        expect(ada).toBeDisabled();
+        expect(bo).toBeChecked();
+        expect(bo).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Assign' })).toBeDisabled();
+    });
+
+    it('counts the students a copy each skipped, without guessing which', async () => {
+        const user = userEvent.setup();
+        renderDialog();
+
+        await user.click(await screen.findByRole('checkbox', { name: /Ada Lovelace/ }));
+        await user.click(screen.getByRole('checkbox', { name: /Bo Diddley/ }));
+        hold('s2-user', copyAssignment('other-tab', 'doc-1', 's2-user'));
+        await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
+
+        await waitFor(() =>
+            expect(toast.success).toHaveBeenCalledWith('Assigned to 1 student', {
+                description: 'Prelude and Fugue. 1 skipped.',
+            }),
+        );
+    });
+
+    it('confirms a shared copy that skipped someone without claiming who got it', async () => {
+        const user = userEvent.setup();
+        const onAssigned = vi.fn();
+        render(
+            <MemoryRouter>
+                <AssignDialog
+                    documentId="doc-1"
+                    documentTitle="Prelude and Fugue"
+                    onClose={vi.fn()}
+                    onAssigned={onAssigned}
+                />
+            </MemoryRouter>,
+        );
+
+        await user.click(await screen.findByRole('checkbox', { name: /Ada Lovelace/ }));
+        await user.click(screen.getByRole('checkbox', { name: /Bo Diddley/ }));
+        await user.click(screen.getByRole('radio', { name: /One shared copy/ }));
+        hold('s2-user', copyAssignment('other-tab', 'doc-1', 's2-user'));
+        await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
+
+        await waitFor(() =>
+            expect(toast.success).toHaveBeenCalledWith('Shared copy assigned', { description: 'Prelude and Fugue' }),
+        );
+        expect(onAssigned).toHaveBeenCalledTimes(1);
+    });
+
+    it('assigns the whole batch in one call and does not confirm it when that fails', async () => {
+        const user = userEvent.setup();
+        assignCopies.mockRejectedValue(new Error('offline'));
         const onClose = vi.fn();
         renderDialog(onClose);
 
@@ -178,20 +343,24 @@ describe('AssignDialog', () => {
         await user.click(screen.getByRole('checkbox', { name: /Bo Diddley/ }));
         await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
 
-        expect(await screen.findByText(/Could not assign to Bo Diddley/)).toBeInTheDocument();
+        expect(await screen.findByText('offline')).toBeInTheDocument();
+        expect(assignCopies).toHaveBeenCalledTimes(1);
+        expect(assignCopies).toHaveBeenCalledWith('doc-1', ['s1-user', 's2-user'], expect.anything());
         expect(toast.success).not.toHaveBeenCalled();
         expect(onClose).not.toHaveBeenCalled();
     });
 
     it('says plainly that Edit reaches the teacher’s own marks too', async () => {
-        // One shared layer per score (owner decision): a student with Edit can
-        // erase the teacher's marks, so the choice must not read as "their own".
         const user = userEvent.setup();
         renderDialog();
 
         await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
         expect(
-            screen.getByText('They can add, change and erase all marks on this score, including yours.'),
+            screen.getByText('Each of them can add, change and erase marks on their own copy, including yours.'),
+        ).toBeInTheDocument();
+        await user.click(screen.getByRole('radio', { name: /One shared copy/ }));
+        expect(
+            screen.getByText('Everyone can add, change and erase marks on the shared copy, including yours.'),
         ).toBeInTheDocument();
         expect(screen.queryByText(/their own fingerings/)).not.toBeInTheDocument();
         // Students sign in with a username or email now; the code works once.
@@ -225,6 +394,81 @@ describe('AssignDialog', () => {
             expect(box).toHaveClass('sr-only');
             expect(box.closest('label')).toHaveClass('relative');
         }
+    });
+
+    it('offers a copy each by default, or one shared copy', async () => {
+        renderDialog();
+
+        const group = await screen.findByRole('group', { name: 'What do they get?' });
+        const each = within(group).getByRole('radio', { name: /A copy each/ });
+        const shared = within(group).getByRole('radio', { name: /One shared copy/ });
+        expect(each).toBeChecked();
+        expect(shared).not.toBeChecked();
+        expect(within(group).getByText('Each student marks their own. Your original stays clean.')).toBeInTheDocument();
+        expect(within(group).getByText('A group lesson: everyone marks the same page.')).toBeInTheDocument();
+        for (const radio of [each, shared]) {
+            expect(radio.closest('label')).toHaveClass('min-h-11');
+        }
+    });
+
+    it('sums up what the assignment makes for the picked students', async () => {
+        const user = userEvent.setup();
+        listRoster.mockResolvedValue([student('s1', 'Chloe Park'), student('s2', 'Leo Diaz')]);
+        renderDialog();
+
+        await user.click(await screen.findByRole('checkbox', { name: /Chloe Park/ }));
+        expect(screen.getByText('Makes 1 copy: one for Chloe.')).toBeInTheDocument();
+        await user.click(screen.getByRole('checkbox', { name: /Leo Diaz/ }));
+        expect(screen.getByText('Makes 2 copies: one for Chloe, one for Leo.')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('radio', { name: /One shared copy/ }));
+        expect(screen.getByText('Makes one copy shared by 2 students.')).toBeInTheDocument();
+        expect(screen.queryByText(/one for Chloe/)).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Assign to 2 students' }));
+        await waitFor(() =>
+            expect(assignCopies).toHaveBeenCalledWith(
+                'doc-1',
+                ['s1-user', 's2-user'],
+                expect.objectContaining({ kind: 'group' }),
+            ),
+        );
+    });
+
+    it('says nothing about copies until a student is picked', async () => {
+        renderDialog();
+
+        await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
+        expect(screen.queryByText(/^Makes /)).not.toBeInTheDocument();
+    });
+
+    it('offers to include the teacher’s marks only when the original has some', async () => {
+        renderDialog();
+
+        await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
+        expect(countLiveMarks).toHaveBeenCalledWith('doc-1');
+        expect(screen.queryByRole('checkbox', { name: 'Include my marks' })).not.toBeInTheDocument();
+    });
+
+    it('sends the include-my-marks choice, unchecked by default', async () => {
+        const user = userEvent.setup();
+        countLiveMarks.mockResolvedValue(3);
+        listRoster.mockResolvedValue([student('s1', 'Chloe Park'), student('s2', 'Leo Diaz')]);
+        renderDialog();
+
+        const include = await screen.findByRole('checkbox', { name: 'Include my marks' });
+        expect(include).not.toBeChecked();
+        await user.click(include);
+        await user.click(screen.getByRole('checkbox', { name: /Chloe Park/ }));
+        await user.click(screen.getByRole('button', { name: 'Assign' }));
+
+        await waitFor(() =>
+            expect(assignCopies).toHaveBeenCalledWith(
+                'doc-1',
+                ['s1-user'],
+                expect.objectContaining({ includeMarks: true }),
+            ),
+        );
     });
 
     it('opens at the design width of 520 px', async () => {

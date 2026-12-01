@@ -15,7 +15,7 @@ const listRoster = vi.fn();
 const listAssignmentsForStudent = vi.fn();
 const listAssignmentsForStudents = vi.fn();
 const documentThumbRevs = vi.fn();
-const assignScore = vi.fn();
+const setAssignmentAccess = vi.fn();
 const unassignScore = vi.fn();
 const fetchStudentTimeline = vi.fn();
 const resetStudentAccess = vi.fn();
@@ -30,7 +30,7 @@ vi.mock('@/features/roster/rosterService', () => ({
     listAssignmentsForStudent: (...args: unknown[]) => listAssignmentsForStudent(...args),
     listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
     documentThumbRevs: (...args: unknown[]) => documentThumbRevs(...args),
-    assignScore: (...args: unknown[]) => assignScore(...args),
+    setAssignmentAccess: (...args: unknown[]) => setAssignmentAccess(...args),
     unassignScore: (...args: unknown[]) => unassignScore(...args),
     fetchStudentTimeline: (...args: unknown[]) => fetchStudentTimeline(...args),
     resetStudentAccess: (...args: unknown[]) => resetStudentAccess(...args),
@@ -88,6 +88,7 @@ const assigned = (
         ...overrides,
     },
     documentTitle,
+    copyOf: null,
 });
 
 const inFuture = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString();
@@ -144,7 +145,7 @@ beforeEach(() => {
         assigned('doc-2', 'Minuet in G', 's1-user', { access: 'view' }),
     ]);
     documentThumbRevs.mockResolvedValue(new Map());
-    assignScore.mockResolvedValue(undefined);
+    setAssignmentAccess.mockResolvedValue(undefined);
     unassignScore.mockResolvedValue(undefined);
     fetchStudentTimeline.mockResolvedValue([]);
 });
@@ -206,16 +207,14 @@ describe('StudentDetailPage', () => {
         expect(screen.queryByText(/own copy/)).not.toBeInTheDocument();
     });
 
-    it('flips access by re-running the assignment with its note and due date', async () => {
+    it('flips access on the existing assignment', async () => {
         const user = userEvent.setup();
         renderAt('/students/s1');
 
         const item = within((await scoreItems())[0]!);
         await user.click(item.getByRole('button', { name: 'View' }));
 
-        await waitFor(() =>
-            expect(assignScore).toHaveBeenCalledWith('doc-1', 's1-user', 'view', 'Start at bar 9.', expect.any(String)),
-        );
+        await waitFor(() => expect(setAssignmentAccess).toHaveBeenCalledWith('doc-1', 's1-user', 'view'));
     });
 
     it('unassigns a score and reloads the list', async () => {

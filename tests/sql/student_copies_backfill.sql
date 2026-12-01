@@ -9,6 +9,9 @@
 -- Every row should read `t`; the last line is `failures | total`.
 \set ON_ERROR_STOP on
 begin;
+-- Seeds assignments on originals, the shape every assignment had before
+-- 20261201130000 turned on assignments_only_on_copies.
+alter table public.assignments disable trigger assignments_only_on_copies;
 select set_config('storage.allow_delete_query', 'true', true);
 create temp table t_results (name text, ok boolean, detail text);
 grant all on t_results to anon, authenticated, service_role;

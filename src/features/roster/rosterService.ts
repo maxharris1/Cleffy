@@ -14,7 +14,8 @@ import type { AssignmentAccess, AssignmentRow, CopyKind, ManagedStudentRow, Prac
  *    Function under the service role. managed_students has no client write
  *    policy at all.
  *  - Assigning writes document_members, which also has no client write policy,
- *    so it goes through the assign_score / unassign_score SECURITY DEFINER RPCs.
+ *    so it goes through the assign_copies / set_assignment_access /
+ *    unassign_score SECURITY DEFINER RPCs.
  *
  * That leaves the reads, which are plain RLS-scoped selects: the policies in the
  * roster migration already answer "whose row is this?", so nothing below filters
@@ -104,10 +105,11 @@ export type ResetResult =
       }
     | { invited: true; studentEmail: string };
 
-/** An assignment paired with the score's title, joined client-side. */
+/** An assignment paired with its copy's title and original, joined client-side. */
 export interface RosterAssignment {
     assignment: AssignmentRow;
     documentTitle: string;
+    copyOf: string | null;
 }
 
 /** One practice-journal entry with the score it was written against. */
@@ -365,17 +367,22 @@ const documentIdBatches = (documentIds: string[]): string[][] => {
     return batches;
 };
 
-const documentTitles = async (documentIds: string[]): Promise<Map<string, string>> => {
+interface DocumentSummary {
+    title: string;
+    copyOf: string | null;
+}
+
+const documentSummaries = async (documentIds: string[]): Promise<Map<string, DocumentSummary>> => {
     const pages = await Promise.all(
         documentIdBatches(documentIds).map(async (ids) => {
-            const { data, error } = await getSupabase().from('documents').select('id, title').in('id', ids);
+            const { data, error } = await getSupabase().from('documents').select('id, title, copy_of').in('id', ids);
             if (error) {
                 throw new Error(`Could not load score titles: ${error.message}`);
             }
             return data ?? [];
         }),
     );
-    return new Map(pages.flat().map((row) => [row.id, row.title]));
+    return new Map(pages.flat().map((row) => [row.id, { title: row.title, copyOf: row.copy_of ?? null }]));
 };
 
 const UNKNOWN_TITLE = 'Untitled score';
@@ -445,11 +452,15 @@ const readAssignments = async (studentUserId?: string): Promise<AssignmentRow[]>
 };
 
 const withTitles = async (rows: AssignmentRow[]): Promise<RosterAssignment[]> => {
-    const titles = await documentTitles(rows.map((row) => row.document_id));
-    return rows.map((assignment) => ({
-        assignment,
-        documentTitle: titles.get(assignment.document_id) ?? UNKNOWN_TITLE,
-    }));
+    const summaries = await documentSummaries(rows.map((row) => row.document_id));
+    return rows.map((assignment) => {
+        const summary = summaries.get(assignment.document_id);
+        return {
+            assignment,
+            documentTitle: summary?.title ?? UNKNOWN_TITLE,
+            copyOf: summary?.copyOf ?? null,
+        };
+    });
 };
 
 export const listAssignmentsForStudent = async (studentUserId: string): Promise<RosterAssignment[]> =>
@@ -470,33 +481,6 @@ const rpcMessage = (raw: string, fallback: string): string => {
         return 'Your session expired. Sign in again and retry.';
     }
     return `${fallback} ${raw}`;
-};
-
-/**
- * Assigns (or re-assigns) a score and returns the assignment id.
- *
- * The RPC upserts, so calling it again is how the access toggle works — but it
- * overwrites note and due date with what it is given, which is why callers
- * flipping access have to pass the existing values back.
- */
-export const assignScore = async (
-    documentId: string,
-    studentUserId: string,
-    access: AssignmentAccess,
-    note?: string | null,
-    dueAt?: string | null,
-): Promise<string> => {
-    const { data, error } = await getSupabase().rpc('assign_score', {
-        p_document: documentId,
-        p_student: studentUserId,
-        p_access: access,
-        p_note: note ?? null,
-        p_due_at: dueAt ?? null,
-    });
-    if (error) {
-        throw new Error(rpcMessage(error.message, 'Could not assign that score:'));
-    }
-    return data;
 };
 
 export interface AssignCopiesOptions {
@@ -532,6 +516,38 @@ export const assignCopies = async (
     return data ?? [];
 };
 
+/**
+ * Flips an existing assignment's access, and the membership role with it.
+ * Note and due date are left as they are.
+ */
+export const setAssignmentAccess = async (
+    documentId: string,
+    studentUserId: string,
+    access: AssignmentAccess,
+): Promise<void> => {
+    const { error } = await getSupabase().rpc('set_assignment_access', {
+        p_document: documentId,
+        p_student: studentUserId,
+        p_access: access,
+    });
+    if (error) {
+        throw new Error(rpcMessage(error.message, 'Could not change access:'));
+    }
+};
+
+/** Live marks on a score, so the assign dialog offers to copy them only when there are some. */
+export const countLiveMarks = async (documentId: string): Promise<number> => {
+    const { count, error } = await getSupabase()
+        .from('annotations')
+        .select('id', { count: 'exact', head: true })
+        .eq('document_id', documentId)
+        .is('deleted_at', null);
+    if (error) {
+        throw new Error(`Could not count the marks on this score: ${error.message}`);
+    }
+    return count ?? 0;
+};
+
 /** Withdraws the assignment and the membership it granted. Annotations stay. */
 export const unassignScore = async (documentId: string, studentUserId: string): Promise<void> => {
     const { error } = await getSupabase().rpc('unassign_score', {
@@ -562,6 +578,6 @@ export const fetchStudentTimeline = async (studentUserId: string): Promise<Timel
     }
 
     const rows = data ?? [];
-    const titles = await documentTitles(rows.map((row) => row.document_id));
-    return rows.map((note) => ({ note, documentTitle: titles.get(note.document_id) ?? UNKNOWN_TITLE }));
+    const summaries = await documentSummaries(rows.map((row) => row.document_id));
+    return rows.map((note) => ({ note, documentTitle: summaries.get(note.document_id)?.title ?? UNKNOWN_TITLE }));
 };

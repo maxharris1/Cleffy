@@ -17,6 +17,9 @@
 -- device of a student who signed out (everywhere) on another one.
 
 begin;
+-- Seeds assignments on originals, the shape every assignment had before
+-- 20261201130000 turned on assignments_only_on_copies.
+alter table public.assignments disable trigger assignments_only_on_copies;
 
 -- ---------------------------------------------------------------------------
 -- Harness (the column_integrity.sql helpers, restated: pg_temp is per file)
