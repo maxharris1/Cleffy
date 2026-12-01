@@ -31,6 +31,7 @@ type RosterEntry = Pick<ManagedStudentRow, 'id' | 'student_user_id' | 'display_n
 
 export const ORIGINAL_LABEL = 'Original';
 export const ORIGINAL_DETAIL = 'Your clean copy';
+export const OWN_COPY = 'Own copy';
 
 export const firstNameOf = (name: string): string => name.trim().split(/\s+/)[0] ?? name;
 
@@ -99,13 +100,13 @@ export const copyLabel = (copy: ScoreCopy): string => {
 /** Who else holds the copy; with `forRosterId`, worded from that student's side. */
 export const copyMenuDetail = (copy: ScoreCopy, forRosterId?: string): string => {
     if (copy.kind === 'student') {
-        return 'Own copy';
+        return OWN_COPY;
     }
     if (forRosterId === undefined) {
         return `Shared by ${listNames(firstNames(copy.members))}`;
     }
     const others = copy.members.filter(({ rosterId }) => rosterId !== forRosterId);
-    return others.length === 0 ? 'Own copy' : `Shared with ${listNames(firstNames(others))}`;
+    return others.length === 0 ? OWN_COPY : `Shared with ${listNames(firstNames(others))}`;
 };
 
 const readCopyRows = async (documentIds: string[]): Promise<CopyRow[]> => {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LimitReachedError } from '@/features/billing/limitErrors';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import { buildCopyIndex } from '@/features/roster/copyIndex';
 import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment } from '@/features/roster/rosterService';
 import { StudentDetailPage } from '@/features/roster/StudentDetailPage';
@@ -22,6 +23,12 @@ const resetStudentAccess = vi.fn();
 const archiveStudent = vi.fn();
 const deleteStudent = vi.fn();
 const restoreStudent = vi.fn();
+const fetchCopyIndex = vi.fn();
+
+vi.mock('@/features/roster/copyIndex', async (importActual) => ({
+    ...(await importActual<typeof import('@/features/roster/copyIndex')>()),
+    fetchCopyIndex: (...args: unknown[]) => fetchCopyIndex(...args),
+}));
 
 vi.mock('@/features/roster/rosterService', () => ({
     findRosterStudent: async (studentId: string) =>
@@ -148,6 +155,7 @@ beforeEach(() => {
     setAssignmentAccess.mockResolvedValue(undefined);
     unassignScore.mockResolvedValue(undefined);
     fetchStudentTimeline.mockResolvedValue([]);
+    fetchCopyIndex.mockResolvedValue(buildCopyIndex([], [], []));
 });
 
 afterEach(() => {
@@ -205,6 +213,48 @@ describe('StudentDetailPage', () => {
         expect(first.getByRole('button', { name: 'Edit' })).toHaveAttribute('aria-pressed', 'true');
         expect(within(items[1]!).getByRole('button', { name: 'View' })).toHaveAttribute('aria-pressed', 'true');
         expect(screen.queryByText(/own copy/)).not.toBeInTheDocument();
+    });
+
+    it('labels each score as the student’s own copy or one shared with others', async () => {
+        const leo = student('s1', 'Leo Martin');
+        const chloe = student('s2', 'Chloe Durand');
+        fetchCopyIndex.mockResolvedValue(
+            buildCopyIndex(
+                [
+                    { document_id: 'doc-1', student_user_id: 's1-user' },
+                    { document_id: 'doc-2', student_user_id: 's1-user' },
+                    { document_id: 'doc-2', student_user_id: 's2-user' },
+                ],
+                [
+                    { id: 'doc-1', copy_of: 'orig-1', copy_kind: 'student' },
+                    { id: 'doc-2', copy_of: 'orig-2', copy_kind: 'group' },
+                ],
+                [chloe, leo],
+            ),
+        );
+        renderAt('/students/s1');
+
+        const items = await scoreItems();
+        expect(await within(items[0]!).findByText('Own copy')).toBeInTheDocument();
+        expect(within(items[1]!).getByText('Shared with Chloe')).toBeInTheDocument();
+        expect(screen.getByText('Each one is their copy. Your original stays clean.')).toBeInTheDocument();
+        expect(screen.queryByText(/\b(His|Her)\b/)).not.toBeInTheDocument();
+    });
+
+    it('lists the scores without labels when the copies cannot be read', async () => {
+        fetchCopyIndex.mockRejectedValue(new Error('offline'));
+        renderAt('/students/s1');
+
+        expect(await scoreItems()).toHaveLength(2);
+        expect(screen.queryByText('Own copy')).not.toBeInTheDocument();
+    });
+
+    it('leaves out the copy line when nothing is assigned', async () => {
+        listAssignmentsForStudent.mockResolvedValue([]);
+        renderAt('/students/s1');
+
+        expect(await screen.findByText(/Nothing assigned yet/)).toBeInTheDocument();
+        expect(screen.queryByText(/Your original stays clean/)).not.toBeInTheDocument();
     });
 
     it('flips access on the existing assignment', async () => {
