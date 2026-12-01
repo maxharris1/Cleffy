@@ -636,9 +636,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                           });
                     // A streamed score's page count is backfilled when its
                     // download ends (onStreamComplete).
+                    const opened = source?.doc ?? confirmedDoc;
                     const withPages = source?.bytes
-                        ? await ensureDocumentPageCount(confirmedDoc, source.bytes).catch(() => confirmedDoc)
-                        : confirmedDoc;
+                        ? await ensureDocumentPageCount(opened, source.bytes).catch(() => opened)
+                        : opened;
                     if (!cancelled) {
                         const stream: ScoreStream | null = source?.url
                             ? { url: source.url, doc: withPages, role: cacheRole }

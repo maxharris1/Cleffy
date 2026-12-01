@@ -992,20 +992,31 @@ export const cacheStreamedDocument = (
     );
 };
 
-export const loadDocumentBytes = async (
+type LoadBytesOptions = CacheStamp & {
+    preloaded?: PreloadedBytes;
+    /** Asked for by callers with a progress UI; switches the download to a streamed read. */
+    onProgress?: (progress: UploadProgress) => void;
+    onDownloadPhase?: (phase: 'downloaded' | 'cached') => void;
+};
+
+/**
+ * A copy on a shared PDF whose row moved reads the moved row's bytes, even
+ * with an older revision on this device. A row lookup that fails leaves the
+ * local bytes to open.
+ */
+const loadRowBytes = async (
     doc: DocumentRow,
-    options: CacheStamp & {
-        preloaded?: PreloadedBytes;
-        /** Asked for by callers with a progress UI; switches the download to a streamed read. */
-        onProgress?: (progress: UploadProgress) => void;
-        onDownloadPhase?: (phase: 'downloaded' | 'cached') => void;
-    } = {},
-): Promise<ArrayBuffer> => {
+    options: LoadBytesOptions,
+): Promise<{ doc: DocumentRow; bytes: ArrayBuffer }> => {
     const { preloaded, userId, onProgress, onDownloadPhase } = options;
     const role = options.role ?? undefined;
+    const movedFirst = await movedCopyRow(doc);
+    if (movedFirst) {
+        return loadRowBytes(movedFirst, options);
+    }
     const local = await currentLocalBytes(doc, preloaded, role);
     if (local.bytes) {
-        return local.bytes;
+        return { doc, bytes: local.bytes };
     }
     const { cached } = local;
     let bytes: ArrayBuffer;
@@ -1015,12 +1026,12 @@ export const loadDocumentBytes = async (
         } catch (err) {
             const moved = await movedCopyRow(doc);
             if (moved) {
-                return loadDocumentBytes(moved, options);
+                return loadRowBytes(moved, options);
             }
             // Same rule as below: a stale copy beats no score at all.
             const stale = await staleCopy(cached);
             if (stale) {
-                return stale;
+                return { doc, bytes: stale };
             }
             throw err;
         }
@@ -1029,12 +1040,12 @@ export const loadDocumentBytes = async (
         if (error || !data) {
             const moved = await movedCopyRow(doc);
             if (moved) {
-                return loadDocumentBytes(moved, options);
+                return loadRowBytes(moved, options);
             }
             // Offline with a stale cache beats no score at all.
             const stale = await staleCopy(cached);
             if (stale) {
-                return stale;
+                return { doc, bytes: stale };
             }
             throw new Error(`Could not download score: ${error?.message ?? 'unknown error'}`);
         }
@@ -1044,18 +1055,21 @@ export const loadDocumentBytes = async (
     if (current === null) {
         const stale = await staleCopy(cached);
         if (stale) {
-            return stale;
+            return { doc, bytes: stale };
         }
         throw new Error('Could not confirm which file this copy reads');
     }
     if (current !== doc) {
-        return loadDocumentBytes(current, options);
+        return loadRowBytes(current, options);
     }
     onDownloadPhase?.('downloaded');
     await storeDocumentBytes(doc, bytes, { userId, role });
     onDownloadPhase?.('cached');
-    return bytes;
+    return { doc, bytes };
 };
+
+export const loadDocumentBytes = async (doc: DocumentRow, options: LoadBytesOptions = {}): Promise<ArrayBuffer> =>
+    (await loadRowBytes(doc, options)).bytes;
 
 /**
  * How long a streamed score's signed URL is good for. The stream and its
@@ -1086,8 +1100,13 @@ export const prefetchScoreUrl = (docId: string, storagePath?: string): ScoreUrlP
     return { path, url: signScoreUrl(path).catch(() => null) };
 };
 
-/** What the viewer opens a cloud score from: bytes it already has, or a URL to stream. */
-export type DocumentSource = { bytes: ArrayBuffer; url?: undefined } | { url: string; bytes?: undefined };
+/**
+ * What the viewer opens a cloud score from: bytes it already has, or a URL to
+ * stream, with the row they belong to (a copy's moved row, when it moved).
+ */
+export type DocumentSource = { doc: DocumentRow } & (
+    { bytes: ArrayBuffer; url?: undefined } | { url: string; bytes?: undefined }
+);
 
 /**
  * Like loadDocumentBytes, minus the wait for a download: bytes this device
@@ -1102,25 +1121,25 @@ export const loadDocumentSource = async (
     doc: DocumentRow,
     options: CacheStamp & { preloaded?: PreloadedBytes; prefetch?: ScoreUrlPrefetch } = {},
 ): Promise<DocumentSource> => {
-    const role = options.role ?? undefined;
-    const local = await currentLocalBytes(doc, options.preloaded, role);
-    if (local.bytes) {
-        return { bytes: local.bytes };
-    }
-    if (readsMutableSharedPdf(doc)) {
-        return { bytes: await loadDocumentBytes(doc, { userId: options.userId, role: options.role }) };
-    }
+    const stamp = { userId: options.userId, role: options.role };
     const moved = await movedCopyRow(doc);
     if (moved) {
-        return loadDocumentSource(moved, { userId: options.userId, role: options.role });
+        return loadDocumentSource(moved, stamp);
+    }
+    const local = await currentLocalBytes(doc, options.preloaded, options.role ?? undefined);
+    if (local.bytes) {
+        return { doc, bytes: local.bytes };
+    }
+    if (readsMutableSharedPdf(doc)) {
+        return loadRowBytes(doc, stamp);
     }
     const prefetched =
         options.prefetch && options.prefetch.path === doc.storage_path ? await options.prefetch.url : null;
     const url = prefetched ?? (await signScoreUrl(doc.storage_path).catch(() => null));
     if (url) {
-        return { url };
+        return { doc, url };
     }
-    return { bytes: await loadDocumentBytes(doc, { userId: options.userId, role: options.role }) };
+    return loadRowBytes(doc, stamp);
 };
 
 /** Object name (within `{docId}/`) that preserves the pre-import original. */
