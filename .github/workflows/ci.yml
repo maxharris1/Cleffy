@@ -409,6 +409,10 @@ jobs:
                   supabase/functions/share-session/handler_test.ts
                   supabase/functions/share-invite/handler_test.ts
                   supabase/functions/share-invite-accept/handler_test.ts
+            - name: score-analyze push reaches the OMR worker Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json --allow-env=OMR_SERVICE_URL,OMR_SERVICE_SECRET
+                  supabase/functions/score-analyze/push_test.ts
 
     ci-ok:
         runs-on: ubuntu-latest
