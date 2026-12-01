@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
+import { compile } from '@tailwindcss/node';
+import { Scanner } from '@tailwindcss/oxide';
 import { chromium, type Browser, type Page } from 'playwright';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,51 +12,46 @@ import { CopyKindCards } from '@/features/roster/CopyKindCards';
 import type { CopyKind } from '@/types/database';
 
 /**
- * The Assign dialog's "What do they get?" cards with the production CSS in a real
- * browser, in default and forced colors. Needs `npm run build` and a Chromium:
+ * The Assign dialog's "What do they get?" cards with the app's Tailwind CSS in a
+ * real browser, in default and forced colors. Needs a Chromium:
  *
- *     npm run build && CLEFFY_UI_CHROMIUM=/usr/bin/google-chrome npx vitest run tests/ui/copyKindCardsForcedColors.test.ts
+ *     CLEFFY_UI_CHROMIUM=/usr/bin/google-chrome npx vitest run tests/ui/copyKindCardsForcedColors.test.ts
  */
 
 const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
-const ASSETS = resolve(process.cwd(), 'dist/assets');
-const CSS = existsSync(ASSETS) ? readdirSync(ASSETS).find((name) => /^index-.*\.css$/.test(name)) : undefined;
 
 const markup = (kind: CopyKind) =>
     renderToStaticMarkup(createElement(CopyKindCards, { kind, disabled: false, onChange: () => {} }));
 
 type Forced = 'none' | 'active';
 
-describe.skipIf(!CHROMIUM || !CSS)('Copy-kind cards in forced colors', () => {
+describe.skipIf(!CHROMIUM)('Copy-kind cards in forced colors', () => {
     let browser: Browser;
-    let dir: string;
-    let stylesheet: string;
+    let css: string;
 
     beforeAll(async () => {
         browser = await chromium.launch({ executablePath: CHROMIUM });
-        dir = mkdtempSync(join(tmpdir(), 'copy-kind-cards-'));
-        stylesheet = join(dir, 'index.css');
-        writeFileSync(
-            stylesheet,
-            readFileSync(join(ASSETS, CSS!), 'utf8').replaceAll('url(/assets/', `url(${pathToFileURL(ASSETS).href}/`),
+        const src = resolve(process.cwd(), 'src');
+        const compiler = await compile(readFileSync(resolve(src, 'index.css'), 'utf8'), {
+            base: src,
+            onDependency: () => {},
+        });
+        const candidates = new Scanner({ sources: [] }).scanFiles(
+            (['student', 'group'] as const).map((kind) => ({ content: markup(kind), extension: 'html' })),
         );
+        css = compiler.build(candidates);
     }, 60_000);
 
     afterAll(async () => {
         await browser?.close();
-        rmSync(dir, { recursive: true, force: true });
     });
 
     const withPage = async <T>(kind: CopyKind, forcedColors: Forced, run: (page: Page) => Promise<T>) => {
-        const file = join(dir, `${kind}-${forcedColors}.html`);
-        writeFileSync(
-            file,
-            `<!doctype html><html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${pathToFileURL(stylesheet).href}"><style>*,*::before,*::after{animation:none!important;transition:none!important}</style></head><body><div id="root" style="width:472px;padding:24px">${markup(kind)}</div></body></html>`,
-        );
         const page = await browser.newPage({ viewport: { width: 520, height: 400 }, forcedColors });
         try {
-            await page.goto(pathToFileURL(file).href);
-            await page.evaluate(() => document.fonts.ready);
+            await page.setContent(
+                `<style>${css}</style><style>*,*::before,*::after{animation:none!important;transition:none!important}</style><div style="width:472px;padding:24px">${markup(kind)}</div>`,
+            );
             return await run(page);
         } finally {
             await page.close();
