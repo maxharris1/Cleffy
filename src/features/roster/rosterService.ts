@@ -358,7 +358,7 @@ const DOCUMENT_ID_BATCH = 100;
  * Splits score ids into batches small enough that neither the response row cap
  * nor the request URL length cuts a batch short.
  */
-const documentIdBatches = (documentIds: string[]): string[][] => {
+export const documentIdBatches = (documentIds: string[]): string[][] => {
     const unique = [...new Set(documentIds)];
     const batches: string[][] = [];
     for (let from = 0; from < unique.length; from += DOCUMENT_ID_BATCH) {
@@ -429,7 +429,7 @@ export const listAssignmentsForStudents = async (): Promise<Map<string, RosterAs
 };
 
 /** Every page, not just the first: PostgREST caps each response at max_rows. */
-const readAssignments = async (studentUserId?: string): Promise<AssignmentRow[]> => {
+export const readAssignments = async (studentUserId?: string): Promise<AssignmentRow[]> => {
     const rows: AssignmentRow[] = [];
     for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
         let query = getSupabase().from('assignments').select('*');
