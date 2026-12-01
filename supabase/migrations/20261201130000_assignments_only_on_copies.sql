@@ -7,8 +7,16 @@
 --    other caller, the access toggle on a student's page, moves to
 --    set_assignment_access, which changes access on an existing assignment and
 --    leaves its note and due date alone.
+--  * Assignments assign_score wrote onto an original after the #343 backfill
+--    ran are moved onto group copies by running that backfill again, under a
+--    lock that holds off new assignments until the guard is on.
 --
--- Rerunnable: the function and trigger are replaced, the drop is if exists.
+-- Rerunnable: the backfill skips scores it already moved, the function and
+-- trigger are replaced, the drop is if exists.
+
+lock table public.assignments in share row exclusive mode;
+
+select public.backfill_assignment_copies ();
 
 create or replace function public.assignments_only_on_copies () returns trigger language plpgsql security definer
 set search_path = public as $$

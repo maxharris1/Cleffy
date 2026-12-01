@@ -53,6 +53,14 @@ insert into public.managed_students (id, teacher_id, student_user_id, display_na
 select pg_temp.u(100 + n), pg_temp.u(1), pg_temp.u(n), 'Student ' || n, null, 'code', 'guard_student_' || n, now()
 from generate_series(3, 4) n;
 
+-- Before the cutover, assign_score could still write onto an original after
+-- the #343 backfill had run. The guard is off here, as it was then.
+drop trigger if exists assignments_only_on_copies on public.assignments;
+insert into public.documents (id, owner_id, title, storage_path) values
+(pg_temp.u(20), pg_temp.u(1), 'Etude', pg_temp.u(20)::text || '/original.pdf');
+insert into public.assignments (id, document_id, student_user_id, assigned_by, note, access)
+values (pg_temp.u(21), pg_temp.u(20), pg_temp.u(4), pg_temp.u(1), 'Left hand alone', 'view');
+
 \ir ../../supabase/migrations/20261201130000_assignments_only_on_copies.sql
 \ir ../../supabase/migrations/20261201130000_assignments_only_on_copies.sql
 
@@ -102,6 +110,24 @@ select pg_temp.refused('11 an access other than edit or view is refused', $q$
 select pg_temp.as_user(2);
 select pg_temp.refused('12 another teacher cannot flip it', $q$
     select public.set_assignment_access(pg_temp.id('copy'), pg_temp.u(3), 'view')$q$, '42501');
+
+select pg_temp.as_server();
+select pg_temp.chk('13 an assignment written onto an original before the cutover now sits on a group copy of a new original', $q$
+    select d.copy_kind = 'group' and a.note = 'Left hand alone' and a.access = 'view'
+       and n.copy_kind is null and n.owner_id = pg_temp.u(1) and n.title = 'Etude'
+    from public.assignments a
+    join public.documents d on d.id = a.document_id
+    join public.documents n on n.id = d.copy_of
+    where a.id = pg_temp.u(21) and a.document_id = pg_temp.u(20)$q$);
+select pg_temp.chk('14 after the cutover no assignment points at an original', $q$
+    select not exists (
+        select 1 from public.assignments a join public.documents d on d.id = a.document_id
+        where d.copy_kind is null and d.owner_id = pg_temp.u(1))$q$);
+insert into t_ids select 'etude', copy_of from public.documents where id = pg_temp.u(20);
+
+select pg_temp.as_user(1);
+select pg_temp.chk('15 assign_copies on the new original skips the student who already holds it', $q$
+    select count(*) = 0 from public.assign_copies(pg_temp.id('etude'), array[pg_temp.u(4)], 'student', 'edit', null, null, false)$q$);
 
 select pg_temp.as_server();
 select name, ok, detail from t_results order by name;

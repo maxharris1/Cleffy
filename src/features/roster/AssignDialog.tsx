@@ -106,8 +106,9 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
 
         setError(null);
         setBusy(true);
+        let copies: string[];
         try {
-            await assignCopies(
+            copies = await assignCopies(
                 documentId,
                 targets.map((student) => student.student_user_id),
                 {
@@ -124,11 +125,28 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
             setAssigned(await assignedStudentIds(documentId).catch(() => assigned));
             return;
         }
+
+        const holdings = await copiesHeld(documentId).catch(() => null);
         setBusy(false);
+        if (copies.length === 0) {
+            setError(`Nothing assigned: ${names(targets)} already ${targets.length === 1 ? 'has' : 'have'} a copy.`);
+            if (holdings) {
+                setAssigned(new Set(holdings.keys()));
+            }
+            return;
+        }
+
+        const matched = targets.filter((student) =>
+            copies.some((copy) => holdings?.get(student.student_user_id)?.has(copy)),
+        );
+        const landed = matched.length > 0 ? matched : null;
+        const skipped = landed ? targets.filter((student) => !landed.includes(student)) : [];
         onAssigned?.();
         // In the same tick as the close, so the dialog's exit and the toast's
         // entrance overlap and read as one hand-off.
-        toast.success(assignedHeadline(targets), { description: documentTitle });
+        toast.success(landed ? assignedHeadline(landed) : 'Assigned', {
+            description: skipped.length > 0 ? `${documentTitle}. ${names(skipped)} already had a copy.` : documentTitle,
+        });
         onClose();
     };
 
@@ -320,22 +338,31 @@ const ACCESS_HINT: Record<AssignmentAccess, Record<CopyKind, string>> = {
 };
 
 /**
- * Which students already hold a copy of this score.
+ * The documents through which each student holds this score: their copies of
+ * it, or the score itself for an assignment written before the copy model.
  *
  * Read from the teacher's whole assignment map rather than a per-document
  * query: it is the same call the roster page makes, rosters are dozens of rows
  * at most, and it keeps the service surface to the one grouped read.
  */
-const assignedStudentIds = async (documentId: string): Promise<Set<string>> => {
-    const grouped = await listAssignmentsForStudents();
-    const ids = new Set<string>();
-    for (const [studentUserId, entries] of grouped) {
-        if (entries.some((entry) => entry.copyOf === documentId)) {
-            ids.add(studentUserId);
+const copiesHeld = async (documentId: string): Promise<Map<string, Set<string>>> => {
+    const held = new Map<string, Set<string>>();
+    for (const [studentUserId, entries] of await listAssignmentsForStudents()) {
+        const ids = entries
+            .filter((entry) => entry.copyOf === documentId || entry.assignment.document_id === documentId)
+            .map((entry) => entry.assignment.document_id);
+        if (ids.length > 0) {
+            held.set(studentUserId, new Set(ids));
         }
     }
-    return ids;
+    return held;
 };
+
+const assignedStudentIds = async (documentId: string): Promise<Set<string>> =>
+    new Set((await copiesHeld(documentId)).keys());
+
+const names = (students: readonly ManagedStudentRow[]): string =>
+    students.length === 1 && students[0] ? students[0].display_name : `${students.length} students`;
 
 /** A date input yields a local calendar day; "due" means the end of that day. */
 const dueIsoFrom = (day: string): string | null => {
