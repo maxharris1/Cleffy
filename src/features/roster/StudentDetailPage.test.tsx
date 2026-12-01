@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LimitReachedError } from '@/features/billing/limitErrors';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import type * as copyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
 import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment } from '@/features/roster/rosterService';
@@ -26,7 +27,7 @@ const restoreStudent = vi.fn();
 const fetchCopyIndex = vi.fn();
 
 vi.mock('@/features/roster/copyIndex', async (importActual) => ({
-    ...(await importActual<typeof import('@/features/roster/copyIndex')>()),
+    ...(await importActual<typeof copyIndexModule>()),
     fetchCopyIndex: (...args: unknown[]) => fetchCopyIndex(...args),
 }));
 
