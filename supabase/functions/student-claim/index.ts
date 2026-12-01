@@ -104,7 +104,7 @@ const backend = (): StudentClaimBackend | null => {
 
         setPassword: async (userId, password) => {
             const { error } = await admin.auth.admin.updateUserById(userId, { password });
-            return error ? error.message : null;
+            return error ? { code: error.code ?? null, message: error.message } : null;
         },
 
         // A FRESH anon-key client, deliberately carrying no Authorization header:
