@@ -191,7 +191,7 @@ jobs:
 
     stack-tests:
         runs-on: ubuntu-latest
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
             SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
             CLEFFY_UI_CHROMIUM: /usr/bin/google-chrome
@@ -263,6 +263,23 @@ jobs:
                   CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
                   CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
                       npx vitest run tests/student/studentCopyLocal.test.ts
+            - name: A student's copy in Chrome (studentCopyBrowser.test.ts against a production build on the local stack)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+                  VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_ANON_KEY="$ANON_KEY" npx vite build
+                  CLEFFY_REQUIRE_LOCAL_DB=1 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
+                  CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                  CLEFFY_E2E_EVIDENCE_DIR="$RUNNER_TEMP/student-copy-evidence" \
+                      npx vitest run tests/student/studentCopyBrowser.test.ts
+            - name: Upload the student-copy journey's screenshots and log
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: student-copy-journey
+                  path: ${{ runner.temp }}/student-copy-evidence
+                  if-no-files-found: warn
             - name: QA seeded states sign in (qaSeedStatesLocal.test.ts)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"

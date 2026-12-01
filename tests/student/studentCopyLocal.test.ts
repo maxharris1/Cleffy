@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -39,7 +40,7 @@ vi.mock('@/lib/supabase', () => ({ getSupabase: () => state.client }));
 import { listNotes, createNote, todayIsoDate } from '@/features/notes/notesService';
 import { fetchMyAssignments } from '@/features/student/studentApi';
 
-const PDF_BYTES = new TextEncoder().encode(`%PDF-1.4\n% student copy ${randomUUID()}\n%%EOF\n`);
+const PDF_BYTES = new Uint8Array(readFileSync('e2e-fixtures/test-score.pdf'));
 const ageGate = { country: 'US', min_age: 13, source: 'self', v: 1 };
 
 const client = (key: string) => createClient(URL, key, { auth: { persistSession: false, autoRefreshToken: false } });
