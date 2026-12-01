@@ -194,6 +194,57 @@ describe('PdfViewport with the annotation toolbar when only the bottom inset cha
             expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
         });
     }
+
+    for (const [from, to] of [
+        [34, 0],
+        [0, 34],
+    ] as const) {
+        for (const first of ['viewport', 'toolbar'] as const) {
+            it(`lands where a cold mount at ${to} does after a still resize and a wheel at the end, ${from} → ${to}, ${first} observer first`, async () => {
+                const cold = await coldScrollY(to);
+                safeBottom = from;
+                await mountAtEnd(`doc-still-${from}-${first}`);
+                const next = screen.getByRole('button', { name: 'Next page' });
+                const atEnd = useViewerStore.getState().view;
+                expect(next).toBeDisabled();
+                const wheel = () =>
+                    act(() => {
+                        document
+                            .querySelector('.ink-surface')!
+                            .dispatchEvent(new WheelEvent('wheel', { deltaY: 1, bubbles: true, cancelable: true }));
+                    });
+
+                act(() => {
+                    window.dispatchEvent(new Event('resize'));
+                });
+                wheel();
+                expect(useViewerStore.getState().view).toEqual(atEnd);
+                expect(next).toBeDisabled();
+
+                await changeInset(to, first);
+                expect(scrollY()).toBeCloseTo(cold, 6);
+                wheel();
+                expect(scrollY()).toBeCloseTo(cold, 6);
+            });
+        }
+    }
+
+    it('leaves the view where the reader wheels it between the inset growth reports', async () => {
+        safeBottom = 0;
+        await mountAtEnd('doc-wheel-between');
+        const { viewport, toolbar } = probeObservers();
+        safeBottom = 34;
+        deliverNow(viewport);
+        act(() => {
+            document
+                .querySelector('.ink-surface')!
+                .dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true }));
+        });
+        const wheeled = scrollY();
+        await deliver(toolbar);
+        expect(scrollY()).toBe(wheeled);
+        expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled();
+    });
 });
 
 describe('PdfViewport at the end of the score when other bottom edges change (as #229 leaves them)', () => {

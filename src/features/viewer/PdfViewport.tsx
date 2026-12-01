@@ -544,7 +544,9 @@ export const PdfViewport = ({
         if (
             !settled ||
             !onlyInsetMoved(settled, live) ||
-            v !== frame.view ||
+            v.scale !== frame.view.scale ||
+            v.scrollX !== frame.view.scrollX ||
+            v.scrollY !== frame.view.scrollY ||
             !didFitRef.current ||
             size.width === 0 ||
             size.height === 0 ||
