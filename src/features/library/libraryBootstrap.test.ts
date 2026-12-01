@@ -245,6 +245,25 @@ describe('fetchLibraryBootstrap', () => {
         expect([...(row?.documentTags.keys() ?? [])]).toEqual(['d1']);
     });
 
+    it('hides copies the viewer owns from a snapshot an older version wrote', async () => {
+        const original = payload('Original').documents[0] as DocumentRow;
+        const ownCopy: DocumentRow = { ...original, id: 'd-own', owner_id: 'teacher-1', copy_kind: 'student' };
+        const received: DocumentRow = { ...original, id: 'd-received', owner_id: 'teacher-2', copy_kind: 'group' };
+        await getDb().libraryList.put({
+            userId: 'teacher-1',
+            documents: [original, ownCopy, received],
+            hasMore: false,
+            favoriteIds: [],
+            tags: [],
+            documentTags: [],
+            cachedAt: '2026-08-01T00:00:00Z',
+            writtenAtEpoch: 0,
+        });
+
+        const row = await readCachedLibraryList('teacher-1');
+        expect(row?.documents.map((d) => d.id)).toEqual(['d1', 'd-received']);
+    });
+
     it('leaves the snapshot alone when the score was never in it', async () => {
         await writeCachedLibraryList('user-absent', listSnapshot('Only'));
         const spy = vi.spyOn(getDb(), 'transaction');

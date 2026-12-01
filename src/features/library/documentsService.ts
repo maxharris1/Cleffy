@@ -56,6 +56,7 @@ export interface LibraryPageRequest {
     favoritesOnly?: boolean;
     after?: LibraryCursor | null;
     limit?: number;
+    viewerId: string;
 }
 
 /** PostgREST quoting for a filter value that carries `.`, `:` or `+`. */
@@ -67,8 +68,14 @@ const quoted = (value: string): string => `"${value.replace(/\\/g, '\\\\').repla
  * the id breaks ties, so a bulk update that stamps many rows with one
  * timestamp cannot make a page boundary skip or repeat a score.
  */
-export const listDocuments = async (after: LibraryCursor | null = null): Promise<LibraryPage> => {
+export const listDocuments = async (
+    after: LibraryCursor | null = null,
+    viewerId: string | null = null,
+): Promise<LibraryPage> => {
     let request = getSupabase().from('documents').select(DOCUMENT_COLUMNS);
+    if (viewerId) {
+        request = request.or(`copy_kind.is.null,owner_id.neq.${viewerId}`);
+    }
     if (after) {
         const ts = quoted(after.updated_at);
         request = request.or(`updated_at.lt.${ts},and(updated_at.eq.${ts},id.lt.${after.id})`);
@@ -94,7 +101,7 @@ const isMissingFunction = (error: { code?: string } | null): boolean =>
  * tag or favorites. Membership is enforced server-side, so a search reaches
  * every score the caller can open — not just the rows this page has loaded.
  */
-export const fetchLibraryPage = async (request: LibraryPageRequest = {}): Promise<LibraryPage> => {
+export const fetchLibraryPage = async (request: LibraryPageRequest): Promise<LibraryPage> => {
     const sort = request.sort ?? 'recent';
     const query = request.query?.trim() ?? '';
     const after = request.after ?? null;
@@ -113,7 +120,7 @@ export const fetchLibraryPage = async (request: LibraryPageRequest = {}): Promis
         // A database still without 20261007120400 has no library_documents;
         // the unfiltered recent listing can still page over plain REST.
         if (plain && isMissingFunction(error)) {
-            return listDocuments(after);
+            return listDocuments(after, request.viewerId);
         }
         throw new Error(`Could not load scores: ${error?.message ?? 'no response'}`);
     }
@@ -181,11 +188,12 @@ export const documentRowFromCache = (cached: {
     cachedAt: string;
     contentRev?: number;
     archivedAt?: string | null;
+    storagePath?: string;
 }): DocumentRow => ({
     id: cached.id,
     owner_id: '',
     title: cached.title,
-    storage_path: `${cached.id}/original.pdf`,
+    storage_path: cached.storagePath ?? `${cached.id}/original.pdf`,
     page_count: null,
     content_rev: cached.contentRev ?? 0,
     thumb_rev: null,
@@ -215,6 +223,7 @@ export const loadDocumentOffline = async (docId: string, userId: string): Promis
             // answer is the same bytes it already painted.
             contentRev: cached.contentRev,
             archivedAt: cached.archivedAt,
+            storagePath: cached.storagePath,
         }),
         role: cachedRole ?? 'viewer',
         cachedRole,

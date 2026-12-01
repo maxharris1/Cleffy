@@ -316,7 +316,7 @@ export const LibraryPage = () => {
                     try {
                         const epochAtRetry = libraryMutationEpoch();
                         const [{ documents: docs, hasMore: more }, ids, tagRows, tagMap] = await Promise.all([
-                            listDocuments(),
+                            listDocuments(null, userId),
                             listFavoriteDocumentIds().catch(() => new Set<string>()),
                             listLibraryTags().catch(() => [] as LibraryTagRow[]),
                             listDocumentTagMap().catch(() => new Map<string, string[]>()),
@@ -464,7 +464,7 @@ export const LibraryPage = () => {
             return;
         }
         const requestId = ++remoteRequest.current;
-        fetchLibraryPage({ sort, query: debouncedQuery, tagId: activeTagId, favoritesOnly })
+        fetchLibraryPage({ sort, query: debouncedQuery, tagId: activeTagId, favoritesOnly, viewerId: userId })
             .then((page) => {
                 if (remoteRequest.current === requestId) {
                     setRemote({ key: remoteKey, ...page, cursor: page.documents[page.documents.length - 1] ?? null });
@@ -482,7 +482,7 @@ export const LibraryPage = () => {
                     });
                 }
             });
-    }, [remoteKey, remoteAttempt, sort, debouncedQuery, activeTagId, favoritesOnly]);
+    }, [remoteKey, remoteAttempt, sort, debouncedQuery, activeTagId, favoritesOnly, userId]);
 
     const remoteResults = remoteKey !== null && remote?.key === remoteKey ? remote : null;
     // Results on screen outrank an older failure of the same question.
@@ -569,6 +569,7 @@ export const LibraryPage = () => {
                     tagId: activeTagId,
                     favoritesOnly,
                     after: cursor,
+                    viewerId: userId,
                 });
                 // A server that says "more" but sends nothing would have the
                 // next request ask the same question; treat it as the end.
@@ -590,7 +591,7 @@ export const LibraryPage = () => {
             if (!cursor) {
                 return;
             }
-            const page = await fetchLibraryPage({ sort: 'recent', after: cursor });
+            const page = await fetchLibraryPage({ sort: 'recent', after: cursor, viewerId: userId });
             if (mainCursorRef.current !== cursor) {
                 // The list was repainted from the server while this page was
                 // in flight; it no longer continues from here.
