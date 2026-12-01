@@ -1999,6 +1999,33 @@ describe('LibraryPage student copies', () => {
         expect(fetchDocumentsByIds).toHaveBeenCalledWith(expect.arrayContaining(['c-leo-1', 'c-leo-2', 'c-group']));
     });
 
+    it.each([390, 320])('keeps the student picker inside a %ipx coarse phone’s column', async (width) => {
+        useViewport({ width, coarse: true });
+        renderLibrary('/library?copies=s-leo');
+        const select = await screen.findByRole('combobox', { name: 'Student' });
+        const label = select.closest('label') as HTMLElement;
+        expect(effectiveBox(label)).toMatchObject({ width: 'full', maxWidth: 'full', minWidthAuto: false });
+        expect(effectiveBox(select).minWidthAuto).toBe(false);
+    });
+
+    it('leaves the student picker at its own width on desktop', async () => {
+        useViewport({ width: 1024, coarse: false });
+        renderLibrary('/library?copies=s-leo');
+        const select = await screen.findByRole('combobox', { name: 'Student' });
+        expect(effectiveBox(select.closest('label') as HTMLElement).width).toBe('auto');
+    });
+
+    it('gives the student page link a 44px-tall target only on a coarse pointer', async () => {
+        useViewport({ width: 390, coarse: true });
+        renderLibrary('/library?copies=s-leo');
+        expect(effectiveBox(await screen.findByRole('link', { name: 'Open Leo’s page' })).hit44y).toBe(true);
+        cleanup();
+
+        useViewport({ width: 1024, coarse: false });
+        renderLibrary('/library?copies=s-leo');
+        expect(effectiveBox(await screen.findByRole('link', { name: 'Open Leo’s page' })).hit44y).toBe(false);
+    });
+
     it('names a group copy from the picked student’s side', async () => {
         renderLibrary('/library?copies=s-chloe');
         expect(await screen.findByText('Chloe + Leo')).toBeInTheDocument();

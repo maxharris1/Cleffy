@@ -1147,12 +1147,12 @@ export const LibraryPage = () => {
                 />
             ) : null}
             {copiesMode && pickerStudents.length > 0 ? (
-                <label className="inline-flex items-center gap-2 text-sm text-ink-muted">
+                <label className="inline-flex min-w-0 max-w-full items-center gap-2 text-sm text-ink-muted max-sm:w-full">
                     Student
                     <select
                         value={copiesStudent?.id ?? ''}
                         onChange={(e) => showCopiesOf(e.target.value, true)}
-                        className="h-[46px] min-w-0 rounded-xl border-[1.5px] border-field-line bg-white px-3 text-[15px] font-semibold text-ink"
+                        className="h-[46px] min-w-0 rounded-xl border-[1.5px] border-field-line bg-white px-3 text-[15px] font-semibold text-ink max-sm:flex-1"
                     >
                         {copiesStudent ? null : <option value="">Choose a student</option>}
                         {pickerStudents.map((student) => (
@@ -1201,7 +1201,7 @@ export const LibraryPage = () => {
                                     on your original.{' '}
                                     <Link
                                         to={`/students/${copiesStudent.id}`}
-                                        className="font-medium underline underline-offset-3 hover:text-ink"
+                                        className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:hit-44-y"
                                     >
                                         Open {firstNameOf(copiesStudent.display_name)}’s page
                                     </Link>
