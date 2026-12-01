@@ -318,6 +318,8 @@ export const deleteStudent = async (studentId: string): Promise<void> => {
     }
 };
 
+const POSTGREST_MAX_ROWS = 1000;
+
 /**
  * The teacher's roster: active students first, then archived, each block
  * alphabetical.
@@ -327,11 +329,22 @@ export const deleteStudent = async (studentId: string): Promise<void> => {
  * archived_at would sort the archived block by when it was archived.
  */
 export const listRoster = async (): Promise<ManagedStudentRow[]> => {
-    const { data, error } = await getSupabase().from('managed_students').select(MANAGED_STUDENT_COLUMNS);
-    if (error) {
-        throw new Error(`Could not load your roster: ${error.message}`);
+    const rows: ManagedStudentRow[] = [];
+    for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
+        const { data, error } = await getSupabase()
+            .from('managed_students')
+            .select(MANAGED_STUDENT_COLUMNS)
+            .order('id')
+            .range(from, from + POSTGREST_MAX_ROWS - 1);
+        if (error) {
+            throw new Error(`Could not load your roster: ${error.message}`);
+        }
+        const page = data ?? [];
+        rows.push(...page);
+        if (page.length < POSTGREST_MAX_ROWS) {
+            return rows.sort(compareRosterStudents);
+        }
     }
-    return [...(data ?? [])].sort(compareRosterStudents);
 };
 
 const isUuid = (value: string): boolean =>
@@ -409,8 +422,6 @@ export const documentThumbRevs = async (documentIds: string[]): Promise<Map<stri
         pages.flat().map((row) => [row.id, { contentRev: row.content_rev ?? 0, thumbRev: row.thumb_rev ?? null }]),
     );
 };
-
-const POSTGREST_MAX_ROWS = 1000;
 
 /**
  * Every assignment the teacher owns, grouped by the student it belongs to.
