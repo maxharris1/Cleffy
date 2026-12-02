@@ -1838,7 +1838,8 @@ Check it after step 16: as Max, `/admin/reports` opens (it calls
   Max (step 6).
 - Wait for Vercel's production deployment of the merge commit to show Ready.
 - **Check the bundle** from Max's machine. cleffy.io loads the new app, and
-  `/register` asks for country and birth month and year first. The bundle talks
+  `/register` opens on the sign-up form, with the 16+ line under "Create
+  account" and no country or birthday questions. The bundle talks
   to production: the browser's network tab shows requests to
   `jibgwgosihadbjgxdsfe.supabase.co`, and no feature switched off in step 4
   appears (no smart import, play-along or fingering controls).

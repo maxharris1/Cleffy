@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { AuthApiError } from '@supabase/supabase-js';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -241,6 +243,49 @@ describe('Auth pages', () => {
         await user.type(screen.getByLabelText('Password'), 'abcdef');
         await user.click(screen.getByRole('button', { name: 'Log in' }));
         expect(signInWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'abcdef', null);
+    });
+});
+
+const cspSmokeSteps = (route: string) => {
+    const script = readFileSync(`${process.cwd()}/scripts/csp-smoke.mjs`, 'utf8');
+    const start = script.indexOf(`await visit('${route}',`);
+    const end = script.indexOf('await visit(', start + 1);
+    const block = script.slice(start, end);
+    return {
+        found: start >= 0,
+        selectors: [...block.matchAll(/page\.(?:waitForSelector|selectOption|fill|click)\('([^']+)'/g)].map(
+            (m) => m[1]!,
+        ),
+        roles: [...block.matchAll(/getByRole\('([^']+)', \{ name: '([^']+)' \}\)/g)].map((m) => ({
+            role: m[1]!,
+            name: m[2]!,
+        })),
+    };
+};
+
+describe('scripts/csp-smoke.mjs against the auth pages', () => {
+    it.each([
+        [
+            '/login',
+            () =>
+                render(
+                    <MemoryRouter initialEntries={['/login']}>
+                        <LoginPage />
+                    </MemoryRouter>,
+                ),
+        ],
+        ['/register', renderRegister],
+    ])('finds every element its %s step waits for or drives', (route, renderPage) => {
+        renderPage();
+        const steps = cspSmokeSteps(route);
+        expect(steps.found).toBe(true);
+        expect(steps.selectors.length).toBeGreaterThan(0);
+        for (const selector of steps.selectors) {
+            expect(document.querySelector(selector), `CSP smoke ${route} selector ${selector}`).not.toBeNull();
+        }
+        for (const { role, name } of steps.roles) {
+            expect(screen.queryByRole(role, { name }), `CSP smoke ${route} ${role} "${name}"`).not.toBeNull();
+        }
     });
 });
 
