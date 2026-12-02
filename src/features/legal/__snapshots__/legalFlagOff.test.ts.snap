@@ -24,7 +24,7 @@ Counsel to confirm the internal-operations basis (16 CFR 312.5(c)(7)) and the no
 exports[`legal text with Share v2 off > reads as before > children stamps 1`] = `
 {
   "lastUpdated": "12 November 2026",
-  "version": "2026-11-12-draft",
+  "version": "2026-11-12",
 }
 `;
 
@@ -154,6 +154,6 @@ Questions or requests about privacy: privacy@cleffy.io, or by post to Cleffy LLC
 exports[`legal text with Share v2 off > reads as before > privacy stamps 1`] = `
 {
   "lastUpdated": "20 October 2026",
-  "version": "2026-10-20-draft",
+  "version": "2026-10-20",
 }
 `;

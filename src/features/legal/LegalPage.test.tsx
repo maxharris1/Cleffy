@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import type { ComponentType } from 'react';
 import { MemoryRouter } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AppRoutes } from '@/app/routes';
 import { sendsToAnthropic } from '@/features/legal/aiFeatures';
@@ -29,6 +29,7 @@ import {
 } from '@/features/legal/LegalPage';
 import { LEGAL_DOCUMENT_IDS } from '@/features/legal/legalVersions';
 import { ReportContentPage } from '@/features/moderation/ReportContentPage';
+import type * as FeaturesModule from '@/lib/features';
 import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
 import { clearCloudAnnotationData } from '@/sync/signOutSync';
@@ -86,11 +87,8 @@ describe('legal content', () => {
         }
     });
 
-    it('marks every document as a draft with placeholders while counsel has the text', () => {
-        expect(LEGAL_DOCUMENTS_ARE_DRAFTS).toBe(true);
-        for (const id of LEGAL_DOCUMENT_IDS) {
-            expect(LEGAL_VERSIONS[id], id).toMatch(/^\d{4}-\d{2}-\d{2}-draft$/);
-        }
+    it('publishes the documents as final, keeping counsel’s placeholders in source', () => {
+        expect(LEGAL_DOCUMENTS_ARE_DRAFTS).toBe(false);
         for (const doc of [PRIVACY_POLICY, CHILDREN_NOTICE, TERMS_OF_SERVICE, REFUND_POLICY, COPYRIGHT_POLICY]) {
             const placeholders = doc.sections.flatMap((section) =>
                 section.blocks.filter((block) => block.kind === 'placeholder'),
@@ -161,7 +159,7 @@ describe('legal content', () => {
         }
     });
 
-    it('says under-13s cannot have accounts and points to the children’s notice, as drafts', () => {
+    it('says under-13s cannot have accounts and points to the children’s notice, keeping the DRAFT notes in source for counsel', () => {
         const privacy = PRIVACY_POLICY.sections.find((section) => section.id === 'children');
         const privacyText = sectionText(PRIVACY_POLICY, 'children');
         expect(privacyText).toMatch(/^Cleffy accounts are not available to children under 13\./m);
@@ -306,7 +304,6 @@ describe('LegalPage', () => {
         );
         expect(screen.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeInTheDocument();
         expect(screen.getByText(new RegExp(`Version ${LEGAL_VERSIONS.privacy}`))).toBeInTheDocument();
-        expect(screen.getByRole('note')).toHaveTextContent(/awaiting final legal review/);
         const contents = screen.getByRole('navigation', { name: 'Contents' });
         expect(within(contents).getByRole('link', { name: 'How long we keep information' })).toHaveAttribute(
             'href',
@@ -314,7 +311,7 @@ describe('LegalPage', () => {
         );
         const mailto = screen.getAllByRole('link', { name: LEGAL_ENTITY.emails.privacy });
         expect(mailto[0]).toHaveAttribute('href', `mailto:${LEGAL_ENTITY.emails.privacy}`);
-        expect(screen.getAllByText(/Placeholder — awaiting legal review:/).length).toBeGreaterThan(0);
+        expect(screen.queryByText(/Placeholder — awaiting legal review/)).not.toBeInTheDocument();
     });
 
     it('names Cloudflare Turnstile and links its privacy addendum', () => {
@@ -354,7 +351,7 @@ describe('LegalPage', () => {
         );
     });
 
-    it('serves the children’s privacy notice at /children-privacy, as a draft that is not in effect', async () => {
+    it('serves the children’s privacy notice at /children-privacy', async () => {
         // Through the app's own routes, so dropping the route fails here too.
         render(
             <MemoryRouter initialEntries={['/children-privacy']}>
@@ -362,9 +359,8 @@ describe('LegalPage', () => {
             </MemoryRouter>,
         );
         expect(await screen.findByRole('heading', { level: 1, name: 'Children’s Privacy Notice' })).toBeInTheDocument();
-        expect(screen.getByText(/Version 2026-11-12-draft/)).toBeInTheDocument();
-        expect(screen.getByRole('note')).toHaveTextContent(/awaiting final legal review/);
-        expect(screen.getByText('DRAFT — awaiting legal review. Not in effect.')).toBeInTheDocument();
+        expect(screen.getByText(/Version 2026-11-12$/)).toBeInTheDocument();
+        expect(screen.queryByText(/DRAFT — awaiting legal review\. Not in effect\./)).not.toBeInTheDocument();
     });
 
     it('lists the children’s privacy notice in the footer, after Privacy', () => {
@@ -386,6 +382,69 @@ describe('LegalPage', () => {
             </MemoryRouter>,
         );
         expect(screen.getByRole('link', { name: 'Report content' })).toHaveAttribute('href', '/report');
+    });
+});
+
+const loadWithShareV2 = async (shareV2: boolean) => {
+    vi.resetModules();
+    vi.doMock('@/lib/features', async (importOriginal) => {
+        const actual = await importOriginal<typeof FeaturesModule>();
+        return { features: { ...actual.features, shareV2 } };
+    });
+    const [router, routes, content] = await Promise.all([
+        import('react-router'),
+        import('@/app/routes'),
+        import('@/features/legal/legalContent'),
+    ]);
+    return { MemoryRouter: router.MemoryRouter, AppRoutes: routes.AppRoutes, ...content };
+};
+
+describe.each([false, true])('the published legal pages, Share v2 %s', (shareV2) => {
+    afterEach(() => {
+        cleanup();
+        vi.doUnmock('@/lib/features');
+        vi.resetModules();
+    });
+
+    it.each(LEGAL_DOCUMENT_IDS)('%s shows no draft banner, no placeholder and an unsuffixed version', async (id) => {
+        const app = await loadWithShareV2(shareV2);
+        const doc = app.LEGAL_DOCUMENTS[id];
+        render(
+            <app.MemoryRouter initialEntries={[LEGAL_PATHS[id]]}>
+                <app.AppRoutes />
+            </app.MemoryRouter>,
+        );
+        expect(await screen.findByRole('heading', { level: 1, name: doc.title })).toBeInTheDocument();
+        expect(app.LEGAL_VERSIONS[id]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(screen.getByText(new RegExp(`Version ${app.LEGAL_VERSIONS[id]}$`))).toBeInTheDocument();
+        expect(screen.queryByRole('note')).not.toBeInTheDocument();
+        const page = document.body.textContent ?? '';
+        expect(page).not.toContain('Draft: this document is awaiting final legal review');
+        expect(page).not.toContain('Placeholder — awaiting legal review');
+        const placeholders = doc.sections.flatMap((section) =>
+            section.blocks.flatMap((block) => (block.kind === 'placeholder' ? [block.text] : [])),
+        );
+        expect(placeholders.length).toBeGreaterThan(0);
+        for (const text of placeholders) {
+            expect(page).not.toContain(text);
+        }
+    });
+});
+
+describe('counsel’s placeholders with Share v2 on', () => {
+    afterEach(() => {
+        vi.doUnmock('@/lib/features');
+        vi.resetModules();
+    });
+
+    it('number 17 across the five documents, so the page checks above cover every one', async () => {
+        const { LEGAL_DOCUMENTS } = await loadWithShareV2(true);
+        const count = LEGAL_DOCUMENT_IDS.flatMap((id) =>
+            LEGAL_DOCUMENTS[id].sections.flatMap((section) =>
+                section.blocks.filter((block) => block.kind === 'placeholder'),
+            ),
+        ).length;
+        expect(count).toBe(17);
     });
 });
 
