@@ -69,7 +69,9 @@ export const getCachedPdfMeta = async (docId: string): Promise<CachedPdfMeta | n
 export const getCachedPdf = async (docId: string): Promise<CachedPdf | null> => {
     try {
         const db = getDb();
-        const [row, meta] = await Promise.all([db.pdfCache.get(docId), db.pdfMeta.get(docId)]);
+        const [row, meta] = await db.transaction('r', db.pdfCache, db.pdfMeta, () =>
+            Promise.all([db.pdfCache.get(docId), db.pdfMeta.get(docId)]),
+        );
         if (!row) {
             return null;
         }
