@@ -2200,19 +2200,27 @@ describe('LibraryPage student copies', () => {
             expect(screen.queryByText('Canon in D (Pachelbel, Johann)')).not.toBeInTheDocument();
         });
 
-        const closeShareMidRemoval = async (user: ReturnType<typeof userEvent.setup>) => {
-            const row = screen.getByText('Canon in D (Pachelbel, Johann)').closest('li') as HTMLElement;
+        const closeShareMidRemoval = async (
+            user: ReturnType<typeof userEvent.setup>,
+            { title, name, docId, userId } = {
+                title: 'Canon in D (Pachelbel, Johann)',
+                name: 'Leo Martin',
+                docId: 'c-group',
+                userId: 's-leo-user',
+            },
+        ) => {
+            const row = screen.getByText(title).closest('li') as HTMLElement;
             await user.click(within(row).getByRole('button', { name: 'Score actions' }));
             await user.click(await screen.findByRole('menuitem', { name: 'Share…' }));
             const share = await screen.findByRole('dialog', { name: 'Share this score' });
-            await user.click(await within(share).findByRole('button', { name: 'Remove Leo Martin' }));
-            const confirm = await screen.findByRole('alertdialog', { name: 'Remove Leo Martin?' });
+            await user.click(await within(share).findByRole('button', { name: `Remove ${name}` }));
+            const confirm = await screen.findByRole('alertdialog', { name: `Remove ${name}?` });
             await user.click(within(confirm).getByRole('button', { name: 'Remove' }));
-            await waitFor(() => expect(removeMember).toHaveBeenCalledWith('c-group', 's-leo-user'));
+            await waitFor(() => expect(removeMember).toHaveBeenCalledWith(docId, userId));
             await user.click(within(confirm).getByRole('button', { name: 'Close' }));
             await user.click(within(share).getByRole('button', { name: 'Close' }));
             await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-            await screen.findByText('Canon in D (Pachelbel, Johann)');
+            await screen.findByText(title);
         };
 
         const revisitLeo = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -2244,6 +2252,56 @@ describe('LibraryPage student copies', () => {
             await act(async () => finish());
             expect(assigned.filter((a) => a.document_id === 'c-group')).toEqual([
                 { document_id: 'c-group', student_user_id: 's-chloe-user' },
+            ]);
+
+            await revisitLeo(user);
+            await waitFor(() => expect(screen.getByText('1 copy')).toBeInTheDocument());
+            expect(screen.queryByText('Canon in D (Pachelbel, Johann)')).not.toBeInTheDocument();
+            expect(screen.queryByText('Leo + Chloe')).not.toBeInTheDocument();
+        });
+
+        it('drops a group copy when an older index read lands as its removal finishes', async () => {
+            const user = userEvent.setup();
+            const finishes = new Map<string, () => void>();
+            removeMember.mockImplementation(
+                (docId: string, userId: string) =>
+                    new Promise<void>((resolve) => {
+                        finishes.set(docId, () => {
+                            assigned = assigned.filter(
+                                (a) => !(a.document_id === docId && a.student_user_id === userId),
+                            );
+                            resolve();
+                        });
+                    }),
+            );
+            renderLibrary('/library?copies=s-leo');
+            await screen.findByText('Leo + Chloe');
+
+            await closeShareMidRemoval(user);
+            await user.selectOptions(screen.getByRole('combobox', { name: 'Student' }), 's-chloe');
+            await screen.findByText('Arabesque (Debussy, Claude)');
+            await closeShareMidRemoval(user, {
+                title: 'Arabesque (Debussy, Claude)',
+                name: 'Chloe Park',
+                docId: 'c-chloe',
+                userId: 's-chloe-user',
+            });
+
+            let landStaleIndex!: () => void;
+            fetchCopyIndex.mockImplementationOnce(() => {
+                const snapshot = buildCopyIndex(assigned, copies, roster);
+                return new Promise((resolve) => {
+                    landStaleIndex = () => resolve(snapshot);
+                });
+            });
+            await act(async () => finishes.get('c-chloe')!());
+            await waitFor(() => expect(landStaleIndex).toBeDefined());
+            await act(async () => {
+                finishes.get('c-group')!();
+                landStaleIndex();
+            });
+            expect(assigned.filter((a) => a.student_user_id === 's-leo-user')).toEqual([
+                { document_id: 'c-leo-1', student_user_id: 's-leo-user' },
             ]);
 
             await revisitLeo(user);

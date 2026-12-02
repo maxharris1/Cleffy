@@ -111,10 +111,13 @@ interface RemoteResults {
     cursor: DocumentRow | null;
 }
 
-type CopyBook =
-    { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex } | { status: 'failed'; message: string };
+type CopyBook = { generation: number } & (
+    { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex } | { status: 'failed'; message: string }
+);
 
-type CopyRows = { rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
+type ReadyCopyBook = Extract<CopyBook, { status: 'ready' }>;
+
+type CopyRows = { book: ReadyCopyBook; rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
 
 type LibraryMode = 'mine' | 'copies';
 
@@ -469,20 +472,24 @@ export const LibraryPage = () => {
     // from this device's snapshot. A server search would just fail.
     const offline = !online || isCachedListNotice;
 
+    const currentBook = copyBook?.generation === copyBookGeneration ? copyBook : null;
+
     useEffect(() => {
-        if (!copiesMode || copyBook !== null) {
+        if (!copiesMode || currentBook !== null) {
             return;
         }
         let cancelled = false;
+        const generation = copyBookGeneration;
         Promise.all([listRoster(), fetchCopyIndex()])
             .then(([roster, index]) => {
                 if (!cancelled) {
-                    setCopyBook({ status: 'ready', students: roster, index });
+                    setCopyBook({ generation, status: 'ready', students: roster, index });
                 }
             })
             .catch((err: unknown) => {
                 if (!cancelled) {
                     setCopyBook({
+                        generation,
                         status: 'failed',
                         message: err instanceof Error ? err.message : 'Could not load student copies.',
                     });
@@ -491,15 +498,11 @@ export const LibraryPage = () => {
         return () => {
             cancelled = true;
         };
-    }, [copiesMode, copyBook, copyBookGeneration]);
+    }, [copiesMode, currentBook, copyBookGeneration]);
 
-    const forgetCopyBook = () => {
-        setCopyBook(null);
-        setCopyRows(null);
-        setCopyBookGeneration((generation) => generation + 1);
-    };
+    const forgetCopyBook = () => setCopyBookGeneration((generation) => generation + 1);
 
-    const readyBook = copyBook?.status === 'ready' ? copyBook : null;
+    const readyBook = currentBook?.status === 'ready' ? currentBook : null;
     const pickerStudents =
         readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
     const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
@@ -540,12 +543,13 @@ export const LibraryPage = () => {
         fetchDocumentsByIds(ids)
             .then((rows) => {
                 if (!cancelled) {
-                    setCopyRows({ rosterId: copiesStudentId, documents: rows });
+                    setCopyRows({ book: readyBook, rosterId: copiesStudentId, documents: rows });
                 }
             })
             .catch((err: unknown) => {
                 if (!cancelled) {
                     setCopyRows({
+                        book: readyBook,
                         rosterId: copiesStudentId,
                         error: err instanceof Error ? err.message : 'Could not load student copies.',
                     });
@@ -556,18 +560,18 @@ export const LibraryPage = () => {
         };
     }, [readyBook, copiesStudentId]);
 
-    const shownCopyRows = copyRows !== null && copyRows.rosterId === copiesStudentId ? copyRows : null;
+    const shownCopyRows = copyRows?.book === readyBook && copyRows.rosterId === copiesStudentId ? copyRows : null;
     const copyDocs = shownCopyRows && 'documents' in shownCopyRows ? shownCopyRows.documents : null;
     const copiesError =
-        copyBook?.status === 'failed'
-            ? copyBook.message
+        currentBook?.status === 'failed'
+            ? currentBook.message
             : shownCopyRows && 'error' in shownCopyRows
               ? shownCopyRows.error
               : null;
     const copiesLoading =
         copiesMode &&
         copiesError === null &&
-        (copyBook === null ||
+        (currentBook === null ||
             (copiesParam === '' && pickerStudents.length > 0) ||
             (copiesStudent !== null && copyDocs === null));
     const copiesNoStudents = copiesMode && readyBook !== null && pickerStudents.length === 0;
