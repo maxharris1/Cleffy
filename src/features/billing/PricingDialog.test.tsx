@@ -514,6 +514,8 @@ describe('PricingDialog terms', () => {
     it('links the Terms and Privacy Policy in a new tab and says plans renew', async () => {
         await renderPricing(<PricingDialog currentTier="free" onClose={vi.fn()} />);
         expect(screen.getByText(/renew automatically until you cancel/)).toBeInTheDocument();
+        expect(screen.getByText(/By subscribing you agree to the/)).toBeInTheDocument();
+        expect(screen.queryByText(/16 or older/)).not.toBeInTheDocument();
         const terms = screen.getByRole('link', { name: 'Terms of Service' });
         expect(terms).toHaveAttribute('href', '/terms');
         expect(terms).toHaveAttribute('target', '_blank');

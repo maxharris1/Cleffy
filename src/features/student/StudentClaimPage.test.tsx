@@ -82,6 +82,7 @@ describe('StudentClaimPage', () => {
         renderClaim();
         await enterCode(user);
 
+        expect(screen.queryByText(/16 or older/)).not.toBeInTheDocument();
         expect(screen.getByText(/By creating your account you agree/)).toHaveClass(
             'text-left',
             'text-[15px]',
