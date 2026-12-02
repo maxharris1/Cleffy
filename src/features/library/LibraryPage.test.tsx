@@ -2004,8 +2004,13 @@ describe('LibraryPage student copies', () => {
         renderLibrary('/library?copies=s-leo');
         const select = await screen.findByRole('combobox', { name: 'Student' });
         const label = select.closest('label') as HTMLElement;
-        expect(effectiveBox(label)).toMatchObject({ width: 'full', maxWidth: 'full', minWidthAuto: false });
-        expect(effectiveBox(select).minWidthAuto).toBe(false);
+        expect(effectiveBox(label)).toMatchObject({
+            width: 'full',
+            maxWidth: 'full',
+            minWidth: 0,
+            minWidthAuto: false,
+        });
+        expect(effectiveBox(select)).toMatchObject({ flex: '1', minWidth: 0, minWidthAuto: false });
     });
 
     it('leaves the student picker at its own width on desktop', async () => {
@@ -2013,6 +2018,7 @@ describe('LibraryPage student copies', () => {
         renderLibrary('/library?copies=s-leo');
         const select = await screen.findByRole('combobox', { name: 'Student' });
         expect(effectiveBox(select.closest('label') as HTMLElement).width).toBe('auto');
+        expect(effectiveBox(select).flex).toBe('initial');
     });
 
     it('gives the student page link a 44px-tall target only on a coarse pointer', async () => {

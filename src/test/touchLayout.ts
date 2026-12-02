@@ -18,6 +18,7 @@ export interface EffectiveBox {
     width: 'auto' | 'full';
     maxWidth: 'none' | 'full';
     minWidthAuto: boolean;
+    flex: 'initial' | '1';
 }
 
 const REM_PX = 16;
@@ -82,6 +83,7 @@ const UTILITIES: readonly [RegExp, (value: string) => Partial<EffectiveBox>][] =
     [/^min-w-(.+)$/, (v) => ({ minWidth: spacingPx(v), minWidthAuto: false })],
     [/^max-w-(full)$/, () => ({ maxWidth: 'full' })],
     [/^w-(full)$/, () => ({ width: 'full' })],
+    [/^flex-(1)$/, () => ({ flex: '1' })],
     [/^mr-(.+)$/, (v) => ({ marginRight: spacingPx(v) })],
     [/^(hit-44)$/, () => ({ hit44: true })],
     [/^(hit-44-y)$/, () => ({ hit44y: true })],
@@ -119,6 +121,7 @@ export const effectiveBox = (el: HTMLElement): EffectiveBox => {
         width: 'auto',
         maxWidth: 'none',
         minWidthAuto: true,
+        flex: 'initial',
     };
     for (const { utility, ruleIndex } of applied) {
         const [pattern, resolve] = UTILITIES[ruleIndex] as (typeof UTILITIES)[number];
