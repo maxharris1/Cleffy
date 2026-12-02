@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe('the children’s privacy notice', () => {
-    it('is visibly a draft', () => {
+    it('keeps its DRAFT note in source for counsel', () => {
         expect(legalText(CHILDREN_NOTICE)).toContain('DRAFT');
         expect(CHILDREN_NOTICE.sections[0]?.blocks[0]).toEqual({
             kind: 'placeholder',
@@ -72,7 +72,7 @@ describe('the children’s privacy notice', () => {
         expect(fullText(CHILDREN_NOTICE)).not.toMatch(/view link/i);
     });
 
-    it('describes opening a shared score by link, as a draft, once Share v2 is on', async () => {
+    it('describes opening a shared score by link, with a placeholder for counsel, once Share v2 is on', async () => {
         const docs = await documentsWithViewLinks();
         const ids = docs.children.sections.map((candidate) => candidate.id);
         expect(ids).not.toContain('view-links');

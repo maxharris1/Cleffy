@@ -10,8 +10,8 @@ import type { LegalDocumentId } from '@/features/legal/legalVersions';
 /**
  * A sub-heading, a paragraph, a bulleted list, a fill-in form (the model
  * withdrawal form), or a placeholder: wording still with counsel, shown as a
- * marked callout so nobody mistakes it for final text. Email addresses render
- * as mailto links.
+ * marked callout only while LEGAL_DOCUMENTS_ARE_DRAFTS is on. Email addresses
+ * render as mailto links.
  */
 export type LegalBlock =
     | { kind: 'h'; text: string }
@@ -45,7 +45,6 @@ export const form = (...lines: string[]): LegalBlock => ({ kind: 'form', lines }
 /** Wording counsel has not settled. Say what belongs here, not what it says. */
 export const placeholder = (text: string): LegalBlock => ({ kind: 'placeholder', text });
 
-/** Every string a reader sees, for tests that search a document's wording. */
 export const legalText = (doc: Pick<LegalDocument, 'sections'>): string =>
     doc.sections
         .flatMap((section) => [
