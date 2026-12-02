@@ -233,6 +233,61 @@ describe('Share dialog v2 (owner)', () => {
         await waitFor(() => expect(svc.cancelInvite).toHaveBeenCalledWith('doc-1', 'inv-1'));
     });
 
+    describe('tells the parent when people lose access', () => {
+        const renderWatched = (onMembersRemoved: () => void) =>
+            render(
+                <ShareDialog
+                    docId="doc-1"
+                    userId="owner-1"
+                    role="owner"
+                    onClose={vi.fn()}
+                    onMembersRemoved={onMembersRemoved}
+                />,
+            );
+
+        const removeLeoThenClose = async (onMembersRemoved: () => void) => {
+            const user = userEvent.setup();
+            let settle!: { resolve: () => void; reject: (err: Error) => void };
+            svc.removeMember.mockImplementation(
+                () => new Promise<void>((resolve, reject) => (settle = { resolve, reject })),
+            );
+            const { unmount } = renderWatched(onMembersRemoved);
+            await user.click(await screen.findByRole('button', { name: 'Remove Leo' }));
+            const confirm = await screen.findByRole('alertdialog', { name: 'Remove Leo?' });
+            await user.click(within(confirm).getByRole('button', { name: 'Remove' }));
+            await waitFor(() => expect(svc.removeMember).toHaveBeenCalledWith('doc-1', 'leo'));
+            unmount();
+            return settle;
+        };
+
+        it('once a removal lands, even after the dialog closed', async () => {
+            const onMembersRemoved = vi.fn();
+            const settle = await removeLeoThenClose(onMembersRemoved);
+            expect(onMembersRemoved).not.toHaveBeenCalled();
+            settle.resolve();
+            await waitFor(() => expect(onMembersRemoved).toHaveBeenCalledTimes(1));
+        });
+
+        it('not when the removal fails', async () => {
+            const onMembersRemoved = vi.fn();
+            const settle = await removeLeoThenClose(onMembersRemoved);
+            settle.reject(new Error('The network dropped.'));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(onMembersRemoved).not.toHaveBeenCalled();
+        });
+
+        it('when an older link is revoked', async () => {
+            const user = userEvent.setup();
+            const onMembersRemoved = vi.fn();
+            svc.loadOwnerSharing.mockResolvedValue({ general: null, older: [link('tok-old', { general: false })] });
+            renderWatched(onMembersRemoved);
+            await user.click(await screen.findByRole('button', { name: 'Revoke' }));
+            const dialog = await screen.findByRole('alertdialog', { name: 'Revoke this link?' });
+            await user.click(within(dialog).getByRole('button', { name: 'Revoke link' }));
+            await waitFor(() => expect(onMembersRemoved).toHaveBeenCalledTimes(1));
+        });
+    });
+
     it('shows Older links only while one is active; revoking always removes who joined (D4)', async () => {
         const user = userEvent.setup();
         const { unmount } = renderOwner();

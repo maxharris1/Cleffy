@@ -164,6 +164,7 @@ export const LibraryPage = () => {
     const copiesMode = copiesParam !== null;
     const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
     const [copyRows, setCopyRows] = useState<CopyRows | null>(null);
+    const [copyBookGeneration, setCopyBookGeneration] = useState(0);
     const [favorites, setFavorites] = useState<Set<string>>(new Set());
     const [tags, setTags] = useState<LibraryTagRow[]>([]);
     const [assignments, setAssignments] = useState<Map<string, string[]>>(new Map());
@@ -490,11 +491,12 @@ export const LibraryPage = () => {
         return () => {
             cancelled = true;
         };
-    }, [copiesMode, copyBook]);
+    }, [copiesMode, copyBook, copyBookGeneration]);
 
     const forgetCopyBook = () => {
         setCopyBook(null);
         setCopyRows(null);
+        setCopyBookGeneration((generation) => generation + 1);
     };
 
     const readyBook = copyBook?.status === 'ready' ? copyBook : null;
@@ -1531,10 +1533,8 @@ export const LibraryPage = () => {
                         docId={shareTarget.id}
                         userId={userId}
                         role="owner"
-                        onClose={() => {
-                            setShareTarget(null);
-                            forgetCopyBook();
-                        }}
+                        onClose={() => setShareTarget(null)}
+                        onMembersRemoved={forgetCopyBook}
                     />
                 ) : null}
                 {assignTarget ? (
