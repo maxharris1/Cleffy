@@ -437,7 +437,8 @@ and the INSERT trigger (over dblink as `supabase_auth_admin`) accept the 16+
 confirmation gate `{"method":"attest_16","at":"<ISO>","v":1}`, a legacy
 country/min_age gate, an anonymous link guest, and a new `google` or `azure`
 user with no gate. They refuse an email/password user with no gate, an
-`attest_16` gate without a timestamp, another OAuth provider with no gate, and
+`attest_16` gate without a timestamp or with a `v` other than the number 1,
+another OAuth provider with no gate, and
 an under-age legacy gate even on an OAuth user. `guard_guest_email` lets a
 guest leave anonymity with `attest_16` or a legacy gate, and refuses the
 link-guest gate, no gate, or a malformed one, even after linking Google.

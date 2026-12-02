@@ -33,7 +33,8 @@ begin
     end if;
     if gate ->> 'method' = 'attest_16'
         and jsonb_typeof(gate -> 'at') = 'string'
-        and gate ->> 'at' ~ '^\d{4}-\d{2}-\d{2}T' then
+        and gate ->> 'at' ~ '^\d{4}-\d{2}-\d{2}T'
+        and gate -> 'v' = '1'::jsonb then
         return null;
     end if;
     country := gate ->> 'country';

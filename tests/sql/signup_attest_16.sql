@@ -81,6 +81,13 @@ select pg_temp.chk('02 attest_16 without a timestamp, or with a bad one, is miss
        and public.age_gate_problem ('{"age_gate":{"method":"attest_16","at":20261202,"v":1}}') = 'age_check_missing'
        and public.age_gate_problem ('{"age_gate":{"method":"attest_13","at":"2026-12-02T17:20:00Z","v":1}}') = 'age_check_missing'
 $q$);
+select pg_temp.chk('02b attest_16 is version 1 as a number, nothing else', $q$
+    select public.age_gate_problem ('{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z"}}') = 'age_check_missing'
+       and public.age_gate_problem ('{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":2}}') = 'age_check_missing'
+       and public.age_gate_problem ('{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":"1"}}') = 'age_check_missing'
+       and public.age_gate_problem ('{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":null}}') = 'age_check_missing'
+       and public.age_gate_problem_for ('{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":2}}', false) = 'age_check_missing'
+$q$);
 select pg_temp.chk('03 legacy country/min_age gates answer as before', $q$
     select public.age_gate_problem ('{"age_gate":{"country":"US","min_age":13,"source":"self","v":1}}') is null
        and public.age_gate_problem ('{"age_gate":{"country":"DE","min_age":16,"source":"teacher","v":1}}') is null
@@ -140,6 +147,12 @@ select pg_temp.chk('19 hook refuses another provider, or an anonymous user, with
     select pg_temp.hook ('{"app_metadata":{"provider":"github"},"is_anonymous":false,"user_metadata":{}}') -> 'error' ->> 'http_code' = '400'
        and pg_temp.hook ('{"app_metadata":{"provider":"google"},"is_anonymous":true,"user_metadata":{}}') -> 'error' ->> 'http_code' = '400'
 $q$);
+select pg_temp.chk('19b hook refuses an attest_16 gate that is not version 1 (400)', $q$
+    select pg_temp.hook ('{"app_metadata":{"provider":"email"},"is_anonymous":false,
+        "user_metadata":{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":2}}}') -> 'error' ->> 'http_code' = '400'
+       and pg_temp.hook ('{"app_metadata":{"provider":"email"},"is_anonymous":false,
+        "user_metadata":{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":"1"}}}') -> 'error' ->> 'http_code' = '400'
+$q$);
 
 select pg_temp.gotrue_insert('20 trigger accepts an email user with attest_16', 20,
     '{"provider":"email","providers":["email"]}',
@@ -172,6 +185,10 @@ select pg_temp.gotrue_insert('30 trigger refuses an under-age legacy gate on a g
     '%Sorry, you % create a Cleffy account.%');
 select pg_temp.gotrue_insert('31 trigger refuses another OAuth provider with no age_gate', 31,
     '{"provider":"github"}', '{}', false, '%Sign-up needs the age check first%');
+select pg_temp.gotrue_insert('32 trigger refuses an attest_16 gate that is not version 1', 32,
+    '{"provider":"email","providers":["email"]}',
+    '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":"1"}}', false,
+    '%Sign-up needs the age check first%');
 
 select extensions.dblink_exec('gotrue', 'rollback');
 select extensions.dblink_disconnect('gotrue');
@@ -187,12 +204,13 @@ select ('a1600000-0000-4000-8000-0000000000' || n)::uuid, 'authenticated', 'auth
            when 43 then '{}'
            when 44 then '{"age_gate":{"method":"attest_16","v":1}}'
            when 45 then '{"age_gate":{"source":"link_guest","v":2}}'
+           when 46 then '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00Z","v":2}}'
        end::jsonb
-from generate_series(40, 45) n;
+from generate_series(40, 46) n;
 insert into public.guest_email_verifications (user_id, email, code_hash, expires_at, verified_email, verified_at)
 select ('a1600000-0000-4000-8000-0000000000' || n)::uuid, 'guest' || n || '@attest16.test', 'h', now() + interval '10 minutes',
        'guest' || n || '@attest16.test', clock_timestamp()
-from generate_series(40, 45) n;
+from generate_series(40, 46) n;
 
 select pg_temp.chk('40 a guest with attest_16 becomes a registered account', $q$
     with u as (
@@ -219,10 +237,14 @@ $q$, '42501', 'a guest takes the age check before getting an account');
 select pg_temp.refused('45 a link guest who linked google still needs the age_gate to leave anonymity', $q$
     update auth.users set is_anonymous = false where id = 'a1600000-0000-4000-8000-000000000045'
 $q$, '42501', 'a guest takes the age check before getting an account');
-select pg_temp.chk('46 every refused guest is still anonymous', $q$
-    select bool_and(is_anonymous) and count(*) = 4 from auth.users
+select pg_temp.refused('46 a guest with an attest_16 gate that is not version 1 cannot leave anonymity', $q$
+    update auth.users set is_anonymous = false where id = 'a1600000-0000-4000-8000-000000000046'
+$q$, '42501', 'a guest takes the age check before getting an account');
+select pg_temp.chk('47 every refused guest is still anonymous', $q$
+    select bool_and(is_anonymous) and count(*) = 5 from auth.users
     where id in ('a1600000-0000-4000-8000-000000000042', 'a1600000-0000-4000-8000-000000000043',
-                 'a1600000-0000-4000-8000-000000000044', 'a1600000-0000-4000-8000-000000000045')
+                 'a1600000-0000-4000-8000-000000000044', 'a1600000-0000-4000-8000-000000000045',
+                 'a1600000-0000-4000-8000-000000000046')
 $q$);
 
 \o
