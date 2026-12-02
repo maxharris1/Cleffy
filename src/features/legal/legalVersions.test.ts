@@ -22,18 +22,18 @@ import {
  * pinning the literals makes every bump a deliberate edit here too.
  */
 const PUBLISHED_VERSIONS = {
-    privacy: '2026-10-20-draft',
-    children: '2026-11-12-draft',
-    terms: '2026-10-20-draft',
-    refunds: '2026-10-20-draft',
-    copyright: '2026-10-20-draft',
+    privacy: '2026-10-20',
+    children: '2026-11-12',
+    terms: '2026-10-20',
+    refunds: '2026-10-20',
+    copyright: '2026-10-20',
 };
 
 /** The stamps a build with VITE_FEATURE_SHARE_V2 on publishes. */
 const PUBLISHED_SHARE_V2_VERSIONS = {
     ...PUBLISHED_VERSIONS,
-    privacy: '2026-11-14-draft',
-    children: '2026-11-14-draft',
+    privacy: '2026-11-14',
+    children: '2026-11-14',
 };
 
 const loadWithShareV2 = async (shareV2: boolean) => {
@@ -54,7 +54,7 @@ describe('LEGAL_VERSIONS', () => {
     it('covers each document, with a date, a page and a route', () => {
         expect(Object.keys(LEGAL_VERSIONS).sort()).toEqual([...LEGAL_DOCUMENT_IDS].sort());
         for (const id of LEGAL_DOCUMENT_IDS) {
-            expect(LEGAL_VERSIONS[id], id).toMatch(/^\d{4}-\d{2}-\d{2}(-draft)?$/);
+            expect(LEGAL_VERSIONS[id], id).toMatch(/^\d{4}-\d{2}-\d{2}$/);
             expect(LEGAL_LAST_UPDATED[id], id).toMatch(/^\d{1,2} [A-Z][a-z]+ \d{4}$/);
             // Every page is /<id>, except the children's notice, which lives at a readable /children-privacy.
             expect(LEGAL_PATHS[id], id).toBe(id === 'children' ? '/children-privacy' : `/${id}`);
@@ -67,7 +67,7 @@ describe('LEGAL_VERSIONS', () => {
         expect(SERVER_LEGAL_VERSIONS.terms).toBe(LEGAL_VERSIONS.terms);
         expect(SERVER_LEGAL_VERSIONS.refunds).toBe(LEGAL_VERSIONS.refunds);
         expect(SERVER_LEGAL_VERSIONS).toEqual((await loadWithShareV2(false)).LEGAL_VERSIONS);
-        expect(SERVER_LEGAL_VERSIONS.children).toBe('2026-11-12-draft');
+        expect(SERVER_LEGAL_VERSIONS.children).toBe('2026-11-12');
         expect(LEGAL_OPERATOR).toEqual({
             name: LEGAL_ENTITY.name,
             postalAddress: LEGAL_ENTITY.postalAddress,
