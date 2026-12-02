@@ -85,6 +85,7 @@ const ClaimFlow = () => {
     const [confirm, setConfirm] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [usernameError, setUsernameError] = useState<string | null>(null);
+    const [passwordError, setPasswordError] = useState<string | null>(null);
     const [strandedMessage, setStrandedMessage] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     /**
@@ -159,7 +160,7 @@ const ClaimFlow = () => {
         // (and GoTrue behind it) will.
         const problem = passwordProblem(password);
         if (problem) {
-            setError(passwordProblemMessage(problem));
+            setPasswordError(passwordProblemMessage(problem));
             return;
         }
         if (password !== confirm) {
@@ -168,6 +169,7 @@ const ClaimFlow = () => {
         }
         setError(null);
         setUsernameError(null);
+        setPasswordError(null);
         setBusy(true);
         // After the form checks, so a mistyped password is not answered with a
         // complaint about the robot check.
@@ -206,6 +208,10 @@ const ClaimFlow = () => {
                 }
                 if (err.code === 'username_taken' || err.code === 'invalid_username') {
                     setUsernameError(err.message);
+                    return;
+                }
+                if (err.code === 'weak_password') {
+                    setPasswordError(err.message);
                     return;
                 }
                 // The account IS claimed — the code is spent and the credential
@@ -330,12 +336,19 @@ const ClaimFlow = () => {
                             label="Password"
                             type="password"
                             value={password}
-                            onChange={(e) => setPassword(e.target.value)}
+                            onChange={(e) => {
+                                setPassword(e.target.value);
+                                setPasswordError(null);
+                            }}
                             disabled={busy}
                             autoComplete="new-password"
                             spaced
                         />
                         <p className="mt-1.5 text-xs text-stone-500">{PASSWORD_HINT}</p>
+                        <p className="mt-1.5 text-xs text-stone-500">
+                            Common passwords, and ones that have appeared in a data breach, are not accepted.
+                        </p>
+                        {passwordError ? <ErrorText className="mt-1.5">{passwordError}</ErrorText> : null}
                         <TextField
                             id="claim-confirm"
                             label="Confirm password"

@@ -216,6 +216,8 @@ jobs:
               run: npx vitest run tests/ui/viewerHeaderPresenceLayout.test.ts tests/ui/viewerHeaderPhoneLayout.test.ts
             - name: The account menu's legal links in Chromium (accountMenuLayout.test.ts)
               run: npx vitest run tests/ui/accountMenuLayout.test.ts
+            - name: The Assign dialog's copy-kind cards in forced colors, in Chromium (copyKindCardsForcedColors.test.ts)
+              run: npx vitest run tests/ui/copyKindCardsForcedColors.test.ts
             - name: Cancel-link store test (billingCancelStore.ts against the local stack)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|SERVICE_ROLE_KEY)=')"
@@ -409,6 +411,10 @@ jobs:
                   supabase/functions/share-session/handler_test.ts
                   supabase/functions/share-invite/handler_test.ts
                   supabase/functions/share-invite-accept/handler_test.ts
+            - name: score-analyze push reaches the OMR worker Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json --allow-env=OMR_SERVICE_URL,OMR_SERVICE_SECRET
+                  supabase/functions/score-analyze/push_test.ts
 
     ci-ok:
         runs-on: ubuntu-latest

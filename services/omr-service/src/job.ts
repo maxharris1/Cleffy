@@ -9,6 +9,7 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { runAudiveris, timeoutForPages } from './audiveris.js';
 import { buildScoreData } from './buildScoreData.js';
 import { ERROR_CODES, JobError, type ErrorCode } from './errors.js';
+import type { JobRequest } from './jobRequest.js';
 import {
     cacheLookup,
     cacheStore,
@@ -49,12 +50,6 @@ const PARALLEL_SHEET_OVERLAP = 1;
 const HEARTBEAT_MIN_INTERVAL_MS = 10_000;
 const LEASE_HEARTBEAT_MS = 60_000;
 const COMPLETE_RETRIES = 2;
-
-export interface JobRequest {
-    documentId: string;
-    pdfSignedUrl: string;
-    pageCount: number | null;
-}
 
 export type KillJvm = () => void;
 

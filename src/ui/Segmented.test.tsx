@@ -51,6 +51,13 @@ describe('Segmented', () => {
         expect(onChange).toHaveBeenCalledWith('month');
     });
 
+    it('reports nothing when the chosen segment is pressed again', async () => {
+        const onChange = vi.fn();
+        render(<Segmented label="Range" value="day" options={OPTIONS} onChange={onChange} />);
+        await userEvent.click(screen.getByRole('button', { name: 'Day' }));
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
     it('names icon segments by their label', () => {
         render(
             <Segmented

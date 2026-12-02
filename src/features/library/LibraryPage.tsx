@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, useOutletContext } from 'react-router';
+import { Link, useOutletContext, useSearchParams } from 'react-router';
 
 import { HomeScreenPromptBanner } from '@/features/install/HomeScreenPromptBanner';
 import {
     LIBRARY_PAGE_SIZE,
     deleteDocument,
+    fetchDocumentsByIds,
     fetchLibraryPage,
     leaveSharedDocument,
     listDocuments,
@@ -41,6 +42,7 @@ import { perfLogIfDev, perfMark } from '@/lib/perf';
 import { isTransportFailure, useOnline } from '@/lib/useOnline';
 import { LocalOpenControl } from '@/features/library/LocalOpenControl';
 import { RowMenu, SharedScoreMenu } from '@/features/library/RowMenu';
+import { CopyPill } from '@/features/library/CopyPill';
 import { ScoreCard } from '@/features/library/ScoreCard';
 import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/library/scoreRow';
 import { ScoreLimitNotice } from '@/features/library/ScoreLimitNotice';
@@ -56,8 +58,10 @@ import {
     setDocumentTag,
 } from '@/features/library/tagsService';
 import { AssignDialog } from '@/features/roster/AssignDialog';
+import { fetchCopyIndex, firstNameOf, type CopyIndex, type ScoreCopy } from '@/features/roster/copyIndex';
+import { listRoster } from '@/features/roster/rosterService';
 import { ShareDialog } from '@/features/share/ShareDialog';
-import type { DocumentRow, LibraryTagRow } from '@/types/database';
+import type { DocumentRow, LibraryTagRow, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
@@ -107,6 +111,34 @@ interface RemoteResults {
     cursor: DocumentRow | null;
 }
 
+type CopyBook =
+    { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex } | { status: 'failed'; message: string };
+
+type CopyRows = { rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
+
+type LibraryMode = 'mine' | 'copies';
+
+const MODE_OPTIONS: readonly SegmentedOption<LibraryMode>[] = [
+    { value: 'mine', label: 'My scores' },
+    { value: 'copies', label: 'Student copies' },
+];
+
+const defaultCopiesStudent = (students: ManagedStudentRow[], index: CopyIndex): ManagedStudentRow | undefined =>
+    students.find((student) => index.byStudent.has(student.id)) ?? students[0];
+
+const copiesLedBy = (index: CopyIndex | null, rosterId: string | null): Map<string, ScoreCopy> =>
+    new Map(
+        (rosterId === null ? [] : (index?.byStudent.get(rosterId) ?? [])).map((copy) => [
+            copy.id,
+            {
+                ...copy,
+                members: [...copy.members].sort(
+                    (a, b) => Number(b.rosterId === rosterId) - Number(a.rosterId === rosterId),
+                ),
+            },
+        ]),
+    );
+
 /** documents is null while unloaded and while only a page is loaded: neither length is the library's size. */
 const libraryEyebrow = (name: string, documents: DocumentRow[] | null): string =>
     documents === null ? name : `${name} · ${documents.length} ${documents.length === 1 ? 'score' : 'scores'}`;
@@ -127,6 +159,11 @@ export const LibraryPage = () => {
         openPricing,
     } = useOutletContext<LibraryOutletContext>();
     const [documents, setDocuments] = useState<DocumentRow[] | null>(null);
+    const [searchParams, setSearchParams] = useSearchParams();
+    const copiesParam = canManageStudents ? searchParams.get('copies') : null;
+    const copiesMode = copiesParam !== null;
+    const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
+    const [copyRows, setCopyRows] = useState<CopyRows | null>(null);
     const [favorites, setFavorites] = useState<Set<string>>(new Set());
     const [tags, setTags] = useState<LibraryTagRow[]>([]);
     const [assignments, setAssignments] = useState<Map<string, string[]>>(new Map());
@@ -431,6 +468,126 @@ export const LibraryPage = () => {
     // from this device's snapshot. A server search would just fail.
     const offline = !online || isCachedListNotice;
 
+    useEffect(() => {
+        if (!copiesMode || copyBook !== null) {
+            return;
+        }
+        let cancelled = false;
+        Promise.all([listRoster(), fetchCopyIndex()])
+            .then(([roster, index]) => {
+                if (!cancelled) {
+                    setCopyBook({ status: 'ready', students: roster, index });
+                }
+            })
+            .catch((err: unknown) => {
+                if (!cancelled) {
+                    setCopyBook({
+                        status: 'failed',
+                        message: err instanceof Error ? err.message : 'Could not load student copies.',
+                    });
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [copiesMode, copyBook]);
+
+    const forgetCopyBook = () => {
+        setCopyBook(null);
+        setCopyRows(null);
+    };
+
+    const readyBook = copyBook?.status === 'ready' ? copyBook : null;
+    const pickerStudents =
+        readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
+    const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
+    const copiesStudentId = copiesStudent?.id ?? null;
+
+    const showCopiesOf = useCallback(
+        (rosterId: string, replace: boolean) =>
+            setSearchParams(
+                (prev) => {
+                    const next = new URLSearchParams(prev);
+                    next.set('copies', rosterId);
+                    return next;
+                },
+                { replace },
+            ),
+        [setSearchParams],
+    );
+
+    useEffect(() => {
+        if (copiesParam !== '' || !readyBook) {
+            return;
+        }
+        const first = defaultCopiesStudent(
+            readyBook.students.filter((student) => student.archived_at === null),
+            readyBook.index,
+        );
+        if (first) {
+            showCopiesOf(first.id, true);
+        }
+    }, [copiesParam, readyBook, showCopiesOf]);
+
+    useEffect(() => {
+        if (!readyBook || copiesStudentId === null) {
+            return;
+        }
+        let cancelled = false;
+        const ids = (readyBook.index.byStudent.get(copiesStudentId) ?? []).map((copy) => copy.id);
+        fetchDocumentsByIds(ids)
+            .then((rows) => {
+                if (!cancelled) {
+                    setCopyRows({ rosterId: copiesStudentId, documents: rows });
+                }
+            })
+            .catch((err: unknown) => {
+                if (!cancelled) {
+                    setCopyRows({
+                        rosterId: copiesStudentId,
+                        error: err instanceof Error ? err.message : 'Could not load student copies.',
+                    });
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [readyBook, copiesStudentId]);
+
+    const shownCopyRows = copyRows !== null && copyRows.rosterId === copiesStudentId ? copyRows : null;
+    const copyDocs = shownCopyRows && 'documents' in shownCopyRows ? shownCopyRows.documents : null;
+    const copiesError =
+        copyBook?.status === 'failed'
+            ? copyBook.message
+            : shownCopyRows && 'error' in shownCopyRows
+              ? shownCopyRows.error
+              : null;
+    const copiesLoading =
+        copiesMode &&
+        copiesError === null &&
+        (copyBook === null ||
+            (copiesParam === '' && pickerStudents.length > 0) ||
+            (copiesStudent !== null && copyDocs === null));
+    const copiesNoStudents = copiesMode && readyBook !== null && pickerStudents.length === 0;
+    const listDocs = copiesMode ? copyDocs : documents;
+    const listHasMore = copiesMode ? false : hasMore;
+    const copyIndex = readyBook?.index ?? null;
+    const studentCopies = useMemo(() => copiesLedBy(copyIndex, copiesParam || null), [copyIndex, copiesParam]);
+    const copyOf = (docId: string): ScoreCopy | undefined => (copiesMode ? studentCopies.get(docId) : undefined);
+
+    const changeMode = (mode: LibraryMode) => {
+        if (mode === 'copies') {
+            const first = readyBook ? defaultCopiesStudent(pickerStudents, readyBook.index) : undefined;
+            showCopiesOf(first?.id ?? '', false);
+            return;
+        }
+        setSearchParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('copies');
+            return next;
+        });
+    };
+
     const q = query.trim().toLowerCase();
     const filters = { query: q, favoritesOnly, favorites, tagId: activeTagId, assignments };
     const filtering = isFiltering(filters);
@@ -449,7 +606,7 @@ export const LibraryPage = () => {
      * only see the newest page — a teacher with 300 scores could not find the
      * oldest one — so filters and the A–Z order are asked of the server.
      */
-    const serverMode = hasMore && (filtering || sort === 'title');
+    const serverMode = listHasMore && (filtering || sort === 'title');
     // Offline, the loaded rows are all there is: they are searched and sorted
     // in memory, and labelled as such, rather than asking a server that cannot
     // answer. Nothing is asked while the query is still being typed either: a
@@ -493,7 +650,7 @@ export const LibraryPage = () => {
     const searching = askServer && remoteResults === null && remoteError === null;
 
     const visible =
-        documents === null ? null : applyLibraryFilters(remoteResults ? remoteResults.documents : documents, filters);
+        listDocs === null ? null : applyLibraryFilters(remoteResults ? remoteResults.documents : listDocs, filters);
     // Server results arrive in the requested order; re-sorting them in the
     // browser (localeCompare vs. the database's collation) could disagree
     // with where the next page continues.
@@ -532,7 +689,7 @@ export const LibraryPage = () => {
         return () => clearTimeout(next);
     }, [rowBudget, allRowsShown]);
 
-    const canLoadMore = remoteResults ? remoteResults.hasMore : !serverMode && hasMore;
+    const canLoadMore = remoteResults ? remoteResults.hasMore : !serverMode && listHasMore;
 
     /**
      * Fetch the next keyset page after the last row on screen. A page is
@@ -682,13 +839,14 @@ export const LibraryPage = () => {
      * when the shelf is the whole library: under a filter it would look like a
      * result, and under a grouping it would have to pick a group to live in.
      */
-    const showAddTile = view === 'grid' && !filtering && !groupComposer && !groupTag;
+    const showAddTile = view === 'grid' && !copiesMode && !filtering && !groupComposer && !groupTag;
+    const noun = (n: number): string => (copiesMode ? (n === 1 ? 'copy' : 'copies') : n === 1 ? 'score' : 'scores');
 
     const countLabel = (() => {
-        if (documents === null || visible === null) {
+        if (listDocs === null || visible === null) {
             return '';
         }
-        const n = documents.length;
+        const n = listDocs.length;
         if (searching) {
             return 'Searching all scores…';
         }
@@ -701,12 +859,12 @@ export const LibraryPage = () => {
         // Below here with hasMore, the server was not (or could not be)
         // asked: everything counted is what this page has loaded.
         if (filtering) {
-            return hasMore ? `${visible.length} of ${n} loaded` : `${visible.length} of ${n}`;
+            return listHasMore ? `${visible.length} of ${n} loaded` : `${visible.length} of ${n}`;
         }
-        if (hasMore) {
+        if (listHasMore) {
             return sort === 'title' ? `${n} loaded, A–Z` : `Showing ${n} most recent`;
         }
-        return `${n} ${n === 1 ? 'score' : 'scores'}`;
+        return `${n} ${noun(n)}`;
     })();
 
     const changeView = (next: LibraryView) => {
@@ -865,6 +1023,11 @@ export const LibraryPage = () => {
         try {
             await renameDocument(target.id, title);
             setDocuments((docs) => docs?.map((d) => (d.id === target.id ? { ...d, title } : d)) ?? docs);
+            setCopyRows((prev) =>
+                prev && 'documents' in prev
+                    ? { ...prev, documents: prev.documents.map((d) => (d.id === target.id ? { ...d, title } : d)) }
+                    : prev,
+            );
             setRemote((prev) =>
                 prev
                     ? { ...prev, documents: prev.documents.map((d) => (d.id === target.id ? { ...d, title } : d)) }
@@ -877,6 +1040,11 @@ export const LibraryPage = () => {
         }
     };
 
+    const dropCopyRow = (docId: string) =>
+        setCopyRows((prev) =>
+            prev && 'documents' in prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== docId) } : prev,
+        );
+
     const confirmDelete = async () => {
         if (!deleteTarget) {
             return;
@@ -886,6 +1054,7 @@ export const LibraryPage = () => {
         try {
             await deleteDocument(target);
             setDocuments((docs) => docs?.filter((d) => d.id !== target.id) ?? docs);
+            dropCopyRow(target.id);
             setRemote((prev) =>
                 prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== target.id) } : prev,
             );
@@ -911,6 +1080,7 @@ export const LibraryPage = () => {
     /** Drop a score from every piece of list state, after it left the library. */
     const forgetLocally = (docId: string) => {
         setDocuments((docs) => docs?.filter((d) => d.id !== docId) ?? docs);
+        dropCopyRow(docId);
         // Server search / A-Z / filter results too, or the score lingers there.
         setRemote((prev) => (prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== docId) } : prev));
         setFavorites((prev) => {
@@ -964,6 +1134,38 @@ export const LibraryPage = () => {
     }, [tags, assignments]);
     const docTags = (docId: string): LibraryTagRow[] => tagsByDoc.get(docId) ?? NO_TAGS;
 
+    const listShown = copiesMode ? !copiesLoading && copiesError === null : hasScores;
+    const modeControls = (
+        <>
+            {canManageStudents ? (
+                <Segmented
+                    label="Whose scores"
+                    value={copiesMode ? 'copies' : 'mine'}
+                    options={MODE_OPTIONS}
+                    onChange={changeMode}
+                    size="md"
+                />
+            ) : null}
+            {copiesMode && pickerStudents.length > 0 ? (
+                <label className="inline-flex items-center gap-2 text-sm text-ink-muted">
+                    Student
+                    <select
+                        value={copiesStudent?.id ?? ''}
+                        onChange={(e) => showCopiesOf(e.target.value, true)}
+                        className="h-[46px] min-w-0 rounded-xl border-[1.5px] border-field-line bg-white px-3 text-[15px] font-semibold text-ink"
+                    >
+                        {copiesStudent ? null : <option value="">Choose a student</option>}
+                        {pickerStudents.map((student) => (
+                            <option key={student.id} value={student.id}>
+                                {student.display_name}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            ) : null}
+        </>
+    );
+
     let rowIndex = 0;
 
     return (
@@ -983,15 +1185,40 @@ export const LibraryPage = () => {
                     width="wide"
                     // Unloaded pages leave documents.length short of the library's size, and a failed
                     // first load leaves an empty placeholder, not an empty library.
-                    eyebrow={libraryEyebrow(userLabel, hasMore || loadFailure ? null : documents)}
+                    eyebrow={
+                        copiesMode
+                            ? copiesStudent
+                                ? `Student copies · ${copiesStudent.display_name}`
+                                : 'Student copies'
+                            : libraryEyebrow(userLabel, hasMore || loadFailure ? null : documents)
+                    }
                     title="Library"
                     subtitle={
-                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                            <p>Upload, organize, and share the scores you teach from.</p>
-                            {hasScores ? <LocalOpenControl label="Open locally without uploading" page /> : null}
-                        </div>
+                        copiesMode ? (
+                            copiesStudent ? (
+                                <p>
+                                    {copiesStudent.display_name}’s copies. Marks you make here land on their page, not
+                                    on your original.{' '}
+                                    <Link
+                                        to={`/students/${copiesStudent.id}`}
+                                        className="font-medium underline underline-offset-3 hover:text-ink"
+                                    >
+                                        Open {firstNameOf(copiesStudent.display_name)}’s page
+                                    </Link>
+                                </p>
+                            ) : null
+                        ) : (
+                            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                                <p>Upload, organize, and share the scores you teach from.</p>
+                                {hasScores ? <LocalOpenControl label="Open locally without uploading" page /> : null}
+                            </div>
+                        )
                     }
                 />
+
+                {canManageStudents && !listShown ? (
+                    <div className="mt-8 flex flex-wrap items-center gap-3">{modeControls}</div>
+                ) : null}
 
                 {hasScores ? (
                     uploading && uploadPct !== null ? (
@@ -1002,7 +1229,7 @@ export const LibraryPage = () => {
                             className="mt-4 max-w-xs"
                         />
                     ) : null
-                ) : loadFailure ? (
+                ) : copiesMode ? null : loadFailure ? (
                     <LibraryUnavailable reason={loadFailure} onRetry={retryLoad} />
                 ) : documents !== null ? (
                     <EmptyLibrary
@@ -1040,31 +1267,41 @@ export const LibraryPage = () => {
                     )
                 ) : null}
 
-                {documents === null ? (
+                {copiesMode && copiesError ? <ErrorText className="mt-5">{copiesError}</ErrorText> : null}
+
+                {copiesMode ? (
+                    copiesLoading ? (
+                        <LibrarySkeleton view={view} label="Loading copies…" />
+                    ) : null
+                ) : documents === null ? (
                     <LibrarySkeleton view={view} label="Loading scores…" />
-                ) : hasScores ? (
+                ) : null}
+                {listShown ? (
                     <section className="mt-8">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-                            <label className="sr-only" htmlFor="library-search">
-                                Search scores
-                            </label>
-                            <div className="relative min-w-0 sm:w-[300px]">
-                                <SearchIcon
-                                    size={18}
-                                    aria-hidden="true"
-                                    className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-muted"
-                                />
-                                <input
-                                    id="library-search"
-                                    type="search"
-                                    value={query}
-                                    onChange={(e) => setQuery(e.target.value)}
-                                    placeholder="Search by title…"
-                                    className={SEARCH_FIELD_CLASS}
-                                />
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+                                {modeControls}
+                                <label className="sr-only" htmlFor="library-search">
+                                    Search scores
+                                </label>
+                                <div className="relative min-w-0 max-sm:w-full sm:w-[300px]">
+                                    <SearchIcon
+                                        size={18}
+                                        aria-hidden="true"
+                                        className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-muted"
+                                    />
+                                    <input
+                                        id="library-search"
+                                        type="search"
+                                        value={query}
+                                        onChange={(e) => setQuery(e.target.value)}
+                                        placeholder="Search by title…"
+                                        className={SEARCH_FIELD_CLASS}
+                                    />
+                                </div>
                             </div>
-                            <div className="flex items-center gap-3.5 max-sm:justify-between">
-                                <p className="text-sm tabular-nums text-ink-muted" aria-live="polite">
+                            <div className="flex shrink-0 items-center gap-3.5 max-sm:justify-between">
+                                <p className="text-sm whitespace-nowrap tabular-nums text-ink-muted" aria-live="polite">
                                     {countLabel}
                                 </p>
                                 <ViewToggle view={view} onChange={changeView} />
@@ -1136,15 +1373,15 @@ export const LibraryPage = () => {
                         {serverMode && offline && !isCachedListNotice ? (
                             <p className="mt-4 text-sm text-amber-800" role="status">
                                 {filtering
-                                    ? `You’re offline, so only the ${documents.length} scores loaded here were searched.`
-                                    : `You’re offline, so only the ${documents.length} scores loaded here are sorted A–Z.`}
+                                    ? `You’re offline, so only the ${listDocs?.length ?? 0} scores loaded here were searched.`
+                                    : `You’re offline, so only the ${listDocs?.length ?? 0} scores loaded here are sorted A–Z.`}
                             </p>
                         ) : null}
                         {remoteError ? (
                             <ErrorText className="mt-4">
                                 {filtering
-                                    ? `Couldn’t search all of your scores, so only matches among the ${documents.length} loaded here are shown.`
-                                    : `Couldn’t sort all of your scores A–Z, so only the ${documents.length} loaded here are shown.`}{' '}
+                                    ? `Couldn’t search all of your scores, so only matches among the ${listDocs?.length ?? 0} loaded here are shown.`
+                                    : `Couldn’t sort all of your scores A–Z, so only the ${listDocs?.length ?? 0} loaded here are shown.`}{' '}
                                 {remoteError}{' '}
                                 <button
                                     type="button"
@@ -1159,6 +1396,17 @@ export const LibraryPage = () => {
                             </ErrorText>
                         ) : null}
 
+                        {copiesNoStudents ? (
+                            <EmptyState
+                                className="mt-12"
+                                title="No students yet"
+                                body="Add a student, then assign them a score to see their copy here."
+                            >
+                                <Link to="/students" className={buttonClassName('primary')}>
+                                    Go to Students
+                                </Link>
+                            </EmptyState>
+                        ) : null}
                         {visible && visible.length === 0 ? (
                             <p
                                 className="mt-[30px] rounded-2xl border border-panel-line px-6 py-10 text-center text-[15px] text-ink-muted [overflow-wrap:anywhere]"
@@ -1166,11 +1414,13 @@ export const LibraryPage = () => {
                             >
                                 {searching
                                     ? 'Searching all of your scores…'
-                                    : activeTagId && !query.trim() && !favoritesOnly
-                                      ? 'No scores with this tag yet.'
-                                      : favoritesOnly && !query.trim()
-                                        ? 'No favorites yet — tap the star on a score to keep it handy.'
-                                        : `No scores match “${query.trim()}”.`}
+                                    : copiesStudent && !filtering
+                                      ? `No copies for ${firstNameOf(copiesStudent.display_name)} yet.`
+                                      : activeTagId && !query.trim() && !favoritesOnly
+                                        ? 'No scores with this tag yet.'
+                                        : favoritesOnly && !query.trim()
+                                          ? 'No favorites yet — tap the star on a score to keep it handy.'
+                                          : `No scores match “${query.trim()}”.`}
                             </p>
                         ) : (
                             shownGroups?.map((group) => (
@@ -1191,6 +1441,7 @@ export const LibraryPage = () => {
                                                     isFavorite={favorites.has(doc.id)}
                                                     isOwner={doc.owner_id === userId}
                                                     actions={actions}
+                                                    copy={copyOf(doc.id)}
                                                 />
                                             ))}
                                             {showAddTile && allRowsShown ? (
@@ -1215,6 +1466,7 @@ export const LibraryPage = () => {
                                                     isFavorite={favorites.has(doc.id)}
                                                     isOwner={doc.owner_id === userId}
                                                     actions={actions}
+                                                    copy={copyOf(doc.id)}
                                                 />
                                             ))}
                                         </ul>
@@ -1279,7 +1531,10 @@ export const LibraryPage = () => {
                         docId={shareTarget.id}
                         userId={userId}
                         role="owner"
-                        onClose={() => setShareTarget(null)}
+                        onClose={() => {
+                            setShareTarget(null);
+                            forgetCopyBook();
+                        }}
                     />
                 ) : null}
                 {assignTarget ? (
@@ -1287,6 +1542,7 @@ export const LibraryPage = () => {
                         documentId={assignTarget.id}
                         documentTitle={assignTarget.title}
                         onClose={() => setAssignTarget(null)}
+                        onAssigned={forgetCopyBook}
                     />
                 ) : null}
                 {tagTarget ? (
@@ -1405,11 +1661,12 @@ interface ScoreRowProps {
     isFavorite: boolean;
     isOwner: boolean;
     actions: ScoreActions;
+    copy?: ScoreCopy;
 }
 
 /** The list view's row. Memoized like ScoreCard, for the same reason. */
 export const ScoreRow = memo(
-    ({ doc, index, stripComposer, assignedTags, isFavorite, isOwner, actions }: ScoreRowProps) => {
+    ({ doc, index, stripComposer, assignedTags, isFavorite, isOwner, actions, copy }: ScoreRowProps) => {
         const hasTags = assignedTags.length > 0;
         const visibleTags = assignedTags.slice(0, INLINE_TAG_LIMIT);
         const overflow = assignedTags.length - visibleTags.length;
@@ -1437,6 +1694,7 @@ export const ScoreRow = memo(
                                 >
                                     {stripComposer ? displayTitleOf(doc.title) : doc.title}
                                 </Link>
+                                {copy ? <CopyPill copy={copy} className="relative shrink-0" /> : null}
                                 {/* Past the free cap: still readable and exportable, just not writable. */}
                                 {doc.archived_at ? (
                                     <span className="relative shrink-0">
@@ -1543,6 +1801,7 @@ export const ScoreRow = memo(
         prev.isFavorite === next.isFavorite &&
         prev.isOwner === next.isOwner &&
         prev.actions === next.actions &&
+        prev.copy === next.copy &&
         sameDocRow(prev.doc, next.doc),
 );
 

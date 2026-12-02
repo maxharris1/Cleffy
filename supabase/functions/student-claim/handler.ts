@@ -90,6 +90,11 @@ export const CLAIM_IN_PROGRESS = {
 
 export const USERNAME_TAKEN = { error: 'That username is taken', code: 'username_taken' } as const;
 
+export const PASSWORD_REFUSED = {
+    error: 'That password is too common or has appeared in a data breach. Choose a different one.',
+    code: 'weak_password',
+} as const;
+
 /**
  * The card's teacher is deleting their account (account_deletion_pending(),
  * ../_shared/deletionPending.ts), and the deletion removes this student with
@@ -144,8 +149,8 @@ export interface StudentClaimBackend {
     teacherDeletionPending: (studentId: string) => Promise<'clear' | 'pending' | 'unknown'>;
     /** Whether a roster row other than `studentId` already has this username. */
     usernameTakenByOther: (username: string, studentId: string) => Promise<boolean>;
-    /** auth.admin.updateUserById(password); an error message on failure. */
-    setPassword: (userId: string, password: string) => Promise<string | null>;
+    /** auth.admin.updateUserById(password); GoTrue's error code and message on failure. */
+    setPassword: (userId: string, password: string) => Promise<{ code: string | null; message: string } | null>;
     /** A password sign-in on a fresh anon client, carrying the caller's captcha token. */
     signIn: (email: string, password: string, captchaToken: string | null) => Promise<SignInResult>;
     /** complete_student_claim(): the commit, only for this reservation and this hash. */
@@ -325,9 +330,11 @@ export const handleStudentClaim = async (req: Request, deps: StudentClaimDeps): 
     // student-login matches nothing and the code is still live for a retry.
     const passwordError = await backend.setPassword(studentUserId, password);
     if (passwordError) {
-        deps.logError(`could not set the password for student ${studentId}: ${passwordError}`);
+        deps.logError(`could not set the password for student ${studentId}: ${passwordError.message}`);
         await release();
-        return json({ error: 'Could not set up the account' }, 502);
+        return passwordError.code === 'weak_password'
+            ? json(PASSWORD_REFUSED, 422)
+            : json({ error: 'Could not set up the account' }, 502);
     }
 
     // The sign-in comes BEFORE the commit, so the one thing that can refuse a
