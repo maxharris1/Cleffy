@@ -432,6 +432,17 @@ not fail open); a self gate, a teacher gate (student-provision), and an anonymou
 guest with a gate are allowed; `postgres` inserting without a gate is the
 documented exemption for seed and SQL fixtures.
 
+`signup_attest_16.sql` proves `20261202120000_signup_attest_16.sql`: the hook
+and the INSERT trigger (over dblink as `supabase_auth_admin`) accept the 16+
+confirmation gate `{"method":"attest_16","at":"<ISO>","v":1}`, a legacy
+country/min_age gate, an anonymous link guest, and a new `google` or `azure`
+user with no gate. They refuse an email/password user with no gate, an
+`attest_16` gate without a timestamp or with a `v` other than the number 1,
+another OAuth provider with no gate, and
+an under-age legacy gate even on an OAuth user. `guard_guest_email` lets a
+guest leave anonymity with `attest_16` or a legacy gate, and refuses the
+link-guest gate, no gate, or a malformed one, even after linking Google.
+
 `launch_consent.sql` proves the launch consent and retention migrations
 (`20261021120000` through `20261021120300`, and the fix pass's `120400` to `120600`): `consent_age()` answers the
 EU/EEA ages and 13 elsewhere; `hook_before_user_created` lets a passing
