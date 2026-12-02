@@ -46,6 +46,8 @@ export interface ShareDialogProps {
     /** Share v2: signed-out people watching through the view link right now (the owner's count). */
     linkViewers?: number;
     onClose: () => void;
+    /** Owner: people lost access, which may withdraw assignments. Fires even after the dialog has closed. */
+    onMembersRemoved?: () => void;
     /** The caller left the score; local caches are the parent's to purge once the viewer is down. */
     onLeft?: () => void;
     /** The guest profile is gone. Defaults to a full page load of the farewell page; tests replace it. */
@@ -79,15 +81,21 @@ export const ShareDialog = ({
     isGuest = false,
     linkViewers = 0,
     onClose,
+    onMembersRemoved,
     onLeft,
     onGuestDeleted = leaveForGuestDeletedPage,
 }: ShareDialogProps) => (
     <Dialog label={role === 'owner' ? 'Share this score' : 'Sharing'} onClose={onClose} maxWidth={500}>
         {role === 'owner' ? (
             features.shareV2 ? (
-                <OwnerSharingV2 docId={docId} userId={userId} linkViewers={linkViewers} />
+                <OwnerSharingV2
+                    docId={docId}
+                    userId={userId}
+                    linkViewers={linkViewers}
+                    onMembersRemoved={onMembersRemoved}
+                />
             ) : (
-                <OwnerSharing docId={docId} userId={userId} />
+                <OwnerSharing docId={docId} userId={userId} onMembersRemoved={onMembersRemoved} />
             )
         ) : (
             <MemberSharing
@@ -106,7 +114,15 @@ export const ShareDialog = ({
 // ---------------------------------------------------------------------------
 // Owner
 
-const OwnerSharing = ({ docId, userId }: { docId: string; userId: string }) => {
+const OwnerSharing = ({
+    docId,
+    userId,
+    onMembersRemoved,
+}: {
+    docId: string;
+    userId: string;
+    onMembersRemoved?: () => void;
+}) => {
     const [links, setLinks] = useState<ShareLinkRow[] | null>(null);
     const [members, setMembers] = useState<DocumentMemberListing[] | null>(null);
     const [linkRole, setLinkRole] = useState<ShareRole>(DEFAULT_LINK_ROLE);
@@ -230,6 +246,7 @@ const OwnerSharing = ({ docId, userId }: { docId: string; userId: string }) => {
         setError(null);
         try {
             await removeMember(docId, target.user_id);
+            onMembersRemoved?.();
             setMembers((prev) => prev?.filter((m) => m.user_id !== target.user_id) ?? prev);
         } catch (err) {
             setError(errorText(err, 'Could not remove them.'));
@@ -248,6 +265,9 @@ const OwnerSharing = ({ docId, userId }: { docId: string; userId: string }) => {
         setError(null);
         try {
             await revokeShareLink(target.token, { removeMembers });
+            if (removeMembers) {
+                onMembersRemoved?.();
+            }
             setDemotionNotice((prev) => (prev?.token === target.token ? null : prev));
             await load();
         } catch (err) {
