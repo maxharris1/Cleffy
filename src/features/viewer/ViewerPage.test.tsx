@@ -18,7 +18,7 @@ import type { DocumentRow } from '@/types/database';
 const fetchDocument = vi.fn();
 const fetchMyRole = vi.fn();
 const fetchSeatReadOnly = vi.fn();
-const loadDocumentBytes = vi.fn();
+const loadDocumentFile = vi.fn();
 const loadDocumentSource = vi.fn();
 const loadDocumentOffline = vi.fn();
 const ensureDocumentPageCount = vi.fn();
@@ -38,7 +38,7 @@ vi.mock('@/features/library/documentsService', () => ({
     fetchDocument: (...args: unknown[]) => fetchDocument(...args),
     fetchMyRole: (...args: unknown[]) => fetchMyRole(...args),
     fetchSeatReadOnly: (...args: unknown[]) => fetchSeatReadOnly(...args),
-    loadDocumentBytes: (...args: unknown[]) => loadDocumentBytes(...args),
+    loadDocumentFile: (...args: unknown[]) => loadDocumentFile(...args),
     loadDocumentSource: (...args: unknown[]) => loadDocumentSource(...args),
     loadDocumentOffline: (...args: unknown[]) => loadDocumentOffline(...args),
     ensureDocumentPageCount: (...args: unknown[]) => ensureDocumentPageCount(...args),
@@ -329,6 +329,7 @@ const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
     await getDb().pdfMeta.clear();
     fetchDocument.mockImplementation(async () => serverDoc({ ...row, copy_kind: 'student' }));
     loadDocumentSource.mockImplementation(service.loadDocumentSource);
+    loadDocumentFile.mockImplementation(service.loadDocumentFile);
     loadDocumentOffline.mockImplementation(service.loadDocumentOffline);
     cacheDocumentBytes.mockImplementation(service.cacheDocumentBytes);
     cacheStreamedDocument.mockImplementation(service.cacheStreamedDocument);
@@ -383,8 +384,8 @@ beforeEach(() => {
     storeReady.store = storeReady.stub;
     pdfProps.current = null;
     supabase.client = null;
-    loadDocumentBytes.mockResolvedValue(new ArrayBuffer(16));
-    loadDocumentSource.mockResolvedValue({ bytes: new ArrayBuffer(16) });
+    loadDocumentFile.mockImplementation(async (doc: DocumentRow) => ({ doc, bytes: new ArrayBuffer(16) }));
+    loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({ doc, bytes: new ArrayBuffer(16) }));
     cacheDocumentBytes.mockResolvedValue(undefined);
     ensureDocumentPageCount.mockImplementation(async (doc: DocumentRow) => doc);
     fetchMyRole.mockResolvedValue('owner');
@@ -582,7 +583,10 @@ describe('CloudViewer warm open', () => {
     it('streams a first open, then caches the whole file under the confirmed role when it lands', async () => {
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());
-        loadDocumentSource.mockResolvedValue({ url: 'https://storage.example/signed/original.pdf' });
+        loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({
+            doc,
+            url: 'https://storage.example/signed/original.pdf',
+        }));
 
         renderViewer();
 
@@ -607,7 +611,10 @@ describe('CloudViewer warm open', () => {
     it('still caches a first open left before its download ended', async () => {
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());
-        loadDocumentSource.mockResolvedValue({ url: 'https://storage.example/signed/original.pdf' });
+        loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({
+            doc,
+            url: 'https://storage.example/signed/original.pdf',
+        }));
 
         renderViewer();
 
@@ -648,9 +655,12 @@ describe('CloudViewer warm open', () => {
     it('downloads the file whole when the stream fails', async () => {
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());
-        loadDocumentSource.mockResolvedValue({ url: 'https://storage.example/signed/original.pdf' });
+        loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({
+            doc,
+            url: 'https://storage.example/signed/original.pdf',
+        }));
         const whole = new ArrayBuffer(24);
-        loadDocumentBytes.mockResolvedValue(whole);
+        loadDocumentFile.mockImplementation(async (doc: DocumentRow) => ({ doc, bytes: whole }));
 
         renderViewer();
 
@@ -659,7 +669,7 @@ describe('CloudViewer warm open', () => {
         act(() => pdfProps.current!.onStreamError!(stream, new TypeError('network error')));
 
         await waitFor(() => expect(pdfProps.current?.data).toBe(whole));
-        expect(loadDocumentBytes).toHaveBeenCalledWith(
+        expect(loadDocumentFile).toHaveBeenCalledWith(
             expect.objectContaining({ id: DOC_ID }),
             expect.objectContaining({ userId: 'teacher-1', role: 'owner' }),
         );
@@ -668,8 +678,11 @@ describe('CloudViewer warm open', () => {
     it('says the score could not be reached when the stream and the whole download both fail', async () => {
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());
-        loadDocumentSource.mockResolvedValue({ url: 'https://storage.example/signed/original.pdf' });
-        loadDocumentBytes.mockRejectedValue(new TypeError('Failed to fetch'));
+        loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({
+            doc,
+            url: 'https://storage.example/signed/original.pdf',
+        }));
+        loadDocumentFile.mockRejectedValue(new TypeError('Failed to fetch'));
 
         renderViewer();
 
@@ -974,12 +987,148 @@ describe('CloudViewer stored role and reconnects', () => {
         }).toEqual({ pages: 3, rev: 1, path: `${DOC_ID}/original.pdf` });
     });
 
+    it.each(['completed', 'abandoned'] as const)(
+        'retains the private PDF a held IMSLP row moved onto before the open confirmed (stream %s)',
+        async (end) => {
+            const server = await copyOnSharedPdf(`00000000-0000-0000-0000-000000000000/${'d'.repeat(64)}.pdf`);
+            const onLine = vi.spyOn(navigator, 'onLine', 'get');
+            const role = deferred<string>();
+            fetchMyRole.mockReturnValueOnce(role.promise);
+
+            const { unmount } = renderViewer();
+            await waitFor(() => expect(fetchMyRole).toHaveBeenCalled());
+            server.moveCopyOntoNewerOwnPdf();
+            role.resolve('owner');
+            await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('url'));
+            const opened = pdfProps.current!;
+            const stream = opened.data;
+            const onlinePages = await server.pageCountHandedToViewer();
+            if ('url' in stream) {
+                if (end === 'completed') {
+                    act(() => opened.onStreamComplete!(stream, server.fetch(stream.url)));
+                } else {
+                    unmount();
+                    opened.onStreamAbandoned!(stream, {
+                        complete: Promise.resolve(server.fetch(stream.url)),
+                        abort: vi.fn(),
+                    });
+                }
+            }
+            await waitFor(async () => expect(await getDb().pdfMeta.get(DOC_ID)).toBeDefined()).catch(() => undefined);
+            const stamp = await getDb().pdfMeta.get(DOC_ID);
+            if (end === 'completed') {
+                unmount();
+            }
+
+            pdfProps.current = null;
+            onLine.mockReturnValue(false);
+            fetchDocument.mockRejectedValue(new TypeError('Failed to fetch'));
+            fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+            renderViewer();
+            await waitFor(() =>
+                expect(pdfProps.current?.data ?? screen.queryByText(/isn’t saved on this device/)).toBeTruthy(),
+            );
+
+            expect({
+                onlinePages,
+                stamp: { path: stamp?.storagePath, rev: stamp?.contentRev },
+                offlinePages: pdfProps.current ? await server.pageCountHandedToViewer() : 'score not saved',
+            }).toEqual({
+                onlinePages: 3,
+                stamp: { path: `${DOC_ID}/original.pdf`, rev: 1 },
+                offlinePages: 3,
+            });
+        },
+    );
+
+    it('recovers the moved PDF after a temporary storage failure during warm open', async () => {
+        const sharedPath = `00000000-0000-0000-0000-000000000000/${'e'.repeat(64)}.pdf`;
+        const server = await copyOnSharedPdf(sharedPath);
+        const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
+        await service.cacheDocumentBytes(
+            serverDoc({ storage_path: sharedPath, content_rev: 0, copy_kind: 'student' }),
+            await pdfOfPages(2),
+            { userId: 'user-1', role: 'owner' },
+        );
+        const client = supabase.client as { storage: unknown };
+        const storage = client.storage;
+        const storageDown = async () => ({ data: null, error: { message: 'Failed to fetch' } });
+        const role = deferred<string>();
+        fetchMyRole.mockReturnValueOnce(role.promise);
+
+        renderViewer();
+        await waitFor(() => expect(fetchMyRole).toHaveBeenCalled());
+        server.moveCopyOntoNewerOwnPdf();
+        client.storage = { from: () => ({ download: storageDown, createSignedUrl: storageDown }) };
+        role.reject(new TypeError('Failed to fetch'));
+        await waitFor(() => expect(ensureDocumentPageCount).toHaveBeenCalled());
+        const fallbackPages = await server.pageCountHandedToViewer();
+
+        client.storage = storage;
+        fetchMyRole.mockResolvedValue('owner');
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+        });
+        await waitFor(() => expect(loadDocumentSource).toHaveBeenCalledTimes(2));
+        await waitFor(async () => expect(await server.pageCountHandedToViewer()).toBe(3));
+
+        expect(fallbackPages).toBe(2);
+    });
+
+    it("keeps a failed stream's stale fallback at its own revision through a reconnect", async () => {
+        const sharedPath = `00000000-0000-0000-0000-000000000000/${'f'.repeat(64)}.pdf`;
+        const server = await copyOnSharedPdf(sharedPath);
+        const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
+        await service.cacheDocumentBytes(
+            serverDoc({ storage_path: sharedPath, content_rev: 0, copy_kind: 'student' }),
+            await pdfOfPages(2),
+            { userId: 'user-1', role: 'owner' },
+        );
+        const client = supabase.client as { storage: { from: () => object } };
+        const storage = client.storage;
+        const role = deferred<string>();
+        fetchMyRole.mockReturnValueOnce(role.promise);
+
+        renderViewer();
+        await waitFor(() => expect(fetchMyRole).toHaveBeenCalled());
+        server.moveCopyOntoNewerOwnPdf();
+        role.reject(new TypeError('Failed to fetch'));
+        await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('url'));
+        const stream = pdfProps.current!.data as { url: string };
+        client.storage = {
+            from: () => ({
+                ...storage.from(),
+                download: async () => ({ data: null, error: { message: 'Failed to fetch' } }),
+            }),
+        };
+        act(() => pdfProps.current!.onStreamError!(stream, new TypeError('network error')));
+        await waitFor(() => expect(pdfProps.current?.data).not.toHaveProperty('url'));
+        const fallbackPages = await server.pageCountHandedToViewer();
+
+        client.storage = storage;
+        fetchMyRole.mockResolvedValue('owner');
+        await act(async () => {
+            window.dispatchEvent(new Event('online'));
+        });
+        await waitFor(() => expect(loadDocumentSource).toHaveBeenCalledTimes(2));
+        await waitFor(async () => expect(await server.pageCountHandedToViewer()).toBe(3)).catch(() => undefined);
+
+        expect({
+            fallbackPages,
+            preloadRevision: loadDocumentSource.mock.calls[1]![1].preloaded?.contentRev,
+            shownPages: await server.pageCountHandedToViewer(),
+        }).toEqual({ fallbackPages: 2, preloadRevision: 0, shownPages: 3 });
+    });
+
     it('keeps a stream left mid-download stamped with the file it reads after a reconnect moved the row', async () => {
         const streamPath = `${DOC_ID}/original.pdf`;
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc({ storage_path: streamPath }));
         fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
-        loadDocumentSource.mockResolvedValue({ url: `https://storage.example/signed/${streamPath}` });
+        loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({
+            doc,
+            url: `https://storage.example/signed/${streamPath}`,
+        }));
 
         const { unmount } = renderViewer();
         await waitFor(() => expect(pdfProps.current?.data).toMatchObject({ url: expect.any(String) }));

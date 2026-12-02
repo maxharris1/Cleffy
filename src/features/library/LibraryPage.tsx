@@ -1147,21 +1147,11 @@ export const LibraryPage = () => {
                 />
             ) : null}
             {copiesMode && pickerStudents.length > 0 ? (
-                <label className="inline-flex items-center gap-2 text-sm text-ink-muted">
-                    Student
-                    <select
-                        value={copiesStudent?.id ?? ''}
-                        onChange={(e) => showCopiesOf(e.target.value, true)}
-                        className="h-[46px] min-w-0 rounded-xl border-[1.5px] border-field-line bg-white px-3 text-[15px] font-semibold text-ink"
-                    >
-                        {copiesStudent ? null : <option value="">Choose a student</option>}
-                        {pickerStudents.map((student) => (
-                            <option key={student.id} value={student.id}>
-                                {student.display_name}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                <StudentPicker
+                    students={pickerStudents}
+                    value={copiesStudent?.id ?? ''}
+                    onChange={(id) => showCopiesOf(id, true)}
+                />
             ) : null}
         </>
     );
@@ -1196,16 +1186,7 @@ export const LibraryPage = () => {
                     subtitle={
                         copiesMode ? (
                             copiesStudent ? (
-                                <p>
-                                    {copiesStudent.display_name}’s copies. Marks you make here land on their page, not
-                                    on your original.{' '}
-                                    <Link
-                                        to={`/students/${copiesStudent.id}`}
-                                        className="font-medium underline underline-offset-3 hover:text-ink"
-                                    >
-                                        Open {firstNameOf(copiesStudent.display_name)}’s page
-                                    </Link>
-                                </p>
+                                <CopiesSubtitle student={copiesStudent} />
                             ) : null
                         ) : (
                             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -1570,6 +1551,44 @@ export const LibraryPage = () => {
         </FileDropZone>
     );
 };
+
+export const StudentPicker = ({
+    students,
+    value,
+    onChange,
+}: {
+    students: readonly Pick<ManagedStudentRow, 'id' | 'display_name'>[];
+    value: string;
+    onChange: (studentId: string) => void;
+}) => (
+    <label className="inline-flex min-w-0 max-w-full items-center gap-2 text-sm text-ink-muted max-sm:w-full">
+        Student
+        <select
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            className="h-[46px] min-w-0 rounded-xl border-[1.5px] border-field-line bg-white px-3 text-[15px] font-semibold text-ink max-sm:flex-1"
+        >
+            {value ? null : <option value="">Choose a student</option>}
+            {students.map((student) => (
+                <option key={student.id} value={student.id}>
+                    {student.display_name}
+                </option>
+            ))}
+        </select>
+    </label>
+);
+
+export const CopiesSubtitle = ({ student }: { student: Pick<ManagedStudentRow, 'id' | 'display_name'> }) => (
+    <p>
+        {student.display_name}’s copies. Marks you make here land on their page, not on your original.{' '}
+        <Link
+            to={`/students/${student.id}`}
+            className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
+        >
+            Open {firstNameOf(student.display_name)}’s page
+        </Link>
+    </p>
+);
 
 const FilterChip = ({
     active,
