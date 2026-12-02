@@ -16,7 +16,7 @@ import {
     fetchMyRole,
     fetchSeatReadOnly,
     isCloudDocId,
-    loadDocumentBytes,
+    loadDocumentFile,
     loadDocumentOffline,
     loadDocumentSource,
     prefetchScoreUrl,
@@ -104,7 +104,7 @@ export const ViewerPage = () => {
  */
 interface ScoreStream extends StreamedPdfSource {
     doc: DocumentRow;
-    /** The role confirmed when the stream started, if any (see loadDocumentBytes' `role`). */
+    /** The role confirmed when the stream started, if any (see loadDocumentFile's `role`). */
     role: MemberRole | undefined;
 }
 
@@ -463,9 +463,9 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         if (!doc) {
             return;
         }
-        const bytes = await loadDocumentBytes(doc, { userId });
-        setState((prev) => (prev ? { ...prev, doc, pdf: bytes, bytes } : prev));
-        setStaleBytes(false);
+        const opened = await loadDocumentFile(doc, { userId });
+        setState((prev) => (prev ? { ...prev, doc: opened.doc, pdf: opened.bytes, bytes: opened.bytes } : prev));
+        setStaleBytes((opened.doc.content_rev ?? 0) < (doc.content_rev ?? 0));
     }, [docId, userId]);
 
     // Play-along: analysis lifecycle + the audio engine for this document.
@@ -636,9 +636,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                           });
                     // A streamed score's page count is backfilled when its
                     // download ends (onStreamComplete).
+                    const opened = source?.doc ?? confirmedDoc;
                     const withPages = source?.bytes
-                        ? await ensureDocumentPageCount(confirmedDoc, source.bytes).catch(() => confirmedDoc)
-                        : confirmedDoc;
+                        ? await ensureDocumentPageCount(opened, source.bytes).catch(() => opened)
+                        : opened;
                     if (!cancelled) {
                         const stream: ScoreStream | null = source?.url
                             ? { url: source.url, doc: withPages, role: cacheRole }
@@ -816,8 +817,19 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         (source: StreamedPdfSource, err: unknown) => {
             const stream = source as ScoreStream;
             console.warn('Streaming the score failed; downloading it whole', err);
-            void loadDocumentBytes(stream.doc, { userId, role: stream.role })
-                .then((bytes) => setState((prev) => (prev?.pdf === source ? { ...prev, pdf: bytes, bytes } : prev)))
+            void loadDocumentFile(stream.doc, { userId, role: stream.role })
+                .then(({ doc, bytes }) =>
+                    setState((prev) =>
+                        prev?.pdf === source
+                            ? {
+                                  ...prev,
+                                  doc: { ...prev.doc, content_rev: doc.content_rev, storage_path: doc.storage_path },
+                                  pdf: bytes,
+                                  bytes,
+                              }
+                            : prev,
+                    ),
+                )
                 .catch((fallbackErr: unknown) => {
                     if (stateRef.current?.pdf !== source) {
                         return;
