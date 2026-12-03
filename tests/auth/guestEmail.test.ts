@@ -632,7 +632,10 @@ const ageGateProblemOf = (gate: unknown): string | null => {
     if (!gate || typeof gate !== 'object' || Array.isArray(gate)) {
         return 'age_check_missing';
     }
-    const { country, min_age: minAge } = gate as Record<string, unknown>;
+    const { country, min_age: minAge, method, at, v } = gate as Record<string, unknown>;
+    if (method === 'attest_16' && typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(at) && v === 1) {
+        return null;
+    }
     if (typeof country !== 'string' || !/^[A-Za-z]{2}$/.test(country) || typeof minAge !== 'number') {
         return 'age_check_missing';
     }
@@ -641,6 +644,7 @@ const ageGateProblemOf = (gate: unknown): string | null => {
 
 const LINK_GUEST_GATE = { gate: { source: 'link_guest', v: 2 } };
 const AGE_ANSWER = { country: 'US', min_age: 13 };
+const ATTEST_16 = { method: 'attest_16', at: '2026-12-02T12:00:00.000Z', v: 1 };
 
 const goodConfirm = { email: 'Ada@Example.com', code: '482 913', password: 'Correct1horse ' };
 
@@ -796,6 +800,7 @@ describe('guest-email-confirm for a guest without a passing age gate (#104)', ()
             const response = await handleGuestEmailConfirm(post(goodConfirm), h.deps);
             expect(response.status).toBe(400);
             expect(await response.json()).toEqual(GUEST_EMAIL_ERRORS.ageCheckRequired);
+            expect(GUEST_EMAIL_ERRORS.ageCheckRequired.error).toBe('Confirm you’re 16 or older, then try again.');
             expect(h.calls).not.toContain('check');
             expect(h.attached).toEqual([]);
         },
@@ -803,9 +808,9 @@ describe('guest-email-confirm for a guest without a passing age gate (#104)', ()
 
     it.each(GATES_WITHOUT_A_PASS)('%s: writes a passing answer before the attach', async (_, currentGate) => {
         const h = confirmHarness({ currentGate });
-        const response = await handleGuestEmailConfirm(post({ ...goodConfirm, age_gate: AGE_ANSWER }), h.deps);
+        const response = await handleGuestEmailConfirm(post({ ...goodConfirm, age_gate: ATTEST_16 }), h.deps);
         expect(response.status).toBe(200);
-        expect(h.gatesWritten).toEqual([{ userId: GUEST.userId, gate: AGE_ANSWER }]);
+        expect(h.gatesWritten).toEqual([{ userId: GUEST.userId, gate: ATTEST_16 }]);
         expect(h.calls.indexOf('write-gate')).toBeLessThan(h.calls.indexOf('attach'));
     });
 
@@ -829,11 +834,31 @@ describe('guest-email-confirm for a guest without a passing age gate (#104)', ()
 
     it('writes the new age gate before the attach clears is_anonymous', async () => {
         const h = confirmHarness({ currentGate: LINK_GUEST_GATE });
+        const response = await handleGuestEmailConfirm(post({ ...goodConfirm, age_gate: ATTEST_16 }), h.deps);
+        expect(response.status).toBe(200);
+        expect(h.gatesWritten).toEqual([{ userId: GUEST.userId, gate: ATTEST_16 }]);
+        expect(h.calls.indexOf('age')).toBeLessThan(h.calls.indexOf('check'));
+        expect(h.calls.indexOf('write-gate')).toBeLessThan(h.calls.indexOf('attach'));
+    });
+
+    it('still accepts a legacy country gate from a link guest', async () => {
+        const h = confirmHarness({ currentGate: LINK_GUEST_GATE });
         const response = await handleGuestEmailConfirm(post({ ...goodConfirm, age_gate: AGE_ANSWER }), h.deps);
         expect(response.status).toBe(200);
         expect(h.gatesWritten).toEqual([{ userId: GUEST.userId, gate: AGE_ANSWER }]);
-        expect(h.calls.indexOf('age')).toBeLessThan(h.calls.indexOf('check'));
-        expect(h.calls.indexOf('write-gate')).toBeLessThan(h.calls.indexOf('attach'));
+    });
+
+    it('refuses an attest_16 gate with no timestamp, and attaches nothing', async () => {
+        const h = confirmHarness({ currentGate: LINK_GUEST_GATE });
+        const response = await handleGuestEmailConfirm(
+            post({ ...goodConfirm, age_gate: { method: 'attest_16', v: 1 } }),
+            h.deps,
+        );
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual(GUEST_EMAIL_ERRORS.ageCheckRequired);
+        expect(h.calls).not.toContain('check');
+        expect(h.gatesWritten).toEqual([]);
+        expect(h.attached).toEqual([]);
     });
 
     it('attaches nothing when the new gate could not be written, or the current one read', async () => {
