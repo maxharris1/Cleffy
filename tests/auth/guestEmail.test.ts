@@ -627,7 +627,6 @@ const confirmHarness = (
     return { deps, calls, checked, attached, gatesWritten };
 };
 
-/** age_gate_problem_for(..., false) for the gates these tests use (13 everywhere). */
 const ageGateProblemOf = (gate: unknown): string | null => {
     if (!gate || typeof gate !== 'object' || Array.isArray(gate)) {
         return 'age_check_missing';

@@ -86,10 +86,6 @@ export const confirmGuestEmailUpgrade = async (input: {
      * hand. Null on a build with no site key, and then nothing is sent.
      */
     captchaToken?: string | null;
-    /**
-     * The 16+ confirmation from the details form. guest-email-confirm writes it
-     * only when the guest's own gate does not pass (an editor-link guest).
-     */
     ageGate: Attest16Gate;
 }): Promise<'signed_in' | 'sign_in_needed'> => {
     const typed = input.email.trim();
