@@ -151,32 +151,6 @@ vi.mock('@/features/viewer/PdfViewport', () => ({
     },
 }));
 
-vi.mock('@/features/viewer/ViewerHeader', () => ({
-    ViewerHeader: ({
-        title,
-        backTo,
-        backLabel,
-        copy,
-        children,
-        primary,
-    }: {
-        title: string;
-        backTo: string;
-        backLabel: string;
-        copy?: ReactNode;
-        children: ReactNode;
-        primary?: ReactNode;
-    }) => (
-        <header>
-            <a href={backTo}>{backLabel}</a>
-            <h1>{title}</h1>
-            {copy}
-            {children}
-            {primary}
-        </header>
-    ),
-}));
-
 const fetchCopyIndex = vi.fn();
 const fetchCopyStudent = vi.fn();
 vi.mock('@/features/roster/copyIndex', async (importOriginal) => ({
@@ -365,13 +339,18 @@ const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
     return server;
 };
 
+const RouterPath = () => <span data-testid="pathname">{useLocation().pathname}</span>;
+
 const renderViewer = (entry = `/doc/${DOC_ID}`) =>
     render(
         <MemoryRouter initialEntries={[entry]}>
+            <RouterPath />
             <Routes>
                 <Route path="/doc/:documentId" element={<ViewerPage />} />
                 <Route path="/" element={<div>home</div>} />
                 <Route path="/library" element={<div>library</div>} />
+                <Route path="/students" element={<div>roster</div>} />
+                <Route path="/students/:studentId" element={<div>student</div>} />
                 <Route path="/student" element={<StudentLoginStub />} />
             </Routes>
         </MemoryRouter>,
@@ -2000,8 +1979,9 @@ describe('CloudViewer on a score with copies', () => {
         open();
 
         await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalled());
-        expect(screen.getByRole('link', { name: 'Back to library' })).toHaveAttribute('href', '/library');
         expect(screen.queryByRole('button', { name: /^Whose copy/ })).not.toBeInTheDocument();
+        await userEvent.click(screen.getByRole('link', { name: 'Back to library' }));
+        expect(screen.getByTestId('pathname').textContent).toBe('/library');
     });
 
     it('never looks up copies for a student', async () => {
@@ -2072,30 +2052,61 @@ describe('CloudViewer switching between copies of a score', () => {
     });
 
     it.each([
-        ['still loading', never],
-        ['failed', () => Promise.reject(new Error('offline'))],
-    ])('goes back to the student from their copy while the copy list is %s', async (_, copyIndex) => {
+        ['family', 'pending'],
+        ['assignment', 'pending'],
+        ['family', 'rejected'],
+        ['assignment', 'rejected'],
+    ] as const)('holds Back until the %s lookup identifies Leo with the other lookup %s', async (source, other) => {
+        const copyIndex = deferred<CopyIndexModule.CopyIndex>();
+        const assignment = deferred<{ data: { student_user_id: string }; error: null }>();
+        const readAssignment = vi.fn(() => assignment.promise);
+        supabase.client = {
+            from: (table: string) => {
+                const query = {
+                    select: () => query,
+                    eq: () => query,
+                    limit: () => query,
+                    maybeSingle:
+                        table === 'assignments' ? readAssignment : () => Promise.resolve({ data: leo, error: null }),
+                };
+                return query;
+            },
+        };
+        const copyService = await vi.importActual<typeof CopyIndexModule>('@/features/roster/copyIndex');
+        fetchCopyStudent.mockImplementation(copyService.fetchCopyStudent);
+        fetchCopyIndex.mockReturnValue(copyIndex.promise);
         fetchDocument.mockResolvedValue(leosDoc());
-        fetchCopyIndex.mockImplementation(copyIndex);
-        fetchCopyStudent.mockResolvedValue({ studentUserId: 'u-leo', rosterId: 'r-leo', name: 'Leo Park' });
-        renderViewer(`/doc/${LEO_ID}`);
+        const path = `/doc/${LEO_ID}`;
+        renderViewer(path);
 
-        expect(await screen.findByRole('link', { name: 'Back to Leo Park' })).toHaveAttribute(
-            'href',
-            '/students/r-leo',
-        );
-        expect(fetchCopyStudent).toHaveBeenCalledWith(LEO_ID);
-    });
+        await waitFor(() => {
+            expect(fetchCopyIndex).toHaveBeenCalled();
+            expect(readAssignment).toHaveBeenCalled();
+            expect(fetchCopyStudent).toHaveBeenCalledWith(LEO_ID);
+            expect(onScreen().pdf).toBe(LEO_ID);
+        });
+        const back = screen.getByLabelText(/^Back to /);
+        await userEvent.click(back);
+        expect(screen.getByTestId('pathname').textContent).toBe(path);
+        expect(onScreen().pdf).toBe(LEO_ID);
+        expect(back).toBeDisabled();
 
-    it('never offers the library as the way back from a student’s copy it has not placed yet', async () => {
-        fetchDocument.mockResolvedValue(leosDoc());
-        fetchCopyIndex.mockImplementation(never);
-        fetchCopyStudent.mockImplementation(never);
-        renderViewer(`/doc/${LEO_ID}`);
+        if (other === 'rejected') {
+            await act(async () => (source === 'family' ? assignment : copyIndex).reject(new Error('offline')));
+        }
+        await act(async () => {
+            if (source === 'family') {
+                copyIndex.resolve(family());
+            } else {
+                assignment.resolve({ data: { student_user_id: leo.student_user_id }, error: null });
+            }
+        });
 
-        await screen.findByTestId('pdf-viewport');
-        expect(screen.queryByRole('link', { name: 'Back to library' })).not.toBeInTheDocument();
-        expect(screen.getByRole('link', { name: 'Back to students' })).toHaveAttribute('href', '/students');
+        const link = await screen.findByRole('link', { name: 'Back to Leo Park' });
+        expect(screen.getByTestId('pathname').textContent).toBe(path);
+        expect(onScreen().pdf).toBe(LEO_ID);
+        await userEvent.click(link);
+        expect(screen.getByTestId('pathname').textContent).toBe('/students/r-leo');
     });
 
     it('keeps the copy list it has when switching, so Back from Leo’s copy goes to Leo', async () => {
@@ -2107,7 +2118,9 @@ describe('CloudViewer switching between copies of a score', () => {
         await switchToLeo();
 
         await waitFor(() => expect(onScreen().editing).toBe(LEO_ID));
-        expect(screen.getByRole('link', { name: 'Back to Leo Park' })).toHaveAttribute('href', '/students/r-leo');
+        expect(fetchCopyIndex).toHaveBeenCalledTimes(2);
         expect(onScreen().pill).toBe('Whose copy: Leo’s copy. Switch copy');
+        await userEvent.click(screen.getByRole('link', { name: 'Back to Leo Park' }));
+        expect(screen.getByTestId('pathname').textContent).toBe('/students/r-leo');
     });
 });

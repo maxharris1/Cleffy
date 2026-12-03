@@ -9,20 +9,16 @@ import {
     type ScoreCopies,
 } from '@/features/roster/copyIndex';
 
-/**
- * Where the viewer's back arrow goes. A student's copy goes back to that
- * student, or to the roster until it is known whose copy it is.
- */
 export const backLinkFor = (
     student: CopyMember | null,
     studentCopy: boolean,
     registered: boolean,
-): { to: string; label: string } => {
+): { to: string | null; label: string } => {
     if (student) {
         return { to: `/students/${student.rosterId}`, label: `Back to ${student.name}` };
     }
     if (studentCopy) {
-        return { to: '/students', label: 'Back to students' };
+        return { to: null, label: 'Back to student (waiting for student details)' };
     }
     return registered ? { to: '/library', label: 'Back to library' } : { to: '/', label: 'Back to home' };
 };

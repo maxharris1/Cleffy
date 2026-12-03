@@ -10,8 +10,11 @@ describe('backLinkFor', () => {
         expect(backLinkFor(leo, true, true)).toEqual({ to: '/students/r-leo', label: 'Back to Leo Park' });
     });
 
-    it('goes back to the roster from a student’s copy until it knows whose it is', () => {
-        expect(backLinkFor(null, true, true)).toEqual({ to: '/students', label: 'Back to students' });
+    it('holds Back from a student’s copy until it knows whose it is', () => {
+        expect(backLinkFor(null, true, true)).toEqual({
+            to: null,
+            label: 'Back to student (waiting for student details)',
+        });
     });
 
     it('goes back to the library from the original or a group copy', () => {
