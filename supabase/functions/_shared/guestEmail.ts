@@ -194,8 +194,7 @@ export const GUEST_EMAIL_ERRORS = {
     codeExpired: { error: 'That code has expired. Send a new one.', code: 'code_expired' },
     codeLocked: { error: 'Too many wrong codes. Send a new one.', code: 'code_locked' },
     attachFailed: { error: 'We couldn’t save your email. Try again.', code: 'attach_failed' },
-    /** A guest without a passing age gate (an editor-link guest skipped the screen) answers it before the account. */
-    ageCheckRequired: { error: 'Answer the age question first, then try again.', code: 'age_check_required' },
+    ageCheckRequired: { error: 'Confirm you’re 16 or older, then try again.', code: 'age_check_required' },
     belowConsentAge: { error: 'Sorry, you can’t create a Cleffy account.', code: 'below_consent_age' },
     /**
      * The account is being deleted (launch-fix item 16, decision 70(1)): a new

@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as guestUpgradeModule from '@/features/auth/guestUpgrade';
 import { GuestUpgradeError } from '@/features/auth/guestUpgrade';
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
-import { passAgeScreen } from '@/test/ageScreen';
 import { stubAnimate } from '@/test/animate';
 
 const flags = vi.hoisted(() => ({ shareV2: false }));
@@ -147,6 +146,7 @@ describe('UpgradeBanner', () => {
             code: '482913',
             password: 'Correct1horse',
             captchaToken: null,
+            ageGate: { method: 'attest_16', at: expect.any(String), v: 1 },
         });
         expect(screen.getByRole('status')).toHaveTextContent(/Saved\. Your work now belongs to ada@example\.com/);
         expect(updateUser).not.toHaveBeenCalled();
@@ -233,16 +233,43 @@ describe('UpgradeBanner under Share v2', () => {
         expect(screen.getByText(/annotating as a guest/)).toBeInTheDocument();
     });
 
-    it('asks the age screen before the email, and sends its answer to confirm', async () => {
+    it.each([true, false])(
+        'with shareV2 %s, goes straight to the email and shows the 16+ line under the submit button',
+        async (shareV2) => {
+            flags.shareV2 = shareV2;
+            const user = userEvent.setup();
+            renderWithRole('editor');
+            await user.click(screen.getByRole('button', { name: 'Add your email to keep it' }));
+            expect(screen.getByRole('textbox', { name: 'Email' })).toBeInTheDocument();
+            for (const label of ['Where do you live?', 'Birth month', 'Birth year']) {
+                expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+            }
+            const note = screen.getByText(/16 or older/);
+            expect(note).toHaveTextContent(
+                "By continuing you confirm you're 16 or older and agree to the Terms of Service and Privacy Policy.",
+            );
+            expect(screen.getByRole('button', { name: 'Email me a code' }).compareDocumentPosition(note)).toBe(
+                Node.DOCUMENT_POSITION_FOLLOWING,
+            );
+            for (const [name, href] of [
+                ['Terms of Service', '/terms'],
+                ['Privacy Policy', '/privacy'],
+            ]) {
+                const link = within(note).getByRole('link', { name });
+                expect(link).toHaveAttribute('href', href);
+                expect(link).toHaveAttribute('target', '_blank');
+            }
+        },
+    );
+
+    it('sends an attest_16 gate to confirm', async () => {
         flags.shareV2 = true;
         const user = userEvent.setup();
         startGuestEmailUpgrade.mockResolvedValue(undefined);
         confirmGuestEmailUpgrade.mockResolvedValue('signed_in');
         renderWithRole('editor');
         await user.click(screen.getByRole('button', { name: 'Add your email to keep it' }));
-        expect(screen.queryByRole('textbox', { name: 'Email' })).not.toBeInTheDocument();
-        await passAgeScreen('US', '1990');
-        await user.type(await screen.findByRole('textbox', { name: 'Email' }), 'sam@example.com');
+        await user.type(screen.getByRole('textbox', { name: 'Email' }), 'sam@example.com');
         await user.type(screen.getByLabelText('Choose a password'), 'Correct1horse');
         await user.click(screen.getByRole('button', { name: 'Email me a code' }));
         await user.type(await screen.findByRole('textbox', { name: 'Code from the email' }), '482913');
@@ -250,18 +277,7 @@ describe('UpgradeBanner under Share v2', () => {
         await waitFor(() => expect(confirmGuestEmailUpgrade).toHaveBeenCalledTimes(1));
         expect(confirmGuestEmailUpgrade.mock.calls[0]![0]).toMatchObject({
             email: 'sam@example.com',
-            ageGate: { country: 'US', source: 'self', v: 1 },
+            ageGate: { method: 'attest_16', at: expect.any(String), v: 1 },
         });
-    });
-
-    it('an age refusal asks for no email and sends nothing', async () => {
-        flags.shareV2 = true;
-        const user = userEvent.setup();
-        renderWithRole('editor');
-        await user.click(screen.getByRole('button', { name: 'Add your email to keep it' }));
-        await passAgeScreen('US', String(new Date().getFullYear() - 5));
-        expect(await screen.findByText(/minimum age where they live/)).toBeInTheDocument();
-        expect(screen.queryByRole('textbox', { name: 'Email' })).not.toBeInTheDocument();
-        expect(startGuestEmailUpgrade).not.toHaveBeenCalled();
     });
 });
