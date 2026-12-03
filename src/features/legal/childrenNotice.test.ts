@@ -93,7 +93,9 @@ describe('the children’s privacy notice', () => {
 
         const noAccounts = docs.children.sections.find((candidate) => candidate.id === 'no-accounts');
         const ageCheck = legalText({ sections: noAccounts ? [noAccounts] : [] });
-        expect(ageCheck).toMatch(/Anyone who creates an account themselves first answers an age check\./);
+        expect(ageCheck).toMatch(
+            /Anyone who creates an account themselves confirms they are 16 or older when they sign up\./,
+        );
         expect(ageCheck).not.toMatch(/joins a shared score as a guest through a share link/);
         expect(legalText(docs.terms)).toMatch(/own screen or share a view link, when available\./);
     });
@@ -158,5 +160,32 @@ describe('no COPPA compliance claim', () => {
         for (const file of files) {
             expect(readFileSync(file, 'utf8'), relative(ROOT, file)).not.toMatch(COPPA_CLAIM);
         }
+    });
+});
+
+const SIGNUP_AGE_SCREEN_COPY =
+    /birth (month|year)|country you choose|ask your country|age question|neutral age screen/i;
+
+describe.each([false, true])('16+ self-registration copy (Share v2 %s)', (shareV2) => {
+    it('describes 16+ confirmation at sign-up without collecting country or birth date', async () => {
+        const docs = await documentsWithShareV2(shareV2);
+        for (const id of ['terms', 'privacy', 'children'] as const) {
+            const text = fullText(docs[id]);
+            expect(text, id).toMatch(/16 or older/);
+            expect(text, id).toMatch(/confirm(s|ation)?[^.\n]*16 or older|16 or older[^.\n]*confirm/i);
+            expect(text, id).not.toMatch(SIGNUP_AGE_SCREEN_COPY);
+        }
+    });
+
+    it('keeps teacher minimum-age attestation across terms, privacy and children notice', async () => {
+        const docs = await documentsWithShareV2(shareV2);
+        expect(fullText(docs.terms)).toMatch(/confirm that each student meets the minimum age for their country/);
+        expect(fullText(docs.privacy)).toMatch(/their country, your confirmation that they meet the minimum age there/);
+        expect(fullText(docs.privacy)).toMatch(
+            /A teacher who creates a student account confirms that the student meets the minimum age for the student’s country/,
+        );
+        expect(fullText(docs.children)).toMatch(
+            /A teacher who creates a student account confirms that the student meets the minimum age for the student’s country\./,
+        );
     });
 });

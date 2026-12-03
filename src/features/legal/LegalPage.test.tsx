@@ -152,10 +152,11 @@ describe('legal content', () => {
         expect(addendum).toMatch(/At least 14 days before, we email the school’s account owner/);
     });
 
-    it('states the age limits: 13, or up to 16 where a country requires', () => {
+    it('states 16+ self-registration via confirmation without collecting country or birth date', () => {
         for (const text of [sectionText(PRIVACY_POLICY, 'children'), sectionText(TERMS_OF_SERVICE, 'accounts')]) {
-            expect(text).toMatch(/at least 13/);
-            expect(text).toMatch(/up to 16/);
+            expect(text).toMatch(/16 or older/);
+            expect(text).toMatch(/confirm/);
+            expect(text).not.toMatch(/country you choose|ask your country|birth (month|year)/i);
         }
     });
 
@@ -359,7 +360,7 @@ describe('LegalPage', () => {
             </MemoryRouter>,
         );
         expect(await screen.findByRole('heading', { level: 1, name: 'Children’s Privacy Notice' })).toBeInTheDocument();
-        expect(screen.getByText(/Version 2026-11-12$/)).toBeInTheDocument();
+        expect(screen.getByText(new RegExp(`Version ${LEGAL_VERSIONS.children}$`))).toBeInTheDocument();
         expect(screen.queryByText(/DRAFT — awaiting legal review\. Not in effect\./)).not.toBeInTheDocument();
     });
 

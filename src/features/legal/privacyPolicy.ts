@@ -117,10 +117,10 @@ export const PRIVACY_POLICY: LegalDocument = {
                     'Your email address and password when you create an account. Passwords are stored only as a secure hash by our sign-in provider; we never see them.',
                     // user_metadata.display_name (AccountPage).
                     'The display name you choose, if you set one.',
-                    // Age screen on /register and /join (mh/launch-consent): compared, then discarded.
+                    // user_metadata.age_gate { method: 'attest_16', at, v: 1 } (src/features/auth/ageCheck.ts).
                     features.shareV2
-                        ? 'When you sign up, the country you choose and your confirmation that you meet the minimum age there. If you give a birth month and year to confirm it, we use it only for that check and do not keep it.'
-                        : 'When you sign up or join as a guest, the country you choose and your confirmation that you meet the minimum age there. If you give a birth month and year to confirm it, we use it only for that check and do not keep it.',
+                        ? 'When you create an account, your confirmation that you are 16 or older and when you gave it.'
+                        : 'When you create an account or join as a guest, your confirmation that you are 16 or older and when you gave it.',
                     // auth.users / auth sessions keep IP and user agent.
                     'Technical information recorded when you sign in, such as the time, your IP address and your browser type, which our sign-in provider keeps for security.',
                     ...(features.shareV2
@@ -297,9 +297,8 @@ export const PRIVACY_POLICY: LegalDocument = {
             blocks: [
                 p(
                     features.shareV2
-                        ? // guest-email-confirm / UpgradeBanner ask the age question before a link guest keeps an account.
-                          'Cleffy accounts are not available to children under 13. To create an account, you must be at least 13, or older where your country sets a higher age for agreeing to the use of your information online (up to 16 in some European countries). We ask your country and confirm the age before an account is created. Opening or editing a shared score by link does not create an account; if you later want to keep your work in an account, we ask the age question then.'
-                        : 'Cleffy accounts are not available to children under 13. To create an account yourself, or to join a score as a guest, you must be at least 13, or older where your country sets a higher age for agreeing to the use of your information online (up to 16 in some European countries). We ask your country and confirm the age before an account is created.',
+                        ? 'Cleffy accounts are not available to children under 13. To create an account yourself, you must be 16 or older, and you confirm that when you sign up or accept an invitation. Opening or editing a shared score by link does not create an account; if you later want to keep your work in an account, you confirm that you are 16 or older then.'
+                        : 'Cleffy accounts are not available to children under 13. To create an account yourself, or to join a score as a guest, you must be 16 or older, and you confirm that when you sign up or join.',
                 ),
                 list(
                     'A teacher who creates a student account confirms that the student meets the minimum age for the student’s country, and is responsible for having the authority to create it — for example the consent of the student’s parent or guardian, or of the school.',

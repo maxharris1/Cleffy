@@ -8,7 +8,7 @@ DRAFT — awaiting legal review. Not in effect.
 Cleffy is run by Cleffy LLC, a New York limited liability company, 245 East 37th Street, Apt 3E, New York, NY 10016, USA. You can reach us at privacy@cleffy.io about children’s privacy, or at support@cleffy.io for anything else.
 Phone number — Max to supply
 Children under 13 don’t have Cleffy accounts
-Anyone who creates an account themselves, or joins a shared score as a guest through a share link, first answers an age check. If they do not meet the minimum age where they live (13, or older in some countries), no account is created.
+Anyone who creates an account themselves, or joins a shared score as a guest through a share link, confirms they are 16 or older when they sign up or join.
 A teacher who creates a student account confirms that the student meets the minimum age for the student’s country.
 Using Cleffy with a young student on the teacher’s own screen
 A teacher may use Cleffy in lessons with a student under the minimum age by showing a score on the teacher’s own device. The student does not sign in or type anything, and Cleffy collects nothing from the student.
@@ -23,8 +23,8 @@ Counsel to confirm the internal-operations basis (16 CFR 312.5(c)(7)) and the no
 
 exports[`legal text with Share v2 off > reads as before > children stamps 1`] = `
 {
-  "lastUpdated": "12 November 2026",
-  "version": "2026-11-12",
+  "lastUpdated": "3 December 2026",
+  "version": "2026-12-03",
 }
 `;
 
@@ -42,7 +42,7 @@ Information we collect
 Account information
 Your email address and password when you create an account. Passwords are stored only as a secure hash by our sign-in provider; we never see them.
 The display name you choose, if you set one.
-When you sign up or join as a guest, the country you choose and your confirmation that you meet the minimum age there. If you give a birth month and year to confirm it, we use it only for that check and do not keep it.
+When you create an account or join as a guest, your confirmation that you are 16 or older and when you gave it.
 Technical information recorded when you sign in, such as the time, your IP address and your browser type, which our sign-in provider keeps for security.
 If you open a share link without an account, a temporary guest session is created with the name you type. You can later add an email address to keep it.
 Your content
@@ -102,7 +102,7 @@ The app itself, cached so it can start without a connection.
 Signing out first uploads any markings and changes that have not finished syncing. If some cannot be uploaded — for example because you are offline — Cleffy tells you before going ahead, and if you sign out anyway they are lost.
 Signing out then removes from that device your sign-in, your cached plan and library, the downloaded copies of your scores, and the device’s copy of your markings on them and of their history; everything already uploaded stays in your account. Markings on files you opened from your device without uploading them stay on that device, as do your display preferences. You can remove downloaded scores at any time from the Account page. Deleting your account removes everything Cleffy has stored in that browser.
 Children and student accounts
-Cleffy accounts are not available to children under 13. To create an account yourself, or to join a score as a guest, you must be at least 13, or older where your country sets a higher age for agreeing to the use of your information online (up to 16 in some European countries). We ask your country and confirm the age before an account is created.
+Cleffy accounts are not available to children under 13. To create an account yourself, or to join a score as a guest, you must be 16 or older, and you confirm that when you sign up or join.
 A teacher who creates a student account confirms that the student meets the minimum age for the student’s country, and is responsible for having the authority to create it — for example the consent of the student’s parent or guardian, or of the school.
 For a student account we hold only what the teacher enters (a name, the student’s country and, optionally, the student’s or a parent’s email address), the teacher’s age confirmation, the username and password the student chooses, and the student’s work on the scores assigned to them.
 Student accounts never pay and are never shown advertising.
@@ -153,7 +153,7 @@ Questions or requests about privacy: privacy@cleffy.io, or by post to Cleffy LLC
 
 exports[`legal text with Share v2 off > reads as before > privacy stamps 1`] = `
 {
-  "lastUpdated": "20 October 2026",
-  "version": "2026-10-20",
+  "lastUpdated": "3 December 2026",
+  "version": "2026-12-03",
 }
 `;
