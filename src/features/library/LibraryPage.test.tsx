@@ -278,6 +278,8 @@ beforeEach(() => {
     sweepPendingStorageCleanup.mockResolvedValue(undefined);
     listShareLinks.mockResolvedValue([]);
     listDocumentMembers.mockResolvedValue([]);
+    listRoster.mockResolvedValue([]);
+    fetchCopyIndex.mockResolvedValue(buildCopyIndex([], [], []));
 });
 
 afterEach(() => {
@@ -1954,6 +1956,103 @@ describe('LibraryPage student copies', () => {
         fetchDocumentsByIds.mockImplementation(async (ids: string[]) => copyDocs.filter((row) => ids.includes(row.id)));
     });
 
+    it('opens the shared chooser for a tile with multiple copies, showing each member once', async () => {
+        const user = userEvent.setup();
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        renderLibrary();
+        const trigger = await screen.findByRole('button', {
+            name: '2 student copies of Prelude and Fugue (Bach, Johann Sebastian)',
+        });
+        expect(trigger).toHaveTextContent('2 copies');
+        expect(within(trigger).getAllByText('LM')).toHaveLength(1);
+        expect(within(trigger).getByText('CP')).toBeInTheDocument();
+
+        await user.click(trigger);
+        const menu = await screen.findByRole('menu', { name: 'Switch copy' });
+        const rows = within(menu).getAllByRole('menuitem');
+        expect(rows.map((row) => row.getAttribute('href'))).toEqual(['/doc/d1', '/doc/c-leo-1', '/doc/c-group']);
+        expect(rows.every((row) => !row.hasAttribute('aria-current'))).toBe(true);
+        await user.click(within(menu).getByRole('menuitem', { name: /Leo \+ Chloe/ }));
+        expect(screen.getByTestId('location')).toHaveTextContent('/doc/c-group');
+    });
+
+    it('links straight to a single group copy and omits the row on unassigned or shared originals', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        mockBootstrap({
+            documents: [doc('d1', 'Sonata'), doc('d2', 'Etude'), { ...doc('d3', 'Waltz'), owner_id: 'other' }],
+        });
+        fetchCopyIndex.mockResolvedValue(
+            buildCopyIndex(
+                [
+                    { document_id: 'group', student_user_id: 's-leo-user' },
+                    { document_id: 'group', student_user_id: 's-chloe-user' },
+                    { document_id: 'other-copy', student_user_id: 's-leo-user' },
+                ],
+                [
+                    { id: 'group', copy_of: 'd1', copy_kind: 'group' },
+                    { id: 'other-copy', copy_of: 'd3', copy_kind: 'student' },
+                ],
+                roster,
+            ),
+        );
+        renderLibrary();
+        const copy = await screen.findByRole('link', { name: '1 student copy of Sonata' });
+        expect(copy).toHaveAttribute('href', '/doc/group');
+        expect(copy).toHaveTextContent('1 copy');
+        expect(within(copy).getByText('LM')).toBeInTheDocument();
+        expect(within(copy).getByText('CP')).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: /student cop.* of (Etude|Waltz)/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /student cop.* of (Etude|Waltz)/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Sonata' })).toHaveAttribute('href', '/doc/d1');
+    });
+
+    it('shows how many more students share a group copy when its avatars fill the tile', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        const people = [...roster, student('s-ana', 'Ana Ruiz'), student('s-dev', 'Dev Patel')];
+        fetchCopyIndex.mockResolvedValue(
+            buildCopyIndex(
+                people.map(({ student_user_id }) => ({ document_id: 'group', student_user_id })),
+                [{ id: 'group', copy_of: 'd1', copy_kind: 'group' }],
+                people,
+            ),
+        );
+        renderLibrary();
+        const row = await screen.findByRole('link', { name: /1 student copy of Prelude/ });
+        expect(within(row).getByText('LM')).toBeInTheDocument();
+        expect(within(row).getByText('CP')).toBeInTheDocument();
+        expect(within(row).getByText('+2')).toBeInTheDocument();
+        expect(within(row).queryByText('AR')).not.toBeInTheDocument();
+    });
+
+    it('updates the original tile when a student copy is deleted', async () => {
+        const user = userEvent.setup();
+        deleteDocument.mockImplementationOnce(async () => {
+            fetchCopyIndex.mockResolvedValue(
+                buildCopyIndex(
+                    [{ document_id: 'c-leo-1', student_user_id: 's-leo-user' }],
+                    [{ id: 'c-leo-1', copy_of: 'd1', copy_kind: 'student' }],
+                    roster,
+                ),
+            );
+        });
+        renderLibrary('/library?copies=s-leo');
+        const row = (await screen.findByText('Canon in D (Pachelbel, Johann)')).closest('li')!;
+        await user.click(within(row).getByRole('button', { name: 'Score actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+        const dialog = await screen.findByRole('alertdialog');
+        await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+        await screen.findByText('1 copy');
+        await user.click(screen.getByRole('button', { name: 'My scores' }));
+        await screen.findByRole('link', { name: /Prelude and Fugue/ });
+        await user.click(screen.getByRole('button', { name: 'Grid view' }));
+        expect(await screen.findByRole('link', { name: /1 student copy of Prelude/ })).toHaveAttribute(
+            'href',
+            '/doc/c-leo-1',
+        );
+    });
+
     it('opens on My scores, listing the originals', async () => {
         renderLibrary();
         expect(await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)')).toBeInTheDocument();
@@ -1965,12 +2064,25 @@ describe('LibraryPage student copies', () => {
         expect(fetchCopyIndex).not.toHaveBeenCalled();
     });
 
+    it('loads the student shelf after a failed tile lookup', async () => {
+        const user = userEvent.setup();
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        fetchCopyIndex.mockRejectedValueOnce(new Error('Copy lookup failed.'));
+        renderLibrary();
+        await screen.findByRole('link', { name: 'Prelude and Fugue (Bach, Johann Sebastian)' });
+        await user.click(screen.getByRole('button', { name: 'Student copies' }));
+        expect(await screen.findByText('Leo + Chloe')).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Student' })).toHaveValue('s-leo');
+    });
+
     it('hides the mode control from a teacher who cannot manage students', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
         outletContext.canManageStudents = false;
         try {
             renderLibrary();
-            await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+            await screen.findByRole('link', { name: 'Prelude and Fugue (Bach, Johann Sebastian)' });
             expect(screen.queryByRole('group', { name: 'Whose scores' })).not.toBeInTheDocument();
+            expect(fetchCopyIndex).not.toHaveBeenCalled();
         } finally {
             outletContext.canManageStudents = true;
         }
@@ -2106,7 +2218,8 @@ describe('LibraryPage student copies', () => {
         expect(screen.getByText('Student copies · Chloe Park')).toBeInTheDocument();
     });
 
-    it('shows a copy assigned from My scores on the student’s shelf', async () => {
+    it('shows a copy assigned from My scores on the tile and the student’s shelf', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
         const user = userEvent.setup();
         const mia = student('s-mia', 'Mia Lopez');
         const people = [...roster, mia];
@@ -2130,18 +2243,21 @@ describe('LibraryPage student copies', () => {
         expect(await screen.findByText('No copies for Mia yet.')).toBeInTheDocument();
 
         await user.click(screen.getByRole('button', { name: 'My scores' }));
-        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        await screen.findByRole('link', { name: 'Prelude and Fugue (Bach, Johann Sebastian)' });
         await openScoreMenu(user, 1);
         await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
         const dialog = await screen.findByRole('dialog', { name: 'Assign to students' });
         await user.click(await within(dialog).findByRole('checkbox', { name: /Mia Lopez/ }));
         await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(
+            await screen.findByRole('link', { name: '1 student copy of An Chloe (Mozart, Wolfgang Amadeus)' }),
+        ).toHaveAttribute('href', '/doc/c-mia');
 
         await user.click(screen.getByRole('button', { name: 'Student copies' }));
-        await screen.findByText('Gymnopédie No. 1 (Satie, Erik)');
+        await screen.findByRole('link', { name: 'Gymnopédie No. 1 (Satie, Erik)' });
         await user.selectOptions(screen.getByRole('combobox', { name: 'Student' }), 's-mia');
-        expect(await screen.findByText('Freshly assigned')).toBeInTheDocument();
+        expect(await screen.findByRole('link', { name: 'Freshly assigned' })).toBeInTheDocument();
         expect(screen.queryByText('No copies for Mia yet.')).not.toBeInTheDocument();
     });
 

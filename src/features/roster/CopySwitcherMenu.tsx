@@ -10,18 +10,18 @@ import {
 import { initialsOf } from '@/features/account/initials';
 import { peerColor } from '@/lib/colors';
 import { CheckIcon, ChevronDownIcon, FileTextIcon } from '@/ui/icons';
-import { Menu, MenuItem } from '@/ui/Menu';
+import { Menu, MenuItem, type MenuProps } from '@/ui/Menu';
 
-interface CopySwitcherMenuProps {
+type CopyTrigger = Pick<MenuProps, 'label' | 'triggerClassName' | 'triggerContent'>;
+
+type CopySwitcherMenuProps = {
     /** The score's title; the menu heads with the work's part of it. */
     title: string;
-    /** The id of the document open now. */
-    current: string;
     /** Null when the original was deleted: there is no Original row then. */
     originalId: string | null;
     /** Student copies first, then group copies (see copiesOfScore). */
     copies: ScoreCopy[];
-}
+} & ({ current: string; trigger?: never } | { current?: never; trigger: CopyTrigger });
 
 const TITLE_SEPARATOR = ' — ';
 
@@ -96,26 +96,27 @@ const Row = ({ id, copy, current }: { id: string; copy: ScoreCopy | null; curren
     </MenuItem>
 );
 
-/**
- * Whose copy of a score is open, as a pill on the viewer's ink header, and a
- * menu to open the original or any other copy of it. For the score's owner only.
- */
-export const CopySwitcherMenu = ({ title, current, originalId, copies }: CopySwitcherMenuProps) => {
-    const open = copies.find(({ id }) => id === current) ?? null;
+const viewerTrigger = (open: ScoreCopy | null): CopyTrigger => {
     const label = open ? copyLabel(open) : ORIGINAL_LABEL;
+    return {
+        label: `Whose copy: ${label}. Switch copy`,
+        triggerClassName: `ml-2 inline-flex min-h-11 flex-none items-center gap-2 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 sm:ml-3 ${
+            open ? 'pl-2 pr-3' : 'px-3'
+        }`,
+        triggerContent: (
+            <>
+                {open ? <PillAvatar copy={open} /> : null}
+                <span className="whitespace-nowrap">{label}</span>
+                <ChevronDownIcon size={16} />
+            </>
+        ),
+    };
+};
+
+export const CopySwitcherMenu = ({ title, current, originalId, copies, trigger }: CopySwitcherMenuProps) => {
     return (
         <Menu
-            label={`Whose copy: ${label}. Switch copy`}
-            triggerClassName={`ml-2 inline-flex min-h-11 flex-none items-center gap-2 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 sm:ml-3 ${
-                open ? 'pl-2 pr-3' : 'px-3'
-            }`}
-            triggerContent={
-                <>
-                    {open ? <PillAvatar copy={open} /> : null}
-                    <span className="whitespace-nowrap">{label}</span>
-                    <ChevronDownIcon size={16} />
-                </>
-            }
+            {...(trigger ?? viewerTrigger(copies.find(({ id }) => id === current) ?? null))}
             menuLabel="Switch copy"
             popupClassName="w-[320px] max-w-[calc(100%-32px)]"
             align="start"
