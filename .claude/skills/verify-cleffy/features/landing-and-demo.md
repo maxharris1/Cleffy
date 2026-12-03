@@ -21,7 +21,7 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 ### Playwright steps
 
 1. Open `/` and find the hero heading **Draw on Für Elise.**. Follow the hero’s filled **Try it now** link and wait for `/try`.
-2. Wait for **Für Elise — demo** and the score’s first page to render. Select **Pen** and draw a short stroke across the music. Check that the stroke is visible on the page.
+2. Wait for **Für Elise — demo** and the score’s first page to render. Check **Pen**. If it has `aria-pressed="true"`, leave it selected. Otherwise run `await page.locator('button[aria-label="Pen"][aria-pressed="false"]').click()`. Draw a short stroke across the music. Check that the stroke is visible on the page.
 3. Open `/no-such-page`. Check the **Tacet.** heading and follow **Back to home** to `/`.
 4. From the landing footer, follow **Privacy** to `/privacy`, **Terms** to `/terms` and **Copyright** to `/copyright`, returning home between visits. Match the exact link name to distinguish **Privacy** from **Children’s privacy**. Check the respective headings **Privacy Policy**, **Terms of Service** and **Copyright and Content Policy**.
 

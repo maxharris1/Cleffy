@@ -17,7 +17,7 @@ Check how visitors reach the library, how musicians return to a score, and wheth
 
 ## How to get to it (user POV)
 
-Open the home page while signed out. Visit `/library` and log in. From the library, open the account menu, choose a score card or upload a PDF to mark up. On a phone, the library may also offer to add Cleffy to the Home Screen.
+In a signed-out browser tab, opening `/library` returns you to the home page at `/`. Choose **Log in** there. In the installed standalone app, opening `/library` takes you to `/login?next=%2Flibrary`. After signing in, open the account menu, choose a score card or upload a PDF to mark up. On a phone, the library may also offer to add Cleffy to the Home Screen.
 
 ## Driving it with verify-cleffy
 
@@ -27,10 +27,10 @@ Run `npm run qa:boot`, wait for `READY`, then run `npm run qa:doctor` and check 
 
 ### Playwright steps
 
-1. Signed out, open `/` and check that the landing hero shows **Try it now**. For the fonts check, run `npm run build`, wait for `document.fonts.ready` in the browser and inspect the settled landing screenshot. Check that the headline uses Bodoni Moda, the body uses Instrument Sans and the handwritten **your turn** caption uses Caveat. Visit `/no-such-page` and find the **Tacet.** heading. Visit `/library` and wait for the redirect to `/login`.
+1. Signed out, open `/` and check that the landing hero shows **Try it now**. For the fonts check, run `npm run build`, wait for `document.fonts.ready` in the browser and inspect the settled landing screenshot. Check that the headline uses Bodoni Moda, the body uses Instrument Sans and the handwritten **your turn** caption uses Caveat. Visit `/no-such-page` and find the **Tacet.** heading. In the signed-out browser tab, visit `/library` and wait for the redirect to `/`. Follow **Log in** to `/login`. In an installed standalone app, a signed-out visit to `/library` redirects to `/login?next=%2Flibrary`.
 2. Sign in as `qa-new@cleffy.test`. At `/library`, check for **No scores yet**. Open **Account menu (qa-new@cleffy.test)** and read the email inside the menu. Press Escape and check that the menu closes.
 3. Sign in as `qa-one-score@cleffy.test`. Open the card for **Satie — Gymnopédie No. 1 (seed)**, go back to the library and verify the same title is still listed.
-4. As `qa-new`, call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')` in the library. Wait for `/doc/<id>` and a rendered first page. Choose **Pen**, draw a check mark on the page and release. Wait for the mark to appear, then reload. Check that the same stroke appears on the rendered page.
+4. As `qa-new`, call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')` in the library. Wait for `/doc/<id>` and a rendered first page. Check **Pen**. If it has `aria-pressed="true"`, leave it selected. Otherwise run `await page.locator('button[aria-label="Pen"][aria-pressed="false"]').click()`. Draw a check mark on the page and release. Wait for the mark to appear, then reload. Check that the same stroke appears on the rendered page.
 5. At a **390 × 844** viewport, sign in as `qa-new` and verify the library loads. If the Home Screen banner appears, choose **Not now** and verify the banner disappears.
 
 ### Proof
