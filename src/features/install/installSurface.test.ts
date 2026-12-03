@@ -43,7 +43,7 @@ const stubNavigator = (fields: {
 };
 
 const stubMatchMedia = (standalone: boolean) => {
-    window.matchMedia = ((query: string) => ({
+    vi.stubGlobal('matchMedia', ((query: string) => ({
         matches: query.includes('display-mode: standalone') && standalone,
         media: query,
         addEventListener: () => undefined,
@@ -52,7 +52,7 @@ const stubMatchMedia = (standalone: boolean) => {
         removeListener: () => undefined,
         dispatchEvent: () => false,
         onchange: null,
-    })) as typeof window.matchMedia;
+    })) as typeof window.matchMedia);
 };
 
 beforeEach(() => {

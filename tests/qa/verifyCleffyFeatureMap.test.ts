@@ -6,9 +6,7 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { featureMapRows, readRepoFile as read, SKILL_DIR } from './featureMapRows';
-
-const SKILL_HEADINGS = ['Launch', 'Doctor', 'Drive', 'Evidence', 'Cleanup', 'Feature map', 'What cannot be driven'];
+import { ALL_CONTRACT_AREAS } from './featureContracts';
 
 const subdirectories = (dir: string): string[] =>
     readdirSync(resolve(process.cwd(), dir), { withFileTypes: true })
@@ -21,47 +19,22 @@ const areasOnDisk = [
     ...subdirectories('supabase/functions').filter((area) => area !== 'supabase/functions/_shared'),
 ].sort();
 
-const rows = featureMapRows();
-
-const skillHeadings = [...read(`${SKILL_DIR}/SKILL.md`).matchAll(/^## (.+)$/gm)]
-    .map(([, heading = '']) => heading.trim())
-    .filter((heading) => SKILL_HEADINGS.includes(heading));
-
-describe('verify-cleffy feature map', () => {
-    it('has a row for every area on disk', () => {
-        const mapped = new Set(rows.map((row) => row.area));
-        expect(areasOnDisk.filter((area) => !mapped.has(area))).toEqual([]);
-    });
-
-    it('names a journey and a smoke check on every row', () => {
-        expect(rows.filter((row) => !row.journey || !row.smokeCheck).map((row) => row.area)).toEqual([]);
-    });
-
-    it('has no rows for areas that no longer exist', () => {
-        const onDisk = new Set(areasOnDisk);
-        expect(rows.filter((row) => !onDisk.has(row.area)).map((row) => row.area)).toEqual([]);
+describe('QA feature contracts', () => {
+    it('covers every code area on disk with no stale entries', () => {
+        expect(ALL_CONTRACT_AREAS).toEqual(areasOnDisk);
     });
 });
 
-describe('verify-cleffy SKILL.md', () => {
-    it('has its sections in order', () => {
-        expect(skillHeadings).toEqual(SKILL_HEADINGS);
-    });
-});
+describe('QA scratch scenario copies', () => {
+    const scratchTemplate = 'scripts/qa/scratch/<scenario>.mjs';
 
-describe('verify-cleffy scenario copies', () => {
-    const copyCommands = [
-        ...read(`${SKILL_DIR}/SKILL.md`).matchAll(/^cp scripts\/qa\/drive-example\.mjs (\S+)$/gm),
-    ].map(([, destination = '']) => destination);
-
-    it('documents one copy command, into a folder git ignores', () => {
-        expect(copyCommands).toHaveLength(1);
-        const ignored = spawnSync('git', ['check-ignore', '-q', copyCommands[0]!.replace('<scenario>', 'probe')]);
+    it('keeps scripts/qa/scratch/ git-ignored', () => {
+        const ignored = spawnSync('git', ['check-ignore', '-q', scratchTemplate.replace('<scenario>', 'probe')]);
         expect(ignored.status).toBe(0);
     });
 
-    it('runs a copy made the documented way with the repo installed packages', () => {
-        const copy = copyCommands[0]!.replace('<scenario>', `feature-map-test-${process.pid}`);
+    it('runs a copy of scripts/qa/drive-example.mjs inside scripts/qa/scratch/ with installed packages', () => {
+        const copy = scratchTemplate.replace('<scenario>', `feature-contract-test-${process.pid}`);
         const evidence = mkdtempSync(join(tmpdir(), 'verify-cleffy-copy-'));
         try {
             const shell = spawnSync('bash', [

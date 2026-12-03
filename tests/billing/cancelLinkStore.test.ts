@@ -111,14 +111,14 @@ describe.skipIf(!REQUIRED && (!URL || !SERVICE_KEY))('the cancel link against th
         resend = new FakeResend();
         state.limiter.clear();
         state.refunded.length = 0;
-        globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) =>
+        vi.stubGlobal('fetch', ((input: string | URL | Request, init?: RequestInit) =>
             String(input instanceof Request ? input.url : input).startsWith('https://api.resend.com')
                 ? resend.fetch(input, init)
-                : realFetch(input, init)) as typeof fetch;
+                : realFetch(input, init)) as typeof fetch);
     });
 
     afterEach(async () => {
-        globalThis.fetch = realFetch;
+        vi.unstubAllGlobals();
         vi.useRealTimers();
         // Park this file's rows, so a later test's drain only meets its own.
         if (rows.length) {

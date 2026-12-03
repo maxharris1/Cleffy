@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -80,15 +79,6 @@ describe('uifuzz type declarations', () => {
 
     it('name every runtime viewport', () => {
         expect(Object.keys(VIEWPORTS).sort()).toEqual(Object.keys(VIEWPORT_NAMES).sort());
-    });
-
-    it('declare every helper the ui-check skill tells agents to import', () => {
-        const skill = readFileSync(resolve(process.cwd(), '.claude/skills/ui-check/SKILL.md'), 'utf8');
-        const documented = [...skill.matchAll(/import\s*{([^}]*)}\s*from\s*'[^']*scripts\/ui\/uifuzz\.mjs'/g)].flatMap(
-            ([, names]) => names!.split(',').map((name) => name.trim()),
-        );
-        expect(documented.length).toBeGreaterThan(0);
-        expect(documented.filter((name) => !(name in DECLARED))).toEqual([]);
     });
 
     it('keep the known property shapes of exported values for checked JS consumers', () => {

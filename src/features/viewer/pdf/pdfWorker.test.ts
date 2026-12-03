@@ -18,6 +18,10 @@ beforeEach(() => {
     );
 });
 
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
 /**
  * Fresh copy per test: the module holds the warmed worker, and this keeps the
  * mock's call counts honest.
