@@ -5,15 +5,30 @@ builder:
   harness: claude
 reviewer:
   harness: codex
+routing:
+  budget: medium
 review:
   rounds:
     low: 1
     high: 3
   verify: none
+  block_on: user-impact
+  stop_on: convergence
+  pre_ready:
+    command: npm run lint:check && npm run typecheck && npm run test
+    timeout_seconds: 300
 ship: merge
 hold:
   approver: maxharris1
-  paths: ["src/**/*.tsx", "src/**/*.css", "src/ui/**", "src/assets/**", "public/**", "index.html"]
+  paths:
+    - supabase/**
+    - .github/**
+    - factory.md
+    - src/features/auth/**
+    - src/lib/supabase.ts
+    - src/features/billing/**
+    - scripts/stripe/**
+    - tests/billing/**
 skills: []
 qa:
   enabled: false
@@ -33,10 +48,10 @@ qa:
 ---
 
 ## Review
-One reviewer from a different model family than the builder gives the final verdict. `review.verify` is `none`. The `ui-check` skill stays available for UI changes. Low-risk changes get one round; leftover minors are batched into a follow-up issue. High-risk changes get up to three rounds; every extra round needs Max's own words.
+One reviewer from a different model family than the builder gives the final verdict. `review.verify` is `none`. The `ui-check` skill stays available for UI changes. `review.block_on: user-impact`: only a finding a user would hit blocks; from round 1 every other finding goes to a follow-up issue, and a later round checks only the fix. `review.stop_on: convergence`: `review.rounds` (low 1, high 3) is the soft cap, and a REVISE that cuts the open blocking findings to a new low, or a first flat round, goes on past it without Max. A round that repeats a blocking finding from the round before, or a second flat round in a row, waits for him. `review.pre_ready` runs `npm run lint:check && npm run typecheck && npm run test` at the builder's head (300 s timeout) before a ready counts. CI still runs the full set, `npm run build` included.
 
 ## Ship
-`ship: merge` with a UI hold (Max 2026-11-12 10:50 PM ET: "Yes, switch Cleffy back to ship: merge with the UI hold"; maxharris1/factory#86). On APPROVE of the covered head with green CI the factory merges into `dev`, except a PR whose diff touches a `hold.paths` glob or carries the `factory:hold` label: it waits in `orch:state/awaiting-ok` for maxharris1's `kind=ok head=<sha>` at the current head. `dev` → `main` is Max's merge. Never push to `dev` or `main` directly.
+`ship: merge` with a blast-radius hold (maxharris1/factory#86; narrowed from the UI globs in #394). On APPROVE of the covered head with green CI the factory merges into `dev`, except a PR whose diff touches a `hold.paths` glob (`supabase/`, `.github/`, `factory.md`, the auth and session modules, billing and Stripe) or carries the `factory:hold` label: it waits in `orch:state/awaiting-ok` for maxharris1's `kind=ok head=<sha>` at the current head. Routine UI changes (`.tsx`, `.css`, `public/`, `index.html`) outside those paths merge without an `/ok`. `dev` → `main` is Max's merge. Never push to `dev` or `main` directly.
 
 ## QA
 The QA lane runs on the `local-docker` runner using the scripts in `scripts/qa/` (`docs/qa-lane.md`). `qa-local` uses the runner's default Playwright image unless replaced with a prepared image name (containing `:` or `/`). `profile: full-stack` only labels the result comment's `env=` field: the factory starts no service for any profile; `npm run qa:boot` starts local Supabase, the Deno edge functions server, and Vite at `http://127.0.0.1:5173`. `gate: report` posts the result and never gates a ship. `visual_hold: true` holds a passing UI-changing PR with screenshots or video in `awaiting-ok` until an approver posts `/ok <sha>`. To turn QA on, add `projects[maxharris1/Cleffy].qa_storage` in `orch.local.yml`, then flip `qa.enabled` to `true`.
