@@ -1,7 +1,7 @@
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 
-import type { AgeGate, Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
+import type { Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
 import { readAttribution } from '@/lib/attribution';
 import { perfMark } from '@/lib/perf';
 import { anonymousName } from '@/features/share/anonymousAnimals';
@@ -226,7 +226,7 @@ export const updatePassword = async (password: string): Promise<void> => {
 export const signInAnonymouslyWithName = async (
     displayName: string | undefined,
     captchaToken: string | null | undefined,
-    ageGate: AgeGate | LinkGuestGate,
+    ageGate: Attest16Gate | LinkGuestGate,
 ): Promise<void> => {
     const supabase = getSupabase();
     // A guest is a new auth user like any other, so the hook checks its
