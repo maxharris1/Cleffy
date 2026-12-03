@@ -100,14 +100,14 @@ const viewerTrigger = (open: ScoreCopy | null): CopyTrigger => {
     const label = open ? copyLabel(open) : ORIGINAL_LABEL;
     return {
         label: `Whose copy: ${label}. Switch copy`,
-        triggerClassName: `ml-2 inline-flex min-h-11 flex-none items-center gap-2 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 sm:ml-3 ${
-            open ? 'pl-2 pr-3' : 'px-3'
+        triggerClassName: `ml-1 inline-flex min-h-11 flex-none items-center justify-center gap-0.5 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 max-sm:w-11 sm:ml-3 sm:gap-2 sm:pr-3 ${
+            open ? 'sm:pl-2' : 'sm:pl-3'
         }`,
         triggerContent: (
             <>
-                {open ? <PillAvatar copy={open} /> : null}
-                <span className="whitespace-nowrap">{label}</span>
-                <ChevronDownIcon size={16} />
+                {open ? <PillAvatar copy={open} /> : <FileTextIcon size={20} className="sm:hidden" />}
+                <span className="hidden whitespace-nowrap sm:inline">{label}</span>
+                <ChevronDownIcon size={16} className="max-sm:size-3.5" />
             </>
         ),
     };
@@ -118,7 +118,11 @@ export const CopySwitcherMenu = ({ title, current, originalId, copies, trigger }
         <Menu
             {...(trigger ?? viewerTrigger(copies.find(({ id }) => id === current) ?? null))}
             menuLabel="Switch copy"
-            popupClassName="w-[320px] max-w-[calc(100%-32px)]"
+            popupClassName={
+                trigger
+                    ? 'w-[320px] max-w-[calc(100%-32px)]'
+                    : 'w-[320px] max-w-[calc(100vw-32px)] sm:max-w-[calc(100%-32px)]'
+            }
             align="start"
         >
             <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-[0.08em] text-[#57534e]">

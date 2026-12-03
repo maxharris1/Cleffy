@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useParams } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -61,15 +61,14 @@ const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
 };
 
 describe('CopySwitcherMenu', () => {
-    it('names whose copy is open on the trigger', () => {
-        renderMenu('orig');
-        expect(screen.getByRole('button', { name: 'Whose copy: Original. Switch copy' })).toBeInTheDocument();
-        cleanup();
-        renderMenu('c-leo');
-        expect(screen.getByRole('button', { name: 'Whose copy: Leo’s copy. Switch copy' })).toBeInTheDocument();
-        cleanup();
-        renderMenu('c-group');
-        expect(screen.getByRole('button', { name: 'Whose copy: Ana + Dev. Switch copy' })).toBeInTheDocument();
+    it.each([
+        ['orig', 'Original'],
+        ['c-leo', 'Leo’s copy'],
+        ['c-group', 'Ana + Dev'],
+    ])('keeps the %s trigger named while hiding its label below sm', (current, label) => {
+        renderMenu(current);
+        const trigger = screen.getByRole('button', { name: `Whose copy: ${label}. Switch copy` });
+        expect(within(trigger).getByText(label)).toHaveClass('hidden', 'sm:inline');
     });
 
     it('lists the original, then student and group copies, ticking the open one', async () => {
