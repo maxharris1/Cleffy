@@ -29,6 +29,8 @@ export interface MenuProps {
     popupClassName?: string;
     /** Which side of the trigger the popup opens on (it flips if it would not fit). Below by default. */
     side?: 'top' | 'bottom';
+    /** Which edge of the trigger the popup lines up with. The end edge by default. */
+    align?: 'start' | 'end';
     /** Controlled open state (the account menu closes on navigation). */
     open?: boolean;
     onOpenChange?: (open: boolean) => void;

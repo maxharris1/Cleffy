@@ -9,6 +9,8 @@ interface ViewerHeaderProps {
     backTo: string;
     backLabel: string;
     title: string;
+    /** Beside the title, which truncates first: whose copy of the score is open. */
+    copy?: ReactNode;
     /** Right-side chrome: presence, sync status, badges, actions. */
     children?: ReactNode;
     primary?: ReactNode;
@@ -39,7 +41,7 @@ const ScoreTitle = ({ title }: { title: string }) => {
  * Share onto a row of its own at the far left, and the title and Share sit on
  * the cluster's first row rather than centred on all of its rows.
  */
-export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: ViewerHeaderProps) => {
+export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary }: ViewerHeaderProps) => {
     const [titleOpen, setTitleOpen] = useState(false);
     useRecordPointerKinds();
     return (
@@ -62,12 +64,13 @@ export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: Vi
                             aria-expanded={titleOpen}
                             title={titleOpen ? undefined : title}
                             onClick={() => setTitleOpen((open) => !open)}
-                            className={`min-w-0 flex-1 cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:min-h-11 sm:text-[22px] ${
+                            className={`min-w-0 ${copy ? 'flex-initial' : 'flex-1'} cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:min-h-11 sm:text-[22px] ${
                                 titleOpen ? '[overflow-wrap:anywhere]' : 'truncate'
                             }`}
                         >
                             <ScoreTitle title={title} />
                         </button>
+                        {copy}
                     </div>
                     {children ? (
                         <nav

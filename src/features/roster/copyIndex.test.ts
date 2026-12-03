@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     buildCopyIndex,
     copyLabel,
+    copiesOfScore,
     copyMenuDetail,
     fetchCopyIndex,
     type CopyMember,
@@ -131,6 +132,45 @@ describe('copyMenuDetail', () => {
 
     it('calls a group copy with no one else in it an own copy', () => {
         expect(copyMenuDetail(copy('group', 'Leo'), 'r-leo')).toBe('Own copy');
+    });
+});
+
+describe('copiesOfScore', () => {
+    const index = buildCopyIndex(
+        [...assigned('g1', 'u-ana', 'u-dev'), ...assigned('c1', 'u-leo'), ...assigned('orphan', 'u-ana')],
+        [copyRow('g1', 'group', 'o1'), copyRow('c1', 'student', 'o1'), copyRow('orphan', 'student', null)],
+        roster,
+    );
+    const ids = (found: ReturnType<typeof copiesOfScore>) => found?.copies.map(({ id }) => id);
+
+    it('lists an original’s student copies before its group copies', () => {
+        const found = copiesOfScore(index, 'o1');
+
+        expect(found?.originalId).toBe('o1');
+        expect(found?.current).toBeNull();
+        expect(ids(found)).toEqual(['c1', 'g1']);
+    });
+
+    it('finds the original and siblings of a student copy', () => {
+        const found = copiesOfScore(index, 'c1');
+
+        expect(found?.originalId).toBe('o1');
+        expect(found?.current?.id).toBe('c1');
+        expect(ids(found)).toEqual(['c1', 'g1']);
+    });
+
+    it('is null for a score with no copies', () => {
+        expect(copiesOfScore(index, 'lonely')).toBeNull();
+    });
+
+    it('lists only itself for a copy whose original is gone', () => {
+        const found = copiesOfScore(index, 'orphan');
+
+        expect(found).toEqual({
+            originalId: null,
+            current: index.byCopy.get('orphan'),
+            copies: [index.byCopy.get('orphan')],
+        });
     });
 });
 

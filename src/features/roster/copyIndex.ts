@@ -89,6 +89,34 @@ export const buildCopyIndex = (
     return index;
 };
 
+export interface ScoreCopies {
+    originalId: string | null;
+    /** The copy open now; null on the original. */
+    current: ScoreCopy | null;
+    /** Student copies first, then group copies. */
+    copies: ScoreCopy[];
+}
+
+const KIND_ORDER: Record<CopyKind, number> = { student: 0, group: 1 };
+
+/** The original and every copy of the score `docId` belongs to; null when it has none. */
+export const copiesOfScore = (index: CopyIndex, docId: string): ScoreCopies | null => {
+    const current = index.byCopy.get(docId) ?? null;
+    if (current?.originalId === null) {
+        return { originalId: null, current, copies: [current] };
+    }
+    const originalId = current?.originalId ?? docId;
+    const copies = index.byOriginal.get(originalId) ?? [];
+    if (copies.length === 0) {
+        return null;
+    }
+    return {
+        originalId,
+        current,
+        copies: [...copies].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
+    };
+};
+
 const firstNames = (members: CopyMember[]): string[] => members.map(({ name }) => firstNameOf(name));
 
 export const copyLabel = (copy: ScoreCopy): string => {
@@ -127,4 +155,31 @@ export const fetchCopyIndex = async (): Promise<CopyIndex> => {
     const [assignments, roster] = await Promise.all([readAssignments(), listRoster()]);
     const copyRows = await readCopyRows(assignments.map(({ document_id }) => document_id));
     return buildCopyIndex(assignments, copyRows, roster);
+};
+
+/** The student a student copy was made for, read from its assignment; null when none is on the roster. */
+export const fetchCopyStudent = async (documentId: string): Promise<CopyMember | null> => {
+    const { data: assignment, error } = await getSupabase()
+        .from('assignments')
+        .select('student_user_id')
+        .eq('document_id', documentId)
+        .limit(1)
+        .maybeSingle();
+    if (error) {
+        throw new Error(`Could not load this copy’s student: ${error.message}`);
+    }
+    if (!assignment) {
+        return null;
+    }
+    const { data: student, error: rosterError } = await getSupabase()
+        .from('managed_students')
+        .select('id, display_name')
+        .eq('student_user_id', assignment.student_user_id)
+        .maybeSingle();
+    if (rosterError) {
+        throw new Error(`Could not load this copy’s student: ${rosterError.message}`);
+    }
+    return student
+        ? { studentUserId: assignment.student_user_id, rosterId: student.id, name: student.display_name }
+        : null;
 };
