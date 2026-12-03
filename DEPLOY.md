@@ -1857,9 +1857,9 @@ Check it after step 16: as Max, `/admin/reports` opens (it calls
 3. Sign up as a throwaway teacher on cleffy.io. Confirm the email from the
    inbox; it arrives from `noreply@cleffy.io`. The account's `user_metadata`
    carries `age_gate`.
-4. Join a score by share link in a private window, as a guest. The age screen
-   comes first, then the name. Under-age answers are refused with no account
-   created: `auth.users` does not grow.
+4. Join a score by share link in a private window, as a guest. No country or
+   birthday is asked; the name prompt shows the 16+ line under Join. The
+   guest's `user_metadata.age_gate` is `{"method": "attest_16", "at": …, "v": 1}`.
 
 ### 18. Smoke tests
 
