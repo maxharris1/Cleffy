@@ -11,7 +11,7 @@ describe('backLinkFor', () => {
     });
 
     it('holds Back from a student’s copy until it knows whose it is', () => {
-        expect(backLinkFor(null, true, true)).toEqual({
+        expect(backLinkFor(undefined, true, true)).toEqual({
             to: null,
             label: 'Back to student (waiting for student details)',
         });

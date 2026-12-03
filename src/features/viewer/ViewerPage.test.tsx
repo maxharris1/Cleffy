@@ -2109,6 +2109,64 @@ describe('CloudViewer switching between copies of a score', () => {
         expect(screen.getByTestId('pathname').textContent).toBe('/students/r-leo');
     });
 
+    it.each(['empty', 'rejected'] as const)(
+        'goes back to the roster when both student lookups are %s',
+        async (outcome) => {
+            const copyIndex = deferred<CopyIndexModule.CopyIndex>();
+            const assignment = deferred<null>();
+            fetchCopyIndex.mockReturnValue(copyIndex.promise);
+            fetchCopyStudent.mockReturnValue(assignment.promise);
+            fetchDocument.mockResolvedValue(leosDoc());
+            renderViewer(`/doc/${LEO_ID}`);
+
+            await waitFor(() => expect(onScreen().editing).toBe(LEO_ID));
+            expect(screen.getByLabelText(/^Back to /)).toBeDisabled();
+            if (outcome === 'empty') {
+                await act(async () => assignment.resolve(null));
+                expect(screen.getByLabelText(/^Back to /)).toBeDisabled();
+                await act(async () => copyIndex.resolve(buildCopyIndex([], [], [])));
+            } else {
+                await act(async () => copyIndex.reject(new Error('offline')));
+                expect(screen.getByLabelText(/^Back to /)).toBeDisabled();
+                await act(async () => assignment.reject(new Error('offline')));
+            }
+
+            await userEvent.click(screen.getByRole('link', { name: 'Back to students' }));
+            expect(screen.getByTestId('pathname').textContent).toBe('/students');
+        },
+    );
+
+    it('waits for fresh student lookups after reopening a copy', async () => {
+        const unnamedFamily = buildCopyIndex(
+            [{ document_id: LEO_ID, student_user_id: leo.student_user_id }],
+            [{ id: LEO_ID, copy_of: DOC_ID, copy_kind: 'student' }],
+            [],
+        );
+        const freshIndex = deferred<CopyIndexModule.CopyIndex>();
+        const freshAssignment = deferred<null>();
+        fetchCopyIndex
+            .mockResolvedValueOnce(unnamedFamily)
+            .mockImplementationOnce(never)
+            .mockReturnValue(freshIndex.promise);
+        fetchCopyStudent.mockResolvedValueOnce(null).mockReturnValue(freshAssignment.promise);
+        fetchDocument.mockImplementation(async (id: string) => (id === LEO_ID ? leosDoc() : serverDoc()));
+        renderViewer(`/doc/${LEO_ID}`);
+
+        expect(await screen.findByRole('link', { name: 'Back to students' })).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: /^Whose copy/ }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /Original/ }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Whose copy: Original. Switch copy' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /A student’s copy/ }));
+
+        await waitFor(() => expect(onScreen().editing).toBe(LEO_ID));
+        expect(screen.getByLabelText(/^Back to /)).toBeDisabled();
+        await act(async () => freshAssignment.resolve(null));
+        expect(screen.getByLabelText(/^Back to /)).toBeDisabled();
+        await act(async () => freshIndex.resolve(family()));
+        await userEvent.click(screen.getByRole('link', { name: 'Back to Leo Park' }));
+        expect(screen.getByTestId('pathname').textContent).toBe('/students/r-leo');
+    });
+
     it('keeps the copy list it has when switching, so Back from Leo’s copy goes to Leo', async () => {
         fetchDocument.mockImplementation(async (id: string) => (id === LEO_ID ? leosDoc() : serverDoc()));
         fetchCopyIndex.mockResolvedValueOnce(family()).mockImplementation(never);
