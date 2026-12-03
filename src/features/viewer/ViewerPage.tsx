@@ -886,9 +886,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         !state.unconfirmed &&
         userTypeOf(session) !== 'student' &&
         isRegisteredSession(session);
-    const scoreCopies = useScoreCopies(docId, teachesCopies);
+    const copyFamily = useScoreCopies(docId, teachesCopies);
+    const scoreCopies = copyFamily.copies;
     const studentCopy = teachesCopies && state.doc.copy_kind === 'student';
-    const copyStudent = useCopyStudent(docId, studentCopy, scoreCopies);
+    const copyStudent = useCopyStudent(docId, studentCopy, copyFamily);
 
     // ?import=1 (post-upload prompt) auto-opens the import panel once; the
     // param is consumed so a refresh doesn't rescan (the AI pass costs money).

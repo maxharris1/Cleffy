@@ -9,68 +9,87 @@ import {
     type ScoreCopies,
 } from '@/features/roster/copyIndex';
 
-/**
- * Where the viewer's back arrow goes. A student's copy goes back to that
- * student, or to the roster until it is known whose copy it is.
- */
 export const backLinkFor = (
-    student: CopyMember | null,
+    student: CopyMember | null | undefined,
     studentCopy: boolean,
     registered: boolean,
-): { to: string; label: string } => {
+): { to: string | null; label: string } => {
     if (student) {
         return { to: `/students/${student.rosterId}`, label: `Back to ${student.name}` };
     }
     if (studentCopy) {
-        return { to: '/students', label: 'Back to students' };
+        return student === undefined
+            ? { to: null, label: 'Back to student (waiting for student details)' }
+            : { to: '/students', label: 'Back to students' };
     }
     return registered ? { to: '/library', label: 'Back to library' } : { to: '/', label: 'Back to home' };
 };
 
-/**
- * The original and copies of the open score, for its teacher. Null until
- * loaded, when disabled, when the score has none, and when the lookup fails
- * (the viewer then just shows no switcher). Each open asks again, and the
- * last answer stands meanwhile, so a switch between copies keeps its family.
- */
-export const useScoreCopies = (docId: string, enabled: boolean): ScoreCopies | null => {
-    const [index, setIndex] = useState<CopyIndex | null>(null);
+interface CopyRequest {
+    docId: string;
+}
+
+const useCopyRequest = (docId: string | null): CopyRequest | null =>
+    useMemo(() => (docId === null ? null : { docId }), [docId]);
+
+interface CopyFamily {
+    copies: ScoreCopies | null;
+    pending: boolean;
+}
+
+export const useScoreCopies = (docId: string, enabled: boolean): CopyFamily => {
+    const request = useCopyRequest(enabled ? docId : null);
+    const [read, setRead] = useState<{ request: CopyRequest | null; index: CopyIndex | null }>({
+        request: null,
+        index: null,
+    });
     useEffect(() => {
-        if (!enabled) {
+        if (!request) {
             return;
         }
         let live = true;
         fetchCopyIndex().then(
-            (next) => live && setIndex(next),
-            () => undefined,
+            (index) => live && setRead({ request, index }),
+            () => live && setRead((previous) => ({ request, index: previous.index })),
         );
         return () => {
             live = false;
         };
-    }, [docId, enabled]);
-    return useMemo(() => (enabled && index ? copiesOfScore(index, docId) : null), [enabled, index, docId]);
+    }, [request]);
+
+    const copies = useMemo(
+        () => (enabled && read.index ? copiesOfScore(read.index, docId) : null),
+        [docId, enabled, read.index],
+    );
+    return { copies, pending: request !== null && read.request !== request };
 };
 
-/**
- * The student whose copy is open: from the score's copies when known, else
- * read from the copy's own assignment, so Back never waits on the whole roster.
- */
-export const useCopyStudent = (docId: string, studentCopy: boolean, copies: ScoreCopies | null): CopyMember | null => {
-    const known = copies?.current?.kind === 'student' ? (copies.current.members[0] ?? null) : null;
-    const [read, setRead] = useState<{ docId: string; student: CopyMember | null } | null>(null);
-    const lookUp = studentCopy && !known;
+/** A member as soon as either lookup finds one, undefined while waiting, null once both settle without one. */
+export const useCopyStudent = (
+    docId: string,
+    studentCopy: boolean,
+    { copies, pending }: CopyFamily,
+): CopyMember | null | undefined => {
+    const known = copies?.current?.kind === 'student' ? copies.current.members[0] : undefined;
+    const request = useCopyRequest(studentCopy && !known ? docId : null);
+    const [read, setRead] = useState<{ request: CopyRequest; student: CopyMember | null } | null>(null);
     useEffect(() => {
-        if (!lookUp) {
+        if (!request) {
             return;
         }
         let live = true;
-        fetchCopyStudent(docId).then(
-            (student) => live && setRead({ docId, student }),
-            () => undefined,
-        );
+        const settle = (student: CopyMember | null) => live && setRead({ request, student });
+        fetchCopyStudent(request.docId).then(settle, () => settle(null));
         return () => {
             live = false;
         };
-    }, [docId, lookUp]);
-    return known ?? (studentCopy && read?.docId === docId ? read.student : null);
+    }, [request]);
+
+    if (known || !request) {
+        return known ?? null;
+    }
+    if (read?.request !== request) {
+        return undefined;
+    }
+    return read.student ?? (pending ? undefined : null);
 };
