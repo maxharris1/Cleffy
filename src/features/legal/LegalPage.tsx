@@ -66,13 +66,13 @@ const Block = ({ block }: { block: LegalBlock }) => {
                 </div>
             );
         case 'placeholder':
-            return (
+            return LEGAL_DOCUMENTS_ARE_DRAFTS ? (
                 <p
                     className={`mt-3 rounded-lg border border-dashed border-amber-400 bg-amber-50 px-3 py-2 ${BODY} text-amber-900`}
                 >
                     <strong className="font-semibold">Placeholder — awaiting legal review:</strong> {block.text}
                 </p>
-            );
+            ) : null;
     }
 };
 

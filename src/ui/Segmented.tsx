@@ -75,7 +75,7 @@ export const Segmented = <V extends string>({
                         aria-pressed={selected}
                         aria-label={option.icon ? option.label : undefined}
                         title={option.icon ? option.label : undefined}
-                        onClick={() => onChange(option.value)}
+                        onClick={selected ? undefined : () => onChange(option.value)}
                         className={`relative flex h-full items-center justify-center rounded-lg transition-colors touch-ui:min-w-11 touch-ui:before:absolute touch-ui:before:inset-x-0 touch-ui:before:-inset-y-2.5 ${
                             option.icon ? SIZE_CLASSES[size].iconKey : SIZE_CLASSES[size].textKey
                         } ${selected ? 'font-semibold text-ink' : 'font-medium text-ink-muted hover:text-ink'}`}

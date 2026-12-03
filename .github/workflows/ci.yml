@@ -218,6 +218,8 @@ jobs:
               run: npx vitest run tests/ui/accountMenuLayout.test.ts
             - name: The Assign dialog's copy-kind cards in forced colors, in Chromium (copyKindCardsForcedColors.test.ts)
               run: npx vitest run tests/ui/copyKindCardsForcedColors.test.ts
+            - name: The Library's student copies head and picker on a phone, in Chromium (libraryStudentCopiesPhone.test.ts)
+              run: npx vitest run tests/ui/libraryStudentCopiesPhone.test.ts
             - name: Cancel-link store test (billingCancelStore.ts against the local stack)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|SERVICE_ROLE_KEY)=')"
@@ -246,6 +248,14 @@ jobs:
                   CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
                   CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
                       npx vitest run tests/auth/ageGateAdminCreateUser.test.ts
+            - name: The /register sign-up stores the attest_16 gate (attest16SignUpLocal.test.ts)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+                  CLEFFY_REQUIRE_LOCAL_DB=1 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
+                  CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                      npx vitest run tests/auth/attest16SignUpLocal.test.ts
             # The SQL proof sets JWT claims by hand; this checks GoTrue's own
             # tokens (guest, roster student, teacher) and a real sign-up's
             # attribution against record_web_events and its trigger.

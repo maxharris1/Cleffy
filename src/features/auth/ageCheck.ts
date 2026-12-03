@@ -18,6 +18,18 @@ export interface AgeGate {
     v: 1;
 }
 
+export interface Attest16Gate {
+    method: 'attest_16';
+    at: string;
+    v: 1;
+}
+
+export const attest16Gate = (now: Date = new Date()): Attest16Gate => ({
+    method: 'attest_16',
+    at: now.toISOString(),
+    v: 1,
+});
+
 /**
  * The gate an editor-link guest signs in with (Share v2): no age screen. The
  * server accepts it for an anonymous user only (20261113120300_share_v2_link_guests).

@@ -1,12 +1,14 @@
 import { memo, useRef } from 'react';
 import { Link } from 'react-router';
 
+import { CopyPill } from '@/features/library/CopyPill';
 import { CoverImage } from '@/features/library/CoverImage';
 import { composerOf, displayTitleOf } from '@/features/library/libraryView';
 import { formatUpdated } from '@/features/library/libraryFormat';
 import { RowMenu, SharedScoreMenu } from '@/features/library/RowMenu';
 import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/library/scoreRow';
 import { useNearViewport, useScoreThumbnail } from '@/features/library/useScoreThumbnail';
+import type { ScoreCopy } from '@/features/roster/copyIndex';
 import type { DocumentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { StarIcon } from '@/ui/icons';
@@ -36,6 +38,7 @@ interface ScoreCardProps {
     isFavorite: boolean;
     isOwner: boolean;
     actions: ScoreActions;
+    copy?: ScoreCopy;
 }
 
 /**
@@ -53,7 +56,7 @@ interface ScoreCardProps {
  * filter them; the visible title (line-clamp-2) is the card's name.
  */
 export const ScoreCard = memo(
-    ({ doc, index, stripComposer, isFavorite, isOwner, actions }: ScoreCardProps) => {
+    ({ doc, index, stripComposer, isFavorite, isOwner, actions, copy }: ScoreCardProps) => {
         const rootRef = useRef<HTMLDivElement | null>(null);
         const near = useNearViewport(rootRef);
         const url = useScoreThumbnail(doc.id, doc.content_rev ?? 0, { thumbRev: doc.thumb_rev ?? null, enabled: near });
@@ -118,9 +121,10 @@ export const ScoreCard = memo(
                     </div>
 
                     {/* Past the free cap: still readable and exportable, just not writable. */}
-                    {doc.archived_at ? (
-                        <span className="absolute bottom-2 left-2 z-10">
-                            <Badge tone="warn">Archived</Badge>
+                    {copy || doc.archived_at ? (
+                        <span className="absolute right-2 bottom-2 left-2 z-10 flex flex-wrap items-end gap-1.5">
+                            {copy ? <CopyPill copy={copy} /> : null}
+                            {doc.archived_at ? <Badge tone="warn">Archived</Badge> : null}
                         </span>
                     ) : null}
                 </div>
@@ -180,6 +184,7 @@ export const ScoreCard = memo(
         prev.isFavorite === next.isFavorite &&
         prev.isOwner === next.isOwner &&
         prev.actions === next.actions &&
+        prev.copy === next.copy &&
         sameDocRow(prev.doc, next.doc),
 );
 

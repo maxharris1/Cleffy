@@ -13,7 +13,6 @@ import {
     type TurnstileRenderOptions,
 } from '../../src/features/auth/turnstile';
 import { TURNSTILE_NEEDS_USER, TURNSTILE_SLOW, useTurnstileToken } from '../../src/features/auth/useTurnstileToken';
-import { passAgeScreen } from '../../src/test/ageScreen';
 
 /**
  * The widget half of the Turnstile work, and above all the claim the whole
@@ -72,7 +71,7 @@ afterEach(() => {
     document.getElementById('cf-turnstile-script')?.remove();
 });
 
-const renderRegister = async () => {
+const renderRegister = () =>
     render(
         <MemoryRouter initialEntries={['/register']}>
             <Routes>
@@ -81,9 +80,6 @@ const renderRegister = async () => {
             </Routes>
         </MemoryRouter>,
     );
-    // Past the age screen: these tests are about the form behind it.
-    await passAgeScreen();
-};
 
 describe('with no site key — every build today', () => {
     it('reports Turnstile off', () => {
@@ -101,7 +97,7 @@ describe('with no site key — every build today', () => {
 
     it('leaves the sign-up form submittable with no token at all', async () => {
         const user = userEvent.setup();
-        await renderRegister();
+        renderRegister();
         expect(screen.queryByTestId('turnstile-field')).not.toBeInTheDocument();
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
@@ -230,7 +226,7 @@ describe('with a site key set', () => {
         signUpWithPassword.mockResolvedValue({ needsEmailConfirmation: true });
         const { rendered } = stubTurnstile();
         const user = userEvent.setup();
-        await renderRegister();
+        renderRegister();
         await waitFor(() => expect(rendered).toHaveLength(1));
         expect(screen.getByTestId('turnstile-field').parentElement!.className).toBe('absolute');
 
@@ -259,7 +255,7 @@ describe('with a site key set', () => {
         signUpWithPassword.mockResolvedValue({ needsEmailConfirmation: true });
         const { rendered } = stubTurnstile();
         const user = userEvent.setup();
-        await renderRegister();
+        renderRegister();
         await waitFor(() => expect(rendered).toHaveLength(1));
         act(() => rendered[0]!['before-interactive-callback']!());
 
