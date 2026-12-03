@@ -25,7 +25,7 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 
 1. At `/library`, check for **No scores yet**. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>` and the rendered page. Return to the library, reload and find the uploaded score by title.
 2. As `qa-new`, choose **Find a score**. At `/search`, fill **Search scores by composer or piece** with `Satie`. Wait for matching works or a clear search error. Record a result title or the exact error message.
-3. When results are available, open a matching work and inspect its list of PDF files. Select a downloadable edition and click **Add to my library**. Wait for the imported score to open, then return to `/library`, reload and check that the imported title is listed.
+3. When results are available, open a matching work with a downloadable PDF. Read the selected edition. If the work offers **Choose a different edition**, expand it to inspect the file list. With a downloadable edition selected, click **Add to my library**. Wait for the imported score to open, then return to `/library`, reload and check that the imported title is listed.
 
 For catalog sync, run the local preflight below and check for a 2xx status.
 

@@ -26,7 +26,7 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 1. Set `CLEFFY_QA_EVIDENCE_DIR` to the sign-in scenario folder and run `node scripts/qa/drive-example.mjs`. It logs in as `qa-new@cleffy.test`, waits for `/library` and checks **Account menu (qa-new@cleffy.test)** and **No scores yet**.
 2. In a signed-out context visit `/register`. Check the **Create account** form for the email, password and confirmation fields.
 3. Sign in as `qa-lapsed@cleffy.test`, open the account menu and choose **Account**. At `/account`, read the displayed email and verify the current plan is **Free**.
-4. On the disposable lane only, sign in as `qa-new`, open `/account` and click **Delete account…**. In **Delete your account?**, type `DELETE` in **Type DELETE to confirm**, fill **Your password** and click **Delete my account**. Wait for `/account-deleted` and **Your account is deleted**. In a fresh signed-out context, try the same credentials at `/login` and check for the sign-in error.
+4. On the disposable lane only, sign in as `qa-new`, open `/account` and click **Delete account…**. In **Delete your account?**, type `DELETE` in **Type DELETE to confirm**, fill **Your password** and click **Delete my account**. Wait for `/account-deleted` and **Your account is deleted**. In a fresh signed-out context, try the same credentials at `/login`. Verify the browser stays on `/login` and the form shows **Email or password is incorrect.**
 
 For the three mail functions, run this local probe from the QA lane. Check that each printed status is 2xx.
 

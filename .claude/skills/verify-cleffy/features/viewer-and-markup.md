@@ -20,7 +20,7 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 
 ### Playwright steps
 
-1. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>` and check the rendered first page for **Test Score - Page 1**. The pager reads **p. 1 / 4**. Open the button whose name starts with **Page layout**. Check that the menu offers **Single page** and **Two pages**, then press Escape.
+1. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>` and the first page to finish painting (`await page.waitForFunction(() => performance.getEntriesByName('cleffy:pdf-page1-painted').length > 0)`). Read **Test Score - Page 1** on the canvas in the settled screenshot. The pager reads **p. 1 / 4**. Open the button whose name starts with **Page layout**. Check that the menu offers **Single page** and **Two pages**, then press Escape.
 2. Open **Notes**, fill **New note** with a phrase unique to this run, and click **Save**. Wait for the phrase to appear as a journal entry. Reload the viewer, reopen **Notes**, and check for that exact entry in **Practice notes**. Press Escape.
 3. Open **Export**. Start listening for a download before choosing the PDF, so the click cannot race the listener.
 
