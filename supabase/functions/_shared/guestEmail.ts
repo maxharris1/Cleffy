@@ -194,7 +194,6 @@ export const GUEST_EMAIL_ERRORS = {
     codeExpired: { error: 'That code has expired. Send a new one.', code: 'code_expired' },
     codeLocked: { error: 'Too many wrong codes. Send a new one.', code: 'code_locked' },
     attachFailed: { error: 'We couldn’t save your email. Try again.', code: 'attach_failed' },
-    /** A guest without a passing age gate (an editor-link guest) confirms 16+ before the account. */
     ageCheckRequired: { error: 'Confirm you’re 16 or older, then try again.', code: 'age_check_required' },
     belowConsentAge: { error: 'Sorry, you can’t create a Cleffy account.', code: 'below_consent_age' },
     /**
