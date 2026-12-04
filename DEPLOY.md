@@ -1448,7 +1448,7 @@ batch, pause `imslp-sync` as described in Recovery R4.
 Before a release, confirm CI is green, including
 `npm audit --omit=dev --audit-level=high` and the local `db-proofs` job
 ([SQL proof guide](tests/sql/README.md)). For changes to legal terms, consult
-[LEGAL_REVIEW.md](docs/LEGAL_REVIEW.md). After the merge, verify the Supabase
+[the legal review](docs/LEGAL_REVIEW.md). After the merge, verify the Supabase
 deployment check and compare `list_migrations` with the repository's
 migration files. Run the smoke checks in §6.
 
