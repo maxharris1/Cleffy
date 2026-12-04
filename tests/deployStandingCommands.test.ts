@@ -15,7 +15,8 @@ const between = (text: string, start: string, end: string): string => {
     return stop < 0 ? rest : rest.slice(0, stop);
 };
 
-const fences = (text: string): string[] => [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1]);
+const fences = (text: string): string[] =>
+    [...text.matchAll(/```bash\n([\s\S]*?)```/g)].flatMap((match) => (match[1] === undefined ? [] : [match[1]]));
 
 const runBash = (script: string, cwd: string) => spawnSync('bash', ['-c', script], { cwd, encoding: 'utf8' });
 
