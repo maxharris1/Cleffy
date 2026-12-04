@@ -217,9 +217,8 @@ It is turned back on in step 19, after the smoke tests pass.
   billing period" (that is what `/cancel` does too).
 - **Stripe webhook events, both endpoints.** Subscribe `we_1U9V8T4eZ6RX0W0glk3BZIOi`
   (live) and `we_1U9fnx9EqxUjgZtnXnAvtJH3` (sandbox) to all nine events in
-  _Stripe webhook events_ below, and to `charge.refunded`. The status table
-  records five (unverified since 2026-11-11). The code handles all of them;
-  subscribing them is a Stripe dashboard step for Max.
+  _Stripe webhook events_ below, and to `charge.refunded`. The code handles all
+  of them; subscribing them is a Stripe dashboard step for Max.
 - **DNS for cleffy.io mail.** Check SPF, DKIM and DMARC for the sending domains
   (`cleffy.io` for `noreply@`, and `send.cleffy.io` for support forwards). Look
   them up with `dig TXT`. In Resend, every domain must show **Verified**. Never
@@ -3564,8 +3563,7 @@ curl -sS -X POST … -H 'Origin: https://example.com' …
 # -> 400 {"error":"Unrecognised origin","code":"unknown_origin"}
 ```
 
-Note that a `curl` with no `Origin` header now gets `400 unknown_origin` — the
-smoke test in §6 predates this and needs the header added.
+Note that a `curl` with no `Origin` header gets `400 unknown_origin`.
 
 The Personal subscription bought in the sandbox on 2026-08-28
 (`sub_1U9SxH9EqxUjgZtnJvCo0viW`, in production's database) keeps entitling until
