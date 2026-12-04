@@ -140,7 +140,7 @@ select
   (select count(*) from public.managed_students m join auth.users u on u.id = m.student_user_id
     where m.archived_at < now() - interval '12 months' and u.raw_app_meta_data ->> 'user_type' = 'student') as archived_students,
   (select count(*) from auth.users u where u.is_anonymous
-    and public.retention_guest_last_active(u.id) < now() - interval '90 days') as stale_guests,
+    and public.retention_guest_last_active(u.id) < now() - public.retention_guest_idle_window(u.id, interval '90 days')) as stale_guests,
   (select count(*) from public.edge_rate_buckets where reset_at < now() - interval '1 day')
   + (select count(*) from public.edge_login_attempts
      where greatest(last_attempt_at, coalesce(locked_until, last_attempt_at), coalesce(window_ends_at, last_attempt_at))
@@ -156,7 +156,9 @@ select
                             and n.created_at >= now() - interval '12 months'))) as content_strikes;
 ```
 
-`content_strikes` is what `retention_purge_content_strikes()` would delete.
+`stale_guests` is what `retention_purge_stale_guests()` would delete. The count
+calls `retention_guest_idle_window` for each guest. `content_strikes` is what
+`retention_purge_content_strikes()` would delete.
 Then resume only the jobs whose count was read and expected:
 
 ```sql
