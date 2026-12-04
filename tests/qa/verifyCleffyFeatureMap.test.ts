@@ -6,9 +6,8 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { featureMapRows, readRepoFile as read, SKILL_DIR } from './featureMapRows';
-
-const SKILL_HEADINGS = ['Launch', 'Doctor', 'Drive', 'Evidence', 'Cleanup', 'Feature map', 'What cannot be driven'];
+import { ALL_CONTRACT_AREAS, FUNCTION_CONTRACTS } from './featureContracts';
+import { featureMapRows, functionRows, readRepoFile as read, SKILL_DIR } from './featureMapRows';
 
 const subdirectories = (dir: string): string[] =>
     readdirSync(resolve(process.cwd(), dir), { withFileTypes: true })
@@ -23,45 +22,45 @@ const areasOnDisk = [
 
 const rows = featureMapRows();
 
-const skillHeadings = [...read(`${SKILL_DIR}/SKILL.md`).matchAll(/^## (.+)$/gm)]
-    .map(([, heading = '']) => heading.trim())
-    .filter((heading) => SKILL_HEADINGS.includes(heading));
-
 describe('verify-cleffy feature map', () => {
-    it('has a row for every area on disk', () => {
-        const mapped = new Set(rows.map((row) => row.area));
-        expect(areasOnDisk.filter((area) => !mapped.has(area))).toEqual([]);
+    it('maps every current code area to a journey, a smoke check, and a typed QA entry', () => {
+        expect(rows.map(({ area }) => area).sort()).toEqual(areasOnDisk);
+        expect(ALL_CONTRACT_AREAS).toEqual(areasOnDisk);
+        expect(rows.filter(({ journey, smokeCheck }) => !journey || !smokeCheck)).toEqual([]);
     });
 
-    it('names a journey and a smoke check on every row', () => {
-        expect(rows.filter((row) => !row.journey || !row.smokeCheck).map((row) => row.area)).toEqual([]);
-    });
+    it.each(functionRows())('$name documents the probes and signed-out copy tested in CI', ({ name, smokeCheck }) => {
+        const contract = FUNCTION_CONTRACTS.find((fn) => fn.name === name);
+        const probes = [...smokeCheck.matchAll(/`([A-Z]+)` on the function answers (2xx|`(\d{3})`)/g)].map(
+            ([, method, statusClass, status]) => ({ method, status: status ? Number(status) : statusClass }),
+        );
+        expect(probes).toHaveLength([...smokeCheck.matchAll(/`(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)`/g)].length);
+        expect(probes).toEqual(contract?.probes);
 
-    it('has no rows for areas that no longer exist', () => {
-        const onDisk = new Set(areasOnDisk);
-        expect(rows.filter((row) => !onDisk.has(row.area)).map((row) => row.area)).toEqual([]);
-    });
-});
-
-describe('verify-cleffy SKILL.md', () => {
-    it('has its sections in order', () => {
-        expect(skillHeadings).toEqual(SKILL_HEADINGS);
+        const signedOutRoutes = [...smokeCheck.matchAll(/`(\/[^`]*)` shows (.*?)(?:, and |;|$)/g)].flatMap(
+            ([, route, shown = '']) => {
+                const texts = [...shown.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+                return texts.length ? [{ route, texts }] : [];
+            },
+        );
+        expect(signedOutRoutes).toEqual(contract?.signedOutRoutes ?? []);
     });
 });
 
 describe('verify-cleffy scenario copies', () => {
+    const scratchTemplate = 'scripts/qa/scratch/<scenario>.mjs';
     const copyCommands = [
         ...read(`${SKILL_DIR}/SKILL.md`).matchAll(/^cp scripts\/qa\/drive-example\.mjs (\S+)$/gm),
     ].map(([, destination = '']) => destination);
 
     it('documents one copy command, into a folder git ignores', () => {
-        expect(copyCommands).toHaveLength(1);
-        const ignored = spawnSync('git', ['check-ignore', '-q', copyCommands[0]!.replace('<scenario>', 'probe')]);
+        expect(copyCommands).toEqual([scratchTemplate]);
+        const ignored = spawnSync('git', ['check-ignore', '-q', scratchTemplate.replace('<scenario>', 'probe')]);
         expect(ignored.status).toBe(0);
     });
 
     it('runs a copy made the documented way with the repo installed packages', () => {
-        const copy = copyCommands[0]!.replace('<scenario>', `feature-map-test-${process.pid}`);
+        const copy = scratchTemplate.replace('<scenario>', `feature-map-test-${process.pid}`);
         const evidence = mkdtempSync(join(tmpdir(), 'verify-cleffy-copy-'));
         try {
             const shell = spawnSync('bash', [

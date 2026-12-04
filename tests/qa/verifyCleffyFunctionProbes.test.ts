@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 
-import { functionRows } from './featureMapRows';
+import { FUNCTION_CONTRACTS } from './featureContracts';
 
 vi.mock('npm:@supabase/supabase-js@2', () => import('@supabase/supabase-js'));
 vi.mock('npm:stripe@18', () => ({ default: class {} }));
@@ -25,30 +25,12 @@ const loadHandler = async (name: string): Promise<Handler> => {
     return served;
 };
 
-const CLAIM = /`([A-Z]+)` on the function answers (2xx|`(\d{3})`)/g;
-const METHOD = /`(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)`/g;
-
-const probes = functionRows().map((row) => ({
-    name: row.name,
-    claims: [...row.smokeCheck.matchAll(CLAIM)].map(([, method = '', range = '', status]) => ({
-        method,
-        status: status ? Number(status) : range,
-    })),
-    methodsNamed: [...row.smokeCheck.matchAll(METHOD)].length,
-}));
-
-describe('verify-cleffy feature map function probes', () => {
-    it('states every HTTP method it names as a "`METHOD` on the function answers <status>" claim', () => {
-        expect(probes.filter((probe) => probe.methodsNamed !== probe.claims.length).map((probe) => probe.name)).toEqual(
-            [],
-        );
-    });
-
-    it.each(probes.filter((probe) => probe.claims.length > 0))(
-        '$name answers as its row says on a lane',
-        async ({ name, claims }) => {
+describe('QA Edge Function probes', () => {
+    it.each(FUNCTION_CONTRACTS.filter((fn) => fn.probes.length > 0))(
+        '$name answers its lane probes',
+        async ({ name, probes }) => {
             const handler = await loadHandler(name);
-            for (const { method, status } of claims) {
+            for (const { method, status } of probes) {
                 const response = await handler(new Request(`http://127.0.0.1:54321/functions/v1/${name}`, { method }));
                 const statusClass = status === '2xx' ? Math.floor(response.status / 100) * 100 : response.status;
                 expect(statusClass, `${method} ${name}`).toBe(status === '2xx' ? 200 : status);

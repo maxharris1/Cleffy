@@ -19,6 +19,7 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
 });
 
 describe('ScoreThumb', () => {

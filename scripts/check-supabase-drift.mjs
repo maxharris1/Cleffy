@@ -158,7 +158,8 @@ const failures =
 
 if (failures > 0) {
     console.error(`\n${failures} discrepancie(s) between this branch and ${ref}.`);
-    console.error('See docs/BRANCH_PROTECTION.md — "When the drift check fails".');
+    console.error('Recover missing migrations or functions from the project and commit their source.');
+    console.error('For out-of-order migrations, compare the pending versions with the applied history.');
     process.exit(1);
 }
 console.log('\nclean: this branch and the live project agree.');

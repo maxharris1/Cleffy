@@ -3189,29 +3189,23 @@ to refund (comment at the end of `20261007120300`).
     tables above are recreatable by no migration on `main` until PR #52 merges
     (R2). Neither blocks this push.
 
-2. **Prove the set on the `dev` branch first.** Push `dev` (unpause the branch
-   first, §5), then run, against `qdbnlrgylelelvwbkvnm` only, each rolled-back
-   proof: `tests/sql/column_integrity.sql`, `tests/sql/cross_branch_integration.sql`
-   and `supabase/sql-tests/sharing_access_control.sql` (how: `tests/sql/README.md`).
-   All three must report no failures except the sharing file's realtime checks
-   80–82, 85 and 87, which need today's `realtime.messages` partition and fail
-   on an idle project. (Run on 2026-10-08 before merge, as one rolled-back
-   transaction per file with every 20261007 migration applied first: 113/113,
-   37/37 and 89/94 with exactly those five.)
-   QA round 3 adds four proofs, run the same way once the 20261010 migrations
-   are on the branch (or inside the transaction, README _Testing a migration
-   before it is applied_): `tests/sql/guest_email_verification.sql`,
+2. **Verify the SQL proofs in CI before testing the dev app.** The
+   `db-proofs` job runs each proof on the runner's local Supabase stack.
+   See the [SQL proof guide](tests/sql/README.md) for the runner and result formats.
+   On 2026-10-08 the column integrity, cross-branch integration, and sharing
+   proofs reported 113/113, 37/37, and 89/94. The five failed realtime checks
+   (80–82, 85, and 87) needed that day's `realtime.messages` partition.
+   The four QA round 3 proofs cover the 20261010 migrations. They are
+   `tests/sql/guest_email_verification.sql`,
    `tests/sql/student_access_revocation.sql`,
    `tests/sql/annotation_payload_shape.sql` and
    `tests/sql/qa3_cross_branch.sql`. On 2026-10-10 every file passed on a
    local Postgres 16 with all 55 migrations replayed (catalogs included) and
    GoTrue's `supabase_auth_admin` role present: 53/53, 44/44, 57/57 and 12/12,
-   and the earlier files 113/113, 37/37, 35/35, 26/26 and 94/94. Not yet run
-   on the dev branch.
-   QA round 4 adds `tests/sql/archived_student_password.sql` and
-   `tests/sql/edge_rate_limit_refund.sql`, run the same way once
-   `20261011120100` / `…101` are on the branch. On 2026-10-11 the integrated
-   set (`qa4-integrate`, 57 migrations replayed with catalogs, local
+   and the earlier files 113/113, 37/37, 35/35, 26/26 and 94/94.
+   QA round 4 added `tests/sql/archived_student_password.sql` and
+   `tests/sql/edge_rate_limit_refund.sql` for the 20261011 migrations.
+   On 2026-10-11 the integrated set (`qa4-integrate`, 57 migrations replayed with catalogs, local
    Postgres 16) passed every file: 13/13 and 10/10 for the new two, and
    57/57, 35/35, 113/113, 37/37, 53/53, 12/12, 26/26, 44/44 and 94/94 for
    the rest. Then, on dev, archive a code student and sign in as them with
@@ -3928,10 +3922,8 @@ block at the bottom of that file is load-bearing: without it the branch would
 inherit `auth.site_url = http://localhost:5173` and every auth redirect on
 dev.cleffy.io would land on localhost.
 
-Seeding is **off** for the branch. `seed.sql` creates `teacher@cleffy.local`
-and `student@cleffy.local` with the password `cleffy-local-test`, which is
-written down in `.cursor/README.md` — fine on a local stack, not on an
-internet-facing host. Sign up a real account on dev.cleffy.io instead.
+Seeding is **off** for the branch. `seed.sql` creates local test accounts
+with a shared password. Sign up a real account on dev.cleffy.io.
 
 Because the branch is unseeded, the `scores` bucket can no longer come from
 `seed.sql`; it is declared in `[storage.buckets.scores]` in `config.toml`, which
@@ -4443,7 +4435,7 @@ is the tool. Pass the ref to `link` only, never to `db reset` or `db push`
 
 Note `db reset --linked` **does** clear `auth.users`, but does **not** touch
 storage. Pass `--no-seed` against any hosted environment: `seed.sql` creates
-accounts whose password is documented in `.cursor/README.md`.
+local test accounts with a shared password.
 
 ### Why `core_table_grants` exists
 
@@ -4585,10 +4577,8 @@ uses to record every migration, and that path demonstrably writes `statements`.
 The history is one row short between the two commands, which is harmless because
 nothing replays in between — but do not stop halfway.
 
-Note `migration repair` needs a **direct Postgres connection and the project
-password**, not the Management API. From this sandbox that is possible (see
-`.claude/skills/supabase-ops/SKILL.md`, _Applying migrations_); it is not a
-reason to reach for Option B.
+`migration repair` requires a **direct Postgres connection and the project
+password**.
 
 **Option B, fallback — write the row by hand.** Use this only if the CLI cannot
 reach the database, or if Option A is observed to leave `statements` NULL.

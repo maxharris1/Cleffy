@@ -7,7 +7,10 @@ import { anonymousName } from '@/features/share/anonymousAnimals';
 import { presenceLabel } from '@/lib/presenceName';
 import type { PresencePeer } from '@/sync/wire';
 
-afterEach(cleanup);
+afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+});
 
 const peer = (userId: string, name: string, page = 0): PresencePeer => ({
     userId,

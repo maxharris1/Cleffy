@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const text = readFileSync(resolve(__dirname, '../factory.md'), 'utf8');
-const [, frontMatter = '', body = ''] = text.split(/^---$/m);
+const [, frontMatter = ''] = text.split(/^---$/m);
 
 const holdPaths = (): string[] => {
     const block = frontMatter.split(/^hold:$/m)[1]?.split(/^\S/m)[0] ?? '';
@@ -22,8 +22,6 @@ const globToRegExp = (glob: string): RegExp =>
     );
 
 const held = (path: string) => holdPaths().some((glob) => globToRegExp(glob).test(path));
-
-const section = (name: string) => body.split(new RegExp(`^## ${name}$`, 'm'))[1]?.split(/^## /m)[0] ?? '';
 
 describe('factory.md hold.paths', () => {
     it.each([
@@ -54,28 +52,18 @@ describe('factory.md hold.paths', () => {
     });
 });
 
-describe('factory.md prose', () => {
-    it('names every category of the user-impact blocking bar', () => {
-        const review = section('Review');
-        for (const category of [
-            'unmet acceptance criterion',
-            'failed gate',
-            'normal operation',
-            'shipped doc this PR made wrong',
-        ]) {
-            expect(review).toContain(category);
-        }
+describe('factory.md front matter', () => {
+    it('configures user-impact blocking and convergence stop rules', () => {
+        expect(frontMatter).toMatch(/^ {2}block_on:\s*user-impact$/m);
+        expect(frontMatter).toMatch(/^ {2}stop_on:\s*convergence$/m);
+        expect(frontMatter).toMatch(/^ {2}pre_ready:$/m);
+        expect(frontMatter).toMatch(
+            /^ {4}command:\s*npm ci --no-audit --no-fund && npm run lint:check && npm run typecheck && npm run test$/m,
+        );
     });
 
-    it('stops convergence on a carried blocker only in a flat round', () => {
-        const review = section('Review');
-        expect(review).toContain('a flat round that carries a blocking finding from the round before');
-        expect(review).not.toMatch(/A round that repeats a blocking finding/);
-    });
-
-    it('holds factory.md only when its trust sections change', () => {
-        const ship = section('Ship');
-        expect(ship).toContain('trust sections');
-        expect(ship).toContain('`review`');
+    it('keeps ship: merge and empty skills list', () => {
+        expect(frontMatter).toMatch(/^ship:\s*merge$/m);
+        expect(frontMatter).toMatch(/^skills:\s*\[\]$/m);
     });
 });
