@@ -6,7 +6,7 @@ Check how visitors reach the library, how musicians return to a score, and wheth
 
 - `src/app` handles routing, route guards, the error boundary and background sync.
 - `src/assets` supplies fonts used across the app.
-- `src/features` groups the feature folders. Drive the most specific [feature-map row](../feature-map.md) for **each** changed feature folder as well as the journey the PR describes.
+- `src/features` groups the feature folders. Drive the most specific [feature-map row](./README.md) for **each** changed feature folder as well as the journey the PR describes.
 - `src/lib` supplies shared helpers for the Supabase client, uploads, the service worker, motion and media queries.
 - `src/state` holds library and viewer state across navigation.
 - `src/sync` saves ink and annotations, queues offline changes and caches PDFs.
