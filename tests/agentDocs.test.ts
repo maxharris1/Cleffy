@@ -53,6 +53,14 @@ const dbProofsJob = (): string => {
     return match ? `${JOB_INDENT}db-proofs:\n${match[1]}` : '';
 };
 
+const startsLocalStack = (job: string): boolean =>
+    job.split('\n').some((line) => {
+        const trimmed = line.trim();
+        const commentAt = trimmed.search(/(?:^|\s)#/);
+        const code = (commentAt >= 0 ? trimmed.slice(0, commentAt) : trimmed).trim();
+        return /^supabase start(?:\s|$)/.test(code);
+    });
+
 describe('agent docs', () => {
     it('keeps the package scripts the agent commands name', () => {
         const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
@@ -74,8 +82,23 @@ describe('agent docs', () => {
 
     it('starts a local stack in the db-proofs job and keeps the hosted ref out of that job', () => {
         const job = dbProofsJob();
+        const commentOnly = [
+            "    # holds one of the stack's ports when `supabase start` publishes it.",
+            '    run: true',
+        ].join('\n');
+        const shellComment = ['    run: |', '        # supabase start', '        true'].join('\n');
+        const stepName = ['    - name: supabase start', '    - run: true'].join('\n');
+        const echoed = ['    run: |', '        echo supabase start'].join('\n');
+        const blockCommand = ['    - run: |', '        supabase start -x studio'].join('\n');
         expect(job.startsWith(`${JOB_INDENT}db-proofs:`)).toBe(true);
-        expect(job).toContain('supabase start');
+        expect(startsLocalStack(commentOnly)).toBe(false);
+        expect(startsLocalStack(shellComment)).toBe(false);
+        expect(startsLocalStack(stepName)).toBe(false);
+        expect(startsLocalStack(echoed)).toBe(false);
+        expect(startsLocalStack(blockCommand)).toBe(true);
+        expect(startsLocalStack('supabase start # local only')).toBe(true);
+        expect(startsLocalStack(job)).toBe(true);
+        expect(startsLocalStack(job.replace(/^\s*supabase start\b.*$/m, 'true'))).toBe(false);
         expect(job).not.toContain('jibgwgosihadbjgxdsfe');
     });
 
