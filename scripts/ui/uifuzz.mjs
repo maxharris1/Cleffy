@@ -1,4 +1,4 @@
-// Responsive-layout check helper for agents and humans. See .claude/skills/ui-check/SKILL.md.
+// Responsive layout checks.
 //
 //   import { open, login, audit, shot, close } from '/abs/path/to/scripts/ui/uifuzz.mjs';
 //   const { page, consoleErrors } = await open('iphone-se');
