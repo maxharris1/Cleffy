@@ -17,8 +17,7 @@ Supabase project `qdbnlrgylelelvwbkvnm` serves dev.cleffy.io. The live flip
 finished on 2026-11-11. cleffy.io sells on the live Stripe account, and
 dev.cleffy.io sells on the sandbox.
 
-The go-live sitting and the launch-fix checklist record a finished release.
-Use the standing sections for a step that is still live.
+Use the standing sections below for deployment and recovery.
 
 - [The live flip](#0-the-live-flip--cleffyio-on-the-real-stripe-account) and [STRIPE_MODES](#stripe_modes) cover the live account, origins, and `STRIPE_MODES`.
 - [Stripe Customer portal](#1-stripe-customer-portal--configured-in-both-modes) covers the Customer portal.
@@ -495,6 +494,13 @@ Anything else is acknowledged and ignored. To redeliver one event:
 `stripe events resend <evt_…> --webhook-endpoint we_1U9V8T4eZ6RX0W0glk3BZIOi --live`.
 Use the sandbox endpoint id for a sandbox event.
 
+To check event ordering, use a test subscription on dev. Toggle cancel at
+period end on, then off. In the Stripe sandbox, resend the older
+`customer.subscription.updated` event. The subscription row must retain the
+newer state (`cancel_at_period_end = false`) and the event must be applied
+without a 500. The webhook reads the current subscription from Stripe before
+applying an update.
+
 ## Refunds — a manual step
 
 The Refund Policy (`/refunds`, `src/features/legal/refundPolicy.ts`) promises a
@@ -732,636 +738,6 @@ STRIPE_SECRET_KEY=sk_live_… node --experimental-strip-types scripts/stripe/con
 `stripe-checkout` sends `automatic_tax` and a `currency`. Stripe refuses the
 session until Stripe Tax is on and every price has a `tax_behavior` and
 EUR/GBP `currency_options`.
-
----
-
-## Release checklist — launch fixes (20261007\*)
-
-> **Superseded for the fresh-production path.** The 2026-10 go-live wiped
-> production and is finished. This checklist assumed pending migrations pushed
-> onto production's existing data. Its reference detail still holds: the
-> per-migration order constraints, the QA-round smoke steps, and the
-> bundle/function race at the merge. Its data-preserving steps do not apply:
-> step 1's history repairs and the rehearsal against production's data.
-
-One ordered list for the integrated `fix/*` branches (integrity, sharing, sync,
-billing, library, security, compliance, scope-imslp), the pre-launch QA
-round on top of them (`qa/sync`, `qa/billing`, `qa/sharing`, `qa/polish`,
-integrated on `qa-integrate`) and QA round 3 (`qa3/sync`, `qa3/realtime`,
-`qa3/shell-auth`, `qa3/roster-data`, `qa3/perf`, `qa3/imslp`, integrated on
-`qa3-integrate`) shipping on one `dev` → `main` merge. Steps are in the order
-to do them; each says what breaks if it is skipped or reordered. Reference
-detail stays in the sections it links to.
-
-**What ships.** Twenty migrations, applied in filename order by the Supabase
-GitHub integration on the merge (migrations before functions):
-
-| Migration                                                | Branch           | Order constraint                                                                                                                                                                                                                                                                                                                                       |
-| -------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `20261007120000_sharing_access_control`                  | sharing          | Before the bundle: the new Share dialog, member roles, revoke-with-removal and Leave call its RPCs. Old bundles are unaffected (links still default to the role they send).                                                                                                                                                                            |
-| `20261007120100_column_integrity`                        | integrity        | Any order. Holds only for client roles; service role, definer functions and FK actions pass.                                                                                                                                                                                                                                                           |
-| `20261007120101_realtime_db_topic`                       | integrity        | Either order is safe but not seamless — step 9.                                                                                                                                                                                                                                                                                                        |
-| `20261007120200_patch_annotations_batch_returns_ids`     | sync             | Any order: the client treats the old void answer as "applied".                                                                                                                                                                                                                                                                                         |
-| `20261007120300_billing_correctness`                     | billing          | Any order: the export claim falls back to `consume_pdf_export` until it exists. Backfills `archived_reason` (production holds 0 archived scores) and restores already-entitled owners.                                                                                                                                                                 |
-| `20261007120400_library_pagination`                      | library          | Before the bundle for search / tag / A–Z paging; without it only the plain recent list pages (REST fallback).                                                                                                                                                                                                                                          |
-| `20261007120401_document_storage_cleanup`                | library          | **Before the bundle**: the new delete removes the row first and purges Storage through these tombstone policies; without them the purge is refused and the bytes are orphaned.                                                                                                                                                                         |
-| `20261007120500_function_search_path_and_execute_grants` | security         | Any order. Restates `guard_score_analyses_client_write` with the 120100 body (role-keyed) — do not "restore" the 20260803 body, it breaks account deletion.                                                                                                                                                                                            |
-| `20261007120501_student_login_throttle`                  | security         | **Before** `student-login` / `student-claim` / `student-provision`: the limiter fails closed (§9).                                                                                                                                                                                                                                                     |
-| `20261007120600_account_deletion`                        | compliance       | **Before** `delete-account`, with the updated `stripe-webhook` (§2, _Account deletion_).                                                                                                                                                                                                                                                               |
-| `20261007120700_document_provenance`                     | scope-imslp      | **Before** `imslp-download` / `imslp-work`: imports fail at the provenance write without it (and are refunded).                                                                                                                                                                                                                                        |
-| `20261009120100_pdf_export_claim_ids`                    | qa/billing       | Any order: without it the client repeats the claim without its id (PGRST202 fallback), so a lost answer or a dismissed share sheet can count an export twice, as before.                                                                                                                                                                               |
-| `20261009120101_entitlements_cancel_at_period_end`       | qa/billing       | Any order: a missing `cancel_at_period_end` reads as false ("Renews" for a cancelled plan, as before).                                                                                                                                                                                                                                                 |
-| `20261009120200_share_link_errors_and_peek`              | qa/sharing       | Any order: the client still reads the old P0002 refusal; without `peek_share_link` it carries on as before (redeem refuses a dead link, but leaves an orphan guest).                                                                                                                                                                                   |
-| `20261010120200_guest_email_verification`                | qa3/shell-auth   | **Before** `guest-email-start` / `guest-email-confirm` (start answers `503 email_unavailable` without it), and they before the bundle. Until it is applied a guest can attach any address through `PUT /auth/v1/user` (QA round 3 below).                                                                                                              |
-| `20261010120300_student_access_revocation`               | qa3/roster-data  | **Before** `student-provision`: a reset calls its `end_student_sessions()` and, without it, fails with a 502 after scrambling the password. Before the bundle too, or a student's refused change is retried, not rolled back. Old bundles are unaffected.                                                                                              |
-| `20261010120301_annotation_payload_shape`                | qa3/roster-data  | **With the bundle**: the new client keeps text notes and imported marks inside the checked bounds; an old bundle's over-long note or far-off-page imported mark is refused (`23514`) and rolled back to server truth. VALIDATE fails the migration if a stored row breaks the rules (production's and dev's rows were checked read-only and all pass). |
-| `20261010120302_library_hides_revoked_student_scores`    | qa3/roster-data  | After `20261010120300` (it calls `student_access_revoked()`); any order against the bundle.                                                                                                                                                                                                                                                            |
-| `20261011120100_archived_student_password_check`         | qa4/roster-shell | Any order: until it is in, `student-login`'s call to `archived_student_password_matches()` fails, which it reads as "no", so an archived student gets the generic refusal as before.                                                                                                                                                                   |
-| `20261011120101_refund_edge_rate_limit`                  | qa4/roster-shell | Any order: until it is in, `guest-email-start`'s refund fails (logged) and an unsent code keeps its mailbox and project counts, as before.                                                                                                                                                                                                             |
-
-Functions changed: `delete-account`, `guest-email-start` and
-`guest-email-confirm` (new), `imslp-download`, `imslp-work`, `imslp-sync`,
-`imslp-search`, `stripe-webhook`, `stripe-checkout`, `stripe-portal`,
-`student-login`, `student-claim`, `student-provision`, `resend-inbound`,
-`analyze-annotations`, and `_shared/` (so redeploy every function that imports
-it — the merge deploys all of them).
-
-**QA round (20261009\*).** What each function change needs:
-
-- `stripe-checkout` refuses a second subscription in the same mode
-  (`409 already_subscribed`); plan changes then go through the Customer portal
-  only. Check Switch plans in **both** modes' portal first (§1, _Checkout
-  depends on it_; step 2) — the sandbox one has never been verified.
-- `stripe-webhook` / `stripe-checkout` (`_shared/stripeEvents.ts`): a
-  `cancel_at` inside the period now reads as cancelling. Rows already scheduled
-  that way pick it up on their next subscription event.
-- `delete-account` (`_shared/accountDeletion.ts`) now deletes share-link
-  guests (no password, no Stripe call) instead of refusing them with
-  `403 anonymous_session`. The new bundle's "Delete my guest profile" and the
-  join page's dead-link cleanup need it; until it is deployed they get that
-  403 and delete nothing.
-- `imslp-search` (`_shared/search.ts`, `searchFacetData.ts`, `popularWorks.ts`)
-  and `imslp-sync` (`_shared/categorySync.ts`): ranking and the Piano chip's
-  keyboard categories — step 16.
-- The bundle also emits a same-origin `/supabase-preconnect.js` (CSP
-  `script-src 'self'`); it is in `dist/` and needs nothing else.
-
-**QA round 3 — shell and auth (`qa3/shell-auth`, 20261010120200).**
-
-- **Guest "add your email" is now verified** (two new functions,
-  `guest-email-start` and `guest-email-confirm`, declared in `config.toml`
-  with `verify_jwt = true`, plus migration
-  `20261010120200_guest_email_verification`). The banner used to call
-  `updateUser` with the address from the browser, and with
-  `mailer_autoconfirm` on (both projects) GoTrue confirmed it on the spot with
-  no mail sent: a guest could attach anybody's address, the real owner then
-  got "an account with this email already exists", and a reset to that
-  address would hand over the guest's account. Now `guest-email-start` mails
-  a six-digit code (Resend, 15 minutes, HMAC'd at rest) and
-  `guest-email-confirm` checks it — 5 tries — before attaching the email
-  (confirmed) and a password with the admin API, which keeps the guest's user
-  id. That admin call also deletes all the user's sessions, the guest's
-  own included (GoTrue logs a user out everywhere when an admin sets the
-  password), so the banner then signs in with the new email and password —
-  a fresh, registered session for the same id — and says "Saved" only once
-  that works; if it does not, it says the email is saved and links to sign
-  in. An address that already has an account is answered "sign in instead",
-  nothing more (asked again at confirm, for an address registered in the
-  meantime). Limits (edge_rate_buckets): start 5/h per guest, 20/h per IP,
-  per recipient mailbox 3/h and 10/day (an address's `+tag` counts as the
-  same mailbox), and for the whole project 60/h and 300/day, all spent only
-  when a code is actually mailed (reserved just before the send and refunded
-  through `refund_edge_rate_limit`, migration `20261011120101`, when the code
-  could not be stored or the mail failed or is not configured — so a Resend
-  outage or a deploy without `RESEND_API_KEY` uses none of them up; the
-  per-guest and per-IP attempt limits stay spent); confirm 10 per 15 min per
-  guest, 30 per IP.
-  The project ceiling exists because the other limits move with things an
-  attacker rotates for free (IPs, anonymous sign-ins, addresses) while every
-  code goes out on the Resend key and domain that carry password resets and
-  sign-ups: **check it against the Resend plan's daily quota** (past it, start
-  answers `503 email_unavailable` to everyone until the window moves on, and
-  `guest-email-start:global…` is logged). An address is checked against the
-  rule GoTrue itself applies at the attach (badoux/checkmail: ASCII local
-  part, letter-digit-hyphen labels, plus a dot in the domain) before anything
-  is mailed, so `Name <a@b.com>`, quoted or trailing-dot forms and non-ASCII
-  addresses are refused up front instead of mailed a code that can never
-  attach; confirm withdraws the code if GoTrue still refuses one
-  (`validation_failed` → `422 invalid_email`). Flow and reasons:
-  `supabase/functions/_shared/guestEmail.ts`.
-- **The old path is closed on the server, not just in the app.** Removing the
-  `updateUser({ email })` call from the banner does not stop a guest making
-  it: GoTrue's `PUT /auth/v1/user` takes it from anyone with their own guest
-  JWT and the public anon key, and with `mailer_autoconfirm` on it confirms
-  an anonymous user's new address in the same request, mailing nobody
-  (GoTrue `api/user.go`, "anonymous users can add an email with automatic
-  confirmation"). The same migration adds `guard_guest_email`, a BEFORE
-  UPDATE trigger on `auth.users`: a guest's row cannot leave anonymity, nor
-  gain or change its email, unless `guest-email-confirm` checked a code for
-  exactly that address in the last 10 minutes. GoTrue gets a 500 and rolls
-  the whole update back. **Until this migration is applied, that endpoint is
-  open on any project with "Confirm email" off** (both, today) — the app
-  change alone does not close B4. Side effects: an anonymous user can no
-  longer be upgraded any other way (dashboard edits of a guest's email
-  included; ask the guest to use the banner), and nothing else is touched —
-  registered accounts, soft deletes and the `student-*` functions never
-  update a guest row.
-    - **Order:** the migration **before** the functions (without it start
-      answers `503 email_unavailable`), the functions **before** the bundle
-      (the new banner gets a 404 from a missing function). Once the
-      migration is in, an old bundle's banner still calls `updateUser` and
-      now gets an error from the trigger — so ship the functions and the
-      bundle right after it; do not hold either back.
-    - **Secrets, on both projects** (they do not inherit, §5):
-      `RESEND_API_KEY` (production has it for `resend-inbound`; **the `dev`
-      branch needs it too**, or the banner says email is unavailable there).
-      Optional: `GUEST_EMAIL_FROM` (default `Cleffy <noreply@cleffy.io>`, the
-      sender auth mail already uses — it must be on a Resend-verified domain,
-      §7), `GUEST_EMAIL_SECRET` (HMAC key for the codes; unset falls back to
-      the service-role key, like `LOGIN_THROTTLE_SECRET`).
-    - **Smoke:** join a score by link as a guest, "Add your email to keep
-      it" with a throwaway address you can read: the code arrives from
-      `noreply@cleffy.io`; a wrong code is refused; the right one says
-      "Saved"; reload, and the banner is gone and a checkout from the
-      pricing dialog reaches Stripe (`stripe-checkout` checks the session:
-      on the old guest one it would answer `session_not_found`); the
-      address signs in with the password
-      on another browser and sees the score. Repeat with an address that has
-      an account: "sign in instead", no mail sent. Then the closed door: as
-      a fresh guest, call `supabase.auth.updateUser({ email: '<another
-throwaway>' })` from the console — it must fail (500), and the guest
-      must still be anonymous with no email. Finally the race: send a code
-      to a throwaway address, register that address in another browser,
-      then enter the code — "sign in instead", not "couldn't save" (GoTrue's
-      admin update has no duplicate check of its own; confirm asks again).
-    - Accounts already upgraded the old way keep working; they have an
-      email and may have no password (the reset flow sets one).
-- **Owner decision, recommended (not changed here): turn on "Confirm email"**
-  on both projects (Authentication → Sign In / Providers → Email;
-  `mailer_autoconfirm: false` via the Management API). It is not only sign-up
-  hygiene. With it off, (1) sign-up has the same hole the guest banner had —
-  anyone can register an address they do not own and block its owner — and
-  (2) GoTrue confirms a guest's `PUT /auth/v1/user` email change instantly;
-  only the `guard_guest_email` trigger above stands between that and B4. With
-  it on, GoTrue mails a confirmation to the new address instead, so the
-  direct endpoint needs the mailbox too (a second, independent lock; the
-  trigger still refuses the confirmation link for a guest, since the app's
-  only upgrade path is the code). The app already handles sign-up
-  confirmation (`RegisterPage` shows "check your email", `/auth/callback`
-  finishes it); what changes is that every new teacher must click a link
-  before using the account, and sign-up then depends on the Resend domain
-  staying verified (§7).
-- Front-end only, nothing to deploy beyond the bundle: a tab left open across
-  a deploy now reloads once when it asks for a chunk that no longer exists
-  (`src/lib/staleChunk.ts`; it used to go blank), and the crash screen no
-  longer needs the router; an expired or used reset link explains itself
-  instead of landing silently on the sign-in page; browser zoom works
-  everywhere except over the score viewer (WCAG 1.4.4); "Two months free"
-  meets AA contrast.
-
-**QA round 3 — roster, sync, realtime, perf, IMSLP (`qa3/*`, 20261010120300–302).**
-
-- **Archiving or resetting a student ends their open sessions** (roster-data:
-  `20261010120300`, `20261010120302`, `student-provision` with
-  `_shared/studentSessions.ts`). `document_role()` — so every policy, storage
-  rule and realtime topic check built on it — and the library RPCs refuse a
-  roster student whose row is archived, or whose access token was issued
-  (`iat`) before `managed_students.access_revoked_at`.
-  `end_student_sessions()` (service role only) stamps that column, deletes
-  the student's sessions and refresh tokens (so nothing can mint a newer
-  token) and sends the membership hint; `student-provision` calls it on
-  reset (a failure stops the reset) and on archive (a failure is logged, the
-  archive stands). **Only the teacher's action revokes.** A first version
-  refused any student token whose session row was gone, and GoTrue deletes
-  every session of an account on a global sign-out (supabase-js's default,
-  which the app uses) and on any admin password change: a student signing
-  out on a school iPad would have had their phone's marks refused and rolled
-  back. Now the student's own sign-out elsewhere leaves their other devices
-  working until those tokens expire, as before this release
-  (`tests/sql/student_access_revocation.sql` proves both). The migration
-  owner must be able to delete from `auth.sessions` /
-  `auth.refresh_tokens`, which hosted Supabase allows. Known limit: a
-  realtime channel the student had already joined stays authorized until
-  the socket's token expires (Realtime authorizes at join); the hint makes
-  the app leave the score, so only a tampered client keeps receiving
-  broadcasts. Nothing changes for accounts that are not roster students —
-  including a guest whose sessions `guest-email-confirm` just ended
-  (`tests/sql/qa3_cross_branch.sql`).
-- **A student signed out by their teacher keeps their unsynced marks** (client).
-  When the server says the sign-in was ended (an archive or a reset), the
-  student app signs out locally and keeps the device's queued changes and
-  mirror, every op stamped with the student's account, instead of the usual
-  sign-out's clear: no other account on the device sends or draws them, and
-  they upload when the same student signs in there again (after a reset with
-  the new code; after an archive once restored). The sign-in page says how
-  many were kept. The sync engine likewise holds, rather than rolls back, a
-  change refused under an ended sign-in, and the open viewer signs out the
-  same way instead of purging the score. Only a student whose account is gone
-  altogether (deleted with their teacher) is cleared as before. This makes
-  the roster's "annotations … all stay" true for marks still on the device.
-- **The server checks mark payloads and colours** (`20261010120301`): CHECK
-  constraints `annotations_payload_shape` and `annotations_color_hex` on every
-  write path (plain writes and both batch RPCs). Ship it with the bundle (table
-  above).
-- **Offline changes belong to the account that queued them** (sync, client
-  only). Production never recorded who queued an offline change or which
-  account cached a score, so for changes still queued on a device when this
-  ships, the first account to open that score online is treated as their
-  author and uploads them under its name — right on a single-user device,
-  possibly wrong on a shared one, and nothing on the device can tell. From
-  this build on every change records its account, and a score's cache
-  changing hands no longer passes old changes to the next account.
-- **Realtime** (client only): channels the server closes are re-joined with
-  backoff, the 15 s pull keeps running meanwhile, and the client slows live
-  ink and presence on rate-limit notices — §10, which also recommends moving
-  the org to **Pro before launch**.
-- **First opens stream** (perf, client only): page 1 of a score not yet on the
-  device renders while the PDF downloads from a signed Storage URL, and the
-  finished file becomes the offline copy. It needs Storage to answer a signed
-  URL with a readable `Content-Length` and Range with `206` — checked in step
-  2; without them the open waits for the whole file as before, and the
-  console says so. Pen-up no longer repaints every mark on the page. An export
-  started while a first open is still streaming downloads the file itself
-  (it is not in the cache yet) and now stores the viewer's role with it, and
-  a stream that finishes after such an export fills in a missing role rather
-  than skipping the row: before, closing the viewer then left an offline copy
-  that opened view-only. (The export still downloads the file a second time
-  meanwhile; waiting for the stream instead is a follow-up.)
-- **IMSLP display** (imslp): search snippets decode doubly escaped entities,
-  and `{{Flat}}` / `{{Sharp}}` / `{{Natural}}` render as ♭ ♯ ♮ in snippets and
-  edition part names. The code is in `_shared/search.ts` and
-  `_shared/imslpFileBlocks.ts`, so it reaches users only once `imslp-search`,
-  `imslp-work` and `imslp-download` are redeployed (the merge deploys every
-  function). Scores imported earlier keep the provenance text stored then.
-
-**QA round 4 — roster and shell (`qa4/roster-shell`, 20261011120100–101).**
-
-- **A student deleted with their teacher is told the truth** (client). The
-  viewer used to keep such a student's queued changes and promise they
-  "are saved when you sign in here again" — an account that can never sign in
-  again. It now asks the server first (`fetchAccountDeleted`: the token is
-  refused as a student's _and_ no roster row answers it; anything unanswered
-  counts as "not deleted", which keeps the changes), as /assignments already
-  did from its roster read. A deleted account's own queued changes are
-  discarded and the sign-in page says so; another account's kept changes on
-  the same device stay for that account. Exporting them is not offered: the
-  scores they were drawn on were deleted with the account.
-- **An archived student who signs in is told they were archived** (migration
-  `20261011120100`, `student-login`, client). GoTrue refuses a banned
-  (archived) account before it checks the password, so `student-login`
-  checks it itself, with pgcrypto against the stored bcrypt hash
-  (`archived_student_password_matches`, service role only), and answers
-  `403 student_archived` only to the right password — anyone else still gets
-  the one floored refusal, so usernames stay unconfirmable. An email-method
-  student meets GoTrue's own `user_banned` (which GoTrue returns without a
-  password check anyway) and gets the same message. The sign-in page keeps
-  its "your teacher changed your access / N changes kept" notice up after a
-  failed attempt. Needs hosted `postgres` to read `auth.users`
-  (`guest_email_taken` already does) and pgcrypto in `extensions` (Supabase
-  default).
-- **The crash screen can recover from a bad cache** (client). A cached
-  assignment list that does not parse is dropped instead of painted (it threw
-  on every load before the fresh list could replace it), and the crash screen
-  has "Clear cached data and reload", which empties the list snapshots
-  (library, roster, assignments, entitlements, thumbnails, analyses) — never
-  the outbox, annotation mirror, day snapshots or cached PDFs.
-- **Contrast**: `--color-danger` is red-700 (was red-600: 3.79:1 behind the
-  viewer's error, 4.37:1 on paper); danger buttons darken on hover.
-
-**QA round 4 — sync (`qa4/sync`), client only.**
-
-- **An edit made after Undo of an erase survives a collaborator's erase**
-  (C1, was B5; QA lost it 9 times in 10). Reconcile now takes its verdict
-  inside the transaction that rewrites the outbox, over the mark's ops as
-  they are then, not as they were when its server read left (a read sent
-  offline is out for ~7 s while postgrest-js retries it). It also waits for
-  an edit that has begun but is not in the outbox yet (`hasUnsavedEdit` /
-  `whenSaved` in `annotationStore.ts`), and a verdict to send nothing adopts
-  the server row in the same transaction and tells other tabs at once.
-- **The library says "Offline" at load** when the browser already knows it
-  is (C6), instead of after ~7 s of retries, and reloads on reconnect.
-
-**QA round 4 — first page (`qa4/perf`), client only.** A cold open of a
-150-page, 16.5 MB scan under Fast 3G + 4× CPU shows page 1 in ~10 s (was
-15.7 s; 12.3 s with 1.2 s to first byte), from the local benchmark
-(`scripts/bench-first-page.mjs`): the file's tail is fetched as soon as its
-length is known, Range requests are small and grow as pdf.js reads on, extra
-bytes are kept, a refused Range request no longer stalls page 1, and the
-pdf.js worker starts while the score is looked up. Range bytes never enter
-the offline copy. Missed only where something caps parallel Range requests at
-about six (HTTP/1.1, or a proxy): ~35 s. QA's ~50 s on dev.cleffy.io is
-unexplained — re-measure there (step 2) before deciding anything about
-rewriting PDFs at upload.
-
-**QA round 4 — integration review (`qa4-integrate`), client only.**
-
-- **A pull that crosses this device's own push no longer takes it back.**
-  Found by a new randomized test (`src/sync/reconcileInterleaving.test.ts`,
-  150 random runs of erase / Undo / Redo / edit over two notes across a
-  dropped connection, against a collaborator's erase or edit). On reconnect
-  the 'online' pull runs beside the drain resuming from offline. A server
-  patch answers with no seq, so the store kept the pre-push seq, and a row
-  the pull had read before the push landed won under seq LWW: an erase came
-  back on this device, or an Undo vanished, until the push's echo or the next
-  pull — and an edit made meanwhile went onto the tombstone and was lost.
-  The engine now records when each mark's push landed (`landed`), and a row
-  read before that is not applied unless it is that push's own echo (same
-  delete instant, or same content); the server is asked again for it
-  (`askAgain`, one GET, only when a read crossed a push of the same mark).
-  Pulled rows held for a queued op are dated by when the pull left.
-- **Edit, erase, Undo keeps the edit** (same test). Reconcile folded an edit
-  and a later erase into one delete; an Undo queued before that delete was
-  sent then met a delete + restore pair over the unedited server row, sent
-  nothing, and the note came back without the edit. The edit now goes out
-  ahead of the delete (one more patch in the same batch).
-- **Library reconnect race**: an 'online' event between the offline notice's
-  paint and the effect that listens for it was missed; both offline states
-  now reload when they find the browser already back. (Found as a test that
-  failed only under full-suite load.)
-- **Still open, by design for now:** when one engine's reconcile adopts a
-  collaborator's erase, another engine on the same score — a second tab, or
-  this tab's viewer while a background drain that started before the score
-  was reopened is still running — keeps drawing the mark until it hears (a
-  BroadcastChannel hop and one IndexedDB read), and the reconcile does not
-  wait for an edit that engine has begun but not yet queued. An edit there in
-  that window can still land on the tombstone (qa4/sync's "Two tabs" note).
-  A realtime row that predates a push but arrives after its ack is still
-  applied; the push's echo, behind it on the same channel, corrects it. And
-  a store op is built from the mark as it is when the action starts, so an
-  erase begun within the few milliseconds of an edit's commit would carry
-  the pre-edit content into its Undo — not reachable from the UI, where the
-  eraser cannot reach a note whose editor is open.
-
-`stripe-webhook` now applies `customer.subscription.created` / `.updated` from
-the subscription as Stripe holds it **now** (`subscriptions.retrieve`), not from
-the copy embedded in the event: Stripe does not deliver in order, and a retried
-older event (every transient failure here is a 500 that Stripe retries) would
-otherwise overwrite a newer state — a late `unpaid` after the customer paid
-archived their scores, a late `active` after `unpaid` restored them unpaid.
-`.deleted` still applies as `canceled` without a read. One Stripe API call per
-subscription event; a failed read is a released claim and a 500, which Stripe
-retries.
-
-The smart-import refund ledger that fix/billing first proposed
-(`smart_import_charges`, `refund_smart_import`) was dropped in integration and
-never applied anywhere: `imslp-download` now creates the score itself and
-refunds every failure before it answers, so there is no client rollback left
-to refund (comment at the end of `20261007120300`).
-
-### Before the merge
-
-1. **Production is further behind than this release.** Its migration history
-   ends at `20260830101624` (checked 2026-10-08): the merge also applies
-   `20260830120000` … `20260910160001` (library bootstrap, thumbnails, the IMSLP
-   works mirror and its two catalog data files, ~48 MB). Those two catalog
-   files are not in `scripts/apply-migrations.sql`; only `db push` / the
-   integration applies them. Expect the migration step to take minutes, and
-   confirm the Supabase check on the merge commit is green before announcing.
-   **Migration-history repairs, 2026-10-08.** Both projects carried history
-   rows the repo has no file for, which made `db push` and the integration
-   refuse. Only the history rows were removed; no schema changed.
-    - Production: `20260918042925_tmp_ledger_cleanup`, a hand-run statement
-      whose only effect was to delete other history rows. Newer than every
-      pending `dev` migration, it made all ten "out of order".
-    - `dev` branch: the five `20260921141103` … `20260921141127`
-      `playalong_corpus*` rows, applied by hand from
-      `mh/playalong-on-dev-ab47`, which made Supabase Preview fail with
-      "Remote migration versions not found in local migrations directory".
-
-    The `playalong_corpus*` tables, the `pd_pdf_store` table and the `pd-pdfs`
-    bucket remain on both projects without history rows; no fix here touches
-    them, and that branch's migrations guard their creates so they re-apply
-    over the existing objects when it merges.
-
-    **Two recovery-path gaps to settle before trusting any rebuilt
-    environment**, both measured on 2026-10-12 and written up under _Recovery
-    and disaster recovery_: production's history row for `20260828180000` has
-    `statements = NULL`, so replaying production's history builds a database
-    that **fails** on migration 15 — which is why branch-based QA has been
-    standing in for production only after manual remediation (R1, and read its
-    landmine note before repairing it); and the 10,618 rows in the corpus
-    tables above are recreatable by no migration on `main` until PR #52 merges
-    (R2). Neither blocks this push.
-
-2. **Verify the SQL proofs in CI before testing the dev app.** The
-   `db-proofs` job runs each proof on the runner's local Supabase stack.
-   See the [SQL proof guide](tests/sql/README.md) for the runner and result formats.
-   On 2026-10-08 the column integrity, cross-branch integration, and sharing
-   proofs reported 113/113, 37/37, and 89/94. The five failed realtime checks
-   (80–82, 85, and 87) needed that day's `realtime.messages` partition.
-   The four QA round 3 proofs cover the 20261010 migrations. They are
-   `tests/sql/guest_email_verification.sql`,
-   `tests/sql/student_access_revocation.sql`,
-   `tests/sql/annotation_payload_shape.sql` and
-   `tests/sql/qa3_cross_branch.sql`. On 2026-10-10 every file passed on a
-   local Postgres 16 with all 55 migrations replayed (catalogs included) and
-   GoTrue's `supabase_auth_admin` role present: 53/53, 44/44, 57/57 and 12/12,
-   and the earlier files 113/113, 37/37, 35/35, 26/26 and 94/94.
-   QA round 4 added `tests/sql/archived_student_password.sql` and
-   `tests/sql/edge_rate_limit_refund.sql` for the 20261011 migrations.
-   On 2026-10-11 the integrated set (`qa4-integrate`, 57 migrations replayed with catalogs, local
-   Postgres 16) passed every file: 13/13 and 10/10 for the new two, and
-   57/57, 35/35, 113/113, 37/37, 53/53, 12/12, 26/26, 44/44 and 94/94 for
-   the rest. Then, on dev, archive a code student and sign in as them with
-   the right password: the page must say the account is archived
-   (`403 student_archived`); a wrong password must get the ordinary refusal.
-   And re-measure qa4/perf's first page against real Storage: a large score
-   not yet on the device, DevTools Fast 3G, no proxy — page 1 well inside
-   20 s.
-   Then the out-of-order webhook check, in the Stripe sandbox against the dev
-   endpoint (Workbench → Events): make any two `customer.subscription.updated`
-   events on a test subscription (e.g. turn cancel-at-period-end on, then
-   off), then **Resend** the older one. The `subscriptions` row must keep the
-   newer state (there: `cancel_at_period_end = false`), and the function log
-   must show the resent event applied, not refused and not a 500.
-   While in the sandbox dashboard, check its Customer portal has Switch plans
-   on with the six plan prices and without Founding (§1, _Checkout depends on
-   it_) — subscribers can change plan nowhere else once `stripe-checkout`
-   refuses them a second subscription.
-   Then score streaming against real Storage (qa3/perf: a first open shows
-   page 1 while the PDF downloads, `progressiveDownload.ts`). It needs three
-   things of a signed `scores` URL, and silently falls back to the old
-   whole-file wait without them. On dev.cleffy.io, in a private window (so no
-   score is cached), open one of your scores with DevTools open and copy the
-   `…/storage/v1/object/sign/scores/…` URL from the Network tab; in the
-   console, with `u` set to it,
-   `const r = await fetch(u); [r.headers.get('content-length'), r.headers.get('content-encoding')]`
-   must give the file size and `null`, and
-   `(await fetch(u, { headers: { Range: 'bytes=0-99' } })).status` must be
-   `206`. (The CORS side was checked on 2026-10-10: a preflight for
-   `Range` to dev Storage answers `access-control-allow-headers: range`.) Then
-   open a large score not yet on the device with Fast 3G throttling: page 1
-   appears before the Network tab's full GET finishes.
-3. **Auth password policy on both projects** — 8+ characters, letters and
-   digits, via the Management API (§8). `config.toml` only covers the local
-   stack. Existing passwords keep working.
-4. **Edge secrets.**
-    - `STRIPE_SECRET_KEY_LIVE` must be set on production (it is, since
-      2026-08-28): `delete-account` refuses with `503 billing_unavailable` and
-      deletes nothing for any live customer it cannot reach (§2), and
-      `stripe-webhook` reads every subscription event back from Stripe, so
-      without the key each one is a 500 until it is set (Stripe keeps retrying
-      for three days; nothing is lost if it is set within that window). The
-      dev branch needs its sandbox key the same way (`STRIPE_SECRET_KEY_TEST`,
-      or the older `STRIPE_SECRET_KEY`; set 2026-08-29).
-    - `LOGIN_THROTTLE_SECRET` (recommended, optional): HMAC key for the
-      student-login limiter (§9); unset falls back to the service-role key.
-    - `RESEND_API_KEY` on the **`dev` branch** too (production has it for
-      `resend-inbound`): `guest-email-start` mails the guest's code with it,
-      and without it the banner says email is unavailable. Optional
-      `GUEST_EMAIL_FROM` and `GUEST_EMAIL_SECRET` (QA round 3, shell and auth).
-    - Optional: `SENTRY_DSN` (+ `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`) for edge
-      error reports (§2, _Error monitoring_).
-    - Optional tuning: `IMSLP_DOWNLOAD_GLOBAL_MAX` / `IMSLP_DOWNLOAD_GLOBAL_SPACING_MS`
-      (deployment-wide IMSLP pacing, defaults 2 per 1000 ms — SETUP_SUPABASE.md).
-5. **Vercel env (build time).** Leave `VITE_FEATURE_PLAYALONG`,
-   `VITE_FEATURE_FINGERING`, `VITE_FEATURE_PRINT_HANDWRITING` and
-   `VITE_FEATURE_SMART_IMPORT` unset (or `0`): play-along, fingering and smart
-   import are not part of this release and the pricing copy no longer sells
-   them. Optional `VITE_SENTRY_DSN` / `VITE_SENTRY_RELEASE` (§4).
-   The `vercel.json` security headers (CSP, HSTS, frame, referrer, permissions)
-   ship with the bundle; the CSP already allows both Supabase projects and
-   `*.ingest.sentry.io`, `*.ingest.us.sentry.io`, `*.ingest.de.sentry.io`.
-6. **Legal.** `/privacy` and `/terms` go live with this merge. Settle every open
-   item in `docs/LEGAL_REVIEW.md` (operator entity, hosting region, refunds,
-   governing law, processors including Sentry) with counsel first. Two
-   statements changed on 2026-10-08 to match the integrated code, flagged for
-   counsel in §7 and §15: the Terms now say scores past a smaller plan's limits
-   stay read-only "until you upgrade again" (there is no owner unarchive), and
-   the Privacy Policy now says sign-out uploads pending changes, warns about
-   any it could not upload, then removes the account's markings from the
-   device (it used to say unsynced markings were kept).
-7. **CI is green**, including the new `npm audit --omit=dev --audit-level=high`
-   step (pdf.js 6.4.299 fixes GHSA-hq66-cqwq-w95j).
-
-### The merge
-
-8. Merge `dev` → `main` outside lesson hours. The integration applies the
-   migrations, then deploys the functions; Vercel builds the bundle in parallel.
-   For the minutes in between:
-    - a new bundle against the old `imslp-download` gets 403 on IMSLP imports
-      (it no longer creates the row first) — the function must win this race,
-      so if the function deploy fails, redeploy it before anything else;
-    - old bundles against the new `imslp-download` are still served (they
-      create the row themselves), but show a busy queue as an error;
-    - an old bundle's guest banner calls `updateUser({ email })`, which
-      `guard_guest_email` now refuses, and a new bundle's banner gets a 404
-      until `guest-email-start` is deployed — so do not hold the functions or
-      the bundle back once `20261010120200` is in.
-
-    **Deactivate `imslp-sync` the moment migration 3 (`20260902120000`)
-    commits**, and re-enable it only after migration 10 (`20260910160001`):
-    that migration schedules the job 27 migrations early, and on the rehearsal
-    it fired 9 times mid-push, including inside migration 9's 102-second
-    exclusive lock on `imslp_works`. Statements and the reason are under
-    _Recovery and disaster recovery_, R4 — which also says to leave
-    `omr-sweep` running.
-
-9. **Realtime topic split** (`20261007120101`). Committed annotation rows, PDF
-   replacement and play-along status move from `doc:{id}` to the receive-only
-   `doc-db:{id}`; presence, live ink and the sharing `membership` event stay on
-   `doc:{id}`. _Bundle first_: the new client cannot join `doc-db:{id}` yet;
-   after 4 s it pulls every 15 s (and 1.5 s after a peer's stroke) and once more
-   when the join succeeds — late, never lost. _Migration first_: tabs on the old
-   bundle stop receiving committed rows live; a peer's live preview fades after
-   10 s and the mark appears on the next pull (reconnect, `online`, reload).
-   Expect open tabs to need one reload.
-10. **Clients upgrade their local database** on first load (Dexie v8 removes
-    duplicate lesson snapshots, v9 makes one per score-day unique) — nothing to
-    do, but a device that cannot open IndexedDB keeps working without it.
-
-### After the merge
-
-11. Supabase check on the merge commit green; `list_migrations` on production
-    ends at `20261011120101`; security advisor: no new
-    `function_search_path_mutable` / `anon_security_definer_function_executable`
-    except `peek_share_link`, which is anon-callable on purpose (the join page
-    checks a link before anyone signs in) and answers only `{valid, role}`.
-    (In the local replay every public definer function pins `search_path`,
-    and `peek_share_link` is the only one anon may execute.)
-12. Run the CSP smoke against the production build
-    (`npm run build && node scripts/csp-smoke.mjs`; with a Sentry DSN build also
-    `CSP_SMOKE_SENTRY=1`; with a Turnstile build — `VITE_TURNSTILE_SITE_KEY` set,
-    or Cloudflare's test key `1x00000000000000000000AA` — also
-    `CSP_SMOKE_TURNSTILE=1`) — zero violations, legal pages, Account page, Source
-    dialog, both exports and the Turnstile challenge included. Then open cleffy.io with the console open:
-    no CSP or header errors.
-13. Smoke on production with throwaway accounts: share a score, change a
-    member's role and watch the other tab follow live, revoke a link with
-    removal, leave a score; draw offline and come back online; export a PDF on
-    a free account twice (the second is refused and nothing is saved or
-    shared; the PDF is built before the claim, so a failed build spends
-    nothing); import from IMSLP and open its Source dialog; delete a score and
-    check the library and Storage; delete a throwaway account from the Account
-    page (needs the live key) and confirm it is gone from Auth, Storage and
-    Stripe. QA round: open a revoked share link (the join page says so before
-    asking a name, and no guest appears in Auth); join as a guest and use
-    "Delete my guest profile" (gone from Auth and from the owner's member
-    list); cancel a plan in the portal and see "Ends <date>" with Resume on the
-    Account page. As an editor, draw offline, have the owner make you a viewer,
-    reconnect on the library: the marks stay until you open the score, which
-    then undoes them and says why. On a free account, dismiss the share sheet
-    of "Save page 1 as PDF", then "Export whole score as PDF": it goes through,
-    not refused.
-    QA round 3 (the guest-email smoke is in its own section above):
-    - Roster: open an assigned score as a student, then archive the student
-      from the teacher's roster — without a reload the open score signs the
-      student out and the sign-in page says why; the assignment list does the
-      same (at once on focus, else within a minute). Restore, sign in again
-      on two devices, reset the code: both lose access the same way. Then
-      the other direction: sign in on two devices, draw a mark offline on
-      device B, sign out on device A, reconnect B — the mark uploads and B
-      keeps working (until its token expires). And a reset with a mark
-      queued offline on B: B's sign-in page says one change is kept; after
-      claiming the new code and signing in on B, the mark is on the score.
-    - Two tabs of one account on one score: recolour a mark offline in tab
-      1, have a collaborator recolour it meanwhile, reconnect tab 1. Tab 2
-      goes straight to tab 1's colour and never shows the collaborator's.
-    - Shared browser: account A draws offline and its session ends without a
-      sign-out; account C signs in and exports that score as PDF and as a
-      page photo — neither contains A's unsynced marks.
-    - Import marks from the same annotated PDF twice: the second review says
-      the marks are already imported. Paste more than 10,000 characters into
-      a text note: the editor stops at the limit.
-    - IMSLP: search results show no `&quot;` / `&amp;` and part names show ♭
-      where IMSLP has `{{Flat}}`; on a 390×667 phone the edition picker's Add
-      button and its disclaimer are on screen without scrolling.
-      QA round 4:
-    - C1, five times over: A has a synced text note; A goes offline, erases
-      it, presses Undo, edits its text; B erases it (reaches the server); A
-      reconnects. Every time, both A and B show the note with A's text, and
-      A's dot reads Synced. Control: the same without A's edit — B's erase
-      stands on both.
-    - Open the library offline (cached): "Offline — showing scores cached on
-      this device" at once; reconnect: the notice goes without a reload.
-    - Students: delete a teacher whose student has the score open with a
-      mark queued offline — the sign-in page says the account was deleted and
-      the change discarded, not that it will be saved. An archived student
-      signing in with the right password is told they were archived.
-14. **Leftover Storage of accounts deleted any other way.** `delete-account`
-    empties both buckets for every `document_storage_cleanup` tombstone the
-    account owns before it deletes the auth user. An account removed from the
-    dashboard skips that and leaves tombstones whose owner no longer exists;
-    list them with
-    `select c.* from public.document_storage_cleanup c left join auth.users u on u.id = c.owner_id where u.id is null`
-    and remove `{document_id}/` from the `scores` and `thumbnails` buckets
-    (Storage API, service key), then the rows.
-15. If monitoring is on: trigger a test error on dev.cleffy.io and confirm it
-    arrives in Sentry scrubbed (no emails, tokens or annotation content).
-16. **IMSLP Piano chip now covers keyboard works** (qa/polish). Five new
-    taxonomy categories — `For keyboard`, `For keyboard (arr)`,
-    `For harpsichord`, `For harpsichord (arr)`, `For clavichord` — have no
-    `imslp_category_sync` row on either project, so the `imslp-sync` cron
-    (every 2 min) walks them next, one per tick, about 10 minutes in all; no
-    migration. Until then typed search checks them live, but browsing by
-    chip with no query is affected: Piano alone (or with chips whose
-    categories aren't walked yet either) shows "IMSLP index is still being
-    built for Piano", and Piano with another walked chip (e.g. Baroque) lists
-    only the `For piano` side, missing keyboard- and harpsichord-only works.
-    Check:
-    `select category, state, pages_done from imslp_category_sync where category ~ 'keyboard|harpsichord|clavichord'`
-    shows five `ok` rows. Then search "BWV 846" on cleffy.io: "Prelude and
-    Fugue in C major, BWV 846" first.
 
 ---
 
@@ -1748,6 +1124,31 @@ goes, it empties both buckets' `{document_id}/` folders for every tombstone the
 account owns (its own score deletes, and library deletes whose Storage purge
 never finished) and drops the rows, failing the request if it cannot.
 
+Accounts deleted outside `delete-account` can leave orphaned tombstones.
+To find them:
+
+```sql
+select c.* from public.document_storage_cleanup c
+left join auth.users u on u.id = c.owner_id
+where u.id is null;
+```
+
+For a confirmed orphan, remove its `{document_id}/` folder in both the
+`scores` and `thumbnails` buckets through the Storage API. Verify that both
+folders are empty before clearing its tombstone.
+
+### Guest email verification
+
+Both projects need `RESEND_API_KEY` for `guest-email-start`. The dev branch
+does not inherit it. Optional `GUEST_EMAIL_FROM` defaults to
+`Cleffy <noreply@cleffy.io>` and must use a Resend-verified domain.
+Optional `GUEST_EMAIL_SECRET` is the HMAC key for the codes and falls back to
+the service-role key.
+
+Check the combined mail budget (`supabase/functions/_shared/mailBudget.ts`)
+against the Resend plan's daily quota. The guest banner cannot send codes if
+Resend is unavailable or the budget is exhausted.
+
 ### Error monitoring — optional
 
 All of it is off until a DSN is set, and costs nothing while off.
@@ -1879,6 +1280,11 @@ VITE_SUPABASE_ANON_KEY  = sb_publishable_…
 Optional on either environment: `VITE_SENTRY_DSN` (and `VITE_SENTRY_RELEASE`)
 to turn on browser error monitoring — see §2, _Error monitoring_.
 
+Leave `VITE_FEATURE_PLAYALONG`, `VITE_FEATURE_FINGERING`,
+`VITE_FEATURE_PRINT_HANDWRITING`, and `VITE_FEATURE_SMART_IMPORT` unset (or
+`0`) until those features ship. Security headers are set in `vercel.json`.
+See §6 for the CSP smoke test.
+
 ## 5. A separate dev Supabase backend — done
 
 `dev.cleffy.io` runs on its own Supabase project: the persistent branch **`dev`**
@@ -1991,9 +1397,6 @@ sitting finished. The gate below describes normal releases.
 `main` → cleffy.io; Supabase applies backend on the same merge. Do not merge
 that PR until you intend to ship production.
 
-The October launch-fix release has its own ordered checklist — see
-[Release checklist](#release-checklist--launch-fixes-20261007) above.
-
 **Automatic branching must stay OFF** (`new_branch_per_pr`). Confirm at
 [Project Settings → Integrations](https://supabase.com/dashboard/project/jibgwgosihadbjgxdsfe/settings/integrations)
 — toggle **Automatic branching**. The public API can _list_ GitHub connections
@@ -2013,7 +1416,124 @@ toggle is on, turn it off so feature branches do not bill.
    Chip browse works without them; cron refresh is a silent no-op until they
    exist (see SETUP_SUPABASE.md).
 
+### Deployment order
+
+Vercel builds the browser bundle in parallel with the Supabase migration and
+function deploy. When rebuilding or releasing a change that depends on new
+database objects, apply the migrations first. Deploy Edge Functions before
+the bundle that calls them. In particular:
+
+- Apply `20261007120000` (Share RPCs), `20261007120400` (library paging), and
+  `20261007120401` (Storage cleanup policies) before the bundle that uses them.
+- Apply `20261007120501` before `student-login`, `student-claim`, and
+  `student-provision` (§9). Apply `20261007120600` before `delete-account`
+  and deploy `stripe-webhook` with it (§2). Keep the role-keyed
+  `guard_score_analyses_client_write` body from `20261007120500`. The older
+  body breaks account deletion.
+- Apply `20261007120700` before `imslp-download` and `imslp-work`. Deploy
+  the functions before the bundle that expects them to create the score.
+  If the function deploy fails, recover that deploy before releasing the
+  dependent bundle.
+- Apply `20261010120200` before `guest-email-start` and
+  `guest-email-confirm`, then deploy their bundle promptly. Older bundles
+  cannot complete the guest email upgrade after this migration.
+- Apply `20261010120300` before `student-provision` and its dependent bundle.
+  Apply `20261010120302` after `20261010120300`. Pair the annotation payload
+  constraints (`20261010120301`) with a bundle that respects them.
+- Redeploy all Edge Functions that import changed `_shared/` modules.
+
+For the Realtime topic transition, see §10. Across the IMSLP catalog migration
+batch, pause `imslp-sync` as described in Recovery R4.
+
+Before a release, confirm CI is green, including
+`npm audit --omit=dev --audit-level=high` and the local `db-proofs` job
+([SQL proof guide](tests/sql/README.md)). For changes to legal terms, consult
+[the legal review](docs/LEGAL_REVIEW.md). After the merge, verify the Supabase
+deployment check and compare `list_migrations` with the repository's
+migration files. Run the smoke checks in §6.
+
 ## 6. Smoke test
+
+### Production build and functional checks
+
+Run `npm run build && node scripts/csp-smoke.mjs`. For a build with a Sentry
+DSN, set `CSP_SMOKE_SENTRY=1` for the smoke command. For a build with
+`VITE_TURNSTILE_SITE_KEY`, also set `CSP_SMOKE_TURNSTILE=1`.
+Expect zero CSP violations. Check the deployed site's browser console for
+CSP and header errors.
+
+Use throwaway accounts for functional checks:
+
+- Share a score, change a collaborator's role, revoke a link, and leave the
+  score. A revoked link must be refused before guest creation.
+- Join as a guest, add a new email, and verify that a wrong code fails and a
+  correct code leaves a registered session with access to the same score.
+  An address that already has an account must not be assigned to the guest.
+  On dev, for a fresh throwaway guest, check that the server rejects an
+  email update without a verified code. From the console, call
+  `supabase.auth.updateUser({ email: '<another throwaway>' })`
+  (use only a new throwaway address you own). Expect HTTP `500`.
+  Confirm that the guest is still anonymous and has no email. Check the
+  server-side verification invariant in the
+  [guest email SQL proof](tests/sql/guest_email_verification.sql), run by
+  the local `db-proofs` CI job.
+  Delete a guest profile and confirm that Auth and the member list no longer
+  show it.
+- On dev, use a sandbox subscription to check plan switching, cancellation,
+  and Resume.
+  Run the event-order check in [Stripe webhook events](#stripe-webhook-events).
+  Check that PDF export limits apply and that dismissing the share sheet does
+  not spend an export.
+- Draw offline and reconnect. Check that changes sync to the other tab and
+  changes refused after a role downgrade roll back. A different account on
+  the same device must not inherit unsynced marks. Check that an edit after
+  Undo of an erase survives a conflicting collaborator erase.
+- Archive a student with a score open. The student must lose access without
+  a reload. Sign-in with the correct password must report that the student
+  is archived. A wrong password must get the ordinary refusal. Restore the
+  student, then reset the code while the student is signed in on two devices.
+  Both must lose access, and pending changes must survive re-sign-in to the
+  same account. A teacher's deletion must discard the deleted student's
+  pending changes.
+- Import an IMSLP score and open its Source dialog. Delete a score and verify
+  library and Storage cleanup. Delete a throwaway account and check Auth,
+  Storage, and Stripe.
+- If monitoring is on, trigger a test error on dev. Check that it reaches
+  Sentry without email addresses, tokens, or annotation content.
+
+### Score streaming
+
+A signed Storage URL needs a readable `Content-Length`, no content encoding,
+and a `206` response to a Range request. In a private browser window on dev,
+open a score of your own with DevTools open. Set `u` to its signed score URL
+from the Network tab. Evaluate these expressions separately:
+
+```js
+const r = await fetch(u);
+[r.headers.get('content-length'), r.headers.get('content-encoding')]
+```
+
+```js
+(await fetch(u, { headers: { Range: 'bytes=0-99' } })).status
+```
+
+Expect the file size and `null`, then `206`. Open a large uncached score with
+Fast 3G throttling. Page 1 must appear before the full download finishes.
+Use `scripts/bench-first-page.mjs` for local measurements.
+
+### IMSLP index
+
+To check the keyboard categories used by the Piano chip:
+
+```sql
+select category, state, pages_done from imslp_category_sync
+where category ~ 'keyboard|harpsichord|clavichord';
+```
+
+Expect five `ok` rows. See [SETUP_SUPABASE.md](SETUP_SUPABASE.md) for
+catalog refresh setup.
+
+### Cleanup
 
 Remove smoke-test users in the SQL editor. Their emails match `cleffy-smoke-%`.
 
@@ -2190,6 +1710,12 @@ Because the keys are HMAC'd, a lock cannot be lifted by hand from the table
 without the secret; use the reset.
 
 ## 10. Realtime capacity
+
+Migration `20261007120101` moves committed rows, PDF replacement, and
+play-along status to the receive-only `doc-db:{id}` topic. Presence, live ink, and membership stay on
+`doc:{id}`. If the bundle arrives first, it pulls until the new topic becomes
+available. If the migration arrives first, old bundles see committed changes
+on their next pull instead of live. Reload any open tabs after the deploy.
 
 **The Supabase organisation "Cleffy" (`hgiyoueenqqdfhqgilsp`), which holds
 "Cleffy Main" (`jibgwgosihadbjgxdsfe`) and its `dev` branch, is on the Pro
@@ -2385,6 +1911,13 @@ identical fingerprints (`md5` over the ordered version list):
 The previous divergence (25 applied in production, 4 at versions in no branch, 8
 under different timestamps) is gone. Deploy-to-production is on (§5); apply
 production by merging `dev` → `main`, not a second `db push`.
+
+On 2026-10-08, both projects carried history rows for which the repo had no
+migration file. Production's `20260918042925_tmp_ledger_cleanup` made pending
+migrations appear out of order. The dev branch's five
+`20260921141103` through `20260921141127` corpus rows prevented Preview from
+deploying. The repair removed those history rows, not schema objects.
+See Recovery R2 for the corpus objects that remained.
 
 Regenerate `scripts/apply-migrations.sql` with `npm run migrations:mirror`
 after each merge. Never hand-merge it.
@@ -2624,10 +2157,10 @@ where version = '20260828180000';
 (0) and `playalong_corpus_control` (1) — 10,618 rows, including the two largest
 tables in production — plus `playalong_corpus_get_by_hash()`,
 `playalong_corpus_put()` and `playalong_corpus_get_by_layout()` exist on
-production and on the `dev` branch project, created out of band (see _Before the
-merge_ step 1, which records the five history rows that were removed in the
-2026-10-08 repair). No migration on `main` or on `dev` creates them, so nothing
-in the repository can recreate them: a `supabase db diff`-generated migration, a
+production and on the `dev` branch project, created out of band (see
+[Migration history](#migration-history--reconciled-2026-08-27) for the five
+history rows removed in the 2026-10-08 repair). No migration on `main` or on
+`dev` creates them, so nothing in the repository can recreate them: a `supabase db diff`-generated migration, a
 branch merge or a schema reset can drop all 10,618 rows and the only copy is
 production itself.
 

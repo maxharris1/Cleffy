@@ -62,6 +62,7 @@ const retention = between(deploy, '## Retention jobs\n', '\n## ');
 const moderators = between(deploy, '## Content moderators\n', '\n## ');
 const district = between(deploy, '## Before scheduling `retention-district`', '\n## ');
 const accountDeletion = between(deploy, '### Account deletion — `delete-account`', '\n### Error monitoring');
+const functionalChecks = between(deploy, '### Production build and functional checks', '\n### Score streaming');
 const edgeSecrets = between(deploy, '## 2. Edge Function secrets\n', '\n## 3. Vercel project');
 const productionSet = fences(edgeSecrets).find(
     (fence) => fence.includes('STRIPE_SECRET_KEY_LIVE') && fence.includes('jibgwgosihadbjgxdsfe'),
@@ -101,6 +102,18 @@ describe('standing sections keep the reusable operator commands', () => {
         ]) {
             expect(retention, job).toContain(job);
         }
+    });
+
+    it('keeps the negative guest email authorization check and unchanged account state in the functional smoke', () => {
+        const guestSmoke = between(functionalChecks, '- Join as a guest,', '\n- ');
+        expect(guestSmoke).toContain("supabase.auth.updateUser({ email: '<another throwaway>' })");
+        const prose = guestSmoke.replace(/\s+/g, ' ');
+        expect(prose).toContain('On dev, for a fresh throwaway guest');
+        expect(prose).toContain('server rejects an email update without a verified code');
+        expect(prose).toContain('From the console, call');
+        expect(prose).toContain('use only a new throwaway address you own');
+        expect(prose).toContain('HTTP `500`');
+        expect(prose).toContain('still anonymous and has no email');
     });
 });
 
