@@ -49,7 +49,9 @@ export const TERMS_OF_SERVICE: LegalDocument = {
             heading: 'Your account',
             blocks: [
                 list(
-                    'You must be at least 13 to create an account or join a score as a guest, or older where your country sets a higher age for agreeing to the use of your information online (up to 16 in some European countries). Students below that age may not use Cleffy yet.',
+                    features.shareV2
+                        ? 'You must be 16 or older to create an account yourself, and you confirm that when you sign up. Students under 16 may have an account only if their teacher creates it.'
+                        : 'You must be 16 or older to create an account yourself or join a score as a guest, and you confirm that when you sign up or join. Students under 16 may have an account only if their teacher creates it.',
                     'Keep your password to yourself and tell us if you think someone else has used your account. You are responsible for what happens under it.',
                     'Give us an email address you can receive mail at; we use it for sign-in and important notices.',
                 ),

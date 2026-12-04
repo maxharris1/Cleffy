@@ -12,14 +12,16 @@ a year, and whenever a feature that could touch children's information ships.
 
 ## Starting point
 
-- Children under 13 do not get Cleffy accounts. Self sign-up, invite
-  acceptance and guest upgrade pass the neutral age screen
-  (`src/features/auth/AgeScreen.tsx`). Teachers confirm each student meets the
-  minimum age before `student-provision` creates an account.
+- Children under 13 do not get Cleffy accounts. Self sign-up, non-Share-v2
+  guest join, invite acceptance and guest upgrade use the 16+ confirmation line
+  (`AgreementNote` `attest16` variant in `src/features/legal/AgreementNote.tsx`),
+  which stores only `{ method: "attest_16", at, v: 1 }` and collects no country
+  or birth date. Teachers confirm each student meets the minimum age before
+  `student-provision` creates an account.
 - With Share v2 (`VITE_FEATURE_SHARE_V2`, off in production), people who open a
-  score by link no longer pass the age screen. A link viewer gives nothing. A
-  link guest who edits gets an anonymous guest profile and may type a name, so
-  a child can be a link guest.
+  score by link do not pass the 16+ confirmation line. A link viewer gives
+  nothing. A link guest who edits gets an anonymous guest profile and may type a
+  name, so a child can be a link guest.
 - So Cleffy aims to hold as little as possible from children under 13. This
   policy covers the edges: a teacher using Cleffy with a young student, link
   viewers and link guests, share links and invites, our processors' logs, and
@@ -27,24 +29,25 @@ a year, and whenever a feature that could touch children's information ships.
 
 ## Retention by item
 
-| Item                                                                                                      | Purpose                                                  | Business need                                  | Deletion                                                                                                                                                                                   |
-| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Teacher-device use (a teacher shows a score to a young student on the teacher's own screen)               | Teaching in a lesson                                     | None from the student                          | Nothing is collected from the student, so nothing to delete. The teacher's own account data follows the Privacy Policy.                                                                    |
-| Age-screen refusal marker (`cleffy.ageCheck.refusedAt` in the browser's localStorage)                     | Stop a refused person retrying at once with another year | Keeps the age screen neutral                   | Stays on that device only, never sent to us, holds a time and no age. Ignored after 24 hours.                                                                                              |
-| Link viewer (Share v2, signed out)                                                                        | Show the score                                           | None                                           | Nothing in Cleffy's database. On the device: memory only. Realtime presence (random key, "Anonymous <animal>") is held in memory and gone when the tab closes.                             |
-| Link guest (Share v2, edits by link): `auth.users` row, optional name, IP in the GoTrue audit log         | Let the guest edit and sync markings                     | Needed while the guest uses the score          | Deleted after a period without use the score's owner chooses: 7 to 90 days, default 30 (`retention_guest_idle_window`); never more than 90 days. Markings stay on the score, unattributed. |
-| `share_links` rows: which score, which owner, token, role, expiry, revocation time                        | Let the owner create, renew, reset and revoke links      | Owner's own data, needed while the link exists | Expiry the owner chooses: 1 hour to 1 year, default 7 days, or never. Deleted 30 days after revoke or expiry (`retention-share-links`).                                                    |
-| `document_invites` rows: invitee email, role, inviter, token hash, dates                                  | Let the owner invite a person by email                   | Needed until the invite is accepted or closed  | Expires after 14 days. Deleted 30 days after it is accepted, cancelled or expires.                                                                                                         |
-| Processor logs: Vercel runtime logs                                                                       | Deliver the page, keep it secure and working             | Debugging and abuse handling                   | Vercel Hobby runtime logs: about 1 hour. Vercel security handling: per Vercel's DPA.                                                                                                       |
-| Processor logs: Supabase                                                                                  | Same                                                     | Same                                           | About 7 days.                                                                                                                                                                              |
-| Processor logs: Resend (invite mail)                                                                      | Send the invitation email                                | Delivery and abuse handling                    | Per Resend's DPA.                                                                                                                                                                          |
-| Information we learn was collected from a child under 13 (for example a student account created in error) | None                                                     | None                                           | Deleted as soon as we confirm it, including the account and its markings. Backups age out on the provider's schedule.                                                                      |
+| Item                                                                                                      | Purpose                                             | Business need                                  | Deletion                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Teacher-device use (a teacher shows a score to a young student on the teacher's own screen)               | Teaching in a lesson                                | None from the student                          | Nothing is collected from the student, so nothing to delete. The teacher's own account data follows the Privacy Policy.                                                                    |
+| Link viewer (Share v2, signed out)                                                                        | Show the score                                      | None                                           | Nothing in Cleffy's database. On the device: memory only. Realtime presence (random key, "Anonymous <animal>") is held in memory and gone when the tab closes.                             |
+| Link guest (Share v2, edits by link): `auth.users` row, optional name, IP in the GoTrue audit log         | Let the guest edit and sync markings                | Needed while the guest uses the score          | Deleted after a period without use the score's owner chooses: 7 to 90 days, default 30 (`retention_guest_idle_window`); never more than 90 days. Markings stay on the score, unattributed. |
+| `share_links` rows: which score, which owner, token, role, expiry, revocation time                        | Let the owner create, renew, reset and revoke links | Owner's own data, needed while the link exists | Expiry the owner chooses: 1 hour to 1 year, default 7 days, or never. Deleted 30 days after revoke or expiry (`retention-share-links`).                                                    |
+| `document_invites` rows: invitee email, role, inviter, token hash, dates                                  | Let the owner invite a person by email              | Needed until the invite is accepted or closed  | Expires after 14 days. Deleted 30 days after it is accepted, cancelled or expires.                                                                                                         |
+| Processor logs: Vercel runtime logs                                                                       | Deliver the page, keep it secure and working        | Debugging and abuse handling                   | Vercel Hobby runtime logs: about 1 hour. Vercel security handling: per Vercel's DPA.                                                                                                       |
+| Processor logs: Supabase                                                                                  | Same                                                | Same                                           | About 7 days.                                                                                                                                                                              |
+| Processor logs: Resend (invite mail)                                                                      | Send the invitation email                           | Delivery and abuse handling                    | Per Resend's DPA.                                                                                                                                                                          |
+| Information we learn was collected from a child under 13 (for example a student account created in error) | None                                                | None                                           | Deleted as soon as we confirm it, including the account and its markings. Backups age out on the provider's schedule.                                                                      |
 
 ## Deletion method
 
 - Database rows: hard delete, or the existing account-deletion path
   (`delete-account` logic) for an account.
-- Device storage: the refusal marker expires by itself; nothing else is kept.
+- Device storage: no age-check refusal marker is stored in browser storage.
+  Link viewers store nothing on the device; link guests and signed-in accounts
+  clear browser storage on sign-out or deletion per the Privacy Policy.
 - Processor logs: deleted by the processor on its own schedule. We do not
   export or copy them.
 - Requests from parents go to privacy@cleffy.io. We answer and delete without
