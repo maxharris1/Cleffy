@@ -76,7 +76,7 @@ const mockMedia = (matches: Record<string, boolean>) => {
             addEventListener: () => undefined,
             removeEventListener: () => undefined,
             dispatchEvent: () => false,
-        })) as unknown as typeof window.matchMedia,
+        })),
     );
 };
 

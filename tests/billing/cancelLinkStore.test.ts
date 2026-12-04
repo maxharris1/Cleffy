@@ -111,10 +111,11 @@ describe.skipIf(!REQUIRED && (!URL || !SERVICE_KEY))('the cancel link against th
         resend = new FakeResend();
         state.limiter.clear();
         state.refunded.length = 0;
-        vi.stubGlobal('fetch', ((input: string | URL | Request, init?: RequestInit) =>
+        vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) =>
             String(input instanceof Request ? input.url : input).startsWith('https://api.resend.com')
                 ? resend.fetch(input, init)
-                : realFetch(input, init)) as typeof fetch);
+                : realFetch(input, init),
+        );
     });
 
     afterEach(async () => {
