@@ -41,7 +41,12 @@ import {
     type ObscuredEdges,
     type PageColumns,
 } from '@/features/viewer/geometry';
-import { useBottomDockHeight } from '@/features/viewer/bottomDock';
+import {
+    bottomDocksPublished,
+    liveBottomDocks,
+    subscribeBottomDocks,
+    useBottomDockHeight,
+} from '@/features/viewer/bottomDock';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
 import { HandwritingController } from '@/features/viewer/ink/handwriting/handwritingController';
@@ -229,6 +234,52 @@ export interface PdfViewportProps {
     };
 }
 
+type EdgeGeometry = {
+    inset: number;
+    toolbar: { height: number; aboveInset: number } | null;
+    docks: ReadonlyMap<Element, number>;
+    width: number;
+    height: number;
+};
+
+/** Null while a report of the bottom edge is still on its way. */
+const liveEdgeGeometry = (el: HTMLElement, probe: HTMLElement | null, toolbarBottom: number): EdgeGeometry | null => {
+    if (!bottomDocksPublished()) {
+        return null;
+    }
+    const inset = probe?.offsetHeight ?? 0;
+    const bar = toolbarBottom > 0 ? el.querySelector('[data-toolbar]') : null;
+    let toolbar: EdgeGeometry['toolbar'] = null;
+    if (bar) {
+        const box = bar.getBoundingClientRect();
+        const covered = (bar.parentElement ?? el).getBoundingClientRect().bottom - box.top;
+        if (Math.round(covered) !== toolbarBottom) {
+            return null;
+        }
+        toolbar = { height: box.height, aboveInset: covered - inset };
+    }
+    return { inset, toolbar, docks: liveBottomDocks(), width: el.clientWidth, height: el.clientHeight };
+};
+
+const SAME_PX = 0.01;
+const samePx = (a: number, b: number | undefined) => b !== undefined && Math.abs(a - b) < SAME_PX;
+
+const sameBesideInset = (from: EdgeGeometry, to: EdgeGeometry) =>
+    (from.toolbar === null
+        ? to.toolbar === null
+        : to.toolbar !== null &&
+          samePx(from.toolbar.height, to.toolbar.height) &&
+          samePx(from.toolbar.aboveInset, to.toolbar.aboveInset)) &&
+    from.width === to.width &&
+    from.height === to.height &&
+    from.docks.size === to.docks.size &&
+    [...from.docks].every(([dock, height]) => samePx(height, to.docks.get(dock)));
+
+const onlyInsetMoved = (from: EdgeGeometry, to: EdgeGeometry) =>
+    from.inset !== to.inset && from.toolbar !== null && to.toolbar !== null && sameBesideInset(from, to);
+
+const sameEdges = (from: EdgeGeometry, to: EdgeGeometry) => from.inset === to.inset && sameBesideInset(from, to);
+
 /**
  * The scrollable, zoomable, annotatable stack of PDF pages. Owns the gesture +
  * ink wiring and page virtualization. Remount (key) per document.
@@ -388,13 +439,6 @@ export const PdfViewport = ({
         obscuredRef.current = edges;
         setObscured((prev) => (prev.top === edges.top && prev.bottom === edges.bottom ? prev : edges));
     }, [obscuredWithStrip]);
-    const reportObscured = useCallback(
-        (edges: ObscuredEdges) => {
-            toolbarEdgesRef.current = edges;
-            applyObscured();
-        },
-        [applyObscured],
-    );
     const gestureRef = useRef<GestureController | null>(null);
     /**
      * How far past a bound (top or bottom) a pan may keep the view while the
@@ -477,6 +521,114 @@ export const PdfViewport = ({
         };
         settleGlideRef.current = requestAnimationFrame(step);
     }, [cancelSettleGlide]);
+    /**
+     * An inset change reaches the probe, the toolbar and the window resize
+     * listener separately, in any order and among other bottom-edge reports.
+     * So the end-pin waits for the frame after them, when every report has
+     * landed, and follows only an inset that moved alone.
+     */
+    const settledEdgesRef = useRef<EdgeGeometry | null>(null);
+    const edgesFrameRef = useRef<{ edges: ObscuredEdges; size: ViewportSize; moved: boolean } | null>(null);
+    const edgesDecisionRef = useRef<number | null>(null);
+    const decideEdges = useCallback(
+        function decide() {
+            edgesDecisionRef.current = null;
+            const el = containerRef.current;
+            const frame = edgesFrameRef.current;
+            if (!el || !frame) {
+                return;
+            }
+            const live = liveEdgeGeometry(el, safeBottomProbeRef.current, toolbarEdgesRef.current.bottom);
+            const settled = settledEdgesRef.current;
+            if (live && settled && sameEdges(settled, live)) {
+                edgesFrameRef.current = null;
+                return;
+            }
+            const size = viewportSizeRef.current;
+            if (
+                !live ||
+                live.inset !== safeBottomRef.current ||
+                live.width !== size.width ||
+                live.height !== size.height
+            ) {
+                // A size equal to the last one reported is never reported again,
+                // so the frame is checked again rather than left for an observer.
+                edgesDecisionRef.current = requestAnimationFrame(decide);
+                return;
+            }
+            settledEdgesRef.current = live;
+            edgesFrameRef.current = null;
+            const { view: v, setView } = useViewerStore.getState();
+            if (
+                !settled ||
+                !onlyInsetMoved(settled, live) ||
+                frame.moved ||
+                !didFitRef.current ||
+                size.width === 0 ||
+                size.height === 0 ||
+                standModeRef.current ||
+                standReturnRef.current ||
+                gestureRef.current?.pointerActive
+            ) {
+                return;
+            }
+            const end = (width: number, height: number, edges: ObscuredEdges) =>
+                clampScroll({ ...v, scrollY: Infinity }, layoutRef.current, width, height, edges);
+            if (Math.abs(v.scrollY - end(frame.size.width, frame.size.height, frame.edges).scrollY) < 0.5) {
+                cancelSettleGlide();
+                setView(end(size.width, size.height, obscuredRef.current));
+            }
+        },
+        [cancelSettleGlide],
+    );
+    const edgesMoving = useCallback(() => {
+        edgesFrameRef.current ??= {
+            edges: obscuredRef.current,
+            size: viewportSizeRef.current,
+            moved: false,
+        };
+        edgesDecisionRef.current ??= requestAnimationFrame(decideEdges);
+        return edgesFrameRef.current;
+    }, [decideEdges]);
+    useEffect(
+        () =>
+            useViewerStore.subscribe(({ view: v }, { view: prev }) => {
+                const frame = edgesFrameRef.current;
+                const settled = settledEdgesRef.current;
+                const el = containerRef.current;
+                if (
+                    (!frame && !settled) ||
+                    frame?.moved ||
+                    !el ||
+                    (v.scale === prev.scale && v.scrollX === prev.scrollX && v.scrollY === prev.scrollY)
+                ) {
+                    return;
+                }
+                const live = liveEdgeGeometry(el, safeBottomProbeRef.current, toolbarEdgesRef.current.bottom);
+                const readerMovedWhileEdgesChange = !settled || !live || !sameEdges(settled, live);
+                if (readerMovedWhileEdgesChange) {
+                    edgesMoving().moved = true;
+                }
+            }),
+        [edgesMoving],
+    );
+    useEffect(
+        () => () => {
+            if (edgesDecisionRef.current !== null) {
+                cancelAnimationFrame(edgesDecisionRef.current);
+                edgesDecisionRef.current = null;
+            }
+        },
+        [],
+    );
+    const reportObscured = useCallback(
+        (edges: ObscuredEdges) => {
+            edgesMoving();
+            toolbarEdgesRef.current = edges;
+            applyObscured();
+        },
+        [applyObscured, edgesMoving],
+    );
     useEffect(() => {
         const el = containerRef.current;
         // A finger, pen or mouse coming down on the score stops a settle where
@@ -534,6 +686,7 @@ export const PdfViewport = ({
         applyObscured();
         settleIntoBounds();
     }, [bottomDock, applyObscured, settleIntoBounds]);
+    useEffect(() => subscribeBottomDocks(edgesMoving), [edgesMoving]);
 
     // Playhead overlay elements (inside the transformed wrapper) + controller.
     // These live in state, not refs: the overlay divs only exist once the PDF
@@ -591,6 +744,7 @@ export const PdfViewport = ({
             return;
         }
         const measure = () => {
+            edgesMoving();
             const width = el.clientWidth;
             const height = el.clientHeight;
             // Before the size reaches state, so the first fit already sees it.
@@ -615,7 +769,7 @@ export const PdfViewport = ({
         }
         measure();
         return () => observer.disconnect();
-    }, [applyObscured, settleIntoBounds]);
+    }, [applyObscured, settleIntoBounds, edgesMoving]);
 
     // Fit the widest page to the viewport width once the document is ready.
     useEffect(() => {
