@@ -675,9 +675,6 @@ additional_redirect_urls = [
 [remotes.dev.auth.hook.before_user_created]
 enabled = false
 
-# Seeding is off on purpose. seed.sql creates teacher@cleffy.local and
-# student@cleffy.local with the password `cleffy-local-test`, which is written
-# down in .cursor/README.md. That is fine on a local stack and not fine on an
-# internet-facing host. Sign up a real account on dev.cleffy.io instead.
+# The seed creates test accounts with a shared password. Keep them local.
 [remotes.dev.db.seed]
 enabled = false

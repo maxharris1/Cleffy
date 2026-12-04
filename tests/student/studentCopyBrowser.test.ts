@@ -4,9 +4,11 @@ import { join } from 'node:path';
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { PDFDocument } from 'pdf-lib';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright';
 import { preview, type PreviewServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { audit, VIEWPORTS } from '../../scripts/ui/uifuzz.mjs';
 
 /**
  * Student A's assigned copy, driven in Chrome against the production build on
@@ -36,7 +38,7 @@ import { createNote, todayIsoDate } from '@/features/notes/notesService';
 
 const PDF_BYTES = new Uint8Array(readFileSync('e2e-fixtures/one-page-score.pdf'));
 const NOTE = 'Slow the left hand in bar 12';
-const TITLE = `Student copy journey ${randomUUID().slice(0, 8)}`;
+const TITLE = 'Bach — Minuet in G';
 const ageGate = { country: 'US', min_age: 13, source: 'self', v: 1 };
 const COMMITTED = 'canvas[data-ink-layer=committed]';
 
@@ -87,29 +89,30 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY || !CHROMIUM))(
         let copyB = '';
         let password = '';
         let emailA = '';
+        const teacherEmail = `student-copy-browser-${randomUUID()}@example.invalid`;
 
-        const createAccount = async (email: string, appMetadata: Record<string, unknown>) => {
+        const createAccount = async (email: string, appMetadata: Record<string, unknown>, name: string) => {
             const { data, error } = await admin.auth.admin.createUser({
                 email,
                 password,
                 email_confirm: true,
                 app_metadata: appMetadata,
-                user_metadata: { age_gate: ageGate },
+                user_metadata: { age_gate: ageGate, display_name: name },
             });
             expect(error).toBeNull();
             users.push(data.user!.id);
             return data.user!.id;
         };
 
-        const createStudent = async () => {
+        const createStudent = async (name: string) => {
             const tag = randomUUID().replaceAll('-', '').slice(0, 12);
             const email = `cbrw-${tag}@students.cleffy.app`;
-            const id = await createAccount(email, { user_type: 'student' });
+            const id = await createAccount(email, { user_type: 'student' }, name);
             const { error } = await admin.from('managed_students').insert({
                 id: randomUUID(),
                 teacher_id: teacherId,
                 student_user_id: id,
-                display_name: `Browser student ${tag}`,
+                display_name: name,
                 login_code_hash: null,
                 auth_method: 'code',
                 username: `cbrw_${tag}`,
@@ -126,9 +129,13 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY || !CHROMIUM))(
             return { user, session: data.session! };
         };
 
-        const studentContext = async (email: string) => {
+        const signedInContext = async (email: string, options: BrowserContextOptions = {}) => {
             const { session } = await signIn(email);
-            const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+            const context = await browser.newContext({
+                viewport: { width: 1280, height: 900 },
+                acceptDownloads: true,
+                ...options,
+            });
             const key = `sb-${new globalThis.URL(URL).hostname.split('.')[0]}-auth-token`;
             await context.addInitScript(
                 ([storageKey, value]) => {
@@ -187,10 +194,17 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY || !CHROMIUM))(
             admin = client(SERVICE_KEY);
             password = `pw-${randomUUID()}`;
 
-            const teacherEmail = `student-copy-browser-${randomUUID()}@example.invalid`;
-            teacherId = await createAccount(teacherEmail, {});
-            const a = await createStudent();
-            const b = await createStudent();
+            teacherId = await createAccount(teacherEmail, {}, 'Ada Davis');
+            const subscription = await admin.from('subscriptions').insert({
+                stripe_subscription_id: `sub_test_${teacherId}`,
+                user_id: teacherId,
+                tier: 'teacher',
+                status: 'active',
+                mode: 'test',
+            });
+            expect(subscription.error).toBeNull();
+            const a = await createStudent('Leo Chen');
+            const b = await createStudent('Clara Park');
             emailA = a.email;
             const { user: teacher } = await signIn(teacherEmail);
 
@@ -245,8 +259,48 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY || !CHROMIUM))(
             for (const id of users) await admin.auth.admin.deleteUser(id);
         });
 
+        it.each(['desktop-1440', 'ipad-portrait', 'iphone-14'] as const)(
+            'opens a student copy from its original library tile on %s',
+            async (viewport) => {
+                const context = await signedInContext(teacherEmail, {
+                    ...VIEWPORTS[viewport],
+                    reducedMotion: 'reduce',
+                });
+                try {
+                    const page = await context.newPage();
+                    await page.goto(`${app}/library`);
+                    const row = page.getByRole('button', { name: `2 student copies of ${TITLE}` });
+                    await row.waitFor();
+                    await row.evaluate((button) => button.scrollIntoView({ block: 'center' }));
+                    await page.evaluate(() => document.fonts.ready);
+                    expect(
+                        await row.evaluate((button) => button.getBoundingClientRect().height),
+                    ).toBeGreaterThanOrEqual(44);
+                    await shot(page, `library-${viewport}-copies`);
+
+                    await row.click();
+                    const menu = page.getByRole('menu', { name: 'Switch copy' });
+                    const leo = menu.getByRole('menuitem', { name: /Leo Chen/ });
+                    await leo.waitFor();
+                    expect(await leo.getAttribute('href')).toBe(`/doc/${copyA}`);
+                    expect(await audit(page)).not.toContainEqual(
+                        expect.objectContaining({ kind: 'page-horizontal-overflow' }),
+                    );
+                    await shot(page, `library-${viewport}-switcher`);
+                    await leo.click();
+                    await page.waitForURL(`${app}/doc/${copyA}`);
+                    log(
+                        `${viewport}: 2 copies on the original tile; selected Leo Chen and opened the assigned document`,
+                    );
+                } finally {
+                    await context.close();
+                }
+            },
+            60_000,
+        );
+
         it('student A opens their copy from home, marks it, and keeps it through history, notes, export and an offline reload', async () => {
-            const context: BrowserContext = await studentContext(emailA);
+            const context: BrowserContext = await signedInContext(emailA);
             const tab1 = await context.newPage();
             watch(tab1, 'tab1');
 

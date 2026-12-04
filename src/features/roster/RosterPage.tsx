@@ -260,7 +260,7 @@ export const RosterPage = () => {
                 title="Students"
                 subtitle={
                     canManageStudents
-                        ? 'Each student gets their own sign-in: a printed setup code they turn into a username, or an email invite if they have an address. Assign scores from your library: with Edit access a student marks up the same score you do.'
+                        ? 'Each student gets their own sign-in and their own copy of every score you assign. Open a student to see their scores and notes.'
                         : undefined
                 }
                 action={canManageStudents ? addButton : undefined}

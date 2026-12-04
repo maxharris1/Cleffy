@@ -69,5 +69,5 @@ cat <<MSG
   App              http://localhost:5173
   API / functions  http://127.0.0.1:${API_PORT}
   Accounts         teacher@cleffy.local / student@cleffy.local  (password: cleffy-local-test)
-  UI checks        see .claude/skills/ui-check/SKILL.md (scripts/ui/uifuzz.mjs)
+  UI checks        scripts/ui/uifuzz.mjs (usage example at the top)
 MSG

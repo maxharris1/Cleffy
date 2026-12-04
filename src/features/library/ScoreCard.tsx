@@ -1,12 +1,17 @@
 import { memo, useRef } from 'react';
 import { Link } from 'react-router';
 
+import { initialsOf } from '@/features/account/initials';
+import { CopyPill } from '@/features/library/CopyPill';
 import { CoverImage } from '@/features/library/CoverImage';
 import { composerOf, displayTitleOf } from '@/features/library/libraryView';
 import { formatUpdated } from '@/features/library/libraryFormat';
 import { RowMenu, SharedScoreMenu } from '@/features/library/RowMenu';
 import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/library/scoreRow';
 import { useNearViewport, useScoreThumbnail } from '@/features/library/useScoreThumbnail';
+import { copiesInMenuOrder, type ScoreCopy } from '@/features/roster/copyIndex';
+import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
+import { peerColor } from '@/lib/colors';
 import type { DocumentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { StarIcon } from '@/ui/icons';
@@ -36,13 +41,68 @@ interface ScoreCardProps {
     isFavorite: boolean;
     isOwner: boolean;
     actions: ScoreActions;
+    copy?: ScoreCopy;
+    copies?: ScoreCopy[];
 }
+
+const TILE_AVATAR_CLASS =
+    'inline-flex size-[22px] shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white ring-2 ring-paper';
+
+const TileCopies = ({ doc, copies }: { doc: DocumentRow; copies: ScoreCopy[] }) => {
+    const members = new Map(
+        copies.flatMap((copy) => copy.members.map((member) => [member.studentUserId, member] as const)),
+    );
+    const visibleMembers = Array.from(members.values()).slice(0, members.size > 3 ? 2 : 3);
+    const hiddenCount = members.size - visibleMembers.length;
+    const noun = copies.length === 1 ? 'copy' : 'copies';
+    const label = `${copies.length} student ${noun} of ${doc.title}`;
+    const triggerClassName =
+        'relative z-10 -mt-1.5 -mb-2.5 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded text-[13px] text-ink-muted hover:text-accent pointer-coarse:min-w-11';
+    const triggerContent = (
+        <>
+            {members.size > 0 ? (
+                <span aria-hidden="true" className="inline-flex min-w-0 -space-x-1.5 overflow-clip p-0.5 -m-0.5">
+                    {visibleMembers.map(({ studentUserId, name }) => (
+                        <span
+                            key={studentUserId}
+                            style={{ backgroundColor: peerColor(studentUserId) }}
+                            className={TILE_AVATAR_CLASS}
+                        >
+                            {initialsOf(name)}
+                        </span>
+                    ))}
+                    {hiddenCount > 0 ? (
+                        <span className={`${TILE_AVATAR_CLASS} bg-ink-muted`}>+{hiddenCount}</span>
+                    ) : null}
+                </span>
+            ) : null}
+            <span className="shrink-0">
+                {copies.length} {noun}
+            </span>
+        </>
+    );
+    if (copies.length === 1 && copies[0]) {
+        return (
+            <Link to={`/doc/${copies[0].id}`} aria-label={label} className={triggerClassName}>
+                {triggerContent}
+            </Link>
+        );
+    }
+    return (
+        <CopySwitcherMenu
+            title={doc.title}
+            originalId={doc.id}
+            copies={copiesInMenuOrder(copies)}
+            trigger={{ label, triggerClassName, triggerContent }}
+        />
+    );
+};
 
 /**
  * One score on the shelf: its engraved first page as the cover, with title,
  * composer and meta beneath.
  *
- * The title is the only link — its `after:` pseudo-element stretches across the
+ * The title link's `after:` pseudo-element stretches across the
  * whole card, so every other control has to paint above it. `relative` alone is
  * not enough here (unlike the list row): the cover and its controls come BEFORE
  * the link in DOM order, where a later positioned sibling would win, hence the
@@ -53,7 +113,7 @@ interface ScoreCardProps {
  * filter them; the visible title (line-clamp-2) is the card's name.
  */
 export const ScoreCard = memo(
-    ({ doc, index, stripComposer, isFavorite, isOwner, actions }: ScoreCardProps) => {
+    ({ doc, index, stripComposer, isFavorite, isOwner, actions, copy, copies }: ScoreCardProps) => {
         const rootRef = useRef<HTMLDivElement | null>(null);
         const near = useNearViewport(rootRef);
         const url = useScoreThumbnail(doc.id, doc.content_rev ?? 0, { thumbRev: doc.thumb_rev ?? null, enabled: near });
@@ -118,9 +178,10 @@ export const ScoreCard = memo(
                     </div>
 
                     {/* Past the free cap: still readable and exportable, just not writable. */}
-                    {doc.archived_at ? (
-                        <span className="absolute bottom-2 left-2 z-10">
-                            <Badge tone="warn">Archived</Badge>
+                    {copy || doc.archived_at ? (
+                        <span className="absolute right-2 bottom-2 left-2 z-10 flex flex-wrap items-end gap-1.5">
+                            {copy ? <CopyPill copy={copy} /> : null}
+                            {doc.archived_at ? <Badge tone="warn">Archived</Badge> : null}
                         </span>
                     ) : null}
                 </div>
@@ -170,6 +231,7 @@ export const ScoreCard = memo(
                                 Read-only: over your plan’s score limit
                             </p>
                         ) : null}
+                        {copies?.length ? <TileCopies doc={doc} copies={copies} /> : null}
                     </div>
                 </div>
             </div>
@@ -180,6 +242,8 @@ export const ScoreCard = memo(
         prev.isFavorite === next.isFavorite &&
         prev.isOwner === next.isOwner &&
         prev.actions === next.actions &&
+        prev.copy === next.copy &&
+        prev.copies === next.copies &&
         sameDocRow(prev.doc, next.doc),
 );
 

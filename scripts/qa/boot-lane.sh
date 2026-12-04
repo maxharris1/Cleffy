@@ -5,12 +5,18 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
 LANE_USER="${CLEFFY_QA_USER:-cleffy-qa}"
 APP_URL="http://127.0.0.1:5173"
-SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/docs/qa-lane.md}"
+SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
 
 LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found ? found : "C.UTF-8" }')"
 export LANG LC_ALL="$LANG"
 
-settings() { awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_DOC"; }
+settings() {
+    if grep -q '^```qa-lane-settings$' "$SETTINGS_DOC" 2>/dev/null; then
+        awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_DOC"
+    else
+        awk 'NF && $1 !~ /^#/ {print $1}' "$SETTINGS_DOC"
+    fi
+}
 
 run_step() {
     local name="$1"; shift

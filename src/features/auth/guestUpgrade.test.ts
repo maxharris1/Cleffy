@@ -23,6 +23,8 @@ afterEach(() => {
     refreshSession.mockReset();
 });
 
+const ATTEST_16 = { method: 'attest_16', at: '2026-12-02T12:00:00.000Z', v: 1 } as const;
+
 const sessionFor = (isAnonymous: boolean) => ({
     data: { session: { user: { id: 'u1', is_anonymous: isAnonymous } }, user: { id: 'u1' } },
     error: null,
@@ -49,11 +51,13 @@ describe('guest email upgrade client', () => {
             email: ' Ada@Example.com ',
             code: '482913',
             password: 'Correct1horse',
+            ageGate: ATTEST_16,
         });
         expect(callEdgeFunction).toHaveBeenCalledWith('guest-email-confirm', {
             email: 'Ada@Example.com',
             code: '482913',
             password: 'Correct1horse',
+            age_gate: ATTEST_16,
         });
         // With the address as the server stored it.
         expect(signInWithPassword).toHaveBeenCalledWith({ email: 'ada@example.com', password: 'Correct1horse' });
@@ -63,7 +67,7 @@ describe('guest email upgrade client', () => {
 
     it('is signed in only when the new session is a registered one', async () => {
         callEdgeFunction.mockResolvedValue(reply(200, { ok: true, email: 'ada@example.com' }));
-        const input = { email: 'ada@example.com', code: '482913', password: 'Correct1horse' };
+        const input = { email: 'ada@example.com', code: '482913', password: 'Correct1horse', ageGate: ATTEST_16 };
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
         signInWithPassword.mockResolvedValue(sessionFor(true));
@@ -87,7 +91,12 @@ describe('guest email upgrade client', () => {
                 code: 'email_in_use',
             }),
         );
-        const failure = confirmGuestEmailUpgrade({ email: 'a@example.com', code: '111111', password: 'Correct1horse' });
+        const failure = confirmGuestEmailUpgrade({
+            email: 'a@example.com',
+            code: '111111',
+            password: 'Correct1horse',
+            ageGate: ATTEST_16,
+        });
         await expect(failure).rejects.toBeInstanceOf(GuestUpgradeError);
         await expect(failure).rejects.toMatchObject({ code: 'email_in_use' });
         expect(signInWithPassword).not.toHaveBeenCalled();

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
-import { assignScore, listAssignmentsForStudents, listRoster } from '@/features/roster/rosterService';
-import type { AssignmentAccess, ManagedStudentRow } from '@/types/database';
+import { assignCopies, countLiveMarks, listAssignmentsForStudents, listRoster } from '@/features/roster/rosterService';
+import type { AssignmentAccess, CopyKind, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
+import { CopyKindCards } from '@/features/roster/CopyKindCards';
 import { CheckboxRow } from '@/ui/CheckboxRow';
 import { Dialog } from '@/ui/Dialog';
 import { EmptyState } from '@/ui/EmptyState';
@@ -25,50 +26,56 @@ export interface AssignDialogProps {
 }
 
 /**
- * Hands a score to one or more students in a single pass.
+ * Hands a score to one or more students as copies, never the original: one
+ * copy each, or one copy they all share.
  *
- * Assigning is idempotent per (score, student) — assign_score upserts — so the
- * students who already have this score are shown ticked and disabled rather
- * than hidden: a teacher opening this wants to see the whole roster and who is
- * already on it, and re-assigning them here would silently rewrite the note and
- * due date they were given last time.
+ * Students who already hold a copy of this score are shown ticked and disabled
+ * rather than hidden: a teacher opening this wants to see the whole roster and
+ * who is already on it, and assign_copies skips them anyway.
  *
  * Archived students are absent entirely. Their seat is freed and their login is
- * refused, and assign_score would reject them anyway.
+ * refused, and assign_copies would reject them anyway.
  */
-/** "Assigned to Maya" for one student, "Assigned to 3 students" for more. */
-const assignedHeadline = (students: readonly ManagedStudentRow[]): string =>
-    students.length === 1 && students[0]
-        ? `Assigned to ${students[0].display_name}`
-        : `Assigned to ${students.length} students`;
-
 export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }: AssignDialogProps) => {
     const [roster, setRoster] = useState<ManagedStudentRow[] | null>(null);
     const [assigned, setAssigned] = useState<Set<string>>(new Set());
     const [selected, setSelected] = useState<Set<string>>(new Set());
+    const [kind, setKind] = useState<CopyKind>('student');
     const [access, setAccess] = useState<AssignmentAccess>('edit');
+    const [liveMarks, setLiveMarks] = useState(0);
+    const [includeMarks, setIncludeMarks] = useState(false);
     const [note, setNote] = useState('');
     const [due, setDue] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const readAssigned = useRef(latestOnly(assignedStudentIds));
+
+    const refreshAssigned = async () => {
+        const ids = await readAssigned.current(documentId).catch(() => null);
+        if (ids) {
+            setAssigned(ids);
+        }
+    };
 
     useEffect(() => {
         let mounted = true;
         void (async () => {
             try {
-                // Both, before either renders. Sequentially, the roster arrives
-                // first and the list goes interactive with `assigned` still empty:
-                // a student who already has this score shows unticked, enabled and
-                // badge-less, and ticking them in that window re-runs the upsert —
-                // assign_score's `do update set note = excluded.note, due_at =
-                // excluded.due_at` would overwrite the note and due date they were
-                // given last time with the blank ones in this dialog.
-                const [roster, already] = await Promise.all([listRoster(), assignedStudentIds(documentId)]);
+                // All before any renders: with the roster alone, a student who
+                // already holds a copy would show unticked and enabled.
+                const [roster, already, marks] = await Promise.all([
+                    listRoster(),
+                    readAssigned.current(documentId),
+                    countLiveMarks(documentId),
+                ]);
                 if (!mounted) {
                     return;
                 }
                 setRoster(roster.filter((student) => student.archived_at === null));
-                setAssigned(already);
+                if (already) {
+                    setAssigned(already);
+                }
+                setLiveMarks(marks);
             } catch (err) {
                 if (mounted) {
                     setError(err instanceof Error ? err.message : 'Could not load your roster.');
@@ -92,10 +99,11 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
         });
     };
 
+    const targets = (roster ?? []).filter(
+        (student) => selected.has(student.student_user_id) && !assigned.has(student.student_user_id),
+    );
+
     const submit = async () => {
-        const targets = (roster ?? []).filter(
-            (student) => selected.has(student.student_user_id) && !assigned.has(student.student_user_id),
-        );
         if (targets.length === 0) {
             setError('Pick at least one student.');
             return;
@@ -103,33 +111,44 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
 
         setError(null);
         setBusy(true);
-        // Sequential, not Promise.all: rosters are small, and one failure has to
-        // name the student it belongs to rather than arriving as a bare rejection.
-        for (const student of targets) {
-            try {
-                await assignScore(documentId, student.student_user_id, access, note.trim() || null, dueIsoFrom(due));
-            } catch (err) {
-                const reason = err instanceof Error ? err.message : 'Something went wrong.';
-                setError(`Could not assign to ${student.display_name}. ${reason}`);
-                setBusy(false);
-                // Earlier students in the batch are already assigned; re-read so
-                // the ticks tell the truth about what actually landed.
-                setAssigned(await assignedStudentIds(documentId).catch(() => assigned));
-                onAssigned?.();
-                return;
-            }
+        let copies: string[];
+        try {
+            copies = await assignCopies(
+                documentId,
+                targets.map((student) => student.student_user_id),
+                {
+                    kind,
+                    access,
+                    includeMarks: liveMarks > 0 && includeMarks,
+                    note: note.trim() || null,
+                    dueAt: dueIsoFrom(due),
+                },
+            );
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Something went wrong.');
+            setBusy(false);
+            await refreshAssigned();
+            return;
         }
+
         setBusy(false);
+        if (copies.length === 0) {
+            setError(`Nothing assigned: ${names(targets)} already ${targets.length === 1 ? 'has' : 'have'} a copy.`);
+            await refreshAssigned();
+            return;
+        }
+
+        const { headline, skipped } = receipt(kind, targets, copies);
         onAssigned?.();
         // In the same tick as the close, so the dialog's exit and the toast's
         // entrance overlap and read as one hand-off.
-        toast.success(assignedHeadline(targets), { description: documentTitle });
+        toast.success(headline, {
+            description: skipped > 0 ? `${documentTitle}. ${skipped} skipped.` : documentTitle,
+        });
         onClose();
     };
 
-    const pickedCount = (roster ?? []).filter(
-        (student) => selected.has(student.student_user_id) && !assigned.has(student.student_user_id),
-    ).length;
+    const pickedCount = targets.length;
 
     return (
         <Dialog label="Assign to students" onClose={onClose} sheet maxWidth={520}>
@@ -179,6 +198,19 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
                         })}
                     </ul>
 
+                    <CopyKindCards kind={kind} disabled={busy} onChange={setKind} />
+
+                    {liveMarks > 0 ? (
+                        <CheckboxRow
+                            className="mt-2 cursor-pointer text-ink hover:bg-ink/5"
+                            checked={includeMarks}
+                            disabled={busy}
+                            onChange={setIncludeMarks}
+                        >
+                            Include my marks
+                        </CheckboxRow>
+                    ) : null}
+
                     <div className="mt-[18px] flex flex-wrap items-center gap-3">
                         <span className={fieldLabelClassName}>Access</span>
                         <Segmented
@@ -189,10 +221,7 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
                             onChange={setAccess}
                         />
                     </div>
-                    {/* One shared layer of marks per score (an owner decision): an
-                        editor edits all of it, the teacher's marks included, so
-                        the choice is said plainly here rather than discovered. */}
-                    <p className="mt-2 text-[13px] leading-normal text-ink-muted">{ACCESS_HINT[access]}</p>
+                    <p className="mt-2 text-[13px] leading-normal text-ink-muted">{ACCESS_HINT[access][kind]}</p>
 
                     <div className="mt-[18px]">
                         <TextField
@@ -216,6 +245,10 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
 
                     {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
 
+                    {targets.length > 0 ? (
+                        <p className="mt-4 text-[13px] leading-normal text-ink-muted">{copySummary(kind, targets)}</p>
+                    ) : null}
+
                     <div className="mt-5 flex justify-end gap-2">
                         <Button variant="ghost" onClick={onClose} disabled={busy}>
                             Cancel
@@ -236,37 +269,96 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
     );
 };
 
+const firstName = (displayName: string): string => displayName.trim().split(/\s+/)[0] ?? displayName;
+
+const copySummary = (kind: CopyKind, students: readonly ManagedStudentRow[]): string => {
+    const n = students.length;
+    if (kind === 'group') {
+        return `Makes one copy shared by ${n} ${n === 1 ? 'student' : 'students'}.`;
+    }
+    const each = students.map((student) => `one for ${firstName(student.display_name)}`).join(', ');
+    return `Makes ${n} ${n === 1 ? 'copy' : 'copies'}: ${each}.`;
+};
+
 /**
  * What each access level lets a student do, said where the teacher picks it.
- * Marks live on one shared layer, so Edit reaches every mark on the score.
+ * A copy can carry the teacher's marks, so Edit reaches those too.
  */
 const ACCESS_OPTIONS = [
     { value: 'edit', label: 'Can edit' },
     { value: 'view', label: 'View only' },
 ] as const satisfies readonly SegmentedOption<AssignmentAccess>[];
 
-const ACCESS_HINT: Record<AssignmentAccess, string> = {
-    edit: 'They can add, change and erase all marks on this score, including yours.',
-    view: 'They can read and play from it, but not mark it up.',
+const ACCESS_HINT: Record<AssignmentAccess, Record<CopyKind, string>> = {
+    edit: {
+        student: 'Each of them can add, change and erase marks on their own copy, including yours.',
+        group: 'Everyone can add, change and erase marks on the shared copy, including yours.',
+    },
+    view: {
+        student: 'They can read and play from it, but not mark it up.',
+        group: 'They can read and play from it, but not mark it up.',
+    },
 };
 
 /**
- * Which students already hold this score.
+ * The students who hold this score: through a copy of it, or through the score
+ * itself for an assignment written before the copy model.
  *
  * Read from the teacher's whole assignment map rather than a per-document
  * query: it is the same call the roster page makes, rosters are dozens of rows
  * at most, and it keeps the service surface to the one grouped read.
  */
 const assignedStudentIds = async (documentId: string): Promise<Set<string>> => {
-    const grouped = await listAssignmentsForStudents();
-    const ids = new Set<string>();
-    for (const [studentUserId, entries] of grouped) {
-        if (entries.some((entry) => entry.assignment.document_id === documentId)) {
-            ids.add(studentUserId);
+    const held = new Set<string>();
+    for (const [studentUserId, entries] of await listAssignmentsForStudents()) {
+        if (entries.some((entry) => entry.copyOf === documentId || entry.assignment.document_id === documentId)) {
+            held.add(studentUserId);
         }
     }
-    return ids;
+    return held;
 };
+
+/**
+ * Wraps a read whose calls can land out of order: a result that lands after a
+ * newer call's has resolves null, so an older read never overwrites a newer one.
+ */
+const latestOnly = <A extends unknown[], T>(read: (...args: A) => Promise<T>) => {
+    let requested = 0;
+    let applied = 0;
+    return async (...args: A): Promise<T | null> => {
+        const call = ++requested;
+        const result = await read(...args);
+        if (call < applied) {
+            return null;
+        }
+        applied = call;
+        return result;
+    };
+};
+
+/**
+ * What assign_copies' return proves, and nothing a later read could contradict.
+ * It returns one id per copy made: one per assigned student for 'student', one
+ * for the whole group for 'group', so a shared copy never says who it skipped.
+ */
+const receipt = (
+    kind: CopyKind,
+    targets: readonly ManagedStudentRow[],
+    copies: readonly string[],
+): { headline: string; skipped: number } => {
+    const only = targets.length === 1 ? targets[0] : undefined;
+    if (only) {
+        return { headline: `Assigned to ${only.display_name}`, skipped: 0 };
+    }
+    if (kind === 'group') {
+        return { headline: 'Shared copy assigned', skipped: 0 };
+    }
+    const n = copies.length;
+    return { headline: `Assigned to ${n} ${n === 1 ? 'student' : 'students'}`, skipped: targets.length - n };
+};
+
+const names = (students: readonly ManagedStudentRow[]): string =>
+    students.length === 1 && students[0] ? students[0].display_name : `${students.length} students`;
 
 /** A date input yields a local calendar day; "due" means the end of that day. */
 const dueIsoFrom = (day: string): string | null => {
