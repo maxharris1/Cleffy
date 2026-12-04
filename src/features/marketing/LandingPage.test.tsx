@@ -209,6 +209,13 @@ describe('LandingPage (cloud)', () => {
         expect(screen.getByRole('heading', { level: 2, name: 'What Cleffy does' })).toBeInTheDocument();
     });
 
+    it.each([false, true])('keeps AI marks and Founding offers off the landing page (practice tools %s)', (enabled) => {
+        flags.playalong = enabled;
+        flags.fingering = enabled;
+        renderLanding();
+        expect(document.body.textContent).not.toMatch(/\b(founding|ai[- ]generated)\b/i);
+    });
+
     it('shows the practice-tools showcase in a build that ships those features', () => {
         flags.playalong = true;
         flags.fingering = true;

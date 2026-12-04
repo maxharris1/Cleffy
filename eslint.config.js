@@ -43,8 +43,6 @@ export default tseslint.config(
         },
     },
     {
-        // Shipped app code: no stray console.log, and annotations are tombstoned
-        // via soft-delete updates rather than hard-deleted.
         files: ['src/**/*.{ts,tsx}'],
         ignores: ['src/**/*.test.{ts,tsx}', 'src/test/**'],
         rules: {
@@ -61,9 +59,6 @@ export default tseslint.config(
         },
     },
     {
-        // Vitest suites run isolated in shuffled order and must stay --no-isolate safe:
-        // stub globals/env via vi.stubGlobal / vi.stubEnv so setup.ts can undo
-        // them, and never paper over leaks with .skip.
         files: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.{ts,tsx}'],
         rules: {
             'no-restricted-syntax': [
@@ -82,6 +77,13 @@ export default tseslint.config(
                     selector:
                         "UnaryExpression[operator='delete'][argument.type='MemberExpression'][argument.object.type='MemberExpression'][argument.object.object.name='process'][argument.object.property.name='env']",
                     message: 'Use vi.stubEnv(...) instead of deleting from process.env directly in tests.',
+                },
+                {
+                    selector:
+                        'CallExpression:matches([callee.name=/^(describe|it|test)$/], ' +
+                        '[callee.object.name=/^(describe|it|test)$/], [callee.callee.object.name=/^(describe|it|test)$/])' +
+                        ' > ObjectExpression.arguments > Property:matches([key.name="retry"], [key.value="retry"]):not([value.value=0])',
+                    message: 'Fix the failing test instead of retrying it.',
                 },
                 {
                     selector:

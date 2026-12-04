@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { ALL_CONTRACT_AREAS } from './featureContracts';
+import { ALL_CONTRACT_AREAS, FUNCTION_CONTRACTS } from './featureContracts';
+import { featureMapRows, functionRows, readRepoFile as read, SKILL_DIR } from './featureMapRows';
 
 const subdirectories = (dir: string): string[] =>
     readdirSync(resolve(process.cwd(), dir), { withFileTypes: true })
@@ -19,22 +20,47 @@ const areasOnDisk = [
     ...subdirectories('supabase/functions').filter((area) => area !== 'supabase/functions/_shared'),
 ].sort();
 
-describe('QA feature contracts', () => {
-    it('covers every code area on disk with no stale entries', () => {
+const rows = featureMapRows();
+
+describe('verify-cleffy feature map', () => {
+    it('maps every current code area to a journey, a smoke check, and a typed QA entry', () => {
+        expect(rows.map(({ area }) => area).sort()).toEqual(areasOnDisk);
         expect(ALL_CONTRACT_AREAS).toEqual(areasOnDisk);
+        expect(rows.filter(({ journey, smokeCheck }) => !journey || !smokeCheck)).toEqual([]);
+    });
+
+    it.each(functionRows())('$name documents the probes and signed-out copy tested in CI', ({ name, smokeCheck }) => {
+        const contract = FUNCTION_CONTRACTS.find((fn) => fn.name === name);
+        const probes = [...smokeCheck.matchAll(/`([A-Z]+)` on the function answers (2xx|`(\d{3})`)/g)].map(
+            ([, method, statusClass, status]) => ({ method, status: status ? Number(status) : statusClass }),
+        );
+        expect(probes).toHaveLength([...smokeCheck.matchAll(/`(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)`/g)].length);
+        expect(probes).toEqual(contract?.probes);
+
+        const signedOutRoutes = [...smokeCheck.matchAll(/`(\/[^`]*)` shows (.*?)(?:, and |;|$)/g)].flatMap(
+            ([, route, shown = '']) => {
+                const texts = [...shown.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+                return texts.length ? [{ route, texts }] : [];
+            },
+        );
+        expect(signedOutRoutes).toEqual(contract?.signedOutRoutes ?? []);
     });
 });
 
-describe('QA scratch scenario copies', () => {
+describe('verify-cleffy scenario copies', () => {
     const scratchTemplate = 'scripts/qa/scratch/<scenario>.mjs';
+    const copyCommands = [
+        ...read(`${SKILL_DIR}/SKILL.md`).matchAll(/^cp scripts\/qa\/drive-example\.mjs (\S+)$/gm),
+    ].map(([, destination = '']) => destination);
 
-    it('keeps scripts/qa/scratch/ git-ignored', () => {
+    it('documents one copy command, into a folder git ignores', () => {
+        expect(copyCommands).toEqual([scratchTemplate]);
         const ignored = spawnSync('git', ['check-ignore', '-q', scratchTemplate.replace('<scenario>', 'probe')]);
         expect(ignored.status).toBe(0);
     });
 
-    it('runs a copy of scripts/qa/drive-example.mjs inside scripts/qa/scratch/ with installed packages', () => {
-        const copy = scratchTemplate.replace('<scenario>', `feature-contract-test-${process.pid}`);
+    it('runs a copy made the documented way with the repo installed packages', () => {
+        const copy = scratchTemplate.replace('<scenario>', `feature-map-test-${process.pid}`);
         const evidence = mkdtempSync(join(tmpdir(), 'verify-cleffy-copy-'));
         try {
             const shell = spawnSync('bash', [

@@ -1,8 +1,11 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+
+import { DEMO_PDF_URL } from '@/features/demo/demoScore';
 
 const ROOT = process.cwd();
 
@@ -28,13 +31,10 @@ describe('marketing surface guards', () => {
         expect(offenders).toEqual([]);
     });
 
-    it('keeps landing page free of AI-generated marks and Founding offer copy', () => {
-        const landing = stripComments(readFileSync(resolve(ROOT, 'src/features/marketing/LandingPage.tsx'), 'utf8'));
-        expect(landing).not.toMatch(/\b(founding|ai-generated)\b/i);
-    });
-
-    it('pins the demo score to public-domain Für Elise', () => {
-        const demoScore = readFileSync(resolve(ROOT, 'src/features/demo/demoScore.ts'), 'utf8');
-        expect(demoScore).toMatch(/Für Elise|Beethoven/i);
+    it('serves the public-domain Wier edition of Für Elise (IMSLP #05929) at the demo score URL', () => {
+        const score = readFileSync(join(ROOT, 'public', DEMO_PDF_URL));
+        expect(createHash('sha256').update(score).digest('hex')).toBe(
+            'cb72253e554c14ca102b6260c0e20c7c2245f3b4cdfe0773578a03001176cf0f',
+        );
     });
 });

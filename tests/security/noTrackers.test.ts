@@ -55,12 +55,12 @@ describe('privacy policy: no tracking pixels or third-party analytics trackers',
         expect(imgSrc).toBe("'self' data: blob:");
     });
 
-    it('references no third-party tracker or ad-pixel domains in index.html, vercel.json, or app source', () => {
+    it('references no third-party tracker or ad-pixel domains in the app or public assets', () => {
         const files = [
             resolve(ROOT, 'index.html'),
             resolve(ROOT, 'vercel.json'),
-            ...walk(resolve(ROOT, 'src')).filter(
-                (file) => /\.(ts|tsx|css|html)$/.test(file) && !/\.test\.tsx?$/.test(file),
+            ...[...walk(resolve(ROOT, 'src')), ...walk(resolve(ROOT, 'public'))].filter(
+                (file) => /\.(tsx?|m?js|css|html|svg)$/.test(file) && !/\.test\.tsx?$/.test(file),
             ),
         ];
         const offenders = files

@@ -114,7 +114,6 @@ describe('Supabase schema, RLS, and sync invariants', () => {
             if (/\.from\(\s*['"]annotations['"]\s*\)\s*\.delete\s*\(/.test(source)) {
                 offenders.push(`${relative(ROOT, file)} hard-deletes from annotations`);
             }
-            // Check inline object literals passed directly to .from('annotations').insert/upsert/update
             for (const match of source.matchAll(
                 /\.from\(\s*['"]annotations['"]\s*\)\s*\.(?:insert|upsert|update)\s*\(\s*\{([^}]*)\}/g,
             )) {

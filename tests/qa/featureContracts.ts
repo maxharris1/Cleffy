@@ -5,7 +5,7 @@ export interface FunctionProbe {
 
 export interface SignedOutRouteCheck {
     route: '/cancel' | '/invite';
-    texts: readonly string[];
+    texts: readonly [string, ...string[]];
 }
 
 export interface FunctionContract {
@@ -14,10 +14,6 @@ export interface FunctionContract {
     signedOutRoutes?: readonly SignedOutRouteCheck[];
 }
 
-/**
- * Executable registry of every code area and Edge Function lane contract,
- * replacing regex-parsed markdown tables in .claude/skills/verify-cleffy/.
- */
 export const SRC_AREAS = [
     'src/app',
     'src/assets',
