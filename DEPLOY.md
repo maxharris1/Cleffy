@@ -91,11 +91,11 @@ counts (item 3). Schedule it only when all of these hold:
     select vault.create_secret('<same value as DISTRICT_NOTICE_SECRET>', 'district_notice_secret');
     ```
 
-   `20261022130100_content_strikes_survive_deletion` keys strikes when an
-   account is deleted. The Vault secret `content_strike_pepper` is required
-   whether or not this job is scheduled. Set it under
-   [Account deletion](#account-deletion--delete-account). This schedule does
-   not create it.
+    `20261022130100_content_strikes_survive_deletion` keys strikes when an
+    account is deleted. The Vault secret `content_strike_pepper` is required
+    whether or not this job is scheduled. Set it under
+    [Account deletion](#account-deletion--delete-account). This schedule does
+    not create it.
 
 3. **Max has reviewed the dry-run counts**, and they are expected:
    `select public.retention_district_dry_run();` on production. On a fresh
@@ -581,11 +581,14 @@ The dump does not hold Storage object bytes. Record the object list beside it.
 `PROD_DB_URL` is the production connection string. Change `<date>` in the
 filenames. Each `db dump` must exit 0.
 
-Record the source counts **before** the dump. The check below refuses the
-backup when a `COPY` count is not that source count, or when the object list's
-rows per bucket are not the source per-bucket counts. Do not run migrations
-against production on a failed check. The backup holds personal data, so
-encrypt it and keep it off any shared drive.
+Record the source counts **before** the dump, including `public.pd_pdf_store`
+and `public.playalong_corpus_seed`. No migration recreates those two (R2), so
+a dump that omits them is incomplete.
+
+The check below refuses the backup when a `COPY` count is not that source
+count, or when the object list's rows per bucket are not the source per-bucket
+counts. Do not run migrations against production on a failed check. The backup
+holds personal data, so encrypt it and keep it off any shared drive.
 
 ```bash
 test "$(cat supabase/.temp/project-ref)" = jibgwgosihadbjgxdsfe || exit 1
@@ -595,6 +598,8 @@ union all select '"auth"."identities"', count(*) from auth.identities
 union all select '"public"."documents"', count(*) from public.documents
 union all select '"public"."annotations"', count(*) from public.annotations
 union all select '"public"."support_messages"', count(*) from public.support_messages
+union all select '"public"."pd_pdf_store"', count(*) from public.pd_pdf_store
+union all select '"public"."playalong_corpus_seed"', count(*) from public.playalong_corpus_seed
 union all select '"storage"."objects"', count(*) from storage.objects;
 SQL
 psql "$PROD_DB_URL" -v ON_ERROR_STOP=1 -At -F ' ' -c "select bucket_id, count(*) from storage.objects group by 1 order by 1" > prod-<date>-source-buckets.txt

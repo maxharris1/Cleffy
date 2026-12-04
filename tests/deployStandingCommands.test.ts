@@ -31,6 +31,8 @@ const withFixture = (files: Record<string, string>, script: string) => {
 };
 
 const oneRowDump = 'COPY "public"."documents" (id) FROM stdin;\nrow\n\\.\n';
+const oneObjectList = 'bucket_id,name,owner,bytes,created_at\nscores,a.pdf,u,10,2026-01-01\n';
+const oneBucketCount = 'scores 1\n';
 
 const pitr = between(deploy, '## PITR\n', '\n## STRIPE_MODES');
 const pitrCheck = fences(pitr)
@@ -41,6 +43,18 @@ const pitCheckScript = (): string => {
     if (!pitrCheck) throw new Error('PITR check script missing');
     return pitrCheck;
 };
+
+const runPitrCheck = (files: Record<string, string>) =>
+    withFixture(
+        files,
+        `(
+${pitCheckScript()}
+)
+status=$?
+if [ -e prod-fixture.sha256 ]; then echo checksum-present >&2; fi
+exit $status
+`,
+    );
 
 const stripeModes = between(deploy, '## STRIPE_MODES\n', '\n## Release checklist');
 const reset = between(deploy, '### Resetting a remote database', '\n### Why `core_table_grants` exists');
@@ -91,49 +105,67 @@ describe('standing sections keep the reusable operator commands', () => {
 });
 
 describe('PITR backup check refuses an incomplete dump', () => {
-    it('collects source table counts and per-bucket object counts', () => {
-        expect(pitr).toContain('count(*) from public.documents');
+    it('collects the snapshot tables, including the two that no migration rebuilds, and per-bucket object counts', () => {
+        for (const table of [
+            'auth.users',
+            'auth.identities',
+            'public.documents',
+            'public.annotations',
+            'public.support_messages',
+            'public.pd_pdf_store',
+            'public.playalong_corpus_seed',
+            'storage.objects',
+        ]) {
+            expect(pitr, table).toContain(`count(*) from ${table}`);
+        }
         expect(pitr).toContain('from storage.objects group by 1');
         expect(pitrCheck).toBeTruthy();
     });
 
-    it('exits non-zero when a COPY count is below the source count', () => {
-        const result = withFixture(
-            {
-                'prod-fixture-data.sql': oneRowDump,
-                'prod-fixture-source-counts.txt': '"public"."documents" 2\n',
-            },
-            pitCheckScript(),
-        );
+    it('exits non-zero when a COPY count is below the source count, and writes no checksum', () => {
+        const result = runPitrCheck({
+            'prod-fixture-data.sql': oneRowDump,
+            'prod-fixture-source-counts.txt': '"public"."documents" 2\n',
+            'prod-fixture-source-buckets.txt': oneBucketCount,
+            'prod-fixture-objects.csv': oneObjectList,
+        });
         expect(result.status).not.toBe(0);
         expect(`${result.stderr}`).toMatch(/incomplete backup/);
+        expect(`${result.stderr}`).not.toContain('checksum-present');
+    });
+
+    it('exits non-zero when the source counts were never collected', () => {
+        const result = runPitrCheck({
+            'prod-fixture-data.sql': oneRowDump,
+            'prod-fixture-source-buckets.txt': oneBucketCount,
+            'prod-fixture-objects.csv': oneObjectList,
+        });
+        expect(result.status).not.toBe(0);
+        expect(`${result.stderr}`).toMatch(/incomplete backup: missing source counts/);
+        expect(`${result.stderr}`).not.toContain('checksum-present');
     });
 
     it('exits non-zero when the object list is short of the source per-bucket counts', () => {
-        const result = withFixture(
-            {
-                'prod-fixture-data.sql': oneRowDump,
-                'prod-fixture-source-counts.txt': '"public"."documents" 1\n',
-                'prod-fixture-source-buckets.txt': 'scores 2\n',
-                'prod-fixture-objects.csv': 'bucket_id,name,owner,bytes,created_at\nscores,a.pdf,u,10,2026-01-01\n',
-            },
-            pitCheckScript(),
-        );
+        const result = runPitrCheck({
+            'prod-fixture-data.sql': oneRowDump,
+            'prod-fixture-source-counts.txt': '"public"."documents" 1\n',
+            'prod-fixture-source-buckets.txt': 'scores 2\n',
+            'prod-fixture-objects.csv': oneObjectList,
+        });
         expect(result.status).not.toBe(0);
         expect(`${result.stderr}`).toMatch(/incomplete backup/);
+        expect(`${result.stderr}`).not.toContain('checksum-present');
     });
 
-    it('exits 0 when the dump and the object list match the source counts', () => {
-        const result = withFixture(
-            {
-                'prod-fixture-data.sql': oneRowDump,
-                'prod-fixture-source-counts.txt': '"public"."documents" 1\n',
-                'prod-fixture-source-buckets.txt': 'scores 1\n',
-                'prod-fixture-objects.csv': 'bucket_id,name,owner,bytes,created_at\nscores,a.pdf,u,10,2026-01-01\n',
-            },
-            pitCheckScript(),
-        );
+    it('exits 0 and writes a checksum when the dump and the object list match the source counts', () => {
+        const result = runPitrCheck({
+            'prod-fixture-data.sql': oneRowDump,
+            'prod-fixture-source-counts.txt': '"public"."documents" 1\n',
+            'prod-fixture-source-buckets.txt': oneBucketCount,
+            'prod-fixture-objects.csv': oneObjectList,
+        });
         expect(result.status).toBe(0);
+        expect(`${result.stderr}`).toContain('checksum-present');
         expect(`${result.stderr}`).not.toMatch(/incomplete backup/);
     });
 });
