@@ -1469,8 +1469,14 @@ Use throwaway accounts for functional checks:
 - Join as a guest, add a new email, and verify that a wrong code fails and a
   correct code leaves a registered session with access to the same score.
   An address that already has an account must not be assigned to the guest.
-  Verify that an upgrade without a verified code is rejected. Delete a
-  guest profile and confirm that Auth and the member list no longer show it.
+  On dev, for a fresh throwaway guest, check that the server rejects an
+  email update without a verified code (use only a new throwaway address
+  you own). Expect HTTP `500`. Confirm that the guest is still anonymous
+  and has no email. Check the server-side verification invariant in the
+  [guest email SQL proof](tests/sql/guest_email_verification.sql), run by
+  the local `db-proofs` CI job.
+  Delete a guest profile and confirm that Auth and the member list no longer
+  show it.
 - On dev, use a sandbox subscription to check plan switching, cancellation,
   and Resume.
   Run the event-order check in [Stripe webhook events](#stripe-webhook-events).
