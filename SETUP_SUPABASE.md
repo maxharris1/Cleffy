@@ -2,34 +2,7 @@
 
 Project: `jibgwgosihadbjgxdsfe` · https://supabase.com/dashboard/project/jibgwgosihadbjgxdsfe
 
-> **STATUS:** Migrations 0001–0003 applied, `scores` bucket created, anonymous
-> sign-ins enabled, redirect URLs set. **Auth UI is email/password** (not
-> magic-link). Remaining recommendation: custom SMTP for faster auth emails, and
-> add `SUPABASE_ACCESS_TOKEN` to the Claude environment's env vars so future
-> sessions can run ops without re-pasting.
->
-> **BILLING IS LIVE (2026-08-27).** Both `20260826193902_billing.sql` and
-> `20260826194426_roster.sql` are applied; `stripe-checkout`, `stripe-portal`,
-> `stripe-webhook`, `student-provision`, `student-login` and the metered
-> `imslp-download` are deployed (the webhook and student-login with
-> `--no-verify-jwt`). **`student-claim` is new and NOT yet deployed** — it ships
-> with `20260827150000_student_credentials.sql` and needs `--no-verify-jwt` too;
-> `student-login` and `student-provision` must be redeployed alongside it,
-> because a code is now a claim token rather than a password (§6f).
-> The Stripe SANDBOX catalogue exists — 3 products, 7
-> prices, webhook endpoint `we_1U8njJ9EqxUjgZtnfBK3y0XH` — the Customer portal
-> has a default configuration, and `STRIPE_SECRET_KEY`,
-> `STRIPE_WEBHOOK_SECRET` and `APP_URL` are set as Edge secrets.
->
-> Verified end to end: a checkout session issues, a bogus price id is refused,
-> a subscription created in Stripe arrives through the webhook as
-> `tier=teacher`, and cancelling it returns the account to `free`. The seven
-> `STRIPE_PRICE_*` secrets are deliberately NOT set — the Edge Functions read
-> `PUBLISHED_PRICES` in `_shared/stripeMode.ts`, guarded against drift by
-> `tests/billing/priceCatalogInSync.test.ts`.
->
-> cleffy.io (main) and dev.cleffy.io (dev) both deploy from Vercel project
-> `cleffy` on every push. See `DEPLOY.md` for the full runbook.
+Deploy state is in [DEPLOY.md](DEPLOY.md).
 
 ## 1. Apply the database migrations (pick ONE)
 
