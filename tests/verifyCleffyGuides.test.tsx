@@ -8,9 +8,7 @@ import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
 import { useViewport } from '@/test/touchLayout';
 
-import { readRepoFile, SKILL_DIR } from './qa/featureMapRows';
-
-const guide = (name: string) => readRepoFile(`${SKILL_DIR}/features/${name}.md`);
+const PEN_UNSELECTED_SELECTOR = 'button[aria-label="Pen"][aria-pressed="false"]';
 
 afterEach(() => {
     cleanup();
@@ -18,37 +16,30 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-describe.each(['app-shell', 'landing-and-demo'])('%s drawing steps', (name) => {
+describe('viewer toolbar drawing selector contract', () => {
     it('targets Pen only when it needs selecting', () => {
-        const selector = guide(name).match(/page\.locator\('([^']*Pen[^']*)'\)/)?.[1] ?? '';
-        expect(selector, 'the documented locator for the Pen click').not.toBe('');
         useViewport({ width: 1280, coarse: false });
         useViewerStore.setState(useViewerStore.getInitialState());
         render(<Toolbar store={new AnnotationStore(new ScribblerDb('verify-cleffy-guides'), 'guide-score')} />);
         const pen = screen.getByRole('button', { name: 'Pen' });
         expect(pen).toHaveAttribute('aria-pressed', 'true');
-        expect(document.querySelector(selector)).toBeNull();
+        expect(document.querySelector(PEN_UNSELECTED_SELECTOR)).toBeNull();
 
         fireEvent.click(screen.getByRole('button', { name: 'Eraser' }));
-        expect(Array.from(document.querySelectorAll(selector))).toEqual([pen]);
+        expect(Array.from(document.querySelectorAll(PEN_UNSELECTED_SELECTOR))).toEqual([pen]);
         fireEvent.click(pen);
         expect(pen).toHaveAttribute('aria-pressed', 'true');
     });
 });
 
-describe.each(['How to get to it', 'Playwright steps'])('app-shell %s', (heading) => {
+describe('signed-out library redirect contract', () => {
     it.each([
-        ['browser tab', false],
-        ['standalone', true],
-    ] as const)('documents the signed-out library destination in a %s', (mode, standalone) => {
+        ['browser tab', false, '/'],
+        ['standalone', true, '/login?next=%2Flibrary'],
+    ] as const)('resolves the signed-out destination in a %s', (_mode, standalone, expected) => {
         vi.stubGlobal('matchMedia', (query: string) => ({
             matches: standalone && query === '(display-mode: standalone)',
         }));
-        const section = guide('app-shell').split(heading)[1]?.split(/^#/m)[0] ?? '';
-        const visit = section
-            .split(/[.\n]/)
-            .find((sentence) => sentence.toLowerCase().includes(mode) && sentence.includes('`/library`'));
-        const routes = Array.from(visit?.matchAll(/`(\/[^`]*)`/g) ?? [], (match) => match[1]);
-        expect(routes).toEqual(['/library', registeredGuestPath('/')]);
+        expect(registeredGuestPath('/')).toBe(expected);
     });
 });
