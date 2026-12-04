@@ -474,13 +474,15 @@ export const LibraryPage = () => {
 
     const currentBook = copyBook?.generation === copyBookGeneration ? copyBook : null;
 
+    const needsCopyBook = canManageStudents && (copiesMode || (!offline && view === 'grid' && !groupComposer));
     useEffect(() => {
-        if (!copiesMode || currentBook !== null) {
+        if (!needsCopyBook || currentBook !== null) {
             return;
         }
         let cancelled = false;
         const generation = copyBookGeneration;
-        Promise.all([listRoster(), fetchCopyIndex()])
+        const students = listRoster();
+        Promise.all([students, fetchCopyIndex(students)])
             .then(([roster, index]) => {
                 if (!cancelled) {
                     setCopyBook({ generation, status: 'ready', students: roster, index });
@@ -498,7 +500,7 @@ export const LibraryPage = () => {
         return () => {
             cancelled = true;
         };
-    }, [copiesMode, currentBook, copyBookGeneration]);
+    }, [needsCopyBook, currentBook, copyBookGeneration]);
 
     const forgetCopyBook = () => setCopyBookGeneration((generation) => generation + 1);
 
@@ -583,6 +585,9 @@ export const LibraryPage = () => {
 
     const changeMode = (mode: LibraryMode) => {
         if (mode === 'copies') {
+            if (currentBook?.status === 'failed') {
+                forgetCopyBook();
+            }
             const first = readyBook ? defaultCopiesStudent(pickerStudents, readyBook.index) : undefined;
             showCopiesOf(first?.id ?? '', false);
             return;
@@ -1061,6 +1066,9 @@ export const LibraryPage = () => {
             await deleteDocument(target);
             setDocuments((docs) => docs?.filter((d) => d.id !== target.id) ?? docs);
             dropCopyRow(target.id);
+            if (target.copy_kind) {
+                forgetCopyBook();
+            }
             setRemote((prev) =>
                 prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== target.id) } : prev,
             );
@@ -1429,6 +1437,11 @@ export const LibraryPage = () => {
                                                     isOwner={doc.owner_id === userId}
                                                     actions={actions}
                                                     copy={copyOf(doc.id)}
+                                                    copies={
+                                                        !copiesMode && canManageStudents && doc.owner_id === userId
+                                                            ? copyIndex?.byOriginal.get(doc.id)
+                                                            : undefined
+                                                    }
                                                 />
                                             ))}
                                             {showAddTile && allRowsShown ? (

@@ -99,6 +99,9 @@ export interface ScoreCopies {
 
 const KIND_ORDER: Record<CopyKind, number> = { student: 0, group: 1 };
 
+export const copiesInMenuOrder = (copies: ScoreCopy[]): ScoreCopy[] =>
+    [...copies].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
+
 /** The original and every copy of the score `docId` belongs to; null when it has none. */
 export const copiesOfScore = (index: CopyIndex, docId: string): ScoreCopies | null => {
     const current = index.byCopy.get(docId) ?? null;
@@ -113,7 +116,7 @@ export const copiesOfScore = (index: CopyIndex, docId: string): ScoreCopies | nu
     return {
         originalId,
         current,
-        copies: [...copies].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
+        copies: copiesInMenuOrder(copies),
     };
 };
 
@@ -151,8 +154,8 @@ const readCopyRows = async (documentIds: string[]): Promise<CopyRow[]> => {
     return pages.flat().map((row) => ({ id: row.id, copy_of: row.copy_of ?? null, copy_kind: row.copy_kind ?? null }));
 };
 
-export const fetchCopyIndex = async (): Promise<CopyIndex> => {
-    const [assignments, roster] = await Promise.all([readAssignments(), listRoster()]);
+export const fetchCopyIndex = async (rosterRequest = listRoster()): Promise<CopyIndex> => {
+    const [assignments, roster] = await Promise.all([readAssignments(), rosterRequest]);
     const copyRows = await readCopyRows(assignments.map(({ document_id }) => document_id));
     return buildCopyIndex(assignments, copyRows, roster);
 };
