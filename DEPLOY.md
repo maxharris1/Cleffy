@@ -34,7 +34,9 @@ Use the standing sections for a step that is still live.
 - [Migration history](#migration-history--reconciled-2026-08-27) covers migration-history traps.
 - [Recovery and disaster recovery](#recovery-and-disaster-recovery--four-things-that-do-not-work-today), [Recovery runbooks](#recovery-runbooks-provisioning-deletion-inbound-mail-p3), [Refunds](#refunds--a-manual-step), and [PITR](#pitr) cover recovery, refunds, and PITR.
 - [Stripe webhook events](#stripe-webhook-events) covers the webhook event list.
-- [Before scheduling `retention-district`](#before-scheduling-retention-district) covers retention scheduling.
+- [Before scheduling `retention-district`](#before-scheduling-retention-district) covers district retention scheduling.
+- [Retention jobs](#retention-jobs) covers the six purge jobs and the dry-run counts read before resuming them.
+- [Content moderators](#content-moderators) covers who can open `/admin/reports`.
 
 ---
 
@@ -89,20 +91,11 @@ counts (item 3). Schedule it only when all of these hold:
     select vault.create_secret('<same value as DISTRICT_NOTICE_SECRET>', 'district_notice_secret');
     ```
 
-   `20261022130100_content_strikes_survive_deletion` keys strikes of a deleted
-   account with the Vault secret `content_strike_pepper`. Generate a new value
-   inside the database for this project. Never copy it from local, CI, or
-   another project. Never change or delete it while keyed strikes exist
-   (`select count(*) from public.content_strikes where subject_key is not null`
-   is not 0). The name query returns one row of length 64, and `pepper_ok` is true:
-
-    ```sql
-    select vault.create_secret(encode(extensions.gen_random_bytes(32), 'hex'), 'content_strike_pepper',
-                               'Keys copyright strikes after account deletion');
-    select name, length(decrypted_secret) as length from vault.decrypted_secrets
-    where name = 'content_strike_pepper';
-    select public.content_strike_pepper(1::smallint) is not null as pepper_ok;
-    ```
+   `20261022130100_content_strikes_survive_deletion` keys strikes when an
+   account is deleted. The Vault secret `content_strike_pepper` is required
+   whether or not this job is scheduled. Set it under
+   [Account deletion](#account-deletion--delete-account). This schedule does
+   not create it.
 
 3. **Max has reviewed the dry-run counts**, and they are expected:
    `select public.retention_district_dry_run();` on production. On a fresh
@@ -133,6 +126,63 @@ Decisions 68 and 69 accept these, once it runs:
 Both follow-ups decision 68 named (the hard delete detaching restored
 students, and lifting the barrier at once on a renewal) are done by the
 launch-fix follow-ups' migrations above.
+
+## Retention jobs
+
+Migrations schedule six purge jobs, and a re-apply schedules them **active**.
+Before resuming any that were paused, read these counts in production's SQL
+editor. Each count uses the same rule as its job. A count you cannot explain
+keeps that job paused. Name every job you resume. Never resume by a pattern,
+or a job added later turns on without its own count.
+
+```sql
+select
+  (select count(*) from public.managed_students m join auth.users u on u.id = m.student_user_id
+    where m.archived_at < now() - interval '12 months' and u.raw_app_meta_data ->> 'user_type' = 'student') as archived_students,
+  (select count(*) from auth.users u where u.is_anonymous
+    and public.retention_guest_last_active(u.id) < now() - interval '90 days') as stale_guests,
+  (select count(*) from public.edge_rate_buckets where reset_at < now() - interval '1 day')
+  + (select count(*) from public.edge_login_attempts
+     where greatest(last_attempt_at, coalesce(locked_until, last_attempt_at), coalesce(window_ends_at, last_attempt_at))
+           < now() - interval '1 day') as rate_limit_rows,
+  (select count(*) from public.support_messages where received_at < now() - interval '24 months') as support_messages,
+  (select count(*) from public.annotations where deleted_at < now() - interval '90 days') as tombstones,
+  (select count(*) from public.content_strikes s
+    where s.user_id is null and s.created_at < now() - interval '12 months'
+      and (s.subject_key is null
+           or not exists (select 1 from public.content_strikes n
+                          where n.user_id is null and n.subject_key = s.subject_key
+                            and n.subject_key_version is not distinct from s.subject_key_version
+                            and n.created_at >= now() - interval '12 months'))) as content_strikes;
+```
+
+`content_strikes` is what `retention_purge_content_strikes()` would delete.
+Then resume only the jobs whose count was read and expected:
+
+```sql
+select jobname, cron.alter_job(jobid, active := true) from cron.job
+where jobname in ('retention-archived-students', 'retention-stale-guests', 'retention-rate-limits',
+                  'retention-support-messages', 'retention-compact-tombstones',
+                  'retention-content-strikes');
+```
+
+Drop any name whose count was not explained. `retention-district` is still not
+one of these. It stays unscheduled until [Before scheduling `retention-district`](#before-scheduling-retention-district).
+
+## Content moderators
+
+Moderators are granted by hand. The table is not seeded. Create the auth user
+first (Authentication → Users → Add user, with Auto Confirm) when sign-ups are
+closed, then:
+
+```sql
+insert into public.content_moderators (user_id, note)
+select id, 'Max' from auth.users where email = '<max-address>';
+```
+
+If the address matches nobody, the insert adds no row.
+`select user_id, note from public.content_moderators` returns that user.
+As that user, `/admin/reports` opens. The page calls `is_content_moderator`.
 
 ## Recovery runbooks: provisioning, deletion, inbound mail (P3)
 
@@ -531,8 +581,23 @@ The dump does not hold Storage object bytes. Record the object list beside it.
 `PROD_DB_URL` is the production connection string. Change `<date>` in the
 filenames. Each `db dump` must exit 0.
 
+Record the source counts **before** the dump. The check below refuses the
+backup when a `COPY` count is not that source count, or when the object list's
+rows per bucket are not the source per-bucket counts. Do not run migrations
+against production on a failed check. The backup holds personal data, so
+encrypt it and keep it off any shared drive.
+
 ```bash
 test "$(cat supabase/.temp/project-ref)" = jibgwgosihadbjgxdsfe || exit 1
+psql "$PROD_DB_URL" -v ON_ERROR_STOP=1 -At -F ' ' <<'SQL' > prod-<date>-source-counts.txt
+select '"auth"."users"', count(*) from auth.users
+union all select '"auth"."identities"', count(*) from auth.identities
+union all select '"public"."documents"', count(*) from public.documents
+union all select '"public"."annotations"', count(*) from public.annotations
+union all select '"public"."support_messages"', count(*) from public.support_messages
+union all select '"storage"."objects"', count(*) from storage.objects;
+SQL
+psql "$PROD_DB_URL" -v ON_ERROR_STOP=1 -At -F ' ' -c "select bucket_id, count(*) from storage.objects group by 1 order by 1" > prod-<date>-source-buckets.txt
 supabase db dump --linked --role-only -f prod-<date>-roles.sql
 supabase db dump --linked -f prod-<date>-schema.sql
 supabase db dump --linked --schema auth,storage,realtime -f prod-<date>-schema-managed.sql
@@ -541,14 +606,50 @@ supabase db dump --linked --data-only --schema supabase_migrations -f prod-<date
 psql "$PROD_DB_URL" -c "\copy (select bucket_id, name, owner, (metadata->>'size')::bigint as bytes, created_at from storage.objects order by 1, 2) to 'prod-<date>-objects.csv' csv header"
 ```
 
-Count the rows in each `COPY` block of the data dump. The backup holds personal
-data, so encrypt it and keep it off any shared drive.
+Count the rows in each `COPY` block and compare them to the source snapshot.
+`prod-<date>-source-counts.txt` is one line per table: the quoted name, then
+the count, in the same shape the `COPY` counter prints.
+`prod-<date>-source-buckets.txt` is one `bucket N` line per bucket.
+A missing source file, a short `COPY`, or an object list that disagrees is an
+incomplete backup: the check exits non-zero and writes no checksum.
 
 ```bash
 awk '/^COPY /{t=$2; n=0; next} /^\\\.$/{if (t != "") print t, n; t=""; next} t != ""{n++}' \
   prod-<date>-data.sql > prod-<date>-data-counts.txt
 grep -E '^"(auth|public|storage)"\."(users|identities|documents|annotations|support_messages|pd_pdf_store|playalong_corpus_seed|objects)" ' \
-  prod-<date>-data-counts.txt
+  prod-<date>-data-counts.txt || true
+src=prod-<date>-source-counts.txt
+[ -s "$src" ] || { echo "incomplete backup: missing source counts $src" >&2; exit 1; }
+fail=0
+while read -r table expected; do
+  [ -n "$table" ] || continue
+  got=$(awk -v t="$table" '$1 == t { print $2 }' prod-<date>-data-counts.txt)
+  if [ "$got" != "$expected" ]; then
+    echo "incomplete backup: $table dump ${got:-missing} source $expected" >&2
+    fail=1
+  fi
+done < "$src"
+[ "$fail" -eq 0 ] || exit 1
+buckets=prod-<date>-source-buckets.txt
+[ -f "$buckets" ] || { echo "incomplete backup: missing source bucket counts $buckets" >&2; exit 1; }
+[ -f prod-<date>-objects.csv ] || { echo "incomplete backup: missing object list" >&2; exit 1; }
+awk -F, 'NR > 1 && $1 != "" { c[$1]++ } END { for (b in c) print b, c[b] }' prod-<date>-objects.csv | sort > prod-<date>-object-counts.txt
+fail=0
+while read -r bucket expected; do
+  [ -n "$bucket" ] || continue
+  got=$(awk -v b="$bucket" '$1 == b { print $2 }' prod-<date>-object-counts.txt)
+  if [ "${got:-0}" != "$expected" ]; then
+    echo "incomplete backup: $bucket list ${got:-0} source $expected" >&2
+    fail=1
+  fi
+done < "$buckets"
+list_rows=$(awk -F, 'NR > 1 && $1 != "" { n++ } END { print n+0 }' prod-<date>-objects.csv)
+source_rows=$(awk '{ s += $2 } END { print s+0 }' "$buckets")
+if [ "$list_rows" != "$source_rows" ]; then
+  echo "incomplete backup: object list $list_rows rows, source $source_rows" >&2
+  exit 1
+fi
+[ "$fail" -eq 0 ] || exit 1
 shasum -a 256 prod-<date>-* > prod-<date>.sha256
 ```
 
@@ -593,8 +694,21 @@ reads `STRIPE_MODES` and returns which Stripe accounts this backend will serve.
    `Origin: https://cleffy.io` returns a live `checkout.stripe.com` URL (§0,
    _Verifying_). Mirror both on the `dev` branch: there, `https://cleffy.io` is
    refused.
-3. **Database.** `select public.entitling_billing_modes();` returns `{live}`
-   on production.
+3. **Database.** A missing `deployment_config` row leaves
+   `entitling_billing_modes()` at `{live,test}`
+   (`20261022100200_deployment_config.sql`), so a fresh replay entitles
+   test-mode subscriptions on production. Run this upsert after any re-apply.
+   It is idempotent. `select public.entitling_billing_modes();` must then
+   return `{live}` on production.
+
+    ```sql
+    insert into public.deployment_config (id, entitling_billing_modes, updated_by)
+    values (true, array['live'], 'Max')
+    on conflict (id) do update
+    set entitling_billing_modes = excluded.entitling_billing_modes,
+        updated_by = excluded.updated_by,
+        updated_at = now();
+    ```
 
 **Stripe Tax.** Confirm the product tax codes in
 `scripts/stripe/configure-tax.mjs`. Set the origin address, turn Stripe Tax on,
@@ -1482,23 +1596,41 @@ the only source of truth for which prices are switchable.
 
 ## 2. Edge Function secrets
 
-Five values, and none of them can be committed:
+Production's Stripe values are the live pair, `STRIPE_MODES=live`, and
+`APP_URL`. None of them can be committed. Do not set the sandbox pair here.
 
 ```bash
 npx supabase secrets set \
   --project-ref jibgwgosihadbjgxdsfe \
-  STRIPE_SECRET_KEY='sk_test_…' \
-  STRIPE_WEBHOOK_SECRET='whsec_…' \
   STRIPE_SECRET_KEY_LIVE='sk_live_…' \
   STRIPE_WEBHOOK_SECRET_LIVE='whsec_…' \
+  STRIPE_MODES='live' \
   APP_URL='https://cleffy.io'
 ```
 
-`supabase secrets list --project-ref jibgwgosihadbjgxdsfe` shows names and
-SHA-256 digests, never values. Confirm no price override is set:
+With `STRIPE_MODES=live`, nothing on production reads the sandbox pair. Unset
+the sandbox pair and the legacy aliases so a wrong `STRIPE_MODES` fails closed
+instead of serving the sandbox from production. Leave the AI and OMR names
+unset too: `analyze-annotations` and `analyze-notes` answer `503`
+`ai_unavailable` only when `ANTHROPIC_API_KEY` is absent, and a key left in
+place keeps recognition callable. Unset only names that `secrets list` shows,
+and add any `STRIPE_PRICE_*` it shows.
 
 ```bash
-supabase secrets list --project-ref jibgwgosihadbjgxdsfe | grep -E 'STRIPE_PRICE_' || echo "no price overrides"
+supabase secrets unset --project-ref jibgwgosihadbjgxdsfe \
+  STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_SECRET_KEY_TEST STRIPE_WEBHOOK_SECRET_TEST \
+  ANTHROPIC_API_KEY ANALYZE_NOTES_MODEL \
+  OMR_SERVICE_URL OMR_SERVICE_SECRET OMR_QUEUE_MODE
+```
+
+`supabase secrets list --project-ref jibgwgosihadbjgxdsfe` shows names and
+SHA-256 digests, never values. Confirm no price override is set. A failed
+list is not an empty list: the check exits non-zero and does not print
+`no price overrides`.
+
+```bash
+list=$(supabase secrets list --project-ref jibgwgosihadbjgxdsfe) || exit $?
+printf '%s\n' "$list" | grep -E 'STRIPE_PRICE_' || echo "no price overrides"
 ```
 
 Typecheck the functions with
@@ -1516,9 +1648,10 @@ Each mode reads its own pair, most specific name first:
   project (`qdbnlrgylelelvwbkvnm`) needs only the sandbox pair, since no
   cleffy.io origin ever reaches it.
 - The pre-split names fall through to test mode on purpose: they held the sandbox
-  key before there were two accounts, so **adding `STRIPE_SECRET_KEY_LIVE` is by
-  itself the whole live flip**. On production the old `STRIPE_SECRET_KEY` then
-  serves localhost and nothing else.
+  key before there were two accounts. On production they stay unset. The `dev`
+  branch sets that sandbox pair for itself. Production does not keep
+  `STRIPE_SECRET_KEY` for local development. A localhost origin is test mode,
+  and production's `STRIPE_MODES=live` does not serve it.
 - A key is rejected if its own mode infix (`sk_live_` / `sk_test_`, `rk_` too)
   contradicts the variable holding it. That one paste is what charges a real card
   from a test button, so it fails closed instead. A key shape Stripe has not
@@ -1538,8 +1671,9 @@ curl -i -X POST https://jibgwgosihadbjgxdsfe.supabase.co/functions/v1/stripe-web
   -H 'Content-Type: application/json' -d '{"id":"evt_probe","type":"ping","data":{"object":{}}}'
 ```
 
-`500 {"error":"Server misconfigured"}` means `STRIPE_WEBHOOK_SECRET` is still
-unset — the state as of this writing. Once set, the same call returns
+`500 {"error":"Server misconfigured"}` means no webhook secret is set for a
+served mode. On production, with `STRIPE_MODES=live`, that secret is
+`STRIPE_WEBHOOK_SECRET_LIVE`. Once it is set, the same call returns
 `400 {"error":"Invalid signature","code":"missing_header"}`, which is the
 success signal: the function booted, read the secret, and rejected an unsigned
 request exactly as it should.
@@ -1569,7 +1703,7 @@ deleting someone who drew on another person's score would cascade-delete those
 marks from the owner's copy; without the webhook change, a Checkout completed in
 another tab during a deletion could keep billing an account that is gone.
 
-It needs no new secret, but it depends on the Stripe ones above:
+It needs no new Edge secret. It depends on the Stripe ones above, and on the Vault pepper below:
 
 - **`STRIPE_SECRET_KEY_LIVE` must be set wherever a live `billing_customers`
   row can exist.** Deletion cancels every subscription before it deletes
@@ -1581,6 +1715,24 @@ It needs no new secret, but it depends on the Stripe ones above:
   charge a card, so they are no reason to keep someone's data.
 - It also uses `SUPABASE_URL`, `SUPABASE_ANON_KEY` (to re-check the password)
   and `SUPABASE_SERVICE_ROLE_KEY`, which every project has already.
+
+**Copyright-strike pepper.** `20261022130100_content_strikes_survive_deletion`
+keys strikes when an account is deleted, and counts keyed strikes, with the
+Vault secret `content_strike_pepper`. The function raises when the pepper is
+missing. This pepper is required on its own, whether or not `retention-district`
+is scheduled. Scheduling district retention does not create it. Generate a new
+value inside the database for this project. Never copy it from local, CI, or
+another project. Never change or delete it while keyed strikes exist
+(`select count(*) from public.content_strikes where subject_key is not null`
+is not 0). The name query returns one row of length 64, and `pepper_ok` is true:
+
+```sql
+select vault.create_secret(encode(extensions.gen_random_bytes(32), 'hex'), 'content_strike_pepper',
+                           'Keys copyright strikes after account deletion');
+select name, length(decrypted_secret) as length from vault.decrypted_secrets
+where name = 'content_strike_pepper';
+select public.content_strike_pepper(1::smallint) is not null as pepper_ok;
+```
 
 What it deletes and in which order is documented at the top of
 `supabase/functions/_shared/accountDeletion.ts` — including the
@@ -1795,12 +1947,13 @@ supabase branches pause dev --project-ref jibgwgosihadbjgxdsfe
 
 ### Edge Function secrets do not inherit
 
-`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `APP_URL`, `ANTHROPIC_API_KEY`
-and the `OMR_SERVICE_*` pair are set on production and are **not** copied to the
-branch. Until they are set, billing / AI / OMR paths on dev.cleffy.io fail:
+Production does not copy its Edge secrets onto the branch. Production keeps
+the live Stripe pair and leaves the sandbox pair unset (§2), so set the
+sandbox pair on the branch itself. Until it is set, billing on dev.cleffy.io
+fails:
 
 ```bash
-supabase secrets set --project-ref qdbnlrgylelelvwbkvnm STRIPE_SECRET_KEY=... APP_URL=https://dev.cleffy.io
+supabase secrets set --project-ref qdbnlrgylelelvwbkvnm STRIPE_SECRET_KEY=... STRIPE_WEBHOOK_SECRET=... APP_URL=https://dev.cleffy.io
 ```
 
 ### GitHub integration
@@ -2242,6 +2395,21 @@ is the tool. Pass the ref to `link` only, never to `db reset` or `db push`.
 If a push fails, `supabase migration list --linked` shows which versions were
 recorded. Fix the cause and push that batch again.
 
+Before a rebuild, check `postgres` on `storage.objects`. P1 creates triggers
+there (`20261022100800`) and locks rows in the quota function
+(`20261022101000`); `20261022140500` locks a row in thumbnail publish. If
+either result is `f`, stop and resolve the hosted privilege before applying
+migrations. Both must be `t`.
+
+```sql
+select has_table_privilege('postgres', 'storage.objects', 'TRIGGER') as can_create_storage_triggers;
+select has_table_privilege('postgres', 'storage.objects', 'UPDATE') as can_lock_storage_objects;
+```
+
+After a reset of production, run the live-only `deployment_config` upsert in
+[STRIPE_MODES](#stripe_modes) before the project serves traffic. A replay
+leaves `entitling_billing_modes()` at `{live,test}` when that row is missing.
+
 As of CLI 2.115.0:
 
 1. **It drops tables but not sequences**, so the re-apply dies on
@@ -2378,10 +2546,12 @@ Two things follow.
   carries the shipped body, a rebuild succeeds and comes up entitling **both**
   modes. For a preview or staging environment that is the correct answer and what
   the migration's comment intends. For a DR rebuild **of production** it is
-  wrong, and re-narrowing it is a mandatory step of that rebuild. Folding the
-  narrowed body into a ref-guarded migration (Phase 1 finding F3) is the real
-  fix; until that exists, the repair below has to be paired with the manual
-  re-narrowing.
+  wrong, and re-narrowing it is a mandatory step of that rebuild. That
+  re-narrowing is the live-only `deployment_config` upsert in
+  [STRIPE_MODES](#stripe_modes), run after any re-apply. A missing row leaves
+  `{live,test}`. Folding the narrowed body into a ref-guarded migration
+  (Phase 1 finding F3) is the real fix; until that exists, the repair below
+  has to be paired with that upsert.
 
 #### The repair
 
