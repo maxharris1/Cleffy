@@ -51,3 +51,11 @@ qa:
     recover: npm run qa:recover
     base_url: http://127.0.0.1:5173
 ---
+
+## QA
+The QA lane runs on the `local-docker` runner using the scripts in `scripts/qa/` (`docs/qa-lane.md`). `qa-local` uses the runner's default Playwright image unless replaced with a prepared image name (containing `:` or `/`). `profile: full-stack` only labels the result comment's `env=` field: the factory starts no service for any profile; `npm run qa:boot` starts local Supabase, the Deno edge functions server, and Vite at `http://127.0.0.1:5173`. `gate: report` posts the result and never gates a ship. `visual_hold: true` holds a passing UI-changing PR with screenshots or video in `awaiting-ok` until an approver posts `/ok <sha>`. To turn QA on, add `projects[maxharris1/Cleffy].qa_storage` in `orch.local.yml`, then flip `qa.enabled` to `true`.
+
+## Context
+
+Run migrations and SQL proofs on local Supabase only. Never apply migrations or change configuration on hosted Supabase from an agent session.
+Use public-domain repertoire on the landing page, demo and ads pages.
