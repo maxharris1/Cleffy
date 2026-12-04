@@ -105,12 +105,15 @@ describe('standing sections keep the reusable operator commands', () => {
     });
 
     it('keeps the negative guest email authorization check and unchanged account state in the functional smoke', () => {
-        const guestSmoke = between(functionalChecks, '- Join as a guest,', '\n- ').replace(/\s+/g, ' ');
-        expect(guestSmoke).toContain('On dev, for a fresh throwaway guest');
-        expect(guestSmoke).toContain('server rejects an email update without a verified code');
-        expect(guestSmoke).toContain('use only a new throwaway address you own');
-        expect(guestSmoke).toContain('HTTP `500`');
-        expect(guestSmoke).toContain('still anonymous and has no email');
+        const guestSmoke = between(functionalChecks, '- Join as a guest,', '\n- ');
+        expect(guestSmoke).toContain("supabase.auth.updateUser({ email: '<another throwaway>' })");
+        const prose = guestSmoke.replace(/\s+/g, ' ');
+        expect(prose).toContain('On dev, for a fresh throwaway guest');
+        expect(prose).toContain('server rejects an email update without a verified code');
+        expect(prose).toContain('From the console, call');
+        expect(prose).toContain('use only a new throwaway address you own');
+        expect(prose).toContain('HTTP `500`');
+        expect(prose).toContain('still anonymous and has no email');
     });
 });
 

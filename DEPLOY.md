@@ -1470,9 +1470,11 @@ Use throwaway accounts for functional checks:
   correct code leaves a registered session with access to the same score.
   An address that already has an account must not be assigned to the guest.
   On dev, for a fresh throwaway guest, check that the server rejects an
-  email update without a verified code (use only a new throwaway address
-  you own). Expect HTTP `500`. Confirm that the guest is still anonymous
-  and has no email. Check the server-side verification invariant in the
+  email update without a verified code. From the console, call
+  `supabase.auth.updateUser({ email: '<another throwaway>' })`
+  (use only a new throwaway address you own). Expect HTTP `500`.
+  Confirm that the guest is still anonymous and has no email. Check the
+  server-side verification invariant in the
   [guest email SQL proof](tests/sql/guest_email_verification.sql), run by
   the local `db-proofs` CI job.
   Delete a guest profile and confirm that Auth and the member list no longer
