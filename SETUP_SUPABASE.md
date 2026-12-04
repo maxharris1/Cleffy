@@ -406,8 +406,7 @@ in `supabase/functions/_shared/stripeMode.ts` for test mode; live reads
 `STRIPE_PRICE_LIVE_*`. Today both catalogues are committed (`PUBLISHED_PRICES`)
 and these secrets stay **unset**. An override is all-or-nothing per mode: one
 name set replaces that mode's whole catalogue, and every name left unset is then
-a price that does not exist, which maps to no tier and checkout refuses. DEPLOY.md
-_Go-live 2026-10_ (steps 4 and 9) audits production for leftovers.
+a price that does not exist, which maps to no tier and checkout refuses. DEPLOY.md → _Edge Function secrets_ records the same rule.
 
 | Secret                       | Purpose                                                                    |
 | ---------------------------- | -------------------------------------------------------------------------- |
@@ -532,8 +531,7 @@ Register the endpoint in Stripe
 ([Developers → Webhooks](https://dashboard.stripe.com/test/webhooks)) pointing at
 `https://<project-ref>.supabase.co/functions/v1/stripe-webhook`, subscribed to
 all nine events it handles (`dispatchStripeEvent` in
-`supabase/functions/_shared/stripeEvents.ts`; DEPLOY.md → _Go-live 2026-10_,
-_Stripe webhook events_):
+`supabase/functions/_shared/stripeEvents.ts`; DEPLOY.md → _Stripe webhook events_):
 
 - `checkout.session.completed`
 - `customer.subscription.created`
