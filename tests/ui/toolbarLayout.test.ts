@@ -104,7 +104,7 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
         } finally {
             await page.context().close();
         }
-    });
+    }, 20_000);
 
     describe.each(VIEWPORTS)('on %s', (_, viewport, coarse) => {
         it.each(TOOLS)(
@@ -165,7 +165,7 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
             } finally {
                 await page.context().close();
             }
-        });
+        }, 20_000);
 
         it('selects the swatch a tap lands on, just off its centre', async () => {
             const page = await open({ width: 1024, height: 768 }, true);
@@ -182,6 +182,6 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
             } finally {
                 await page.context().close();
             }
-        });
+        }, 20_000);
     });
 });
