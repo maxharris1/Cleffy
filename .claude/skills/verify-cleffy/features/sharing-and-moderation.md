@@ -1,6 +1,6 @@
 # Sharing and moderation
 
-Create a join link for an uploaded score, open it signed out, and submit the public report form.
+Create a join link for an uploaded score, join it signed out by entering a name, and submit the public report form.
 
 ## Sub-features
 
@@ -10,12 +10,12 @@ Create a join link for an uploaded score, open it signed out, and submit the pub
 - `supabase/functions/share-invite-accept` accepts an invite at `/invite`.
 - `supabase/functions/share-session` serves Share v2 links at `/s`.
 - `supabase/functions/content-report` accepts the form submitted at `/report`.
-- `supabase/functions/content-moderation` runs the checks on a reported score.
+- `supabase/functions/content-moderation` lets a moderator restrict or remove a score, lift a takedown, or reject a report.
 - `supabase/functions/content-notices` sends notices to the owner of reported content.
 
 ## How to get to it (user POV)
 
-Sign in, upload a score and open it. **Share** on the viewer opens **Share this score**. Creating a link gives a `/join/:token` address a signed-out visitor can open. `/report` is public. With Share v2 off, `/s` and `/invite` render the unavailable link.
+Sign in, upload a score and open it. **Share** on the viewer opens **Share this score**. Creating a link gives a `/join/:token` address. A signed-out visitor enters **Your name**, clicks **Join**, and reaches the score. `/report` is public. With Share v2 off, `/s` and `/invite` render the unavailable link.
 
 ## Driving it with verify-cleffy
 
@@ -25,8 +25,8 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 
 ### Playwright steps
 
-1. As `qa-new`, upload a score with `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>`. Click **Share**, then **Create link & copy** in **Share this score**. The dialog shows the URL and copies it. Open that URL in a second, signed-out context and check that the score renders.
-2. In a signed-out context, open `/report` and check the **Report content** heading. Leave **Copyright infringement** selected. Fill **Link to the score** with the join link, **The copyrighted work**, **How the score infringes it**, **Your name**, **Your email**, **Postal address** and **Phone**. Tick both statements, type a signature in **Signature: type your full name** and click **Send report**. The page shows **Report received**.
+1. As `qa-new`, upload a score with `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>`. Click **Share**, then **Create link & copy** in **Share this score**. The dialog shows the URL and copies it. Open that URL in a second, signed-out context. Wait for `input#name`, fill **Your name**, click **Join**, and wait for `/doc/<id>`. Check that the score renders.
+2. This step drives `content-report`. In a signed-out context, open `/report` and check the **Report content** heading. Leave **Copyright infringement** selected. Fill **Link to the score** with the join link, **The copyrighted work**, **How the score infringes it**, **Your name**, **Your email**, **Postal address** and **Phone**. Tick both statements, type a signature in **Signature: type your full name** and click **Send report**. The page shows **Report received**.
 3. Signed out, `/invite` shows `This link isn't available.`
 
 For `share-invite`, `share-invite-accept` and `share-session`, `GET` on the function answers `404`. Run this probe and check that each printed status is 404.
@@ -51,4 +51,4 @@ Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the target
 
 ## Gotchas
 
-Email invites, `/s` and `/invite` on a build with Share v2 on need a human check. The lane’s `/invite` check is the unavailable page, not a real invite. `/admin/reports` needs a human check because no seeded account is an admin. Outside checks on reported content need a human check. Moderation mail needs a human check.
+Email invites, `/s` and `/invite` on a build with Share v2 on need a human check. The lane’s `/invite` check is the unavailable page, not a real invite. `/admin/reports` needs a human check because no seeded account is an admin. Moderator actions through `content-moderation` need a human check, because no seeded account is a moderator. The public report form is `content-report` coverage. Moderation mail needs a human check.
