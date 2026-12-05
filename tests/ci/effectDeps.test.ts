@@ -2,10 +2,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
+import ts from 'typescript';
 import { expect, it } from 'vitest';
 
 const ROOT = process.cwd();
 const RULE = 'react-hooks/exhaustive-deps';
+const DIRECTIVE = /^eslint-disable(?:-next-line|-line)?(?:\s|$)/;
 
 const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -13,54 +15,96 @@ const walk = (dir: string): string[] =>
         return entry.isDirectory() ? walk(path) : [path];
     });
 
-/** Rules named by one ESLint disable directive, or none when the directive names no rules. */
-const ruleList = (line: string, from: number): string[] => {
-    const rest = line.slice(from);
-    const end = rest.search(/\s--|\*\//);
-    const list = (end >= 0 ? rest.slice(0, end) : rest).trim();
-    return list
-        ? list
-              .split(',')
-              .map((rule) => rule.trim())
-              .filter(Boolean)
-        : [];
+const comments = (file: ts.SourceFile): ts.CommentRange[] => {
+    const seen = new Map<number, ts.CommentRange>();
+    const visit = (node: ts.Node): void => {
+        const children = node.getChildren(file);
+        if (children.length === 0 && node.kind !== ts.SyntaxKind.JsxText) {
+            const ranges = [
+                ...(ts.getLeadingCommentRanges(file.text, node.pos) ?? []),
+                ...(ts.getTrailingCommentRanges(file.text, node.end) ?? []),
+            ];
+            for (const range of ranges) seen.set(range.pos, range);
+        }
+        children.forEach(visit);
+    };
+    visit(file);
+    return [...seen.values()];
 };
 
-const disablesExhaustiveDeps = (line: string): boolean => {
-    const directive = /(?:\/\/|\/\*)\s*eslint-disable(?:-next-line|-line)?\b/g;
-    for (const match of line.matchAll(directive)) {
-        const rules = ruleList(line, (match.index ?? 0) + match[0].length);
-        if (rules.length === 0 || rules.includes(RULE)) return true;
-    }
-    return false;
+const disablesRule = (comment: string): boolean => {
+    const body = comment.startsWith('//') ? comment.slice(2) : comment.slice(2, -2);
+    const value = body.trim();
+    const directive = DIRECTIVE.exec(value);
+    if (!directive) return false;
+    const rules = value
+        .slice(directive[0].length)
+        .replace(/\s-{2,}\s[\s\S]*/, '')
+        .split(',')
+        .map((rule) => rule.trim())
+        .filter(Boolean);
+    return rules.length === 0 || rules.includes(RULE);
+};
+
+const disablingLines = (name: string, source: string): number[] => {
+    const file = ts.createSourceFile(
+        name,
+        source,
+        ts.ScriptTarget.Latest,
+        true,
+        name.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+    return comments(file)
+        .filter((range) => disablesRule(source.slice(range.pos, range.end)))
+        .map((range) => file.getLineAndCharacterOfPosition(range.pos).line + 1)
+        .sort((a, b) => a - b);
 };
 
 const hits = (): string[] =>
     walk(resolve(ROOT, 'src'))
         .filter((file) => /\.tsx?$/.test(file))
         .flatMap((file) =>
-            readFileSync(file, 'utf8')
-                .split('\n')
-                .flatMap((line, index) =>
-                    disablesExhaustiveDeps(line) ? [`${relative(ROOT, file)}:${index + 1}`] : [],
-                ),
+            disablingLines(file, readFileSync(file, 'utf8')).map((line) => `${relative(ROOT, file)}:${line}`),
         );
 
-it('reads effect values through useEffectEvent instead of disabling exhaustive-deps', () => {
-    expect(disablesExhaustiveDeps('// eslint-disable-next-line react-hooks/exhaustive-deps')).toBe(true);
-    expect(disablesExhaustiveDeps('/* eslint-disable react-hooks/exhaustive-deps */')).toBe(true);
-    expect(disablesExhaustiveDeps('// eslint-disable-next-line')).toBe(true);
+it('recognizes every ESLint directive that disables exhaustive-deps', () => {
+    const lines = (source: string) => disablingLines('probe.tsx', source);
+
+    expect(lines('// eslint-disable-next-line react-hooks/exhaustive-deps\nuseEffect(f, []);')).toEqual([1]);
+    expect(lines('useEffect(f, []); // eslint-disable-line react-hooks/exhaustive-deps')).toEqual([1]);
+    expect(lines('/* eslint-disable react-hooks/exhaustive-deps */')).toEqual([1]);
+    expect(lines('// eslint-disable-next-line\nuseEffect(f, []);')).toEqual([1]);
+    expect(lines('/* eslint-disable */')).toEqual([1]);
     expect(
-        disablesExhaustiveDeps('/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/exhaustive-deps */'),
-    ).toBe(true);
+        lines('/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/exhaustive-deps */\nexport {};'),
+    ).toEqual([1]);
+    expect(lines('// eslint-disable-next-line no-console,react-hooks/exhaustive-deps -- keep the log')).toEqual([1]);
+    expect(lines('const a = 1;\n/*\n  eslint-disable react-hooks/exhaustive-deps\n*/\nexport {};')).toEqual([2]);
+    expect(lines('const a = 1;\n/* eslint-disable\n   react-hooks/exhaustive-deps */')).toEqual([2]);
     expect(
-        disablesExhaustiveDeps('// eslint-disable-next-line no-console, react-hooks/exhaustive-deps -- keep the log'),
-    ).toBe(true);
-    expect(
-        disablesExhaustiveDeps(
-            '// eslint-disable-next-line no-console -- Logs an example of eslint-disable react-hooks/exhaustive-deps for the linter docs.',
+        lines(
+            'export const C = () => (\n  <div>\n    {/* eslint-disable-line react-hooks/exhaustive-deps */}\n  </div>\n);',
         ),
-    ).toBe(false);
+    ).toEqual([3]);
+});
+
+it('ignores directives that leave exhaustive-deps on', () => {
+    const lines = (source: string) => disablingLines('probe.tsx', source);
+
+    expect(
+        lines(
+            "// eslint-disable-next-line no-console -- Logs an example of eslint-disable react-hooks/exhaustive-deps for the linter docs.\nconsole.log('example');",
+        ),
+    ).toEqual([]);
+    expect(lines('// eslint-disable-next-line @typescript-eslint/no-explicit-any\nlet a: any;')).toEqual([]);
+    expect(lines("const doc = '// eslint-disable-next-line react-hooks/exhaustive-deps';")).toEqual([]);
+    expect(lines('const doc = `/* eslint-disable react-hooks/exhaustive-deps */`;')).toEqual([]);
+    expect(lines('// see eslint-disable react-hooks/exhaustive-deps in the docs')).toEqual([]);
+    expect(lines('/**\n * eslint-disable react-hooks/exhaustive-deps\n */\nexport {};')).toEqual([]);
+    expect(lines('export const C = () => <p>// eslint-disable-next-line react-hooks/exhaustive-deps</p>;')).toEqual([]);
+});
+
+it('reads effect values through useEffectEvent instead of disabling exhaustive-deps', () => {
     expect(
         hits(),
         'Do not disable react-hooks/exhaustive-deps. Read values that must not re-run the effect through useEffectEvent, and list only the values that should re-run.',
