@@ -150,9 +150,14 @@ renewal reminders for annual plans (Stripe can send these — enable if required
   country-and-birthday age screen with a 16+ clickwrap confirmation line
   (`AgreementNote` `attest16` variant) on self sign-up (`/register`),
   non-Share-v2 `/join`, invite acceptance, and guest email upgrade
-  (`UpgradeBanner` / `guest-email-confirm`). Only
-  `user_metadata.age_gate = { method: "attest_16", at, v: 1 }` is stored; no
-  country or birth date is collected at self-registration. Initial account
+  (`UpgradeBanner` / `guest-email-confirm`). A new confirmation stores
+  `user_metadata.age_gate = { method: "attest_16", at, v: 1 }`; no country or
+  birth date is collected at self-registration today. Accounts and guests that
+  passed the former screen keep their legacy gate,
+  `{ country, min_age, source: "self", v: 1 }`: it is not rewritten, the
+  server still accepts it, and a guest upgrade keeps it and asks nothing. The
+  Privacy Policy lists that retained country and minimum age separately from
+  the 16+ confirmation. Initial account
   creation through OAuth (`google`, `azure`) is exempt from the server check
   (`public.age_gate_problem_on_create`, `20261202120000_signup_attest_16.sql`).
   Teacher-provisioned students (`student-provision`) remain per-country 13–16
@@ -349,8 +354,15 @@ What changed in the product copy:
 - **December 2026 update (#382 / #385–#389):** Self sign-up (`/register`),
   non-Share-v2 `/join`, invite acceptance, and guest upgrade (`UpgradeBanner` /
   `guest-email-confirm`) use the 16+ confirmation line (`AgreementNote`
-  `attest16` variant) storing `{ method: "attest_16", at, v: 1 }` with no
-  country or birth date. OAuth (`google`, `azure`) initial account creation is
+  `attest16` variant). A new confirmation stores
+  `{ method: "attest_16", at, v: 1 }` with no country or birth date. A legacy
+  gate from the former screen, `{ country, min_age, source: "self", v: 1 }`,
+  stays on the account or guest as it is; a guest upgrade keeps it and asks
+  nothing. The Privacy Policy discloses that retained country and minimum age
+  for accounts and guests created before 3 December 2026. Browsers that were
+  refused by the former screen may still hold the old
+  `cleffy.ageCheck.refusedAt` marker (see `docs/CHILDREN_DATA_RETENTION.md`).
+  OAuth (`google`, `azure`) initial account creation is
   exempt (`public.age_gate_problem_on_create`). Flagged for counsel alongside
   R7: this clickwrap line is a weaker screen than the former screen.
 - Teachers see, under the age attestation and on an empty roster, that a

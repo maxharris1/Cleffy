@@ -121,6 +121,7 @@ export const PRIVACY_POLICY: LegalDocument = {
                     features.shareV2
                         ? 'When you create an account, your confirmation that you are 16 or older and when you gave it.'
                         : 'When you create an account or join as a guest, your confirmation that you are 16 or older and when you gave it.',
+                    'If you created your account or joined as a guest before 3 December 2026, we also keep the country you gave then and the minimum age there that you confirmed you met. We no longer ask for either.',
                     // auth.users / auth sessions keep IP and user agent.
                     'Technical information recorded when you sign in, such as the time, your IP address and your browser type, which our sign-in provider keeps for security.',
                     ...(features.shareV2

@@ -189,3 +189,48 @@ describe.each([false, true])('16+ self-registration copy (Share v2 %s)', (shareV
         );
     });
 });
+
+const LEGACY_SELF_GATE = '`{ country, min_age, source: "self", v: 1 }`';
+
+const readDoc = (file: string): string => readFileSync(join(ROOT, file), 'utf8').replace(/\s+/g, ' ');
+
+const legalReviewSection = (number: number): string => {
+    const text = readFileSync(join(ROOT, 'docs/LEGAL_REVIEW.md'), 'utf8');
+    const section = text.split('\n## ').find((candidate) => candidate.startsWith(`${number}. `));
+    expect(section, `§${number}`).toBeDefined();
+    return (section ?? '').replace(/\s+/g, ' ');
+};
+
+describe.each([false, true])('age records kept from before the 16+ line (Share v2 %s)', (shareV2) => {
+    it('lists the retained country and minimum age apart from the 16+ confirmation collected today', async () => {
+        const docs = await documentsWithShareV2(shareV2);
+        const section = docs.privacy.sections.find((candidate) => candidate.id === 'information-we-collect');
+        const collected = legalText({ sections: section ? [section] : [] });
+        expect(collected).toMatch(/your confirmation that you are 16 or older and when you gave it\./);
+        expect(collected).toMatch(
+            /before 3 December 2026, we also keep the country you gave then and the minimum age there that you confirmed you met\. We no longer ask for either\./,
+        );
+    });
+});
+
+describe('the counsel drafts on age records', () => {
+    it('separate new 16+ confirmations from the legacy gates accounts and guests still carry', () => {
+        const drafts = {
+            '§9': legalReviewSection(9),
+            '§23': legalReviewSection(23),
+            'CHILDREN_DATA_RETENTION.md': readDoc('docs/CHILDREN_DATA_RETENTION.md'),
+        };
+        for (const [name, text] of Object.entries(drafts)) {
+            expect(text, name).toContain(LEGACY_SELF_GATE);
+            expect(text, name).toMatch(/guest upgrade keeps it and asks nothing/);
+            expect(text, name).not.toMatch(/Only `user_metadata\.age_gate = \{ method: "attest_16"/);
+        }
+    });
+
+    it('says an old refusal marker can stay on a device rather than implying it was removed', () => {
+        const retention = readDoc('docs/CHILDREN_DATA_RETENTION.md');
+        expect(retention).toContain('`cleffy.ageCheck.refusedAt`');
+        expect(retention).toMatch(/sign-out does not remove it/);
+        expect(retention).not.toMatch(/no age-check refusal marker is stored/i);
+    });
+});
