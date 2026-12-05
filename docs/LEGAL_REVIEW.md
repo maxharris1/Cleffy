@@ -359,8 +359,9 @@ What changed in the product copy:
   gate from the former screen, `{ country, min_age, source: "self", v: 1 }`,
   stays on the account or guest as it is; a guest upgrade keeps it and asks
   nothing. The Privacy Policy discloses that retained country and minimum age
-  for accounts and guests created before 3 December 2026. Browsers that were
-  refused by the former screen may still hold the old
+  for every account and guest that passed the former screen, whenever it was
+  created, so sign-ups made before the 16+ line reaches production are
+  covered. Browsers that were refused by the former screen may still hold the old
   `cleffy.ageCheck.refusedAt` marker (see `docs/CHILDREN_DATA_RETENTION.md`).
   OAuth (`google`, `azure`) initial account creation is
   exempt (`public.age_gate_problem_on_create`). Flagged for counsel alongside

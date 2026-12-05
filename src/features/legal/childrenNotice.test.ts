@@ -192,6 +192,8 @@ describe.each([false, true])('16+ self-registration copy (Share v2 %s)', (shareV
 
 const LEGACY_SELF_GATE = '`{ country, min_age, source: "self", v: 1 }`';
 
+const CALENDAR_CUTOFF = /\b(before|after|until|since) (\d{1,2} \w+ \d{4}|\d{4}-\d{2}-\d{2})/i;
+
 const readDoc = (file: string): string => readFileSync(join(ROOT, file), 'utf8').replace(/\s+/g, ' ');
 
 const legalReviewSection = (number: number): string => {
@@ -208,8 +210,9 @@ describe.each([false, true])('age records kept from before the 16+ line (Share v
         const collected = legalText({ sections: section ? [section] : [] });
         expect(collected).toMatch(/your confirmation that you are 16 or older and when you gave it\./);
         expect(collected).toMatch(
-            /before 3 December 2026, we also keep the country you gave then and the minimum age there that you confirmed you met\. We no longer ask for either\./,
+            /If you passed our former age screen when you created your account or joined as a guest, we also keep the country you gave then and the minimum age there that you confirmed you met\. We no longer ask for either\./,
         );
+        expect(collected).not.toMatch(CALENDAR_CUTOFF);
     });
 });
 
@@ -224,6 +227,8 @@ describe('the counsel drafts on age records', () => {
             expect(text, name).toContain(LEGACY_SELF_GATE);
             expect(text, name).toMatch(/guest upgrade keeps it and asks nothing/);
             expect(text, name).not.toMatch(/Only `user_metadata\.age_gate = \{ method: "attest_16"/);
+            expect(text, name).not.toMatch(/created before \d{1,2} \w+ \d{4}/);
+            expect(text, name).toMatch(/passed the former (age )?screen/);
         }
     });
 
