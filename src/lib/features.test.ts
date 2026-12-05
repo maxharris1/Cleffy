@@ -12,11 +12,9 @@ describe('the Share v2 flag', () => {
     });
 
     it('leaves the published Children’s Notice and Terms exactly as on dev while off', () => {
-        // sha256 of JSON.stringify([CHILDREN_NOTICE, TERMS_OF_SERVICE]) built
-        // from dev at 25aaefc0, before the flag was renamed.
         const digest = createHash('sha256')
             .update(JSON.stringify([CHILDREN_NOTICE, TERMS_OF_SERVICE]))
             .digest('hex');
-        expect(digest).toBe('96a6de478cf0c78b6839dd1b614956144694d7dd4c88546f60b672e7bf7dfbf1');
+        expect(digest).toBe('78cee95e4e5a3fe4cd4be785ec4091bde0c3d2c759540f298131e86a96b67d01');
     });
 });

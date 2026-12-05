@@ -22,9 +22,9 @@ import {
  * pinning the literals makes every bump a deliberate edit here too.
  */
 const PUBLISHED_VERSIONS = {
-    privacy: '2026-10-20',
-    children: '2026-11-12',
-    terms: '2026-10-20',
+    privacy: '2026-12-03',
+    children: '2026-12-03',
+    terms: '2026-12-03',
     refunds: '2026-10-20',
     copyright: '2026-10-20',
 };
@@ -32,8 +32,8 @@ const PUBLISHED_VERSIONS = {
 /** The stamps a build with VITE_FEATURE_SHARE_V2 on publishes. */
 const PUBLISHED_SHARE_V2_VERSIONS = {
     ...PUBLISHED_VERSIONS,
-    privacy: '2026-11-14',
-    children: '2026-11-14',
+    privacy: '2026-12-03',
+    children: '2026-12-03',
 };
 
 const loadWithShareV2 = async (shareV2: boolean) => {
@@ -67,7 +67,7 @@ describe('LEGAL_VERSIONS', () => {
         expect(SERVER_LEGAL_VERSIONS.terms).toBe(LEGAL_VERSIONS.terms);
         expect(SERVER_LEGAL_VERSIONS.refunds).toBe(LEGAL_VERSIONS.refunds);
         expect(SERVER_LEGAL_VERSIONS).toEqual((await loadWithShareV2(false)).LEGAL_VERSIONS);
-        expect(SERVER_LEGAL_VERSIONS.children).toBe('2026-11-12');
+        expect(SERVER_LEGAL_VERSIONS.children).toBe('2026-12-03');
         expect(LEGAL_OPERATOR).toEqual({
             name: LEGAL_ENTITY.name,
             postalAddress: LEGAL_ENTITY.postalAddress,
@@ -88,9 +88,9 @@ describe('LEGAL_VERSIONS', () => {
         const on = await loadWithShareV2(true);
         expect(on.LEGAL_VERSIONS).toEqual(PUBLISHED_SHARE_V2_VERSIONS);
         expect(on.LEGAL_LAST_UPDATED).toEqual({
-            privacy: '14 November 2026',
-            children: '14 November 2026',
-            terms: '20 October 2026',
+            privacy: '3 December 2026',
+            children: '3 December 2026',
+            terms: '3 December 2026',
             refunds: '20 October 2026',
             copyright: '20 October 2026',
         });

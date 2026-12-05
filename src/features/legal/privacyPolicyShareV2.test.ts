@@ -39,7 +39,9 @@ describe('the Privacy Policy with Share v2 on', () => {
         expect(collected).toMatch(
             /Invites: .* stored until it is accepted or expires \(after 14 days\), then deleted 30 days later\./,
         );
-        expect(collected).toMatch(/^When you sign up, the country you choose/m);
+        expect(collected).toMatch(
+            /^When you create an account, your confirmation that you are 16 or older and when you gave it\.$/m,
+        );
         expect(text).not.toMatch(/with the name you type/);
         expect(text).not.toMatch(/join as a guest/);
     });
@@ -54,12 +56,14 @@ describe('the Privacy Policy with Share v2 on', () => {
         expect(seen).toMatch(/email addresses are never shown/);
     });
 
-    it('asks the age question at account creation only', async () => {
+    it('requires the 16+ confirmation at account creation only', async () => {
         const { section } = await loadPolicy(true);
         const children = section('children');
-        expect(children).toMatch(/To create an account, you must be at least 13/);
         expect(children).toMatch(
-            /Opening or editing a shared score by link does not create an account; if you later want to keep your work in an account, we ask the age question then\./,
+            /To create an account yourself, you must be 16 or older, and you confirm that when you sign up or accept an invitation\./,
+        );
+        expect(children).toMatch(
+            /Opening or editing a shared score by link does not create an account; if you later want to keep your work in an account, you confirm that you are 16 or older then\./,
         );
         expect(children).not.toMatch(/join a score as a guest/);
     });
