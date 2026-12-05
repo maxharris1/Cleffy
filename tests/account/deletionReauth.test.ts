@@ -24,6 +24,18 @@ const REAUTH_FAILED = {
     code: 'reauthentication_failed',
     error: 'That password is not correct.',
 };
+const RATE_LIMITED = {
+    ok: false,
+    status: 429,
+    code: 'rate_limited',
+    error: 'Too many attempts. Wait a few minutes and try again.',
+};
+const UNAVAILABLE = {
+    ok: false,
+    status: 503,
+    code: 'reauthentication_unavailable',
+    error: 'We could not check your password just now, so nothing has been deleted. Please try again.',
+};
 
 const portReturning = (challenge: PasswordChallenge) => {
     const verifyPassword = vi.fn<DeletionReauthPorts['verifyPassword']>().mockResolvedValue(challenge);
@@ -95,6 +107,24 @@ describe('checkDeletionReauth', () => {
         expect(await checkDeletionReauth(passwordCaller, { password: 'right-pass' }, ports)).toEqual({ ok: true });
         expect(ports.verifyPassword).toHaveBeenCalledTimes(1);
         expect(ports.verifyPassword).toHaveBeenCalledWith('a@example.com', 'right-pass');
+    });
+
+    it('answers a GoTrue rate limit with 429 even when the user id is the caller', async () => {
+        const ports = portReturning({ userId: 'u1', error: { status: 429 } });
+        expect(await checkDeletionReauth(passwordCaller, { password: 'right-pass' }, ports)).toEqual(RATE_LIMITED);
+        expect(ports.verifyPassword).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['status 500', { status: 500 }],
+        ['status 0', { status: 0 }],
+        ['no status', {}],
+    ])('answers a GoTrue outage (%s) with 503 and keeps the GoTrue error as cause', async (_label, gotrueError) => {
+        const ports = portReturning({ userId: null, error: gotrueError });
+        const result = await checkDeletionReauth(passwordCaller, { password: 'right-pass' }, ports);
+        expect(result).toEqual({ ...UNAVAILABLE, cause: gotrueError });
+        expect(result.ok === false && 'cause' in result && result.cause).toBe(gotrueError);
+        expect(ports.verifyPassword).toHaveBeenCalledTimes(1);
     });
 
     it('lets a guest through without checking the password they sent', async () => {
