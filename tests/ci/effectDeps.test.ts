@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 
 const ROOT = process.cwd();
 const RULE = 'react-hooks/exhaustive-deps';
-const DIRECTIVE = /^eslint-disable(?:-next-line|-line)?(?:\s|$)/;
+const DIRECTIVE = /^eslint-disable(?:-next-line|-line)?\b/;
 
 const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -39,7 +39,7 @@ const disablesRule = (comment: string): boolean => {
     if (!directive) return false;
     const rules = value
         .slice(directive[0].length)
-        .replace(/\s-{2,}\s[\s\S]*/, '')
+        .replace(/\s*--\s[\s\S]*/, '')
         .split(',')
         .map((rule) => rule.trim())
         .filter(Boolean);
@@ -75,6 +75,12 @@ it('recognizes every ESLint directive that disables exhaustive-deps', () => {
     expect(lines('/* eslint-disable react-hooks/exhaustive-deps */')).toEqual([1]);
     expect(lines('// eslint-disable-next-line\nuseEffect(f, []);')).toEqual([1]);
     expect(lines('/* eslint-disable */')).toEqual([1]);
+    expect(
+        lines(
+            "import { useEffect } from 'react';\nexport function useProbe(value: string) {\n    // eslint-disable-next-line -- Only run on mount\n    useEffect(() => { document.title = value; }, []);\n}\n",
+        ),
+    ).toEqual([3]);
+    expect(lines('/* eslint-disable -- every rule, including exhaustive-deps */\nexport {};')).toEqual([1]);
     expect(
         lines('/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/exhaustive-deps */\nexport {};'),
     ).toEqual([1]);
