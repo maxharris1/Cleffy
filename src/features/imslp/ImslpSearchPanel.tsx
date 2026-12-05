@@ -296,15 +296,17 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
         moreRef.current = null;
     }, [q, filters, sort]);
 
-    useEffect(() => {
+    const appendSearchPage = useEffectEvent(() => {
         const params = moreRef.current;
         if (!params) {
             return;
         }
         moreRef.current = null;
         void runSearch(q, filters, sort, { ...params, append: true });
-        // q/filters/sort are read from the click render; a later change clears moreRef instead of appending.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+    });
+
+    useEffect(() => {
+        appendSearchPage();
     }, [moreTick]);
 
     useEffect(

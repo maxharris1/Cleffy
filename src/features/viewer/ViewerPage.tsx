@@ -1,4 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+    lazy,
+    Suspense,
+    useCallback,
+    useEffect,
+    useEffectEvent,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/features/auth/session';
@@ -381,27 +391,12 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         })();
     }, [docId, userId]);
 
-    // Runs after the commit that dropped the viewport, so the sync engine has
-    // already been stopped — and a stopped engine re-checks after each await,
-    // so a pull that was mid-flight cannot write rows or a watermark back over
-    // the purge.
-    useEffect(() => {
-        if (!accessLoss || !userId) {
-            return;
-        }
-        let cancelled = false;
+    const settleAccessLoss = useEffectEvent((accountId: string, isCancelled: () => boolean) => {
         void (async () => {
             if (accessLoss === 'ended') {
-                // Not gated on `cancelled`: the sign-out itself changes userId.
-                // Asked before it, under the token that is still here: an
-                // archived or reset account signs in again and uploads what is
-                // queued; one deleted with its teacher never can.
                 const accountDeleted = await fetchAccountDeleted().catch(() => false);
-                // Ink this device could not store: Export is offered first,
-                // and the sign-out waits on the student. Unmounted first: no
-                // sign-out here, and the ink stays (the next page asks again).
                 const last = lastScoreRef.current;
-                if (!(await endedInk.askFirst(userId, accountDeleted, last ? { [docId]: last } : undefined))) {
+                if (!(await endedInk.askFirst(accountId, accountDeleted, last ? { [docId]: last } : undefined))) {
                     return;
                 }
                 const state = await signOutEndedStudent(accountDeleted);
@@ -410,7 +405,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             }
             if (accessLoss !== 'left' && userTypeOf(session) === 'student') {
                 const stillValid = await fetchSignInStillValid(null).catch(() => null);
-                if (cancelled) {
+                if (isCancelled()) {
                     return;
                 }
                 if (stillValid === false) {
@@ -419,24 +414,28 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     return;
                 }
                 if (stillValid === null) {
-                    // Unanswered: keep what is here; opening it again asks again.
                     return;
                 }
             }
             await purgeLocalDocument(docId).catch(() => undefined);
-            await removeCachedLibraryDocument(userId, docId).catch(() => undefined);
-            if (!cancelled && accessLoss === 'left') {
+            await removeCachedLibraryDocument(accountId, docId).catch(() => undefined);
+            if (!isCancelled() && accessLoss === 'left') {
                 navigate(isRegisteredSession(session) ? '/library' : '/', { replace: true });
             }
         })();
+    });
+
+    useEffect(() => {
+        if (!accessLoss || !userId) {
+            return;
+        }
+        let cancelled = false;
+        settleAccessLoss(userId, () => cancelled);
         return () => {
             cancelled = true;
         };
-        // Once per loss: the session object changing identity must not re-run it.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [accessLoss, docId, userId]);
 
-    // The seat, once per account on open; recheckAccess keeps it current.
     useEffect(() => {
         if (!userId) {
             return;
