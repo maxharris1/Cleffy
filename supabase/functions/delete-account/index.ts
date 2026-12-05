@@ -28,9 +28,7 @@ import { expireOpenCheckoutSessions, servedModes, stripeClient } from '../_share
  *  * the body must carry `confirm: "DELETE"`, the word the user typed, so no
  *    other client code path can reach this by accident;
  *  * the body must carry the account's current password, verified against
- *    GoTrue. A leaked access token (an XSS, a borrowed device) must not be able
- *    to erase a paying teacher's library and roster for good. Who is asked and
- *    how each answer maps live in _shared/deletionReauth.ts.
+ *    GoTrue, when _shared/deletionReauth.ts asks for one.
  *
  * A retry after success is answered 200 `already_deleted`: the JWT still
  * verifies until it expires, and GoTrue then says the user no longer exists,
@@ -423,8 +421,6 @@ Deno.serve(async (req) => {
         userType: user.app_metadata?.user_type === 'student' ? ('student' as const) : null,
     };
 
-    // A share-link guest has no password to give; a student is refused by
-    // deleteAccount without one, so neither is sent to GoTrue.
     let verifier = null as SupabaseClient | null;
     const reauth = await checkDeletionReauth(
         { userId: user.id, email: user.email ?? null, method: reauthMethodFor(caller) },
