@@ -17,7 +17,15 @@ export interface DeletionReauthPorts {
 export type DeletionReauthResult =
     | { ok: true }
     | { ok: false; status: 400; code: 'password_required'; error: 'Enter your password to confirm' }
-    | { ok: false; status: 403; code: 'reauthentication_failed'; error: 'That password is not correct.' };
+    | { ok: false; status: 403; code: 'reauthentication_failed'; error: 'That password is not correct.' }
+    | { ok: false; status: 429; code: 'rate_limited'; error: 'Too many attempts. Wait a few minutes and try again.' }
+    | {
+          ok: false;
+          status: 503;
+          code: 'reauthentication_unavailable';
+          error: 'We could not check your password just now, so nothing has been deleted. Please try again.';
+          cause: NonNullable<PasswordChallenge['error']>;
+      };
 
 export const reauthMethodFor = (caller: { isAnonymous: boolean; userType: 'student' | null }): ReauthMethod => {
     if (caller.isAnonymous) return { kind: 'none' };
@@ -38,6 +46,23 @@ export const checkDeletionReauth = async (
     }
 
     const challenge = await ports.verifyPassword(caller.email, password);
+    if (challenge.error?.status === 429) {
+        return {
+            ok: false,
+            status: 429,
+            code: 'rate_limited',
+            error: 'Too many attempts. Wait a few minutes and try again.',
+        };
+    }
+    if (challenge.error && (!challenge.error.status || challenge.error.status >= 500)) {
+        return {
+            ok: false,
+            status: 503,
+            code: 'reauthentication_unavailable',
+            error: 'We could not check your password just now, so nothing has been deleted. Please try again.',
+            cause: challenge.error,
+        };
+    }
     if (challenge.error !== null || challenge.userId !== caller.userId) {
         return { ok: false, status: 403, code: 'reauthentication_failed', error: 'That password is not correct.' };
     }
