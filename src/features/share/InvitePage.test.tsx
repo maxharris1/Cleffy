@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resetTurnstileLoaderForTests, type TurnstileRenderOptions } from '@/features/auth/turnstile';
 import { InvitePage } from '@/features/share/InvitePage';
-import { passAgeScreen } from '@/test/ageScreen';
 import type * as InviteApiModule from '@/features/share/inviteApi';
 
 const peekInvite = vi.hoisted(() => vi.fn());
@@ -45,8 +44,15 @@ vi.mock('@/features/share/inviteApi', async (importOriginal) => ({
 }));
 
 const TOKEN = 'a'.repeat(43);
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const HEADLINE = 'Max Harris invited you to Für Elise as an editor';
 const member = { access_token: 'member-jwt', user: { id: 'u1', is_anonymous: false } };
+
+const expectSentenceHeadline = async () => {
+    const headline = await screen.findByRole('heading', { level: 1, name: HEADLINE });
+    expect(headline).toHaveClass('text-[28px]', 'sm:text-[36px]', '[overflow-wrap:break-word]');
+    expect(headline).not.toHaveClass('sm:text-[60px]');
+};
 
 const renderInvite = () =>
     render(
@@ -114,7 +120,8 @@ describe('InvitePage', () => {
         auth.set({ session: member, loading: false });
         acceptInvite.mockResolvedValue({ kind: 'ok', documentId: 'doc-1', email: null });
         renderInvite();
-        expect(await screen.findByText(HEADLINE)).toBeTruthy();
+        await expectSentenceHeadline();
+        expect(screen.getByRole('button', { name: 'Accept and open' })).toHaveClass('min-h-13');
         await userEvent.click(screen.getByRole('button', { name: 'Accept and open' }));
         expect(await screen.findByText('score open')).toBeTruthy();
         expect(acceptInvite).toHaveBeenCalledWith(TOKEN, 'member-jwt');
@@ -126,6 +133,7 @@ describe('InvitePage', () => {
         renderInvite();
         await userEvent.click(await screen.findByRole('button', { name: 'Accept and open' }));
         expect(await screen.findByText('This invite is for j***@e***.com. Sign out to accept it.')).toBeTruthy();
+        await expectSentenceHeadline();
         await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
         expect(signOut).toHaveBeenCalledTimes(1);
         expect(await screen.findByRole('button', { name: 'Continue' })).toBeTruthy();
@@ -137,16 +145,27 @@ describe('InvitePage', () => {
         await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
         expect(await screen.findByText(/You already have an account/)).toBeTruthy();
         expect(screen.queryByLabelText('Birth year')).toBeNull();
+        await expectSentenceHeadline();
     });
 
-    it('takes someone new through the age screen and a password, then signs in with the returned email', async () => {
+    it('takes someone new straight to a password, then signs in with the returned email', async () => {
         acceptInvite
             .mockResolvedValueOnce({ kind: 'age_check_missing' })
             .mockResolvedValueOnce({ kind: 'ok', documentId: 'doc-1', email: 'jo@example.org' });
         renderInvite();
         await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
-        await passAgeScreen();
         expect(await screen.findByText('Choose a password')).toBeTruthy();
+        expect(screen.getByRole('heading', { level: 1, name: 'Choose a password' })).toHaveClass('sm:text-[60px]');
+        for (const label of [/country/i, /where do you live/i, /birth month/i, /birth year/i]) {
+            expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+        }
+        expect(document.getElementById('age-country')).toBeNull();
+        const create = screen.getByRole('button', { name: 'Create account and open' });
+        const note = screen.getByText(/By continuing you confirm you're 16 or older/);
+        expect(note).toHaveTextContent(
+            "By continuing you confirm you're 16 or older and agree to the Terms of Service and Privacy Policy.",
+        );
+        expect(create.closest('form')?.nextElementSibling).toBe(note);
         const email = screen.getByLabelText('Email') as HTMLInputElement;
         expect(email.value).toBe('j***@e***.com');
         expect(email.readOnly).toBe(true);
@@ -156,18 +175,17 @@ describe('InvitePage', () => {
         expect(await screen.findByText('score open')).toBeTruthy();
         expect(acceptInvite).toHaveBeenLastCalledWith(TOKEN, null, {
             password: 'a-long-passphrase-1',
-            ageGate: expect.objectContaining({ country: 'US', source: 'self' }),
+            ageGate: { method: 'attest_16', at: expect.stringMatching(ISO_INSTANT), v: 1 },
         });
         expect(signInWithPassword).toHaveBeenCalledWith('jo@example.org', 'a-long-passphrase-1', null);
     });
 
-    it('sends nothing more when the age screen refuses, so no account is made', async () => {
-        acceptInvite.mockResolvedValueOnce({ kind: 'age_check_missing' });
+    it('keeps the invite headline as a sentence when the server refuses the account', async () => {
+        acceptInvite.mockResolvedValueOnce({ kind: 'below_consent_age' });
         renderInvite();
         await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
-        await passAgeScreen('US', String(new Date().getFullYear() - 5));
-        expect(screen.queryByText('Choose a password')).toBeNull();
-        expect(acceptInvite).toHaveBeenCalledTimes(1);
+        expect(await screen.findByText("Sorry, you can't make an account here. Nothing was saved.")).toBeTruthy();
+        await expectSentenceHeadline();
     });
 
     it('shows a weak password refusal and stays on the form', async () => {
@@ -176,7 +194,6 @@ describe('InvitePage', () => {
             .mockResolvedValueOnce({ kind: 'weak_password', message: 'Choose a longer password.' });
         renderInvite();
         await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
-        await passAgeScreen();
         await userEvent.type(await screen.findByLabelText('Password'), 'short-pass-123');
         await userEvent.type(screen.getByLabelText(/Confirm/i), 'short-pass-123');
         await userEvent.click(screen.getByRole('button', { name: 'Create account and open' }));
@@ -207,7 +224,6 @@ describe('InvitePage', () => {
                 .mockResolvedValueOnce({ kind: 'ok', documentId: 'doc-1', email: 'jo@example.org' });
             renderInvite();
             await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
-            await passAgeScreen();
             expect(await screen.findByText('Choose a password')).toBeTruthy();
             await userEvent.type(screen.getByLabelText('Password'), 'a-long-passphrase-1');
             await userEvent.type(screen.getByLabelText(/Confirm/i), 'a-long-passphrase-1');

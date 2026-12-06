@@ -101,16 +101,19 @@ const looksLikeLimitReachedMessage = (message: string | null | undefined): boole
     return text === 'limit_reached' || /^limit reached$/i.test(text);
 };
 
-/** Client-side stock-cap check: unarchived *owned* rows vs the plan's cloud-score limit. */
+/** Client-side stock-cap check: unarchived *owned* originals vs the plan's cloud-score limit. */
 export const cloudScoreCapReached = (
     limit: number,
-    documents: Array<{ owner_id: string; archived_at: string | null }>,
+    documents: Array<{ owner_id: string; archived_at: string | null; copy_kind?: string | null }>,
     ownerId: string,
 ): boolean => {
     if (limit < 0) {
         return false;
     }
-    return documents.filter((row) => row.archived_at === null && row.owner_id === ownerId).length >= limit;
+    return (
+        documents.filter((row) => row.archived_at === null && row.owner_id === ownerId && row.copy_kind == null)
+            .length >= limit
+    );
 };
 
 /**

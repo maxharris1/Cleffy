@@ -12,7 +12,7 @@ import { BrandLoading, SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
 import { ErrorText } from '@/ui/ErrorText';
 import { TextField } from '@/ui/TextField';
-import { fieldClassName, fieldLabelClassName, linkClassName } from '@/ui/classNames';
+import { fieldClassName, fieldLabelClassName, formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 // Imported across the app/server boundary on purpose: studentCodes.ts and
 // passwordPolicy.ts are written dependency-free precisely so Deno, vitest and
@@ -85,6 +85,7 @@ const ClaimFlow = () => {
     const [confirm, setConfirm] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [usernameError, setUsernameError] = useState<string | null>(null);
+    const [passwordError, setPasswordError] = useState<string | null>(null);
     const [strandedMessage, setStrandedMessage] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     /**
@@ -159,7 +160,7 @@ const ClaimFlow = () => {
         // (and GoTrue behind it) will.
         const problem = passwordProblem(password);
         if (problem) {
-            setError(passwordProblemMessage(problem));
+            setPasswordError(passwordProblemMessage(problem));
             return;
         }
         if (password !== confirm) {
@@ -168,6 +169,7 @@ const ClaimFlow = () => {
         }
         setError(null);
         setUsernameError(null);
+        setPasswordError(null);
         setBusy(true);
         // After the form checks, so a mistyped password is not answered with a
         // complaint about the robot check.
@@ -208,6 +210,10 @@ const ClaimFlow = () => {
                     setUsernameError(err.message);
                     return;
                 }
+                if (err.code === 'weak_password') {
+                    setPasswordError(err.message);
+                    return;
+                }
                 // The account IS claimed — the code is spent and the credential
                 // is real, only the automatic sign-in fell over. Anything that
                 // looks like "try again" would be a lie, so this stops and points
@@ -240,8 +246,8 @@ const ClaimFlow = () => {
     if (strandedMessage) {
         return (
             <SplitBrandShell art={<StudentSignInArt />} title="Your account is ready" subtitle={strandedMessage}>
-                <p className="text-center text-sm text-stone-600">
-                    <Link to="/student" className={linkClassName}>
+                <p className={formNoteClassName}>
+                    <Link to="/student" className={formNoteLinkClassName}>
                         Go to sign in
                     </Link>
                 </p>
@@ -290,7 +296,7 @@ const ClaimFlow = () => {
                                 className={CODE_INPUT_CLASS}
                             />
                         </div>
-                        <Button type="submit" className="mt-4 w-full">
+                        <Button type="submit" size="lg" className="mt-4 w-full">
                             Next
                         </Button>
                     </>
@@ -330,12 +336,19 @@ const ClaimFlow = () => {
                             label="Password"
                             type="password"
                             value={password}
-                            onChange={(e) => setPassword(e.target.value)}
+                            onChange={(e) => {
+                                setPassword(e.target.value);
+                                setPasswordError(null);
+                            }}
                             disabled={busy}
                             autoComplete="new-password"
                             spaced
                         />
                         <p className="mt-1.5 text-xs text-stone-500">{PASSWORD_HINT}</p>
+                        <p className="mt-1.5 text-xs text-stone-500">
+                            Common passwords, and ones that have appeared in a data breach, are not accepted.
+                        </p>
+                        {passwordError ? <ErrorText className="mt-1.5">{passwordError}</ErrorText> : null}
                         <TextField
                             id="claim-confirm"
                             label="Confirm password"
@@ -352,10 +365,10 @@ const ClaimFlow = () => {
                             onToken={captcha.onToken}
                             onNeedsUser={captcha.onNeedsUser}
                         />
-                        <Button type="submit" disabled={busy} className="mt-4 w-full">
+                        <Button type="submit" size="lg" disabled={busy} className="mt-4 w-full">
                             {busy ? 'Setting up…' : 'Create my account'}
                         </Button>
-                        <AgreementNote action="creating your account" className="mt-3 text-center" />
+                        <AgreementNote action="creating your account" tone="form-note" className="mt-3" />
                     </>
                 )}
                 {error ? (
@@ -364,13 +377,13 @@ const ClaimFlow = () => {
                     </ErrorText>
                 ) : null}
             </form>
-            <p className="mt-6 text-center text-sm text-stone-600">
+            <p className={`mt-6 ${formNoteClassName}`}>
                 {step === 2 ? (
-                    <button type="button" onClick={backToCode} className={`cursor-pointer ${linkClassName}`}>
+                    <button type="button" onClick={backToCode} className={`cursor-pointer ${formNoteLinkClassName}`}>
                         Back to the code
                     </button>
                 ) : (
-                    <Link to="/student" className={linkClassName}>
+                    <Link to="/student" className={formNoteLinkClassName}>
                         I already have a username
                     </Link>
                 )}

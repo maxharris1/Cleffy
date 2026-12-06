@@ -95,8 +95,9 @@ Rollback: set `OMR_QUEUE_MODE=push`. Queued `omr_jobs` rows simply wait.
 
 ## Benchmarks
 
-See [`bench/README.md`](bench/README.md) for the x86 harness and Workstream C gates
-(including 2→4→8 vCPU before page-range sharding).
+On an x86 host with Audiveris installed, run `npm run build` in the service
+directory. Then run `node bench/run.mjs --pdf bench/fixtures/tiny.pdf` to
+write the timings to `bench-results.csv`. Add `--sheets 1:1` to time the first page.
 
 ## Test fixtures
 

@@ -344,6 +344,17 @@ describe('LibraryShell', () => {
         await waitFor(() => expect(toast.error).toHaveBeenCalledWith('IMSLP is down'));
     });
 
+    it('opens the account menu on paper, as the viewer’s Export menu does', async () => {
+        const user = userEvent.setup();
+        renderShell();
+
+        await user.click(await screen.findByRole('button', { name: /Account menu/ }));
+
+        const menu = await screen.findByRole('menu', { name: 'Account' });
+        expect(menu).toHaveClass('bg-paper', 'rounded-[18px]');
+        expect(menu).not.toHaveClass('bg-white');
+    });
+
     it('keeps the account menu closed after coming back to the route it was opened on', async () => {
         const user = userEvent.setup();
         renderShell();
@@ -437,6 +448,16 @@ describe('LibraryShell', () => {
         renderShell();
 
         await user.click(await screen.findByRole('button', { name: /Account menu/ }));
+        expect(
+            within(await screen.findByRole('menu', { name: 'Account' }))
+                .getAllByRole('menuitem')
+                .filter(
+                    (item) =>
+                        !item.classList.contains('pointer-coarse:min-h-11') &&
+                        !item.classList.contains('pointer-coarse:hit-44'),
+                )
+                .map((item) => item.textContent),
+        ).toEqual([]);
         expect(await screen.findByRole('menuitem', { name: 'Help & support' })).toHaveAttribute(
             'href',
             'mailto:support@cleffy.io',

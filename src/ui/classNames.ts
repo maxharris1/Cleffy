@@ -16,7 +16,8 @@ export type ButtonVariant =
     | 'inkPrimary'
     | 'inkOutline'
     | 'inkGhost';
-export type ButtonSize = 'md' | 'sm';
+/** lg: the primary action on the split sign-in pages, 52px with a 16px label. */
+export type ButtonSize = 'lg' | 'md' | 'sm';
 
 /*
  * Pressed buttons give a little (scale .97 over --duration-press): feedback
@@ -27,6 +28,7 @@ const BUTTON_BASE =
     'inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap border-[1.5px] font-semibold transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] disabled:cursor-default disabled:opacity-50 disabled:active:scale-100 motion-reduce:transition-none motion-reduce:active:scale-100';
 
 const BUTTON_SIZE_CLASSES: Record<ButtonSize, string> = {
+    lg: 'min-h-13 rounded-xl px-[18px] text-base',
     md: 'min-h-11 rounded-xl px-[18px] text-[15px]',
     sm: 'min-h-11 rounded-[10px] px-3.5 text-sm',
 };
@@ -110,26 +112,25 @@ export const fieldLabelClassName = 'block text-xs font-semibold uppercase tracki
  * to ~44px tall without moving the text, so callers' own margins and display
  * still hold and desktop is unchanged.
  */
-export const linkClassName =
-    'relative text-sm text-accent underline decoration-accent/30 underline-offset-2 transition-colors hover:text-accent-hover hover:decoration-accent/60 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3.5';
+const LINK_BASE =
+    'relative text-accent underline decoration-accent/30 underline-offset-2 transition-colors hover:text-accent-hover hover:decoration-accent/60 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3.5';
 
-/**
- * white: the stock dropdown. paper: a menu over the score, as the viewer's
- * dialogs are: paper, rounded 18px, its rows inset 8px and rounded to match.
- * dialog-paper keeps small grey text at AA on paper.
- */
-export type MenuSurface = 'white' | 'paper';
+export const linkClassName = `${LINK_BASE} text-sm`;
 
-const MENU_POPUP_SURFACE_CLASSES: Record<MenuSurface, string> = {
-    white: 'rounded-xl border border-stone-200 bg-white py-1 shadow-lg',
-    paper: 'dialog-paper rounded-[18px] bg-paper p-2 shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_30px_60px_-24px_rgba(28,25,23,0.55)] [&_[role^=menuitem]]:rounded-xl',
-};
+/** The lines under a split sign-in form; their links take the line's size. */
+export const formNoteClassName = 'text-left text-[15px] text-ink-muted';
+export const formNoteLinkClassName = LINK_BASE;
 
-export const menuPopupClassName = (surface: MenuSurface, extra = ''): string =>
-    `ui-menu-pop outline-none ${MENU_POPUP_SURFACE_CLASSES[surface]}${extra ? ` ${extra}` : ''}`;
+export const menuPopupClassName = (extra = ''): string =>
+    `ui-menu-pop outline-none dialog-paper rounded-[18px] bg-paper p-2 shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_30px_60px_-24px_rgba(28,25,23,0.55)] [&_[role^=menuitem]]:rounded-xl${extra ? ` ${extra}` : ''}`;
+
+const menuItemStateClassName =
+    'cursor-pointer outline-none select-none data-highlighted:bg-ink/5 data-disabled:cursor-default data-disabled:text-stone-400 pointer-coarse:min-h-11';
 
 /** One row: 44px tall on touch, highlighted by pointer or keyboard alike. */
 export const menuItemClassName = (danger = false, extra = ''): string =>
-    `flex w-full cursor-pointer items-center px-3 py-2 text-left text-sm outline-none select-none data-highlighted:bg-ink/5 data-disabled:cursor-default data-disabled:text-stone-400 pointer-coarse:min-h-11 ${
+    `flex w-full items-center px-3 py-2 text-left text-sm ${menuItemStateClassName} ${
         danger ? 'text-danger' : 'text-stone-800'
     }${extra ? ` ${extra}` : ''}`;
+
+export const menuLinkChipClassName = `inline-flex items-center justify-center rounded-md px-1.5 py-1 text-xs text-stone-500 pointer-coarse:min-w-11 ${menuItemStateClassName}`;

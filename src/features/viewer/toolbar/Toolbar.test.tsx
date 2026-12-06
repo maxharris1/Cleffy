@@ -265,6 +265,24 @@ describe('Toolbar', () => {
         expect(document.querySelector('[class*="sm:contents"]')).toBeNull();
     });
 
+    it('puts the first inline colour right after the divider, naming the Marker in the size caption', async () => {
+        const { useViewerStore } = await renderToolbar();
+        const firstColor = () => screen.getAllByRole('button', { name: /^Color #/ })[0] as HTMLElement;
+        const visibleSizeCaptions = () =>
+            Array.from(document.querySelectorAll('span'))
+                .filter((s) => /size$/.test(s.textContent ?? '') && !s.classList.contains('invisible'))
+                .filter((s) => s.children.length === 0)
+                .map((s) => s.textContent);
+
+        for (const tool of [null, 'pen', 'highlighter', 'eraser', 'text'] as const) {
+            act(() => useViewerStore.setState({ tool }));
+            expect(firstColor().previousElementSibling, String(tool)).toHaveClass('w-px', 'bg-hairline');
+        }
+
+        act(() => useViewerStore.setState({ tool: 'highlighter' }));
+        expect(visibleSizeCaptions()).toEqual(['Marker size']);
+    });
+
     it('closes the style popover on a tap outside it or a tool change, and names what the tool styles', async () => {
         const { useViewerStore } = await renderToolbar();
         const user = userEvent.setup();
@@ -331,7 +349,7 @@ describe('Toolbar', () => {
         scrollTo(70);
         expect(fades().map((f) => f.dataset['scrollFade'])).toEqual(['start']);
         for (const fade of fades()) {
-            expect(fade).toHaveClass('pointer-events-none', 'w-6', 'sm:hidden');
+            expect(fade).toHaveClass('pointer-events-none', 'w-[24px]', 'sm:hidden');
             expect(fade).toHaveAttribute('aria-hidden', 'true');
         }
     });

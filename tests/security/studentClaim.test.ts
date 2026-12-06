@@ -19,6 +19,7 @@ import {
     CLAIM_IN_PROGRESS,
     type ClaimReservation,
     handleStudentClaim,
+    PASSWORD_REFUSED,
     REJECTED,
     type StudentClaimBackend,
     type StudentClaimDeps,
@@ -918,10 +919,28 @@ describe('student-claim hands the card back on every way it stops short', () => 
         expect(await retryWorks(deps)).toBe(200);
     });
 
-    it('a password GoTrue would not store: 502, released', async () => {
+    it.each([
+        { code: 'unexpected_failure', message: 'boom' },
+        { code: null, message: 'boom' },
+    ])('a password GoTrue would not store ($code): 502, released', async (error) => {
         const { backend, deps, roster } = await setup();
-        backend.setPassword.mockResolvedValueOnce('weak');
-        expect((await handleStudentClaim(claim(CODE_A, 'ada_l', 'Correct1horse'), deps)).status).toBe(502);
+        backend.setPassword.mockResolvedValueOnce(error);
+        const res = await handleStudentClaim(claim(CODE_A, 'ada_l', 'Correct1horse'), deps);
+        expect(res.status).toBe(502);
+        expect(await res.json()).toEqual({ error: 'Could not set up the account' });
+        expect(roster.held.size).toBe(0);
+        expect(await retryWorks(deps)).toBe(200);
+    });
+
+    it('a password GoTrue refuses as weak or breached: 422 weak_password, released', async () => {
+        const { backend, deps, roster } = await setup();
+        backend.setPassword.mockResolvedValueOnce({
+            code: 'weak_password',
+            message: 'Password is known to be weak and easy to guess',
+        });
+        const res = await handleStudentClaim(claim(CODE_A, 'ada_l', 'Correct1horse'), deps);
+        expect(res.status).toBe(422);
+        expect(await res.json()).toEqual(PASSWORD_REFUSED);
         expect(roster.held.size).toBe(0);
         expect(await retryWorks(deps)).toBe(200);
     });

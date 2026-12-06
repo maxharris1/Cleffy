@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 
-import type { AgeGate } from '@/features/auth/ageCheck';
-import { AgeScreen } from '@/features/auth/AgeScreen';
+import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { isRegisteredSession, signInWithPassword, signOut, useSession } from '@/features/auth/session';
+import { AgreementNote } from '@/features/legal/AgreementNote';
 import {
     acceptInvite,
     deadInviteMessage,
@@ -28,15 +28,15 @@ type Step =
     | { kind: 'ready' }
     | { kind: 'mismatch' }
     | { kind: 'signIn' }
-    | { kind: 'age' }
     | { kind: 'refused' }
-    | { kind: 'password'; ageGate: AgeGate };
+    | { kind: 'password' };
 
 /**
  * /invite#<token> (Share v2, D5): someone invited by email. An account
- * holder accepts in one tap (or signs in first); someone new passes the age
- * screen and chooses a password, and the account is made on accept. A
- * refusal at the age screen sends nothing, so no account is made.
+ * holder accepts in one tap (or signs in first); someone new chooses a
+ * password, confirms they are 16 or older by submitting it, and the account
+ * is made on accept. `refused` stays for a server that still answers
+ * below_consent_age.
  */
 export const InvitePage = () => {
     const location = useLocation();
@@ -91,7 +91,7 @@ export const InvitePage = () => {
                     setStep(result);
                     return true;
                 case 'age_check_missing':
-                    setStep({ kind: 'age' });
+                    setStep({ kind: 'password' });
                     return true;
                 case 'weak_password':
                 case 'failed':
@@ -132,18 +132,6 @@ export const InvitePage = () => {
             </SplitBrandShell>
         );
     }
-    if (step.kind === 'age') {
-        return (
-            <AgeScreen
-                art={<SignInArt />}
-                purpose="join"
-                onPass={(ageGate) => {
-                    setError(null);
-                    setStep({ kind: 'password', ageGate });
-                }}
-            />
-        );
-    }
 
     const headline = `${invite.inviterName ?? 'Someone'} invited you to ${invite.title ?? 'a score'} as ${
         invite.role === 'editor' ? 'an editor' : 'a viewer'
@@ -151,7 +139,7 @@ export const InvitePage = () => {
 
     if (step.kind === 'refused') {
         return (
-            <SplitBrandShell art={<SignInArt />} title={headline}>
+            <SplitBrandShell art={<SignInArt />} titleKind="sentence" title={headline}>
                 <p className="text-center text-sm text-stone-700">
                     Sorry, you can't make an account here. Nothing was saved.
                 </p>
@@ -160,12 +148,13 @@ export const InvitePage = () => {
     }
     if (step.kind === 'mismatch') {
         return (
-            <SplitBrandShell art={<SignInArt />} title={headline}>
+            <SplitBrandShell art={<SignInArt />} titleKind="sentence" title={headline}>
                 <div className="text-center">
                     <p className="text-sm text-stone-700">
                         This invite is for {invite.emailMasked}. Sign out to accept it.
                     </p>
                     <Button
+                        size="lg"
                         className="mt-4"
                         onClick={() => {
                             void signOut().then(() => setStep({ kind: 'ready' }));
@@ -181,6 +170,7 @@ export const InvitePage = () => {
         return (
             <SplitBrandShell
                 art={<SignInArt />}
+                titleKind="sentence"
                 title={headline}
                 subtitle={`You already have an account. Sign in as ${invite.emailMasked} to accept.`}
             >
@@ -217,8 +207,12 @@ export const InvitePage = () => {
                         submitLabel="Create account and open"
                         busyLabel="Creating your account…"
                         describeError={(err) => (err instanceof Error ? err.message : 'Something went wrong.')}
+                        footer={<AgreementNote variant="attest16" tone="form-note" className="mt-4" />}
                         onSubmit={async ({ password, captchaToken }) => {
-                            const result = await acceptInvite(token, null, { password, ageGate: step.ageGate });
+                            const result = await acceptInvite(token, null, {
+                                password,
+                                ageGate: attest16Gate(),
+                            });
                             if (result.kind === 'ok' && result.email) {
                                 await signInWithPassword(result.email, password, captchaToken);
                             }
@@ -237,8 +231,8 @@ export const InvitePage = () => {
     }
 
     return (
-        <SplitBrandShell art={<SignInArt />} title={headline}>
-            <Button className="w-full" disabled={busy} onClick={() => void accept()}>
+        <SplitBrandShell art={<SignInArt />} titleKind="sentence" title={headline}>
+            <Button size="lg" className="w-full" disabled={busy} onClick={() => void accept()}>
                 {registered ? (busy ? 'Accepting…' : 'Accept and open') : busy ? 'Checking…' : 'Continue'}
             </Button>
             {error ? <ErrorText className="mt-3 text-center">{error}</ErrorText> : null}

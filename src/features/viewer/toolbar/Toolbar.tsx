@@ -51,7 +51,7 @@ const FINGER_MODES = [
  * rather than shrinking them. From `sm` up the tools grow to 54 × 50 with a
  * label under the icon.
  */
-const BAR_BUTTON = 'flex h-11 min-w-11 shrink-0 items-center justify-center active:bg-ink/10 touch-ui:hit-44-y';
+const BAR_BUTTON = 'flex h-[44px] min-w-[44px] shrink-0 items-center justify-center active:bg-ink/10 touch-ui:hit-44-y';
 
 const TOOL_BUTTON = `${BAR_BUTTON} rounded-xl sm:h-[50px] sm:w-[54px] sm:flex-col sm:gap-[3px]`;
 
@@ -235,7 +235,7 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                 aria-pressed={color === c}
                 disabled={inert}
                 onClick={() => setColor(c)}
-                className={`flex h-11 shrink-0 items-center justify-center ${className}`}
+                className={`flex h-[44px] shrink-0 items-center justify-center ${className}`}
             >
                 <span
                     className={`h-[22px] w-[22px] rounded-full ${tool === 'highlighter' ? 'opacity-55' : ''} ${
@@ -256,7 +256,7 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                 aria-pressed={widthKey === key}
                 disabled={inert}
                 onClick={() => setWidthKey(key)}
-                className={`flex h-11 shrink-0 items-center justify-center rounded-[10px] active:bg-ink/10 ${className} ${
+                className={`flex h-[44px] shrink-0 items-center justify-center rounded-[10px] active:bg-ink/10 ${className} ${
                     widthKey === key ? 'bg-ink/[0.07]' : inert ? '' : 'hover:bg-ink/5'
                 }`}
             >
@@ -267,6 +267,7 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
     return (
         <div
             ref={overlayRef}
+            data-toolbar
             data-ui-overlay
             className="pointer-events-none absolute bottom-[calc(0.75rem+var(--safe-bottom))] left-[max(0.5rem,var(--safe-left))] right-[max(0.5rem,var(--safe-right))] z-20 flex justify-center sm:inset-x-0 sm:bottom-auto sm:top-3"
         >
@@ -362,8 +363,8 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                             {showColors ? (
                                 <>
                                     <p className={`${CAPTION} text-ink-muted`}>{colorCaption}</p>
-                                    <div className="mt-1 flex flex-wrap items-center">
-                                        {colorButtons('min-w-11', false)}
+                                    <div className="mt-1 flex flex-wrap items-center touch-ui:gap-[2px]">
+                                        {colorButtons('min-w-[44px]', false)}
                                     </div>
                                 </>
                             ) : null}
@@ -372,7 +373,9 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                                     <p className={`${CAPTION} text-ink-muted ${showColors ? 'mt-2' : ''}`}>
                                         {sizeCaption}
                                     </p>
-                                    <div className="mt-1 flex items-center">{sizeButtons('min-w-11', false)}</div>
+                                    <div className="mt-1 flex items-center touch-ui:gap-[2px]">
+                                        {sizeButtons('min-w-[44px]', false)}
+                                    </div>
                                 </>
                             ) : null}
                         </div>
@@ -380,13 +383,8 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
 
                     <div className="hidden lg:contents">
                         <div className={DIVIDER} />
-                        <span
-                            className={`mr-1.5 ${CAPTION} text-amber-700 ${tool === 'highlighter' ? '' : 'invisible'}`}
-                        >
-                            Marker
-                        </span>
                         {colorButtons(
-                            `${touchTargets ? 'min-w-11' : 'min-w-[34px]'} ${colorsApply ? '' : DIMMED}`,
+                            `${touchTargets ? 'min-w-[44px]' : 'min-w-[34px]'} ${colorsApply ? '' : DIMMED}`,
                             !colorsApply,
                         )}
                     </div>
@@ -404,7 +402,7 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                             ))}
                         </span>
                         {sizeButtons(
-                            `${touchTargets ? 'min-w-11' : 'min-w-9'} ${sizeApplies ? '' : DIMMED}`,
+                            `${touchTargets ? 'min-w-[44px]' : 'min-w-9'} ${sizeApplies ? '' : DIMMED}`,
                             !sizeApplies,
                         )}
                     </div>
@@ -435,14 +433,14 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                     <div
                         aria-hidden="true"
                         data-scroll-fade="start"
-                        className="pointer-events-none absolute inset-y-0 left-0 w-6 rounded-l-[18px] bg-linear-to-r from-white to-transparent sm:hidden"
+                        className="pointer-events-none absolute inset-y-0 left-0 w-[24px] rounded-l-[18px] bg-linear-to-r from-white to-transparent sm:hidden"
                     />
                 ) : null}
                 {fade.end ? (
                     <div
                         aria-hidden="true"
                         data-scroll-fade="end"
-                        className="pointer-events-none absolute inset-y-0 right-0 w-6 rounded-r-[18px] bg-linear-to-l from-white to-transparent sm:hidden"
+                        className="pointer-events-none absolute inset-y-0 right-0 w-[24px] rounded-r-[18px] bg-linear-to-l from-white to-transparent sm:hidden"
                     />
                 ) : null}
             </div>

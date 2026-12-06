@@ -77,6 +77,25 @@ describe('StudentClaimPage', () => {
         expect(screen.queryByText('Step 1 of 2')).not.toBeInTheDocument();
     });
 
+    it('sets the agreement note under the form at 15px in muted ink with accent links', async () => {
+        const user = userEvent.setup();
+        renderClaim();
+        await enterCode(user);
+
+        expect(screen.queryByText(/16 or older/)).not.toBeInTheDocument();
+        expect(screen.getByText(/By creating your account you agree/)).toHaveClass(
+            'text-left',
+            'text-[15px]',
+            'text-ink-muted',
+        );
+        for (const name of ['Terms of Service', 'Privacy Policy']) {
+            const link = screen.getByRole('link', { name });
+            expect(link).toHaveClass('text-accent');
+            expect(link).not.toHaveClass('text-sm');
+            expect(link).not.toHaveClass('text-xs');
+        }
+    });
+
     it('draws the sample setup card as decoration outside the tab order', () => {
         renderClaim();
 
@@ -202,6 +221,32 @@ describe('StudentClaimPage', () => {
         expect(await screen.findByText('That username is taken')).toBeInTheDocument();
         expect(screen.getByLabelText('Username')).toHaveValue('ada_lovelace');
         expect(screen.getByLabelText('Password')).toHaveValue('hunter2hunter2');
+    });
+
+    it('says under the password when the server refuses it as common or breached, keeping the step', async () => {
+        const user = userEvent.setup();
+        const refusal = 'That password is too common or has appeared in a data breach. Choose a different one.';
+        claimStudentAccount.mockRejectedValue(new StudentAuthError(refusal, 'weak_password'));
+        renderClaim();
+
+        await enterCode(user);
+        await fillCredentials(user);
+        await user.click(screen.getByRole('button', { name: 'Create my account' }));
+
+        const message = await screen.findByText(refusal);
+        const confirmField = screen.getByLabelText('Confirm password');
+        expect(message.compareDocumentPosition(confirmField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByLabelText('Username')).toHaveValue('ada_lovelace');
+        expect(screen.getByLabelText('Password')).toHaveValue('hunter2hunter2');
+        expect(screen.getByRole('button', { name: 'Create my account' })).toBeEnabled();
+    });
+
+    it('tells the student up front that common and breached passwords are refused', async () => {
+        const user = userEvent.setup();
+        renderClaim();
+        await enterCode(user);
+
+        expect(screen.getByText(/common passwords.*data breach.*not accepted/i)).toBeInTheDocument();
     });
 
     it('returns to the code step with the code still typed when the code is refused', async () => {

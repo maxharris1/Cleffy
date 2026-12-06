@@ -11,7 +11,7 @@ const handled = [...read('supabase/functions/_shared/stripeEvents.ts').matchAll(
 
 const section = (() => {
     const deploy = read('DEPLOY.md');
-    const heading = '### Stripe webhook events';
+    const heading = '## Stripe webhook events';
     const start = deploy.indexOf(heading);
     if (start === -1) return '';
     const rest = deploy.slice(start + heading.length);

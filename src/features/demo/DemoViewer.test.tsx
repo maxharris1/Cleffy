@@ -550,6 +550,20 @@ describe('DemoViewer, keep my markings', () => {
     });
 });
 
+describe('DemoViewer, Demo options', () => {
+    it('opens on paper, as the viewer’s Export menu does', async () => {
+        const user = userEvent.setup();
+        renderDemo();
+        await screen.findByTestId('viewport');
+
+        await user.click(screen.getByRole('button', { name: 'Demo options' }));
+
+        const menu = await screen.findByRole('menu');
+        expect(menu).toHaveClass('bg-paper', 'rounded-[18px]');
+        expect(menu).not.toHaveClass('bg-white');
+    });
+});
+
 describe('DemoViewer, touch targets', () => {
     /** The codebase's invisible 44px hit areas (index.css hit-44, or a ::before ring). */
     const COARSE_HIT_AREA = /pointer-coarse:(hit-44|before:-inset-|min-h-11)/;

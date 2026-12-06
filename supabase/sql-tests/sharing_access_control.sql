@@ -13,6 +13,9 @@
 -- when the statement is REFUSED, and record the refusal.
 \set ON_ERROR_STOP on
 begin;
+-- Seeds assignments on originals, the shape every assignment had before
+-- 20261201130000 turned on assignments_only_on_copies.
+alter table public.assignments disable trigger assignments_only_on_copies;
 create temp table t_results (name text, ok boolean, detail text);
 grant all on t_results to authenticated;
 create function pg_temp.u(n int) returns uuid language sql immutable as $f$ select ('c5a1e000-5ac0-4000-8000-00000000000' || n)::uuid $f$;

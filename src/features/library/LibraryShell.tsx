@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
@@ -34,7 +34,7 @@ import {
 } from '@/features/billing/limitErrors';
 import { ownSubscriptionOf } from '@/features/billing/planStatus';
 import { useEntitlements } from '@/features/billing/useEntitlements';
-import { buttonClassName } from '@/ui/classNames';
+import { buttonClassName, menuLinkChipClassName } from '@/ui/classNames';
 import { ChevronDownIcon, LibraryIcon, SearchIcon, StudentsIcon, UploadIcon } from '@/ui/icons';
 import { Menu, MenuItem, MenuSeparator } from '@/ui/Menu';
 import { ProgressBar } from '@/ui/ProgressBar';
@@ -332,7 +332,7 @@ const LibraryFrame = ({
         return snap;
     };
 
-    const refreshCap = (docs: Array<{ owner_id: string; archived_at: string | null }>) => {
+    const refreshCap = (docs: Array<{ owner_id: string; archived_at: string | null; copy_kind?: string | null }>) => {
         const limit = entitlements?.limits.cloud_scores;
         if (limit === undefined || isUnlimited(limit)) {
             setCapReached(false);
@@ -344,6 +344,11 @@ const LibraryFrame = ({
         }
         setCapReached(cloudScoreCapReached(limit, docs, userId));
     };
+    const applyLoadedCap = useEffectEvent(
+        (docs: Array<{ owner_id: string; archived_at: string | null; copy_kind?: string | null }>) => {
+            refreshCap(docs);
+        },
+    );
 
     const clearUploadError = () => {
         clearErrors();
@@ -366,11 +371,9 @@ const LibraryFrame = ({
         let cancelled = false;
         const apply = (docs: Array<{ owner_id: string; archived_at: string | null }>) => {
             if (!cancelled) {
-                refreshCap(docs);
+                applyLoadedCap(docs);
             }
         };
-        // The answer that brought these entitlements usually just landed:
-        // count from it rather than ask for the whole library again.
         const known = recentLibraryBootstrap(userId);
         if (known) {
             apply(known.documents);
@@ -391,8 +394,6 @@ const LibraryFrame = ({
         return () => {
             cancelled = true;
         };
-        // refreshCap reads the latest entitlements/userId from this effect's closure.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [userId, entitlements]);
 
     /**
@@ -733,7 +734,7 @@ const ShellUploadButton = ({
  * press, Escape, arrow keys, focus back on the avatar), and also closed by a
  * route change so it can never outlive the page it was opened from.
  */
-const AccountMenu = ({
+export const AccountMenu = ({
     userLabel,
     userEmail,
     tier,
@@ -803,14 +804,9 @@ const AccountMenu = ({
                 {signingOut ? 'Saving changes…' : 'Sign out'}
             </MenuItem>
             <MenuSeparator />
-            <div className="flex flex-wrap gap-1 px-1.5 pb-0.5">
+            <div className="flex flex-wrap px-1.5 pb-0.5 pointer-coarse:gap-1">
                 {LEGAL_MENU_LINKS.map(({ to, label }) => (
-                    <MenuItem
-                        key={to}
-                        render={<Link to={to} />}
-                        onClick={close}
-                        className="rounded-md px-1.5 py-1 text-xs text-stone-500 outline-none data-highlighted:bg-ink/5"
-                    >
+                    <MenuItem key={to} render={<Link to={to} />} onClick={close} className={menuLinkChipClassName}>
                         {label}
                     </MenuItem>
                 ))}

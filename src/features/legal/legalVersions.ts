@@ -1,6 +1,6 @@
 /**
  * The version of each legal document currently published — what a consent
- * record stores ("agreed to terms 2026-10-20-draft"), what the purchase
+ * record stores ("agreed to terms 2026-10-20"), what the purchase
  * confirmation email names, and what each page shows under its title.
  *
  * Tiny on purpose, and its one import (src/lib/features.ts) is import-free:
@@ -10,9 +10,7 @@
  * src/features/legal/legalVersions.test.ts fails CI when the two differ.
  *
  * Bump a document's version whenever its text changes in a way a reader would
- * care about, and its date in LEGAL_LAST_UPDATED with it. A `-draft` suffix
- * marks text that counsel has not signed off; the pages say so in a banner
- * while LEGAL_DOCUMENTS_ARE_DRAFTS is true.
+ * care about, and its date in LEGAL_LAST_UPDATED with it.
  *
  * A build with VITE_FEATURE_SHARE_V2 on publishes the Share v2 text of the
  * Privacy Policy and the Children's Notice, so it shows their
@@ -28,29 +26,29 @@ export const LEGAL_DOCUMENT_IDS = ['privacy', 'children', 'terms', 'refunds', 'c
 export type LegalDocumentId = (typeof LEGAL_DOCUMENT_IDS)[number];
 
 const BASE_LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = {
-    privacy: '2026-10-20-draft',
-    children: '2026-11-12-draft',
-    terms: '2026-10-20-draft',
-    refunds: '2026-10-20-draft',
-    copyright: '2026-10-20-draft',
+    privacy: '2026-12-03',
+    children: '2026-12-03',
+    terms: '2026-12-03',
+    refunds: '2026-10-20',
+    copyright: '2026-10-20',
 };
 
 const BASE_LEGAL_LAST_UPDATED: Readonly<Record<LegalDocumentId, string>> = {
-    privacy: '20 October 2026',
-    children: '12 November 2026',
-    terms: '20 October 2026',
+    privacy: '3 December 2026',
+    children: '3 December 2026',
+    terms: '3 December 2026',
     refunds: '20 October 2026',
     copyright: '20 October 2026',
 };
 
 export const SHARE_V2_LEGAL_VERSIONS = {
-    privacy: '2026-11-14-draft',
-    children: '2026-11-14-draft',
+    privacy: '2026-12-03',
+    children: '2026-12-03',
 } as const satisfies Partial<Record<LegalDocumentId, string>>;
 
 const SHARE_V2_LEGAL_LAST_UPDATED = {
-    privacy: '14 November 2026',
-    children: '14 November 2026',
+    privacy: '3 December 2026',
+    children: '3 December 2026',
 } as const satisfies Record<keyof typeof SHARE_V2_LEGAL_VERSIONS, string>;
 
 export const LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = features.shareV2
@@ -72,8 +70,8 @@ export const LEGAL_PATHS: Readonly<Record<LegalDocumentId, string>> = {
 };
 
 /**
- * True until counsel's final text replaces the placeholders. The pages show a
- * draft banner, and the tests require every document to carry its version's
- * `-draft` suffix while it is set.
+ * Whether the pages show their draft markers: the banner under each title and
+ * counsel's placeholder() notes as callouts. Off, the notes stay in the source
+ * for counsel but readers do not see them.
  */
-export const LEGAL_DOCUMENTS_ARE_DRAFTS = true;
+export const LEGAL_DOCUMENTS_ARE_DRAFTS = false;

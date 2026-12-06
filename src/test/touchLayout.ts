@@ -10,10 +10,15 @@ export interface EffectiveBox {
     paddingBottom: number;
     height: number;
     minWidth: number;
+    marginRight: number;
     hit44: boolean;
     hit44y: boolean;
     /** How far a ::before target reaches past the top and bottom edges. */
     overhangY: number;
+    width: 'auto' | 'full';
+    maxWidth: 'none' | 'full';
+    minWidthAuto: boolean;
+    flex: 'initial' | '1';
 }
 
 const REM_PX = 16;
@@ -75,7 +80,11 @@ const UTILITIES: readonly [RegExp, (value: string) => Partial<EffectiveBox>][] =
     [/^pt-(.+)$/, (v) => ({ paddingTop: spacingPx(v) })],
     [/^pb-(.+)$/, (v) => ({ paddingBottom: spacingPx(v) })],
     [/^h-(.+)$/, (v) => ({ height: spacingPx(v) })],
-    [/^min-w-(.+)$/, (v) => ({ minWidth: spacingPx(v) })],
+    [/^min-w-(.+)$/, (v) => ({ minWidth: spacingPx(v), minWidthAuto: false })],
+    [/^max-w-(full)$/, () => ({ maxWidth: 'full' })],
+    [/^w-(full)$/, () => ({ width: 'full' })],
+    [/^flex-(1)$/, () => ({ flex: '1' })],
+    [/^mr-(.+)$/, (v) => ({ marginRight: spacingPx(v) })],
     [/^(hit-44)$/, () => ({ hit44: true })],
     [/^(hit-44-y)$/, () => ({ hit44y: true })],
     [/^before:-inset-y-(.+)$/, (v) => ({ overhangY: spacingPx(v) })],
@@ -105,9 +114,14 @@ export const effectiveBox = (el: HTMLElement): EffectiveBox => {
         paddingBottom: 0,
         height: 0,
         minWidth: 0,
+        marginRight: 0,
         hit44: false,
         hit44y: false,
         overhangY: 0,
+        width: 'auto',
+        maxWidth: 'none',
+        minWidthAuto: true,
+        flex: 'initial',
     };
     for (const { utility, ruleIndex } of applied) {
         const [pattern, resolve] = UTILITIES[ruleIndex] as (typeof UTILITIES)[number];
@@ -125,6 +139,7 @@ export const effectiveBox = (el: HTMLElement): EffectiveBox => {
     for (const [key, value] of Object.entries(inline)) {
         if (value !== undefined) Object.assign(box, { [key]: value });
     }
+    if (inline.minWidth !== undefined) box.minWidthAuto = false;
     return box;
 };
 

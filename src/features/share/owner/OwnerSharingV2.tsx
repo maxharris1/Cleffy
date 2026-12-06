@@ -45,6 +45,7 @@ export interface OwnerSharingV2Props {
     userId: string;
     /** Signed-out people on the score through its view link (presence peers with via 'link'). */
     linkViewers: number;
+    onMembersRemoved?: () => void;
 }
 
 /**
@@ -52,7 +53,7 @@ export interface OwnerSharingV2Props {
  * invite by email, people with access and pending invites, General access,
  * older links while any is active, and the D8 guest retention setting.
  */
-export const OwnerSharingV2 = ({ docId, userId, linkViewers }: OwnerSharingV2Props) => {
+export const OwnerSharingV2 = ({ docId, userId, linkViewers, onMembersRemoved }: OwnerSharingV2Props) => {
     const [loaded, setLoaded] = useState<Loaded | null>(null);
 
     const fetchAll = useCallback(async (): Promise<Loaded> => {
@@ -95,9 +96,10 @@ export const OwnerSharingV2 = ({ docId, userId, linkViewers }: OwnerSharingV2Pro
                 members={loaded.members}
                 invites={loaded.invites}
                 onChanged={reload}
+                onMembersRemoved={onMembersRemoved}
             />
             <GeneralAccessSection docId={docId} link={loaded.general} linkViewers={linkViewers} onChanged={reload} />
-            <OlderLinksSection links={loaded.older} onChanged={reload} />
+            <OlderLinksSection links={loaded.older} onChanged={reload} onMembersRemoved={onMembersRemoved} />
             <LinkGuestRetentionRow />
         </>
     );
@@ -172,12 +174,14 @@ const PeopleSection = ({
     members,
     invites,
     onChanged,
+    onMembersRemoved,
 }: {
     docId: string;
     userId: string;
     members: DocumentMemberListing[] | null;
     invites: PendingInvite[] | null;
     onChanged: () => Promise<void>;
+    onMembersRemoved?: () => void;
 }) => {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -308,7 +312,10 @@ const PeopleSection = ({
                     danger
                     busy={busy}
                     onConfirm={() =>
-                        void run(() => removeMember(docId, removeTarget.user_id), 'Could not remove them.')
+                        void run(async () => {
+                            await removeMember(docId, removeTarget.user_id);
+                            onMembersRemoved?.();
+                        }, 'Could not remove them.')
                     }
                     onCancel={() => setRemoveTarget(null)}
                 />

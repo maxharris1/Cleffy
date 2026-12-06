@@ -219,3 +219,39 @@ describe('hovered dialog row', () => {
         expect(contrast(oklchToLinearSrgb(resolveColor('danger')), washOver(s))).toBeGreaterThanOrEqual(4.5);
     });
 });
+
+describe('menu rules and indicators on paper', () => {
+    const paper = hexToLinearSrgb(ownHex('paper'));
+    const alpha = Number(read('src/ui/classNames.ts').match(/data-highlighted:bg-ink\/(\d+)/)?.[1]) / 100;
+    const ink = hexOrStock('ink');
+    const highlight = ink.map((v, i) =>
+        srgbToLinear(linearToSrgb(v) * alpha + linearToSrgb(paper[i] ?? 0) * (1 - alpha)),
+    ) as [number, number, number];
+    const contrast = (fg: [number, number, number], bg: [number, number, number]) => {
+        const [a, b] = [relativeLuminance(fg), relativeLuminance(bg)];
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    };
+    const separator = read('src/ui/MenuBase.tsx').match(/<BaseMenu\.Separator[^>]*\bborder-([\w-]+)"/)?.[1] ?? '';
+    const uncheckedKeepBox =
+        read('src/features/demo/DemoViewer.tsx').match(/const KeepBox[\s\S]*?: '[^']*\bborder-([\w-]+)[^']*'/)?.[1] ??
+        '';
+
+    it('reproduces the failure review reported, so the arithmetic below can be trusted', () => {
+        expect(alpha).toBeGreaterThan(0);
+        expect(contrast(hexOrStock('stone-200'), paper)).toBeCloseTo(1.15, 1);
+        expect(contrast(hexOrStock('stone-400'), highlight)).toBeCloseTo(2.15, 1);
+    });
+
+    it('the menu separator reads at 4.5:1 on paper', () => {
+        expect(separator).not.toBe('');
+        expect(contrast(hexOrStock(separator), paper)).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it.each([
+        ['paper', paper],
+        ['the highlighted row', highlight],
+    ] as const)('the unchecked keep box reads at 4.5:1 on %s', (_name, background) => {
+        expect(uncheckedKeepBox).not.toBe('');
+        expect(contrast(hexOrStock(uncheckedKeepBox), background)).toBeGreaterThanOrEqual(4.5);
+    });
+});

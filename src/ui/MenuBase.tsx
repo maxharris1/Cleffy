@@ -40,8 +40,8 @@ export const MenuBase = ({
     disabled = false,
     menuLabel,
     popupClassName = 'w-48',
-    surface = 'white',
     side = 'bottom',
+    align = 'end',
     open,
     onOpenChange,
     defaultOpen = false,
@@ -82,11 +82,10 @@ export const MenuBase = ({
                 {triggerContent}
             </BaseMenu.Trigger>
             <BaseMenu.Portal>
-                <BaseMenu.Positioner side={side} align="end" sideOffset={4} collisionPadding={16} className="z-50">
+                <BaseMenu.Positioner side={side} align={align} sideOffset={4} collisionPadding={16} className="z-50">
                     <BaseMenu.Popup
                         aria-label={menuLabel}
                         className={menuPopupClassName(
-                            surface,
                             `max-h-[var(--available-height)] overflow-y-auto overscroll-contain ${popupClassName}`,
                         )}
                     >
@@ -118,7 +117,7 @@ export const MenuBaseItem = ({
     </BaseMenu.Item>
 );
 
-export const MenuBaseSeparator = () => <BaseMenu.Separator className="my-1 border-t border-stone-200" />;
+export const MenuBaseSeparator = () => <BaseMenu.Separator className="my-1 border-t border-stone-600" />;
 
 /** One choice of several, inside the menu: Base UI's radio group, labelled. */
 export const MenuBaseRadioGroup = ({ label, value, onValueChange, children }: MenuRadioGroupProps) => (

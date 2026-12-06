@@ -74,6 +74,7 @@ const MAX_WIDTH_CLASS: Record<DialogMaxWidth, string> = {
     480: 'max-w-[480px]',
     500: 'max-w-[500px]',
     520: 'max-w-[520px]',
+    540: 'max-w-[540px]',
 };
 
 /** A wide panel is 1120px; an md panel takes its width from `maxWidth`. */

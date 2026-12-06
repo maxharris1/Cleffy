@@ -18,8 +18,7 @@ import path from 'node:path';
 const PIG_DIR = process.env.PIG_DIR;
 
 if (!PIG_DIR) {
-    console.error('Set PIG_DIR to the unpacked PIG dataset root and re-run.');
-    console.error('See IMPLEMENTATION_NOTES.md (Fingering eval).');
+    console.error('Set PIG_DIR to the unpacked PIG dataset root; see the script header for setup.');
     process.exit(1);
 }
 

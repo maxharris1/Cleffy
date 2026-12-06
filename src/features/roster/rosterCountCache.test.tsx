@@ -5,6 +5,8 @@ import { BrowserRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import { buildCopyIndex } from '@/features/roster/copyIndex';
+import type * as copyIndexModule from '@/features/roster/copyIndex';
 import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment, ThumbRevs } from '@/features/roster/rosterService';
 import { StudentDetailPage } from '@/features/roster/StudentDetailPage';
@@ -17,6 +19,11 @@ const listRoster = vi.fn();
 const listAssignmentsForStudents = vi.fn();
 const documentThumbRevs = vi.fn();
 const unassignScore = vi.fn();
+
+vi.mock('@/features/roster/copyIndex', async (importActual) => ({
+    ...(await importActual<typeof copyIndexModule>()),
+    fetchCopyIndex: async () => buildCopyIndex([], [], []),
+}));
 
 vi.mock('@/features/roster/rosterService', () => ({
     listRoster: (...args: unknown[]) => listRoster(...args),
@@ -73,6 +80,7 @@ const assigned = (documentId: string, documentTitle: string): RosterAssignment =
         updated_at: '2026-08-01T00:00:00Z',
     },
     documentTitle,
+    copyOf: null,
 });
 
 const deferred = <T,>() => {
@@ -157,7 +165,7 @@ describe('roster count cache across the detail page and the roster', () => {
         await waitFor(() => expect(documentThumbRevs).toHaveBeenCalledTimes(loads + 1));
 
         await user.click(screen.getByRole('link', { name: 'Students' }));
-        await user.click(await screen.findByRole('button', { name: /Leo Martin/ }));
+        await user.click(await screen.findByRole('link', { name: /Leo Martin/ }));
         await user.click(await screen.findByRole('button', { name: 'Unassign' }));
         await waitFor(async () => expect(await cachedCount()).toBe(0));
 
@@ -171,7 +179,7 @@ describe('roster count cache across the detail page and the roster', () => {
         listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
         renderAt('/students');
 
-        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(await screen.findByRole('link', { name: /Leo Martin/ })).toBeInTheDocument();
         expect(await cachedCount()).toBe(0);
         expect(screen.getByText('No scores')).toBeInTheDocument();
     });
@@ -189,10 +197,10 @@ describe('roster count cache across the detail page and the roster', () => {
         await user.click(item.getByRole('button', { name: 'Unassign' }));
 
         await user.click(screen.getByRole('link', { name: 'Students' }));
-        await user.click(await screen.findByRole('button', { name: /Leo Martin/ }));
+        await user.click(await screen.findByRole('link', { name: /Leo Martin/ }));
         await user.click(await screen.findByRole('button', { name: 'Unassign' }));
-        expect(await screen.findByText('No scores')).toBeInTheDocument();
-        await waitFor(async () => expect((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).toEqual([]));
+        expect(await screen.findByText(/Nothing assigned yet/)).toBeInTheDocument();
+        await waitFor(async () => expect(await cachedCount()).toBe(0));
 
         await act(async () => {
             heldAck.resolve();
@@ -204,7 +212,7 @@ describe('roster count cache across the detail page and the roster', () => {
         listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
         renderAt('/students');
 
-        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(await screen.findByRole('link', { name: /Leo Martin/ })).toBeInTheDocument();
         expect(await cachedCount()).toBe(0);
         expect(screen.getByText('No scores')).toBeInTheDocument();
     });
@@ -228,7 +236,7 @@ describe('roster count cache across the detail page and the roster', () => {
         listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
         await user.click(screen.getByRole('link', { name: 'Students' }));
 
-        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(await screen.findByRole('link', { name: /Leo Martin/ })).toBeInTheDocument();
         expect(screen.getByText('1 score')).toBeInTheDocument();
     });
 
@@ -269,7 +277,7 @@ describe('roster count cache across the detail page and the roster', () => {
         listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
         renderAt('/students');
 
-        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(await screen.findByRole('link', { name: /Leo Martin/ })).toBeInTheDocument();
         expect(screen.getByText('1 score')).toBeInTheDocument();
         expect(await cachedCount()).toBe(1);
     });
@@ -299,7 +307,7 @@ describe('roster count cache across the detail page and the roster', () => {
         listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
         await user.click(screen.getByRole('link', { name: 'Students' }));
 
-        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(await screen.findByRole('link', { name: /Leo Martin/ })).toBeInTheDocument();
         expect(screen.getByText('1 score')).toBeInTheDocument();
         expect(await cachedCount()).toBe(1);
     });
@@ -323,7 +331,7 @@ describe('roster count cache across the detail page and the roster', () => {
         listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
         await user.click(screen.getByRole('link', { name: 'Students' }));
 
-        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(await screen.findByRole('link', { name: /Leo Martin/ })).toBeInTheDocument();
         expect(screen.getByText('1 score')).toBeInTheDocument();
         expect(await cachedCount()).toBe(1);
     });

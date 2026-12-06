@@ -9,7 +9,7 @@ import { assignRole, FakeBilling, unassignRole, type FakeProvisionError, type Fa
  *
  * The stock rules run against FakeBilling, which mirrors student-provision's
  * checkRosterStock the way it already mirrors consume_quota(). The two rules
- * that live only in SQL — assign_score()'s membership upsert and the
+ * that live only in SQL — assign_copies()'s membership upsert and the
  * practice_notes policies — are not re-implemented anywhere; they are asserted
  * as tables of expectations, so what a reviewer checks is the table against the
  * migration rather than one implementation against another.
@@ -260,8 +260,8 @@ describe('a teacher whose plan has lapsed', () => {
 });
 
 /**
- * assign_score() maps the assignment's access onto a document_members role, and
- * unassign_score() takes that membership back. Both are SECURITY DEFINER SQL, so
+ * assign_copies() maps the assignment's access onto a document_members role, and
+ * unassign_copies() takes that membership back. Both are SECURITY DEFINER SQL, so
  * what is checked here is the mapping table itself, transcribed from the two
  * CASE expressions in 20260826194426_roster.sql.
  */

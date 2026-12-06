@@ -68,7 +68,13 @@ export type DocumentRow = {
     /** IMSLP's license tag, verbatim, e.g. "Creative Commons Attribution 4.0". */
     source_license?: string | null;
     source_attribution?: DocumentSourceAttribution | null;
+    /** Null on an original. A copy is made by assign_copies and never counts toward cloud_scores. */
+    copy_kind?: CopyKind | null;
+    /** The original a copy was made from; null on an original, and on a copy whose original is gone. */
+    copy_of?: string | null;
 };
+
+export type CopyKind = 'student' | 'group';
 
 /** documents.source_attribution — who IMSLP credits for the file (mirrors _shared/imslpProvenance.ts). */
 export type DocumentSourceAttribution = {
@@ -114,6 +120,7 @@ export type DocumentStorageCleanupRow = {
     storage_path: string;
     thumb_rev: number | null;
     deleted_at: string;
+    held_by_copies: boolean;
 };
 
 /**
@@ -750,8 +757,9 @@ export type Database = {
                 Relationships: [];
             };
             assignments: {
-                // Written through assign_score / unassign_score, which keep the
-                // document_members row in step with the assignment.
+                // Written through assign_copies / set_assignment_access /
+                // unassign_score, which keep the document_members row in step
+                // with the assignment.
                 Row: AssignmentRow;
                 Insert: never;
                 Update: never;
@@ -982,6 +990,11 @@ export type Database = {
                 Args: { p_document_id: string; p_content_rev: number };
                 Returns: DocumentRow[];
             };
+            // Moves a copy onto {copyId}/original.pdf once that object exists.
+            repoint_copy_pdf: {
+                Args: { p_copy: string };
+                Returns: DocumentRow[];
+            };
             // Compatibility alias for older clients.
             detach_imslp_pdf: {
                 Args: { p_document_id: string; p_content_rev: number };
@@ -1062,17 +1075,25 @@ export type Database = {
                 Args: Record<string, never>;
                 Returns: PdfExportClaim;
             };
-            // Upserts the assignment AND the document_members row that carries the
-            // access, returning the assignment id.
-            assign_score: {
+            // One snapshot copy per student ('student') or one shared copy
+            // ('group') of an original the caller owns. Returns the copy ids.
+            assign_copies: {
                 Args: {
                     p_document: string;
-                    p_student: string;
+                    p_students: string[];
+                    p_kind?: CopyKind;
                     p_access?: AssignmentAccess;
                     p_note?: string | null;
                     p_due_at?: string | null;
+                    p_include_marks?: boolean;
                 };
-                Returns: string;
+                Returns: string[];
+            };
+            // Flips access on an existing assignment and its membership role,
+            // leaving note and due date alone.
+            set_assignment_access: {
+                Args: { p_document: string; p_student: string; p_access: string };
+                Returns: undefined;
             };
             unassign_score: {
                 Args: { p_document: string; p_student: string };

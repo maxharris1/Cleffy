@@ -11,6 +11,7 @@ import {
 } from '@/features/account/AccountSection';
 import { DeleteAccountSection } from '@/features/account/DeleteAccountSection';
 import { initialsOf } from '@/features/account/initials';
+import { providerLabelOf, signInMethodOf } from '@/features/account/signInMethod';
 import { mapAuthError } from '@/features/auth/authErrors';
 import type { OfflineStorageUsage } from '@/features/account/offlineStorage';
 import { clearOfflineStorage, formatMegabytes, readOfflineStorage } from '@/features/account/offlineStorage';
@@ -135,8 +136,9 @@ export const AccountPage = () => {
     const [pricingOpen, setPricingOpen] = useState(false);
     const [portalBusy, setPortalBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [params] = useSearchParams();
+    const [params, setParams] = useSearchParams();
     const checkout = params.get('checkout');
+    const [backFromDeletionReauth] = useState(() => params.get('reauth') === 'delete');
 
     // null means "untouched", so the field follows the session until the user
     // types — no effect racing the async session load to seed the input.
@@ -159,6 +161,20 @@ export const AccountPage = () => {
 
     const [signingOut, setSigningOut] = useState(false);
     const [signOutError, setSignOutError] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!backFromDeletionReauth) {
+            return;
+        }
+        setParams(
+            (prev) => {
+                const next = new URLSearchParams(prev);
+                next.delete('reauth');
+                return next;
+            },
+            { replace: true },
+        );
+    }, [backFromDeletionReauth, setParams]);
 
     useEffect(() => {
         void loadUsage()
@@ -320,6 +336,7 @@ export const AccountPage = () => {
     const label = displayNameOf(session);
     const email = session.user.email ?? '';
     const joined = formatJoined(session.user.created_at);
+    const signInMethod = signInMethodOf(session.user);
     const nothingCached = storage !== null && storage.scoreCount === 0 && storage.bytes === 0;
 
     return (
@@ -330,19 +347,21 @@ export const AccountPage = () => {
                 title="Account"
                 subtitle="Your profile, plan, and what this device is holding."
                 action={
-                    <div className="flex max-w-[320px] flex-col items-start gap-2 sm:items-end">
-                        <Button
-                            variant="secondary"
-                            disabled={signingOut || guardedSignOut.checking}
-                            onClick={() => void guardedSignOut.requestSignOut()}
-                        >
-                            {guardedSignOut.checking ? 'Saving changes…' : signingOut ? 'Signing out…' : 'Sign out'}
-                        </Button>
-                        <p className={`${ACCOUNT_NOTE} sm:text-right`}>
-                            Signing out removes your cached plan, downloaded scores and the offline copy of your marks
-                            from this device. Everything stays in your account; changes not yet saved to it are uploaded
-                            first.
-                        </p>
+                    <div className="w-full lg:w-auto">
+                        <div className="flex max-w-[320px] flex-col items-start gap-2 lg:items-end">
+                            <Button
+                                variant="secondary"
+                                disabled={signingOut || guardedSignOut.checking}
+                                onClick={() => void guardedSignOut.requestSignOut()}
+                            >
+                                {guardedSignOut.checking ? 'Saving changes…' : signingOut ? 'Signing out…' : 'Sign out'}
+                            </Button>
+                            <p className={`${ACCOUNT_NOTE} lg:text-right`}>
+                                Signing out removes your cached plan, downloaded scores and the offline copy of your
+                                marks from this device. Everything stays in your account; changes not yet saved to it
+                                are uploaded first.
+                            </p>
+                        </div>
                     </div>
                 }
             />
@@ -425,47 +444,57 @@ export const AccountPage = () => {
                         {nameError ? <ErrorText className="mt-2">{nameError}</ErrorText> : null}
                     </form>
 
-                    <form
-                        className="mt-[26px] border-t border-hairline pt-[22px]"
-                        onSubmit={(event) => void changePassword(event)}
-                    >
-                        <h3 className={ACCOUNT_SUB_HEADING}>Change password</h3>
-                        <p className={`${ACCOUNT_NOTE} mt-1`}>{PASSWORD_HINT} You stay signed in on this device.</p>
-                        <div className="mt-3.5 flex flex-wrap items-end gap-3">
-                            <div className="min-w-0 flex-[1_1_200px]">
-                                <TextField
-                                    id="account-new-password"
-                                    label="New password"
-                                    type="password"
-                                    autoComplete="new-password"
-                                    value={password}
-                                    onChange={(event) => setPassword(event.target.value)}
-                                />
-                            </div>
-                            <div className="min-w-0 flex-[1_1_200px]">
-                                <TextField
-                                    id="account-confirm-password"
-                                    label="Confirm new password"
-                                    type="password"
-                                    autoComplete="new-password"
-                                    value={confirmPassword}
-                                    onChange={(event) => setConfirmPassword(event.target.value)}
-                                />
-                            </div>
-                            <Button type="submit" variant="secondary" className="min-h-12" disabled={passwordBusy}>
-                                <SwapLabel
-                                    labels={{ idle: 'Change password', busy: 'Changing…' }}
-                                    active={passwordBusy ? 'busy' : 'idle'}
-                                />
-                            </Button>
-                        </div>
-                        {passwordSaved ? (
-                            <p role="status" className={`${CONFIRMATION} mt-2`}>
-                                Password changed.
+                    {signInMethod.kind === 'oauth' ? (
+                        <div className="mt-[26px] border-t border-hairline pt-[22px]">
+                            <h3 className={ACCOUNT_SUB_HEADING}>Password</h3>
+                            <p className={`${ACCOUNT_NOTE} mt-1`}>
+                                You sign in with {providerLabelOf(signInMethod.providers)}, so this account has no
+                                Cleffy password.
                             </p>
-                        ) : null}
-                        {passwordError ? <ErrorText className="mt-2">{passwordError}</ErrorText> : null}
-                    </form>
+                        </div>
+                    ) : (
+                        <form
+                            className="mt-[26px] border-t border-hairline pt-[22px]"
+                            onSubmit={(event) => void changePassword(event)}
+                        >
+                            <h3 className={ACCOUNT_SUB_HEADING}>Change password</h3>
+                            <p className={`${ACCOUNT_NOTE} mt-1`}>{PASSWORD_HINT} You stay signed in on this device.</p>
+                            <div className="mt-3.5 flex flex-wrap items-end gap-3">
+                                <div className="min-w-0 flex-[1_1_200px]">
+                                    <TextField
+                                        id="account-new-password"
+                                        label="New password"
+                                        type="password"
+                                        autoComplete="new-password"
+                                        value={password}
+                                        onChange={(event) => setPassword(event.target.value)}
+                                    />
+                                </div>
+                                <div className="min-w-0 flex-[1_1_200px]">
+                                    <TextField
+                                        id="account-confirm-password"
+                                        label="Confirm new password"
+                                        type="password"
+                                        autoComplete="new-password"
+                                        value={confirmPassword}
+                                        onChange={(event) => setConfirmPassword(event.target.value)}
+                                    />
+                                </div>
+                                <Button type="submit" variant="secondary" className="min-h-12" disabled={passwordBusy}>
+                                    <SwapLabel
+                                        labels={{ idle: 'Change password', busy: 'Changing…' }}
+                                        active={passwordBusy ? 'busy' : 'idle'}
+                                    />
+                                </Button>
+                            </div>
+                            {passwordSaved ? (
+                                <p role="status" className={`${CONFIRMATION} mt-2`}>
+                                    Password changed.
+                                </p>
+                            ) : null}
+                            {passwordError ? <ErrorText className="mt-2">{passwordError}</ErrorText> : null}
+                        </form>
+                    )}
                 </AccountSection>
 
                 <AccountSection title="Plan & billing">
@@ -619,7 +648,7 @@ export const AccountPage = () => {
                     </div>
                 </AccountSection>
 
-                <DeleteAccountSection session={session} />
+                <DeleteAccountSection session={session} backFromDeletionReauth={backFromDeletionReauth} />
 
                 <div className="border-t border-hairline pt-8 pb-4">
                     <LegalLinks withContact />

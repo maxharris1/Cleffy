@@ -21,7 +21,8 @@ const Dot = ({ color }: { color: string }) => (
 
 /**
  * Who's here: a named chip per person, a dot in their ink colour, up to three
- * (one beside "+N" below 640px), then one "+N" chip for the rest, so a crowd
+ * (one beside "+N" below 640px, two from lg to xl, where the header's actions
+ * share the row), then one "+N" chip for the rest, so a crowd
  * keeps the header to one row. Names narrow once three people are here, so the
  * fullest group still fits beside the header's actions. Each named chip opens
  * a small popover with the name and the page they are on — on hover with a
@@ -29,6 +30,7 @@ const Dot = ({ color }: { color: string }) => (
  */
 export const PresenceBar = ({ peers, selfUserId, labelOf = (peer) => peer.name }: PresenceBarProps) => {
     const wide = useMediaQuery('(min-width: 40rem)');
+    const tablet = useMediaQuery('(64rem <= width < 80rem)');
     const others = peers.filter((p) => p.userId !== selfUserId);
     if (others.length === 0) {
         return null;
@@ -38,13 +40,13 @@ export const PresenceBar = ({ peers, selfUserId, labelOf = (peer) => peer.name }
         return { peer, name, who: `${name}${peer.isAnonymous && peer.via !== 'link' ? ' (guest)' : ''}` };
     });
     const crowded = people.length > 2;
-    const named = wide ? 3 : crowded ? 1 : 2;
+    const named = !wide ? (crowded ? 1 : 2) : tablet && people.length > 3 ? 2 : 3;
     const shown = people.slice(0, named);
     const rest = people.slice(named);
     const restLabel = `${rest.length} more collaborators`;
     return (
         <div
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1.5 pointer-coarse:gap-y-3.5 lg:-order-1"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1.5 pointer-coarse:gap-y-3.5 lg:-order-1 lg:max-xl:min-h-11"
             aria-label={`${others.length} collaborators viewing`}
         >
             {shown.map(({ peer, name, who }) => (
@@ -79,7 +81,7 @@ export const PresenceBar = ({ peers, selfUserId, labelOf = (peer) => peer.name }
                     <Popover.Portal>
                         <Popover.Positioner side="bottom" sideOffset={6} collisionPadding={8} className="z-50">
                             <Popover.Popup
-                                className={menuPopupClassName('paper', 'max-h-[min(24rem,70dvh)] w-64 overflow-y-auto')}
+                                className={menuPopupClassName('max-h-[min(24rem,70dvh)] w-64 overflow-y-auto')}
                             >
                                 <ul aria-label={restLabel}>
                                     {rest.map(({ peer, who }) => (

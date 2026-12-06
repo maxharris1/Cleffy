@@ -2,11 +2,23 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
+import { LimitReachedNotice } from '@/features/billing/LimitReachedNotice';
+import { isLimitReachedError, type LimitReachedError } from '@/features/billing/limitErrors';
 import { countryName } from '@/features/legal/countries';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
 import { NotFoundPage } from '@/features/marketing/NotFoundPage';
+import { AgeAttestationFields } from '@/features/roster/AgeAttestationFields';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
+import {
+    OWN_COPY,
+    copyMenuDetail,
+    fetchCopyIndex,
+    firstNameOf,
+    type CopyIndex,
+    type ScoreCopy,
+} from '@/features/roster/copyIndex';
+import { formatDue, nextDueOf } from '@/features/roster/nextDue';
 import {
     persistAssignmentChange,
     persistAssignmentCount,
@@ -16,15 +28,19 @@ import {
 } from '@/features/roster/rosterCache';
 import {
     archiveStudent,
-    assignScore,
+    attestationFor,
+    attestationProblem,
     deleteStudent,
     documentThumbRevs,
     fetchStudentTimeline,
     findRosterStudent,
     listAssignmentsForStudent,
     resetStudentAccess,
+    restoreStudent,
+    setAssignmentAccess,
     unassignScore,
     type RosterAssignment,
+    type TeacherAttestation,
     type ThumbRevs,
     type TimelineEntry,
 } from '@/features/roster/rosterService';
@@ -40,17 +56,22 @@ import type { AssignmentAccess, AssignmentRow, ManagedStudentRow } from '@/types
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
+import { Dialog } from '@/ui/Dialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
 import { Segmented } from '@/ui/Segmented';
 import { buttonClassName } from '@/ui/classNames';
 import { ArrowLeftIcon, PlusIcon } from '@/ui/icons';
 
+type Scores =
+    | { status: 'ready'; assignments: RosterAssignment[]; thumbs: Map<string, ThumbRevs>; copies: CopyIndex | null }
+    | { status: 'failed'; message: string };
+
+/** The student row and their scores load apart, so a failed score read leaves the account actions reachable. */
 type Loaded = {
     status: 'ready';
     student: ManagedStudentRow;
-    assignments: RosterAssignment[];
-    thumbs: Map<string, ThumbRevs>;
+    scores: Scores;
     cacheBasis: RosterCacheBasis;
 };
 
@@ -60,31 +81,15 @@ type AccountAction = 'reset' | 'archive' | 'delete';
 
 /** One dialog at a time: Dialog neither portals nor ranks its scrims, so two open at once would stack unreadably. */
 type AccountDialog =
-    { kind: 'confirm'; action: AccountAction } | { kind: 'card'; card: CodeCard } | { kind: 'invite'; email: string };
+    | { kind: 'confirm'; action: AccountAction }
+    | { kind: 'restore' }
+    | { kind: 'card'; card: CodeCard }
+    | { kind: 'invite'; email: string };
 
 const ACCESS_OPTIONS = [
     { value: 'edit', label: 'Edit' },
     { value: 'view', label: 'View' },
 ] as const;
-
-const formatDue = (iso: string): string => {
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) {
-        return '';
-    }
-    return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-};
-
-/** The earliest due date from today on; a due date already behind them is not "next". */
-const nextDueOf = (assignments: RosterAssignment[]): string | null => {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const upcoming = assignments
-        .map(({ assignment }) => assignment.due_at)
-        .filter((due): due is string => due !== null && new Date(due).getTime() >= startOfToday.getTime())
-        .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
-    return upcoming[0] ?? null;
-};
 
 const formatShortDate = (iso: string): string => {
     const date = new Date(iso);
@@ -111,8 +116,6 @@ const possessive = (name: string): string => `${name}’s`;
  */
 const hasLongWord = (name: string): boolean => name.split(/[\s-]+/).some((word) => word.length > 12);
 
-const firstNameOf = (name: string): string => name.trim().split(/\s+/)[0] ?? name;
-
 const signInFactsOf = (student: ManagedStudentRow): Array<{ label: string; value: string }> => {
     const signsInWith =
         student.auth_method === 'email'
@@ -135,17 +138,28 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
     delete: deletePromptFor,
 };
 
+const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
+    try {
+        const assignments = await listAssignmentsForStudent(student.student_user_id);
+        const [thumbs, copies] = await Promise.all([
+            documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
+                () => new Map<string, ThumbRevs>(),
+            ),
+            assignments.length === 0 ? null : fetchCopyIndex().catch(() => null),
+        ]);
+        return { status: 'ready', assignments, thumbs, copies };
+    } catch (err) {
+        return {
+            status: 'failed',
+            message: err instanceof Error ? err.message : 'Could not load this student’s scores.',
+        };
+    }
+};
+
 const loadStudent = async (userId: string, studentId: string): Promise<Loaded | null> => {
     const cacheBasis = await readRosterCacheBasis(userId);
     const student = await findRosterStudent(studentId);
-    if (!student) {
-        return null;
-    }
-    const assignments = await listAssignmentsForStudent(student.student_user_id);
-    const thumbs = await documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
-        () => new Map<string, ThumbRevs>(),
-    );
-    return { status: 'ready', student, assignments, thumbs, cacheBasis };
+    return student ? { status: 'ready', student, scores: await loadScores(student), cacheBasis } : null;
 };
 
 export const StudentDetailPage = () => {
@@ -154,12 +168,13 @@ export const StudentDetailPage = () => {
 };
 
 const StudentPage = ({ studentId }: { studentId: string }) => {
-    const { userId, teacherName } = useOutletContext<LibraryOutletContext>();
+    const { userId, teacherName, openPricing } = useOutletContext<LibraryOutletContext>();
     const navigate = useNavigate();
     const [state, setState] = useState<PageState>({ status: 'loading' });
     const [busy, setBusy] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [accountError, setAccountError] = useState<string | null>(null);
+    const [accountLimit, setAccountLimit] = useState<LimitReachedError | null>(null);
     const [dialog, setDialog] = useState<AccountDialog | null>(null);
 
     useEffect(() => {
@@ -188,9 +203,10 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         action: () => Promise<unknown>,
         apply: (rows: RosterAssignment[]) => RosterAssignment[],
     ) => {
-        if (state.status !== 'ready') {
+        if (state.status !== 'ready' || state.scores.status !== 'ready') {
             return;
         }
+        const scores = state.scores;
         const studentUserId = state.student.student_user_id;
         setActionError(null);
         setBusy(true);
@@ -201,18 +217,23 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             setBusy(false);
             return;
         }
-        const applied = apply(state.assignments);
-        setState({ ...state, assignments: applied });
+        const applied: Scores = { ...scores, assignments: apply(scores.assignments) };
+        setState({ ...state, scores: applied });
         void persistAssignmentChange(userId, studentUserId, {
             basis: state.cacheBasis,
-            from: state.assignments.length,
-            to: applied.length,
+            from: scores.assignments.length,
+            to: applied.assignments.length,
         });
         try {
             const loaded = await loadStudent(userId, studentId);
-            setState(loaded ?? { status: 'missing' });
-            if (loaded) {
-                void persistAssignmentCount(userId, studentUserId, loaded.assignments.length, loaded.cacheBasis);
+            if (!loaded) {
+                setState({ status: 'missing' });
+            } else if (loaded.scores.status === 'failed') {
+                setState({ ...loaded, scores: applied });
+                setActionError(loaded.scores.message);
+            } else {
+                setState(loaded);
+                void persistAssignmentCount(userId, studentUserId, loaded.scores.assignments.length, loaded.cacheBasis);
             }
         } catch (err) {
             setActionError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -221,20 +242,10 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         }
     };
 
-    /**
-     * Flipping access re-runs the assignment, which overwrites everything it is
-     * given, so the note and due date go back in unchanged.
-     */
+    /** Flips access on the student's existing copy; note and due date stay as they are. */
     const setAccess = (assignment: AssignmentRow, access: AssignmentAccess) =>
         commitThenRefresh(
-            () =>
-                assignScore(
-                    assignment.document_id,
-                    assignment.student_user_id,
-                    access,
-                    assignment.note,
-                    assignment.due_at,
-                ),
+            () => setAssignmentAccess(assignment.document_id, assignment.student_user_id, access),
             (rows) =>
                 rows.map((row) =>
                     row.assignment.id === assignment.id ? { ...row, assignment: { ...row.assignment, access } } : row,
@@ -286,15 +297,55 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             setBusy(false);
             return;
         }
+        await refreshAfterAccountChange(state, target);
+    };
+
+    const refreshAfterAccountChange = async (loaded: Loaded, target: ManagedStudentRow) => {
         try {
-            const loaded = await loadStudent(userId, studentId);
-            setState(loaded ?? { status: 'missing' });
-            await persistRosterStudent(userId, target.id, loaded?.student ?? null);
+            const student = await findRosterStudent(studentId);
+            if (!student) {
+                setState({ status: 'missing' });
+                await persistRosterStudent(userId, target.id, null);
+                return;
+            }
+            setState({ ...loaded, student });
+            await persistRosterStudent(userId, target.id, student);
+            const scores = await loadScores(student);
+            if (scores.status === 'failed' && loaded.scores.status === 'ready') {
+                setAccountError(scores.message);
+            } else {
+                setState({ ...loaded, student, scores });
+            }
         } catch (err) {
             setAccountError(err instanceof Error ? err.message : 'Something went wrong.');
         } finally {
             setBusy(false);
         }
+    };
+
+    /** A refused restore is the plan's seat limit, answered with the upgrade rather than an error. */
+    const restore = async (attestation: TeacherAttestation) => {
+        if (state.status !== 'ready') {
+            return;
+        }
+        const target = state.student;
+        setAccountError(null);
+        setAccountLimit(null);
+        setBusy(true);
+        try {
+            await restoreStudent(target.id, attestation);
+        } catch (err) {
+            if (isLimitReachedError(err)) {
+                setAccountLimit(err);
+            } else {
+                setAccountError(err instanceof Error ? err.message : 'Something went wrong.');
+            }
+            setDialog(null);
+            setBusy(false);
+            return;
+        }
+        setDialog(null);
+        await refreshAfterAccountChange(state, target);
     };
 
     if (state.status === 'missing') {
@@ -323,9 +374,12 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
                     busy={busy}
                     actionError={actionError}
                     accountError={accountError}
+                    accountLimit={accountLimit}
+                    onUpgrade={openPricing}
                     onSetAccess={(assignment, access) => void setAccess(assignment, access)}
                     onUnassign={(assignment) => void unassign(assignment)}
                     onAccountAction={(action) => setDialog({ kind: 'confirm', action })}
+                    onRestore={() => setDialog({ kind: 'restore' })}
                 />
             ) : null}
 
@@ -336,6 +390,16 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
                         danger={dialog.action === 'delete'}
                         busy={busy}
                         onConfirm={() => void runAccountAction(dialog.action)}
+                        onCancel={() => setDialog(null)}
+                    />
+                </div>
+            ) : null}
+            {state.status === 'ready' && dialog?.kind === 'restore' ? (
+                <div className="contents [overflow-wrap:anywhere]">
+                    <RestoreDialog
+                        student={state.student}
+                        busy={busy}
+                        onConfirm={(attestation) => void restore(attestation)}
                         onCancel={() => setDialog(null)}
                     />
                 </div>
@@ -352,25 +416,31 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
 
 const StudentDetail = ({
     student,
-    assignments,
-    thumbs,
+    scores,
     busy,
     actionError,
     accountError,
+    accountLimit,
+    onUpgrade,
     onSetAccess,
     onUnassign,
     onAccountAction,
+    onRestore,
 }: Loaded & {
     busy: boolean;
     actionError: string | null;
     accountError: string | null;
+    accountLimit: LimitReachedError | null;
+    onUpgrade: () => void;
     onSetAccess: (assignment: AssignmentRow, access: AssignmentAccess) => void;
     onUnassign: (assignment: AssignmentRow) => void;
     onAccountAction: (action: AccountAction) => void;
+    onRestore: () => void;
 }) => {
     const archived = student.archived_at !== null;
-    const nextDue = nextDueOf(assignments);
-    const count = assignments.length;
+    const assignments = scores.status === 'ready' ? scores.assignments : null;
+    const nextDue = assignments ? nextDueOf(assignments) : null;
+    const count = assignments?.length ?? 0;
 
     return (
         <>
@@ -382,9 +452,9 @@ const StudentDetail = ({
                     >
                         {initialsOf(student.display_name)}
                     </span>
-                    <div className="min-w-0 [overflow-wrap:anywhere] max-sm:max-w-full max-sm:min-w-[auto] max-sm:flex-[1_1_0] max-sm:[overflow-wrap:break-word]">
+                    <div className="min-w-0 [overflow-wrap:anywhere] max-sm:max-w-full max-sm:min-w-[auto] max-sm:flex-[1_1_0]">
                         <h1
-                            className={`display-opsz text-balance font-display font-semibold leading-[1.02] tracking-[-0.02em] text-ink sm:text-[60px] ${
+                            className={`display-opsz text-balance max-sm:[overflow-wrap:break-word] font-display font-semibold leading-[1.02] tracking-[-0.02em] text-ink sm:text-[60px] ${
                                 hasLongWord(student.display_name) ? 'text-[clamp(32px,9.5vw,44px)]' : 'text-[44px]'
                             }`}
                         >
@@ -393,7 +463,7 @@ const StudentDetail = ({
                         <p className="mt-3 text-base text-ink-soft">
                             {[
                                 student.username ? `@${student.username}` : null,
-                                `${count} ${count === 1 ? 'score' : 'scores'}`,
+                                assignments ? `${count} ${count === 1 ? 'score' : 'scores'}` : null,
                             ]
                                 .filter(Boolean)
                                 .join(' · ')}
@@ -418,22 +488,33 @@ const StudentDetail = ({
 
             <div className="mt-10 flex flex-wrap items-start gap-x-16 gap-y-10">
                 <section className="min-w-0 flex-[999_1_560px]">
-                    <h2 className="display-opsz text-balance font-display [overflow-wrap:anywhere] text-[30px] font-semibold leading-[1.15] tracking-[-0.01em] text-ink">
-                        {possessive(student.display_name)} scores
-                    </h2>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h2 className="display-opsz text-balance font-display [overflow-wrap:anywhere] text-[30px] font-semibold leading-[1.15] tracking-[-0.01em] text-ink">
+                            {possessive(student.display_name)} scores
+                        </h2>
+                        {scores.status === 'ready' && count > 0 ? (
+                            <p className="text-sm leading-normal text-pretty text-ink-soft">
+                                Each one is their copy. Your original stays clean.
+                            </p>
+                        ) : null}
+                    </div>
                     {actionError ? <ErrorText className="mt-4">{actionError}</ErrorText> : null}
-                    {count === 0 ? (
+                    {scores.status === 'failed' ? (
+                        <ErrorText className="mt-4">{scores.message}</ErrorText>
+                    ) : count === 0 ? (
                         <p className="mt-4 text-sm text-ink-muted">
                             Nothing assigned yet. Open a score’s menu in your library and pick “Assign to student…”.
                         </p>
                     ) : (
                         <ul className="mt-[18px] border-b border-hairline">
-                            {assignments.map(({ assignment, documentTitle }) => (
+                            {scores.assignments.map(({ assignment, documentTitle }) => (
                                 <AssignmentItem
                                     key={assignment.id}
                                     assignment={assignment}
                                     title={documentTitle}
-                                    thumb={thumbs.get(assignment.document_id)}
+                                    thumb={scores.thumbs.get(assignment.document_id)}
+                                    copy={scores.copies?.byCopy.get(assignment.document_id)}
+                                    rosterId={student.id}
                                     disabled={busy || archived}
                                     busy={busy}
                                     onSetAccess={onSetAccess}
@@ -445,7 +526,15 @@ const StudentDetail = ({
                 </section>
                 <div className="flex min-w-0 max-w-[420px] flex-[1_1_340px] flex-col gap-10">
                     <PracticeNotes studentUserId={student.student_user_id} studentName={student.display_name} />
-                    <SignInDetails student={student} busy={busy} error={accountError} onAction={onAccountAction} />
+                    <SignInDetails
+                        student={student}
+                        busy={busy}
+                        error={accountError}
+                        limit={accountLimit}
+                        onUpgrade={onUpgrade}
+                        onAction={onAccountAction}
+                        onRestore={onRestore}
+                    />
                 </div>
             </div>
         </>
@@ -526,12 +615,18 @@ const SignInDetails = ({
     student,
     busy,
     error,
+    limit,
+    onUpgrade,
     onAction,
+    onRestore,
 }: {
     student: ManagedStudentRow;
     busy: boolean;
     error: string | null;
+    limit: LimitReachedError | null;
+    onUpgrade: () => void;
     onAction: (action: AccountAction) => void;
+    onRestore: () => void;
 }) => {
     const archived = student.archived_at !== null;
     return (
@@ -548,8 +643,13 @@ const SignInDetails = ({
                 ))}
             </ul>
             {error ? <ErrorText className="mt-4">{error}</ErrorText> : null}
+            {limit ? <LimitReachedNotice limit={limit} onUpgrade={onUpgrade} className="mt-4" /> : null}
             <div className="mt-4 flex flex-wrap gap-2">
-                {archived ? null : (
+                {archived ? (
+                    <Button variant="secondary" size="sm" disabled={busy} onClick={onRestore}>
+                        Restore…
+                    </Button>
+                ) : (
                     <>
                         <Button variant="secondary" size="sm" disabled={busy} onClick={() => onAction('reset')}>
                             {resetLabelFor(student)}
@@ -567,10 +667,70 @@ const SignInDetails = ({
     );
 };
 
+/**
+ * Restoring re-admits a student, so the teacher vouches for their age again,
+ * with the country the row last had, where it has one (rows archived before
+ * attestations existed have none).
+ */
+const RestoreDialog = ({
+    student,
+    busy,
+    onConfirm,
+    onCancel,
+}: {
+    student: ManagedStudentRow;
+    busy: boolean;
+    onConfirm: (attestation: TeacherAttestation) => void;
+    onCancel: () => void;
+}) => {
+    const [country, setCountry] = useState(student.country ?? '');
+    const [confirmed, setConfirmed] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const confirm = () => {
+        const problem = attestationProblem(country, confirmed);
+        if (problem) {
+            setError(problem);
+            return;
+        }
+        onConfirm(attestationFor(country, countryName(country)));
+    };
+
+    return (
+        <Dialog label="Restore this student?" onClose={onCancel}>
+            <p className="text-sm leading-relaxed text-ink-soft">
+                {student.display_name} takes a seat again and can sign in as before, with their assignments, marks and
+                notes as they were.
+            </p>
+            <div className="mt-4">
+                <AgeAttestationFields
+                    idPrefix="restore"
+                    country={country}
+                    onCountryChange={setCountry}
+                    confirmed={confirmed}
+                    onConfirmedChange={setConfirmed}
+                    disabled={busy}
+                />
+            </div>
+            {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
+            <div className="mt-5 flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
+                    Cancel
+                </Button>
+                <Button size="sm" onClick={confirm} disabled={busy}>
+                    Restore
+                </Button>
+            </div>
+        </Dialog>
+    );
+};
+
 const AssignmentItem = ({
     assignment,
     title,
     thumb,
+    copy,
+    rosterId,
     disabled,
     busy,
     onSetAccess,
@@ -579,12 +739,15 @@ const AssignmentItem = ({
     assignment: AssignmentRow;
     title: string;
     thumb: ThumbRevs | undefined;
+    copy: ScoreCopy | undefined;
+    rosterId: string;
     disabled: boolean;
     busy: boolean;
     onSetAccess: (assignment: AssignmentRow, access: AssignmentAccess) => void;
     onUnassign: (assignment: AssignmentRow) => void;
 }) => {
     const href = `/doc/${assignment.document_id}`;
+    const copyDetail = copy ? copyMenuDetail(copy, rosterId) : null;
     return (
         <li className="flex flex-wrap items-center gap-x-5 gap-y-3.5 border-t border-hairline py-4">
             <Link to={href} tabIndex={-1} aria-hidden="true" className="block w-[72px] shrink-0">
@@ -602,9 +765,12 @@ const AssignmentItem = ({
                 >
                     {title}
                 </Link>
-                {assignment.due_at ? (
+                {copyDetail || assignment.due_at ? (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        <Badge tone="warn">Due {formatDue(assignment.due_at)}</Badge>
+                        {copyDetail ? (
+                            <Badge tone={copyDetail === OWN_COPY ? 'neutral' : 'accent'}>{copyDetail}</Badge>
+                        ) : null}
+                        {assignment.due_at ? <Badge tone="warn">Due {formatDue(assignment.due_at)}</Badge> : null}
                     </div>
                 ) : null}
                 {assignment.note ? (

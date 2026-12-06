@@ -27494,11 +27494,22 @@ create policy scores_shared_imslp_update on storage.objects as restrictive for u
 using (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%')
 with check (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%');
 
-alter table public.documents drop constraint if exists documents_storage_path_derived;
-alter table public.documents add constraint documents_storage_path_derived check (
-    storage_path = id::text || '/original.pdf'
-    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
-);
+-- Once 20261128120000 has added copy_kind it owns this check: a copy holds its
+-- source's path, which this narrower check would refuse on a replay.
+do $$
+begin
+    if not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'documents' and column_name = 'copy_kind'
+    ) then
+        alter table public.documents drop constraint if exists documents_storage_path_derived;
+        alter table public.documents add constraint documents_storage_path_derived check (
+            storage_path = id::text || '/original.pdf'
+            or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+        );
+    end if;
+end;
+$$;
 alter table public.documents drop constraint if exists documents_cache_folder_reserved;
 alter table public.documents add constraint documents_cache_folder_reserved
     check (id <> '00000000-0000-0000-0000-000000000000'::uuid);
@@ -30226,3 +30237,1608 @@ $$;
 revoke all on function public.web_route_patterns () from public, anon, authenticated;
 
 grant execute on function public.web_route_patterns () to service_role;
+
+-- ===== supabase/migrations/20261128120000_document_copies.sql =====
+-- Student copies, part 1 (#341, from the #178 plan): the copy model.
+--
+-- A copy is a documents row taken from an original. copy_of names the
+-- original (null once it is deleted), and copy_kind says who it is for:
+-- 'student' (one student) or 'group' (several). A null copy_kind is an
+-- original. A copy shares its original's PDF: its storage_path is the
+-- original's, pinned at insert, so no bytes are uploaded twice.
+--
+--  * Clients never insert a copy, nor change copy_of or copy_kind. Copies
+--    come from a security definer RPC (part 2).
+--  * A copy's members read the shared PDF and the original's thumbnails
+--    through scores_read and thumbnails_read (and an IMSLP PDF through
+--    scores_shared_imslp_read), unless the original is taken down. Deleting
+--    an original under a live takedown records that takedown on its copies
+--    (copy_takedown) before copy_of goes null, so it still blocks them until
+--    it is lifted. copy_source keeps the original's id after copy_of goes
+--    null, so its thumbnails stay readable until they are purged.
+--  * Deleting the original sets copy_of null on its copies. The shared PDF
+--    stays while a copy points at it: a client's removal of it is skipped,
+--    as thumbnails_keep_published_cover skips a published cover. The
+--    original's other files are purged as usual. Once its folder holds only
+--    the shared PDF, finish_document_storage_cleanup holds its
+--    document_storage_cleanup row (held_by_copies) instead of clearing it, so
+--    the sweep skips it and reaches folders it can empty. When the last copy
+--    goes, the row is released, or queued if it is not queued already.
+--
+-- Rerunnable: columns and indexes if not exists, constraints, policies and
+-- triggers dropped before they are created, functions replaced. The down
+-- script is supabase/rollbacks/20261128120000_document_copies.down.sql.
+
+alter table public.documents
+    add column if not exists copy_of uuid references public.documents (id) on delete set null,
+    add column if not exists copy_kind text,
+    add column if not exists copy_takedown uuid references public.content_takedowns (id) on delete set null,
+    add column if not exists copy_source uuid;
+
+update public.documents set copy_source = copy_of
+where copy_kind is not null and copy_source is null and copy_of is not null;
+
+alter table public.documents drop constraint if exists documents_copy_kind_known;
+alter table public.documents add constraint documents_copy_kind_known
+    check (copy_kind in ('student', 'group'));
+
+alter table public.documents drop constraint if exists documents_copy_of_needs_kind;
+alter table public.documents add constraint documents_copy_of_needs_kind
+    check (copy_of is null or (copy_kind is not null and copy_of <> id));
+
+create index if not exists documents_copy_of on public.documents (copy_of) where copy_of is not null;
+create index if not exists documents_copy_storage_path on public.documents (storage_path)
+where copy_kind is not null;
+
+-- Once 20261201120000 has backfilled an original it owns this check: that
+-- original holds the assigned score's path, which this narrower check would
+-- refuse on a replay.
+do $$
+declare
+    v_backfilled boolean := false;
+begin
+    if to_regclass('public.student_copy_backfill') is not null then
+        execute 'select exists (select 1 from public.student_copy_backfill)' into v_backfilled;
+    end if;
+    if not v_backfilled then
+        alter table public.documents drop constraint if exists documents_storage_path_derived;
+        alter table public.documents add constraint documents_storage_path_derived check (
+            storage_path = id::text || '/original.pdf'
+            or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+            or (
+                copy_kind is not null
+                and storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+            )
+        );
+    end if;
+end;
+$$;
+
+drop policy if exists documents_copy_insert on public.documents;
+create policy documents_copy_insert on public.documents as restrictive for insert to authenticated
+with check (copy_of is null and copy_kind is null and copy_takedown is null);
+
+create or replace function public.documents_copy_takes_source_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_path text;
+begin
+    new.copy_source := new.copy_of;
+    if new.copy_kind is null then
+        return new;
+    end if;
+    if new.copy_of is null then
+        raise exception 'a copy names the score it was taken from' using errcode = '23514';
+    end if;
+    select d.storage_path into v_path from public.documents d where d.id = new.copy_of;
+    if not found then
+        raise exception 'the score this copy is taken from does not exist' using errcode = '23503';
+    end if;
+    new.storage_path := v_path;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_copy_takes_source_pdf () from public, anon, authenticated;
+
+drop trigger if exists documents_copy_takes_source_pdf on public.documents;
+create trigger documents_copy_takes_source_pdf before insert on public.documents
+for each row execute function public.documents_copy_takes_source_pdf ();
+
+-- The foreign key's on delete set null runs as the table owner, so it passes.
+create or replace function public.documents_guard_copy_columns () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if current_user not in ('authenticated', 'anon') then
+        return new;
+    end if;
+    if new.copy_of is distinct from old.copy_of then
+        raise exception 'documents.copy_of cannot be changed' using errcode = '42501';
+    end if;
+    if new.copy_kind is distinct from old.copy_kind then
+        raise exception 'documents.copy_kind cannot be changed' using errcode = '42501';
+    end if;
+    if new.copy_takedown is distinct from old.copy_takedown then
+        raise exception 'documents.copy_takedown cannot be changed' using errcode = '42501';
+    end if;
+    if new.copy_source is distinct from old.copy_source then
+        raise exception 'documents.copy_source cannot be changed' using errcode = '42501';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_guard_copy_columns () from public, anon, authenticated;
+
+drop trigger if exists documents_guard_copy_columns on public.documents;
+create trigger documents_guard_copy_columns before update of copy_of, copy_kind, copy_takedown, copy_source on public.documents
+for each row execute function public.documents_guard_copy_columns ();
+
+-- Runs before the foreign keys set copy_of and content_takedowns.document_id
+-- null, while the takedown can still be found by the original's id.
+create or replace function public.documents_copy_keeps_takedown () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    update public.documents d
+    set copy_takedown = ct.id
+    from public.content_takedowns ct
+    where d.copy_of = old.id
+      and ct.document_id = old.id
+      and ct.lifted_at is null;
+    return old;
+end;
+$$;
+
+revoke all on function public.documents_copy_keeps_takedown () from public, anon, authenticated;
+
+drop trigger if exists documents_copy_keeps_takedown on public.documents;
+create trigger documents_copy_keeps_takedown before delete on public.documents
+for each row execute function public.documents_copy_keeps_takedown ();
+
+create or replace function public.copy_source_taken_down (p_copy_of uuid, p_copy_takedown uuid) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1
+        from public.content_takedowns ct
+        where ct.lifted_at is null
+          and (ct.document_id = p_copy_of or ct.id = p_copy_takedown)
+    );
+$$;
+
+revoke all on function public.copy_source_taken_down (uuid, uuid) from public, anon, authenticated;
+
+create or replace function public.can_read_through_copy (p_bucket text, p_name text) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and case p_bucket
+              when 'scores' then d.storage_path = p_name
+              when 'thumbnails' then d.copy_source::text = split_part(p_name, '/', 1)
+                  or d.storage_path = split_part(p_name, '/', 1) || '/original.pdf'
+              else false
+          end
+          and public.document_role (d.id) is not null
+          and not public.copy_source_taken_down (d.copy_of, d.copy_takedown)
+    ) and not exists (
+        select 1
+        from public.content_takedowns ct
+        where ct.document_id::text = split_part(p_name, '/', 1)
+          and ct.lifted_at is null
+    );
+$$;
+
+revoke all on function public.can_read_through_copy (text, text) from public, anon;
+grant execute on function public.can_read_through_copy (text, text) to authenticated;
+
+create or replace function imslp_private.can_read_pdf (p_path text) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1 from public.imslp_pdf_cache c
+        where c.storage_path = p_path and c.blocked_at is null
+    ) and not exists (
+        select 1 from public.imslp_pdf_cache c
+        left join public.imslp_file_licenses l on l.filename = c.filename
+        where c.storage_path = p_path and (c.blocked_at is not null or l.downloadable = false)
+    ) and exists (
+        select 1 from public.documents d where d.storage_path = p_path
+          and d.storage_path like '00000000-0000-0000-0000-000000000000/%'
+          and public.document_role (d.id) is not null
+          and (d.copy_kind is null or not public.copy_source_taken_down (d.copy_of, d.copy_takedown))
+    );
+$$;
+
+revoke all on function imslp_private.can_read_pdf (text) from public, anon, authenticated;
+grant execute on function imslp_private.can_read_pdf (text) to authenticated;
+
+drop policy if exists scores_read on storage.objects;
+create policy scores_read on storage.objects for select to authenticated
+using (
+    bucket_id = 'scores'
+    and (
+        public.document_role (((storage.foldername (name))[1])::uuid) is not null
+        or public.can_read_through_copy (bucket_id, name)
+    )
+);
+
+drop policy if exists thumbnails_read on storage.objects;
+create policy thumbnails_read on storage.objects for select to authenticated
+using (
+    bucket_id = 'thumbnails'
+    and (
+        public.document_role (((storage.foldername (name))[1])::uuid) is not null
+        or public.can_read_through_copy (bucket_id, name)
+    )
+);
+
+create or replace function public.scores_keep_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if old.bucket_id is distinct from 'scores' or (select auth.uid ()) is null then
+        return old;
+    end if;
+    if exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = old.name
+          and d.id::text <> split_part(old.name, '/', 1)
+    ) then
+        return null;
+    end if;
+    return old;
+end;
+$$;
+
+revoke all on function public.scores_keep_shared_pdf () from public, anon, authenticated;
+
+drop trigger if exists scores_keep_shared_pdf on storage.objects;
+create trigger scores_keep_shared_pdf before delete on storage.objects
+for each row execute function public.scores_keep_shared_pdf ();
+
+create or replace function public.documents_queue_shared_pdf_cleanup () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.storage_path, '/', 1);
+begin
+    if old.copy_kind is null or v_folder = old.id::text
+       or old.storage_path like '00000000-0000-0000-0000-000000000000/%' then
+        return old;
+    end if;
+    perform pg_advisory_xact_lock (hashtext('cleffy.shared_pdf_last_copy'), hashtext(old.storage_path));
+    if exists (select 1 from public.documents d where d.storage_path = old.storage_path)
+       or exists (select 1 from public.documents d where d.id::text = v_folder) then
+        return old;
+    end if;
+    insert into public.document_storage_cleanup (document_id, owner_id, storage_path, thumb_rev)
+    values (v_folder::uuid, old.owner_id, old.storage_path, null)
+    on conflict (document_id) do update set held_by_copies = false;
+    return old;
+end;
+$$;
+
+revoke all on function public.documents_queue_shared_pdf_cleanup () from public, anon, authenticated;
+
+drop trigger if exists documents_queue_shared_pdf_cleanup on public.documents;
+create trigger documents_queue_shared_pdf_cleanup after delete on public.documents
+for each row execute function public.documents_queue_shared_pdf_cleanup ();
+
+alter table public.document_storage_cleanup
+    add column if not exists held_by_copies boolean not null default false;
+
+create or replace function public.document_storage_cleanup_hold_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if new.held_by_copies and not exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = new.document_id::text || '/original.pdf'
+    ) then
+        new.held_by_copies := false;
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.document_storage_cleanup_hold_shared_pdf () from public, anon, authenticated;
+
+drop trigger if exists document_storage_cleanup_hold_shared_pdf on public.document_storage_cleanup;
+create trigger document_storage_cleanup_hold_shared_pdf before insert or update on public.document_storage_cleanup
+for each row execute function public.document_storage_cleanup_hold_shared_pdf ();
+
+update public.document_storage_cleanup c
+set held_by_copies = false
+where c.held_by_copies
+  and not exists (
+      select 1
+      from public.documents d
+      where d.id <> c.document_id
+        and d.storage_path = c.document_id::text || '/original.pdf'
+  );
+
+create or replace function public.finish_document_storage_cleanup (p_document_id uuid) returns boolean
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_owner uuid := (select auth.uid ());
+    v_shared text := p_document_id::text || '/original.pdf';
+    v_held boolean;
+begin
+    if v_owner is null or p_document_id is null then
+        return false;
+    end if;
+    if not exists (
+        select 1 from public.document_storage_cleanup c
+        where c.document_id = p_document_id and c.owner_id = v_owner
+    ) then
+        return true;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.storage_quota'), hashtext(v_owner::text));
+
+    perform 1 from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner
+    for update;
+    if not found then
+        return true;
+    end if;
+
+    if not exists (select 1 from public.documents d where d.id = p_document_id) then
+        v_held := exists (
+            select 1 from public.documents d
+            where d.copy_kind is not null and d.storage_path = v_shared
+        );
+        if exists (
+            select 1
+            from storage.objects o
+            where o.bucket_id in ('scores', 'thumbnails')
+              and o.name collate "C" >= (p_document_id::text || '/') collate "C"
+              and o.name collate "C" < (p_document_id::text || '0') collate "C"
+              and not (v_held and o.bucket_id = 'scores' and o.name = v_shared)
+        ) then
+            return false;
+        end if;
+        if v_held and exists (select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_shared) then
+            update public.document_storage_cleanup c set held_by_copies = true
+            where c.document_id = p_document_id and c.owner_id = v_owner;
+            return true;
+        end if;
+    end if;
+
+    delete from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner;
+    return true;
+end;
+$$;
+
+revoke all on function public.finish_document_storage_cleanup (uuid) from public, anon;
+grant execute on function public.finish_document_storage_cleanup (uuid) to authenticated, service_role;
+
+-- ===== supabase/migrations/20261130120000_assign_copies.sql =====
+-- Student copies, part 2 (#342, from the #178 plan): assigning makes copies,
+-- and copies leave the cloud-score cap.
+--
+--  * assign_copies makes one 'student' copy per student ("A copy each") or one
+--    'group' copy for all of them ("One shared copy") from an original the
+--    caller owns. A copy starts clean; with p_include_marks it takes the
+--    original's live marks at that moment, under new ids, so later marks on
+--    the original never reach it. A student who already holds a copy of the
+--    original is skipped. Each student gets an assignments row and the
+--    document_members row it grants, exactly as assign_score gives them.
+--  * unassign_score is unchanged: called with a copy's id, it withdraws that
+--    student's assignment and membership and leaves the copy and its marks.
+--  * The cap counts originals only: documents_enforce_score_cap, the lapse
+--    (apply_free_tier_archival) and the restore
+--    (restore_user_plan_archived_scores) skip copies, and library_documents
+--    returns copy_kind so the client's cloudScoreCapReached can skip them too.
+--  * Replacing an original overwrites {id}/original.pdf, which its copies
+--    share. The client first copies that file to {copyId}/original.pdf, then
+--    repoint_copy_pdf moves the copy onto it, so a copy keeps the PDF its
+--    marks were drawn on. repoint_copy_pdf bumps the copy's content_rev, so
+--    a reader holding the copy's old row cannot keep the replacement as the
+--    copy's current revision. scores_keep_copied_pdf refuses any overwrite
+--    of a PDF a copy still reads, whoever persists it: Storage writes the
+--    object on its own connection after the caller's probe rolls back, so
+--    the guard cannot lean on auth.uid(). It row-locks the original, which
+--    assign_copies share-locks, so an assign either lands before the
+--    overwrite and blocks it, or runs after it and copies the new file.
+--
+-- Rerunnable: every function is replaced.
+
+create or replace function public.assign_copies (
+    p_document uuid,
+    p_students uuid[],
+    p_kind text default 'student',
+    p_access text default 'edit',
+    p_note text default null,
+    p_due_at timestamptz default null,
+    p_include_marks boolean default false
+) returns setof uuid language plpgsql security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_source public.documents;
+    v_students uuid[];
+    v_members uuid[];
+    v_copy uuid;
+    v_role text;
+begin
+    if v_caller is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+    if public.account_deletion_pending (v_caller) or public.caller_seat_read_only () then
+        raise exception 'this account cannot assign scores' using errcode = '42501';
+    end if;
+    if p_kind is null or p_kind not in ('student', 'group') then
+        raise exception 'kind must be student or group' using errcode = '22023';
+    end if;
+    if p_access is null or p_access not in ('edit', 'view') then
+        raise exception 'access must be edit or view' using errcode = '22023';
+    end if;
+
+    select * into v_source from public.documents d where d.id = p_document for share;
+    if not found or v_source.owner_id is distinct from v_caller
+       or public.document_role (p_document) is distinct from 'owner' then
+        raise exception 'only the score owner can assign it' using errcode = '42501';
+    end if;
+    if v_source.copy_kind is not null then
+        raise exception 'assign the original score, not a copy' using errcode = '22023';
+    end if;
+    if v_source.archived_at is not null then
+        raise exception 'an archived score cannot be assigned' using errcode = '42501';
+    end if;
+
+    v_students := array(select distinct s from unnest(p_students) s where s is not null order by s);
+    if coalesce(cardinality(v_students), 0) = 0 then
+        raise exception 'name at least one student' using errcode = '22023';
+    end if;
+    if exists (
+        select 1
+        from unnest(v_students) s
+        where not exists (
+            select 1
+            from public.managed_students ms
+            where ms.teacher_id = v_caller
+              and ms.student_user_id = s
+              and ms.archived_at is null
+        )
+    ) then
+        raise exception 'not on your roster' using errcode = 'P0002';
+    end if;
+
+    -- Two assigns of one score at once would both find a student without a copy.
+    perform pg_advisory_xact_lock (hashtext('cleffy.assign_copies'), hashtext(p_document::text));
+
+    v_students := array(
+        select s
+        from unnest(v_students) s
+        where not exists (
+            select 1
+            from public.assignments a
+            join public.documents d on d.id = a.document_id
+            where a.student_user_id = s
+              and d.copy_of = p_document
+        )
+        order by s
+    );
+    if cardinality(v_students) = 0 then
+        return;
+    end if;
+
+    v_role := case when p_access = 'view' then 'viewer' else 'editor' end;
+
+    for v_members in
+        select array[s] from unnest(v_students) s where p_kind = 'student'
+        union all
+        select v_students where p_kind = 'group'
+    loop
+        v_copy := gen_random_uuid();
+
+        insert into public.documents (
+            id, owner_id, title, storage_path, page_count, content_rev, thumb_rev,
+            source_url, source_filename, source_license, source_attribution, copy_of, copy_kind
+        ) values (
+            v_copy, v_caller, v_source.title, v_source.storage_path, v_source.page_count,
+            v_source.content_rev, v_source.thumb_rev, v_source.source_url, v_source.source_filename,
+            v_source.source_license, v_source.source_attribution, p_document, p_kind
+        );
+
+        insert into public.assignments (id, document_id, student_user_id, assigned_by, note, due_at, access)
+        select gen_random_uuid(), v_copy, m, v_caller, p_note, p_due_at, p_access
+        from unnest(v_members) m;
+
+        insert into public.document_members (document_id, user_id, role)
+        select v_copy, m, v_role
+        from unnest(v_members) m
+        on conflict (document_id, user_id) do update
+            set role = case
+                when public.document_members.role = 'owner' then 'owner'
+                else excluded.role
+            end;
+
+        if coalesce(p_include_marks, false) then
+            insert into public.annotations (id, document_id, page, kind, color, payload, created_by, created_at)
+            select gen_random_uuid(), v_copy, a.page, a.kind, a.color, a.payload, a.created_by, a.created_at
+            from public.annotations a
+            where a.document_id = p_document
+              and a.deleted_at is null;
+        end if;
+
+        return next v_copy;
+    end loop;
+end;
+$$;
+
+revoke all on function public.assign_copies (uuid, uuid[], text, text, text, timestamptz, boolean) from public, anon;
+grant execute on function public.assign_copies (uuid, uuid[], text, text, text, timestamptz, boolean) to authenticated;
+
+-- Only while the original lives: then the shared file is its folder's live
+-- PDF, never a held cleanup row that the copy leaving it would have to release.
+create or replace function public.repoint_copy_pdf (p_copy uuid) returns public.documents language plpgsql security definer
+set search_path = public as $$
+declare
+    v_doc public.documents;
+    v_path text := p_copy::text || '/original.pdf';
+begin
+    if auth.uid () is null or public.account_deletion_pending (auth.uid ()) then
+        raise exception 'This account cannot move a copy''s PDF' using errcode = '42501';
+    end if;
+    select * into v_doc from public.documents where id = p_copy for update;
+    if not found or v_doc.copy_kind is null or v_doc.owner_id is distinct from auth.uid ()
+       or public.document_role (v_doc.id) is distinct from 'owner' then
+        raise exception 'Only the owner of a copy can move its PDF' using errcode = '42501';
+    end if;
+    if v_doc.storage_path = v_path then
+        return v_doc;
+    end if;
+    if v_doc.copy_of is null then
+        raise exception 'The copy''s original is gone' using errcode = '22023';
+    end if;
+    if not exists (select 1 from storage.objects where bucket_id = 'scores' and name = v_path) then
+        raise exception 'The copy''s own PDF is missing' using errcode = '22023';
+    end if;
+    update public.documents set storage_path = v_path, content_rev = content_rev + 1
+    where id = p_copy returning * into v_doc;
+    return v_doc;
+end;
+$$;
+
+revoke all on function public.repoint_copy_pdf (uuid) from public, anon;
+grant execute on function public.repoint_copy_pdf (uuid) to authenticated;
+
+create or replace function public.scores_keep_copied_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.name, '/', 1);
+begin
+    if old.bucket_id is distinct from 'scores' then
+        return new;
+    end if;
+    if v_folder ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        perform 1 from public.documents d where d.id = v_folder::uuid for no key update;
+    end if;
+    if exists (
+        select 1
+        from public.documents d
+        where d.copy_kind is not null
+          and d.storage_path = old.name
+          and d.id::text <> v_folder
+    ) then
+        raise exception 'A copy still reads this PDF: move it onto its own file first' using errcode = '55006';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.scores_keep_copied_pdf () from public, anon, authenticated;
+
+drop trigger if exists scores_keep_copied_pdf on storage.objects;
+create trigger scores_keep_copied_pdf before update on storage.objects
+for each row execute function public.scores_keep_copied_pdf ();
+
+-- Redefined from 20261007120300_billing_correctness.sql: a copy claims no
+-- slot, and only originals are counted.
+create or replace function public.documents_enforce_score_cap () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_ent jsonb;
+    v_tier text;
+    v_limit int;
+    v_count int;
+begin
+    if new.archived_at is not null or new.copy_kind is not null then
+        return null;
+    end if;
+    if tg_op = 'UPDATE' and old.archived_at is null then
+        return null;
+    end if;
+
+    v_ent := public.resolve_entitlements (new.owner_id);
+    v_tier := v_ent ->> 'tier';
+    v_limit := (v_ent -> 'limits' ->> 'cloud_scores')::int;
+
+    if v_limit < 0 then
+        return null;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.documents_score_cap'), hashtext(new.owner_id::text));
+
+    select count(*)::int into v_count
+    from public.documents d
+    where d.owner_id = new.owner_id
+      and d.archived_at is null
+      and d.copy_kind is null;
+
+    if v_count > v_limit then
+        raise exception 'limit_reached'
+            using errcode = 'P0001',
+                  detail = json_build_object(
+                      'code', 'limit_reached',
+                      'metric', 'cloud_scores',
+                      'limit', v_limit,
+                      'tier', v_tier
+                  )::text,
+                  hint = 'Upgrade for unlimited cloud scores.';
+    end if;
+
+    return null;
+end;
+$$;
+
+-- Redefined from 20261007120300_billing_correctness.sql: a lapse keeps the
+-- newest originals up to the cap and archives no copy.
+create or replace function public.apply_free_tier_archival (p_user uuid) returns int language plpgsql security definer
+set search_path = public as $$
+declare
+    v_limit int;
+    v_archived int;
+begin
+    if p_user is null then
+        raise exception 'apply_free_tier_archival requires p_user' using errcode = '22023';
+    end if;
+
+    perform 1
+    from public.documents d
+    where d.owner_id = p_user and d.archived_at is null
+    for update;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.documents_score_cap'), hashtext(p_user::text));
+
+    v_limit := (public.resolve_entitlements (p_user) -> 'limits' ->> 'cloud_scores')::int;
+    if v_limit < 0 then
+        return 0;
+    end if;
+
+    with keep as (
+        select d.id
+        from public.documents d
+        where d.owner_id = p_user and d.archived_at is null and d.copy_kind is null
+        order by d.updated_at desc, d.id
+        limit v_limit
+    )
+    update public.documents d
+    set archived_at = now(),
+        archived_reason = 'plan_lapse'
+    where d.owner_id = p_user
+      and d.archived_at is null
+      and d.copy_kind is null
+      and not exists (select 1 from keep k where k.id = d.id);
+
+    get diagnostics v_archived = row_count;
+    return v_archived;
+end;
+$$;
+
+revoke all on function public.apply_free_tier_archival (uuid) from public;
+revoke all on function public.apply_free_tier_archival (uuid) from anon;
+revoke all on function public.apply_free_tier_archival (uuid) from authenticated;
+grant execute on function public.apply_free_tier_archival (uuid) to service_role;
+
+-- Redefined from 20261007120300_billing_correctness.sql: free slots are
+-- counted over originals, and a lapse-archived copy comes back without one.
+create or replace function public.restore_user_plan_archived_scores (p_user uuid) returns int language plpgsql security definer
+set search_path = public as $$
+declare
+    v_limit int;
+    v_active int;
+    v_slots int;
+    v_restored int;
+begin
+    if p_user is null then
+        raise exception 'restore_user_plan_archived_scores requires p_user' using errcode = '22023';
+    end if;
+
+    perform 1
+    from public.documents d
+    where d.owner_id = p_user and d.archived_reason = 'plan_lapse'
+    for update;
+
+    if not found then
+        return 0;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.documents_score_cap'), hashtext(p_user::text));
+
+    v_limit := (public.resolve_entitlements (p_user) -> 'limits' ->> 'cloud_scores')::int;
+    if v_limit < 0 then
+        v_slots := null;
+    else
+        select count(*)::int into v_active
+        from public.documents d
+        where d.owner_id = p_user and d.archived_at is null and d.copy_kind is null;
+
+        v_slots := greatest(0, v_limit - v_active);
+    end if;
+
+    with restore as (
+        select d.id
+        from public.documents d
+        where d.owner_id = p_user and d.archived_reason = 'plan_lapse' and d.copy_kind is null
+        order by d.updated_at desc, d.id
+        limit v_slots
+    )
+    update public.documents d
+    set archived_at = null
+    where d.owner_id = p_user
+      and d.archived_reason = 'plan_lapse'
+      and (d.copy_kind is not null or d.id in (select r.id from restore r));
+
+    get diagnostics v_restored = row_count;
+    return v_restored;
+end;
+$$;
+
+revoke all on function public.restore_user_plan_archived_scores (uuid) from public;
+revoke all on function public.restore_user_plan_archived_scores (uuid) from anon;
+revoke all on function public.restore_user_plan_archived_scores (uuid) from authenticated;
+grant execute on function public.restore_user_plan_archived_scores (uuid) to service_role;
+
+-- Redefined from 20261020150000_content_moderation.sql with copy_kind on each
+-- row, so the client's cap check can skip copies.
+create or replace function public.library_documents (
+    p_sort text default 'recent',
+    p_after_updated_at timestamptz default null,
+    p_after_title text default null,
+    p_after_id uuid default null,
+    p_query text default null,
+    p_tag_id uuid default null,
+    p_favorites_only boolean default false,
+    p_limit integer default 100
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_sort text := coalesce(p_sort, 'recent');
+    v_limit int := least(greatest(coalesce(p_limit, 100), 1), 200);
+    v_query text := nullif(btrim(coalesce(p_query, '')), '');
+    v_pattern text;
+    v_rows jsonb;
+    v_count int;
+    -- Once per call, not per row: about the caller only.
+    v_revoked boolean := public.student_access_revoked ();
+begin
+    if v_uid is null then
+        raise exception 'not authenticated' using errcode = '42501';
+    end if;
+    if v_sort not in ('recent', 'title') then
+        raise exception 'unknown library sort: %', v_sort using errcode = '22023';
+    end if;
+    -- A half cursor would compare against null and silently return nothing.
+    if p_after_id is not null
+       and ((v_sort = 'recent' and p_after_updated_at is null)
+            or (v_sort = 'title' and p_after_title is null)) then
+        raise exception 'library cursor is incomplete' using errcode = '22023';
+    end if;
+
+    if v_query is not null then
+        -- Titles are short; a pasted paragraph is not a search worth running.
+        -- Escape ilike's own wildcards so "50%" or "op_1" match literally.
+        v_pattern := '%'
+            || replace(replace(replace(left(v_query, 200), '\', '\\'), '%', '\%'), '_', '\_')
+            || '%';
+    end if;
+
+    with visible as (
+        select
+            d.id,
+            d.owner_id,
+            d.title,
+            d.storage_path,
+            d.page_count,
+            d.content_rev,
+            d.thumb_rev,
+            d.created_at,
+            d.updated_at,
+            d.archived_at,
+            d.copy_kind
+        from public.documents d
+        -- The caller's own scores (documents_owner_id_idx) and memberships
+        -- (document_members_user), collected first and then looked up by
+        -- primary key. Written as `= any (array(...))` rather than a join so
+        -- the planner cannot turn it back into a scan: on a join it hashed the
+        -- candidates and still read every row of documents to apply a title
+        -- search, 31 ms where this takes 2.
+        where d.id = any (array(
+                select o.id
+                from public.documents o
+                where o.owner_id = v_uid
+                union
+                select m.document_id
+                from public.document_members m
+                where m.user_id = v_uid
+                  and not v_revoked
+            ))
+          and (v_pattern is null or d.title ilike v_pattern)
+          -- Taken down (20261020150000): a restricted score lists for its owner
+          -- only, a removed one for nobody — the same answer document_role() gives.
+          and not exists (
+                select 1
+                from public.content_takedowns ct
+                where ct.document_id = d.id
+                  and ct.lifted_at is null
+                  and (ct.action = 'remove' or d.owner_id <> v_uid)
+            )
+          and (
+                p_tag_id is null
+                or exists (
+                    select 1
+                    from public.document_tags dt
+                    join public.library_tags t on t.id = dt.tag_id
+                    where dt.document_id = d.id
+                      and dt.tag_id = p_tag_id
+                      and t.user_id = v_uid
+                )
+            )
+          and (
+                not coalesce(p_favorites_only, false)
+                or exists (
+                    select 1
+                    from public.document_favorites f
+                    where f.document_id = d.id
+                      and f.user_id = v_uid
+                )
+            )
+          and (
+                p_after_id is null
+                or (v_sort = 'recent' and (d.updated_at, d.id) < (p_after_updated_at, p_after_id))
+                or (v_sort = 'title' and (lower(d.title), d.id) > (lower(p_after_title), p_after_id))
+            )
+    ),
+    ordered as (
+        select
+            v.*,
+            row_number() over (
+                order by
+                    case when v_sort = 'title' then lower(v.title) end asc,
+                    case when v_sort = 'title' then v.id end asc,
+                    case when v_sort = 'recent' then v.updated_at end desc,
+                    case when v_sort = 'recent' then v.id end desc
+            ) as rn
+        from visible v
+    ),
+    page as (
+        select * from ordered where rn <= v_limit + 1
+    )
+    select
+        coalesce(
+            (select jsonb_agg(to_jsonb(p) - 'rn' order by p.rn) from page p where p.rn <= v_limit),
+            '[]'::jsonb
+        ),
+        (select count(*)::int from page)
+    into v_rows, v_count;
+
+    return jsonb_build_object(
+        'documents', v_rows,
+        'has_more', v_count > v_limit
+    );
+end;
+$$;
+
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from public;
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from anon;
+grant execute on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) to authenticated;
+
+-- ===== supabase/migrations/20261130130000_library_hides_own_copies.sql =====
+-- assign_copies makes the teacher owner and member of every copy, so the
+-- library hides copies the caller owns. A student still lists the copy they
+-- were given, as its member.
+
+create or replace function public.library_documents (
+    p_sort text default 'recent',
+    p_after_updated_at timestamptz default null,
+    p_after_title text default null,
+    p_after_id uuid default null,
+    p_query text default null,
+    p_tag_id uuid default null,
+    p_favorites_only boolean default false,
+    p_limit integer default 100
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+    v_uid uuid := (select auth.uid());
+    v_sort text := coalesce(p_sort, 'recent');
+    v_limit int := least(greatest(coalesce(p_limit, 100), 1), 200);
+    v_query text := nullif(btrim(coalesce(p_query, '')), '');
+    v_pattern text;
+    v_rows jsonb;
+    v_count int;
+    -- Once per call, not per row: about the caller only.
+    v_revoked boolean := public.student_access_revoked ();
+begin
+    if v_uid is null then
+        raise exception 'not authenticated' using errcode = '42501';
+    end if;
+    if v_sort not in ('recent', 'title') then
+        raise exception 'unknown library sort: %', v_sort using errcode = '22023';
+    end if;
+    -- A half cursor would compare against null and silently return nothing.
+    if p_after_id is not null
+       and ((v_sort = 'recent' and p_after_updated_at is null)
+            or (v_sort = 'title' and p_after_title is null)) then
+        raise exception 'library cursor is incomplete' using errcode = '22023';
+    end if;
+
+    if v_query is not null then
+        -- Titles are short; a pasted paragraph is not a search worth running.
+        -- Escape ilike's own wildcards so "50%" or "op_1" match literally.
+        v_pattern := '%'
+            || replace(replace(replace(left(v_query, 200), '\', '\\'), '%', '\%'), '_', '\_')
+            || '%';
+    end if;
+
+    with visible as (
+        select
+            d.id,
+            d.owner_id,
+            d.title,
+            d.storage_path,
+            d.page_count,
+            d.content_rev,
+            d.thumb_rev,
+            d.created_at,
+            d.updated_at,
+            d.archived_at,
+            d.copy_kind
+        from public.documents d
+        -- The caller's own scores (documents_owner_id_idx) and memberships
+        -- (document_members_user), collected first and then looked up by
+        -- primary key. Written as `= any (array(...))` rather than a join so
+        -- the planner cannot turn it back into a scan: on a join it hashed the
+        -- candidates and still read every row of documents to apply a title
+        -- search, 31 ms where this takes 2.
+        where d.id = any (array(
+                select o.id
+                from public.documents o
+                where o.owner_id = v_uid
+                union
+                select m.document_id
+                from public.document_members m
+                where m.user_id = v_uid
+                  and not v_revoked
+            ))
+          and (d.copy_kind is null or d.owner_id <> v_uid)
+          and (v_pattern is null or d.title ilike v_pattern)
+          -- Taken down (20261020150000): a restricted score lists for its owner
+          -- only, a removed one for nobody — the same answer document_role() gives.
+          and not exists (
+                select 1
+                from public.content_takedowns ct
+                where ct.document_id = d.id
+                  and ct.lifted_at is null
+                  and (ct.action = 'remove' or d.owner_id <> v_uid)
+            )
+          and (
+                p_tag_id is null
+                or exists (
+                    select 1
+                    from public.document_tags dt
+                    join public.library_tags t on t.id = dt.tag_id
+                    where dt.document_id = d.id
+                      and dt.tag_id = p_tag_id
+                      and t.user_id = v_uid
+                )
+            )
+          and (
+                not coalesce(p_favorites_only, false)
+                or exists (
+                    select 1
+                    from public.document_favorites f
+                    where f.document_id = d.id
+                      and f.user_id = v_uid
+                )
+            )
+          and (
+                p_after_id is null
+                or (v_sort = 'recent' and (d.updated_at, d.id) < (p_after_updated_at, p_after_id))
+                or (v_sort = 'title' and (lower(d.title), d.id) > (lower(p_after_title), p_after_id))
+            )
+    ),
+    ordered as (
+        select
+            v.*,
+            row_number() over (
+                order by
+                    case when v_sort = 'title' then lower(v.title) end asc,
+                    case when v_sort = 'title' then v.id end asc,
+                    case when v_sort = 'recent' then v.updated_at end desc,
+                    case when v_sort = 'recent' then v.id end desc
+            ) as rn
+        from visible v
+    ),
+    page as (
+        select * from ordered where rn <= v_limit + 1
+    )
+    select
+        coalesce(
+            (select jsonb_agg(to_jsonb(p) - 'rn' order by p.rn) from page p where p.rn <= v_limit),
+            '[]'::jsonb
+        ),
+        (select count(*)::int from page)
+    into v_rows, v_count;
+
+    return jsonb_build_object(
+        'documents', v_rows,
+        'has_more', v_count > v_limit
+    );
+end;
+$$;
+
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from public;
+revoke all on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) from anon;
+grant execute on function public.library_documents (text, timestamptz, text, uuid, text, uuid, boolean, integer) to authenticated;
+
+-- ===== supabase/migrations/20261201120000_backfill_assignment_copies.sql =====
+-- Student copies, part 3 (#343, from the #178 plan): existing assignments
+-- become group copies in place.
+--
+-- Before #341 an assignment pointed at the teacher's own score, so every
+-- assigned student shared it. Each such score L becomes a group copy where it
+-- is: its id, assignments, members, marks, snapshots, practice notes and share
+-- links do not move. The teacher gets a new original N with L's title, PDF and
+-- provenance, their own tags and favourite, and a copy of their own live
+-- marks. N keeps L's archive reason and timestamps, so a plan lapse ranks and
+-- restores it as it did L. L.copy_of = N, copies assign_copies already took
+-- from L point at N, and student_copy_backfill records (L, N). A teacher whose
+-- account is being deleted is skipped: the deletion fence refuses N, and the
+-- account's scores are on their way out.
+--
+-- SQL cannot copy Storage bytes, so N reads L's PDF at L/original.pdf. A copy
+-- already reads a PDF outside its own folder; N is the one original that
+-- does, so the shared-PDF guards from 20261128120000 and 20261130120000 now
+-- count any row reading a PDF in another folder, not just a copy:
+--
+--  * scores_keep_shared_pdf skips a client's removal of L/original.pdf while
+--    N reads it, and while L, a copy on its own file, still lives.
+--  * scores_keep_copied_pdf refuses an overwrite of L/original.pdf while N
+--    reads it.
+--  * The cleanup hold and queue treat N like a copy, so L's folder is held
+--    while N reads its PDF and queued when the last reader goes, by delete
+--    or by moving onto its own PDF (commit_pdf_replacement).
+--  * can_read_through_copy lets a backfilled original read its PDF after L is
+--    deleted.
+--
+-- A client still inserts only a score on its own folder's PDF or the shared
+-- IMSLP cache (documents_insert_own_pdf), so no one else can hold a path in a
+-- folder they do not own. Replacing N's PDF uploads N/original.pdf and
+-- commit_pdf_replacement moves N onto it.
+--
+-- Rerunnable: the table if not exists, constraint and policy dropped before
+-- they are created, functions replaced, and the backfill skips any score
+-- already recorded in student_copy_backfill or already a copy.
+
+create table if not exists public.student_copy_backfill (
+    legacy_id uuid primary key,
+    original_id uuid not null,
+    owner_id uuid not null,
+    migrated_at timestamptz not null default now()
+);
+
+create index if not exists student_copy_backfill_original on public.student_copy_backfill (original_id);
+
+alter table public.student_copy_backfill enable row level security;
+revoke all on public.student_copy_backfill from public, anon, authenticated;
+grant select, insert, update, delete on public.student_copy_backfill to service_role;
+
+alter table public.documents drop constraint if exists documents_storage_path_derived;
+alter table public.documents add constraint documents_storage_path_derived check (
+    storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+);
+
+drop policy if exists documents_insert_own_pdf on public.documents;
+create policy documents_insert_own_pdf on public.documents as restrictive for insert to authenticated
+with check (
+    storage_path = id::text || '/original.pdf'
+    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+);
+
+create or replace function public.can_read_through_copy (p_bucket text, p_name text) returns boolean
+language sql stable security definer
+set search_path = public as $$
+    select exists (
+        select 1
+        from public.documents d
+        where (
+              d.copy_kind is not null
+              or exists (select 1 from public.student_copy_backfill b where b.original_id = d.id)
+          )
+          and case p_bucket
+              when 'scores' then d.storage_path = p_name
+              when 'thumbnails' then d.copy_source::text = split_part(p_name, '/', 1)
+                  or d.storage_path = split_part(p_name, '/', 1) || '/original.pdf'
+              else false
+          end
+          and public.document_role (d.id) is not null
+          and not public.copy_source_taken_down (d.copy_of, d.copy_takedown)
+    ) and not exists (
+        select 1
+        from public.content_takedowns ct
+        where ct.document_id::text = split_part(p_name, '/', 1)
+          and ct.lifted_at is null
+    );
+$$;
+
+revoke all on function public.can_read_through_copy (text, text) from public, anon;
+grant execute on function public.can_read_through_copy (text, text) to authenticated;
+
+create or replace function public.scores_keep_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if old.bucket_id is distinct from 'scores' or (select auth.uid ()) is null then
+        return old;
+    end if;
+    if exists (
+        select 1
+        from public.documents d
+        where d.storage_path = old.name
+          and (d.copy_kind is not null or d.id::text <> split_part(old.name, '/', 1))
+    ) then
+        return null;
+    end if;
+    return old;
+end;
+$$;
+
+revoke all on function public.scores_keep_shared_pdf () from public, anon, authenticated;
+
+create or replace function public.scores_keep_copied_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.name, '/', 1);
+begin
+    if old.bucket_id is distinct from 'scores' then
+        return new;
+    end if;
+    if v_folder ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        perform 1 from public.documents d where d.id = v_folder::uuid for no key update;
+    end if;
+    if exists (
+        select 1
+        from public.documents d
+        where d.storage_path = old.name
+          and d.id::text <> v_folder
+          and (d.copy_kind is not null or v_folder <> '00000000-0000-0000-0000-000000000000')
+    ) then
+        raise exception 'A copy still reads this PDF: move it onto its own file first' using errcode = '55006';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.scores_keep_copied_pdf () from public, anon, authenticated;
+
+create or replace function public.documents_queue_shared_pdf_cleanup () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(old.storage_path, '/', 1);
+begin
+    if v_folder = old.id::text or old.storage_path like '00000000-0000-0000-0000-000000000000/%'
+       or (tg_op = 'UPDATE' and new.storage_path is not distinct from old.storage_path) then
+        return null;
+    end if;
+    perform pg_advisory_xact_lock (hashtext('cleffy.shared_pdf_last_copy'), hashtext(old.storage_path));
+    if exists (select 1 from public.documents d where d.storage_path = old.storage_path)
+       or exists (select 1 from public.documents d where d.id::text = v_folder) then
+        return null;
+    end if;
+    insert into public.document_storage_cleanup (document_id, owner_id, storage_path, thumb_rev)
+    values (v_folder::uuid, old.owner_id, old.storage_path, null)
+    on conflict (document_id) do update set held_by_copies = false;
+    return null;
+end;
+$$;
+
+revoke all on function public.documents_queue_shared_pdf_cleanup () from public, anon, authenticated;
+
+drop trigger if exists documents_queue_shared_pdf_cleanup on public.documents;
+create trigger documents_queue_shared_pdf_cleanup after delete or update of storage_path on public.documents
+for each row execute function public.documents_queue_shared_pdf_cleanup ();
+
+create or replace function public.document_storage_cleanup_hold_shared_pdf () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if new.held_by_copies and not exists (
+        select 1
+        from public.documents d
+        where d.storage_path = new.document_id::text || '/original.pdf'
+          and d.id <> new.document_id
+    ) then
+        new.held_by_copies := false;
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.document_storage_cleanup_hold_shared_pdf () from public, anon, authenticated;
+
+create or replace function public.finish_document_storage_cleanup (p_document_id uuid) returns boolean
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_owner uuid := (select auth.uid ());
+    v_shared text := p_document_id::text || '/original.pdf';
+    v_held boolean;
+begin
+    if v_owner is null or p_document_id is null then
+        return false;
+    end if;
+    if not exists (
+        select 1 from public.document_storage_cleanup c
+        where c.document_id = p_document_id and c.owner_id = v_owner
+    ) then
+        return true;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.storage_quota'), hashtext(v_owner::text));
+
+    perform 1 from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner
+    for update;
+    if not found then
+        return true;
+    end if;
+
+    if not exists (select 1 from public.documents d where d.id = p_document_id) then
+        v_held := exists (
+            select 1 from public.documents d
+            where d.storage_path = v_shared
+        );
+        if exists (
+            select 1
+            from storage.objects o
+            where o.bucket_id in ('scores', 'thumbnails')
+              and o.name collate "C" >= (p_document_id::text || '/') collate "C"
+              and o.name collate "C" < (p_document_id::text || '0') collate "C"
+              and not (v_held and o.bucket_id = 'scores' and o.name = v_shared)
+        ) then
+            return false;
+        end if;
+        if v_held and exists (select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_shared) then
+            update public.document_storage_cleanup c set held_by_copies = true
+            where c.document_id = p_document_id and c.owner_id = v_owner;
+            return true;
+        end if;
+    end if;
+
+    delete from public.document_storage_cleanup c
+    where c.document_id = p_document_id and c.owner_id = v_owner;
+    return true;
+end;
+$$;
+
+revoke all on function public.finish_document_storage_cleanup (uuid) from public, anon;
+grant execute on function public.finish_document_storage_cleanup (uuid) to authenticated, service_role;
+
+-- L stops being an original before N is inserted, so the cloud-score cap
+-- counts the same number of originals at every step.
+create or replace function public.backfill_assignment_copies () returns int language plpgsql security definer
+set search_path = public as $$
+declare
+    v_legacy public.documents;
+    v_original uuid;
+    v_done int := 0;
+begin
+    for v_legacy in
+        select d.*
+        from public.documents d
+        where d.copy_kind is null
+          and exists (select 1 from public.assignments a where a.document_id = d.id)
+          and not exists (select 1 from public.student_copy_backfill b where b.legacy_id = d.id)
+        order by d.id
+        for update
+    loop
+        if public.account_deletion_pending (v_legacy.owner_id) then
+            continue;
+        end if;
+
+        v_original := gen_random_uuid();
+
+        update public.documents set copy_kind = 'group' where id = v_legacy.id;
+
+        insert into public.documents (
+            id, owner_id, title, storage_path, page_count, content_rev, thumb_rev,
+            source_url, source_filename, source_license, source_attribution, archived_at, archived_reason,
+            created_at, updated_at
+        ) values (
+            v_original, v_legacy.owner_id, v_legacy.title, v_legacy.storage_path, v_legacy.page_count,
+            v_legacy.content_rev, null, v_legacy.source_url, v_legacy.source_filename,
+            v_legacy.source_license, v_legacy.source_attribution, v_legacy.archived_at, v_legacy.archived_reason,
+            v_legacy.created_at, v_legacy.updated_at
+        );
+
+        update public.documents set copy_of = v_original, copy_source = v_original where id = v_legacy.id;
+
+        update public.documents set copy_of = v_original
+        where copy_of = v_legacy.id and id <> v_legacy.id;
+
+        insert into public.document_tags (document_id, tag_id, created_at)
+        select v_original, dt.tag_id, dt.created_at
+        from public.document_tags dt
+        join public.library_tags t on t.id = dt.tag_id
+        where dt.document_id = v_legacy.id and t.user_id = v_legacy.owner_id;
+
+        insert into public.document_favorites (document_id, user_id, created_at)
+        select v_original, f.user_id, f.created_at
+        from public.document_favorites f
+        where f.document_id = v_legacy.id and f.user_id = v_legacy.owner_id;
+
+        insert into public.annotations (id, document_id, page, kind, color, payload, created_by, created_at)
+        select gen_random_uuid(), v_original, a.page, a.kind, a.color, a.payload, a.created_by, a.created_at
+        from public.annotations a
+        where a.document_id = v_legacy.id
+          and a.created_by = v_legacy.owner_id
+          and a.deleted_at is null;
+
+        insert into public.student_copy_backfill (legacy_id, original_id, owner_id)
+        values (v_legacy.id, v_original, v_legacy.owner_id);
+
+        v_done := v_done + 1;
+    end loop;
+    return v_done;
+end;
+$$;
+
+revoke all on function public.backfill_assignment_copies () from public, anon, authenticated;
+
+select public.backfill_assignment_copies ();
+
+-- ===== supabase/migrations/20261201130000_assignments_only_on_copies.sql =====
+-- Student copies, part 4 (#344, from the #178 plan): a student is never
+-- assigned the teacher's original.
+--
+--  * assignments_only_on_copies refuses any assignments row whose document is
+--    an original (copy_kind is null). assign_copies is now the only way in.
+--  * assign_score is dropped: the Assign dialog calls assign_copies, and its
+--    other caller, the access toggle on a student's page, moves to
+--    set_assignment_access, which changes access on an existing assignment and
+--    leaves its note and due date alone.
+--  * Assignments assign_score wrote onto an original after the #343 backfill
+--    ran are moved onto group copies by running that backfill again, under a
+--    lock that holds off new assignments until the guard is on. The lock, the
+--    backfill and the trigger share one do block: migrations run outside a
+--    transaction block, where a bare lock table is refused.
+--
+-- Rerunnable: the backfill skips scores it already moved, the function and
+-- trigger are replaced, the drop is if exists.
+
+create or replace function public.assignments_only_on_copies () returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+    if not exists (
+        select 1 from public.documents d where d.id = new.document_id and d.copy_kind is not null
+    ) then
+        raise exception 'assign a copy of the score, never the original' using errcode = '42501';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.assignments_only_on_copies () from public, anon, authenticated;
+
+do $$
+begin
+    lock table public.assignments in share row exclusive mode;
+    perform public.backfill_assignment_copies ();
+    drop trigger if exists assignments_only_on_copies on public.assignments;
+    create trigger assignments_only_on_copies before insert or update of document_id on public.assignments
+    for each row execute function public.assignments_only_on_copies ();
+end;
+$$;
+
+create or replace function public.set_assignment_access (p_document uuid, p_student uuid, p_access text) returns void language plpgsql security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+begin
+    if v_caller is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+    if public.account_deletion_pending (v_caller) or public.caller_seat_read_only () then
+        raise exception 'this account cannot assign scores' using errcode = '42501';
+    end if;
+    if public.document_role (p_document) is distinct from 'owner' then
+        raise exception 'only the score owner can assign it' using errcode = '42501';
+    end if;
+    if p_access is null or p_access not in ('edit', 'view') then
+        raise exception 'access must be edit or view' using errcode = '22023';
+    end if;
+    if not exists (
+        select 1
+        from public.managed_students ms
+        where ms.teacher_id = v_caller
+          and ms.student_user_id = p_student
+          and ms.archived_at is null
+    ) then
+        raise exception 'not on your roster' using errcode = 'P0002';
+    end if;
+
+    update public.assignments
+    set access = p_access, updated_at = now()
+    where document_id = p_document and student_user_id = p_student;
+    if not found then
+        raise exception 'that score is not assigned to this student' using errcode = 'P0002';
+    end if;
+
+    update public.document_members
+    set role = case when p_access = 'view' then 'viewer' else 'editor' end
+    where document_id = p_document and user_id = p_student and role <> 'owner';
+end;
+$$;
+
+revoke all on function public.set_assignment_access (uuid, uuid, text) from public, anon;
+grant execute on function public.set_assignment_access (uuid, uuid, text) to authenticated;
+
+drop function if exists public.assign_score (uuid, uuid, text, text, timestamptz);
+
+-- ===== supabase/migrations/20261202120000_signup_attest_16.sql =====
+-- Self sign-up confirms 16 or older with one line under the submit button
+-- (#382, #385). The client writes user_metadata.age_gate as
+-- {"method":"attest_16","at":"<ISO timestamp>","v":1} in place of the
+-- country and birth month/year gate.
+--
+-- age_gate_problem accepts that shape and keeps accepting every legacy gate:
+-- {country, min_age, source: "self"|"teacher", v: 1}. Existing metadata is
+-- not touched. age_gate_problem_for (the anonymous link guest's
+-- {"source":"link_guest","v":2}) is unchanged and inherits the new shape.
+--
+-- OAuth sign-up (google, azure) never passes through our form, so it carries
+-- no age_gate. The hook and the auth.users INSERT trigger let a new
+-- registered user through when GoTrue set app_metadata.provider to one of
+-- those and the only problem is a missing gate. app_metadata is GoTrue's to
+-- write: an email/password sign-up has provider "email" and is still refused
+-- without a gate.
+--
+-- guard_guest_email (20261113120300) is unchanged: clearing is_anonymous still
+-- needs age_gate_problem to pass, now attest_16 or a legacy gate. Linking an
+-- OAuth identity to a guest does not skip it.
+--
+-- Safe to run twice.
+
+create or replace function public.age_gate_problem (p_user_metadata jsonb) returns text
+language plpgsql immutable
+set search_path = '' as $$
+declare
+    gate jsonb := p_user_metadata -> 'age_gate';
+    country text;
+begin
+    if jsonb_typeof(gate) is distinct from 'object' then
+        return 'age_check_missing';
+    end if;
+    if gate ->> 'method' = 'attest_16'
+        and jsonb_typeof(gate -> 'at') = 'string'
+        and gate ->> 'at' ~ '^\d{4}-\d{2}-\d{2}T'
+        and gate -> 'v' = '1'::jsonb then
+        return null;
+    end if;
+    country := gate ->> 'country';
+    if jsonb_typeof(gate -> 'country') is distinct from 'string'
+        or country !~ '^[A-Za-z]{2}$' then
+        return 'age_check_missing';
+    end if;
+    if jsonb_typeof(gate -> 'min_age') is distinct from 'number' then
+        return 'age_check_missing';
+    end if;
+    if (gate ->> 'min_age')::numeric < public.consent_age (country) then
+        return 'below_consent_age';
+    end if;
+    return null;
+end;
+$$;
+
+revoke all on function public.age_gate_problem (jsonb) from public, anon, authenticated;
+grant execute on function public.age_gate_problem (jsonb) to service_role, supabase_auth_admin;
+
+create or replace function public.age_gate_problem_on_create (
+    p_user_metadata jsonb,
+    p_app_metadata jsonb,
+    p_is_anonymous boolean
+) returns text language plpgsql immutable
+set search_path = '' as $$
+declare
+    problem text := public.age_gate_problem_for (p_user_metadata, p_is_anonymous);
+begin
+    if problem = 'age_check_missing'
+        and not coalesce(p_is_anonymous, false)
+        and p_app_metadata ->> 'provider' in ('google', 'azure') then
+        return null;
+    end if;
+    return problem;
+end;
+$$;
+
+revoke all on function public.age_gate_problem_on_create (jsonb, jsonb, boolean) from public, anon, authenticated;
+grant execute on function public.age_gate_problem_on_create (jsonb, jsonb, boolean) to service_role, supabase_auth_admin;
+
+create or replace function public.hook_before_user_created (event jsonb) returns jsonb language plpgsql stable
+set search_path = '' as $$
+declare
+    problem text := public.age_gate_problem_on_create (
+        coalesce(event -> 'user' -> 'user_metadata', '{}'::jsonb),
+        coalesce(event -> 'user' -> 'app_metadata', '{}'::jsonb),
+        coalesce(event -> 'user' -> 'is_anonymous', 'false'::jsonb) = 'true'::jsonb
+    );
+begin
+    if problem is null then
+        return '{}'::jsonb;
+    end if;
+    if problem = 'age_check_missing' then
+        return jsonb_build_object(
+            'error',
+            jsonb_build_object(
+                'http_code', 400,
+                'message', 'Sign-up needs the age check first. Reload the page and try again.'
+            )
+        );
+    end if;
+    return jsonb_build_object(
+        'error',
+        jsonb_build_object('http_code', 403, 'message', 'Sorry, you can’t create a Cleffy account.')
+    );
+end;
+$$;
+
+revoke all on function public.hook_before_user_created (jsonb) from public, anon, authenticated;
+grant execute on function public.hook_before_user_created (jsonb) to supabase_auth_admin;
+
+create or replace function public.enforce_age_gate_on_user () returns trigger language plpgsql
+set search_path = '' as $$
+declare
+    problem text;
+begin
+    if current_user is distinct from 'supabase_auth_admin' then
+        return new;
+    end if;
+    problem := public.age_gate_problem_on_create (
+        coalesce(new.raw_user_meta_data, '{}'::jsonb),
+        coalesce(new.raw_app_meta_data, '{}'::jsonb),
+        new.is_anonymous
+    );
+    if problem is null then
+        return new;
+    end if;
+    if problem = 'age_check_missing' then
+        raise exception 'Sign-up needs the age check first. Reload the page and try again.'
+            using errcode = '22023';
+    end if;
+    raise exception 'Sorry, you can’t create a Cleffy account.'
+        using errcode = '42501';
+end;
+$$;
+
+revoke all on function public.enforce_age_gate_on_user () from public, anon, authenticated, service_role;
+grant execute on function public.enforce_age_gate_on_user () to supabase_auth_admin;

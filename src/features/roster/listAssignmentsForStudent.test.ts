@@ -1,7 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it, vi } from 'vitest';
 
-import { documentThumbRevs, listAssignmentsForStudent } from '@/features/roster/rosterService';
+import { nextDueOf } from '@/features/roster/nextDue';
+import {
+    documentThumbRevs,
+    listAssignmentsForStudent,
+    listAssignmentsForStudents,
+} from '@/features/roster/rosterService';
 import type { AssignmentRow } from '@/types/database';
 
 const MAX_ROWS = 1000;
@@ -26,9 +31,13 @@ const transport = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     if (url.pathname.endsWith('/documents')) {
         const ids = (params.get('id') ?? '').replace(/^in\.\(|\)$/g, '').split(',');
         return Response.json(
-            ids
-                .slice(0, MAX_ROWS)
-                .map((id) => ({ id: id.replace(/"/g, ''), title: `Title of ${id}`, content_rev: 9, thumb_rev: 9 })),
+            ids.slice(0, MAX_ROWS).map((id) => ({
+                id: id.replace(/"/g, ''),
+                title: `Title of ${id}`,
+                copy_of: `original-of-${id.replace(/"/g, '')}`,
+                content_rev: 9,
+                thumb_rev: 9,
+            })),
         );
     }
     const student = params.get('student_user_id')?.replace(/^eq\./, '');
@@ -59,6 +68,7 @@ describe('listAssignmentsForStudent', () => {
 
         expect(rows.map(({ assignment: row }) => row.id)).toEqual(['a-00000']);
         expect(rows[0]?.documentTitle).toBe('Title of doc-0');
+        expect(rows[0]?.copyOf).toBe('original-of-doc-0');
     });
 
     it('reads every page when the student alone has more assignments than one response holds', async () => {
@@ -95,5 +105,29 @@ describe('listAssignmentsForStudent', () => {
             knownThumbs: MAX_ROWS + 5,
             unknownTitles: 0,
         });
+    });
+});
+
+describe('listAssignmentsForStudents', () => {
+    it('gives the roster the same next due as the student page beneath a thousand newer assignments', async () => {
+        table.length = 0;
+        table.push({ ...assignment(0, 'leo'), due_at: '2099-06-15T12:00:00Z' });
+        for (let n = 1; n <= MAX_ROWS; n++) {
+            table.push(assignment(n, `other-${n % 7}`));
+        }
+
+        const roster = (await listAssignmentsForStudents()).get('leo') ?? [];
+        const detail = await listAssignmentsForStudent('leo');
+
+        expect({ count: roster.length, due: nextDueOf(roster) }).toEqual({
+            count: detail.length,
+            due: nextDueOf(detail),
+        });
+        expect(nextDueOf(roster)).toBe('2099-06-15T12:00:00Z');
+        const batchedReads = transport.mock.calls.filter(([input]) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            return url.pathname.endsWith('/assignments') && !url.searchParams.has('student_user_id');
+        });
+        expect(batchedReads).toHaveLength(2);
     });
 });

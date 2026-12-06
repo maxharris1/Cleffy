@@ -179,11 +179,22 @@ create policy scores_shared_imslp_update on storage.objects as restrictive for u
 using (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%')
 with check (bucket_id <> 'scores' or name not like '00000000-0000-0000-0000-000000000000/%');
 
-alter table public.documents drop constraint if exists documents_storage_path_derived;
-alter table public.documents add constraint documents_storage_path_derived check (
-    storage_path = id::text || '/original.pdf'
-    or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
-);
+-- Once 20261128120000 has added copy_kind it owns this check: a copy holds its
+-- source's path, which this narrower check would refuse on a replay.
+do $$
+begin
+    if not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'documents' and column_name = 'copy_kind'
+    ) then
+        alter table public.documents drop constraint if exists documents_storage_path_derived;
+        alter table public.documents add constraint documents_storage_path_derived check (
+            storage_path = id::text || '/original.pdf'
+            or storage_path ~ '^00000000-0000-0000-0000-000000000000/[a-f0-9]{64}\.pdf$'
+        );
+    end if;
+end;
+$$;
 alter table public.documents drop constraint if exists documents_cache_folder_reserved;
 alter table public.documents add constraint documents_cache_folder_reserved
     check (id <> '00000000-0000-0000-0000-000000000000'::uuid);

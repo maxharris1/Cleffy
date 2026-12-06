@@ -1,7 +1,7 @@
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 
-import type { AgeGate, LinkGuestGate } from '@/features/auth/ageCheck';
+import type { Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
 import { readAttribution } from '@/lib/attribution';
 import { perfMark } from '@/lib/perf';
 import { anonymousName } from '@/features/share/anonymousAnimals';
@@ -131,15 +131,12 @@ export const signUpWithPassword = async (
     email: string,
     password: string,
     captchaToken: string | null | undefined,
-    ageGate: AgeGate,
+    ageGate: Attest16Gate,
 ): Promise<{ needsEmailConfirmation: boolean }> => {
     const { data, error } = await getSupabase().auth.signUp({
         email,
         password,
-        // age_gate is what the before_user_created hook checks
-        // (20261021120000_consent_age.sql): country and the age it requires,
-        // never the birthday the age screen compared it with. attribution is
-        // the first-touch campaign tags (lib/attribution), copied into
+        // attribution is the first-touch campaign tags (lib/attribution), copied into
         // signup_attribution by a trigger (20261112120000_web_events.sql);
         // undefined, and so left out of the request, when there are none.
         options: {
@@ -229,7 +226,7 @@ export const updatePassword = async (password: string): Promise<void> => {
 export const signInAnonymouslyWithName = async (
     displayName: string | undefined,
     captchaToken: string | null | undefined,
-    ageGate: AgeGate | LinkGuestGate,
+    ageGate: Attest16Gate | LinkGuestGate,
 ): Promise<void> => {
     const supabase = getSupabase();
     // A guest is a new auth user like any other, so the hook checks its

@@ -378,7 +378,6 @@ export const ShareExportMenu = ({
                     }
                     menuLabel="Export"
                     popupClassName="w-64"
-                    surface="paper"
                     open={menuOpen}
                     onOpenChange={(next) => {
                         if (next) {
@@ -460,7 +459,7 @@ export const ShareExportMenu = ({
                     >
                         <Popover.Popup
                             aria-label="Export"
-                            className={menuPopupClassName('paper', 'w-80 max-w-[calc(100vw-1.5rem)]')}
+                            className={menuPopupClassName('w-80 max-w-[calc(100vw-1.5rem)]')}
                         >
                             {error ? <ErrorText className="mx-3 my-2">{error}</ErrorText> : null}
                             {marksNotice ? (

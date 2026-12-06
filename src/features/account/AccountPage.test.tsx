@@ -1,6 +1,7 @@
+import type { UserIdentity } from '@supabase/supabase-js';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
+import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AccountPage } from '@/features/account/AccountPage';
@@ -118,6 +119,18 @@ const sessionFor = (displayName?: string) => ({
     },
 });
 
+const identity = (provider: string): UserIdentity => ({
+    id: `${provider}-identity`,
+    user_id: 'teacher-1',
+    identity_id: `${provider}-identity`,
+    provider,
+});
+
+const sessionSigningInWith = (...providers: string[]) => {
+    const session = sessionFor();
+    return { ...session, user: { ...session.user, identities: providers.map(identity) } };
+};
+
 const outletContext: LibraryOutletContext = {
     canManageStudents: true,
     userId: 'teacher-1',
@@ -134,14 +147,17 @@ const outletContext: LibraryOutletContext = {
 
 const ContextFrame = () => <Outlet context={outletContext} />;
 
-const renderAccount = () =>
+const LocationProbe = () => <output data-testid="location">{useLocation().search}</output>;
+
+const renderAccount = (entry = '/account') =>
     render(
-        <MemoryRouter initialEntries={['/account']}>
+        <MemoryRouter initialEntries={[entry]}>
             <Routes>
                 <Route element={<ContextFrame />}>
                     <Route path="/account" element={<AccountPage />} />
                 </Route>
             </Routes>
+            <LocationProbe />
         </MemoryRouter>,
     );
 
@@ -192,6 +208,19 @@ describe('AccountPage', () => {
                 'Signing out removes your cached plan, downloaded scores and the offline copy of your marks from this device. Everything stays in your account; changes not yet saved to it are uploaded first.',
             ),
         ).toBeInTheDocument();
+    });
+
+    it('stacks Sign out under the title, aligned to its left edge, until the head is wide enough to sit it on the right', async () => {
+        await renderSettled();
+
+        const note = screen.getByText(/^Signing out removes your cached plan/);
+        const column = note.parentElement!;
+        expect(column).toContainElement(screen.getByRole('button', { name: 'Sign out' }));
+        expect(column).toHaveClass('items-start', 'lg:items-end');
+        expect(column).not.toHaveClass('sm:items-end');
+        expect(note).toHaveClass('lg:text-right');
+        expect(note).not.toHaveClass('sm:text-right');
+        expect(column.parentElement).toHaveClass('w-full', 'lg:w-auto');
     });
 
     it('prefers the stored display name for the avatar and seeds the field with it', async () => {
@@ -298,6 +327,55 @@ describe('AccountPage', () => {
         expect(await screen.findByText('Password changed.')).toBeInTheDocument();
         expect(next).toHaveValue('');
         expect(confirm).toHaveValue('');
+    });
+
+    it.each([
+        ['google', 'Google'],
+        ['azure', 'Microsoft'],
+    ])('offers no password form to an account that signs in only with %s', async (provider, label) => {
+        useSession.mockReturnValue({ session: sessionSigningInWith(provider), loading: false, lastEvent: null });
+        await renderSettled();
+
+        expect(screen.queryByRole('heading', { name: 'Change password' })).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('New password')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Confirm new password')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Password' })).toBeInTheDocument();
+        expect(
+            screen.getByText(`You sign in with ${label}, so this account has no Cleffy password.`),
+        ).toBeInTheDocument();
+    });
+
+    it('reopens the delete dialog on return from confirming with Google, and drops the marker from the address', async () => {
+        const amr = [{ method: 'oauth', timestamp: Math.floor(Date.now() / 1000) - 10 }];
+        const payload = Buffer.from(JSON.stringify({ sub: 'teacher-1', amr })).toString('base64url');
+        useSession.mockReturnValue({
+            session: { ...sessionSigningInWith('google'), access_token: `e30.${payload}.signature` },
+            loading: false,
+            lastEvent: null,
+        });
+        renderAccount('/account?reauth=delete');
+
+        const dialog = await screen.findByRole('dialog', { name: 'Delete your account?' });
+        expect(within(dialog).getByLabelText('Type DELETE to confirm')).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByTestId('location')).toBeEmptyDOMElement());
+    });
+
+    it('keeps the password form for an account with an email identity beside Google', async () => {
+        useSession.mockReturnValue({
+            session: sessionSigningInWith('email', 'google'),
+            loading: false,
+            lastEvent: null,
+        });
+        const user = userEvent.setup();
+        await renderSettled();
+
+        await user.type(screen.getByLabelText('New password'), 'short');
+        await user.type(screen.getByLabelText('Confirm new password'), 'short');
+        await user.click(screen.getByRole('button', { name: 'Change password' }));
+
+        expect(await screen.findByText('Password must be at least 8 characters.')).toBeInTheDocument();
+        expect(updatePassword).not.toHaveBeenCalled();
     });
 
     it('meters a capped allowance and writes "unlimited" with no bar for an uncapped one', async () => {

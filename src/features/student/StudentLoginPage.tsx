@@ -15,7 +15,7 @@ import { Button } from '@/ui/Button';
 import { ErrorText } from '@/ui/ErrorText';
 import { TextField } from '@/ui/TextField';
 import { SwapLabel } from '@/ui/SwapLabel';
-import { linkClassName } from '@/ui/classNames';
+import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
 /**
  * The student front door: the credential they chose, not the card they were given.
@@ -209,7 +209,7 @@ const CredentialEntry = () => {
                     onToken={captcha.onToken}
                     onNeedsUser={captcha.onNeedsUser}
                 />
-                <Button type="submit" disabled={busy} className="mt-4 w-full">
+                <Button type="submit" size="lg" disabled={busy} className="mt-4 w-full">
                     <SwapLabel labels={{ idle: 'Open my music', busy: 'Opening…' }} active={busy ? 'busy' : 'idle'} />
                 </Button>
                 {error ? (
@@ -218,23 +218,23 @@ const CredentialEntry = () => {
                     </ErrorText>
                 ) : null}
             </form>
-            <p className="mt-6 text-center text-sm text-stone-600">
-                <Link to="/student/claim" className={linkClassName}>
+            <p className={`mt-6 ${formNoteClassName}`}>
+                <Link to="/student/claim" className={formNoteLinkClassName}>
                     Have a setup code from your teacher?
                 </Link>
             </p>
-            <p className="mt-4 text-center text-sm text-stone-600 pointer-coarse:mt-6">
-                <Link to="/forgot-password" className={linkClassName}>
+            <p className={`mt-4 pointer-coarse:mt-6 ${formNoteClassName}`}>
+                <Link to="/forgot-password" className={formNoteLinkClassName}>
                     Forgot your password?
                 </Link>
             </p>
             {/* A username has no inbox behind it, so the reset email above cannot
                 reach that half of the roster — their teacher is the reset. */}
-            <p className="mt-1 text-center text-xs text-stone-500">
+            <p className={`mt-1 ${formNoteClassName}`}>
                 Sign in with a username? Ask your teacher to reset your access.
             </p>
-            <p className="mt-6 text-center text-sm text-stone-600">
-                <Link to="/login" className={linkClassName}>
+            <p className={`mt-6 ${formNoteClassName}`}>
+                <Link to="/login" className={formNoteLinkClassName}>
                     I am a teacher
                 </Link>
             </p>

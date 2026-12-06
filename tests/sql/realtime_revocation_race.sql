@@ -2,6 +2,9 @@
 -- round 1 on #71): the races a single-transaction proof cannot show, each
 -- between two (or three) real sessions.
 --
+-- An assignment is assign_copies: the student gets a copy of the score, and
+-- the checks follow that copy.
+--
 --   R1 an archive, then an assignment of the same student: the assignment
 --      waits on the roster row and is refused once the archive commits;
 --   R2 an assignment, then an archive: the archive waits, and its rotation
@@ -187,6 +190,9 @@ $f$;
 -- gone, so its retention rows are found by their owner too.
 create function pg_temp.cleanup() returns void language plpgsql as $f$
 begin
+perform pg_temp.on('a', 'create temp table if not exists race_copies (id uuid primary key)');
+perform pg_temp.on('a', $s$insert into race_copies select id from public.documents
+    where title like 'P4 race %' and copy_kind is not null on conflict do nothing$s$);
 perform pg_temp.on('a', $s$delete from public.documents where title like 'P4 race %'$s$);
 perform pg_temp.on('a', $s$delete from public.district_retention_log where studio_id in (select r.studio_id from public.district_retention r
     join auth.users u on u.id = r.owner_id where u.email like '%@revocation-race.test')$s$);
@@ -202,7 +208,8 @@ perform pg_temp.on('a', $s$delete from public.studios where name like 'P4 race %
 perform pg_temp.on('a', $s$delete from public.managed_students where username like 'p4race_%'$s$);
 perform pg_temp.on('a', $s$delete from auth.users where email like '%@revocation-race.test'$s$);
 -- What the deletions above leave behind them, any run's (this proof's scores
--- are {run}-0000-4000-8000-0000000001NN, its studios ...-0000000003NN): the
+-- are {run}-0000-4000-8000-0000000001NN, its studios ...-0000000003NN, and
+-- the copies assign_copies makes of them, recorded before they go): the
 -- storage cleanup queue of each deleted score, the billing log of each
 -- district, and, last, the hints they broadcast (membership changes).
 perform pg_temp.on('a', $s$delete from public.document_storage_cleanup
@@ -211,6 +218,9 @@ perform pg_temp.on('a', $s$delete from public.district_billing_log
     where studio_id::text ~ '^[0-9a-f]{8}-0000-4000-8000-0000000003[0-9]{2}$'$s$);
 perform pg_temp.on('a', $s$delete from realtime.messages
     where topic ~ '^doc(-db)?:[0-9a-f]{8}-0000-4000-8000-0000000001[0-9]{2}(:[0-9]+)?$'$s$);
+perform pg_temp.on('a', $s$delete from public.document_storage_cleanup where document_id in (select id from race_copies)$s$);
+perform pg_temp.on('a', $s$delete from realtime.messages m using race_copies c
+    where m.topic ~ ('^doc(-db)?:' || c.id::text || '(:[0-9]+)?$')$s$);
 end $f$;
 select pg_temp.cleanup();
 
@@ -278,13 +288,13 @@ select pg_temp.as_service('a');
 select pg_temp.on('a', format('update public.managed_students set archived_at = now() where id = %L', pg_temp.x(202)));
 select pg_temp.on('b', 'begin');
 select pg_temp.as_user('b', 1);
-select pg_temp.send('b', format('select public.assign_score(%L, %L)::text', pg_temp.s(1), pg_temp.x(2)));
+select pg_temp.send('b', format('select public.assign_copies(%L, array[%L]::uuid[])::text', pg_temp.s(1), pg_temp.x(2)));
 select pg_temp.note('R1a the assignment waits on the student''s roster row while the archive is open', pg_temp.blocked(pg_temp.pid('b')));
 select pg_temp.on('a', 'commit');
 select pg_temp.keep('R1', pg_temp.answer('b'));
 select pg_temp.on('b', 'rollback');
 select pg_temp.chk('R1b once the archive commits, the assignment is refused (not on your roster)', $q$select pg_temp.got('R1') like 'ERROR: %not on your roster%'$q$);
-select pg_temp.chk('R1c and nothing was granted', $q$select pg_temp.member(pg_temp.s(1), 2) = 'none' and not exists (select 1 from public.assignments where document_id = pg_temp.s(1))$q$);
+select pg_temp.chk('R1c and nothing was granted', $q$select not exists (select 1 from public.documents where copy_of = pg_temp.s(1))$q$);
 
 -- ===========================================================================
 -- R2. An assignment first, then the archive
@@ -292,7 +302,7 @@ select pg_temp.chk('R1c and nothing was granted', $q$select pg_temp.member(pg_te
 select pg_temp.on('a', format('update public.managed_students set archived_at = null where id = %L', pg_temp.x(202)));
 select pg_temp.on('b', 'begin');
 select pg_temp.as_user('b', 1);
-select pg_temp.q('b', format('public.assign_score(%L, %L)', pg_temp.s(2), pg_temp.x(2)));
+select pg_temp.keep('R2-copy', pg_temp.q('b', format('public.assign_copies(%L, array[%L]::uuid[])', pg_temp.s(2), pg_temp.x(2))));
 select pg_temp.on('a', 'begin');
 select pg_temp.as_service('a');
 select pg_temp.send('a', format('update public.managed_students set archived_at = now() where id = %L', pg_temp.x(202)));
@@ -301,9 +311,9 @@ select pg_temp.on('b', 'commit');
 select pg_temp.keep('R2', pg_temp.answer('a'));
 select pg_temp.on('a', 'commit');
 select pg_temp.chk('R2b the archive went through after it', $q$select pg_temp.got('R2') = 'UPDATE 1'$q$);
-select pg_temp.chk('R2c its rotation moved the score the assignment granted, telling generation 0', $q$select pg_temp.epoch(pg_temp.s(2)) = 1 and pg_temp.told(pg_temp.s(2), 0) = 2$q$);
-select pg_temp.chk('R2d the archived student is told no generation and joins neither', $q$select pg_temp.sees(2, pg_temp.s(2), 1) = 'none/refused' and pg_temp.sees(2, pg_temp.s(2), 0) = 'none/refused'$q$);
-select pg_temp.chk('R2e the teacher joins generation 1', $q$select pg_temp.sees(1, pg_temp.s(2), 1) = '1/joins'$q$);
+select pg_temp.chk('R2c its rotation moved the score the assignment granted, telling generation 0', $q$select pg_temp.epoch(pg_temp.got('R2-copy')::uuid) = 1 and pg_temp.told(pg_temp.got('R2-copy')::uuid, 0) = 2$q$);
+select pg_temp.chk('R2d the archived student is told no generation and joins neither', $q$select pg_temp.sees(2, pg_temp.got('R2-copy')::uuid, 1) = 'none/refused' and pg_temp.sees(2, pg_temp.got('R2-copy')::uuid, 0) = 'none/refused'$q$);
+select pg_temp.chk('R2e the teacher joins generation 1', $q$select pg_temp.sees(1, pg_temp.got('R2-copy')::uuid, 1) = '1/joins'$q$);
 
 -- ===========================================================================
 -- R3. A reset (end_student_sessions) first, then an assignment
@@ -313,21 +323,21 @@ select pg_temp.as_service('a');
 select pg_temp.q('a', format('public.end_student_sessions(%L)', pg_temp.x(3)));
 select pg_temp.on('b', 'begin');
 select pg_temp.as_user('b', 1);
-select pg_temp.send('b', format('select public.assign_score(%L, %L)::text', pg_temp.s(3), pg_temp.x(3)));
+select pg_temp.send('b', format('select public.assign_copies(%L, array[%L]::uuid[])::text', pg_temp.s(3), pg_temp.x(3)));
 select pg_temp.note('R3a the assignment waits on the reset', pg_temp.blocked(pg_temp.pid('b')));
 select pg_temp.on('a', 'commit');
 select pg_temp.keep('R3', pg_temp.answer('b'));
 select pg_temp.on('b', 'commit');
-select pg_temp.chk('R3b a reset is not an archive: the assignment goes through after it', $q$select pg_temp.got('R3') !~ '^ERROR' and pg_temp.member(pg_temp.s(3), 3) = 'editor'$q$);
-select pg_temp.chk('R3c the student''s token from before the reset is told no generation and joins nothing', $q$select pg_temp.sees(3, pg_temp.s(3), 0) = 'none/refused'$q$);
-select pg_temp.chk('R3d signed in again, the student joins it', $q$select pg_temp.sees(3, pg_temp.s(3), 0, true) = '0/joins'$q$);
+select pg_temp.chk('R3b a reset is not an archive: the assignment goes through after it', $q$select pg_temp.got('R3') !~ '^ERROR' and pg_temp.member(pg_temp.got('R3')::uuid, 3) = 'editor'$q$);
+select pg_temp.chk('R3c the student''s token from before the reset is told no generation and joins nothing', $q$select pg_temp.sees(3, pg_temp.got('R3')::uuid, 0) = 'none/refused'$q$);
+select pg_temp.chk('R3d signed in again, the student joins it', $q$select pg_temp.sees(3, pg_temp.got('R3')::uuid, 0, true) = '0/joins'$q$);
 
 -- ===========================================================================
 -- R4. An assignment first, then a reset
 -- ===========================================================================
 select pg_temp.on('b', 'begin');
 select pg_temp.as_user('b', 10);
-select pg_temp.q('b', format('public.assign_score(%L, %L)', pg_temp.s(4), pg_temp.x(6)));
+select pg_temp.keep('R4-copy', pg_temp.q('b', format('public.assign_copies(%L, array[%L]::uuid[])', pg_temp.s(4), pg_temp.x(6))));
 select pg_temp.on('a', 'begin');
 select pg_temp.as_service('a');
 select pg_temp.send('a', format('select public.end_student_sessions(%L)::text', pg_temp.x(6)));
@@ -336,9 +346,9 @@ select pg_temp.on('b', 'commit');
 select pg_temp.keep('R4', pg_temp.answer('a'));
 select pg_temp.on('a', 'commit');
 select pg_temp.chk('R4b the reset went through after it', $q$select pg_temp.got('R4') !~ '^ERROR'$q$);
-select pg_temp.chk('R4c its rotation moved the score the assignment granted, telling generation 0', $q$select pg_temp.epoch(pg_temp.s(4)) = 1 and pg_temp.told(pg_temp.s(4), 0) = 2$q$);
-select pg_temp.chk('R4d the student''s token from before the reset joins neither generation', $q$select pg_temp.sees(6, pg_temp.s(4), 1) = 'none/refused' and pg_temp.sees(6, pg_temp.s(4), 0) = 'none/refused'$q$);
-select pg_temp.chk('R4e the score''s owner joins generation 1', $q$select pg_temp.sees(10, pg_temp.s(4), 1) = '1/joins'$q$);
+select pg_temp.chk('R4c its rotation moved the score the assignment granted, telling generation 0', $q$select pg_temp.epoch(pg_temp.got('R4-copy')::uuid) = 1 and pg_temp.told(pg_temp.got('R4-copy')::uuid, 0) = 2$q$);
+select pg_temp.chk('R4d the student''s token from before the reset joins neither generation', $q$select pg_temp.sees(6, pg_temp.got('R4-copy')::uuid, 1) = 'none/refused' and pg_temp.sees(6, pg_temp.got('R4-copy')::uuid, 0) = 'none/refused'$q$);
+select pg_temp.chk('R4e the score''s owner joins generation 1', $q$select pg_temp.sees(10, pg_temp.got('R4-copy')::uuid, 1) = '1/joins'$q$);
 
 -- ===========================================================================
 -- R5. Archive first, then the student redeems a share link
@@ -370,7 +380,7 @@ end if;
 -- District 2's student assigned first, and held open.
 perform pg_temp.on('b', 'begin');
 perform pg_temp.as_user('b', 13);
-perform pg_temp.q('b', format('public.assign_score(%L, %L)', pg_temp.s(10), pg_temp.x(11)));
+perform pg_temp.keep('R6-copy', pg_temp.q('b', format('public.assign_copies(%L, array[%L]::uuid[])', pg_temp.s(10), pg_temp.x(11))));
 -- The run: district 1 (student 5) first, then district 2, where it waits.
 perform pg_temp.on('a', 'begin');
 perform pg_temp.send('a', 'select public.retention_district_run(now())::text');
@@ -378,7 +388,7 @@ perform pg_temp.note('R6a the soft delete waits on the assignment district 2''s 
 -- District 1's student assigned now: waits on the run.
 perform pg_temp.on('c', 'begin');
 perform pg_temp.as_user('c', 7);
-perform pg_temp.send('c', format('select public.assign_score(%L, %L)::text', pg_temp.s(9), pg_temp.x(5)));
+perform pg_temp.send('c', format('select public.assign_copies(%L, array[%L]::uuid[])::text', pg_temp.s(9), pg_temp.x(5)));
 perform pg_temp.note('R6b a later assignment of district 1''s student waits on the open soft delete', pg_temp.blocked(pg_temp.pid('c')));
 perform pg_temp.on('b', 'commit');
 perform pg_temp.keep('R6-run', pg_temp.answer('a'));
@@ -388,9 +398,9 @@ perform pg_temp.on('c', 'rollback');
 end $d$;
 select pg_temp.chk('R6c the run soft-deleted both districts', $q$select (pg_temp.got('R6-run')::jsonb ->> 'soft_delete')::int = 2
    and (select bool_and(archived_at is not null and access_revoked_at is not null) from public.managed_students where id in (pg_temp.x(205), pg_temp.x(211)))$q$);
-select pg_temp.chk('R6d the score assigned before it was moved, telling generation 0', $q$select pg_temp.epoch(pg_temp.s(10)) = 1 and pg_temp.told(pg_temp.s(10), 0) = 2$q$);
-select pg_temp.chk('R6e its student joins neither generation; its owner joins generation 1', $q$select pg_temp.sees(11, pg_temp.s(10), 1) = 'none/refused' and pg_temp.sees(11, pg_temp.s(10), 0) = 'none/refused' and pg_temp.sees(13, pg_temp.s(10), 1) = '1/joins'$q$);
-select pg_temp.chk('R6f the assignment after it was refused, and granted nothing', $q$select pg_temp.got('R6-late') like 'ERROR: %not on your roster%' and pg_temp.member(pg_temp.s(9), 5) = 'none' and pg_temp.epoch(pg_temp.s(9)) = 0$q$);
+select pg_temp.chk('R6d the score assigned before it was moved, telling generation 0', $q$select pg_temp.epoch(pg_temp.got('R6-copy')::uuid) = 1 and pg_temp.told(pg_temp.got('R6-copy')::uuid, 0) = 2$q$);
+select pg_temp.chk('R6e its student joins neither generation; its owner joins generation 1', $q$select pg_temp.sees(11, pg_temp.got('R6-copy')::uuid, 1) = 'none/refused' and pg_temp.sees(11, pg_temp.got('R6-copy')::uuid, 0) = 'none/refused' and pg_temp.sees(13, pg_temp.got('R6-copy')::uuid, 1) = '1/joins'$q$);
+select pg_temp.chk('R6f the assignment after it was refused, and granted nothing', $q$select pg_temp.got('R6-late') like 'ERROR: %not on your roster%' and not exists (select 1 from public.documents where copy_of = pg_temp.s(9))$q$);
 
 -- ===========================================================================
 -- D1. A member removed, then the score deleted

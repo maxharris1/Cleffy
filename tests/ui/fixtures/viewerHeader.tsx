@@ -4,8 +4,10 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 
 import { ShareExportMenu } from '@/features/export/ShareExportMenu';
+import { ImportScanButton } from '@/features/import/ImportScanButton';
 import { LessonHistoryButton } from '@/features/viewer/history/LessonHistoryButton';
-import { PresenceBar } from '@/features/viewer/presence/PresenceBar';
+import { PlayAlongButton } from '@/features/viewer/PlayAlongButton';
+import { LinkViewerCount, PresenceBar } from '@/features/viewer/presence/PresenceBar';
 import { ScoreSourceButton } from '@/features/viewer/ScoreSourceButton';
 import { StandModeButton } from '@/features/viewer/stand/StandOverlay';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
@@ -13,6 +15,7 @@ import { SyncDot } from '@/features/viewer/ViewerPage';
 import type { DocumentRow } from '@/types/database';
 import type { AnnotationStore } from '@/sync/annotationStore';
 import type { PresencePeer } from '@/sync/wire';
+import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { buttonClassName } from '@/ui/classNames';
 import { INK_TEXT_ACTION } from '@/ui/onInk';
@@ -21,7 +24,10 @@ const params = new URLSearchParams(location.search);
 const names = params.getAll('name');
 const count = Number(params.get('count'));
 const source = params.get('source') === '1';
-const sync = (params.get('sync') ?? 'synced') as Parameters<typeof SyncDot>[0]['status'];
+const optional = params.get('optional') === '1';
+const readOnlySeat = params.get('readOnlySeat') === '1';
+const smartImport = params.get('smartImport') === '1';
+const sync = (params.get('sync') ?? (optional ? 'error' : 'synced')) as Parameters<typeof SyncDot>[0]['status'];
 
 const peers: PresencePeer[] = Array.from({ length: count }, (_, i) => ({
     userId: `peer-${i}`,
@@ -29,6 +35,7 @@ const peers: PresencePeer[] = Array.from({ length: count }, (_, i) => ({
     color: '#c2410c',
     page: i,
     isAnonymous: false,
+    ...(optional && i >= count - 4 ? { via: 'link' as const } : {}),
 }));
 
 const doc = {
@@ -54,11 +61,28 @@ createRoot(document.getElementById('root')!).render(
         >
             <StandModeButton />
             <PresenceBar peers={peers} selfUserId="me" />
+            {optional ? <LinkViewerCount peers={peers} /> : null}
             <SyncDot status={sync} />
-            <LessonHistoryButton store={{} as AnnotationStore} canRestore />
+            {readOnlySeat ? (
+                <span title="View only — your Academy seat is read-only">
+                    <Badge tone="ink">view only</Badge>
+                </span>
+            ) : null}
+            {smartImport ? (
+                <ImportScanButton
+                    store={{} as AnnotationStore}
+                    docId={doc.id}
+                    bytes={new ArrayBuffer(0)}
+                    classify={null}
+                    includeBornDigital
+                    clean={null}
+                />
+            ) : null}
+            <LessonHistoryButton store={{} as AnnotationStore} canRestore={!readOnlySeat} />
             <button type="button" className={buttonClassName('inkGhost', 'sm', INK_TEXT_ACTION)}>
                 Notes
             </button>
+            {optional ? <PlayAlongButton open={false} analyzing={false} onToggle={() => {}} /> : null}
             <ScoreSourceButton doc={doc} />
             <ShareExportMenu docId={doc.id} doc={doc} role="owner" title={doc.title} />
         </ViewerHeader>

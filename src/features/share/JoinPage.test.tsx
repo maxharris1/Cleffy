@@ -5,7 +5,6 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { JoinPage } from '@/features/share/JoinPage';
-import { passAgeScreen } from '@/test/ageScreen';
 
 const peekShareLink = vi.hoisted(() => vi.fn());
 const redeemShareLink = vi.hoisted(() => vi.fn());
@@ -49,6 +48,7 @@ vi.mock('@/features/account/accountDeletion', () => ({
 
 const guestSession = { user: { id: 'guest-1', is_anonymous: true } };
 const DEAD = /invalid, expired, or was revoked/;
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const renderJoin = () =>
     render(
@@ -91,18 +91,15 @@ describe('JoinPage', () => {
         peekShareLink.mockResolvedValue({ valid: true, role: 'editor' });
         renderJoin();
         const user = userEvent.setup();
-        await passAgeScreen();
         await user.type(await screen.findByLabelText('Your name'), 'Sharon');
         await user.click(screen.getByRole('button', { name: 'Join' }));
         expect(await screen.findByText('viewer')).toBeInTheDocument();
         // The trailing null is the inertness guarantee: without
         // VITE_TURNSTILE_SITE_KEY this page renders no widget and requires no
         // token, so a share link joins exactly as it did before.
-        // The age gate is the outcome only: country and the age it requires.
         expect(signInAnonymouslyWithName).toHaveBeenCalledWith('Sharon', null, {
-            country: 'US',
-            min_age: 13,
-            source: 'self',
+            method: 'attest_16',
+            at: expect.stringMatching(ISO_INSTANT),
             v: 1,
         });
         expect(redeemShareLink).toHaveBeenCalledWith('tok');
@@ -112,7 +109,6 @@ describe('JoinPage', () => {
         peekShareLink.mockResolvedValueOnce({ valid: true, role: 'viewer' }).mockResolvedValueOnce({ valid: false });
         renderJoin();
         const user = userEvent.setup();
-        await passAgeScreen();
         await user.type(await screen.findByLabelText('Your name'), 'Sharon');
         await user.click(screen.getByRole('button', { name: 'Join' }));
         expect(await screen.findByText(DEAD)).toBeInTheDocument();
@@ -125,7 +121,6 @@ describe('JoinPage', () => {
         peekShareLink.mockResolvedValue(null);
         renderJoin();
         const user = userEvent.setup();
-        await passAgeScreen();
         await user.type(await screen.findByLabelText('Your name'), 'Sharon');
         await user.click(screen.getByRole('button', { name: 'Join' }));
         expect(await screen.findByText('viewer')).toBeInTheDocument();
@@ -136,7 +131,6 @@ describe('JoinPage', () => {
         redeemShareLink.mockRejectedValue(new Error('invalid_link'));
         renderJoin();
         const user = userEvent.setup();
-        await passAgeScreen();
         await user.type(await screen.findByLabelText('Your name'), 'Sharon');
         await user.click(screen.getByRole('button', { name: 'Join' }));
         expect(await screen.findByText(DEAD)).toBeInTheDocument();
@@ -174,26 +168,26 @@ describe('JoinPage', () => {
             answer({ valid: true, role: 'viewer' });
             await Promise.resolve();
         });
-        await passAgeScreen();
         expect(await screen.findByLabelText('Your name')).toBeInTheDocument();
     });
 
-    it('asks the age screen after a live check and before the name', async () => {
+    it('asks no country or birthday, and shows the 16+ line right under Join', async () => {
         peekShareLink.mockResolvedValue({ valid: true, role: 'editor' });
         renderJoin();
-        expect(await screen.findByLabelText('Where do you live?')).toBeInTheDocument();
-        expect(screen.queryByLabelText('Your name')).not.toBeInTheDocument();
-    });
-
-    it('creates no guest for someone under the age for their country', async () => {
-        peekShareLink.mockResolvedValue({ valid: true, role: 'editor' });
-        renderJoin();
-        // Germany's age is 16; someone born this year is nowhere near it.
-        await passAgeScreen('DE', String(new Date().getFullYear()));
-        expect(
-            await screen.findByText('Cleffy accounts are for people who meet the minimum age where they live.'),
-        ).toBeInTheDocument();
-        expect(screen.queryByLabelText('Your name')).not.toBeInTheDocument();
-        expect(signInAnonymouslyWithName).not.toHaveBeenCalled();
+        expect(await screen.findByLabelText('Your name')).toBeInTheDocument();
+        for (const label of [/country/i, /where do you live/i, /birth month/i, /birth year/i]) {
+            expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+        }
+        expect(document.getElementById('age-country')).toBeNull();
+        const join = screen.getByRole('button', { name: 'Join' });
+        const note = screen.getByText(/By continuing you confirm you're 16 or older/);
+        expect(note).toHaveTextContent(
+            "By continuing you confirm you're 16 or older and agree to the Terms of Service and Privacy Policy.",
+        );
+        expect(join.nextElementSibling).toBe(note);
+        expect(note.compareDocumentPosition(screen.getByText(/No account needed/))).toBe(
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+        expect(screen.queryByText(/By joining you agree/)).not.toBeInTheDocument();
     });
 });
