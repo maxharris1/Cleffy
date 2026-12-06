@@ -187,9 +187,10 @@ site_url = "http://localhost:5173"
 #  * /account?reauth=delete — where the delete dialog's Google or Microsoft
 #    re-auth lands. Without it the user lands on the home page with no dialog
 #    to finish the deletion in.
-# Production needs none of these lines: its list carries `https://cleffy.io/**`, whose
-# wildcard already covers them all. This file does not configure production — see
-# the [remotes.dev] note at the foot of the file.
+# Production is configured in its dashboard, not here — see the [remotes.dev]
+# note at the foot of the file. Its browser is on www, so its list must allow
+# https://www.cleffy.io/auth/callback and the other www paths; an apex wildcard
+# like `https://cleffy.io/**` matches none of them. DEPLOY.md §8a has the check.
 additional_redirect_urls = [
   "http://localhost:5173",
   "http://localhost:4173",

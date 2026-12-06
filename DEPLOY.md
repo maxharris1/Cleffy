@@ -1685,9 +1685,15 @@ registration is the project's GoTrue callback:
 | dev.cleffy.io | `qdbnlrgylelelvwbkvnm` | `https://qdbnlrgylelelvwbkvnm.supabase.co/auth/v1/callback` |
 
 Each project must also allow the app pages a provider sign-in returns to:
-`/auth/callback` and `/account?reauth=delete`. Production's redirect list has
-`https://cleffy.io/**`, which already covers both. Dev gets them from
-`[remotes.dev.auth]` in `supabase/config.toml`.
+`/auth/callback` and `/account?reauth=delete`. The app builds both from the
+browser's origin, and production's browser is on www (§3c), so production needs
+`https://www.cleffy.io/auth/callback` and
+`https://www.cleffy.io/account?reauth=delete`. `https://cleffy.io/**` does not
+match either: a wildcard covers only its own hostname. Max must check that
+production's redirect list allows both www URLs, for example with
+`https://www.cleffy.io/**`, before turning a provider on. Without them GoTrue
+falls back to the Site URL and the user lands with no dialog to finish in. Dev
+gets its URLs from `[remotes.dev.auth]` in `supabase/config.toml`.
 
 Once a provider is on, delete-account accepts a sign-in made in the last 5
 minutes as re-auth for an account whose only identities are Google or

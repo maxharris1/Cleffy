@@ -64,7 +64,10 @@ describe('removed runbook sections leave no dangling references', () => {
         const oauth = between(read('DEPLOY.md'), '## 8a.', '\n## 9.');
         expect(oauth).toContain('https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback');
         expect(oauth).toContain('https://qdbnlrgylelelvwbkvnm.supabase.co/auth/v1/callback');
-        expect(oauth).toContain('https://cleffy.io/**');
+        expect(oauth).toContain('https://www.cleffy.io/auth/callback');
+        expect(oauth).toContain('https://www.cleffy.io/account?reauth=delete');
+        expect(oauth).toMatch(/Max must check/);
+        expect(oauth).not.toContain('already covers');
         expect(oauth).toContain("Max's dashboard");
         expect(oauth).not.toContain('secret = "');
 
@@ -76,5 +79,20 @@ describe('removed runbook sections leave no dangling references', () => {
         expect(local).toContain('"http://localhost:5173/account?reauth=delete"');
         expect(local).toContain('"http://localhost:4173/account?reauth=delete"');
         expect(dev).toContain('"https://dev.cleffy.io/account?reauth=delete"');
+    });
+
+    it('names the canonical www returns wherever it gives production auth redirects', () => {
+        const productionRedirect = /https:\/\/cleffy\.io(\/\*\*|\/auth\/callback)/;
+        const paragraphs = [...shippedMarkdown(), 'supabase/config.toml'].flatMap((path) =>
+            read(path)
+                .split(/\n\s*\n/)
+                .filter((paragraph) => productionRedirect.test(paragraph))
+                .map((paragraph) => ({ path, paragraph })),
+        );
+        expect(paragraphs.length).toBeGreaterThan(0);
+        const missing = paragraphs
+            .filter(({ paragraph }) => !paragraph.includes('https://www.cleffy.io/auth/callback'))
+            .map(({ path, paragraph }) => `${path}: ${paragraph.trim().slice(0, 120)}`);
+        expect(missing).toEqual([]);
     });
 });
