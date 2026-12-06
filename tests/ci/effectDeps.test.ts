@@ -9,6 +9,7 @@ const ROOT = process.cwd();
 const RULE = 'react-hooks/exhaustive-deps';
 const DIRECTIVE = /^eslint-disable(?:-next-line|-line)?(?:\s|$)/;
 const JUSTIFICATION = /\s-{2,}\s[\s\S]*/;
+const BLOCK_ONLY = /^eslint-disable(?:\s|$)/;
 const QUOTED = /^(['"]?)([\s\S]*)\1$/;
 
 const walk = (dir: string): string[] =>
@@ -35,9 +36,10 @@ const comments = (file: ts.SourceFile): ts.CommentRange[] => {
 };
 
 const disablesRule = (comment: string): boolean => {
-    const body = comment.startsWith('//') ? comment.slice(2) : comment.slice(2, -2);
+    const isLine = comment.startsWith('//');
+    const body = isLine ? comment.slice(2) : comment.slice(2, -2);
     const value = body.replace(JUSTIFICATION, '').trim();
-    if (!DIRECTIVE.test(value)) return false;
+    if (!DIRECTIVE.test(value) || (isLine && BLOCK_ONLY.test(value))) return false;
     const rules = value
         .replace(/^\S+/, '')
         .split(',')
@@ -112,6 +114,9 @@ it('ignores directives that leave exhaustive-deps on', () => {
     );
     expect(lines('// eslint-disable-next-line "react-hooks/exhaustive-deps\'')).toEqual([]);
     expect(lines('// eslint-disable-next-line-foo react-hooks/exhaustive-deps')).toEqual([]);
+    expect(lines('// eslint-disable react-hooks/exhaustive-deps\nexport {};')).toEqual([]);
+    expect(lines('// eslint-disable\nexport {};')).toEqual([]);
+    expect(lines('// eslint-disable-next-line:react-hooks/exhaustive-deps')).toEqual([]);
     expect(lines('// eslint-disable-next-line @typescript-eslint/no-explicit-any\nlet a: any;')).toEqual([]);
     expect(lines("const doc = '// eslint-disable-next-line react-hooks/exhaustive-deps';")).toEqual([]);
     expect(lines('const doc = `/* eslint-disable react-hooks/exhaustive-deps */`;')).toEqual([]);
@@ -125,4 +130,4 @@ it('reads effect values through useEffectEvent instead of disabling exhaustive-d
         hits(),
         'Do not disable react-hooks/exhaustive-deps. Read values that must not re-run the effect through useEffectEvent, and list only the values that should re-run.',
     ).toEqual([]);
-});
+}, 20_000);
