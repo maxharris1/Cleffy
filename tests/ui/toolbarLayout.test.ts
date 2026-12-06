@@ -218,8 +218,9 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
                     }
                     const cx = r.x + r.width / 2;
                     const cy = r.y + r.height / 2;
-                    for (let dx = -21; dx <= 21; dx += 3) {
-                        for (let dy = -21; dy <= 21; dy += 3) {
+                    const offsets = [-21.5, -21, -18, -15, -12, -9, -6, -3, 0, 3, 6, 9, 12, 15, 18, 21, 21.5];
+                    for (const dx of offsets) {
+                        for (const dy of offsets) {
                             const hit = document.elementFromPoint(cx + dx, cy + dy)?.closest('button') ?? null;
                             const onAxis = dx === 0 || dy === 0;
                             if (onAxis ? hit !== button : hit !== null && hit !== button) {
@@ -287,6 +288,29 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
                         page.getByRole('button', { name: 'Color #1f2937', exact: true }).getAttribute('aria-pressed'),
                     )
                     .toBe('true');
+            } finally {
+                await page.context().close();
+            }
+        }, 20_000);
+
+        it.each([
+            ['right of', 21, 0],
+            ['below', 0, 21],
+            ['left of', -21, 0],
+            ['above', 0, -21],
+        ])('on a 320 px phone, selects black in the style popover on a tap 21 px %s its centre', async (_, dx, dy) => {
+            const page = await open({ width: 320, height: 844 }, true, fontSize);
+            try {
+                await holdPen(page);
+                await page.locator('button[aria-expanded]').click();
+                const popover = page.locator('[data-toolbar-popup]');
+                await popover.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+                await popover.getByRole('button', { name: 'Color #dc2626', exact: true }).click();
+                const black = popover.getByRole('button', { name: 'Color #1f2937', exact: true });
+                await expect.poll(() => black.getAttribute('aria-pressed')).toBe('false');
+                const box = (await black.boundingBox())!;
+                await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
+                await expect.poll(() => black.getAttribute('aria-pressed')).toBe('true');
             } finally {
                 await page.context().close();
             }

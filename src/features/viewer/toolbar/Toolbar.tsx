@@ -362,7 +362,7 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                             {showColors ? (
                                 <>
                                     <p className={`${CAPTION} text-ink-muted`}>{colorCaption}</p>
-                                    <div className="mt-1 flex flex-wrap items-center">
+                                    <div className="mt-1 flex flex-wrap items-center touch-ui:gap-[2px]">
                                         {colorButtons('min-w-[44px]', false)}
                                     </div>
                                 </>
@@ -372,7 +372,9 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                                     <p className={`${CAPTION} text-ink-muted ${showColors ? 'mt-2' : ''}`}>
                                         {sizeCaption}
                                     </p>
-                                    <div className="mt-1 flex items-center">{sizeButtons('min-w-[44px]', false)}</div>
+                                    <div className="mt-1 flex items-center touch-ui:gap-[2px]">
+                                        {sizeButtons('min-w-[44px]', false)}
+                                    </div>
                                 </>
                             ) : null}
                         </div>
