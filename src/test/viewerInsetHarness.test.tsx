@@ -69,6 +69,40 @@ describe('viewerInsetHarness on the 390x664 phone with the real Toolbar', () => 
         expect(clearance()).toBe(`${TOOLBAR_LIFT_PX + TOOLBAR_HEIGHT_PX}px`);
     });
 
+    it('skips a callback cancelled earlier in the same frame and defers callbacks queued during it', () => {
+        const later = vi.fn();
+        const queued = vi.fn();
+        requestAnimationFrame(() => {
+            cancelAnimationFrame(id);
+            requestAnimationFrame(queued);
+        });
+        const id = requestAnimationFrame(later);
+
+        harness.flushFrame();
+        expect(later).not.toHaveBeenCalled();
+        expect(queued).not.toHaveBeenCalled();
+
+        harness.flushFrame();
+        expect(later).not.toHaveBeenCalled();
+        expect(queued).toHaveBeenCalledOnce();
+    });
+
+    it.each<[InsetOrder, InsetDelivery]>([
+        ['viewport-first', 'separate'],
+        ['toolbar-first', 'batched'],
+    ])('delivers an inset change %s, %s to the toolbar safe-area probe, not the overlay', async (order, delivery) => {
+        await mountAtEnd(SAFE_BOTTOM_PX);
+        const overlay = document.querySelector('[data-toolbar]')!;
+        const probe = overlay.querySelector('[class~="h-[var(--safe-bottom)]"]')!;
+        const seen: string[] = [];
+        new ResizeObserver(() => seen.push('overlay')).observe(overlay);
+        new ResizeObserver(() => seen.push('probe')).observe(probe);
+
+        harness.changeInset(0, order, delivery);
+
+        expect(seen).toEqual(['probe']);
+    });
+
     it('moves the view by the wheel delta through the deterministic frames', async () => {
         await mountAtEnd(SAFE_BOTTOM_PX);
         const before = useViewerStore.getState().view.scrollY;

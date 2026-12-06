@@ -22,6 +22,7 @@ type Observed = { callback: ResizeObserverCallback; targets: Map<Element, Resize
 export type ViewerInsetHarness = ReturnType<typeof createViewerInsetHarness>;
 
 const VIEWPORT_PROBE = '.ink-surface > .h-\\[var\\(--safe-bottom\\)\\]';
+const TOOLBAR_PROBE = '[data-toolbar] > .h-\\[var\\(--safe-bottom\\)\\]';
 let coldMounts = 0;
 
 const resetView = () => useViewerStore.getState().resetView({ scale: 1, scrollX: 0, scrollY: 0 });
@@ -91,9 +92,16 @@ export function createViewerInsetHarness() {
 
     const flushFrame = () => {
         now += 16;
-        const due = [...frames];
-        due.forEach(([id]) => frames.delete(id));
-        act(() => due.forEach(([, callback]) => callback(now)));
+        const due = [...frames.keys()];
+        act(() =>
+            due.forEach((id) => {
+                const callback = frames.get(id);
+                if (callback) {
+                    frames.delete(id);
+                    callback(now);
+                }
+            }),
+        );
     };
     const flushFrames = (count: number) => {
         for (let i = 0; i < count; i++) {
@@ -114,7 +122,7 @@ export function createViewerInsetHarness() {
     const changeInset = (px: number, order: InsetOrder, delivery: InsetDelivery) => {
         geometry.safeBottom = px;
         const viewport = watching(document.querySelector(VIEWPORT_PROBE));
-        const toolbar = watching(document.querySelector('[data-toolbar]'));
+        const toolbar = watching(document.querySelector(TOOLBAR_PROBE));
         const [first, second] = order === 'viewport-first' ? [viewport, toolbar] : [toolbar, viewport];
         if (delivery === 'batched') {
             act(() => {
