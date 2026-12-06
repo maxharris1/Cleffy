@@ -7,7 +7,9 @@ import { expect, it } from 'vitest';
 
 const ROOT = process.cwd();
 const RULE = 'react-hooks/exhaustive-deps';
-const DIRECTIVE = /^eslint-disable(?:-next-line|-line)?\b/;
+const DIRECTIVE = /^eslint-disable(?:-next-line|-line)?(?:\s|$)/;
+const JUSTIFICATION = /\s-{2,}\s[\s\S]*/;
+const QUOTED = /^(['"]?)([\s\S]*)\1$/;
 
 const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -34,14 +36,12 @@ const comments = (file: ts.SourceFile): ts.CommentRange[] => {
 
 const disablesRule = (comment: string): boolean => {
     const body = comment.startsWith('//') ? comment.slice(2) : comment.slice(2, -2);
-    const value = body.trim();
-    const directive = DIRECTIVE.exec(value);
-    if (!directive) return false;
+    const value = body.replace(JUSTIFICATION, '').trim();
+    if (!DIRECTIVE.test(value)) return false;
     const rules = value
-        .slice(directive[0].length)
-        .replace(/\s*--\s[\s\S]*/, '')
+        .replace(/^\S+/, '')
         .split(',')
-        .map((rule) => rule.trim())
+        .map((rule) => rule.trim().replace(QUOTED, '$2'))
         .filter(Boolean);
     return rules.length === 0 || rules.includes(RULE);
 };
@@ -85,6 +85,11 @@ it('recognizes every ESLint directive that disables exhaustive-deps', () => {
         lines('/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/exhaustive-deps */\nexport {};'),
     ).toEqual([1]);
     expect(lines('// eslint-disable-next-line no-console,react-hooks/exhaustive-deps -- keep the log')).toEqual([1]);
+    expect(lines('// eslint-disable-next-line react-hooks/exhaustive-deps --- Only run on mount')).toEqual([1]);
+    expect(lines('// eslint-disable-next-line ---- Only run on mount')).toEqual([1]);
+    expect(lines('// eslint-disable-next-line\t--\tOnly run on mount')).toEqual([1]);
+    expect(lines('// eslint-disable-next-line "react-hooks/exhaustive-deps"')).toEqual([1]);
+    expect(lines("/* eslint-disable no-console, 'react-hooks/exhaustive-deps' -- keep the log */")).toEqual([1]);
     expect(lines('const a = 1;\n/*\n  eslint-disable react-hooks/exhaustive-deps\n*/\nexport {};')).toEqual([2]);
     expect(lines('const a = 1;\n/* eslint-disable\n   react-hooks/exhaustive-deps */')).toEqual([2]);
     expect(
@@ -102,6 +107,11 @@ it('ignores directives that leave exhaustive-deps on', () => {
             "// eslint-disable-next-line no-console -- Logs an example of eslint-disable react-hooks/exhaustive-deps for the linter docs.\nconsole.log('example');",
         ),
     ).toEqual([]);
+    expect(lines('// eslint-disable-next-line no-console --- see "react-hooks/exhaustive-deps" in the docs')).toEqual(
+        [],
+    );
+    expect(lines('// eslint-disable-next-line "react-hooks/exhaustive-deps\'')).toEqual([]);
+    expect(lines('// eslint-disable-next-line-foo react-hooks/exhaustive-deps')).toEqual([]);
     expect(lines('// eslint-disable-next-line @typescript-eslint/no-explicit-any\nlet a: any;')).toEqual([]);
     expect(lines("const doc = '// eslint-disable-next-line react-hooks/exhaustive-deps';")).toEqual([]);
     expect(lines('const doc = `/* eslint-disable react-hooks/exhaustive-deps */`;')).toEqual([]);
