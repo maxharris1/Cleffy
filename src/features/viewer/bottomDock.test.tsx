@@ -17,6 +17,7 @@ beforeEach(() => {
 afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 describe('useBottomDock', () => {
@@ -67,7 +68,6 @@ const stubResizeObserver = () => {
 
 describe('subscribeBottomDocks', () => {
     beforeEach(stubResizeObserver);
-    afterEach(vi.unstubAllGlobals);
 
     it('calls the listener on mount, on a resize delivery and on unmount, and not after unsubscribing', () => {
         const listener = vi.fn();
@@ -97,7 +97,6 @@ describe('subscribeBottomDocks', () => {
 
 describe('snapshotBottomDocks', () => {
     beforeEach(stubResizeObserver);
-    afterEach(vi.unstubAllGlobals);
 
     it('reads each dock’s raw height once and reports them published', () => {
         const { container } = render(
