@@ -271,6 +271,7 @@ export const PdfViewport = ({
     const fittedViewportRef = useRef<ViewportSize | null>(null);
     /** Columns of the layout that view was in (a rotation across `sm` changes them). */
     const fittedColumnsRef = useRef<PageColumns | null>(null);
+    const fittedObscuredRef = useRef<ObscuredEdges>(NO_OBSCURED);
 
     // Two pages side by side would be thumbnails on a phone: one column there,
     // without touching the saved preference (a rotation back brings it back).
@@ -373,21 +374,26 @@ export const PdfViewport = ({
     const noticeInsetRef = useRef(noticeInset);
     const bottomDock = useBottomDockHeight();
     const bottomDockRef = useRef(bottomDock);
-    const obscuredWithStrip = useCallback((strip: number): ObscuredEdges => {
+    const applyObscured = useCallback(() => {
         const toolbar = toolbarEdgesRef.current;
-        return {
+        const strip = controlsStripRef.current;
+        const edges: ObscuredEdges = {
             top: Math.max(toolbar.top, noticeInsetRef.current),
             bottom:
                 strip > 0
                     ? Math.max(toolbar.bottom, safeBottomRef.current) + bottomDockRef.current + strip
                     : toolbar.bottom,
         };
-    }, []);
-    const applyObscured = useCallback(() => {
-        const edges = obscuredWithStrip(controlsStripRef.current);
         obscuredRef.current = edges;
+        const el = containerRef.current;
+        const fitted = fittedViewportRef.current;
+        const resizePending =
+            el === null || fitted === null || el.clientWidth !== fitted.width || el.clientHeight !== fitted.height;
+        if (!resizePending) {
+            fittedObscuredRef.current = edges;
+        }
         setObscured((prev) => (prev.top === edges.top && prev.bottom === edges.bottom ? prev : edges));
-    }, [obscuredWithStrip]);
+    }, []);
     const reportObscured = useCallback(
         (edges: ObscuredEdges) => {
             toolbarEdgesRef.current = edges;
@@ -628,6 +634,7 @@ export const PdfViewport = ({
         const scale = fitPageWidthScale(layout, viewportSize.width);
         // Start with the top of page 1 below a toolbar docked at the top.
         const edges = obscuredRef.current;
+        fittedObscuredRef.current = edges;
         const fitted = clampScroll(
             { scale, scrollX: 0, scrollY: rowTopScrollY(PAGE_GAP, scale, viewportSize.width, edges) },
             layout,
@@ -656,6 +663,8 @@ export const PdfViewport = ({
         const { view: v, setView } = useViewerStore.getState();
         const prevColumns = fittedColumnsRef.current ?? pageColumns;
         fittedColumnsRef.current = pageColumns;
+        const prevEdges = fittedObscuredRef.current;
+        fittedObscuredRef.current = obscuredRef.current;
         if (standMode || standReturnRef.current) {
             // Stand mode places the view itself, and so does leaving it (below).
             return;
@@ -666,7 +675,6 @@ export const PdfViewport = ({
             // page that was being read starts the view, as a layout switch
             // does, at the same multiple of fit-width.
             const prevLayout = computeDocumentLayout(pageSizes, prevColumns, spreadCover);
-            const prevEdges = obscuredWithStrip(controlsStripFor(prev.width));
             const focused = focusedPageIndex(v, prev.height, prevLayout.layouts, prevEdges, prev.width);
             const relative = v.scale / fitPageWidthScale(prevLayout, prev.width);
             const scale = Math.min(
@@ -693,7 +701,7 @@ export const PdfViewport = ({
         next = clampScroll(next, layout, viewportSize.width, viewportSize.height, obscuredRef.current);
         setView(next);
         setRenderScale(next.scale);
-    }, [viewportSize, layout, pageColumns, pageSizes, spreadCover, standMode, obscuredWithStrip]);
+    }, [viewportSize, layout, pageColumns, pageSizes, spreadCover, standMode]);
 
     // Entering stand mode starts on the page being read; leaving it comes
     // back to the page it was showing. Before paint, and before the refs
@@ -879,6 +887,7 @@ export const PdfViewport = ({
         const top = nextLayout.layouts[focused]?.top ?? PAGE_GAP;
         fittedViewportRef.current = viewportSize;
         fittedColumnsRef.current = columns;
+        fittedObscuredRef.current = obscuredRef.current;
         setPageColumns(columns);
         setSpreadCover(coverPage);
         setView(
