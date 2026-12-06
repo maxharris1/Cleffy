@@ -30,12 +30,6 @@ const SIZE_CLASSES: Record<SegmentedSize, { trough: string; textKey: string; ico
 /**
  * A small set of equal segments, one chosen: toggle buttons (aria-pressed) in
  * a trough, over one white key that slides to the chosen segment.
- *
- * The slide says where the choice went — from grid to list, not a second
- * highlight blinking on. It is a transform (the indicator is one segment
- * wide and moves by whole segments), 180ms on the ease-out curve, and a CSS
- * transition, so a quick second change retargets mid-way. Under reduced
- * motion it jumps.
  */
 export const Segmented = <V extends string>({
     label,
