@@ -7,6 +7,7 @@ import {
     clearLocalAccountData,
     deleteGuestProfile,
     requestAccountDeletion,
+    startDeletionReauth,
 } from '@/features/account/accountDeletion';
 import { AUTH_RESTORE_COOKIE } from '@/features/auth/authStorage';
 import { getDb } from '@/sync/db';
@@ -14,6 +15,7 @@ import { getDb } from '@/sync/db';
 const callEdgeFunction = vi.fn();
 const signOut = vi.fn();
 const stopAutoRefresh = vi.fn();
+const signInWithOAuth = vi.fn();
 const syncBeforeSignOut = vi.fn();
 const clearAccountCachesFromDevice = vi.fn();
 const stopAllBackgroundDrains = vi.fn();
@@ -27,6 +29,7 @@ vi.mock('@/lib/supabase', () => ({
         auth: {
             signOut: (...args: unknown[]) => signOut(...args),
             stopAutoRefresh: () => stopAutoRefresh(),
+            signInWithOAuth: (...args: unknown[]) => signInWithOAuth(...args),
         },
     }),
 }));
@@ -43,6 +46,42 @@ vi.mock('@/sync/backgroundDrain', () => ({
 
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+describe('startDeletionReauth', () => {
+    beforeEach(() => {
+        signInWithOAuth.mockReset().mockResolvedValue({ data: {}, error: null });
+    });
+
+    it('sends a Google account to pick its account again, returning to the open delete dialog', async () => {
+        await startDeletionReauth('google', 'ada@example.com');
+        expect(signInWithOAuth).toHaveBeenCalledExactlyOnceWith({
+            provider: 'google',
+            options: {
+                redirectTo: 'http://localhost:3000/account?reauth=delete',
+                queryParams: { prompt: 'select_account', login_hint: 'ada@example.com' },
+            },
+        });
+    });
+
+    it('makes a Microsoft account sign in again, asking for its email', async () => {
+        await startDeletionReauth('azure', 'ada@example.com');
+        expect(signInWithOAuth).toHaveBeenCalledExactlyOnceWith({
+            provider: 'azure',
+            options: {
+                redirectTo: 'http://localhost:3000/account?reauth=delete',
+                scopes: 'email',
+                queryParams: { prompt: 'login', login_hint: 'ada@example.com' },
+            },
+        });
+    });
+
+    it('throws when the sign-in cannot start', async () => {
+        signInWithOAuth.mockResolvedValue({ data: {}, error: { message: 'boom', status: 500 } });
+        const error = await startDeletionReauth('google', 'ada@example.com').catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(AccountDeletionError);
+        expect(error).toMatchObject({ message: 'We could not reach Google. Please try again.' });
+    });
+});
 
 describe('requestAccountDeletion', () => {
     beforeEach(() => {

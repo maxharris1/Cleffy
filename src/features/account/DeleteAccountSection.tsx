@@ -1,5 +1,5 @@
 import type { Session } from '@supabase/supabase-js';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 
 import {
@@ -8,9 +8,10 @@ import {
     DELETE_ACCOUNT_CONFIRMATION,
     clearLocalAccountData,
     requestAccountDeletion,
+    startDeletionReauth,
 } from '@/features/account/accountDeletion';
 import { ACCOUNT_BODY, AccountSection } from '@/features/account/AccountSection';
-import { signInMethodOf } from '@/features/account/signInMethod';
+import { type SignInMethod, providerLabelOf, signInMethodOf } from '@/features/account/signInMethod';
 import { userTypeOf } from '@/features/auth/session';
 import { LEGAL_ENTITY } from '@/features/legal/legalEntity';
 import { Button } from '@/ui/Button';
@@ -18,6 +19,13 @@ import { Dialog } from '@/ui/Dialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { TextField } from '@/ui/TextField';
 import { linkClassName } from '@/ui/classNames';
+
+import {
+    type FreshOAuthProvider,
+    amrFromAccessToken,
+    freshOAuthSignIn,
+    issuedAtFromAccessToken,
+} from '../../../supabase/functions/_shared/deletionReauth';
 
 /** What deletion does, in the order delete-account does it. Kept in step with the privacy policy's #deleting. */
 const CONSEQUENCES = [
@@ -48,8 +56,20 @@ const ResetPasswordHint = () => (
     </p>
 );
 
+type Stage = 'closed' | 'confirmWithProvider' | 'typeDelete';
+
+const serverNowAtLeast = (accessToken: string) =>
+    Math.max(Date.now() / 1000, issuedAtFromAccessToken(accessToken) ?? -Infinity);
+
+const stageOnOpen = (session: Session, method: SignInMethod): Stage =>
+    method.kind === 'oauth' &&
+    !freshOAuthSignIn(amrFromAccessToken(session.access_token), serverNowAtLeast(session.access_token))
+        ? 'confirmWithProvider'
+        : 'typeDelete';
+
 interface DeleteAccountSectionProps {
     session: Session;
+    backFromDeletionReauth?: boolean;
     /** Called once the account is deleted and local data cleared. Tests replace the navigation. */
     onDeleted?: () => void;
 }
@@ -64,13 +84,29 @@ interface DeleteAccountSectionProps {
  * password, or for a Google- or Microsoft-only account a sign-in within the
  * last few minutes.
  */
-export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage }: DeleteAccountSectionProps) => {
-    const [open, setOpen] = useState(false);
+export const DeleteAccountSection = ({
+    session,
+    backFromDeletionReauth = false,
+    onDeleted = leaveForDeletedPage,
+}: DeleteAccountSectionProps) => {
+    const method = signInMethodOf(session.user);
+    const [stage, setStage] = useState<Stage>(backFromDeletionReauth ? 'typeDelete' : 'closed');
     const [typed, setTyped] = useState('');
     const [password, setPassword] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [errorCode, setErrorCode] = useState<string | null>(null);
+
+    // Back from the provider's page, the browser may restore this one as it was left: mid-handoff.
+    useEffect(() => {
+        const onPageShow = (event: PageTransitionEvent) => {
+            if (event.persisted) {
+                setBusy(false);
+            }
+        };
+        window.addEventListener('pageshow', onPageShow);
+        return () => window.removeEventListener('pageshow', onPageShow);
+    }, []);
 
     // delete-account refuses a provisioned student: their teacher created, pays
     // for and controls the account. Say so instead of offering a button that fails.
@@ -89,14 +125,16 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
         );
     }
 
-    const asksPassword = signInMethodOf(session.user).kind === 'password';
+    const asksPassword = method.kind === 'password';
+    const reauthProviders =
+        stage === 'confirmWithProvider' && method.kind === 'oauth' ? [...new Set(method.providers)] : null;
     const confirmed = typed.trim() === DELETE_ACCOUNT_CONFIRMATION && (!asksPassword || password.length > 0);
 
     const close = () => {
         if (busy) {
             return;
         }
-        setOpen(false);
+        setStage('closed');
         setTyped('');
         setPassword('');
         setError(null);
@@ -119,7 +157,12 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
                     ? err.message
                     : 'Account deletion did not finish. Please try again.',
             );
-            setErrorCode(err instanceof AccountDeletionError ? err.code : null);
+            const code = err instanceof AccountDeletionError ? err.code : null;
+            setErrorCode(code);
+            if (code === 'reauthentication_required') {
+                setStage('confirmWithProvider');
+                setTyped('');
+            }
             setBusy(false);
             return;
         }
@@ -128,17 +171,29 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
         onDeleted();
     };
 
+    const startProviderSignIn = async (provider: FreshOAuthProvider) => {
+        setError(null);
+        setErrorCode(null);
+        setBusy(true);
+        try {
+            await startDeletionReauth(provider, session.user.email);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'We could not start the sign-in. Please try again.');
+            setBusy(false);
+        }
+    };
+
     return (
         <AccountSection title="Delete account">
             <p className={ACCOUNT_BODY}>
                 Permanently delete your account, your scores and everything shared from them. This cannot be undone.
                 Export or download anything you want to keep first.
             </p>
-            <Button variant="dangerOutline" className="mt-3" onClick={() => setOpen(true)}>
+            <Button variant="dangerOutline" className="mt-3" onClick={() => setStage(stageOnOpen(session, method))}>
                 Delete account…
             </Button>
 
-            {open ? (
+            {stage !== 'closed' ? (
                 <Dialog label="Delete your account?" onClose={close}>
                     <form onSubmit={(event) => void submit(event)}>
                         <p className="text-sm text-stone-600">This happens straight away and cannot be undone:</p>
@@ -148,33 +203,40 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
                             ))}
                         </ul>
 
-                        <div className="mt-5">
-                            <TextField
-                                id="delete-account-confirm"
-                                label={`Type ${DELETE_ACCOUNT_CONFIRMATION} to confirm`}
-                                value={typed}
-                                autoComplete="off"
-                                autoCapitalize="characters"
-                                spellCheck={false}
-                                disabled={busy}
-                                onChange={(event) => setTyped(event.target.value)}
-                            />
-                            {asksPassword ? (
-                                <>
-                                    <TextField
-                                        id="delete-account-password"
-                                        label="Your password"
-                                        type="password"
-                                        autoComplete="current-password"
-                                        spaced
-                                        value={password}
-                                        disabled={busy}
-                                        onChange={(event) => setPassword(event.target.value)}
-                                    />
-                                    {errorCode === 'reauthentication_failed' ? null : <ResetPasswordHint />}
-                                </>
-                            ) : null}
-                        </div>
+                        {reauthProviders ? (
+                            <p className="mt-5 text-sm text-stone-600">
+                                First confirm it is you with {providerLabelOf(reauthProviders)}. You will come back here
+                                to finish.
+                            </p>
+                        ) : (
+                            <div className="mt-5">
+                                <TextField
+                                    id="delete-account-confirm"
+                                    label={`Type ${DELETE_ACCOUNT_CONFIRMATION} to confirm`}
+                                    value={typed}
+                                    autoComplete="off"
+                                    autoCapitalize="characters"
+                                    spellCheck={false}
+                                    disabled={busy}
+                                    onChange={(event) => setTyped(event.target.value)}
+                                />
+                                {asksPassword ? (
+                                    <>
+                                        <TextField
+                                            id="delete-account-password"
+                                            label="Your password"
+                                            type="password"
+                                            autoComplete="current-password"
+                                            spaced
+                                            value={password}
+                                            disabled={busy}
+                                            onChange={(event) => setPassword(event.target.value)}
+                                        />
+                                        {errorCode === 'reauthentication_failed' ? null : <ResetPasswordHint />}
+                                    </>
+                                ) : null}
+                            </div>
+                        )}
 
                         {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
                         {/* Repeated beside the error, where someone who never had a password will be looking. */}
@@ -184,9 +246,24 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
                             <Button type="button" variant="ghost" size="sm" onClick={close} disabled={busy}>
                                 Keep my account
                             </Button>
-                            <Button type="submit" variant="danger" size="sm" disabled={!confirmed || busy}>
-                                {busy ? 'Deleting…' : 'Delete my account'}
-                            </Button>
+                            {reauthProviders ? (
+                                reauthProviders.map((provider) => (
+                                    <Button
+                                        key={provider}
+                                        type="button"
+                                        variant="danger"
+                                        size="sm"
+                                        disabled={busy}
+                                        onClick={() => void startProviderSignIn(provider)}
+                                    >
+                                        Confirm with {providerLabelOf([provider])}
+                                    </Button>
+                                ))
+                            ) : (
+                                <Button type="submit" variant="danger" size="sm" disabled={!confirmed || busy}>
+                                    {busy ? 'Deleting…' : 'Delete my account'}
+                                </Button>
+                            )}
                         </div>
                     </form>
                 </Dialog>

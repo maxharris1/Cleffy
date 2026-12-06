@@ -55,7 +55,7 @@ export const reauthMethodFor = (caller: {
     return { kind: 'password' };
 };
 
-export const amrFromAccessToken = (token: string): unknown => {
+const accessTokenPayload = (token: string): { amr?: unknown; iat?: unknown } | undefined => {
     const parts = token.split('.');
     const segment = parts.length === 3 ? parts[1] : undefined;
     if (segment === undefined || !/^[A-Za-z0-9_-]+$/.test(segment)) return undefined;
@@ -64,10 +64,17 @@ export const amrFromAccessToken = (token: string): unknown => {
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
         const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
         if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined;
-        return (payload as { amr?: unknown }).amr;
+        return payload;
     } catch {
         return undefined;
     }
+};
+
+export const amrFromAccessToken = (token: string): unknown => accessTokenPayload(token)?.amr;
+
+export const issuedAtFromAccessToken = (token: string): number | undefined => {
+    const iat = accessTokenPayload(token)?.iat;
+    return typeof iat === 'number' ? iat : undefined;
 };
 
 export const freshOAuthSignIn = (amr: unknown, nowSec: number): boolean =>
