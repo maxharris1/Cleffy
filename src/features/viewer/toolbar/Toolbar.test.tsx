@@ -349,7 +349,7 @@ describe('Toolbar', () => {
         scrollTo(70);
         expect(fades().map((f) => f.dataset['scrollFade'])).toEqual(['start']);
         for (const fade of fades()) {
-            expect(fade).toHaveClass('pointer-events-none', 'w-6', 'sm:hidden');
+            expect(fade).toHaveClass('pointer-events-none', 'w-[24px]', 'sm:hidden');
             expect(fade).toHaveAttribute('aria-hidden', 'true');
         }
     });
