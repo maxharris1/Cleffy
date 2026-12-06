@@ -28,13 +28,13 @@ describe('Segmented', () => {
         const { container, rerender } = render(
             <Segmented label="Range" value="day" options={OPTIONS} onChange={() => undefined} />,
         );
-        expect(indicator(container).style.transform).toBe('translateX(0%)');
+        expect(indicator(container).style.transform).toBe('translateX(calc(0 * (100% + var(--segmented-gap))))');
         expect(indicator(container).style.width).toMatch(/^calc\(/);
         const node = indicator(container);
         rerender(<Segmented label="Range" value="month" options={OPTIONS} onChange={() => undefined} />);
         // The same node moves, so the transition retargets rather than restarts.
         expect(indicator(container)).toBe(node);
-        expect(node.style.transform).toBe('translateX(200%)');
+        expect(node.style.transform).toBe('translateX(calc(2 * (100% + var(--segmented-gap))))');
     });
 
     it('animates the slide with a transform transition, and jumps under reduced motion', () => {
@@ -89,7 +89,7 @@ describe('Segmented touch targets', () => {
             />,
         );
         for (const name of ['Grid view', 'List']) {
-            expect(screen.getByRole('button', { name })).toHaveClass('touch-ui:min-w-11');
+            expect(screen.getByRole('button', { name })).toHaveClass('touch-ui:min-w-[44px]');
         }
     });
 
