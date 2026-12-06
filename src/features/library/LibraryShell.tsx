@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
@@ -344,6 +344,11 @@ const LibraryFrame = ({
         }
         setCapReached(cloudScoreCapReached(limit, docs, userId));
     };
+    const applyLoadedCap = useEffectEvent(
+        (docs: Array<{ owner_id: string; archived_at: string | null; copy_kind?: string | null }>) => {
+            refreshCap(docs);
+        },
+    );
 
     const clearUploadError = () => {
         clearErrors();
@@ -366,11 +371,9 @@ const LibraryFrame = ({
         let cancelled = false;
         const apply = (docs: Array<{ owner_id: string; archived_at: string | null }>) => {
             if (!cancelled) {
-                refreshCap(docs);
+                applyLoadedCap(docs);
             }
         };
-        // The answer that brought these entitlements usually just landed:
-        // count from it rather than ask for the whole library again.
         const known = recentLibraryBootstrap(userId);
         if (known) {
             apply(known.documents);
@@ -391,8 +394,6 @@ const LibraryFrame = ({
         return () => {
             cancelled = true;
         };
-        // refreshCap reads the latest entitlements/userId from this effect's closure.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [userId, entitlements]);
 
     /**
