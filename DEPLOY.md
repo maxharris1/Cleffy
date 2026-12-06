@@ -1670,6 +1670,35 @@ payload) is flagged by the security advisor on both projects. It needs a paid
 plan; when it is on, a breached password is refused with
 `weak_password`/`reasons: ["pwned"]`, which `mapAuthError` already words.
 
+## 8a. Google and Azure sign-in — off until Max turns them on
+
+Enabling each provider and pasting its client ID and secret is Max's dashboard
+step, in each project: Authentication → Sign In / Providers. Secrets never go in
+the repo or in `config.toml`.
+
+The redirect URI to paste into the Google Cloud console and the Azure app
+registration is the project's GoTrue callback:
+
+| Site | Supabase project | OAuth callback URL |
+| --- | --- | --- |
+| cleffy.io | `jibgwgosihadbjgxdsfe` | `https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback` |
+| dev.cleffy.io | `qdbnlrgylelelvwbkvnm` | `https://qdbnlrgylelelvwbkvnm.supabase.co/auth/v1/callback` |
+
+Each project must also allow the app pages a provider sign-in returns to:
+`/auth/callback` and `/account?reauth=delete`. The app builds both from the
+browser's origin, and production's browser is on www (§3c), so production needs
+`https://www.cleffy.io/auth/callback` and
+`https://www.cleffy.io/account?reauth=delete`. `https://cleffy.io/**` does not
+match either: a wildcard covers only its own hostname. Max must check that
+production's redirect list allows both www URLs, for example with
+`https://www.cleffy.io/**`, before turning a provider on. Without them GoTrue
+falls back to the Site URL and the user lands with no dialog to finish in. Dev
+gets its URLs from `[remotes.dev.auth]` in `supabase/config.toml`.
+
+Once a provider is on, delete-account accepts a sign-in made in the last 5
+minutes as re-auth for an account whose only identities are Google or
+Microsoft (Azure). An account with an email identity still needs its password.
+
 ## 9. Student sign-in limiter — migration BEFORE the functions
 
 `student-login` now limits attempts per username

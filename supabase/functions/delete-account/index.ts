@@ -11,7 +11,7 @@ import {
     type StripePort,
 } from '../_shared/accountDeletion.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
-import { checkDeletionReauth, reauthMethodFor } from '../_shared/deletionReauth.ts';
+import { amrFromAccessToken, checkDeletionReauth, reauthMethodFor } from '../_shared/deletionReauth.ts';
 import { logError } from '../_shared/errorReporting.ts';
 import { checkRateLimit, serviceClient } from '../_shared/rateLimit.ts';
 import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedJson } from '../_shared/readCappedJson.ts';
@@ -28,7 +28,8 @@ import { expireOpenCheckoutSessions, servedModes, stripeClient } from '../_share
  *  * the body must carry `confirm: "DELETE"`, the word the user typed, so no
  *    other client code path can reach this by accident;
  *  * the body must carry the account's current password, verified against
- *    GoTrue, when _shared/deletionReauth.ts asks for one.
+ *    GoTrue, when _shared/deletionReauth.ts asks for one; an account that signs
+ *    in only with Google or Azure must instead have signed in within 5 minutes.
  *
  * A retry after success is answered 200 `already_deleted`: the JWT still
  * verifies until it expires, and GoTrue then says the user no longer exists,
@@ -419,11 +420,18 @@ Deno.serve(async (req) => {
         userId: user.id,
         isAnonymous: user.is_anonymous === true,
         userType: user.app_metadata?.user_type === 'student' ? ('student' as const) : null,
+        identityProviders: (user.identities ?? []).map((identity) => identity.provider),
     };
 
     let verifier = null as SupabaseClient | null;
     const reauth = await checkDeletionReauth(
-        { userId: user.id, email: user.email ?? null, method: reauthMethodFor(caller) },
+        {
+            userId: user.id,
+            email: user.email ?? null,
+            method: reauthMethodFor(caller),
+            amr: amrFromAccessToken(authHeader.slice('Bearer '.length)),
+            nowSec: Math.floor(Date.now() / 1000),
+        },
         body,
         {
             verifyPassword: async (email, password) => {
