@@ -17,6 +17,7 @@ jobs:
         outputs:
             test_mode: ${{ steps.select.outputs.test_mode }}
             run_db: ${{ steps.select.outputs.run_db }}
+            run_ui_chrome: ${{ steps.select.outputs.run_ui_chrome }}
             run_stack: ${{ steps.select.outputs.run_stack }}
             run_omr: ${{ steps.select.outputs.run_omr }}
             run_deno: ${{ steps.select.outputs.run_deno }}
@@ -37,6 +38,7 @@ jobs:
                       echo "Full suite run (event=$EVENT_NAME base_ref=$BASE_REF)"
                       echo "test_mode=all" >> "$GITHUB_OUTPUT"
                       echo "run_db=true" >> "$GITHUB_OUTPUT"
+                      echo "run_ui_chrome=true" >> "$GITHUB_OUTPUT"
                       echo "run_stack=true" >> "$GITHUB_OUTPUT"
                       echo "run_omr=true" >> "$GITHUB_OUTPUT"
                       echo "run_deno=true" >> "$GITHUB_OUTPUT"
@@ -47,6 +49,7 @@ jobs:
                       echo "git diff failed; falling back to full suite"
                       echo "test_mode=all" >> "$GITHUB_OUTPUT"
                       echo "run_db=true" >> "$GITHUB_OUTPUT"
+                      echo "run_ui_chrome=true" >> "$GITHUB_OUTPUT"
                       echo "run_stack=true" >> "$GITHUB_OUTPUT"
                       echo "run_omr=true" >> "$GITHUB_OUTPUT"
                       echo "run_deno=true" >> "$GITHUB_OUTPUT"
@@ -64,7 +67,12 @@ jobs:
                   else
                       echo "run_db=false" >> "$GITHUB_OUTPUT"
                   fi
-                  if has '^(supabase/|tests/(ui|billing|storage|auth|analytics|student|qa)/|src/features/(billing|auth|student|viewer|toolbar|account)|src/components/|scripts/ci/reserve-supabase-ports|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
+                  if has '^(tests/ui/|src/features/(viewer|toolbar|account|library|roster)|src/components/|src/styles/|src/ui/|index\.html|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
+                      echo "run_ui_chrome=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "run_ui_chrome=false" >> "$GITHUB_OUTPUT"
+                  fi
+                  if has '^(supabase/|tests/(billing|storage|auth|analytics|student|qa)/|src/features/(billing|auth|student|account)|src/lib/supabase|src/services/|scripts/ci/reserve-supabase-ports|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
                       echo "run_stack=true" >> "$GITHUB_OUTPUT"
                   else
                       echo "run_stack=false" >> "$GITHUB_OUTPUT"
@@ -258,6 +266,35 @@ jobs:
                   # block each other until the job times out (PR #140).
                   bash scripts/ci/sql-proofs.sh "$DB_URL" 1 tests/sql/*.sql supabase/sql-tests/sharing_access_control.sql
 
+    # Pure Chromium UI layout checks (no Supabase Docker stack needed).
+    # Runs in ~1-1.5m on viewer/toolbar/component PRs without booting Postgres.
+    ui-chrome-tests:
+        needs: plan
+        if: needs.plan.outputs.run_ui_chrome == 'true'
+        runs-on: ubuntu-latest
+        timeout-minutes: 8
+        env:
+            CLEFFY_UI_CHROMIUM: /usr/bin/google-chrome
+        steps:
+            - uses: actions/checkout@v4
+            - *setup-node
+            - *restore-node-modules
+            - *npm-ci
+            - *save-pristine-node-modules
+            - name: The runner's Chrome is installed
+              run: |
+                  "$CLEFFY_UI_CHROMIUM" --version || { echo "::error::${CLEFFY_UI_CHROMIUM} is missing or does not run; this job uses the runner's Chrome and never downloads one"; exit 1; }
+            - name: UI layout tests in Chromium
+              run: >-
+                  npx vitest run
+                  tests/ui/toolbarFirstTouch.test.ts
+                  tests/ui/toolbarLayout.test.ts
+                  tests/ui/viewerHeaderPresenceLayout.test.ts
+                  tests/ui/viewerHeaderPhoneLayout.test.ts
+                  tests/ui/accountMenuLayout.test.ts
+                  tests/ui/copyKindCardsForcedColors.test.ts
+                  tests/ui/libraryStudentCopiesPhone.test.ts
+
     stack-tests:
         needs: plan
         if: needs.plan.outputs.run_stack == 'true'
@@ -281,16 +318,6 @@ jobs:
             - name: The runner's Chrome is installed
               run: |
                   "$CLEFFY_UI_CHROMIUM" --version || { echo "::error::${CLEFFY_UI_CHROMIUM} is missing or does not run; this job uses the runner's Chrome and never downloads one"; exit 1; }
-            - name: First touch and layout of the Toolbar in Chromium (toolbarFirstTouch.test.ts, toolbarLayout.test.ts)
-              run: npx vitest run tests/ui/toolbarFirstTouch.test.ts tests/ui/toolbarLayout.test.ts
-            - name: The viewer header with an ensemble, and on a phone, in Chromium (viewerHeaderPresenceLayout.test.ts, viewerHeaderPhoneLayout.test.ts)
-              run: npx vitest run tests/ui/viewerHeaderPresenceLayout.test.ts tests/ui/viewerHeaderPhoneLayout.test.ts
-            - name: The account menu's legal links in Chromium (accountMenuLayout.test.ts)
-              run: npx vitest run tests/ui/accountMenuLayout.test.ts
-            - name: The Assign dialog's copy-kind cards in forced colors, in Chromium (copyKindCardsForcedColors.test.ts)
-              run: npx vitest run tests/ui/copyKindCardsForcedColors.test.ts
-            - name: The Library's student copies head and picker on a phone, in Chromium (libraryStudentCopiesPhone.test.ts)
-              run: npx vitest run tests/ui/libraryStudentCopiesPhone.test.ts
             - name: Cancel-link store test (billingCancelStore.ts against the local stack)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|SERVICE_ROLE_KEY)=')"
@@ -518,7 +545,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 2
         if: always()
-        needs: [plan, fast-checks, test, db-proofs, stack-tests, omr-service, supabase-drift, edge-functions-deno]
+        needs: [plan, fast-checks, test, db-proofs, ui-chrome-tests, stack-tests, omr-service, supabase-drift, edge-functions-deno]
         steps:
             - name: Every executed job succeeded and required baseline jobs ran
               env:
