@@ -24,7 +24,7 @@ export type InsetSettleState =
     | { phase: 'uninitialized' }
     | ({ phase: 'settled' } & Baseline)
     | ({
-          phase: 'transition';
+          phase: 'settling';
           movedDuring: EdgeSnapshot | null;
           fromDormant: boolean;
           retriesLeft: number;
@@ -33,7 +33,7 @@ export type InsetSettleState =
 
 export type InsetFrameAction = { action: 'none' } | { action: 'retry' } | ({ action: 'pin' } & Baseline);
 
-type TransitionState = Extract<InsetSettleState, { phase: 'transition' }>;
+type SettlingState = Extract<InsetSettleState, { phase: 'settling' }>;
 
 const near = (a: number, b: number) => Math.abs(a - b) <= SAME_PX;
 
@@ -79,11 +79,11 @@ export const onInsetSignal = (state: InsetSettleState): InsetSettleState => {
         case 'uninitialized':
         case 'settled':
             return state;
-        case 'transition':
+        case 'settling':
             return { ...state, retriesLeft: MAX_RETRY_FRAMES };
         case 'dormant':
             return {
-                phase: 'transition',
+                phase: 'settling',
                 baseline: state.baseline,
                 baselineObscuredBottom: state.baselineObscuredBottom,
                 movedDuring: state.movedDuring,
@@ -102,7 +102,7 @@ export const onInsetViewChanged = (state: InsetSettleState, live: EdgeSnapshot):
         return { phase: 'settled', baseline, baselineObscuredBottom };
     }
     return {
-        phase: 'transition',
+        phase: 'settling',
         baseline,
         baselineObscuredBottom,
         movedDuring: live,
@@ -113,8 +113,8 @@ export const onInsetViewChanged = (state: InsetSettleState, live: EdgeSnapshot):
 
 const NONE: InsetFrameAction = { action: 'none' };
 
-const onTransitionFrame = (
-    state: TransitionState,
+const onSettlingFrame = (
+    state: SettlingState,
     live: EdgeSnapshot,
     reported: ReportedEdges,
     currentObscuredBottom: number,
@@ -158,9 +158,9 @@ export const onInsetFrame = (
             if (sameEdges(state.baseline, live)) {
                 return { state, result: NONE };
             }
-            return onTransitionFrame(
+            return onSettlingFrame(
                 {
-                    phase: 'transition',
+                    phase: 'settling',
                     baseline: state.baseline,
                     baselineObscuredBottom: state.baselineObscuredBottom,
                     movedDuring: null,
@@ -173,7 +173,7 @@ export const onInsetFrame = (
             );
         case 'dormant':
             return { state, result: NONE };
-        case 'transition':
-            return onTransitionFrame(state, live, reported, currentObscuredBottom);
+        case 'settling':
+            return onSettlingFrame(state, live, reported, currentObscuredBottom);
     }
 };

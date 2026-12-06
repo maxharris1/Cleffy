@@ -52,7 +52,7 @@ describe('insetSettle', () => {
         const grow = frame(state, at(8), { ...synced(at(8)), toolbarBottom: 74 });
         expect(grow.result).toEqual({ action: 'retry' });
         state = onInsetViewChanged(grow.state, at(8));
-        expect(state).toMatchObject({ phase: 'transition', movedDuring: at(8) });
+        expect(state).toMatchObject({ phase: 'settling', movedDuring: at(8) });
 
         const revert = frame(state, at(0), { ...synced(at(8)), toolbarBottom: 74 });
         expect(revert).toEqual({ state: settledAt(at(0)), result: { action: 'none' } });
@@ -127,7 +127,7 @@ describe('insetSettle retry budget', () => {
         expect(idle).toEqual({ state: second.state, result: { action: 'none' } });
     });
 
-    it('resets the budget on a signal, in transition or dormant', () => {
+    it('resets the budget on a signal, while settling or dormant', () => {
         const spent = frame(settledAt(at(0)), at(34), stale).state;
         expect(frame(onInsetSignal(spent), at(34), stale).result).toEqual({ action: 'retry' });
 
