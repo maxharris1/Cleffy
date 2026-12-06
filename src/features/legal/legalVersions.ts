@@ -26,29 +26,29 @@ export const LEGAL_DOCUMENT_IDS = ['privacy', 'children', 'terms', 'refunds', 'c
 export type LegalDocumentId = (typeof LEGAL_DOCUMENT_IDS)[number];
 
 const BASE_LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = {
-    privacy: '2026-10-20',
-    children: '2026-11-12',
-    terms: '2026-10-20',
+    privacy: '2026-12-03',
+    children: '2026-12-03',
+    terms: '2026-12-03',
     refunds: '2026-10-20',
     copyright: '2026-10-20',
 };
 
 const BASE_LEGAL_LAST_UPDATED: Readonly<Record<LegalDocumentId, string>> = {
-    privacy: '20 October 2026',
-    children: '12 November 2026',
-    terms: '20 October 2026',
+    privacy: '3 December 2026',
+    children: '3 December 2026',
+    terms: '3 December 2026',
     refunds: '20 October 2026',
     copyright: '20 October 2026',
 };
 
 export const SHARE_V2_LEGAL_VERSIONS = {
-    privacy: '2026-11-14',
-    children: '2026-11-14',
+    privacy: '2026-12-03',
+    children: '2026-12-03',
 } as const satisfies Partial<Record<LegalDocumentId, string>>;
 
 const SHARE_V2_LEGAL_LAST_UPDATED = {
-    privacy: '14 November 2026',
-    children: '14 November 2026',
+    privacy: '3 December 2026',
+    children: '3 December 2026',
 } as const satisfies Record<keyof typeof SHARE_V2_LEGAL_VERSIONS, string>;
 
 export const LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = features.shareV2

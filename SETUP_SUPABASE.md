@@ -741,9 +741,11 @@ Vercel auto-detects Vite (`npm run build`, output `dist/`).
    redirecting to it). The domain is already registered on Vercel, so it
    attaches without DNS work.
 4. Back in Supabase [Auth → URL Configuration](https://supabase.com/dashboard/project/jibgwgosihadbjgxdsfe/auth/url-configuration):
-   set the Site URL to `https://cleffy.io` and add `https://cleffy.io`,
-   `https://cleffy.io/auth/callback` and `https://cleffy.io/update-password`
-   to the redirect list (keep the localhost entries for dev).
+   set the Site URL to `https://cleffy.io` and add `https://www.cleffy.io/**`
+   and `https://cleffy.io/**` to the redirect list (keep the localhost entries
+   for dev). `https://cleffy.io` redirects to www, so the app builds its
+   returns such as `https://www.cleffy.io/auth/callback` from the www origin,
+   and a wildcard covers only its own hostname.
 5. When setting the Edge secrets in §6b, use `APP_URL=https://cleffy.io` so
    Checkout and the Customer Portal return to production.
 

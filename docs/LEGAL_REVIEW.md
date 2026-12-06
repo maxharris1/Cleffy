@@ -17,7 +17,10 @@ of Anthropic while `VITE_FEATURE_SMART_IMPORT` is off.
 **October 2026 launch decisions (Max), now in the text:** operator Cleffy LLC,
 a New York LLC (being formed), 245 East 37th Street, Apt 3E, New York, NY
 10016; legal@ / privacy@ / support@cleffy.io; hosting region United States (AWS
-us-west-2, Oregon); ages 13+, up to 16 where a country requires; retention
+us-west-2, Oregon); ages 13+, up to 16 where a country requires (updated December
+2026: 16+ clickwrap confirmation for self-registration, per-country 13–16
+teacher attestation retained for teacher-provisioned students, see §9 and §23);
+retention
 (archived students 12 months, guests 90 days, support mail 24 months, district
 data 30 days after contract end, with a 14-day export notice to the owner, and
 never for a contract with no end date); a full refund within 14 days of first purchase
@@ -143,14 +146,33 @@ renewal reminders for annual plans (Stripe can send these — enable if required
   where they live"; there is **no age gate** in sign-up. Decide the threshold
   (13 under COPPA; 13–16 under GDPR Art. 8 depending on country) and whether the
   sign-up form needs an age confirmation.
-- **Share v2 (`VITE_FEATURE_SHARE_V2`, off in production).** The age screen
-  applies to account creation only: self sign-up, invite acceptance and guest
-  upgrade. Link viewers and link guests do not see it. Max accepted the risk on
-  2026-11-13 on condition the documents are transparent (D8). **Counsel
-  question (D11, risk R7):** an under-13 can become a link guest and type a
-  name. Do the internal-operations exception and a "general audience with an
-  optional nickname" reading hold? Mitigations: the name is optional and the
-  notice suggests a first name or nickname; no email, contact, profile or
+- **December 2026 update (#382 / #385–#389):** Cleffy replaced the former
+  country-and-birthday age screen with a 16+ clickwrap confirmation line
+  (`AgreementNote` `attest16` variant) on self sign-up (`/register`),
+  non-Share-v2 `/join`, invite acceptance, and guest email upgrade
+  (`UpgradeBanner` / `guest-email-confirm`). A new confirmation stores
+  `user_metadata.age_gate = { method: "attest_16", at, v: 1 }`; no country or
+  birth date is collected at self-registration today. Accounts and guests that
+  passed the former screen keep their legacy gate,
+  `{ country, min_age, source: "self", v: 1 }`: it is not rewritten, the
+  server still accepts it, and a guest upgrade keeps it and asks nothing. The
+  Privacy Policy lists that retained country and minimum age separately from
+  the 16+ confirmation. Initial account
+  creation through OAuth (`google`, `azure`) is exempt from the server check
+  (`public.age_gate_problem_on_create`, `20261202120000_signup_attest_16.sql`).
+  Teacher-provisioned students (`student-provision`) remain per-country 13–16
+  with teacher attestation. **Counsel review needed:** this 16+ clickwrap
+  confirmation line (together with the OAuth exemption) is a weaker screen than
+  the former screen and must be reviewed alongside R7 below; nothing here is a
+  claim of compliance.
+- **Share v2 (`VITE_FEATURE_SHARE_V2`, off in production).** The 16+
+  confirmation line applies to account creation only: self sign-up, invite
+  acceptance and guest upgrade. Link viewers and link guests do not see it. Max
+  accepted the risk on 2026-11-13 on condition the documents are transparent
+  (D8). **Counsel question (D11, risk R7):** an under-13 can become a link guest
+  and type a name. Do the internal-operations exception and a "general audience
+  with an optional nickname" reading hold? Mitigations: the name is optional and
+  the notice suggests a first name or nickname; no email, contact, profile or
   tracking; owner-chosen idle deletion (7–90 days, default 30); parental
   deletion by email; a plain notice.
 
@@ -329,9 +351,21 @@ below make that claim.
 
 What changed in the product copy:
 
-- The age-screen refusal (`AgeScreen.tsx`) points the person to their teacher
-  ("ask them to show your score on their screen"). It names no age, number or
-  year.
+- **December 2026 update (#382 / #385–#389):** Self sign-up (`/register`),
+  non-Share-v2 `/join`, invite acceptance, and guest upgrade (`UpgradeBanner` /
+  `guest-email-confirm`) use the 16+ confirmation line (`AgreementNote`
+  `attest16` variant). A new confirmation stores
+  `{ method: "attest_16", at, v: 1 }` with no country or birth date. A legacy
+  gate from the former screen, `{ country, min_age, source: "self", v: 1 }`,
+  stays on the account or guest as it is; a guest upgrade keeps it and asks
+  nothing. The Privacy Policy discloses that retained country and minimum age
+  for every account and guest that passed the former screen, whenever it was
+  created, so sign-ups made before the 16+ line reaches production are
+  covered. Browsers that were refused by the former screen may still hold the old
+  `cleffy.ageCheck.refusedAt` marker (see `docs/CHILDREN_DATA_RETENTION.md`).
+  OAuth (`google`, `azure`) initial account creation is
+  exempt (`public.age_gate_problem_on_create`). Flagged for counsel alongside
+  R7: this clickwrap line is a weaker screen than the former screen.
 - Teachers see, under the age attestation and on an empty roster, that a
   student under the minimum age can't have an account but can be taught on the
   teacher's own screen.
@@ -342,21 +376,23 @@ What changed in the product copy:
       viewer, nothing on the device. Vercel (about 1 h) and Supabase (about 7
       days) log the IP. Others see "Anonymous <animal>"; the owner sees a count.
     - **Editing by link:** optional name (the notice suggests a first name or
-      nickname), no age screen. The guest profile is deleted after the
+      nickname), no 16+ confirmation. The guest profile is deleted after the
       owner-chosen idle window (7–90 days, default 30); markings stay.
     - **Invites:** email and invitation kept until accepted or expired (14 days),
-      deleted 30 days later. Accepting creates an account, with the age screen.
+      deleted 30 days later. Accepting creates an account, with the 16+
+      confirmation line.
     - Link expiry is the owner's choice (1 hour to 1 year, default 7 days, or
       never); revoked or expired links are deleted 30 days later.
-- Risk R7: dropping the age screen from link guests means an under-13 can be
-  one. See §9 for the mitigations and the counsel question (D11).
+- Risk R7: dropping the 16+ confirmation for link guests means an under-13 can
+  be one, and the 16+ clickwrap line is a weaker screen for self-registration
+  and guest upgrade. See §9 for the mitigations and the counsel question (D11).
 
 New placeholders for counsel:
 
 - Children's Privacy Notice: "DRAFT — awaiting legal review. Not in effect."
 - Children's Privacy Notice: "Phone number — Max to supply".
 - Children's Privacy Notice, "Opening a shared score by link" (only shown with
-  Share v2 on): "Counsel: link guests skip the age check. Confirm the
+  Share v2 on): "Counsel: link guests skip the 16+ confirmation. Confirm the
   internal-operations exception and a general-audience reading with an
   optional nickname hold."
 - Children's Privacy Notice: "Counsel to confirm the internal-operations basis
@@ -373,13 +409,14 @@ Internal drafts for counsel (not published):
 - `docs/INFORMATION_SECURITY_PROGRAM.md` — written security program, in the
   shape of 16 CFR 312.8(b).
 
-Versions: the Children's Privacy Notice is `2026-11-12-draft`. The Privacy
-Policy and Terms text changed but their versions were left at
-`2026-10-20-draft` on purpose; Max decides when to bump them.
+Versions (`LEGAL_DOCUMENTS_ARE_DRAFTS = false`, unsuffixed stamps): the Privacy
+Policy, Children's Privacy Notice, and Terms of Service are `2026-12-03` (`3
+December 2026`), and the Refund Policy and Copyright and Content Policy stay
+`2026-10-20` (`20 October 2026`).
 
 Share v2 versions (D12): a build with `VITE_FEATURE_SHARE_V2` on shows the
-Privacy Policy and the Children's Privacy Notice as `2026-11-14-draft`
-(`SHARE_V2_LEGAL_VERSIONS` in `legalVersions.ts`, mirrored in
-`supabase/functions/_shared/legalVersions.ts`). Nothing asks anyone to agree
-again. The server records only the Terms and Refund Policy versions, which the
-flag does not change.
+Privacy Policy and the Children's Privacy Notice as `2026-12-03` (`3 December
+2026`) (`SHARE_V2_LEGAL_VERSIONS` in `src/features/legal/legalVersions.ts`,
+mirrored in `supabase/functions/_shared/legalVersions.ts`). Nothing asks anyone
+to agree again. The server records only the Terms and Refund Policy versions,
+which the flag does not change.
