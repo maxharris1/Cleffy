@@ -1,5 +1,5 @@
 import type { Session } from '@supabase/supabase-js';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 
 import {
@@ -24,6 +24,7 @@ import {
     type FreshOAuthProvider,
     amrFromAccessToken,
     freshOAuthSignIn,
+    issuedAtFromAccessToken,
 } from '../../../supabase/functions/_shared/deletionReauth';
 
 /** What deletion does, in the order delete-account does it. Kept in step with the privacy policy's #deleting. */
@@ -57,14 +58,18 @@ const ResetPasswordHint = () => (
 
 type Stage = 'closed' | 'confirmWithProvider' | 'typeDelete';
 
+const serverNowAtLeast = (accessToken: string) =>
+    Math.max(Date.now() / 1000, issuedAtFromAccessToken(accessToken) ?? -Infinity);
+
 const stageOnOpen = (session: Session, method: SignInMethod): Stage =>
-    method.kind === 'oauth' && !freshOAuthSignIn(amrFromAccessToken(session.access_token), Date.now() / 1000)
+    method.kind === 'oauth' &&
+    !freshOAuthSignIn(amrFromAccessToken(session.access_token), serverNowAtLeast(session.access_token))
         ? 'confirmWithProvider'
         : 'typeDelete';
 
 interface DeleteAccountSectionProps {
     session: Session;
-    openOnMount?: boolean;
+    backFromDeletionReauth?: boolean;
     /** Called once the account is deleted and local data cleared. Tests replace the navigation. */
     onDeleted?: () => void;
 }
@@ -81,16 +86,27 @@ interface DeleteAccountSectionProps {
  */
 export const DeleteAccountSection = ({
     session,
-    openOnMount = false,
+    backFromDeletionReauth = false,
     onDeleted = leaveForDeletedPage,
 }: DeleteAccountSectionProps) => {
     const method = signInMethodOf(session.user);
-    const [stage, setStage] = useState<Stage>(() => (openOnMount ? stageOnOpen(session, method) : 'closed'));
+    const [stage, setStage] = useState<Stage>(backFromDeletionReauth ? 'typeDelete' : 'closed');
     const [typed, setTyped] = useState('');
     const [password, setPassword] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [errorCode, setErrorCode] = useState<string | null>(null);
+
+    // Back from the provider's page, the browser may restore this one as it was left: mid-handoff.
+    useEffect(() => {
+        const onPageShow = (event: PageTransitionEvent) => {
+            if (event.persisted) {
+                setBusy(false);
+            }
+        };
+        window.addEventListener('pageshow', onPageShow);
+        return () => window.removeEventListener('pageshow', onPageShow);
+    }, []);
 
     // delete-account refuses a provisioned student: their teacher created, pays
     // for and controls the account. Say so instead of offering a button that fails.

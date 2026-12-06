@@ -648,7 +648,7 @@ export const AccountPage = () => {
                     </div>
                 </AccountSection>
 
-                <DeleteAccountSection session={session} openOnMount={backFromDeletionReauth} />
+                <DeleteAccountSection session={session} backFromDeletionReauth={backFromDeletionReauth} />
 
                 <div className="border-t border-hairline pt-8 pb-4">
                     <LegalLinks withContact />

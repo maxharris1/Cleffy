@@ -1,5 +1,5 @@
 import type { Session, UserIdentity } from '@supabase/supabase-js';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router';
@@ -29,17 +29,21 @@ const sessionFor = (appMetadata: Record<string, unknown> = {}): Session =>
 
 const base64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
-const accessTokenSignedInAgo = (ageSec: number) =>
+const accessTokenSignedInAgo = (ageSec: number, serverNowSec = Math.floor(Date.now() / 1000)) =>
     [
         base64url({ alg: 'HS256', typ: 'JWT' }),
-        base64url({ sub: 'teacher-1', amr: [{ method: 'oauth', timestamp: Math.floor(Date.now() / 1000) - ageSec }] }),
+        base64url({
+            sub: 'teacher-1',
+            iat: serverNowSec,
+            amr: [{ method: 'oauth', timestamp: serverNowSec - ageSec }],
+        }),
         'signature',
     ].join('.');
 
 const FRESH = 30;
 const STALE = 3600;
 
-const oauthOnlySession = (provider: 'google' | 'azure', signedInAgoSec: number): Session => {
+const oauthOnlySession = (provider: 'google' | 'azure', signedInAgoSec: number, serverNowSec?: number): Session => {
     const session = sessionFor();
     const identity: UserIdentity = {
         id: `${provider}-identity`,
@@ -49,12 +53,20 @@ const oauthOnlySession = (provider: 'google' | 'azure', signedInAgoSec: number):
     };
     return {
         ...session,
-        access_token: accessTokenSignedInAgo(signedInAgoSec),
+        access_token: accessTokenSignedInAgo(signedInAgoSec, serverNowSec),
         user: { ...session.user, identities: [identity] },
     };
 };
 
-const googleOnlySession = (signedInAgoSec = FRESH) => oauthOnlySession('google', signedInAgoSec);
+const googleOnlySession = (signedInAgoSec = FRESH, serverNowSec?: number) =>
+    oauthOnlySession('google', signedInAgoSec, serverNowSec);
+
+const withDeviceClockOffBy = (offsetSec: number) => {
+    const serverNowSec = Math.floor(Date.now() / 1000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime((serverNowSec + offsetSec) * 1000);
+    return serverNowSec;
+};
 
 /** The dialog links to /forgot-password, so it renders inside a router as on the Account page. */
 const renderSection = (ui: ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
@@ -74,7 +86,10 @@ describe('DeleteAccountSection', () => {
         startDeletionReauth.mockReset().mockResolvedValue(undefined);
     });
 
-    afterEach(cleanup);
+    afterEach(() => {
+        cleanup();
+        vi.useRealTimers();
+    });
 
     it('lists the consequences before anything can be deleted', async () => {
         renderSection(<DeleteAccountSection session={sessionFor()} onDeleted={vi.fn()} />);
@@ -270,7 +285,9 @@ describe('DeleteAccountSection', () => {
 
     it('opens by itself on return from the provider and deletes once DELETE is typed, sending no password', async () => {
         const onDeleted = vi.fn();
-        renderSection(<DeleteAccountSection session={googleOnlySession(FRESH)} openOnMount onDeleted={onDeleted} />);
+        renderSection(
+            <DeleteAccountSection session={googleOnlySession(FRESH)} backFromDeletionReauth onDeleted={onDeleted} />,
+        );
         const user = userEvent.setup();
         await screen.findByRole('dialog', { name: 'Delete your account?' });
 
@@ -280,6 +297,77 @@ describe('DeleteAccountSection', () => {
         await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
         expect(requestAccountDeletion).toHaveBeenCalledExactlyOnceWith(undefined);
         expect(startDeletionReauth).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['behind', -60],
+        ['ahead of', 600],
+    ])(
+        'lets a fresh provider sign-in finish on return while the device clock is %s the server',
+        async (_, offsetSec) => {
+            const serverNowSec = withDeviceClockOffBy(offsetSec);
+            const onDeleted = vi.fn();
+            renderSection(
+                <DeleteAccountSection
+                    session={googleOnlySession(FRESH, serverNowSec)}
+                    backFromDeletionReauth
+                    onDeleted={onDeleted}
+                />,
+            );
+            const user = userEvent.setup();
+            await screen.findByRole('dialog', { name: 'Delete your account?' });
+
+            expect(screen.queryByRole('button', { name: 'Confirm with Google' })).not.toBeInTheDocument();
+            await user.type(screen.getByLabelText('Type DELETE to confirm'), 'DELETE');
+            await user.click(screen.getByRole('button', { name: 'Delete my account' }));
+
+            await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+            expect(requestAccountDeletion).toHaveBeenCalledExactlyOnceWith(undefined);
+        },
+    );
+
+    it('still asks for the typed DELETE, not the provider, when reopened with the device clock behind', async () => {
+        const serverNowSec = withDeviceClockOffBy(-60);
+        renderSection(<DeleteAccountSection session={googleOnlySession(FRESH, serverNowSec)} onDeleted={vi.fn()} />);
+        await openDialog();
+
+        expect(screen.getByLabelText('Type DELETE to confirm')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Confirm with Google' })).not.toBeInTheDocument();
+    });
+
+    it('lets the person keep their account or retry after coming Back from the provider', async () => {
+        renderSection(<DeleteAccountSection session={googleOnlySession(STALE)} onDeleted={vi.fn()} />);
+        const user = await openDialog();
+        await user.click(screen.getByRole('button', { name: 'Confirm with Google' }));
+        await waitFor(() => expect(startDeletionReauth).toHaveBeenCalledTimes(1));
+        expect(screen.getByRole('button', { name: 'Confirm with Google' })).toBeDisabled();
+
+        act(() => {
+            fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+
+        expect(screen.getByRole('button', { name: 'Keep my account' })).toBeEnabled();
+        await user.click(screen.getByRole('button', { name: 'Confirm with Google' }));
+        expect(startDeletionReauth).toHaveBeenCalledTimes(2);
+        act(() => {
+            fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+        await user.click(screen.getByRole('button', { name: 'Keep my account' }));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('dismisses with Escape after coming Back from the provider', async () => {
+        renderSection(<DeleteAccountSection session={googleOnlySession(STALE)} onDeleted={vi.fn()} />);
+        const user = await openDialog();
+        await user.click(screen.getByRole('button', { name: 'Confirm with Google' }));
+        await waitFor(() => expect(startDeletionReauth).toHaveBeenCalledTimes(1));
+
+        act(() => {
+            fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+        await user.keyboard('{Escape}');
+
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
     it('closes without deleting when the person keeps their account', async () => {
