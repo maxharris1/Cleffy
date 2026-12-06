@@ -267,6 +267,7 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
     return (
         <div
             ref={overlayRef}
+            data-toolbar
             data-ui-overlay
             className="pointer-events-none absolute bottom-[calc(0.75rem+var(--safe-bottom))] left-[max(0.5rem,var(--safe-left))] right-[max(0.5rem,var(--safe-right))] z-20 flex justify-center sm:inset-x-0 sm:bottom-auto sm:top-3"
         >
