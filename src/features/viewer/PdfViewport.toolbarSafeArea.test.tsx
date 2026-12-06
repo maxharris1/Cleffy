@@ -62,4 +62,15 @@ describe('PdfViewport bottom safe area under a bottom toolbar', () => {
             expect(scrollY()).toBeCloseTo(expectedEnd, 1);
         },
     );
+
+    it('requests no frame while unmounting', async () => {
+        const mounted = render(<PdfViewport docId="doc-toolbar-unmount" />);
+        await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));
+        harness.flushFrames(30);
+        const requestFrame = vi.spyOn(globalThis, 'requestAnimationFrame');
+
+        mounted.unmount();
+
+        expect(requestFrame).not.toHaveBeenCalled();
+    });
 });

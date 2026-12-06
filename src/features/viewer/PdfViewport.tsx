@@ -572,8 +572,16 @@ export const PdfViewport = ({
         };
         step();
     }, [cancelInsetFrame, cancelSettleGlide, writeProgrammaticView]);
+    const insetFramesLiveRef = useRef(false);
+    useLayoutEffect(() => {
+        insetFramesLiveRef.current = true;
+        return () => {
+            insetFramesLiveRef.current = false;
+            cancelInsetFrame();
+        };
+    }, [cancelInsetFrame]);
     const scheduleInsetFrame = useCallback(() => {
-        if (insetFrameRef.current === null) {
+        if (insetFramesLiveRef.current && insetFrameRef.current === null) {
             insetFrameRef.current = requestAnimationFrame(runInsetFrame);
         }
     }, [runInsetFrame]);
@@ -593,9 +601,8 @@ export const PdfViewport = ({
         const unsubscribe = subscribeBottomDocks(signalInsetSettle);
         return () => {
             unsubscribe();
-            cancelInsetFrame();
         };
-    }, [signalInsetSettle, cancelInsetFrame]);
+    }, [signalInsetSettle]);
     useEffect(() => {
         const viewportChanged =
             viewportSizeRef.current.width !== viewportSize.width ||
