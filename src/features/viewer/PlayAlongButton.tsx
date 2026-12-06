@@ -19,7 +19,7 @@ export const PlayAlongButton = ({ open, analyzing, onToggle }: PlayAlongButtonPr
         className={buttonClassName(
             'inkGhost',
             'sm',
-            `relative aria-expanded:bg-paper/10 aria-expanded:text-paper ${INK_TEXT_ACTION}`,
+            `relative lg:max-xl:min-w-11 aria-expanded:bg-paper/10 aria-expanded:text-paper ${INK_TEXT_ACTION}`,
         )}
     >
         <MusicIcon size={16} />
