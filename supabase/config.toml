@@ -184,7 +184,12 @@ site_url = "http://localhost:5173"
 #  * /update-password — requestPasswordReset() in the same file, where a reset
 #    link lands. Without it the recovery session arrives on a page with no
 #    new-password form, and the reset cannot be completed at all.
-# Production needs neither line: its list carries `https://cleffy.io/**`, whose
+#  * /account?reauth=delete — where the delete dialog's Google or Microsoft
+#    re-auth lands (#383). Without it the user lands on the home page with no
+#    dialog to finish the deletion in. GoTrue matches each
+#    entry as a glob over the whole URL, so the literal `?` matches itself; the
+#    provider's code is appended after matching.
+# Production needs none of these lines: its list carries `https://cleffy.io/**`, whose
 # wildcard already covers both. This file does not configure production — see
 # the [remotes.dev] note at the foot of the file.
 additional_redirect_urls = [
@@ -196,6 +201,8 @@ additional_redirect_urls = [
   "http://localhost:4173/auth/callback",
   "http://localhost:5173/update-password",
   "http://localhost:4173/update-password",
+  "http://localhost:5173/account?reauth=delete",
+  "http://localhost:4173/account?reauth=delete",
 ]
 # How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
 jwt_expiry = 3600
@@ -666,6 +673,7 @@ additional_redirect_urls = [
   "https://dev.cleffy.io/student/welcome",
   "https://dev.cleffy.io/auth/callback",
   "https://dev.cleffy.io/update-password",
+  "https://dev.cleffy.io/account?reauth=delete",
   "http://localhost:5173",
 ]
 

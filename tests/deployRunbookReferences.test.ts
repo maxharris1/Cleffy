@@ -59,4 +59,22 @@ describe('removed runbook sections leave no dangling references', () => {
         expect(deploy).toContain('`charge.refunded`');
         expect(deploy).toContain('covers smoke-row cleanup');
     });
+
+    it('documents the Google and Azure callbacks and allows the delete re-auth redirect', () => {
+        const oauth = between(read('DEPLOY.md'), '## 8a.', '\n## 9.');
+        expect(oauth).toContain('https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback');
+        expect(oauth).toContain('https://qdbnlrgylelelvwbkvnm.supabase.co/auth/v1/callback');
+        expect(oauth).toContain('https://cleffy.io/**');
+        expect(oauth).toContain("Max's dashboard");
+        expect(oauth).not.toContain('secret = "');
+
+        const config = read('supabase/config.toml');
+        const devAt = config.indexOf('\n[remotes.dev]\n');
+        expect(devAt).toBeGreaterThan(-1);
+        const local = config.slice(0, devAt);
+        const dev = config.slice(devAt);
+        expect(local).toContain('"http://localhost:5173/account?reauth=delete"');
+        expect(local).toContain('"http://localhost:4173/account?reauth=delete"');
+        expect(dev).toContain('"https://dev.cleffy.io/account?reauth=delete"');
+    });
 });

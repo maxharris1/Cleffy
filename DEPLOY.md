@@ -1670,6 +1670,29 @@ payload) is flagged by the security advisor on both projects. It needs a paid
 plan; when it is on, a breached password is refused with
 `weak_password`/`reasons: ["pwned"]`, which `mapAuthError` already words.
 
+## 8a. Google and Azure sign-in — off until Max turns them on
+
+Enabling each provider and pasting its client ID and secret is Max's dashboard
+step, in each project: Authentication → Sign In / Providers. Secrets never go in
+the repo or in `config.toml`.
+
+The redirect URI to paste into the Google Cloud console and the Azure app
+registration is the project's GoTrue callback:
+
+| Site | Supabase project | OAuth callback URL |
+| --- | --- | --- |
+| cleffy.io | `jibgwgosihadbjgxdsfe` | `https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback` |
+| dev.cleffy.io | `qdbnlrgylelelvwbkvnm` | `https://qdbnlrgylelelvwbkvnm.supabase.co/auth/v1/callback` |
+
+Each project must also allow the app pages a provider sign-in returns to:
+`/auth/callback` and `/account?reauth=delete`. Production's redirect list has
+`https://cleffy.io/**`, which already covers both. Dev gets them from
+`[remotes.dev.auth]` in `supabase/config.toml`.
+
+Once a provider is on, delete-account accepts a sign-in made in the last 5
+minutes as re-auth for an account whose only identities are Google or
+Microsoft (Azure). An account with an email identity still needs its password.
+
 ## 9. Student sign-in limiter — migration BEFORE the functions
 
 `student-login` now limits attempts per username
