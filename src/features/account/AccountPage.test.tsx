@@ -1,7 +1,7 @@
 import type { UserIdentity } from '@supabase/supabase-js';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
+import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AccountPage } from '@/features/account/AccountPage';
@@ -147,14 +147,17 @@ const outletContext: LibraryOutletContext = {
 
 const ContextFrame = () => <Outlet context={outletContext} />;
 
-const renderAccount = () =>
+const LocationProbe = () => <output data-testid="location">{useLocation().search}</output>;
+
+const renderAccount = (entry = '/account') =>
     render(
-        <MemoryRouter initialEntries={['/account']}>
+        <MemoryRouter initialEntries={[entry]}>
             <Routes>
                 <Route element={<ContextFrame />}>
                     <Route path="/account" element={<AccountPage />} />
                 </Route>
             </Routes>
+            <LocationProbe />
         </MemoryRouter>,
     );
 
@@ -341,6 +344,21 @@ describe('AccountPage', () => {
         expect(
             screen.getByText(`You sign in with ${label}, so this account has no Cleffy password.`),
         ).toBeInTheDocument();
+    });
+
+    it('reopens the delete dialog on return from confirming with Google, and drops the marker from the address', async () => {
+        const amr = [{ method: 'oauth', timestamp: Math.floor(Date.now() / 1000) - 10 }];
+        const payload = Buffer.from(JSON.stringify({ sub: 'teacher-1', amr })).toString('base64url');
+        useSession.mockReturnValue({
+            session: { ...sessionSigningInWith('google'), access_token: `e30.${payload}.signature` },
+            loading: false,
+            lastEvent: null,
+        });
+        renderAccount('/account?reauth=delete');
+
+        const dialog = await screen.findByRole('dialog', { name: 'Delete your account?' });
+        expect(within(dialog).getByLabelText('Type DELETE to confirm')).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByTestId('location')).toBeEmptyDOMElement());
     });
 
     it('keeps the password form for an account with an email identity beside Google', async () => {

@@ -136,8 +136,9 @@ export const AccountPage = () => {
     const [pricingOpen, setPricingOpen] = useState(false);
     const [portalBusy, setPortalBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [params] = useSearchParams();
+    const [params, setParams] = useSearchParams();
     const checkout = params.get('checkout');
+    const [backFromDeletionReauth] = useState(() => params.get('reauth') === 'delete');
 
     // null means "untouched", so the field follows the session until the user
     // types — no effect racing the async session load to seed the input.
@@ -160,6 +161,20 @@ export const AccountPage = () => {
 
     const [signingOut, setSigningOut] = useState(false);
     const [signOutError, setSignOutError] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!backFromDeletionReauth) {
+            return;
+        }
+        setParams(
+            (prev) => {
+                const next = new URLSearchParams(prev);
+                next.delete('reauth');
+                return next;
+            },
+            { replace: true },
+        );
+    }, [backFromDeletionReauth, setParams]);
 
     useEffect(() => {
         void loadUsage()
@@ -633,7 +648,7 @@ export const AccountPage = () => {
                     </div>
                 </AccountSection>
 
-                <DeleteAccountSection session={session} />
+                <DeleteAccountSection session={session} openOnMount={backFromDeletionReauth} />
 
                 <div className="border-t border-hairline pt-8 pb-4">
                     <LegalLinks withContact />
