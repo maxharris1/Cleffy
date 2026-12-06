@@ -72,9 +72,10 @@ server and Vite before starting new ones, so Vite always gets the current
 
 ## Outside-service settings
 
-A lane reads these names from the machine's environment and passes them to the
-edge functions. `doctor.sh` fails, naming the setting, when one is unset. Both
-scripts read this block, so adding a name here needs no script change.
+`scripts/qa/required-settings.txt` lists the environment variables the lane
+passes to edge functions. `doctor.sh` reports the name of each missing variable
+and exits with a failure. Lanes that set `CLEFFY_QA_SETTINGS_DOC=docs/qa-lane.md`
+read the same names from this block.
 
 ```qa-lane-settings
 ANTHROPIC_API_KEY

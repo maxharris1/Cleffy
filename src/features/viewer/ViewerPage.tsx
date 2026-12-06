@@ -1,4 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+    lazy,
+    Suspense,
+    useCallback,
+    useEffect,
+    useEffectEvent,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/features/auth/session';
@@ -16,7 +26,7 @@ import {
     fetchMyRole,
     fetchSeatReadOnly,
     isCloudDocId,
-    loadDocumentBytes,
+    loadDocumentFile,
     loadDocumentOffline,
     loadDocumentSource,
     prefetchScoreUrl,
@@ -26,6 +36,7 @@ import { removeCachedLibraryDocument } from '@/features/library/libraryBootstrap
 import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis } from '@/features/playback/useScoreAnalysis';
 import { NotesPanel } from '@/features/notes/NotesPanel';
+import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
 import { ShareDialog } from '@/features/share/ShareDialog';
 import { EndedSignInInkPrompt } from '@/features/student/EndedSignInInkPrompt';
 import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/useEndedSignInInkPrompt';
@@ -46,6 +57,7 @@ import { LocalViewerFrame } from '@/features/viewer/LocalViewerFrame';
 import { ViewerNotice, ViewerNoticeRegion } from '@/features/viewer/ViewerNotice';
 import { SyncHeldNotice, SyncRejectedNotice } from '@/features/viewer/SyncRejectedNotice';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
+import { backLinkFor, useCopyStudent, useScoreCopies } from '@/features/viewer/useScoreCopies';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
 import { perfMark } from '@/lib/perf';
@@ -104,7 +116,7 @@ export const ViewerPage = () => {
  */
 interface ScoreStream extends StreamedPdfSource {
     doc: DocumentRow;
-    /** The role confirmed when the stream started, if any (see loadDocumentBytes' `role`). */
+    /** The role confirmed when the stream started, if any (see loadDocumentFile's `role`). */
     role: MemberRole | undefined;
 }
 
@@ -206,7 +218,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     useEffect(() => {
         perfMark('viewer-mount');
     }, []);
-    const [state, setState] = useState<CloudDocState | null>(null);
+    /**
+     * CloudViewer is not keyed by docId: on a switch to another score, the
+     * last one's state stands until the new one's loads. Nothing reads it
+     * meanwhile, so its pages are never shown under the new score's ink.
+     */
+    const [loadedState, setState] = useState<CloudDocState | null>(null);
+    const state = loadedState?.doc.id === docId ? loadedState : null;
     const [loadError, setLoadError] = useState<string | null>(null);
     const [syncStatus, setSyncStatus] = useState<SyncStatus>('syncing');
     const online = useOnline();
@@ -373,27 +391,12 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         })();
     }, [docId, userId]);
 
-    // Runs after the commit that dropped the viewport, so the sync engine has
-    // already been stopped — and a stopped engine re-checks after each await,
-    // so a pull that was mid-flight cannot write rows or a watermark back over
-    // the purge.
-    useEffect(() => {
-        if (!accessLoss || !userId) {
-            return;
-        }
-        let cancelled = false;
+    const settleAccessLoss = useEffectEvent((accountId: string, isCancelled: () => boolean) => {
         void (async () => {
             if (accessLoss === 'ended') {
-                // Not gated on `cancelled`: the sign-out itself changes userId.
-                // Asked before it, under the token that is still here: an
-                // archived or reset account signs in again and uploads what is
-                // queued; one deleted with its teacher never can.
                 const accountDeleted = await fetchAccountDeleted().catch(() => false);
-                // Ink this device could not store: Export is offered first,
-                // and the sign-out waits on the student. Unmounted first: no
-                // sign-out here, and the ink stays (the next page asks again).
                 const last = lastScoreRef.current;
-                if (!(await endedInk.askFirst(userId, accountDeleted, last ? { [docId]: last } : undefined))) {
+                if (!(await endedInk.askFirst(accountId, accountDeleted, last ? { [docId]: last } : undefined))) {
                     return;
                 }
                 const state = await signOutEndedStudent(accountDeleted);
@@ -402,7 +405,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             }
             if (accessLoss !== 'left' && userTypeOf(session) === 'student') {
                 const stillValid = await fetchSignInStillValid(null).catch(() => null);
-                if (cancelled) {
+                if (isCancelled()) {
                     return;
                 }
                 if (stillValid === false) {
@@ -411,24 +414,28 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     return;
                 }
                 if (stillValid === null) {
-                    // Unanswered: keep what is here; opening it again asks again.
                     return;
                 }
             }
             await purgeLocalDocument(docId).catch(() => undefined);
-            await removeCachedLibraryDocument(userId, docId).catch(() => undefined);
-            if (!cancelled && accessLoss === 'left') {
+            await removeCachedLibraryDocument(accountId, docId).catch(() => undefined);
+            if (!isCancelled() && accessLoss === 'left') {
                 navigate(isRegisteredSession(session) ? '/library' : '/', { replace: true });
             }
         })();
+    });
+
+    useEffect(() => {
+        if (!accessLoss || !userId) {
+            return;
+        }
+        let cancelled = false;
+        settleAccessLoss(userId, () => cancelled);
         return () => {
             cancelled = true;
         };
-        // Once per loss: the session object changing identity must not re-run it.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [accessLoss, docId, userId]);
 
-    // The seat, once per account on open; recheckAccess keeps it current.
     useEffect(() => {
         if (!userId) {
             return;
@@ -463,9 +470,9 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         if (!doc) {
             return;
         }
-        const bytes = await loadDocumentBytes(doc, { userId });
-        setState((prev) => (prev ? { ...prev, doc, pdf: bytes, bytes } : prev));
-        setStaleBytes(false);
+        const opened = await loadDocumentFile(doc, { userId });
+        setState((prev) => (prev ? { ...prev, doc: opened.doc, pdf: opened.bytes, bytes: opened.bytes } : prev));
+        setStaleBytes((opened.doc.content_rev ?? 0) < (doc.content_rev ?? 0));
     }, [docId, userId]);
 
     // Play-along: analysis lifecycle + the audio engine for this document.
@@ -636,9 +643,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                           });
                     // A streamed score's page count is backfilled when its
                     // download ends (onStreamComplete).
+                    const opened = source?.doc ?? confirmedDoc;
                     const withPages = source?.bytes
-                        ? await ensureDocumentPageCount(confirmedDoc, source.bytes).catch(() => confirmedDoc)
-                        : confirmedDoc;
+                        ? await ensureDocumentPageCount(opened, source.bytes).catch(() => opened)
+                        : opened;
                     if (!cancelled) {
                         const stream: ScoreStream | null = source?.url
                             ? { url: source.url, doc: withPages, role: cacheRole }
@@ -816,8 +824,19 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         (source: StreamedPdfSource, err: unknown) => {
             const stream = source as ScoreStream;
             console.warn('Streaming the score failed; downloading it whole', err);
-            void loadDocumentBytes(stream.doc, { userId, role: stream.role })
-                .then((bytes) => setState((prev) => (prev?.pdf === source ? { ...prev, pdf: bytes, bytes } : prev)))
+            void loadDocumentFile(stream.doc, { userId, role: stream.role })
+                .then(({ doc, bytes }) =>
+                    setState((prev) =>
+                        prev?.pdf === source
+                            ? {
+                                  ...prev,
+                                  doc: { ...prev.doc, content_rev: doc.content_rev, storage_path: doc.storage_path },
+                                  pdf: bytes,
+                                  bytes,
+                              }
+                            : prev,
+                    ),
+                )
                 .catch((fallbackErr: unknown) => {
                     if (stateRef.current?.pdf !== source) {
                         return;
@@ -860,6 +879,16 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const presenceMembers = usePresenceMembers(docId, state?.role, peers, features.shareV2);
     // Referentially stable — the review panel's scan effect depends on it.
     const classify = useMemo(() => makeCloudClassifyFn(docId), [docId]);
+    const teachesCopies =
+        state?.role === 'owner' &&
+        !state.provisional &&
+        !state.unconfirmed &&
+        userTypeOf(session) !== 'student' &&
+        isRegisteredSession(session);
+    const copyFamily = useScoreCopies(docId, teachesCopies);
+    const scoreCopies = copyFamily.copies;
+    const studentCopy = teachesCopies && state.doc.copy_kind === 'student';
+    const copyStudent = useCopyStudent(docId, studentCopy, copyFamily);
 
     // ?import=1 (post-upload prompt) auto-opens the import panel once; the
     // param is consumed so a refresh doesn't rescan (the AI pass costs money).
@@ -937,8 +966,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     // CloudDocState.unconfirmed.
     const confirmed = !state.provisional && !state.unconfirmed;
     const syncing = Boolean(resolvedUserId) && !state.provisional;
-    const backTo = isRegisteredSession(session) ? '/library' : '/';
-    const backLabel = isRegisteredSession(session) ? 'Back to library' : 'Back to home';
+    const back = backLinkFor(copyStudent, studentCopy, isRegisteredSession(session));
     // A roster student's scores are their teacher's to assign and withdraw
     // (leave_document refuses an assigned score), so they get no Leave.
     const canLeave = userTypeOf(session) !== 'student';
@@ -948,9 +976,19 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         // Lifted over floating UI while the score is in stand mode (PdfViewport).
         <div className="fixed inset-0 flex flex-col has-[[data-stand-mode]]:z-[60]">
             <ViewerHeader
-                backTo={backTo}
-                backLabel={backLabel}
+                backTo={back.to}
+                backLabel={back.label}
                 title={state.doc.title}
+                copy={
+                    scoreCopies ? (
+                        <CopySwitcherMenu
+                            title={state.doc.title}
+                            current={docId}
+                            originalId={scoreCopies.originalId}
+                            copies={scoreCopies.copies}
+                        />
+                    ) : null
+                }
                 primary={
                     confirmed && state.role === 'owner' ? (
                         // "Share" is sharing the score with people (links, who has

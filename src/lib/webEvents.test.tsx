@@ -65,19 +65,20 @@ const sentBatches = (): SentEvent[][] =>
 const sent = (): SentEvent[] => sentBatches().flat();
 
 const mockMedia = (matches: Record<string, boolean>) => {
-    window.matchMedia = vi.fn((query: string) => ({
-        matches: matches[query] ?? false,
-        media: query,
-        onchange: null,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        dispatchEvent: () => false,
-    })) as unknown as typeof window.matchMedia;
+    vi.stubGlobal(
+        'matchMedia',
+        vi.fn((query: string) => ({
+            matches: matches[query] ?? false,
+            media: query,
+            onchange: null,
+            addListener: () => undefined,
+            removeListener: () => undefined,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+            dispatchEvent: () => false,
+        })),
+    );
 };
-
-const originalMatchMedia = window.matchMedia;
 
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -97,7 +98,6 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    window.matchMedia = originalMatchMedia;
 });
 
 describe('track', () => {

@@ -6,7 +6,7 @@ import type { readCappedJson } from '../_shared/readCappedJson.ts';
  * the visitor to which score (peek), and accepting it gives them the score.
  *
  * A signed-in account with the invite's address accepts in one step. Anyone
- * else creates that account here: the age screen's answer and a password, then
+ * else creates that account here: the 16+ confirmation and a password, then
  * the account is made confirmed (the token arriving in the mailbox proved the
  * address) and the invite attached; if the attach fails, the new account is
  * deleted again. An address that already has an account must sign in first.

@@ -28,7 +28,7 @@ import type { AssignmentAccess, MemberRole } from '../../src/types/database';
  *    which has to re-run the check or archive/restore launders the cap.
  *
  * What it deliberately does NOT reproduce is the product logic that only exists
- * in SQL — assign_score()'s membership upsert, unassign_score()'s owner guard,
+ * in SQL — assign_copies()'s membership upsert, unassign_copies()'s owner guard,
  * and the practice_notes policies. Those are not re-implemented here; they are
  * asserted as data-driven expectations in roster.test.ts, with the role mapping
  * below as the one shared piece, so a test can never pass against a second
@@ -74,7 +74,7 @@ export interface FakeProvisionError {
 }
 
 /**
- * The role assign_score() writes, mirroring its two CASE expressions: 'edit'
+ * The role assign_copies() writes, mirroring its two CASE expressions: 'edit'
  * grants editor, 'view' grants viewer, and an existing owner row survives
  * untouched — the same guard redeem_share_link carries, because assigning a
  * score must never cost anyone ownership of it. Below owner, the teacher's
@@ -89,7 +89,7 @@ export const assignRole = (current: MemberRole | null, access: AssignmentAccess)
 };
 
 /**
- * What unassign_score() leaves behind. It withdraws the access the assignment
+ * What unassign_copies() leaves behind. It withdraws the access the assignment
  * granted, `and role <> 'owner'` — an owner row was never the assignment's to
  * give and is not its to take away. Null means no membership survives.
  *

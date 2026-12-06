@@ -3,11 +3,17 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
-SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/docs/qa-lane.md}"
+SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
 APP_URL="http://127.0.0.1:5173"
 failed=0
 
-settings() { awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_DOC"; }
+settings() {
+    if grep -q '^```qa-lane-settings$' "$SETTINGS_DOC" 2>/dev/null; then
+        awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_DOC"
+    else
+        awk 'NF && $1 !~ /^#/ {print $1}' "$SETTINGS_DOC"
+    fi
+}
 start_json() { node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).env?.[process.argv[2]] ?? "")' "$LANE_DIR/start.json" "$1" 2>/dev/null; }
 http_code() { curl -s -o /dev/null -m 10 -w '%{http_code}' "$@" || true; }
 report() {

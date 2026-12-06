@@ -25,7 +25,7 @@ const shareLinkSections: LegalSection[] = features.shareV2
               heading: 'Opening a shared score by link',
               blocks: [
                   p(
-                      `Anyone with a score’s link, a young student included, can open it without an account and without answering an age check. Viewing a score this way:`,
+                      `Anyone with a score’s link, a young student included, can open it without an account and without confirming they are 16 or older. Viewing a score this way:`,
                   ),
                   list(
                       `collects nothing from the person viewing, sets nothing on their device and leaves no record about them in ${brand}’s database;`,
@@ -40,7 +40,7 @@ const shareLinkSections: LegalSection[] = features.shareV2
                       `A parent or guardian can ask us to delete a guest profile, or anything else about their child, at ${emails.privacy}.`,
                   ),
                   placeholder(
-                      'Counsel: link guests skip the age check. Confirm the internal-operations exception and a general-audience reading with an optional nickname hold.',
+                      'Counsel: link guests skip the 16+ confirmation. Confirm the internal-operations exception and a general-audience reading with an optional nickname hold.',
                   ),
               ],
           },
@@ -70,8 +70,8 @@ export const CHILDREN_NOTICE: LegalDocument = {
             blocks: [
                 list(
                     features.shareV2
-                        ? 'Anyone who creates an account themselves first answers an age check. If they do not meet the minimum age where they live (13, or older in some countries), no account is created.'
-                        : 'Anyone who creates an account themselves, or joins a shared score as a guest through a share link, first answers an age check. If they do not meet the minimum age where they live (13, or older in some countries), no account is created.',
+                        ? 'Anyone who creates an account themselves confirms they are 16 or older when they sign up.'
+                        : 'Anyone who creates an account themselves, or joins a shared score as a guest through a share link, confirms they are 16 or older when they sign up or join.',
                     'A teacher who creates a student account confirms that the student meets the minimum age for the student’s country.',
                 ),
             ],

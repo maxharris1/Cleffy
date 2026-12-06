@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { AuthApiError } from '@supabase/supabase-js';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -7,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ForgotPasswordPage } from '@/features/auth/ForgotPasswordPage';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { RegisterPage } from '@/features/auth/RegisterPage';
-import { passAgeScreen } from '@/test/ageScreen';
 
 const signInWithPassword = vi.hoisted(() => vi.fn());
 const signUpWithPassword = vi.hoisted(() => vi.fn());
@@ -28,7 +29,7 @@ afterEach(() => {
     requestPasswordReset.mockReset();
 });
 
-const renderRegister = async () => {
+const renderRegister = () =>
     render(
         <MemoryRouter initialEntries={['/register']}>
             <Routes>
@@ -37,9 +38,6 @@ const renderRegister = async () => {
             </Routes>
         </MemoryRouter>,
     );
-    // Past the age screen: these tests are about the form behind it.
-    await passAgeScreen();
-};
 
 describe('Auth pages', () => {
     it('renders login form with links to register and forgot password', () => {
@@ -157,7 +155,7 @@ describe('Auth pages', () => {
         expect(await screen.findByText('assignments')).toBeInTheDocument();
     });
 
-    it('asks the age screen first, then renders the register form with a link to login', async () => {
+    it('shows the register form at once, with the 16+ line under it and a link to login', () => {
         render(
             <MemoryRouter initialEntries={['/register']}>
                 <Routes>
@@ -165,28 +163,29 @@ describe('Auth pages', () => {
                 </Routes>
             </MemoryRouter>,
         );
-        expect(screen.getByLabelText('Where do you live?')).toBeInTheDocument();
-        expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
-        expect(screen.queryByLabelText('Email')).not.toBeInTheDocument();
-        await passAgeScreen();
+        for (const label of ['Where do you live?', 'Birth month', 'Birth year']) {
+            expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+        }
+        expect(screen.getByLabelText('Email')).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Create account' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Create account' })).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
         expect(screen.getByRole('main')).toHaveClass('safe-split-pane');
-        expect(screen.getByText(/By creating an account you agree to the/)).toBeInTheDocument();
+        const note = screen.getByText(/16 or older/);
+        expect(note).toHaveTextContent(
+            "By continuing you confirm you're 16 or older and agree to the Terms of Service and Privacy Policy.",
+        );
+        expect(screen.queryByText(/By creating an account/)).not.toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms');
         expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
         const line = screen.getByRole('link', { name: 'Log in' }).closest('p');
         expect(line).toHaveClass('text-left', 'text-[15px]');
         expect(line).not.toHaveClass('text-center');
         expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass('min-h-13');
-        expect(screen.getByText(/By creating an account you agree/)).toHaveClass(
-            'text-left',
-            'text-[15px]',
-            'text-ink-muted',
-        );
+        expect(note).toHaveClass('text-left', 'text-[15px]', 'text-ink-muted');
         for (const name of ['Terms of Service', 'Privacy Policy']) {
             const link = screen.getByRole('link', { name });
+            expect(link).toHaveAttribute('target', '_blank');
             expect(link).toHaveClass('text-accent');
             expect(link).not.toHaveClass('text-sm');
             expect(link).not.toHaveClass('text-xs');
@@ -195,7 +194,7 @@ describe('Auth pages', () => {
 
     it('holds a new password to the account policy before calling sign-up', async () => {
         const user = userEvent.setup();
-        await renderRegister();
+        renderRegister();
         expect(screen.getByText('At least 8 characters, with a letter and a number.')).toBeInTheDocument();
 
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
@@ -221,11 +220,11 @@ describe('Auth pages', () => {
         signUpWithPassword.mockResolvedValue({ needsEmailConfirmation: false });
         await user.click(screen.getByRole('button', { name: 'Create account' }));
         expect(signUpWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'letters4ever', null, {
-            country: 'US',
-            min_age: 13,
-            source: 'self',
+            method: 'attest_16',
+            at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
             v: 1,
         });
+        expect(Object.keys(signUpWithPassword.mock.calls[0]![3] as object)).toEqual(['method', 'at', 'v']);
     });
 
     it('never applies the new-password policy at sign-in, so older short passwords still log in', async () => {
@@ -244,6 +243,49 @@ describe('Auth pages', () => {
         await user.type(screen.getByLabelText('Password'), 'abcdef');
         await user.click(screen.getByRole('button', { name: 'Log in' }));
         expect(signInWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'abcdef', null);
+    });
+});
+
+const cspSmokeSteps = (route: string) => {
+    const script = readFileSync(`${process.cwd()}/scripts/csp-smoke.mjs`, 'utf8');
+    const start = script.indexOf(`await visit('${route}',`);
+    const end = script.indexOf('await visit(', start + 1);
+    const block = script.slice(start, end);
+    return {
+        found: start >= 0,
+        selectors: [...block.matchAll(/page\.(?:waitForSelector|selectOption|fill|click)\('([^']+)'/g)].map(
+            (m) => m[1]!,
+        ),
+        roles: [...block.matchAll(/getByRole\('([^']+)', \{ name: '([^']+)' \}\)/g)].map((m) => ({
+            role: m[1]!,
+            name: m[2]!,
+        })),
+    };
+};
+
+describe('scripts/csp-smoke.mjs against the auth pages', () => {
+    it.each([
+        [
+            '/login',
+            () =>
+                render(
+                    <MemoryRouter initialEntries={['/login']}>
+                        <LoginPage />
+                    </MemoryRouter>,
+                ),
+        ],
+        ['/register', renderRegister],
+    ])('finds every element its %s step waits for or drives', (route, renderPage) => {
+        renderPage();
+        const steps = cspSmokeSteps(route);
+        expect(steps.found).toBe(true);
+        expect(steps.selectors.length).toBeGreaterThan(0);
+        for (const selector of steps.selectors) {
+            expect(document.querySelector(selector), `CSP smoke ${route} selector ${selector}`).not.toBeNull();
+        }
+        for (const { role, name } of steps.roles) {
+            expect(screen.queryByRole(role, { name }), `CSP smoke ${route} ${role} "${name}"`).not.toBeNull();
+        }
     });
 });
 

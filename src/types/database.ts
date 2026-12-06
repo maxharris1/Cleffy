@@ -757,8 +757,9 @@ export type Database = {
                 Relationships: [];
             };
             assignments: {
-                // Written through assign_score / unassign_score, which keep the
-                // document_members row in step with the assignment.
+                // Written through assign_copies / set_assignment_access /
+                // unassign_score, which keep the document_members row in step
+                // with the assignment.
                 Row: AssignmentRow;
                 Insert: never;
                 Update: never;
@@ -1074,18 +1075,6 @@ export type Database = {
                 Args: Record<string, never>;
                 Returns: PdfExportClaim;
             };
-            // Upserts the assignment AND the document_members row that carries the
-            // access, returning the assignment id.
-            assign_score: {
-                Args: {
-                    p_document: string;
-                    p_student: string;
-                    p_access?: AssignmentAccess;
-                    p_note?: string | null;
-                    p_due_at?: string | null;
-                };
-                Returns: string;
-            };
             // One snapshot copy per student ('student') or one shared copy
             // ('group') of an original the caller owns. Returns the copy ids.
             assign_copies: {
@@ -1099,6 +1088,12 @@ export type Database = {
                     p_include_marks?: boolean;
                 };
                 Returns: string[];
+            };
+            // Flips access on an existing assignment and its membership role,
+            // leaving note and due date alone.
+            set_assignment_access: {
+                Args: { p_document: string; p_student: string; p_access: string };
+                Returns: undefined;
             };
             unassign_score: {
                 Args: { p_document: string; p_student: string };

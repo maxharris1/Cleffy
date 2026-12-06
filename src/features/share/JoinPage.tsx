@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 
 import { forgetLocalSession, requestAccountDeletion } from '@/features/account/accountDeletion';
-import type { AgeGate } from '@/features/auth/ageCheck';
-import { AgeScreen } from '@/features/auth/AgeScreen';
+import { attest16Gate } from '@/features/auth/ageCheck';
 import { isRegisteredSession, signInAnonymouslyWithName, useSession } from '@/features/auth/session';
 import { TurnstileField } from '@/features/auth/TurnstileField';
 import { useTurnstileToken } from '@/features/auth/useTurnstileToken';
@@ -45,11 +44,6 @@ export const JoinPage = () => {
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [linkCheck, setLinkCheck] = useState<LinkCheck>('checking');
-    /**
-     * The age screen's outcome, asked only of a visitor about to become a
-     * guest: one already signed in is redeemed with the account they have.
-     */
-    const [ageGate, setAgeGate] = useState<AgeGate | null>(null);
     /**
      * The Turnstile token for the anonymous sign-in below, or null on a build
      * with no site key — which is every build today, and why this page is
@@ -128,7 +122,7 @@ export const JoinPage = () => {
             setError('Enter your name so collaborators know who you are.');
             return;
         }
-        if (!token || submitting || verifying || !ageGate) {
+        if (!token || submitting || verifying) {
             return;
         }
         setCaptchaProblem(null);
@@ -151,7 +145,7 @@ export const JoinPage = () => {
             return;
         }
         try {
-            await signInAnonymouslyWithName(trimmed, captchaToken, ageGate);
+            await signInAnonymouslyWithName(trimmed, captchaToken, attest16Gate());
             createdGuestRef.current = true;
         } catch (err) {
             setSubmitting(false);
@@ -174,11 +168,6 @@ export const JoinPage = () => {
     const registered = isRegisteredSession(session) && !guestDiscarded;
     const escapeTo = registered ? '/library' : '/';
     const escapeLabel = registered ? 'Go to the library' : 'Back to home';
-
-    // After the link check, so a dead link is reported without asking anyone's age.
-    if (!shownError && !busy && !ageGate) {
-        return <AgeScreen art={<SignInArt />} purpose="join" onPass={setAgeGate} />;
-    }
 
     return (
         <SplitBrandShell
@@ -227,11 +216,11 @@ export const JoinPage = () => {
                     <Button size="lg" onClick={() => void joinAsGuest()} disabled={verifying} className="mt-4 w-full">
                         {verifying ? 'Verifying…' : 'Join'}
                     </Button>
+                    <AgreementNote variant="attest16" className="mt-2" />
                     {captchaProblem ? <ErrorText className="mt-2.5">{captchaProblem}</ErrorText> : null}
                     <p className="mt-3 text-xs text-stone-600">
                         No account needed — you can add an email later to keep your work across devices.
                     </p>
-                    <AgreementNote action="joining" className="mt-2" />
                 </>
             )}
         </SplitBrandShell>

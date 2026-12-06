@@ -13,6 +13,7 @@ const storeFailure = vi.hoisted(() => ({ put: null as Error | null }));
 
 vi.mock('@/sync/db', () => ({
     getDb: () => ({
+        transaction: (...args: unknown[]) => (args[args.length - 1] as () => unknown)(),
         pdfCache: {
             get: (docId: string) => Promise.resolve(pdfCache.get(docId)),
             where: () => ({

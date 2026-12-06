@@ -1,6 +1,6 @@
 // Load-time and smoothness benchmarks for the library and the score viewer,
-// against a production build and the local Supabase stack. See README.md in
-// this directory for setup (seed data, fixtures, serving the build).
+// against a production build and the local Supabase stack. Apply scripts/perf/seed.sql
+// locally, run fixtures.mjs and seed-storage.mjs, then serve the build with serve.mjs.
 //
 //   node scripts/perf/bench.mjs <label> [scenario,...] [--runs N] [--no-throttle]
 //

@@ -1,15 +1,10 @@
-// Responsive-layout check helper for agents and humans. See .claude/skills/ui-check/SKILL.md.
+// With the app running (npm run cloud:up):
 //
 //   import { open, login, audit, shot, close } from '/abs/path/to/scripts/ui/uifuzz.mjs';
-//   const { page, consoleErrors } = await open('iphone-se');
+//   const { page } = await open('iphone-se');
 //   await login(page);                       // teacher; lands on /library
 //   console.log(await audit(page), await shot(page, 'library-iphone-se'));
 //   await close();
-//
-// Needs the app running (`npm run cloud:up`). Playwright is not a project
-// dependency: this resolves it from the project if present, else from the
-// global install cloud containers ship (/opt/node-tools, browsers in
-// $PLAYWRIGHT_BROWSERS_PATH). Never run `playwright install` in the sandbox.
 import { createRequire } from 'module';
 
 const requirePlaywright = () => {

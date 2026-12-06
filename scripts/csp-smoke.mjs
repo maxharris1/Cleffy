@@ -472,12 +472,6 @@ await visit('/login', async () => {
     await turnstileSolved('/login');
 });
 await visit('/register', async () => {
-    // Sign-up opens on the age screen (AgeScreen.tsx); an adult passes it.
-    await page.waitForSelector('#age-country', { timeout: 15_000 });
-    await page.selectOption('#age-country', 'GB');
-    await page.selectOption('#age-month', '1');
-    await page.selectOption('#age-year', String(new Date().getFullYear() - 40));
-    await page.getByRole('button', { name: 'Continue' }).click();
     await page.waitForSelector('#register-email', { timeout: 15_000 });
     await turnstileSolved('/register');
 });

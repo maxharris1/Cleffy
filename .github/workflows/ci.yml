@@ -7,16 +7,94 @@ on:
     workflow_dispatch:
 
 concurrency:
-    group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
 
 jobs:
-    lint:
+    plan:
         runs-on: ubuntu-latest
         timeout-minutes: 5
+        outputs:
+            test_mode: ${{ steps.select.outputs.test_mode }}
+            run_db: ${{ steps.select.outputs.run_db }}
+            run_stack: ${{ steps.select.outputs.run_stack }}
+            run_omr: ${{ steps.select.outputs.run_omr }}
+            run_deno: ${{ steps.select.outputs.run_deno }}
+            run_drift: ${{ steps.select.outputs.run_drift }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+            - id: select
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  BASE_REF: ${{ github.base_ref }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT_NAME" != "pull_request" ] || [ "$BASE_REF" = "main" ]; then
+                      echo "Full suite run (event=$EVENT_NAME base_ref=$BASE_REF)"
+                      echo "test_mode=all" >> "$GITHUB_OUTPUT"
+                      echo "run_db=true" >> "$GITHUB_OUTPUT"
+                      echo "run_stack=true" >> "$GITHUB_OUTPUT"
+                      echo "run_omr=true" >> "$GITHUB_OUTPUT"
+                      echo "run_deno=true" >> "$GITHUB_OUTPUT"
+                      echo "run_drift=true" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  if ! changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA"); then
+                      echo "git diff failed; falling back to full suite"
+                      echo "test_mode=all" >> "$GITHUB_OUTPUT"
+                      echo "run_db=true" >> "$GITHUB_OUTPUT"
+                      echo "run_stack=true" >> "$GITHUB_OUTPUT"
+                      echo "run_omr=true" >> "$GITHUB_OUTPUT"
+                      echo "run_deno=true" >> "$GITHUB_OUTPUT"
+                      echo "run_drift=true" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  has() { printf '%s\n' "$changed" | grep -Eq "$1"; }
+                  if has '^(package(-lock)?\.json|vitest\.config|tsconfig|vite\.config|\.github/workflows/ci\.yml|tests/ci/)'; then
+                      echo "test_mode=all" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "test_mode=diff" >> "$GITHUB_OUTPUT"
+                  fi
+                  if has '^(supabase/migrations/|supabase/config\.toml|supabase/sql-tests/|tests/sql/|scripts/ci/sql-proof|\.github/workflows/ci\.yml)'; then
+                      echo "run_db=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "run_db=false" >> "$GITHUB_OUTPUT"
+                  fi
+                  if has '^(supabase/|tests/(ui|billing|storage|auth|analytics|student|qa)/|src/features/(billing|auth|student|viewer|toolbar|account)|src/components/|scripts/ci/reserve-supabase-ports|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
+                      echo "run_stack=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "run_stack=false" >> "$GITHUB_OUTPUT"
+                  fi
+                  if has '^(services/omr-service/|\.github/workflows/ci\.yml)'; then
+                      echo "run_omr=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "run_omr=false" >> "$GITHUB_OUTPUT"
+                  fi
+                  if has '^(supabase/functions/|tests/imslp/|\.github/workflows/ci\.yml)'; then
+                      echo "run_deno=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "run_deno=false" >> "$GITHUB_OUTPUT"
+                  fi
+                  if has '^(supabase/migrations/|scripts/check-supabase-drift|\.github/workflows/ci\.yml)'; then
+                      echo "run_drift=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "run_drift=false" >> "$GITHUB_OUTPUT"
+                  fi
+                  cat "$GITHUB_OUTPUT"
+
+    fast-checks:
+        needs: plan
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
             - &checkout
               uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
             - &setup-node
               uses: actions/setup-node@v4
               id: node
@@ -44,32 +122,21 @@ jobs:
             # reaches users and is left to routine upgrades.
             - name: Audit production dependencies
               run: npm audit --omit=dev --audit-level=high
-            - run: npm run lint:check
-
-    typecheck:
-        runs-on: ubuntu-latest
-        timeout-minutes: 5
-        steps:
-            - *checkout
-            - *setup-node
-            - *restore-node-modules
-            - *npm-ci
-            - *save-pristine-node-modules
-            - run: npm run typecheck
-
-    build:
-        runs-on: ubuntu-latest
-        timeout-minutes: 5
-        steps:
-            - *checkout
-            - *setup-node
-            - *restore-node-modules
-            - *npm-ci
-            - *save-pristine-node-modules
+            - name: Lint
+              run: npm run lint:check
+            - name: Typecheck
+              run: npm run typecheck
             - name: Vite build and bundle check
               run: npx vite build && node scripts/ci/check-bundle.mjs
+            - name: Diff-selected unit tests
+              if: needs.plan.outputs.test_mode == 'diff'
+              env:
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              run: npx vitest run --changed "$BASE_SHA" --passWithNoTests
 
     test:
+        needs: plan
+        if: needs.plan.outputs.test_mode == 'all'
         name: test (${{ matrix.shard }}/2)
         runs-on: ubuntu-latest
         timeout-minutes: 6
@@ -78,7 +145,7 @@ jobs:
             matrix:
                 shard: [1, 2]
         steps:
-            - *checkout
+            - uses: actions/checkout@v4
             - *setup-node
             - *restore-node-modules
             - *npm-ci
@@ -97,12 +164,14 @@ jobs:
     # applies, and the demo keys it prints. No repository secrets, no hosted
     # project, no link. Every SQL proof runs in db-proofs (decision 37 / SF-16).
     db-proofs:
+        needs: plan
+        if: needs.plan.outputs.run_db == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 6
         env:
             SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
         steps:
-            - *checkout
+            - uses: actions/checkout@v4
             # Before anything else opens connections, so no outbound socket
             # holds one of the stack's ports when `supabase start` publishes it.
             - &reserve-ports
@@ -190,13 +259,15 @@ jobs:
                   bash scripts/ci/sql-proofs.sh "$DB_URL" 1 tests/sql/*.sql supabase/sql-tests/sharing_access_control.sql
 
     stack-tests:
+        needs: plan
+        if: needs.plan.outputs.run_stack == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 15
         env:
             SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
             CLEFFY_UI_CHROMIUM: /usr/bin/google-chrome
         steps:
-            - *checkout
+            - uses: actions/checkout@v4
             - *reserve-ports
             - *setup-cli
             - *start-stack-bg
@@ -216,6 +287,10 @@ jobs:
               run: npx vitest run tests/ui/viewerHeaderPresenceLayout.test.ts tests/ui/viewerHeaderPhoneLayout.test.ts
             - name: The account menu's legal links in Chromium (accountMenuLayout.test.ts)
               run: npx vitest run tests/ui/accountMenuLayout.test.ts
+            - name: The Assign dialog's copy-kind cards in forced colors, in Chromium (copyKindCardsForcedColors.test.ts)
+              run: npx vitest run tests/ui/copyKindCardsForcedColors.test.ts
+            - name: The Library's student copies head and picker on a phone, in Chromium (libraryStudentCopiesPhone.test.ts)
+              run: npx vitest run tests/ui/libraryStudentCopiesPhone.test.ts
             - name: Cancel-link store test (billingCancelStore.ts against the local stack)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|SERVICE_ROLE_KEY)=')"
@@ -244,6 +319,14 @@ jobs:
                   CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
                   CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
                       npx vitest run tests/auth/ageGateAdminCreateUser.test.ts
+            - name: The /register sign-up stores the attest_16 gate (attest16SignUpLocal.test.ts)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+                  CLEFFY_REQUIRE_LOCAL_DB=1 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
+                  CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                      npx vitest run tests/auth/attest16SignUpLocal.test.ts
             # The SQL proof sets JWT claims by hand; this checks GoTrue's own
             # tokens (guest, roster student, teacher) and a real sign-up's
             # attribution against record_web_events and its trigger.
@@ -296,63 +379,77 @@ jobs:
                   CLEFFY_REQUIRE_LOCAL_DB=1 CLEFFY_E2E_BASE=http://127.0.0.1:5173 \
                       npx vitest run tests/qa/qaSeedStatesLogin.test.ts || { cat /tmp/vite.log; exit 1; }
 
+    # Required status check context in protect-main ruleset. Fast pass-through
+    # on PRs to dev that do not touch services/omr-service; always runs in full
+    # on dev->main release PRs, pushes to dev/main, and OMR PRs.
     omr-service:
+        needs: plan
         runs-on: ubuntu-latest
         timeout-minutes: 5
         defaults:
             run:
                 working-directory: services/omr-service
         steps:
+            - name: Skip when services/omr-service is unchanged
+              if: needs.plan.outputs.run_omr != 'true'
+              working-directory: .
+              run: echo "No services/omr-service changes on PR to dev — skipping (full check runs on dev/main and release PRs)."
             # Full history: check:engine-version diffs against the base ref, and a
             # depth-1 clone has no origin/main to diff against — the script would
             # silently skip and let an unbumped ENGINE_VERSION through.
-            - uses: actions/checkout@v4
+            - if: needs.plan.outputs.run_omr == 'true'
+              uses: actions/checkout@v4
               with:
                   fetch-depth: 0
-            - uses: actions/setup-node@v4
+            - if: needs.plan.outputs.run_omr == 'true'
+              uses: actions/setup-node@v4
               id: node
               with:
                   node-version: 22
             # Cache paths resolve from the workspace root, not the run
             # working-directory.
-            - uses: actions/cache/restore@v4
+            - if: needs.plan.outputs.run_omr == 'true'
+              uses: actions/cache/restore@v4
               id: node-modules
               with:
                   path: services/omr-service/node_modules
                   key: omr-node-modules-${{ runner.os }}-node${{ steps.node.outputs.node-version }}-${{ hashFiles('services/omr-service/package-lock.json') }}
             - name: npm ci
-              if: steps.node-modules.outputs.cache-hit != 'true'
+              if: needs.plan.outputs.run_omr == 'true' && steps.node-modules.outputs.cache-hit != 'true'
               run: npm ci
-            - if: steps.node-modules.outputs.cache-hit != 'true'
+            - if: needs.plan.outputs.run_omr == 'true' && steps.node-modules.outputs.cache-hit != 'true'
               uses: actions/cache/save@v4
               with:
                   path: services/omr-service/node_modules
                   key: ${{ steps.node-modules.outputs.cache-primary-key }}
-            - run: npm run check:engine-version
-            - run: npm run typecheck
-            - run: npm run test
-            - run: npm run build
+            - if: needs.plan.outputs.run_omr == 'true'
+              run: npm run check:engine-version
+            - if: needs.plan.outputs.run_omr == 'true'
+              run: npm run typecheck
+            - if: needs.plan.outputs.run_omr == 'true'
+              run: npm run test
+            - if: needs.plan.outputs.run_omr == 'true'
+              run: npm run build
 
-    # Does the branch still describe the live project?
-    #
-    # Added after migrations were applied straight to production ahead of the
-    # merge that carried them: `main` stopped describing production and nothing
-    # said so. Supabase's GitHub integration deploys on merge but never checks
-    # that the branch was the source of what is already live, so this is the only
-    # thing standing between "someone ran it from the dashboard" and a `main` that
-    # quietly lies about production.
-    #
-    # Reads only — it never applies or deploys anything; the integration does
-    # that.
+    # Does the branch still describe the live project? Required status check
+    # context in protect-main ruleset; fast pass-through on PRs to dev that do
+    # not touch migrations or the drift script, always runs on dev/main and
+    # release PRs.
     supabase-drift:
+        needs: plan
         runs-on: ubuntu-latest
         timeout-minutes: 5
         # Fork PRs get no secrets, so the check could only ever fail there for a
         # reason that is not about the code.
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         steps:
-            - uses: actions/checkout@v4
-            - uses: actions/setup-node@v4
+            - name: Skip when migrations are unchanged
+              if: needs.plan.outputs.run_drift != 'true'
+              run: echo "No migration changes on PR to dev — skipping (full drift check runs on dev/main and release PRs)."
+            - if: needs.plan.outputs.run_drift == 'true'
+              uses: actions/checkout@v4
+            - if: needs.plan.outputs.run_drift == 'true'
+              uses: actions/setup-node@v4
               with:
                   node-version: 22
             # Without the token this job cannot answer its question. It warns
@@ -361,6 +458,7 @@ jobs:
             # loudly, because a guard nobody notices is off is worse than none.
             # Once SUPABASE_ACCESS_TOKEN is set, drift is a hard failure.
             - name: Check for drift against the live project
+              if: needs.plan.outputs.run_drift == 'true'
               env:
                   SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
                   SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || 'jibgwgosihadbjgxdsfe' }}
@@ -376,9 +474,9 @@ jobs:
     # "none", so npm: specifiers resolve from Deno's own cache: no npm ci, and
     # the repo-root package.json no longer puts Deno in node_modules mode.
     # Deno 2.1.4: the version the local edge runtime (1.77.4) is built on.
-    # Every entry point, score-analyze included since its client type was fixed
-    # (P3 fix round 3).
     edge-functions-deno:
+        needs: plan
+        if: needs.plan.outputs.run_deno == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps:
@@ -409,34 +507,41 @@ jobs:
                   supabase/functions/share-session/handler_test.ts
                   supabase/functions/share-invite/handler_test.ts
                   supabase/functions/share-invite-accept/handler_test.ts
+            - name: score-analyze push reaches the OMR worker Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json --allow-env=OMR_SERVICE_URL,OMR_SERVICE_SECRET
+                  supabase/functions/score-analyze/push_test.ts
 
-    ci-ok:
+    # Single required aggregator context for protect-main and the factory.
+    # `if: always()` because a skipped required check counts as passing.
+    checks:
         runs-on: ubuntu-latest
         timeout-minutes: 2
         if: always()
-        needs: [lint, typecheck, build, test, db-proofs, stack-tests, omr-service, supabase-drift, edge-functions-deno]
+        needs: [plan, fast-checks, test, db-proofs, stack-tests, omr-service, supabase-drift, edge-functions-deno]
         steps:
-            - name: Every required job succeeded (supabase-drift may skip on a fork PR)
+            - name: Every executed job succeeded and required baseline jobs ran
               env:
                   NEEDS: ${{ toJSON(needs) }}
                   FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
               run: |
                   echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-                  failed="$(echo "$NEEDS" | jq -r --arg fork "$FORK_PR" 'to_entries[] | select(.value.result != "success") | select(($fork == "true" and .key == "supabase-drift" and .value.result == "skipped") | not) | .key')"
+                  failed="$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key')"
                   if [ -n "$failed" ]; then
-                      echo "::error::required jobs did not succeed: $(echo $failed)"
+                      echo "::error::jobs did not succeed: $(echo $failed)"
                       exit 1
                   fi
-
-    # Alias of ci-ok: protect-main and the factory still require the `checks`
-    # context. `if: always()` because a skipped required check counts as passing.
-    checks:
-        runs-on: ubuntu-latest
-        timeout-minutes: 2
-        if: always()
-        needs: [ci-ok]
-        steps:
-            - name: ci-ok succeeded
-              env:
-                  CI_OK: ${{ needs.ci-ok.result }}
-              run: test "$CI_OK" = success
+                  for required in plan fast-checks omr-service; do
+                      res="$(echo "$NEEDS" | jq -r --arg k "$required" '.[$k].result')"
+                      if [ "$res" != "success" ]; then
+                          echo "::error::baseline job $required was $res (expected success)"
+                          exit 1
+                      fi
+                  done
+                  if [ "$FORK_PR" != "true" ]; then
+                      res="$(echo "$NEEDS" | jq -r '.["supabase-drift"].result')"
+                      if [ "$res" != "success" ]; then
+                          echo "::error::supabase-drift was $res (expected success)"
+                          exit 1
+                      fi
+                  fi

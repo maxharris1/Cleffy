@@ -41,6 +41,7 @@ export const MenuBase = ({
     menuLabel,
     popupClassName = 'w-48',
     side = 'bottom',
+    align = 'end',
     open,
     onOpenChange,
     defaultOpen = false,
@@ -81,7 +82,7 @@ export const MenuBase = ({
                 {triggerContent}
             </BaseMenu.Trigger>
             <BaseMenu.Portal>
-                <BaseMenu.Positioner side={side} align="end" sideOffset={4} collisionPadding={16} className="z-50">
+                <BaseMenu.Positioner side={side} align={align} sideOffset={4} collisionPadding={16} className="z-50">
                     <BaseMenu.Popup
                         aria-label={menuLabel}
                         className={menuPopupClassName(
