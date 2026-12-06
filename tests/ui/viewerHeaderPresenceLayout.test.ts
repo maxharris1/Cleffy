@@ -35,6 +35,15 @@ interface TouchTarget {
     misses: string[];
 }
 
+interface PlayAlongTarget {
+    width: number;
+    height: number;
+    leftHit: boolean;
+    rightHit: boolean;
+    minWidth: string;
+    label: string;
+}
+
 interface Layout {
     header: number;
     shareOnTitleRow: boolean;
@@ -47,6 +56,7 @@ interface Layout {
     importLabel: string | null;
     focusOrder: string[];
     touchTargets: TouchTarget[];
+    playAlong: PlayAlongTarget | null;
 }
 
 const isPresenceControl = (name: string) => /collaborators|, on page/.test(name);
@@ -166,6 +176,24 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
                             touchTargets.push({ name: controlName(target), width: w, height: h, misses });
                         }
                     }
+                    const playAlongButton = document.querySelector<HTMLButtonElement>(
+                        'header button[aria-label="Play-along"]',
+                    );
+                    const playAlong = (button: HTMLButtonElement): PlayAlongTarget => {
+                        const rect = box(button);
+                        const cx = rect.left + rect.width / 2;
+                        const cy = rect.top + rect.height / 2;
+                        const reach = touch.size / 2 - 0.5;
+                        const hits = (x: number) => document.elementFromPoint(x, cy)?.closest('button') === button;
+                        return {
+                            width: rect.width,
+                            height: rect.height,
+                            leftHit: hits(cx - reach),
+                            rightHit: hits(cx + reach),
+                            minWidth: getComputedStyle(button).minWidth,
+                            label: button.innerText.trim(),
+                        };
+                    };
                     return {
                         header: Math.round(box(document.querySelector('header')!).height),
                         shareOnTitleRow: share.top < title.bottom && share.bottom > title.top,
@@ -182,6 +210,7 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
                         importLabel: importButton ? importButton.innerText.trim() : null,
                         focusOrder: visibleControls.map(controlName),
                         touchTargets,
+                        playAlong: playAlongButton ? playAlong(playAlongButton) : null,
                     };
                 },
                 { measureTouch: Boolean(options.measureTouch), touch: TOUCH },
@@ -283,19 +312,61 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
         async (_pointer, touch) => {
             const names = roster(WIDE_CAPS, 16);
             const desktop = await layout(1440, names, { source: true, optional: true, touch });
-            const { header, navRows, shareOnFirstRow, actions } = await layout(1024, names, {
+            const { header, navRows, shareOnFirstRow, shareGapRight, actions } = await layout(1024, names, {
                 source: true,
                 optional: true,
                 touch,
+                height: 768,
             });
-            expect({ header, navRows, shareOnFirstRow }).toEqual({
+            expect({ header, navRows, shareOnFirstRow, shareGapRight }).toEqual({
                 header: expect.toSatisfy((h: number) => h <= 110, '<= 110px'),
                 navRows: expect.toSatisfy((rows: number) => rows <= 2, '<= 2 rows'),
                 shareOnFirstRow: true,
+                shareGapRight: expect.toSatisfy((gap: number) => gap <= 24, 'at the right edge'),
             });
             const action = (name: string) => !isPresenceControl(name);
             expect(actions.filter(action)).toEqual(desktop.actions.filter(action));
             expect(actions).toEqual(expect.arrayContaining(['Play-along', 'Notes', 'Source', 'Export', 'Share']));
+        },
+        30_000,
+    );
+
+    it.each([
+        [1024, false],
+        [1024, true],
+        [1279, false],
+        [1279, true],
+    ])(
+        'gives the icon-only Play-along a 44x44 hit area at %ix768 with 16 people and Not syncing (touch: %s)',
+        async (width, touch) => {
+            const { playAlong } = await layout(width, roster(WIDE_CAPS, 16), {
+                source: true,
+                optional: true,
+                touch,
+                height: 768,
+            });
+            expect(playAlong).toMatchObject({
+                width: expect.toSatisfy((w: number) => w >= 44, '>= 44px wide'),
+                height: expect.toSatisfy((h: number) => h >= 44, '>= 44px tall'),
+                leftHit: true,
+                rightHit: true,
+            });
+        },
+        30_000,
+    );
+
+    it.each([
+        [639, null],
+        [1280, 'Play-along'],
+    ])(
+        'leaves Play-along at its own width at %ipx',
+        async (width, label) => {
+            const { playAlong } = await layout(width, roster(WIDE_CAPS, 16), { source: true, optional: true });
+            expect(playAlong).not.toBeNull();
+            expect(playAlong?.minWidth).not.toBe('44px');
+            if (label) {
+                expect(playAlong?.label).toBe(label);
+            }
         },
         30_000,
     );
@@ -371,15 +442,12 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
         it.each([1024, 1279])(
             'keeps header touch targets at least 44x44 with no hit-grid misses at %ix768',
             async (width) => {
-                const result = await layout(width, roster(WIDE_CAPS, 16), {
+                const { touchTargets } = await layout(width, roster(WIDE_CAPS, 16), {
                     ...crowded,
                     touch: true,
                     measureTouch: true,
                 });
-                const playAlong = result.touchTargets.find((target) => target.name === 'Play-along');
-                expect(playAlong?.height).toBeGreaterThanOrEqual(44);
-                const others = result.touchTargets.filter((target) => target.name !== 'Play-along');
-                expect(others.map((target) => target.name)).toEqual(
+                expect(touchTargets.map((target) => target.name)).toEqual(
                     expect.arrayContaining([
                         'Back to library',
                         'Sonata in C — Allegro',
@@ -387,12 +455,13 @@ describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present
                         'Import marks',
                         'History',
                         'Notes',
+                        'Play-along',
                         'Source',
                         'Export',
                         'Share',
                     ]),
                 );
-                const failures = others.filter(
+                const failures = touchTargets.filter(
                     (target) =>
                         target.width < 44 ||
                         (!isPresenceControl(target.name) && target.height < 44) ||
