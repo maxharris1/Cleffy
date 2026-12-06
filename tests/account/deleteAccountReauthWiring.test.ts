@@ -28,6 +28,21 @@ describe('delete-account reauth wiring', () => {
         expect(source).toContain('method: reauthMethodFor(caller)');
     });
 
+    it('gives the gate the identity providers GoTrue reports for the user', () => {
+        expect(source).toContain('identityProviders: (user.identities ?? []).map((identity) => identity.provider)');
+    });
+
+    it('reads amr from the same bearer token getUser() verified', () => {
+        expect(source).toContain('global: { headers: { Authorization: authHeader } }');
+        const amr = at("amr: amrFromAccessToken(authHeader.slice('Bearer '.length))");
+        expect(at('auth.getUser()')).toBeLessThan(amr);
+        expect(amr).toBeLessThan(at('deleteAccount('));
+    });
+
+    it('gives the gate the current time in whole seconds', () => {
+        expect(source).toContain('nowSec: Math.floor(Date.now() / 1000)');
+    });
+
     it('answers a refusal with its error and code, logging the GoTrue outage', () => {
         expect(source).toContain('return jsonResponse({ error: reauth.error, code: reauth.code }, reauth.status);');
         expect(source).toContain("logError(FN, reauth.cause, { code: 'reauthentication_unavailable'");
