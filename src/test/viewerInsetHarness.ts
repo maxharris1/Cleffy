@@ -21,8 +21,8 @@ type Observed = { callback: ResizeObserverCallback; targets: Map<Element, Resize
 
 export type ViewerInsetHarness = ReturnType<typeof createViewerInsetHarness>;
 
-const VIEWPORT_PROBE = '.ink-surface > .h-\\[var\\(--safe-bottom\\)\\]';
-const TOOLBAR_PROBE = '[data-toolbar] > .h-\\[var\\(--safe-bottom\\)\\]';
+export const VIEWPORT_PROBE = '.ink-surface > .h-\\[var\\(--safe-bottom\\)\\]';
+export const TOOLBAR_PROBE = '[data-toolbar] > .h-\\[var\\(--safe-bottom\\)\\]';
 let coldMounts = 0;
 
 const resetView = () => useViewerStore.getState().resetView({ scale: 1, scrollX: 0, scrollY: 0 });
@@ -173,6 +173,7 @@ export function createViewerInsetHarness() {
         observers,
         flushFrame,
         flushFrames,
+        watching,
         deliverViewport,
         deliverToolbar,
         deliverDock,
