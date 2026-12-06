@@ -11,6 +11,7 @@ import {
     type StripePort,
 } from '../_shared/accountDeletion.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
+import { checkDeletionReauth, reauthMethodFor } from '../_shared/deletionReauth.ts';
 import { logError } from '../_shared/errorReporting.ts';
 import { checkRateLimit, serviceClient } from '../_shared/rateLimit.ts';
 import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedJson } from '../_shared/readCappedJson.ts';
@@ -27,10 +28,7 @@ import { expireOpenCheckoutSessions, servedModes, stripeClient } from '../_share
  *  * the body must carry `confirm: "DELETE"`, the word the user typed, so no
  *    other client code path can reach this by accident;
  *  * the body must carry the account's current password, verified against
- *    GoTrue. A leaked access token (an XSS, a borrowed device) can do a lot of
- *    damage in an hour, but it must not be able to erase a paying teacher's
- *    library and roster for good. A share-link guest has no password, and is
- *    deleted on the confirmation alone (see _shared/accountDeletion.ts).
+ *    GoTrue, when _shared/deletionReauth.ts asks for one.
  *
  * A retry after success is answered 200 `already_deleted`: the JWT still
  * verifies until it expires, and GoTrue then says the user no longer exists,
@@ -423,46 +421,27 @@ Deno.serve(async (req) => {
         userType: user.app_metadata?.user_type === 'student' ? ('student' as const) : null,
     };
 
-    // The student refusal needs no password: answer it before asking GoTrue
-    // anything. A share-link guest has no password to give; the session is
-    // the whole of a guest's identity, and what deleting a guest takes away
-    // (their memberships, their name) is no more than that session can already
-    // remove by leaving each score.
-    if (!caller.isAnonymous && caller.userType !== 'student') {
-        const password = typeof body.password === 'string' ? body.password : '';
-        if (!user.email || password.length === 0) {
-            return jsonResponse({ error: 'Enter your password to confirm', code: 'password_required' }, 400);
+    let verifier = null as SupabaseClient | null;
+    const reauth = await checkDeletionReauth(
+        { userId: user.id, email: user.email ?? null, method: reauthMethodFor(caller) },
+        body,
+        {
+            verifyPassword: async (email, password) => {
+                verifier = createClient(supabaseUrl, anonKey, {
+                    auth: { persistSession: false, autoRefreshToken: false },
+                });
+                const { data, error } = await verifier.auth.signInWithPassword({ email, password });
+                return { userId: error ? null : (data.user?.id ?? null), error };
+            },
+        },
+    );
+    if (!reauth.ok) {
+        if (reauth.code === 'reauthentication_unavailable') {
+            logError(FN, reauth.cause, { code: 'reauthentication_unavailable', userId: user.id });
         }
-        // A throwaway client: the verification session must not touch the
-        // caller's, and is signed out (locally, this session only) right after.
-        const verifier = createClient(supabaseUrl, anonKey, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
-        const { data: verified, error: verifyError } = await verifier.auth.signInWithPassword({
-            email: user.email,
-            password,
-        });
-        if (verifyError?.status === 429) {
-            return jsonResponse(
-                { error: 'Too many attempts. Wait a few minutes and try again.', code: 'rate_limited' },
-                429,
-            );
-        }
-        if (verifyError && (!verifyError.status || verifyError.status >= 500)) {
-            // GoTrue itself failed: "wrong password" would send the person off to
-            // reset a password that was right all along.
-            logError(FN, verifyError, { code: 'reauthentication_unavailable', userId: user.id });
-            return jsonResponse(
-                {
-                    error: 'We could not check your password just now, so nothing has been deleted. Please try again.',
-                    code: 'reauthentication_unavailable',
-                },
-                503,
-            );
-        }
-        if (verifyError || verified.user?.id !== user.id) {
-            return jsonResponse({ error: 'That password is not correct.', code: 'reauthentication_failed' }, 403);
-        }
+        return jsonResponse({ error: reauth.error, code: reauth.code }, reauth.status);
+    }
+    if (verifier) {
         await verifier.auth.signOut({ scope: 'local' }).catch(() => undefined);
     }
 
