@@ -172,7 +172,7 @@ site_url = "http://localhost:5173"
 # student-provision passes through, so an origin missing here is an invite that
 # cannot be completed.
 #
-# The two entries the app's own auth mail needs, and what their absence costs:
+# The entries the app's own auth links need, and what their absence costs:
 # GoTrue checks the `redirect_to` on a link against this list and, when it finds
 # no match, QUIETLY FALLS BACK TO site_url rather than refusing — so a missing
 # entry is not an error anybody sees, it is a confirmation link that opens the
@@ -185,12 +185,10 @@ site_url = "http://localhost:5173"
 #    link lands. Without it the recovery session arrives on a page with no
 #    new-password form, and the reset cannot be completed at all.
 #  * /account?reauth=delete — where the delete dialog's Google or Microsoft
-#    re-auth lands (#383). Without it the user lands on the home page with no
-#    dialog to finish the deletion in. GoTrue matches each
-#    entry as a glob over the whole URL, so the literal `?` matches itself; the
-#    provider's code is appended after matching.
+#    re-auth lands. Without it the user lands on the home page with no dialog
+#    to finish the deletion in.
 # Production needs none of these lines: its list carries `https://cleffy.io/**`, whose
-# wildcard already covers both. This file does not configure production — see
+# wildcard already covers them all. This file does not configure production — see
 # the [remotes.dev] note at the foot of the file.
 additional_redirect_urls = [
   "http://localhost:5173",

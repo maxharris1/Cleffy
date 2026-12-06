@@ -9,6 +9,9 @@ export const REAUTH_MAX_AGE_SEC = 300;
 
 const FRESH_OAUTH_PROVIDERS: readonly string[] = ['google', 'azure'];
 
+const signsInOnlyWithGoogleOrAzure = (identityProviders: readonly string[]): boolean =>
+    identityProviders.length > 0 && identityProviders.every((provider) => FRESH_OAUTH_PROVIDERS.includes(provider));
+
 export interface PasswordChallenge {
     userId: string | null;
     error: { status?: number } | null;
@@ -44,18 +47,10 @@ export const reauthMethodFor = (caller: {
 }): ReauthMethod => {
     if (caller.isAnonymous) return { kind: 'none' };
     if (caller.userType === 'student') return { kind: 'none' };
-    // Any password-capable or unknown identity keeps the password check, so a
-    // leaked token alone never deletes an account that has a password.
-    if (
-        caller.identityProviders.length > 0 &&
-        caller.identityProviders.every((provider) => FRESH_OAUTH_PROVIDERS.includes(provider))
-    ) {
-        return { kind: 'fresh_oauth' };
-    }
+    if (signsInOnlyWithGoogleOrAzure(caller.identityProviders)) return { kind: 'fresh_oauth' };
     return { kind: 'password' };
 };
 
-/** The `amr` claim of an access token the caller has already verified. */
 export const amrFromAccessToken = (token: string): unknown => {
     const parts = token.split('.');
     const segment = parts.length === 3 ? parts[1] : undefined;
