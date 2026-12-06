@@ -9,6 +9,8 @@ import type { AnnotationStore } from '@/sync/annotationStore';
 import {
     createViewerInsetHarness,
     SAFE_BOTTOM_PX,
+    TOOLBAR_HEIGHT_PX,
+    TOOLBAR_LIFT_PX,
     type InsetOrder,
     type ViewerInsetHarness,
 } from '@/test/viewerInsetHarness';
@@ -32,9 +34,13 @@ afterEach(() => {
 });
 
 const scrollY = () => useViewerStore.getState().view.scrollY;
+const clearance = () => document.documentElement.style.getPropertyValue('--toolbar-bottom-clearance');
 const nextButton = () => screen.getByRole('button', { name: 'Next page' });
 const orders: InsetOrder[] = ['viewport-first', 'toolbar-first'];
 const EDITABLE_END_AT_0 = 933.1633987;
+const INITIAL_CLEARANCE = `${TOOLBAR_HEIGHT_PX + TOOLBAR_LIFT_PX}px`;
+const GROWN_CLEARANCE = `${SAFE_BOTTOM_PX + TOOLBAR_HEIGHT_PX + TOOLBAR_LIFT_PX}px`;
+const SHRUNK_CLEARANCE = `${SAFE_BOTTOM_PX + 42 + TOOLBAR_LIFT_PX}px`;
 
 const Dock = ({ height }: { height: number }) => {
     const dockRef = useBottomDock();
@@ -229,18 +235,67 @@ describe('PdfViewport inset preservation', () => {
         },
     );
 
+    it('preserves scroll position when toolbar shrinks after window resize between inset growth reports', async () => {
+        const { before } = await mountAtEnd(0);
+        expect(before).toBeCloseTo(EDITABLE_END_AT_0, 3);
+        expect(clearance()).toBe(INITIAL_CLEARANCE);
+
+        harness.geometry.safeBottom = SAFE_BOTTOM_PX;
+        act(() => window.dispatchEvent(new Event('resize')));
+        expect(clearance()).toBe(GROWN_CLEARANCE);
+        harness.geometry.toolbarHeight = 42;
+        deliverBatched('viewport-first');
+        harness.flushFrames(30);
+
+        expect(clearance()).toBe(SHRUNK_CLEARANCE);
+        expect(scrollY()).toBeCloseTo(before, 3);
+        expect(nextButton()).toBeEnabled();
+    });
+
+    it('preserves scroll position when toolbar shrinks after window resize in the same frame', async () => {
+        const { before } = await mountAtEnd(0);
+        expect(before).toBeCloseTo(EDITABLE_END_AT_0, 3);
+        expect(clearance()).toBe(INITIAL_CLEARANCE);
+
+        act(() => {
+            harness.geometry.safeBottom = SAFE_BOTTOM_PX;
+            window.dispatchEvent(new Event('resize'));
+            expect(clearance()).toBe(GROWN_CLEARANCE);
+            harness.deliverViewport();
+            harness.geometry.toolbarHeight = 42;
+            harness.deliverToolbar();
+        });
+        harness.flushFrames(30);
+
+        expect(clearance()).toBe(SHRUNK_CLEARANCE);
+        expect(scrollY()).toBeCloseTo(before, 3);
+        expect(nextButton()).toBeEnabled();
+    });
+
     it.each(orders)(
         'preserves scroll position when toolbar shrinks between inset growth reports (%s)',
         async (order) => {
             const { before } = await mountAtEnd(0);
             expect(before).toBeCloseTo(EDITABLE_END_AT_0, 3);
+            expect(clearance()).toBe(INITIAL_CLEARANCE);
 
             harness.geometry.safeBottom = SAFE_BOTTOM_PX;
-            act(() => window.dispatchEvent(new Event('resize')));
-            harness.geometry.toolbarHeight = 42;
-            deliverBatched(order);
+            if (order === 'viewport-first') {
+                harness.deliverViewport();
+                expect(clearance()).toBe(INITIAL_CLEARANCE);
+                harness.flushFrame();
+                harness.geometry.toolbarHeight = 42;
+                harness.deliverToolbar();
+            } else {
+                harness.deliverToolbar();
+                expect(clearance()).toBe(GROWN_CLEARANCE);
+                harness.flushFrame();
+                harness.geometry.toolbarHeight = 42;
+                deliverBatched('viewport-first');
+            }
             harness.flushFrames(30);
 
+            expect(clearance()).toBe(SHRUNK_CLEARANCE);
             expect(scrollY()).toBeCloseTo(before, 3);
             expect(nextButton()).toBeEnabled();
         },
@@ -251,16 +306,18 @@ describe('PdfViewport inset preservation', () => {
         async (order) => {
             const { before } = await mountAtEnd(0);
             expect(before).toBeCloseTo(EDITABLE_END_AT_0, 3);
+            expect(clearance()).toBe(INITIAL_CLEARANCE);
 
             act(() => {
                 harness.geometry.safeBottom = SAFE_BOTTOM_PX;
-                window.dispatchEvent(new Event('resize'));
                 if (order === 'viewport-first') {
                     harness.deliverViewport();
+                    expect(clearance()).toBe(INITIAL_CLEARANCE);
                     harness.geometry.toolbarHeight = 42;
                     harness.deliverToolbar();
                 } else {
                     harness.deliverToolbar();
+                    expect(clearance()).toBe(GROWN_CLEARANCE);
                     harness.geometry.toolbarHeight = 42;
                     harness.deliverViewport();
                     harness.deliverToolbar();
@@ -268,6 +325,7 @@ describe('PdfViewport inset preservation', () => {
             });
             harness.flushFrames(30);
 
+            expect(clearance()).toBe(SHRUNK_CLEARANCE);
             expect(scrollY()).toBeCloseTo(before, 3);
             expect(nextButton()).toBeEnabled();
         },
