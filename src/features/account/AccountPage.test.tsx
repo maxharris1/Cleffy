@@ -1,3 +1,4 @@
+import type { UserIdentity } from '@supabase/supabase-js';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
@@ -117,6 +118,18 @@ const sessionFor = (displayName?: string) => ({
         user_metadata: displayName === undefined ? {} : { display_name: displayName },
     },
 });
+
+const identity = (provider: string): UserIdentity => ({
+    id: `${provider}-identity`,
+    user_id: 'teacher-1',
+    identity_id: `${provider}-identity`,
+    provider,
+});
+
+const sessionSigningInWith = (...providers: string[]) => {
+    const session = sessionFor();
+    return { ...session, user: { ...session.user, identities: providers.map(identity) } };
+};
 
 const outletContext: LibraryOutletContext = {
     canManageStudents: true,
@@ -311,6 +324,40 @@ describe('AccountPage', () => {
         expect(await screen.findByText('Password changed.')).toBeInTheDocument();
         expect(next).toHaveValue('');
         expect(confirm).toHaveValue('');
+    });
+
+    it.each([
+        ['google', 'Google'],
+        ['azure', 'Microsoft'],
+    ])('offers no password form to an account that signs in only with %s', async (provider, label) => {
+        useSession.mockReturnValue({ session: sessionSigningInWith(provider), loading: false, lastEvent: null });
+        await renderSettled();
+
+        expect(screen.queryByRole('heading', { name: 'Change password' })).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('New password')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Confirm new password')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Password' })).toBeInTheDocument();
+        expect(
+            screen.getByText(`You sign in with ${label}, so this account has no Cleffy password.`),
+        ).toBeInTheDocument();
+    });
+
+    it('keeps the password form for an account with an email identity beside Google', async () => {
+        useSession.mockReturnValue({
+            session: sessionSigningInWith('email', 'google'),
+            loading: false,
+            lastEvent: null,
+        });
+        const user = userEvent.setup();
+        await renderSettled();
+
+        await user.type(screen.getByLabelText('New password'), 'short');
+        await user.type(screen.getByLabelText('Confirm new password'), 'short');
+        await user.click(screen.getByRole('button', { name: 'Change password' }));
+
+        expect(await screen.findByText('Password must be at least 8 characters.')).toBeInTheDocument();
+        expect(updatePassword).not.toHaveBeenCalled();
     });
 
     it('meters a capped allowance and writes "unlimited" with no bar for an uncapped one', async () => {

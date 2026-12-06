@@ -7,9 +7,13 @@ export type ReauthMethod = { kind: 'none' } | { kind: 'password' } | { kind: 'fr
 
 export const REAUTH_MAX_AGE_SEC = 300;
 
-const FRESH_OAUTH_PROVIDERS: readonly string[] = ['google', 'azure'];
+export type FreshOAuthProvider = 'google' | 'azure';
 
-const signsInOnlyWithGoogleOrAzure = (identityProviders: readonly string[]): boolean =>
+const FRESH_OAUTH_PROVIDERS: readonly string[] = ['google', 'azure'] satisfies readonly FreshOAuthProvider[];
+
+export const signsInOnlyWithGoogleOrAzure = (
+    identityProviders: readonly string[],
+): identityProviders is readonly FreshOAuthProvider[] =>
     identityProviders.length > 0 && identityProviders.every((provider) => FRESH_OAUTH_PROVIDERS.includes(provider));
 
 export interface PasswordChallenge {
