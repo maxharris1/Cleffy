@@ -41,7 +41,7 @@ import {
     type ObscuredEdges,
     type PageColumns,
 } from '@/features/viewer/geometry';
-import { useBottomDockHeight } from '@/features/viewer/bottomDock';
+import { snapshotBottomDocks, subscribeBottomDocks, useBottomDockHeight } from '@/features/viewer/bottomDock';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
 import { HandwritingController } from '@/features/viewer/ink/handwriting/handwritingController';
@@ -50,6 +50,13 @@ import { warmPrintPipeline } from '@/features/viewer/ink/handwriting/warmup';
 import { InkController, type FingeringSelection, type TextIntent } from '@/features/viewer/ink/InkController';
 import { editedTextPayload, MIN_TEXT_NOTE_WIDTH, TEXT_NOTE_EDGE } from '@/features/viewer/ink/musicFont';
 import { TextEditorOverlay } from '@/features/viewer/ink/TextEditorOverlay';
+import {
+    onInsetFrame,
+    onInsetSignal,
+    onInsetViewChanged,
+    type EdgeSnapshot,
+    type InsetSettleState,
+} from '@/features/viewer/insetSettle';
 import { PageLayoutMenu } from '@/features/viewer/PageLayoutMenu';
 import { PageView } from '@/features/viewer/pdf/PageView';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
@@ -131,6 +138,31 @@ const FLOATING_CONTROLS_STRIP = 66;
  * bar of a system still seeks during play-along.
  */
 const edgeTapStripPx = (viewportWidth: number): number => Math.min(64, Math.max(36, viewportWidth * 0.08));
+
+const measureLiveEdges = (
+    el: HTMLElement,
+    probe: HTMLElement | null,
+): { snapshot: EdgeSnapshot; docksPublished: boolean } => {
+    const inset = probe?.offsetHeight ?? 0;
+    const overlay = el.querySelector('[data-toolbar]');
+    let toolbar: EdgeSnapshot['toolbar'] = null;
+    if (overlay) {
+        const bar = overlay.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        if (bar.height > 0 && bar.top > box.top + box.height / 2) {
+            toolbar = {
+                height: bar.height,
+                aboveInset: box.bottom - bar.bottom - inset,
+                covered: Math.max(0, box.bottom - bar.top),
+            };
+        }
+    }
+    const docks = snapshotBottomDocks();
+    return {
+        snapshot: { inset, toolbar, docks: docks.live, width: el.clientWidth, height: el.clientHeight },
+        docksPublished: docks.published,
+    };
+};
 
 /**
  * Keys that turn pages — every mode a Bluetooth page-turner pedal ships in
@@ -323,14 +355,6 @@ export const PdfViewport = ({
     const renderScaleRef = useRef(renderScale);
     const playbackRef = useRef(playback);
     const textIntentRef = useRef(textIntent);
-    useEffect(() => {
-        layoutRef.current = layout;
-        viewportSizeRef.current = viewportSize;
-        readOnlyRef.current = effectiveReadOnly;
-        renderScaleRef.current = renderScale;
-        playbackRef.current = playback;
-        textIntentRef.current = textIntent;
-    }, [layout, viewportSize, effectiveReadOnly, renderScale, playback, textIntent]);
     // Before paint: a tap or key in the frame after the mode changed must see it.
     const standModeRef = useRef(standMode);
     const standPageRef = useRef(standPage);
@@ -394,13 +418,6 @@ export const PdfViewport = ({
         }
         setObscured((prev) => (prev.top === edges.top && prev.bottom === edges.bottom ? prev : edges));
     }, []);
-    const reportObscured = useCallback(
-        (edges: ObscuredEdges) => {
-            toolbarEdgesRef.current = edges;
-            applyObscured();
-        },
-        [applyObscured],
-    );
     const gestureRef = useRef<GestureController | null>(null);
     /**
      * How far past a bound (top or bottom) a pan may keep the view while the
@@ -415,6 +432,17 @@ export const PdfViewport = ({
      */
     const settlePendingRef = useRef(false);
     const settleGlideRef = useRef<number | null>(null);
+    const insetSettleRef = useRef<InsetSettleState>({ phase: 'uninitialized' });
+    const insetFrameRef = useRef<number | null>(null);
+    const programmaticViewWriteRef = useRef(false);
+    const writeProgrammaticView = useCallback((next: ViewState) => {
+        programmaticViewWriteRef.current = true;
+        try {
+            useViewerStore.getState().setView(next);
+        } finally {
+            programmaticViewWriteRef.current = false;
+        }
+    }, []);
     const cancelSettleGlide = useCallback(() => {
         if (settleGlideRef.current !== null) {
             cancelAnimationFrame(settleGlideRef.current);
@@ -439,7 +467,7 @@ export const PdfViewport = ({
         if (!didFitRef.current || width === 0 || height === 0) {
             return;
         }
-        const { view: from, setView } = useViewerStore.getState();
+        const from = useViewerStore.getState().view;
         const target = clampScroll(from, layoutRef.current, width, height, obscuredRef.current);
         if (Math.abs(target.scrollY - from.scrollY) < 0.5 && Math.abs(target.scrollX - from.scrollX) < 0.5) {
             slackRef.current = null;
@@ -455,7 +483,7 @@ export const PdfViewport = ({
         slackRef.current = null;
         settlePendingRef.current = false;
         if (prefersReducedMotion()) {
-            setView(target);
+            writeProgrammaticView(target);
             return;
         }
         const startedAt = performance.now();
@@ -478,11 +506,112 @@ export const PdfViewport = ({
                           scrollX: from.scrollX + (target.scrollX - from.scrollX) * ease,
                           scrollY: from.scrollY + (target.scrollY - from.scrollY) * ease,
                       };
-            setView(last);
+            writeProgrammaticView(last);
             settleGlideRef.current = t >= 1 ? null : requestAnimationFrame(step);
         };
         settleGlideRef.current = requestAnimationFrame(step);
-    }, [cancelSettleGlide]);
+    }, [cancelSettleGlide, writeProgrammaticView]);
+    const cancelInsetFrame = useCallback(() => {
+        if (insetFrameRef.current !== null) {
+            cancelAnimationFrame(insetFrameRef.current);
+            insetFrameRef.current = null;
+        }
+    }, []);
+    const runInsetFrame = useCallback(() => {
+        cancelInsetFrame();
+        const step = () => {
+            insetFrameRef.current = null;
+            const el = containerRef.current;
+            if (!el) {
+                return;
+            }
+            const live = measureLiveEdges(el, safeBottomProbeRef.current);
+            const size = viewportSizeRef.current;
+            const { state, result } = onInsetFrame(
+                insetSettleRef.current,
+                live.snapshot,
+                {
+                    inset: safeBottomRef.current,
+                    toolbarBottom: toolbarEdgesRef.current.bottom,
+                    width: size.width,
+                    height: size.height,
+                    docksPublished: live.docksPublished,
+                },
+                obscuredRef.current.bottom,
+            );
+            insetSettleRef.current = state;
+            if (result.action === 'retry') {
+                insetFrameRef.current = requestAnimationFrame(step);
+                return;
+            }
+            if (
+                result.action !== 'pin' ||
+                !didFitRef.current ||
+                size.width === 0 ||
+                size.height === 0 ||
+                standModeRef.current ||
+                standReturnRef.current ||
+                gestureRef.current?.pointerActive
+            ) {
+                return;
+            }
+            const v = useViewerStore.getState().view;
+            const end = (width: number, height: number, edges: ObscuredEdges) =>
+                clampScroll({ ...v, scrollY: Infinity }, layoutRef.current, width, height, edges);
+            const oldEnd = end(result.baseline.width, result.baseline.height, {
+                top: obscuredRef.current.top,
+                bottom: result.baselineObscuredBottom,
+            });
+            if (Math.abs(v.scrollY - oldEnd.scrollY) > 0.5) {
+                return;
+            }
+            cancelSettleGlide();
+            slackRef.current = null;
+            settlePendingRef.current = false;
+            writeProgrammaticView(end(size.width, size.height, obscuredRef.current));
+        };
+        step();
+    }, [cancelInsetFrame, cancelSettleGlide, writeProgrammaticView]);
+    const scheduleInsetFrame = useCallback(() => {
+        if (insetFrameRef.current === null) {
+            insetFrameRef.current = requestAnimationFrame(runInsetFrame);
+        }
+    }, [runInsetFrame]);
+    const signalInsetSettle = useCallback(() => {
+        insetSettleRef.current = onInsetSignal(insetSettleRef.current);
+        scheduleInsetFrame();
+    }, [scheduleInsetFrame]);
+    const reportObscured = useCallback(
+        (edges: ObscuredEdges) => {
+            toolbarEdgesRef.current = edges;
+            applyObscured();
+            signalInsetSettle();
+        },
+        [applyObscured, signalInsetSettle],
+    );
+    useEffect(() => {
+        const unsubscribe = subscribeBottomDocks(signalInsetSettle);
+        return () => {
+            unsubscribe();
+            cancelInsetFrame();
+        };
+    }, [signalInsetSettle, cancelInsetFrame]);
+    useEffect(() => {
+        const viewportChanged =
+            viewportSizeRef.current.width !== viewportSize.width ||
+            viewportSizeRef.current.height !== viewportSize.height;
+        layoutRef.current = layout;
+        viewportSizeRef.current = viewportSize;
+        readOnlyRef.current = effectiveReadOnly;
+        renderScaleRef.current = renderScale;
+        playbackRef.current = playback;
+        textIntentRef.current = textIntent;
+        if (insetSettleRef.current.phase === 'uninitialized') {
+            runInsetFrame();
+        } else if (viewportChanged) {
+            signalInsetSettle();
+        }
+    }, [layout, viewportSize, effectiveReadOnly, renderScale, playback, textIntent, runInsetFrame, signalInsetSettle]);
     useEffect(() => {
         const el = containerRef.current;
         // A finger, pen or mouse coming down on the score stops a settle where
@@ -606,6 +735,7 @@ export const PdfViewport = ({
             const safeBottomChanged = safeBottom !== safeBottomRef.current;
             safeBottomRef.current = safeBottom;
             applyObscured();
+            signalInsetSettle();
             // A resize in the same delivery clamps against the new size (below);
             // settling now would clamp against the old one first.
             const sized = viewportSizeRef.current;
@@ -621,7 +751,7 @@ export const PdfViewport = ({
         }
         measure();
         return () => observer.disconnect();
-    }, [applyObscured, settleIntoBounds]);
+    }, [applyObscured, settleIntoBounds, signalInsetSettle]);
 
     // Fit the widest page to the viewport width once the document is ready.
     useEffect(() => {
@@ -928,6 +1058,25 @@ export const PdfViewport = ({
                 // The bitmaps' scale is read off the element React last rendered.
                 wrapper.style.transform = wrapperTransform(state.view, Number(wrapper.dataset.renderScale) || 1);
             }
+            const el = containerRef.current;
+            if (
+                el &&
+                !programmaticViewWriteRef.current &&
+                (state.view.scale !== prev.view.scale ||
+                    state.view.scrollX !== prev.view.scrollX ||
+                    state.view.scrollY !== prev.view.scrollY)
+            ) {
+                const next = onInsetViewChanged(
+                    insetSettleRef.current,
+                    measureLiveEdges(el, safeBottomProbeRef.current).snapshot,
+                );
+                insetSettleRef.current = next;
+                if (next.phase === 'settling') {
+                    scheduleInsetFrame();
+                } else if (next.phase === 'settled') {
+                    cancelInsetFrame();
+                }
+            }
             const { width, height } = viewportSizeRef.current;
             if (mountedPageIndices(state.view, layoutRef.current, width, height).join(',') !== mountedKeyRef.current) {
                 // A page is scrolling into (or out of) the mounted window: render now.
@@ -945,7 +1094,7 @@ export const PdfViewport = ({
                 clearTimeout(timer);
             }
         };
-    }, []);
+    }, [cancelInsetFrame, scheduleInsetFrame]);
 
     // Crisp bitmap re-render shortly after zoom settles (canvases CSS-stretch meanwhile).
     useEffect(() => {
