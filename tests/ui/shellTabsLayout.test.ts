@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type Frame, type Page } from 'playwright';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -128,7 +128,7 @@ describe.skipIf(!CHROMIUM || !CSS)('Shell tab bar layout', () => {
         rmSync(dir, { recursive: true, force: true });
     });
 
-    const withPage = async <T>(markup: string, setup: Setup, run: (page: Page) => Promise<T>) => {
+    const writeFixture = (markup: string, setup: Setup) => {
         const file = join(dir, `${Math.random().toString(36).slice(2)}.html`);
         const stylesheet = pathToFileURL(join(ASSETS, CSS!)).href;
         const rootStyle = [
@@ -139,6 +139,11 @@ describe.skipIf(!CHROMIUM || !CSS)('Shell tab bar layout', () => {
             file,
             `<!doctype html><html style="${rootStyle}"><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${stylesheet}"><style>*,*::before,*::after{animation:none!important;transition:none!important}</style></head><body><div id="root">${markup}</div></body></html>`,
         );
+        return file;
+    };
+
+    const withPage = async <T>(markup: string, setup: Setup, run: (page: Page) => Promise<T>) => {
+        const file = writeFixture(markup, setup);
         const page = await browser.newPage({
             viewport: { width: setup.width, height: setup.height ?? 844 },
             hasTouch: setup.touch ?? false,
@@ -156,7 +161,31 @@ describe.skipIf(!CHROMIUM || !CSS)('Shell tab bar layout', () => {
         }
     };
 
-    const tabsTop = (page: Page) =>
+    // Playwright viewports are whole CSS px; an iframe inside an 8x CSS zoom gets a fractional viewport.
+    const withFrame = async <T>(markup: string, setup: Setup, run: (frame: Frame) => Promise<T>) => {
+        const zoom = 8;
+        const height = setup.height ?? 844;
+        const fixture = writeFixture(markup, setup);
+        const outer = join(dir, `${Math.random().toString(36).slice(2)}.html`);
+        writeFileSync(
+            outer,
+            `<!doctype html><html><body style="margin:0"><div style="zoom:${zoom}"><iframe src="${pathToFileURL(fixture).href}" style="display:block;border:0;width:${setup.width}px;height:${height}px"></iframe></div></body></html>`,
+        );
+        const page = await browser.newPage({
+            viewport: { width: Math.ceil(setup.width * zoom), height: height * zoom },
+        });
+        try {
+            await page.goto(pathToFileURL(outer).href);
+            const frame = page.frames()[1]!;
+            await frame.waitForLoadState();
+            await frame.evaluate(() => document.fonts.ready);
+            return await run(frame);
+        } finally {
+            await page.close();
+        }
+    };
+
+    const tabsTop = (page: Page | Frame) =>
         page.evaluate(() => document.querySelector('nav[aria-label="Main"]')!.getBoundingClientRect().top);
 
     it.each([
@@ -234,6 +263,42 @@ describe.skipIf(!CHROMIUM || !CSS)('Shell tab bar layout', () => {
             },
         );
         expect(gap).toBeGreaterThanOrEqual(0);
+    });
+
+    it.each([
+        [639.875, '34px'],
+        [639.875, undefined],
+        [639, '34px'],
+    ] as const)(
+        'keeps the last row above the fixed tab bar in a %d px frame just below sm, safe area %s',
+        async (width, safeBottom) => {
+            const layout = await withFrame(shellMarkup('/library', rows), { width, safeBottom }, async (frame) => {
+                await frame.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+                const top = await tabsTop(frame);
+                return frame.evaluate(
+                    (navTop) => ({
+                        viewport: document.documentElement.getBoundingClientRect().width,
+                        position: getComputedStyle(document.querySelector('nav[aria-label="Main"]')!).position,
+                        gap: navTop - document.querySelector('li:last-child')!.getBoundingClientRect().bottom,
+                    }),
+                    top,
+                );
+            });
+            expect(layout.viewport).toBe(width);
+            expect(layout.position).toBe('fixed');
+            expect(layout.gap).toBeGreaterThanOrEqual(0);
+        },
+    );
+
+    it('keeps the tab bar in the top bar with no phone padding in a 640 px frame', async () => {
+        const layout = await withFrame(shellMarkup('/library', rows), { width: 640, safeBottom: '34px' }, (frame) =>
+            frame.evaluate(() => ({
+                viewport: document.documentElement.getBoundingClientRect().width,
+                position: getComputedStyle(document.querySelector('nav[aria-label="Main"]')!).position,
+                paddingBottom: getComputedStyle(document.querySelector('.shell-content')!).paddingBottom,
+            })),
+        );
+        expect(layout).toEqual({ viewport: 640, position: 'static', paddingBottom: '32px' });
     });
 
     it.each([

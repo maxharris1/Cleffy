@@ -747,7 +747,7 @@ body {
     backdrop-filter: blur(6px);
 }
 
-@media (max-width: 39.99rem) {
+@media (width < 40rem) {
     :root {
         --shell-tabs-height: calc(61px + var(--safe-bottom));
     }
