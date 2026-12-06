@@ -243,13 +243,10 @@ export const LibraryPage = () => {
     const [persistTick, setPersistTick] = useState(0);
     const persistSnapshot = useCallback(() => setPersistTick((t) => t + 1), []);
 
-    useEffect(() => {
-        if (persistTick === 0 || documents === null) {
+    const writeFirstPageSnapshot = useEffectEvent(() => {
+        if (documents === null) {
             return;
         }
-        // Only the first page goes into the snapshot. It is what the next
-        // visit's bootstrap returns, so the instant paint and the network
-        // paint agree instead of the list shrinking under the teacher.
         void writeCachedLibraryList(userId, {
             documents: documents.slice(0, LIBRARY_PAGE_SIZE),
             hasMore: hasMore || documents.length > LIBRARY_PAGE_SIZE,
@@ -257,8 +254,13 @@ export const LibraryPage = () => {
             tags,
             documentTags: assignments,
         }).catch(() => undefined);
-        // Tick + user: the list values are read at persist time, not watched.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+    });
+
+    useEffect(() => {
+        if (persistTick === 0) {
+            return;
+        }
+        writeFirstPageSnapshot();
     }, [persistTick, userId]);
 
     useEffect(() => {

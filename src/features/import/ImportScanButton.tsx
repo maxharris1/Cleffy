@@ -38,8 +38,8 @@ export const ImportScanButton = ({
                 onClick={() => setOpen(true)}
                 className={ghostClassName}
             >
-                <span className="sm:hidden">Import</span>
-                <span className="hidden sm:inline">Import marks</span>
+                <span className="sm:max-lg:hidden xl:hidden">Import</span>
+                <span className="hidden sm:max-lg:inline xl:inline">Import marks</span>
             </button>
             {open ? (
                 <ImportReviewPanel
