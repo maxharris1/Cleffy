@@ -303,4 +303,28 @@ describe('roster count cache across the detail page and the roster', () => {
         expect(screen.getByText('1 score')).toBeInTheDocument();
         expect(await cachedCount()).toBe(1);
     });
+    it('shows the detail page’s unassign on the roster when the roster’s snapshot was stale before the detail page loaded', async () => {
+        rows = [...rows, assigned('doc-3', 'Gymnopédie No. 1')];
+        const roster = renderAt('/students');
+        expect(await screen.findByText('3 scores')).toBeInTheDocument();
+        await waitFor(async () => expect(await cachedCount()).toBe(3));
+        roster.unmount();
+        rows = rows.filter(({ assignment }) => assignment.document_id !== 'doc-3');
+
+        const user = userEvent.setup();
+        renderAt('/students/s1');
+        const item = within((await screen.findAllByRole('listitem'))[1]!);
+        documentThumbRevs.mockReturnValueOnce(new Promise(() => undefined));
+        await user.click(item.getByRole('button', { name: 'Unassign' }));
+        await waitFor(() => expect(documentThumbRevs).toHaveBeenLastCalledWith(['doc-1']));
+        expect(rows).toHaveLength(1);
+
+        listRoster.mockReturnValue(new Promise(() => undefined));
+        listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+        await user.click(screen.getByRole('link', { name: 'Students' }));
+
+        expect(await screen.findByRole('button', { name: /Leo Martin/ })).toBeInTheDocument();
+        expect(screen.getByText('1 score')).toBeInTheDocument();
+        expect(await cachedCount()).toBe(1);
+    });
 });

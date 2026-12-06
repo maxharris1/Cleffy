@@ -39,17 +39,18 @@ export const persistAssignmentCount = async (
     basis: RosterCacheBasis,
 ): Promise<void> => writeAssignmentCount(userId, studentUserId, count, (cached) => cached.cachedAt === basis);
 
-export const compareAndSwapAssignmentCount = async (
+export const persistAssignmentChange = async (
     userId: string,
     studentUserId: string,
-    from: number,
-    to: number,
+    change: { basis: RosterCacheBasis; from: number; to: number },
 ): Promise<void> =>
     writeAssignmentCount(
         userId,
         studentUserId,
-        to,
-        (cached) => (cached.assignmentCounts.find(([id]) => id === studentUserId)?.[1] ?? 0) === from,
+        change.to,
+        (cached) =>
+            cached.cachedAt === change.basis ||
+            (cached.assignmentCounts.find(([id]) => id === studentUserId)?.[1] ?? 0) === change.from,
     );
 
 /**
