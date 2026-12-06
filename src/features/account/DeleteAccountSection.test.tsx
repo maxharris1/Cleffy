@@ -1,4 +1,4 @@
-import type { Session } from '@supabase/supabase-js';
+import type { Session, UserIdentity } from '@supabase/supabase-js';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
@@ -24,6 +24,17 @@ const sessionFor = (appMetadata: Record<string, unknown> = {}): Session =>
     ({
         user: { id: 'teacher-1', email: 'teacher@example.com', app_metadata: appMetadata, user_metadata: {} },
     }) as unknown as Session;
+
+const googleOnlySession = (): Session => {
+    const session = sessionFor();
+    const google: UserIdentity = {
+        id: 'google-identity',
+        user_id: 'teacher-1',
+        identity_id: 'google-identity',
+        provider: 'google',
+    };
+    return { ...session, user: { ...session.user, identities: [google] } };
+};
 
 /** The dialog links to /forgot-password, so it renders inside a router as on the Account page. */
 const renderSection = (ui: ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
@@ -150,6 +161,50 @@ describe('DeleteAccountSection', () => {
         await openDialog();
         expect(screen.getByRole('dialog')).toHaveTextContent('Never set a password, or forgotten it?');
         expect(screen.getByRole('link', { name: 'Reset it' })).toHaveAttribute('href', '/forgot-password');
+    });
+
+    it('asks an account that signs in only with Google for no password', async () => {
+        renderSection(<DeleteAccountSection session={googleOnlySession()} onDeleted={vi.fn()} />);
+        await openDialog();
+        expect(screen.queryByLabelText('Your password')).not.toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: 'Reset it' })).not.toBeInTheDocument();
+    });
+
+    it('deletes a Google-only account once DELETE is typed, sending no password', async () => {
+        const onDeleted = vi.fn();
+        renderSection(<DeleteAccountSection session={googleOnlySession()} onDeleted={onDeleted} />);
+        const user = await openDialog();
+        const submit = screen.getByRole('button', { name: 'Delete my account' });
+        expect(submit).toBeDisabled();
+
+        await user.type(screen.getByLabelText('Type DELETE to confirm'), 'DELETE');
+        expect(submit).toBeEnabled();
+        await user.click(submit);
+
+        await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+        expect(requestAccountDeletion).toHaveBeenCalledExactlyOnceWith(undefined);
+    });
+
+    it('tells a Google-only account to sign in again, without offering a password reset', async () => {
+        const { AccountDeletionError } = await vi.importActual<typeof AccountDeletionModule>(
+            '@/features/account/accountDeletion',
+        );
+        requestAccountDeletion.mockRejectedValue(
+            new AccountDeletionError(
+                'Sign in again to confirm it is you, then delete within 5 minutes.',
+                'reauthentication_required',
+                403,
+            ),
+        );
+        renderSection(<DeleteAccountSection session={googleOnlySession()} onDeleted={vi.fn()} />);
+        const user = await openDialog();
+        await user.type(screen.getByLabelText('Type DELETE to confirm'), 'DELETE');
+        await user.click(screen.getByRole('button', { name: 'Delete my account' }));
+
+        expect(
+            await screen.findByText('Sign in again to confirm it is you, then delete within 5 minutes.'),
+        ).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: 'Reset it' })).not.toBeInTheDocument();
     });
 
     it('closes without deleting when the person keeps their account', async () => {

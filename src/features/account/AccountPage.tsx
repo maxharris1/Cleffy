@@ -11,6 +11,7 @@ import {
 } from '@/features/account/AccountSection';
 import { DeleteAccountSection } from '@/features/account/DeleteAccountSection';
 import { initialsOf } from '@/features/account/initials';
+import { providerLabelOf, signInMethodOf } from '@/features/account/signInMethod';
 import { mapAuthError } from '@/features/auth/authErrors';
 import type { OfflineStorageUsage } from '@/features/account/offlineStorage';
 import { clearOfflineStorage, formatMegabytes, readOfflineStorage } from '@/features/account/offlineStorage';
@@ -320,6 +321,7 @@ export const AccountPage = () => {
     const label = displayNameOf(session);
     const email = session.user.email ?? '';
     const joined = formatJoined(session.user.created_at);
+    const signInMethod = signInMethodOf(session.user);
     const nothingCached = storage !== null && storage.scoreCount === 0 && storage.bytes === 0;
 
     return (
@@ -427,47 +429,57 @@ export const AccountPage = () => {
                         {nameError ? <ErrorText className="mt-2">{nameError}</ErrorText> : null}
                     </form>
 
-                    <form
-                        className="mt-[26px] border-t border-hairline pt-[22px]"
-                        onSubmit={(event) => void changePassword(event)}
-                    >
-                        <h3 className={ACCOUNT_SUB_HEADING}>Change password</h3>
-                        <p className={`${ACCOUNT_NOTE} mt-1`}>{PASSWORD_HINT} You stay signed in on this device.</p>
-                        <div className="mt-3.5 flex flex-wrap items-end gap-3">
-                            <div className="min-w-0 flex-[1_1_200px]">
-                                <TextField
-                                    id="account-new-password"
-                                    label="New password"
-                                    type="password"
-                                    autoComplete="new-password"
-                                    value={password}
-                                    onChange={(event) => setPassword(event.target.value)}
-                                />
-                            </div>
-                            <div className="min-w-0 flex-[1_1_200px]">
-                                <TextField
-                                    id="account-confirm-password"
-                                    label="Confirm new password"
-                                    type="password"
-                                    autoComplete="new-password"
-                                    value={confirmPassword}
-                                    onChange={(event) => setConfirmPassword(event.target.value)}
-                                />
-                            </div>
-                            <Button type="submit" variant="secondary" className="min-h-12" disabled={passwordBusy}>
-                                <SwapLabel
-                                    labels={{ idle: 'Change password', busy: 'Changing…' }}
-                                    active={passwordBusy ? 'busy' : 'idle'}
-                                />
-                            </Button>
-                        </div>
-                        {passwordSaved ? (
-                            <p role="status" className={`${CONFIRMATION} mt-2`}>
-                                Password changed.
+                    {signInMethod.kind === 'oauth' ? (
+                        <div className="mt-[26px] border-t border-hairline pt-[22px]">
+                            <h3 className={ACCOUNT_SUB_HEADING}>Password</h3>
+                            <p className={`${ACCOUNT_NOTE} mt-1`}>
+                                You sign in with {providerLabelOf(signInMethod.providers)}, so this account has no
+                                Cleffy password.
                             </p>
-                        ) : null}
-                        {passwordError ? <ErrorText className="mt-2">{passwordError}</ErrorText> : null}
-                    </form>
+                        </div>
+                    ) : (
+                        <form
+                            className="mt-[26px] border-t border-hairline pt-[22px]"
+                            onSubmit={(event) => void changePassword(event)}
+                        >
+                            <h3 className={ACCOUNT_SUB_HEADING}>Change password</h3>
+                            <p className={`${ACCOUNT_NOTE} mt-1`}>{PASSWORD_HINT} You stay signed in on this device.</p>
+                            <div className="mt-3.5 flex flex-wrap items-end gap-3">
+                                <div className="min-w-0 flex-[1_1_200px]">
+                                    <TextField
+                                        id="account-new-password"
+                                        label="New password"
+                                        type="password"
+                                        autoComplete="new-password"
+                                        value={password}
+                                        onChange={(event) => setPassword(event.target.value)}
+                                    />
+                                </div>
+                                <div className="min-w-0 flex-[1_1_200px]">
+                                    <TextField
+                                        id="account-confirm-password"
+                                        label="Confirm new password"
+                                        type="password"
+                                        autoComplete="new-password"
+                                        value={confirmPassword}
+                                        onChange={(event) => setConfirmPassword(event.target.value)}
+                                    />
+                                </div>
+                                <Button type="submit" variant="secondary" className="min-h-12" disabled={passwordBusy}>
+                                    <SwapLabel
+                                        labels={{ idle: 'Change password', busy: 'Changing…' }}
+                                        active={passwordBusy ? 'busy' : 'idle'}
+                                    />
+                                </Button>
+                            </div>
+                            {passwordSaved ? (
+                                <p role="status" className={`${CONFIRMATION} mt-2`}>
+                                    Password changed.
+                                </p>
+                            ) : null}
+                            {passwordError ? <ErrorText className="mt-2">{passwordError}</ErrorText> : null}
+                        </form>
+                    )}
                 </AccountSection>
 
                 <AccountSection title="Plan & billing">

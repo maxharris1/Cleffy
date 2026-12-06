@@ -10,6 +10,7 @@ import {
     requestAccountDeletion,
 } from '@/features/account/accountDeletion';
 import { ACCOUNT_BODY, AccountSection } from '@/features/account/AccountSection';
+import { signInMethodOf } from '@/features/account/signInMethod';
 import { userTypeOf } from '@/features/auth/session';
 import { LEGAL_ENTITY } from '@/features/legal/legalEntity';
 import { Button } from '@/ui/Button';
@@ -57,9 +58,11 @@ interface DeleteAccountSectionProps {
  * The last section of the Account page: the way out, for good.
  *
  * Deliberately two steps — a plain button that only opens the dialog, then a
- * dialog that will not submit until the person has typed DELETE and their
- * password — because this is the one action in the product nobody can undo for
- * them. The password is re-checked by the server, not here.
+ * dialog that will not submit until the person has typed DELETE (and their
+ * password, when the account has one) — because this is the one action in the
+ * product nobody can undo for them. The server re-checks who they are: the
+ * password, or for a Google- or Microsoft-only account a sign-in within the
+ * last few minutes.
  */
 export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage }: DeleteAccountSectionProps) => {
     const [open, setOpen] = useState(false);
@@ -86,7 +89,8 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
         );
     }
 
-    const confirmed = typed.trim() === DELETE_ACCOUNT_CONFIRMATION && password.length > 0;
+    const asksPassword = signInMethodOf(session.user).kind === 'password';
+    const confirmed = typed.trim() === DELETE_ACCOUNT_CONFIRMATION && (!asksPassword || password.length > 0);
 
     const close = () => {
         if (busy) {
@@ -108,7 +112,7 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
         setErrorCode(null);
         setBusy(true);
         try {
-            await requestAccountDeletion(password);
+            await requestAccountDeletion(asksPassword ? password : undefined);
         } catch (err) {
             setError(
                 err instanceof AccountDeletionError || err instanceof Error
@@ -155,22 +159,26 @@ export const DeleteAccountSection = ({ session, onDeleted = leaveForDeletedPage 
                                 disabled={busy}
                                 onChange={(event) => setTyped(event.target.value)}
                             />
-                            <TextField
-                                id="delete-account-password"
-                                label="Your password"
-                                type="password"
-                                autoComplete="current-password"
-                                spaced
-                                value={password}
-                                disabled={busy}
-                                onChange={(event) => setPassword(event.target.value)}
-                            />
-                            {errorCode === 'reauthentication_failed' ? null : <ResetPasswordHint />}
+                            {asksPassword ? (
+                                <>
+                                    <TextField
+                                        id="delete-account-password"
+                                        label="Your password"
+                                        type="password"
+                                        autoComplete="current-password"
+                                        spaced
+                                        value={password}
+                                        disabled={busy}
+                                        onChange={(event) => setPassword(event.target.value)}
+                                    />
+                                    {errorCode === 'reauthentication_failed' ? null : <ResetPasswordHint />}
+                                </>
+                            ) : null}
                         </div>
 
                         {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
                         {/* Repeated beside the error, where someone who never had a password will be looking. */}
-                        {errorCode === 'reauthentication_failed' ? <ResetPasswordHint /> : null}
+                        {asksPassword && errorCode === 'reauthentication_failed' ? <ResetPasswordHint /> : null}
 
                         <div className="mt-5 flex justify-end gap-2">
                             <Button type="button" variant="ghost" size="sm" onClick={close} disabled={busy}>
