@@ -267,12 +267,28 @@ jobs:
                   bash scripts/ci/sql-proofs.sh "$DB_URL" 1 tests/sql/*.sql supabase/sql-tests/sharing_access_control.sql
 
     # Pure Chromium UI layout checks (no Supabase Docker stack needed).
-    # Runs in ~1-1.5m on viewer/toolbar/component PRs without booting Postgres.
+    # Sharded into 2 balanced VMs so Chromium+Vite never thrash 1 runner (keeps
+    # wall clock ~2m vs 7.5m when bundled in stack-tests).
     ui-chrome-tests:
+        name: ui-chrome-tests (${{ matrix.group }})
         needs: plan
         if: needs.plan.outputs.run_ui_chrome == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 8
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - group: viewer-presence
+                      files: tests/ui/viewerHeaderPresenceLayout.test.ts
+                    - group: layouts
+                      files: >-
+                          tests/ui/toolbarFirstTouch.test.ts
+                          tests/ui/toolbarLayout.test.ts
+                          tests/ui/viewerHeaderPhoneLayout.test.ts
+                          tests/ui/accountMenuLayout.test.ts
+                          tests/ui/copyKindCardsForcedColors.test.ts
+                          tests/ui/libraryStudentCopiesPhone.test.ts
         env:
             CLEFFY_UI_CHROMIUM: /usr/bin/google-chrome
         steps:
@@ -284,16 +300,8 @@ jobs:
             - name: The runner's Chrome is installed
               run: |
                   "$CLEFFY_UI_CHROMIUM" --version || { echo "::error::${CLEFFY_UI_CHROMIUM} is missing or does not run; this job uses the runner's Chrome and never downloads one"; exit 1; }
-            - name: UI layout tests in Chromium
-              run: >-
-                  npx vitest run
-                  tests/ui/toolbarFirstTouch.test.ts
-                  tests/ui/toolbarLayout.test.ts
-                  tests/ui/viewerHeaderPresenceLayout.test.ts
-                  tests/ui/viewerHeaderPhoneLayout.test.ts
-                  tests/ui/accountMenuLayout.test.ts
-                  tests/ui/copyKindCardsForcedColors.test.ts
-                  tests/ui/libraryStudentCopiesPhone.test.ts
+            - name: UI layout tests in Chromium (${{ matrix.group }})
+              run: npx vitest run --maxWorkers=2 ${{ matrix.files }}
 
     stack-tests:
         needs: plan
