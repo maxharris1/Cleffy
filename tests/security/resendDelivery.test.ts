@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     classifyResendStatus,
@@ -27,6 +27,15 @@ const EMAIL: ResendEmail = {
     text: 'Thanks.',
     html: '<p>Thanks.</p>',
 };
+
+beforeEach(() => {
+    vi.stubEnv('RESEND_ALLOWED_DOMAINS', undefined);
+});
+
+afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+});
 
 const json = (body: unknown, status: number, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -258,5 +267,241 @@ describe('an email Resend accepted whose answer was lost', () => {
         expect(await attempt()).toMatchObject({ outcome: 'sent', id: 'email_1' });
         expect(resend.delivered).toHaveLength(1);
         expect(resend.delivered[0]?.key).toBe(`billing-outbox-${ROW}`);
+    });
+});
+
+describe('RESEND_ALLOWED_DOMAINS recipient allowlist', () => {
+    const emailWith = (overrides: Record<string, unknown>): ResendEmail => ({
+        ...EMAIL,
+        to: ['delivered@resend.dev'],
+        ...overrides,
+    });
+
+    const expectRejectedRecipient = async (email: ResendEmail, label: string, forbiddenFragment?: string) => {
+        const h = send(() => json({ id: 'email_1' }, 200), { email });
+        const result = await h.result;
+        expect(result, label).toEqual({
+            outcome: 'rejected',
+            reason: 'recipient_not_allowed',
+            status: null,
+        });
+        expect(h.calls, label).toHaveLength(0);
+        if (forbiddenFragment) {
+            expect(result.reason, label).not.toContain(forbiddenFragment);
+        }
+    };
+
+    it.each([
+        'delivered@resend.dev',
+        'delivered+qa@resend.dev',
+        'delivered+qa-1_test.run@resend.dev',
+        'bounced@resend.dev',
+        'bounced+label@resend.dev',
+        'complained@resend.dev',
+        'complained+label@resend.dev',
+        'suppressed@resend.dev',
+    ])('allows official resend.dev test inbox %s', async (recipient) => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev');
+        const h = send(() => json({ id: 'email_1' }, 200), { email: emailWith({ to: [recipient] }) });
+        expect(await h.result).toEqual({ outcome: 'sent', reason: 'sent', status: 200, id: 'email_1' });
+        expect(h.calls).toHaveLength(1);
+    });
+
+    it.each(['DELIVERED+QA@RESEND.DEV', 'QA Tester <delivered+qa@resend.dev>', 'Suppressed <suppressed@resend.dev>'])(
+        'allows case-insensitive and display-name recipient %s while keeping from and reply_to untouched',
+        async (recipient) => {
+            vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev');
+            const email = emailWith({
+                from: 'Cleffy <noreply@cleffy.io>',
+                reply_to: 'support@cleffy.io',
+                to: [recipient],
+            });
+            const h = send(() => json({ id: 'email_1' }, 200), { email });
+            expect(await h.result).toEqual({ outcome: 'sent', reason: 'sent', status: 200, id: 'email_1' });
+            expect(h.calls).toHaveLength(1);
+            expect(JSON.parse(String(h.calls[0]?.init.body))).toMatchObject({
+                from: 'Cleffy <noreply@cleffy.io>',
+                reply_to: 'support@cleffy.io',
+                to: [recipient],
+            });
+        },
+    );
+
+    it.each<[string, Record<string, unknown>]>([
+        ['string cc and bcc', { cc: 'delivered+cc@resend.dev', bcc: 'bounced+bcc@resend.dev' }],
+        [
+            'array cc and bcc',
+            {
+                cc: ['delivered+a@resend.dev', 'complained+b@resend.dev'],
+                bcc: ['suppressed@resend.dev', 'QA <delivered+c@resend.dev>'],
+            },
+        ],
+        ['empty cc and bcc arrays', { cc: [], bcc: [] }],
+    ])('allows valid cc and bcc (%s)', async (_label, fields) => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev');
+        const h = send(() => json({ id: 'email_1' }, 200), { email: emailWith(fields) });
+        expect(await h.result).toEqual({ outcome: 'sent', reason: 'sent', status: 200, id: 'email_1' });
+        expect(h.calls).toHaveLength(1);
+    });
+
+    it.each([
+        'ada@example.com',
+        'legal@cleffy.io',
+        'delivered@sub.resend.dev',
+        'delivered@resend.dev.evil.com',
+        'delivered@notresend.dev',
+        'delivered@resend.dev.',
+        'suppressed+label@resend.dev',
+        'suppressed+@resend.dev',
+        'delivered+@resend.dev',
+        'bounced+@resend.dev',
+        'complained+@resend.dev',
+        'delivered+a+b@resend.dev',
+        'delivered+.x@resend.dev',
+        'delivered+x.@resend.dev',
+        'test@resend.dev',
+        'ada@resend.dev',
+        'delivered.extra@resend.dev',
+        'delivered@resend.dev, ada@example.com',
+        'ada@example.com <delivered@resend.dev>',
+        'Alice, Bob <delivered@resend.dev>',
+        'Alice; Bob <delivered@resend.dev>',
+        'delivered@resend.dev\r\nBcc: ada@example.com',
+        'delivered@resend.dev\nada@example.com',
+        '<delivered@resend.dev> extra',
+        'Alice < delivered@resend.dev >',
+    ])('refuses disallowed recipient %j in to, cc, and bcc before fetch', async (badRecipient) => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev');
+        await expectRejectedRecipient(emailWith({ to: [badRecipient] }), `to: ${badRecipient}`, badRecipient);
+        await expectRejectedRecipient(
+            emailWith({ to: ['delivered@resend.dev', badRecipient] }),
+            `mixed to: ${badRecipient}`,
+            badRecipient,
+        );
+        await expectRejectedRecipient(emailWith({ cc: badRecipient }), `string cc: ${badRecipient}`, badRecipient);
+        await expectRejectedRecipient(
+            emailWith({ cc: ['delivered@resend.dev', badRecipient] }),
+            `array cc: ${badRecipient}`,
+            badRecipient,
+        );
+        await expectRejectedRecipient(emailWith({ bcc: badRecipient }), `string bcc: ${badRecipient}`, badRecipient);
+        await expectRejectedRecipient(
+            emailWith({ bcc: ['delivered@resend.dev', badRecipient] }),
+            `array bcc: ${badRecipient}`,
+            badRecipient,
+        );
+    });
+
+    it('refuses an empty string in cc before fetch', async () => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev');
+        await expectRejectedRecipient(emailWith({ cc: '' }), 'empty string cc');
+        await expectRejectedRecipient(emailWith({ cc: ['delivered@resend.dev', ''] }), 'empty element in cc');
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+        ['cc: null', { cc: null }],
+        ['cc: 123', { cc: 123 }],
+        ['bcc with null element', { bcc: ['delivered@resend.dev', null] }],
+        ['bcc plain object', { bcc: { email: 'delivered@resend.dev' } }],
+    ])('fails closed on malformed cc/bcc (%s)', async (label, fields) => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev');
+        await expectRejectedRecipient(emailWith(fields), label);
+    });
+
+    it('reads RESEND_ALLOWED_DOMAINS from Deno.env.get when available', async () => {
+        vi.stubGlobal('Deno', {
+            env: {
+                get: (key: string) => (key === 'RESEND_ALLOWED_DOMAINS' ? 'resend.dev' : undefined),
+            },
+        });
+
+        const allowed = send(() => json({ id: 'email_1' }, 200), {
+            email: emailWith({ to: ['delivered@resend.dev'] }),
+        });
+        expect(await allowed.result).toEqual({ outcome: 'sent', reason: 'sent', status: 200, id: 'email_1' });
+        expect(allowed.calls).toHaveLength(1);
+
+        await expectRejectedRecipient(emailWith({ to: ['ada@example.com'] }), 'Deno.env.get reject', 'ada@example.com');
+    });
+
+    it('fails closed and never throws when Deno.env.get throws', async () => {
+        vi.stubGlobal('Deno', {
+            env: {
+                get: () => {
+                    throw new Error('Requires env access');
+                },
+            },
+        });
+
+        await expectRejectedRecipient(
+            emailWith({ to: ['delivered@resend.dev'] }),
+            'Deno.env.get throw',
+            'delivered@resend.dev',
+        );
+    });
+
+    it('supports a multi-domain allowlist while still enforcing resend.dev test inboxes', async () => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev, example.com');
+
+        const allowedExample = send(() => json({ id: 'email_1' }, 200), {
+            email: emailWith({ to: ['ada@example.com'] }),
+        });
+        expect(await allowedExample.result).toEqual({ outcome: 'sent', reason: 'sent', status: 200, id: 'email_1' });
+        expect(allowedExample.calls).toHaveLength(1);
+
+        const allowedResend = send(() => json({ id: 'email_2' }, 200), {
+            email: emailWith({ to: ['delivered@resend.dev'] }),
+        });
+        expect(await allowedResend.result).toEqual({ outcome: 'sent', reason: 'sent', status: 200, id: 'email_2' });
+        expect(allowedResend.calls).toHaveLength(1);
+
+        await expectRejectedRecipient(
+            emailWith({ to: ['other@resend.dev'] }),
+            'non-test resend.dev inbox',
+            'other@resend.dev',
+        );
+        await expectRejectedRecipient(emailWith({ to: ['ada@other.org'] }), 'unlisted domain', 'ada@other.org');
+    });
+
+    it.each([',', ' , , '])('fails closed when RESEND_ALLOWED_DOMAINS is %j', async (raw) => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', raw);
+        await expectRejectedRecipient(
+            emailWith({ to: ['delivered@resend.dev'] }),
+            `comma-only: ${raw}`,
+            'delivered@resend.dev',
+        );
+    });
+
+    it.each([undefined, '', '   '])('allows normal addresses when RESEND_ALLOWED_DOMAINS is %j', async (raw) => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', raw);
+        const h = send(() => json({ id: 'email_1' }, 200), {
+            email: emailWith({ to: ['ada@example.com'], bcc: ['legal@cleffy.io'] }),
+        });
+        expect(await h.result).toEqual({ outcome: 'sent', reason: 'sent', status: 200, id: 'email_1' });
+        expect(h.calls).toHaveLength(1);
+    });
+
+    it('reports unconfigured before checking RESEND_ALLOWED_DOMAINS when apiKey is missing', async () => {
+        vi.stubEnv('RESEND_ALLOWED_DOMAINS', 'resend.dev');
+        const envSet = send(() => json({ id: 'email_1' }, 200), {
+            apiKey: undefined,
+            email: emailWith({ to: ['ada@example.com'] }),
+        });
+        expect(await envSet.result).toEqual({ outcome: 'rejected', reason: 'unconfigured', status: null });
+        expect(envSet.calls).toHaveLength(0);
+
+        vi.stubGlobal('Deno', {
+            env: {
+                get: () => {
+                    throw new Error('Requires env access');
+                },
+            },
+        });
+        const envThrows = send(() => json({ id: 'email_1' }, 200), {
+            apiKey: '',
+            email: emailWith({ to: ['ada@example.com'] }),
+        });
+        expect(await envThrows.result).toEqual({ outcome: 'rejected', reason: 'unconfigured', status: null });
+        expect(envThrows.calls).toHaveLength(0);
     });
 });
