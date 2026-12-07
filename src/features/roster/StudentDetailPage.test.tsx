@@ -171,6 +171,17 @@ describe('StudentDetailPage', () => {
         expect(screen.getByText('Loading student…')).toBeInTheDocument();
     });
 
+    it('asks for the student before it unmounts, so no roster read lands after it', async () => {
+        renderAt('/students/s1').unmount();
+        const readsAtUnmount = listRoster.mock.calls.length;
+
+        await getDb().rosterCache.get('teacher-1');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(readsAtUnmount).toBe(1);
+        expect(listRoster).toHaveBeenCalledTimes(1);
+    });
+
     it('heads the page with the name, the username, the count and the next due date', async () => {
         renderAt('/students/s1');
 

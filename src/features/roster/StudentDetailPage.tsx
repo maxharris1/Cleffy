@@ -157,8 +157,9 @@ const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
 };
 
 const loadStudent = async (userId: string, studentId: string): Promise<Loaded | null> => {
-    const cacheBasis = await readRosterCacheBasis(userId);
+    const basisRead = readRosterCacheBasis(userId);
     const student = await findRosterStudent(studentId);
+    const cacheBasis = await basisRead;
     return student ? { status: 'ready', student, scores: await loadScores(student), cacheBasis } : null;
 };
 
