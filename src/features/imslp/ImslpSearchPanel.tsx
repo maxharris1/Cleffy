@@ -8,7 +8,13 @@ import {
     searchTokens,
     splitSearchResults,
 } from '@/features/imslp/imslpDisplay';
-import { prefetchImslpWork, searchImslp, type ImslpPeriod, type ImslpSearchHit } from '@/features/imslp/imslpApi';
+import {
+    canPrefetchImslpWork,
+    prefetchImslpWork,
+    searchImslp,
+    type ImslpPeriod,
+    type ImslpSearchHit,
+} from '@/features/imslp/imslpApi';
 import { ImslpScoreCard } from '@/features/imslp/ImslpScoreCard';
 import { readImslpView, writeImslpView, type ImslpView } from '@/features/imslp/imslpPrefs';
 import {
@@ -523,7 +529,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                 disabled={disabled}
                 settled
                 onClick={() => onSelectTitle(hit.title)}
-                onPrefetch={() => prefetchImslpWork(hit.title)}
+                onPrefetch={canPrefetchImslpWork(hit.title) ? () => prefetchImslpWork(hit.title) : undefined}
             />
         );
     };

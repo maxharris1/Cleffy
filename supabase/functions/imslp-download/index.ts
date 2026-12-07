@@ -75,8 +75,8 @@ const LICENSE_PARSE_OPTIONS = { attempts: 1, timeoutMs: 15_000 };
 /** Longest stored score title (the browser derives it from the IMSLP work title). */
 const MAX_TITLE_LENGTH = 300;
 
-/** TTL for the streaming signed URL handed straight to the viewer after import. */
-const IMPORT_SIGNED_URL_TTL_S = 60 * 60;
+/** TTL for the streaming signed URL handed straight to the viewer after import (10 minutes). */
+const IMPORT_SIGNED_URL_TTL_S = 10 * 60;
 
 /**
  * Who IMSLP credits for this file, read from the server-side work editions cache

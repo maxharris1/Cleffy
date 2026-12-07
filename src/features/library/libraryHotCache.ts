@@ -106,3 +106,29 @@ export const clearHotCaches = (userId: string): void => {
         // Best-effort.
     }
 };
+
+/**
+ * Remove every hot entitlements & library snapshot from localStorage.
+ * Used by sign-out and session-invalid/expiry paths where a specific userId
+ * may no longer be known (e.g. token refresh failure or SIGNED_OUT event).
+ */
+export const clearAllHotCaches = (): void => {
+    try {
+        const storage = globalThis.localStorage;
+        if (!storage) {
+            return;
+        }
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < storage.length; i++) {
+            const key = storage.key(i);
+            if (key && (key.startsWith(HOT_ENTITLEMENTS_PREFIX) || key.startsWith(HOT_LIBRARY_PREFIX))) {
+                keysToRemove.push(key);
+            }
+        }
+        for (const key of keysToRemove) {
+            storage.removeItem(key);
+        }
+    } catch {
+        // Best-effort.
+    }
+};

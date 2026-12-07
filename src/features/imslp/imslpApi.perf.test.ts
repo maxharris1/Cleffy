@@ -16,31 +16,45 @@ vi.mock('@/lib/supabase', () => ({
 }));
 
 import {
+    canPrefetchImslpWork,
     clearImslpWorkCache,
     fetchImslpWork,
     importImslpPdfToStorage,
+    isPopularImslpWork,
+    PREFETCH_MAX_CONCURRENT,
+    PREFETCH_MAX_PER_MINUTE,
     prefetchImslpWork,
+    workCacheKey,
 } from '@/features/imslp/imslpApi';
+import { POPULAR_WORKS } from '@/features/imslp/popularWorks';
 
-const WORK_RESPONSE = {
-    title: 'Nocturnes,_Op.9_(Chopin,_Frédéric)',
-    workUrl: 'https://imslp.org/wiki/Nocturnes,_Op.9_(Chopin,_Fr%C3%A9d%C3%A9ric)',
+const POPULAR_TITLE = POPULAR_WORKS[0]!.title;
+const POPULAR_TITLES = POPULAR_WORKS.slice(0, 8).map((w) => w.title);
+const NON_POPULAR_TITLE = 'Obscure_Unwarmed_Work_Op.999_(Nobody,_Test)';
+
+const makeWorkResponse = (title: string) => ({
+    title,
+    composer: 'Test Composer',
+    imslpUrl: `https://imslp.org/wiki/${encodeURIComponent(title)}`,
     editions: [
         {
-            filename: 'PMLP02312-Chopin.pdf',
+            filename: 'PMLP02312-Test.pdf',
             description: 'Complete Score',
             publisher: 'Breitkopf',
-            year: '1880',
-            editor: null,
-            arranger: null,
+            year: 1880,
+            plate: null,
+            urtext: false,
+            arrangement: false,
             size: 120_000,
-            pages: 12,
-            license: 'Public Domain',
-            licenseStatus: 'pd' as const,
+            mime: 'application/pdf',
+            openUrl: 'https://imslp.org/wiki/File:PMLP02312-Test.pdf',
+            license: 'pd' as const,
             downloadable: true,
         },
     ],
-};
+});
+
+const WORK_RESPONSE = makeWorkResponse(POPULAR_TITLE);
 
 describe('imslpApi work cache, prefetch, and import handoff', () => {
     beforeEach(() => {
@@ -50,21 +64,89 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
 
     afterEach(() => {
         clearImslpWorkCache();
+        vi.useRealTimers();
         vi.unstubAllGlobals();
+    });
+
+    it('workCacheKey uses MediaWiki canonical normalization without collapsing post-initial case', () => {
+        expect(workCacheKey('  fur_Elise  ')).toBe('Fur Elise');
+        expect(workCacheKey('Fur Elise')).toBe('Fur Elise');
+        expect(workCacheKey('Prelude_in_C,_BWV_846a')).not.toBe(workCacheKey('Prelude_in_C,_BWV_846A'));
+        expect(workCacheKey('Nocturnes,_Op.9_(Chopin,_Frédéric)')).toBe('Nocturnes, Op.9 (Chopin, Frédéric)');
     });
 
     it('serves repeated fetchImslpWork calls from the 5-minute LRU cache', async () => {
         invokeMock.mockResolvedValue({ data: WORK_RESPONSE, error: null });
 
-        const first = await fetchImslpWork(WORK_RESPONSE.title);
-        const second = await fetchImslpWork(WORK_RESPONSE.title);
+        const first = await fetchImslpWork(POPULAR_TITLE);
+        const second = await fetchImslpWork(POPULAR_TITLE);
 
-        expect(first.title).toBe(WORK_RESPONSE.title);
+        expect(first.title).toBe(POPULAR_TITLE);
         expect(second).toEqual(first);
         expect(invokeMock).toHaveBeenCalledTimes(1);
     });
 
-    it('deduplicates concurrent in-flight fetches and hover prefetches for the same work', async () => {
+    it('only prefetches popular works (sending cacheOnly: true) and skips non-popular search hits', () => {
+        invokeMock.mockResolvedValue({ data: WORK_RESPONSE, error: null });
+
+        expect(isPopularImslpWork(POPULAR_TITLE)).toBe(true);
+        expect(isPopularImslpWork(NON_POPULAR_TITLE)).toBe(false);
+        expect(canPrefetchImslpWork(POPULAR_TITLE)).toBe(true);
+        expect(canPrefetchImslpWork(NON_POPULAR_TITLE)).toBe(false);
+
+        prefetchImslpWork(NON_POPULAR_TITLE);
+        expect(invokeMock).not.toHaveBeenCalled();
+
+        prefetchImslpWork(POPULAR_TITLE);
+        expect(invokeMock).toHaveBeenCalledTimes(1);
+        expect(invokeMock).toHaveBeenCalledWith('imslp-work', {
+            body: { title: POPULAR_TITLE, cacheOnly: true },
+        });
+    });
+
+    it('allows canPrefetchImslpWork for a non-popular work once it is already cached', async () => {
+        invokeMock.mockResolvedValue({ data: makeWorkResponse(NON_POPULAR_TITLE), error: null });
+        expect(canPrefetchImslpWork(NON_POPULAR_TITLE)).toBe(false);
+
+        await fetchImslpWork(NON_POPULAR_TITLE);
+        expect(canPrefetchImslpWork(NON_POPULAR_TITLE)).toBe(true);
+    });
+
+    it('enforces max 1 concurrent prefetch and max 6 prefetches per minute', async () => {
+        expect(PREFETCH_MAX_CONCURRENT).toBe(1);
+        expect(PREFETCH_MAX_PER_MINUTE).toBe(6);
+
+        let resolveFirst!: (res: { data: ReturnType<typeof makeWorkResponse>; error: null }) => void;
+        invokeMock.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveFirst = resolve;
+                }),
+        );
+
+        // First prefetch starts; second while first is in flight is dropped by concurrency cap.
+        prefetchImslpWork(POPULAR_TITLES[0]!);
+        prefetchImslpWork(POPULAR_TITLES[1]!);
+        expect(invokeMock).toHaveBeenCalledTimes(1);
+
+        resolveFirst({ data: makeWorkResponse(POPULAR_TITLES[0]!), error: null });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Remaining 7 distinct popular works sequentially: total capped at 6 per minute.
+        invokeMock.mockImplementation(async (_fn: string, opts: { body: { title: string } }) => ({
+            data: makeWorkResponse(opts.body.title),
+            error: null,
+        }));
+        for (let i = 1; i < POPULAR_TITLES.length; i++) {
+            prefetchImslpWork(POPULAR_TITLES[i]!);
+            await Promise.resolve();
+            await Promise.resolve();
+        }
+        expect(invokeMock).toHaveBeenCalledTimes(PREFETCH_MAX_PER_MINUTE);
+    });
+
+    it('deduplicates concurrent in-flight fetches with a cache-hit hover prefetch', async () => {
         let resolveInvoke!: (res: { data: typeof WORK_RESPONSE; error: null }) => void;
         invokeMock.mockImplementation(
             () =>
@@ -73,17 +155,68 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
                 }),
         );
 
-        prefetchImslpWork(WORK_RESPONSE.title);
-        const p1 = fetchImslpWork(WORK_RESPONSE.title);
-        const p2 = fetchImslpWork(WORK_RESPONSE.title);
+        prefetchImslpWork(POPULAR_TITLE);
+        const p1 = fetchImslpWork(POPULAR_TITLE);
+        const p2 = fetchImslpWork(POPULAR_TITLE);
 
         expect(invokeMock).toHaveBeenCalledTimes(1);
         resolveInvoke({ data: WORK_RESPONSE, error: null });
 
         const [w1, w2] = await Promise.all([p1, p2]);
-        expect(w1.title).toBe(WORK_RESPONSE.title);
-        expect(w2.title).toBe(WORK_RESPONSE.title);
+        expect(w1.title).toBe(POPULAR_TITLE);
+        expect(w2.title).toBe(POPULAR_TITLE);
         expect(invokeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('dedupes cacheOnly misses and falls through cleanly on a real click', async () => {
+        invokeMock.mockResolvedValueOnce({ data: { cached: false }, error: null });
+        prefetchImslpWork(POPULAR_TITLE);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Re-hovering the same uncached work is deduped (does not re-invoke).
+        prefetchImslpWork(POPULAR_TITLE);
+        expect(invokeMock).toHaveBeenCalledTimes(1);
+
+        // Real click still performs the live fetch without cacheOnly.
+        invokeMock.mockResolvedValueOnce({ data: WORK_RESPONSE, error: null });
+        const detail = await fetchImslpWork(POPULAR_TITLE);
+        expect(detail.title).toBe(POPULAR_TITLE);
+        expect(invokeMock).toHaveBeenCalledTimes(2);
+        expect(invokeMock).toHaveBeenNthCalledWith(2, 'imslp-work', {
+            body: { title: POPULAR_TITLE },
+        });
+    });
+
+    it('ensures a prefetch 429 or error never blocks or poisons a real click', async () => {
+        let resolvePrefetch!: (res: { data: null; error: { message: string; context: Response } }) => void;
+        invokeMock
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        resolvePrefetch = resolve;
+                    }),
+            )
+            .mockResolvedValueOnce({ data: WORK_RESPONSE, error: null });
+
+        prefetchImslpWork(POPULAR_TITLE);
+        const clickPromise = fetchImslpWork(POPULAR_TITLE);
+
+        // Prefetch returns 429 rate-limited response.
+        resolvePrefetch({
+            data: null,
+            error: {
+                message: 'Too many requests',
+                context: new Response(JSON.stringify({ error: 'Too many requests' }), { status: 429 }),
+            },
+        });
+
+        const detail = await clickPromise;
+        expect(detail.title).toBe(POPULAR_TITLE);
+        expect(invokeMock).toHaveBeenCalledTimes(2);
+        expect(invokeMock).toHaveBeenNthCalledWith(2, 'imslp-work', {
+            body: { title: POPULAR_TITLE },
+        });
     });
 
     it('passes through document and signedUrl from imslp-download on 200 OK', async () => {
@@ -123,7 +256,7 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
             documentId: docRow.id,
             title: 'Nocturne',
             acceptedDisclaimer: true,
-            workTitle: WORK_RESPONSE.title,
+            workTitle: POPULAR_TITLE,
         });
 
         expect(result.ok).toBe(true);
