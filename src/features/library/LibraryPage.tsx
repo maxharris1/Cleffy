@@ -77,7 +77,7 @@ import { toast } from '@/ui/toast';
 import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 import { ViewToggle } from '@/ui/ViewToggle';
 import { buttonClassName, chipClassName, chipRowClassName } from '@/ui/classNames';
-import { PlusIcon, SearchIcon, SettingsIcon, StarIcon, TagIcon, UploadIcon } from '@/ui/icons';
+import { CloseIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon, TagIcon, UploadIcon } from '@/ui/icons';
 
 /** Max assigned tag names shown under a score title before “+N”. */
 const INLINE_TAG_LIMIT = 3;
@@ -184,6 +184,11 @@ export const LibraryPage = () => {
     /** Automatic retries since the list last loaded, for their backoff. */
     const autoRetriesRef = useRef(0);
     const [query, setQuery] = useState('');
+    const searchRef = useRef<HTMLInputElement>(null);
+    const clearQuery = () => {
+        setQuery('');
+        searchRef.current?.focus();
+    };
     // Read once on mount: a stored preference that throws (private mode) falls
     // back to the shelf rather than taking the page down with it.
     const [view, setView] = useState<LibraryView>(readLibraryView);
@@ -1288,13 +1293,30 @@ export const LibraryPage = () => {
                                         className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-ink-muted"
                                     />
                                     <input
+                                        ref={searchRef}
                                         id="library-search"
                                         type="search"
                                         value={query}
                                         onChange={(e) => setQuery(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Escape' && query !== '') {
+                                                e.preventDefault();
+                                                clearQuery();
+                                            }
+                                        }}
                                         placeholder="Search by title…"
                                         className={SEARCH_FIELD_CLASS}
                                     />
+                                    {query !== '' && (
+                                        <button
+                                            type="button"
+                                            aria-label="Clear search"
+                                            onClick={clearQuery}
+                                            className="absolute top-1/2 right-0.5 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-ink-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                                        >
+                                            <CloseIcon size={18} aria-hidden="true" />
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                             <div className="flex shrink-0 items-center gap-3.5 max-sm:justify-between">
@@ -1633,7 +1655,7 @@ const FilterChip = ({
 );
 
 const SEARCH_FIELD_CLASS =
-    'landing-input h-[46px] w-full rounded-xl border-[1.5px] border-field-line bg-white pr-3.5 pl-[42px] text-base text-ink outline-none transition-colors placeholder:text-ink-muted';
+    'landing-input library-search-input h-[46px] w-full rounded-xl border-[1.5px] border-field-line bg-white pr-12 pl-[42px] text-base text-ink outline-none transition-colors placeholder:text-ink-muted';
 
 const SORT_OPTIONS = [
     { value: 'recent', label: 'Recent' },

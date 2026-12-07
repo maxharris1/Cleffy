@@ -365,10 +365,64 @@ describe('LibraryPage', () => {
         expect(effectiveBox(favorites)).toMatchObject({ height: 34, minWidth: 0 });
     });
 
-    it('keeps the native clear button on its search field, which has no custom one', async () => {
+    it('hides the native search clear button, which the Clear search button replaces', async () => {
         renderLibrary();
         const search = await screen.findByRole('searchbox', { name: 'Search scores' });
-        expect(indexCssHidesNativeSearchCancel(search)).toBe(false);
+        expect(indexCssHidesNativeSearchCancel(search)).toBe(true);
+    });
+
+    it('clears the search on Escape, restores the full list, and keeps focus in the field', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        const search = await screen.findByRole('searchbox', { name: 'Search scores' });
+        await screen.findByText('An Chloe (Mozart, Wolfgang Amadeus)');
+
+        await user.type(search, 'bach');
+        await waitFor(() => expect(screen.queryByText('An Chloe (Mozart, Wolfgang Amadeus)')).not.toBeInTheDocument());
+        await user.keyboard('{Escape}');
+
+        expect(search).toHaveValue('');
+        expect(search).toHaveFocus();
+        expect(await screen.findByText('An Chloe (Mozart, Wolfgang Amadeus)')).toBeInTheDocument();
+        expect(screen.getByText('Prelude and Fugue (Bach, Johann Sebastian)')).toBeInTheDocument();
+    });
+
+    it('shows a Clear search button only while there is a query, and it clears and refocuses', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        const search = await screen.findByRole('searchbox', { name: 'Search scores' });
+
+        expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull();
+
+        await user.type(search, 'mozart');
+        await user.click(screen.getByRole('button', { name: 'Clear search' }));
+
+        expect(search).toHaveValue('');
+        expect(search).toHaveFocus();
+        expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull();
+    });
+
+    it('leaves Escape on an empty search to outer handlers and claims it on a non-empty one', async () => {
+        const user = userEvent.setup();
+        const prevented: boolean[] = [];
+        const record = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') prevented.push(e.defaultPrevented);
+        };
+        document.addEventListener('keydown', record);
+        try {
+            renderLibrary();
+            const search = await screen.findByRole('searchbox', { name: 'Search scores' });
+
+            search.focus();
+            await user.keyboard('{Escape}');
+            expect(prevented).toEqual([false]);
+
+            await user.type(search, 'bach');
+            await user.keyboard('{Escape}');
+            expect(prevented).toEqual([false, true]);
+        } finally {
+            document.removeEventListener('keydown', record);
+        }
     });
 
     it('says “1 page”, not “1 pages”, for a single-page score', async () => {
