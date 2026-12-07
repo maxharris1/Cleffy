@@ -24,7 +24,7 @@ Each row is one immediate child directory of `src/`, `src/features/` or `supabas
 
 | Area | Journey | Smoke check |
 | --- | --- | --- |
-| `src/app` | [app-shell](./app-shell.md) | Signed out, `/` shows the landing page and `/library` redirects to `/login`. Signed in as `qa-new`, `/library` shows `No scores yet`. An unknown path such as `/no-such-page` shows the not-found page. |
+| `src/app` | [app-shell](./app-shell.md) | Signed out, `/` shows the landing page and `/library` redirects to `/`. In an installed Home Screen app that visit redirects to `/login?next=%2Flibrary`. Signed in as `qa-new`, `/library` shows `No scores yet`. An unknown path such as `/no-such-page` shows the not-found page. |
 | `src/assets` | [app-shell](./app-shell.md) | `npm run build` passes. The after screenshot of any journey shows the app's fonts, not a fallback serif. |
 | `src/features` | [app-shell](./app-shell.md) | Drive the row of each changed `src/features/<name>` folder. |
 | `src/lib` | [app-shell](./app-shell.md) | Signed in as `qa-new`, upload a score; it opens at `/doc/<id>` and its page renders. |

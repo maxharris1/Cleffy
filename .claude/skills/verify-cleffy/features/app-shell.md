@@ -39,4 +39,4 @@ For each scenario, use the skill's `settle(locator)` before capturing `before.pn
 
 ## Gotchas
 
-The Satie seed supplies a library row without PDF bytes. Use it for navigation and the uploaded fixture for rendering. The banner only appears on eligible iOS Safari devices and respects prior dismissal. Record whether it appeared in Chromium. Real Home Screen installation needs a human check.
+The Satie seed supplies a library row without PDF bytes. Use it for navigation and the uploaded fixture for rendering. The shelf treats a trailing parenthesis as the composer, so the card's visible title is Satie — Gymnopédie No. 1 and the line under it reads seed. The link's accessible name stays Satie — Gymnopédie No. 1 (seed). The banner only appears on eligible iOS Safari devices and respects prior dismissal. Record whether it appeared in Chromium. Real Home Screen installation needs a human check.
