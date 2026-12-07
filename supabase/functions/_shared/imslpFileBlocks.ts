@@ -324,13 +324,22 @@ const plainPublisher = (value: string): string | null =>
  * Per-file `Publisher Information N` / `Editor N` override the block's shared
  * value, as in parseImslpFileBlocks.
  */
-export const fileCreditsFor = (wikitext: string, filename: string): ImslpFileCredits | null => {
-    const wanted = fileBlockKey(filename);
+export const parseAllFileCredits = (wikitext: string): Record<string, ImslpFileCredits> => {
+    const out: Record<string, ImslpFileCredits> = {};
     for (const block of extractBlocks(wikitext)) {
         const fields = parseFields(block);
+        const arrangers = [...fields.entries()]
+            .filter(([field]) => isArrangerField(field))
+            .map(([, value]) => creditNames(value))
+            .filter((v): v is string => Boolean(v));
+        const arranger = arrangers.length > 0 ? clipCredit([...new Set(arrangers)].join(', ')) : null;
         for (const [key, name] of fields) {
             const nameMatch = key.match(/^File Name (\d+)$/);
-            if (!nameMatch || !name || fileBlockKey(name) !== wanted) {
+            if (!nameMatch || !name) {
+                continue;
+            }
+            const fileKey = fileBlockKey(name);
+            if (fileKey in out) {
                 continue;
             }
             const n = nameMatch[1];
@@ -338,17 +347,18 @@ export const fileCreditsFor = (wikitext: string, filename: string): ImslpFileCre
                 fields.get(`Publisher Information ${n}`) ?? fields.get('Publisher Information') ?? '';
             const info = parsePublisherInfo(publisherField);
             const editorField = fields.get(`Editor ${n}`) ?? fields.get('Editor') ?? '';
-            const arrangers = [...fields.entries()]
-                .filter(([field]) => isArrangerField(field))
-                .map(([, value]) => creditNames(value))
-                .filter((v): v is string => Boolean(v));
-            return {
+            out[fileKey] = {
                 editor: creditNames(editorField),
-                arranger: arrangers.length > 0 ? clipCredit([...new Set(arrangers)].join(', ')) : null,
+                arranger,
                 publisher: info.publisher ? clipCredit(info.publisher) : plainPublisher(publisherField),
                 year: info.year,
             };
         }
     }
-    return null;
+    return out;
+};
+
+export const fileCreditsFor = (wikitext: string, filename: string): ImslpFileCredits | null => {
+    const wanted = fileBlockKey(filename);
+    return parseAllFileCredits(wikitext)[wanted] ?? null;
 };

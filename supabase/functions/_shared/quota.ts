@@ -22,8 +22,14 @@ import {
  * production.
  */
 
-export const supabaseQuotaBackend = (admin: SupabaseClient): QuotaBackend => ({
+export const supabaseQuotaBackend = (
+    admin: SupabaseClient,
+    prefetchedEntitlements?: Entitlements | null,
+): QuotaBackend => ({
     getEntitlements: async (userId) => {
+        if (prefetchedEntitlements) {
+            return prefetchedEntitlements;
+        }
         const { data, error } = await admin.rpc('get_entitlements', { p_user: userId });
         if (error || !data) {
             return null;
@@ -44,8 +50,12 @@ export const supabaseQuotaBackend = (admin: SupabaseClient): QuotaBackend => ({
     },
 });
 
-export const enforce = (admin: SupabaseClient, userId: string, metric: UsageMetric): Promise<EnforceOutcome> =>
-    enforceQuota(supabaseQuotaBackend(admin), userId, metric);
+export const enforce = (
+    admin: SupabaseClient,
+    userId: string,
+    metric: UsageMetric,
+    prefetchedEntitlements?: Entitlements | null,
+): Promise<EnforceOutcome> => enforceQuota(supabaseQuotaBackend(admin, prefetchedEntitlements), userId, metric);
 
 /**
  * Give a consumed unit back when the work it paid for failed. Callers should use
