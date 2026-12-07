@@ -251,4 +251,122 @@ node -e '
         process.exit(1);
     }
 ' "$seen" || fail "edge functions saw unexpected env: $seen"
+
+prove_lane="$tmp/prove-lane"
+mkdir -p "$prove_lane"
+
+serve_gotrue() {
+    local port_file="$tmp/port.gotrue.$RANDOM"
+    node -e '
+        const [expectedApiKey] = process.argv.slice(1);
+        require("http").createServer((req, res) => {
+            let raw = "";
+            req.on("data", (chunk) => { raw += chunk; });
+            req.on("end", () => {
+                try {
+                    const body = JSON.parse(raw);
+                    if (
+                        req.method === "POST" &&
+                        req.url === "/auth/v1/token?grant_type=password" &&
+                        req.headers["apikey"] === expectedApiKey &&
+                        body.email === "qa-new@cleffy.test" &&
+                        body.password === "cleffy-local-test"
+                    ) {
+                        res.writeHead(200, { "content-type": "application/json" });
+                        res.end(JSON.stringify({ access_token: "jwt-sentinel-secret" }));
+                        return;
+                    }
+                } catch {}
+                res.writeHead(400, { "content-type": "application/json" });
+                res.end(JSON.stringify({ error: "bad_auth_request" }));
+            });
+        }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });
+    ' "$1" >"$port_file" &
+    echo "$!" >>"$tmp/server-pids"
+    for _ in $(seq 1 50); do [ -s "$port_file" ] && break; sleep 0.1; done
+    echo "http://127.0.0.1:$(cat "$port_file")"
+}
+
+serve_checkout() {
+    local port_file="$tmp/port.checkout.$RANDOM"
+    node -e '
+        const [expectedPriceId, expectedConsentText, responseUrl] = process.argv.slice(1);
+        require("http").createServer((req, res) => {
+            let raw = "";
+            req.on("data", (chunk) => { raw += chunk; });
+            req.on("end", () => {
+                try {
+                    const body = JSON.parse(raw);
+                    if (
+                        req.method === "POST" &&
+                        req.url === "/functions/v1/stripe-checkout" &&
+                        req.headers["origin"] === "http://127.0.0.1:5173" &&
+                        req.headers["authorization"] === "Bearer jwt-sentinel-secret" &&
+                        body.priceId === expectedPriceId &&
+                        body.consent &&
+                        body.consent.accepted === true &&
+                        body.consent.country === "US" &&
+                        body.consent.text === expectedConsentText
+                    ) {
+                        res.writeHead(200, { "content-type": "application/json" });
+                        res.end(JSON.stringify({ url: responseUrl }));
+                        return;
+                    }
+                } catch {}
+                res.writeHead(400, { "content-type": "application/json" });
+                res.end(JSON.stringify({ error: "bad_checkout_request" }));
+            });
+        }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });
+    ' "$1" "$2" "$3" >"$port_file" &
+    echo "$!" >>"$tmp/server-pids"
+    for _ in $(seq 1 50); do [ -s "$port_file" ] && break; sleep 0.1; done
+    echo "http://127.0.0.1:$(cat "$port_file")"
+}
+
+expected_consent_text="$(BILLING_TERMS_URL="file://$REPO_ROOT/supabase/functions/_shared/billingTerms.ts" deno eval '
+    const { purchaseTermsFor, autoRenewalConsentText } = await import(Deno.env.get("BILLING_TERMS_URL")!);
+    console.log(autoRenewalConsentText(purchaseTermsFor("personalMonthly", "usd")));
+')"
+
+gotrue_url="$(serve_gotrue fixture-anon-key)"
+printf '{"env":{"API_URL":"%s","ANON_KEY":"fixture-anon-key"}}\n' "$gotrue_url" >"$prove_lane/start.json"
+
+serve_checkout "price_test_sentinel" "$expected_consent_text" "https://checkout.stripe.com/c/pay/cs_test_sentinel_id_123" >"$prove_lane/functions.url"
+status=0
+CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_PRICE_PERSONAL_MONTHLY="price_test_sentinel" \
+    bash "$HERE/prove-test-mode.sh" checkout >"$tmp/prove-a.out" 2>"$tmp/prove-a.err" || status=$?
+[ "$status" -eq 0 ] || fail "prove-test-mode.sh checkout failed on valid test session (status=$status): $(cat "$tmp/prove-a.out" "$tmp/prove-a.err")"
+[ "$(cat "$tmp/prove-a.out")" = "OK checkout: host=checkout.stripe.com session=cs_test_" ] || fail "unexpected prove-test-mode.sh stdout: $(cat "$tmp/prove-a.out")"
+combined="$(cat "$tmp/prove-a.out" "$tmp/prove-a.err")"
+for secret in cs_test_sentinel_id_123 jwt-sentinel-secret "https://checkout.stripe.com/c/pay" price_test_sentinel; do
+    grep -Fq "$secret" <<<"$combined" && fail "prove-test-mode.sh leaked $secret on pass"
+done
+
+serve_checkout "price_test_sentinel" "$expected_consent_text" "https://checkout.stripe.com/c/pay/cs_live_sentinel_id_456" >"$prove_lane/functions.url"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_PRICE_PERSONAL_MONTHLY="price_test_sentinel" bash "$HERE/prove-test-mode.sh" checkout 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh checkout succeeded on cs_live_ session"
+for secret in cs_live_sentinel_id_456 jwt-sentinel-secret; do
+    grep -Fq "$secret" <<<"$combined" && fail "prove-test-mode.sh leaked $secret on cs_live_ failure"
+done
+
+serve_checkout "price_test_sentinel" "$expected_consent_text" "https://evil.example/c/pay/cs_test_sentinel_id_789" >"$prove_lane/functions.url"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_PRICE_PERSONAL_MONTHLY="price_test_sentinel" bash "$HERE/prove-test-mode.sh" checkout 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh checkout succeeded on wrong host"
+for secret in cs_test_sentinel_id_789 jwt-sentinel-secret; do
+    grep -Fq "$secret" <<<"$combined" && fail "prove-test-mode.sh leaked $secret on wrong-host failure"
+done
+
+serve_checkout "price_test_sentinel" "$expected_consent_text" "https://checkout.stripe.com/c/pay/other#cs_test_fragment_id_999" >"$prove_lane/functions.url"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_PRICE_PERSONAL_MONTHLY="price_test_sentinel" bash "$HERE/prove-test-mode.sh" checkout 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh checkout accepted cs_test_ in URL fragment"
+grep -Fq "cs_test_fragment_id_999" <<<"$combined" && fail "prove-test-mode.sh leaked fragment id"
+
+status=0
+out="$(bash "$HERE/prove-test-mode.sh" unknown 2>&1)" || status=$?
+[ "$status" -eq 2 ] || fail "prove-test-mode.sh exited $status instead of 2 on unknown subcommand"
+grep -qi 'usage:' <<<"$out" || fail "prove-test-mode.sh missing usage message on unknown subcommand: $out"
+
 echo "PASS boot-lane.test.sh"
