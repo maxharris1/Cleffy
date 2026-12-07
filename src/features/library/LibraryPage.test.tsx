@@ -12,6 +12,7 @@ import { buildCopyIndex } from '@/features/roster/copyIndex';
 import type * as rosterServiceModule from '@/features/roster/rosterService';
 import type * as shareServiceModule from '@/features/share/shareService';
 import type { DocumentMemberListing, DocumentRow, LibraryTagRow, ManagedStudentRow } from '@/types/database';
+import { indexCssHidesNativeSearchCancel } from '@/test/nativeSearchCancel';
 import { effectiveBox, expectOwnTouchTargets, useViewport } from '@/test/touchLayout';
 
 const toast = vi.hoisted(() => ({
@@ -362,6 +363,12 @@ describe('LibraryPage', () => {
         const row = favorites.parentElement as HTMLElement;
         expect(effectiveBox(row)).toMatchObject({ paddingTop: 2, paddingBottom: 2 });
         expect(effectiveBox(favorites)).toMatchObject({ height: 34, minWidth: 0 });
+    });
+
+    it('keeps the native clear button on its search field, which has no custom one', async () => {
+        renderLibrary();
+        const search = await screen.findByRole('searchbox', { name: 'Search scores' });
+        expect(indexCssHidesNativeSearchCancel(search)).toBe(false);
     });
 
     it('says “1 page”, not “1 pages”, for a single-page score', async () => {

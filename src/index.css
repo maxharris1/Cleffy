@@ -375,6 +375,10 @@ body {
     box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
+input[type='search'].imslp-search-input::-webkit-search-cancel-button {
+    appearance: none;
+}
+
 /* A field the server just refused (a wrong code, a wrong password): the border
    says so, focused or not, until it is edited. Colour only, so it is the whole
    signal under reduced motion, where the field does not shake (lib/shake). */
