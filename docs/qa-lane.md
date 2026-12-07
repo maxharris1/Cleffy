@@ -6,12 +6,12 @@ process: no Docker. Supabase runs on the CLI's native runtime.
 
 ## Scripts
 
-| Script                      | npm          | What it does                                                                                                              |
-| --------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `scripts/qa/cloud-setup.sh` |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14. Starts nothing. |
-| `scripts/qa/boot-lane.sh`   | `qa:boot`    | Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                          |
-| `scripts/qa/doctor.sh`      | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                    |
-| `scripts/qa/recover.sh`     | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                        |
+| Script                      | npm          | What it does                                                                                                                                                  |
+| --------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/qa/cloud-setup.sh` |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0 (SHA256-checked). Starts nothing. |
+| `scripts/qa/boot-lane.sh`   | `qa:boot`    | Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                                                              |
+| `scripts/qa/doctor.sh`      | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                                                        |
+| `scripts/qa/recover.sh`     | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                                                            |
 
 The lane's state lives outside the worktree in `${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}`:
 the Supabase config copy, `start.json` (the start output), `functions.url`,
