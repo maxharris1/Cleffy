@@ -5,8 +5,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tmp="$(mktemp -d)"
 cleanup() {
     local pid
-    for pid in $(cat "$tmp/server-pids" "$tmp/children" 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
-    for pid in $(cat "$tmp/vite-pids" 2>/dev/null); do kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true; done
+    for pid in $(cat "$tmp/server-pids" "$tmp/children" "$tmp/stripe-children" 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
+    for pid in $(cat "$tmp/vite-pids" "$tmp/listener-pids" 2>/dev/null); do kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true; done
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -276,6 +276,73 @@ for name in "${unsafe_names[@]}"; do
 done
 [ -s "$FAKE_SUPABASE_ENV" ] && fail "supabase start inherits unsafe settings: $(cut -d= -f1 "$FAKE_SUPABASE_ENV" | tr '\n' ' ')"
 
+cat >"$tmp/bin/stripe" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+    listen)
+        if [ "${2:-}" = --print-secret ]; then
+            [ -n "${FAKE_STRIPE_SECRET_ARGV:-}" ] && printf '%s\n' "$*" >"$FAKE_STRIPE_SECRET_ARGV"
+            [ -n "${FAKE_STRIPE_SECRET_ENV:-}" ] && env >"$FAKE_STRIPE_SECRET_ENV"
+            printf '%s\n' "${FAKE_STRIPE_PRINT_SECRET:-whsec_fakelistensecret}"
+            exit "${FAKE_STRIPE_PRINT_EXIT:-0}"
+        fi
+        [ -n "${FAKE_STRIPE_LISTEN_ARGV:-}" ] && printf '%s\n' "$*" >"$FAKE_STRIPE_LISTEN_ARGV"
+        [ -n "${FAKE_STRIPE_LISTEN_ENV:-}" ] && env >"$FAKE_STRIPE_LISTEN_ENV"
+        echo "Ready! Your webhook signing secret is whsec_fakelistensecret (^C to quit)"
+        echo "test mode key sk_test_fixture"
+        if [ "${FAKE_STRIPE_LISTEN_EXIT_AFTER_READY:-0}" = 1 ]; then
+            exit 1
+        fi
+        trap 'kill "$child" 2>/dev/null || true; exit 0' TERM INT
+        sleep 300 &
+        child=$!
+        [ -n "${FAKE_STRIPE_CHILDREN:-}" ] && echo "$child" >>"$FAKE_STRIPE_CHILDREN"
+        wait "$child"
+        ;;
+    trigger)
+        [ -n "${FAKE_STRIPE_TRIGGER_ARGV:-}" ] && printf '%s\n' "$*" >"$FAKE_STRIPE_TRIGGER_ARGV"
+        [ -n "${FAKE_STRIPE_TRIGGER_ENV:-}" ] && env >"$FAKE_STRIPE_TRIGGER_ENV"
+        echo "trigger stdout secret sk_test_trigger_stdout_secret"
+        echo "trigger stderr secret whsec_trigger_stderr_secret" >&2
+        if [ -n "${FAKE_STRIPE_TRIGGER_APPEND:-}" ] && [ -n "${FAKE_STRIPE_TRIGGER_LOG:-}" ]; then
+            printf '%s\n' "$FAKE_STRIPE_TRIGGER_APPEND" >>"$FAKE_STRIPE_TRIGGER_LOG"
+        fi
+        exit "${FAKE_STRIPE_TRIGGER_EXIT:-0}"
+        ;;
+    *)
+        echo "unexpected fake stripe args: $*" >&2
+        exit 1
+        ;;
+esac
+EOF
+chmod +x "$tmp/bin/stripe"
+export FAKE_STRIPE_SECRET_ARGV="$tmp/stripe-secret.argv" \
+    FAKE_STRIPE_SECRET_ENV="$tmp/stripe-secret.env" \
+    FAKE_STRIPE_LISTEN_ARGV="$tmp/stripe-listen.argv" \
+    FAKE_STRIPE_LISTEN_ENV="$tmp/stripe-listen.env" \
+    FAKE_STRIPE_CHILDREN="$tmp/stripe-children"
+
+printf 'STRIPE_WEBHOOK_SECRET_TEST=whsec_staleold\n' >>"$env_file"
+secret_out="$(inject_webhook_secret 2>&1)" || fail "inject_webhook_secret failed: $secret_out"
+[ "$(stat -c %a "$env_file")" = 600 ] || fail "inject_webhook_secret changed .env mode to $(stat -c %a "$env_file")"
+[ "$(grep -c '^STRIPE_WEBHOOK_SECRET_TEST=' "$env_file")" -eq 1 ] || fail "inject_webhook_secret did not leave exactly one STRIPE_WEBHOOK_SECRET_TEST line"
+grep -qx 'STRIPE_WEBHOOK_SECRET_TEST=whsec_fakelistensecret' "$env_file" || fail "inject_webhook_secret did not write whsec_fakelistensecret to .env"
+grep -Fq 'whsec_[redacted]' <<<"$secret_out" || fail "inject_webhook_secret output missing whsec_[redacted]: $secret_out"
+grep -Fq 'whsec_fakelistensecret' <<<"$secret_out" && fail "inject_webhook_secret leaked secret to output"
+grep -qx 'listen --print-secret' "$FAKE_STRIPE_SECRET_ARGV" || fail "unexpected stripe --print-secret argv: $(cat "$FAKE_STRIPE_SECRET_ARGV")"
+grep -qE -- '--live|--api-key|sk_test_fixture' "$FAKE_STRIPE_SECRET_ARGV" && fail "stripe --print-secret argv had forbidden flag or key: $(cat "$FAKE_STRIPE_SECRET_ARGV")"
+grep -qx 'STRIPE_API_KEY=sk_test_fixture' "$FAKE_STRIPE_SECRET_ENV" || fail "stripe --print-secret missing STRIPE_API_KEY"
+grep -qx 'STRIPE_NO_AUTO_UPDATE=1' "$FAKE_STRIPE_SECRET_ENV" || fail "stripe --print-secret missing STRIPE_NO_AUTO_UPDATE=1"
+grep -qx 'STRIPE_CLI_TELEMETRY_OPTOUT=1' "$FAKE_STRIPE_SECRET_ENV" || fail "stripe --print-secret missing STRIPE_CLI_TELEMETRY_OPTOUT=1"
+grep -qE '^(OMR_|STRIPE_.*LIVE|STRIPE_SECRET_KEY=|STRIPE_WEBHOOK_SECRET=|STRIPE_WEBHOOK_SECRET_TEST=|RESEND_WEBHOOK_SECRET=)' "$FAKE_STRIPE_SECRET_ENV" && fail "stripe --print-secret inherited unsafe settings"
+
+status=0
+bad_secret_out="$(FAKE_STRIPE_PRINT_SECRET='not-a-secret' inject_webhook_secret 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "inject_webhook_secret succeeded on bad secret output"
+grep -Fq 'FAILED stripe-secret: stripe listen --print-secret did not print a whsec_ secret' <<<"$bad_secret_out" || fail "missing failure message on bad secret: $bad_secret_out"
+grep -Fq 'not-a-secret' <<<"$bad_secret_out" && fail "inject_webhook_secret echoed invalid output"
+
 mkdir -p "$CLEFFY_QA_LANE_DIR/supabase/functions/env-probe"
 printf '{}\n' >"$CLEFFY_QA_LANE_DIR/supabase/functions/deno.json"
 cat >"$CLEFFY_QA_LANE_DIR/supabase/functions/env-probe/index.ts" <<'EOF'
@@ -289,18 +356,19 @@ const unsafe = [
     'STRIPE_PRICE_LIVE_PERSONAL_MONTHLY',
     'STRIPE_SECRET_KEY',
     'STRIPE_WEBHOOK_SECRET',
-    'STRIPE_WEBHOOK_SECRET_TEST',
     'RESEND_WEBHOOK_SECRET',
 ];
 Deno.serve(() =>
     Response.json({
         stripeModes: Deno.env.get('STRIPE_MODES') ?? null,
         resendAllowedDomains: Deno.env.get('RESEND_ALLOWED_DOMAINS') ?? null,
+        webhookSecretIsListen: Deno.env.get('STRIPE_WEBHOOK_SECRET_TEST') === 'whsec_fakelistensecret',
         leakedUnsafe: unsafe.filter((name) => Deno.env.get(name) !== undefined),
     }),
 );
 EOF
 printf '{"env":{"API_URL":"http://127.0.0.1:9","ANON_KEY":"fixture-anon-key","SERVICE_ROLE_KEY":"fixture"}}\n' >"$CLEFFY_QA_LANE_DIR/start.json"
+inject_webhook_secret >/dev/null || fail "inject_webhook_secret before start_functions failed"
 start_functions >/dev/null || fail "start_functions did not start the functions server"
 cat "$CLEFFY_QA_LANE_DIR/functions.pid" >>"$tmp/vite-pids"
 seen="$(curl -s -m 30 "$(cat "$CLEFFY_QA_LANE_DIR/functions.url")/functions/v1/env-probe")"
@@ -314,11 +382,73 @@ node -e '
         console.error("expected RESEND_ALLOWED_DOMAINS=resend.dev, got", got.resendAllowedDomains);
         process.exit(1);
     }
+    if (got.webhookSecretIsListen !== true) {
+        console.error("expected webhookSecretIsListen=true, got", got.webhookSecretIsListen);
+        process.exit(1);
+    }
     if (!Array.isArray(got.leakedUnsafe) || got.leakedUnsafe.length !== 0) {
         console.error("leaked unsafe env vars:", got.leakedUnsafe);
         process.exit(1);
     }
 ' "$seen" || fail "edge functions saw unexpected env: $seen"
+
+env_line="$(grep -n 'run_step env ' "$HERE/boot-lane.sh" | head -n1 | cut -d: -f1)"
+stripe_secret_line="$(grep -n 'run_step stripe-secret ' "$HERE/boot-lane.sh" | head -n1 | cut -d: -f1)"
+functions_start_line="$(grep -n 'run_step functions-start ' "$HERE/boot-lane.sh" | head -n1 | cut -d: -f1)"
+functions_line="$(grep -n 'run_step functions ' "$HERE/boot-lane.sh" | head -n1 | cut -d: -f1)"
+stripe_listen_line="$(grep -n 'run_step stripe-listen ' "$HERE/boot-lane.sh" | head -n1 | cut -d: -f1)"
+[ -n "$env_line" ] && [ -n "$stripe_secret_line" ] && [ -n "$functions_start_line" ] && [ -n "$functions_line" ] && [ -n "$stripe_listen_line" ] ||
+    fail "main() missing expected run_step lines (env=$env_line stripe-secret=$stripe_secret_line functions-start=$functions_start_line functions=$functions_line stripe-listen=$stripe_listen_line)"
+[ "$env_line" -lt "$stripe_secret_line" ] &&
+    [ "$stripe_secret_line" -lt "$functions_start_line" ] &&
+    [ "$functions_start_line" -lt "$functions_line" ] &&
+    [ "$functions_line" -lt "$stripe_listen_line" ] ||
+    fail "main() run_step order wrong: env=$env_line stripe-secret=$stripe_secret_line functions-start=$functions_start_line functions=$functions_line stripe-listen=$stripe_listen_line"
+
+start_stripe_listen || fail "start_stripe_listen failed"
+first_listener="$(cat "$CLEFFY_QA_LANE_DIR/stripe-listen.pid")"
+echo "$first_listener" >>"$tmp/listener-pids"
+kill -0 "$first_listener" 2>/dev/null || fail "first stripe listener ($first_listener) is not running"
+await_lines "$FAKE_STRIPE_CHILDREN" 1 || fail "first fake stripe child never started"
+first_stripe_child="$(sed -n 1p "$FAKE_STRIPE_CHILDREN")"
+expected_forward_url="$(tr -d '\r\n' <"$CLEFFY_QA_LANE_DIR/functions.url")/functions/v1/stripe-webhook"
+grep -qx "listen --forward-to $expected_forward_url" "$FAKE_STRIPE_LISTEN_ARGV" || fail "unexpected stripe listen argv: $(cat "$FAKE_STRIPE_LISTEN_ARGV")"
+grep -qE -- '--live|--api-key|sk_test_fixture' "$FAKE_STRIPE_LISTEN_ARGV" && fail "stripe listen argv had forbidden flag or key: $(cat "$FAKE_STRIPE_LISTEN_ARGV")"
+grep -qx 'STRIPE_API_KEY=sk_test_fixture' "$FAKE_STRIPE_LISTEN_ENV" || fail "stripe listen missing STRIPE_API_KEY"
+grep -qx 'STRIPE_NO_AUTO_UPDATE=1' "$FAKE_STRIPE_LISTEN_ENV" || fail "stripe listen missing STRIPE_NO_AUTO_UPDATE=1"
+grep -qx 'STRIPE_CLI_TELEMETRY_OPTOUT=1' "$FAKE_STRIPE_LISTEN_ENV" || fail "stripe listen missing STRIPE_CLI_TELEMETRY_OPTOUT=1"
+grep -qE '^(OMR_|STRIPE_.*LIVE|STRIPE_SECRET_KEY=|STRIPE_WEBHOOK_SECRET=|STRIPE_WEBHOOK_SECRET_TEST=|RESEND_WEBHOOK_SECRET=)' "$FAKE_STRIPE_LISTEN_ENV" && fail "stripe listen inherited unsafe settings"
+listen_log="$CLEFFY_QA_LANE_DIR/logs/stripe-listen.log"
+grep -Fq 'Ready!' "$listen_log" || fail "stripe-listen.log missing Ready!"
+grep -Fq 'whsec_[redacted]' "$listen_log" || fail "stripe-listen.log missing whsec_[redacted]"
+grep -Fq 'sk_test_[redacted]' "$listen_log" || fail "stripe-listen.log missing sk_test_[redacted]"
+grep -Fq 'whsec_fakelistensecret' "$listen_log" && fail "stripe-listen.log leaked whsec_fakelistensecret"
+grep -Fq 'sk_test_fixture' "$listen_log" && fail "stripe-listen.log leaked sk_test_fixture"
+
+start_stripe_listen || fail "second start_stripe_listen failed"
+second_listener="$(cat "$CLEFFY_QA_LANE_DIR/stripe-listen.pid")"
+echo "$second_listener" >>"$tmp/listener-pids"
+await_lines "$FAKE_STRIPE_CHILDREN" 2 || fail "second fake stripe child never started"
+second_stripe_child="$(sed -n 2p "$FAKE_STRIPE_CHILDREN")"
+kill -0 "$first_listener" 2>/dev/null && fail "first stripe listener ($first_listener) still running after reboot"
+kill -0 "$first_stripe_child" 2>/dev/null && fail "first stripe listener child ($first_stripe_child) still running after reboot"
+kill -0 "$second_listener" 2>/dev/null || fail "second stripe listener ($second_listener) is not running"
+
+status=0
+env -u STRIPE_SECRET_KEY_TEST CLEFFY_QA_LANE_DIR="$CLEFFY_QA_LANE_DIR" PATH="$PATH" bash "$HERE/recover.sh" >/dev/null 2>&1 || status=$?
+[ "$status" -ne 0 ] || fail "recover.sh exited 0 with STRIPE_SECRET_KEY_TEST unset"
+kill -0 "$second_listener" 2>/dev/null && fail "recover.sh left stripe listener ($second_listener) running"
+kill -0 "$second_stripe_child" 2>/dev/null && fail "recover.sh left stripe listener child ($second_stripe_child) running"
+[ ! -e "$CLEFFY_QA_LANE_DIR/stripe-listen.pid" ] || fail "recover.sh left stripe-listen.pid behind"
+
+status=0
+dead_listen_out="$(FAKE_STRIPE_LISTEN_EXIT_AFTER_READY=1 start_stripe_listen 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "start_stripe_listen succeeded when listener exited immediately after Ready!"
+[ ! -e "$CLEFFY_QA_LANE_DIR/stripe-listen.pid" ] || fail "start_stripe_listen left stripe-listen.pid behind after listener exited"
+for secret in whsec_fakelistensecret sk_test_fixture; do
+    grep -Fq "$secret" <<<"$dead_listen_out" && fail "start_stripe_listen output leaked $secret after listener exited"
+    grep -Fq "$secret" "$listen_log" && fail "stripe-listen.log leaked $secret after listener exited"
+done
 
 prove_lane="$tmp/prove-lane"
 mkdir -p "$prove_lane"
@@ -432,9 +562,78 @@ combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_PRICE_PERSONAL_MONTHLY="pric
 [ "$status" -ne 0 ] || fail "prove-test-mode.sh checkout accepted cs_test_ in URL fragment"
 grep -Fq "cs_test_fragment_id_999" <<<"$combined" && fail "prove-test-mode.sh leaked fragment id"
 
+mkdir -p "$prove_lane/logs"
+sleep 300 &
+webhook_live_pid=$!
+echo "$webhook_live_pid" >>"$tmp/server-pids"
+echo "$webhook_live_pid" >"$prove_lane/stripe-listen.pid"
+prove_listen_log="$prove_lane/logs/stripe-listen.log"
+printf 'Ready! Your webhook signing secret is whsec_[redacted] (^C to quit)\n' >"$prove_listen_log"
+
+status=0
+CLEFFY_QA_LANE_DIR="$prove_lane" \
+    STRIPE_SECRET_KEY_TEST="sk_test_webhook_sentinel" \
+    FAKE_STRIPE_TRIGGER_ARGV="$tmp/trigger.argv" \
+    FAKE_STRIPE_TRIGGER_ENV="$tmp/trigger.env" \
+    FAKE_STRIPE_TRIGGER_LOG="$prove_listen_log" \
+    FAKE_STRIPE_TRIGGER_APPEND="2026-12-07 08:00:00  <--  [200] POST http://127.0.0.1:45678/functions/v1/stripe-webhook [evt_test_123]" \
+    bash "$HERE/prove-test-mode.sh" webhook >"$tmp/webhook-pass.out" 2>"$tmp/webhook-pass.err" || status=$?
+[ "$status" -eq 0 ] || fail "prove-test-mode.sh webhook failed on valid 200 delivery (status=$status): $(cat "$tmp/webhook-pass.out" "$tmp/webhook-pass.err")"
+[ "$(cat "$tmp/webhook-pass.out")" = "OK webhook: listener Ready! (secret redacted), stripe-webhook [200]" ] || fail "unexpected prove-test-mode.sh webhook stdout: $(cat "$tmp/webhook-pass.out")"
+[ ! -s "$tmp/webhook-pass.err" ] || fail "prove-test-mode.sh webhook wrote to stderr on pass: $(cat "$tmp/webhook-pass.err")"
+grep -qx 'trigger customer.created' "$tmp/trigger.argv" || fail "unexpected stripe trigger argv: $(cat "$tmp/trigger.argv")"
+grep -qx 'STRIPE_API_KEY=sk_test_webhook_sentinel' "$tmp/trigger.env" || fail "stripe trigger missing STRIPE_API_KEY"
+grep -qx 'STRIPE_NO_AUTO_UPDATE=1' "$tmp/trigger.env" || fail "stripe trigger missing STRIPE_NO_AUTO_UPDATE=1"
+grep -qx 'STRIPE_CLI_TELEMETRY_OPTOUT=1' "$tmp/trigger.env" || fail "stripe trigger missing STRIPE_CLI_TELEMETRY_OPTOUT=1"
+grep -qE '^(OMR_|STRIPE_.*LIVE|STRIPE_SECRET_KEY=|STRIPE_WEBHOOK_SECRET=|STRIPE_WEBHOOK_SECRET_TEST=|RESEND_WEBHOOK_SECRET=)' "$tmp/trigger.env" && fail "stripe trigger inherited unsafe settings"
+combined="$(cat "$tmp/webhook-pass.out" "$tmp/webhook-pass.err")"
+for secret in sk_test_webhook_sentinel sk_test_trigger_stdout_secret whsec_trigger_stderr_secret; do
+    grep -Fq "$secret" <<<"$combined" && fail "prove-test-mode.sh webhook leaked $secret on pass"
+done
+
+printf 'Ready! Your webhook signing secret is whsec_leaked_sentinel (^C to quit)\n' >"$prove_listen_log"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_SECRET_KEY_TEST="sk_test_webhook_sentinel" bash "$HERE/prove-test-mode.sh" webhook 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh webhook succeeded with unredacted whsec_ in log"
+for secret in whsec_leaked_sentinel sk_test_webhook_sentinel; do
+    grep -Fq "$secret" <<<"$combined" && fail "prove-test-mode.sh webhook leaked $secret on unredacted log failure"
+done
+
+printf 'Ready! Your webhook signing secret is whsec_[redacted] (^C to quit)\n' >"$prove_listen_log"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" CLEFFY_QA_WEBHOOK_TIMEOUT=1 STRIPE_SECRET_KEY_TEST="sk_test_webhook_sentinel" bash "$HERE/prove-test-mode.sh" webhook 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh webhook succeeded on timeout without [200]"
+grep -Fq 'sk_test_webhook_sentinel' <<<"$combined" && fail "prove-test-mode.sh webhook leaked key on timeout"
+
+printf 'Ready! Your webhook signing secret is whsec_[redacted] (^C to quit)\n' >"$prove_listen_log"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" \
+    STRIPE_SECRET_KEY_TEST="sk_test_webhook_sentinel" \
+    FAKE_STRIPE_TRIGGER_LOG="$prove_listen_log" \
+    FAKE_STRIPE_TRIGGER_APPEND="2026-12-07 08:00:00  <--  [400] POST http://127.0.0.1:45678/functions/v1/stripe-webhook [evt_test_400]" \
+    bash "$HERE/prove-test-mode.sh" webhook 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh webhook succeeded on [400] response"
+grep -Fq 'sk_test_webhook_sentinel' <<<"$combined" && fail "prove-test-mode.sh webhook leaked key on [400]"
+
+(exit 0) &
+dead_webhook_pid=$!
+wait "$dead_webhook_pid"
+echo "$dead_webhook_pid" >"$prove_lane/stripe-listen.pid"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_SECRET_KEY_TEST="sk_test_webhook_sentinel" bash "$HERE/prove-test-mode.sh" webhook 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh webhook succeeded with dead listener pid"
+grep -Fq 'sk_test_webhook_sentinel' <<<"$combined" && fail "prove-test-mode.sh webhook leaked key on dead listener pid"
+
+echo "$webhook_live_pid" >"$prove_lane/stripe-listen.pid"
+printf 'starting listener...\n' >"$prove_listen_log"
+status=0
+combined="$(CLEFFY_QA_LANE_DIR="$prove_lane" STRIPE_SECRET_KEY_TEST="sk_test_webhook_sentinel" bash "$HERE/prove-test-mode.sh" webhook 2>&1)" || status=$?
+[ "$status" -ne 0 ] || fail "prove-test-mode.sh webhook succeeded without Ready! in log"
+grep -Fq 'sk_test_webhook_sentinel' <<<"$combined" && fail "prove-test-mode.sh webhook leaked key on missing Ready!"
+
 status=0
 out="$(bash "$HERE/prove-test-mode.sh" unknown 2>&1)" || status=$?
 [ "$status" -eq 2 ] || fail "prove-test-mode.sh exited $status instead of 2 on unknown subcommand"
-grep -qi 'usage:' <<<"$out" || fail "prove-test-mode.sh missing usage message on unknown subcommand: $out"
+grep -qi 'usage:.*checkout|webhook' <<<"$out" || fail "prove-test-mode.sh missing checkout|webhook usage message on unknown subcommand: $out"
 
 echo "PASS boot-lane.test.sh"

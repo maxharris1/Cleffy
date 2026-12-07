@@ -133,6 +133,38 @@ write_functions_env() {
     echo "wrote $(wc -l <"$env_file") names to $env_file"
 }
 
+inject_webhook_secret() {
+    check_stripe_key || return 1
+    local env_file="$LANE_DIR/supabase/functions/.env" secret="" tmp_env=""
+    if ! secret="$(
+        drop_lane_unsafe_settings
+        STRIPE_API_KEY="$STRIPE_SECRET_KEY_TEST" \
+        STRIPE_NO_AUTO_UPDATE=1 \
+        STRIPE_CLI_TELEMETRY_OPTOUT=1 \
+        stripe listen --print-secret 2>/dev/null
+    )"; then
+        echo "FAILED stripe-secret: stripe listen --print-secret did not print a whsec_ secret" >&2
+        return 1
+    fi
+    secret="${secret%$'\r'}"
+    if [[ ! "$secret" =~ ^whsec_[A-Za-z0-9]+$ ]]; then
+        echo "FAILED stripe-secret: stripe listen --print-secret did not print a whsec_ secret" >&2
+        return 1
+    fi
+    mkdir -p "$(dirname "$env_file")"
+    tmp_env="$(umask 077; mktemp "${env_file}.XXXXXX")"
+    if [ -f "$env_file" ]; then
+        grep -v '^STRIPE_WEBHOOK_SECRET_TEST=' "$env_file" >"$tmp_env" || true
+    fi
+    printf 'STRIPE_WEBHOOK_SECRET_TEST=%s\n' "$secret" >>"$tmp_env"
+    chmod 600 "$tmp_env"
+    if ! mv "$tmp_env" "$env_file"; then
+        rm -f "$tmp_env"
+        return 1
+    fi
+    echo "wrote STRIPE_WEBHOOK_SECRET_TEST (whsec_[redacted])"
+}
+
 detach() {
     if command -v setsid >/dev/null; then exec setsid nohup "$@"; else exec nohup "$@"; fi
 }
@@ -166,6 +198,57 @@ start_functions() {
     return 1
 }
 
+start_stripe_listen() {
+    check_stripe_key || return 1
+    local functions_url="" forward_url="" log="$LANE_DIR/logs/stripe-listen.log" pid="" snippet=""
+    if [ -s "$LANE_DIR/functions.url" ]; then
+        functions_url="$(tr -d '\r\n' <"$LANE_DIR/functions.url")"
+    fi
+    if [ -z "$functions_url" ]; then
+        echo "FAILED stripe-listen: missing or empty $LANE_DIR/functions.url" >&2
+        return 1
+    fi
+    mkdir -p "$LANE_DIR/logs"
+    stop_pidfile "$LANE_DIR/stripe-listen.pid"
+    forward_url="${functions_url%/}/functions/v1/stripe-webhook"
+    : >"$log"
+    (
+        drop_lane_unsafe_settings
+        STRIPE_API_KEY="$STRIPE_SECRET_KEY_TEST" \
+        STRIPE_NO_AUTO_UPDATE=1 \
+        STRIPE_CLI_TELEMETRY_OPTOUT=1 \
+        detach bash -c 'stripe listen --forward-to "$1" 2>&1 | sed -u -E "s/(whsec|sk_test|sk_live|rk_test|rk_live)_[A-Za-z0-9_-]+/\1_[redacted]/g"' _ "$forward_url" \
+            >"$log" 2>&1 </dev/null &
+        echo $! >"$LANE_DIR/stripe-listen.pid"
+    )
+    pid="$(cat "$LANE_DIR/stripe-listen.pid")"
+    for _ in $(seq 1 150); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+        if grep -Fq 'Ready!' "$log" 2>/dev/null; then
+            sleep 0.2
+            kill -0 "$pid" 2>/dev/null && return 0
+            break
+        fi
+        sleep 0.2
+    done
+    stop_pidfile "$LANE_DIR/stripe-listen.pid"
+    snippet="$(tail -30 "$log" 2>/dev/null || true)"
+    if [ "$log" -ef /dev/fd/2 ]; then
+        : >"$log"
+    fi
+    if grep -Fq 'Ready!' <<<"$snippet"; then
+        echo "FAILED stripe-listen: listener exited after Ready!" >&2
+    else
+        echo "FAILED stripe-listen: listener did not print Ready!" >&2
+    fi
+    if [ -n "$snippet" ]; then
+        printf '%s\n' "$snippet" >&2
+    fi
+    return 1
+}
+
 start_vite() {
     stop_pidfile "$LANE_DIR/vite.pid"
     (cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
@@ -189,8 +272,10 @@ main() {
     run_step config write_config
     run_step supabase start_supabase
     run_step env write_functions_env
+    run_step stripe-secret inject_webhook_secret
     run_step functions-start start_functions
     run_step functions wait_for "$(cat "$LANE_DIR/functions.url")/functions/v1/imslp-search" OPTIONS
+    run_step stripe-listen start_stripe_listen
     run_step vite-start start_vite
     run_step vite wait_for "$APP_URL/" GET
     echo "READY $APP_URL $(start_json API_URL)"
