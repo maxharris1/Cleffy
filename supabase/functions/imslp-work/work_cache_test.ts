@@ -1,0 +1,119 @@
+import { assertEquals } from 'jsr:@std/assert@1';
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
+
+import { fileBlockKey, parseAllFileCredits } from '../_shared/imslpFileBlocks.ts';
+import {
+    readCachedFileCredits,
+    readWorkEditionsCache,
+    WORK_CACHE_TTL_MS,
+    workCacheKey,
+    writeWorkEditionsCache,
+} from '../_shared/imslpWorkCache.ts';
+
+interface StoredRow {
+    cache_key: string;
+    canonical_title: string;
+    editions: unknown;
+    credits: unknown;
+    fetched_at: string;
+}
+
+const makeFakeAdmin = () => {
+    const rows = new Map<string, StoredRow>();
+    const client = {
+        from: () => ({
+            select: () => ({
+                eq: (_col: string, key: string) => ({
+                    maybeSingle: () => Promise.resolve({ data: rows.get(key) ?? null, error: null }),
+                }),
+            }),
+            upsert: (items: StoredRow[]) => {
+                for (const row of items) {
+                    rows.set(row.cache_key, row);
+                }
+                return Promise.resolve({ error: null });
+            },
+        }),
+    };
+    return { rows, client: client as unknown as SupabaseClient };
+};
+
+Deno.test('parseAllFileCredits extracts editor, arranger, publisher, and year per file block', () => {
+    const wikitext = `
+{{#fte:imslpfile
+|File Name 1=PMLP02312-Chopin_Nocturnes_Mikuli.pdf
+|Editor={{LinkEd|Carl|Mikuli|1821|1897}}
+|Publisher Information={{P|Kistner|Leipzig||1879|5351}}
+|Date Submitted=2008/01/01
+}}
+{{#fte:imslpfile
+|File Name 1=PMLP02312-Arr_Liszt.pdf
+|Arranger={{LinkArr|Franz|Liszt}}
+|Publisher Information={{P|Schlesinger|Berlin||1882}}
+}}
+`;
+    const credits = parseAllFileCredits(wikitext);
+    const mikuli = credits[fileBlockKey('PMLP02312-Chopin_Nocturnes_Mikuli.pdf')];
+    assertEquals(mikuli?.editor, 'Carl Mikuli');
+    assertEquals(mikuli?.publisher, 'Kistner');
+    assertEquals(mikuli?.year, 1879);
+
+    const liszt = credits[fileBlockKey('PMLP02312-Arr_Liszt.pdf')];
+    assertEquals(liszt?.arranger, 'Franz Liszt');
+    assertEquals(liszt?.publisher, 'Schlesinger');
+    assertEquals(liszt?.year, 1882);
+});
+
+Deno.test('imslpWorkCache stores under both requested and canonical keys and respects 7-day TTL', async () => {
+    const { rows, client } = makeFakeAdmin();
+    const editions = [
+        {
+            filename: 'PMLP02312-Chopin.pdf',
+            size: 12345,
+            mime: 'application/pdf',
+            description: 'Complete Score',
+            publisher: 'Breitkopf',
+            year: 1880,
+            plate: null,
+            urtext: false,
+            arrangement: false,
+            editor: 'Mikuli',
+            arranger: null,
+            pages: 12,
+        },
+    ];
+    const credits = {
+        [fileBlockKey('PMLP02312-Chopin.pdf')]: {
+            editor: 'Mikuli',
+            arranger: null,
+            publisher: 'Breitkopf',
+            year: 1880,
+        },
+    };
+
+    await writeWorkEditionsCache(
+        client,
+        'Nocturne_Op.9_(Chopin)',
+        'Nocturnes,_Op.9_(Chopin,_Frédéric)',
+        editions,
+        credits,
+    );
+
+    assertEquals(rows.has(workCacheKey('Nocturne_Op.9_(Chopin)')), true);
+    assertEquals(rows.has(workCacheKey('Nocturnes,_Op.9_(Chopin,_Frédéric)')), true);
+
+    const hit = await readWorkEditionsCache(client, 'Nocturne_Op.9_(Chopin)');
+    assertEquals(hit?.canonicalTitle, 'Nocturnes,_Op.9_(Chopin,_Frédéric)');
+    assertEquals(hit?.editions.length, 1);
+
+    const fileCredits = await readCachedFileCredits(client, 'Nocturne_Op.9_(Chopin)', 'PMLP02312-Chopin.pdf');
+    assertEquals(fileCredits?.editor, 'Mikuli');
+
+    // Past 7-day TTL returns null.
+    const expired = await readWorkEditionsCache(
+        client,
+        'Nocturne_Op.9_(Chopin)',
+        Date.now() + WORK_CACHE_TTL_MS + 1000,
+    );
+    assertEquals(expired, null);
+});
