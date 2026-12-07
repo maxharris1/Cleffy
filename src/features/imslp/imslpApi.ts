@@ -583,12 +583,25 @@ export const importImslpPdfToStorage = async ({
     ) {
         throw new Error('Unexpected response from score import');
     }
+    let signedUrl: string | undefined;
+    if (typeof body.signedUrl === 'string' && body.signedUrl.length > 0) {
+        try {
+            const parsed = new URL(body.signedUrl);
+            const publicOrigin = new URL(projectUrl).origin;
+            signedUrl =
+                parsed.origin !== publicOrigin
+                    ? `${publicOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`
+                    : body.signedUrl;
+        } catch {
+            signedUrl = body.signedUrl;
+        }
+    }
     return {
         ok: true,
         filename: body.filename,
         byteLength: body.byteLength,
         storagePath: body.storagePath,
         ...(body.document && typeof body.document === 'object' ? { document: body.document } : {}),
-        ...(typeof body.signedUrl === 'string' && body.signedUrl.length > 0 ? { signedUrl: body.signedUrl } : {}),
+        ...(signedUrl ? { signedUrl } : {}),
     };
 };

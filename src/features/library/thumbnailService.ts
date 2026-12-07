@@ -69,13 +69,28 @@ let queue: Promise<unknown> = Promise.resolve();
  * download the PDF itself — the library must not turn a scroll into fifty
  * multi-megabyte fetches, and a metered connection must not pay for art.
  */
-/** Recent cover Blobs kept in RAM (capped) so clicking a card hands Page 1 to ViewerPage synchronously. */
+/** Recent cover Blobs & object URLs kept in RAM (capped) so clicking a card hands Page 1 to ViewerPage synchronously. */
 const recentBlobs = new Map<string, Blob>();
+const recentUrls = new Map<string, string>();
 const RECENT_BLOBS_LIMIT = 32;
+
+const revokeRecentUrl = (docId: string): void => {
+    const url = recentUrls.get(docId);
+    if (url) {
+        recentUrls.delete(docId);
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(url);
+        }
+    }
+};
 
 const rememberRecentBlob = (docId: string, blob: Blob | null): Blob | null => {
     if (!blob) {
         return null;
+    }
+    const prev = recentBlobs.get(docId);
+    if (prev && prev !== blob) {
+        revokeRecentUrl(docId);
     }
     recentBlobs.delete(docId);
     recentBlobs.set(docId, blob);
@@ -85,12 +100,28 @@ const rememberRecentBlob = (docId: string, blob: Blob | null): Blob | null => {
             break;
         }
         recentBlobs.delete(oldest.value);
+        revokeRecentUrl(oldest.value);
     }
     return blob;
 };
 
 /** Synchronous read of a recently displayed cover Blob (for <16 ms viewer handoff). */
 export const getMemoryThumbnailBlob = (docId: string): Blob | null => recentBlobs.get(docId) ?? null;
+
+/** Synchronous read of a managed object URL for a recently displayed cover (revoked only on eviction). */
+export const getMemoryThumbnailUrl = (docId: string): string | undefined => {
+    const existing = recentUrls.get(docId);
+    if (existing) {
+        return existing;
+    }
+    const blob = recentBlobs.get(docId);
+    if (!blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return undefined;
+    }
+    const url = URL.createObjectURL(blob);
+    recentUrls.set(docId, url);
+    return url;
+};
 
 export const getThumbnail = (
     docId: string,

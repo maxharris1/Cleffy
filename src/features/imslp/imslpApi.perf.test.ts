@@ -111,7 +111,7 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
                             byteLength: 120_000,
                             storagePath: docRow.storage_path,
                             document: docRow,
-                            signedUrl: 'https://storage.local/signed/imslp.pdf',
+                            signedUrl: 'http://kong:8000/storage/v1/object/sign/scores/imslp.pdf?token=abc',
                         }),
                         { status: 200 },
                     ),
@@ -129,7 +129,7 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
         expect(result.ok).toBe(true);
         if (result.ok) {
             expect(result.document?.id).toBe(docRow.id);
-            expect(result.signedUrl).toBe('https://storage.local/signed/imslp.pdf');
+            expect(result.signedUrl).toBe('https://proj.supabase.co/storage/v1/object/sign/scores/imslp.pdf?token=abc');
         }
     });
 });

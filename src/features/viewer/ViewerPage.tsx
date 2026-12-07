@@ -32,7 +32,7 @@ import {
     prefetchScoreUrl,
     purgeLocalDocument,
 } from '@/features/library/documentsService';
-import { getMemoryThumbnailBlob } from '@/features/library/thumbnailService';
+import { getMemoryThumbnailUrl } from '@/features/library/thumbnailService';
 import { removeCachedLibraryDocument } from '@/features/library/libraryBootstrap';
 import { consumeViewerHandoff, type ViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { usePlayback } from '@/features/playback/usePlayback';
@@ -223,17 +223,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const [handoff] = useState<ViewerHandoff | null>(() => consumeViewerHandoff(docId));
     const activeHandoff = handoff?.doc.id === docId ? handoff : null;
     const knownPageCountRef = useRef<{ docId: string; count: number } | null>(null);
-    const previewSrc = useMemo(() => {
-        const blob = getMemoryThumbnailBlob(docId);
-        return blob ? URL.createObjectURL(blob) : undefined;
-    }, [docId]);
-    useEffect(() => {
-        return () => {
-            if (previewSrc) {
-                URL.revokeObjectURL(previewSrc);
-            }
-        };
-    }, [previewSrc]);
+    const previewSrc = getMemoryThumbnailUrl(docId);
 
     /**
      * CloudViewer is not keyed by docId: on a switch to another score, the
