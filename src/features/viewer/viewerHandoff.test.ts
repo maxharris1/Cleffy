@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { consumeViewerHandoff, resetViewerHandoff, stageViewerHandoff } from '@/features/viewer/viewerHandoff';
+import { ProgressiveDownload } from '@/features/viewer/pdf/progressiveDownload';
+import {
+    consumeViewerHandoff,
+    createOneShotDownloadClaim,
+    resetViewerHandoff,
+    stageViewerHandoff,
+    startPrefetchedScoreDownload,
+} from '@/features/viewer/viewerHandoff';
 import type { DocumentRow } from '@/types/database';
 
 const DOC: DocumentRow = {
@@ -14,6 +21,21 @@ const DOC: DocumentRow = {
     archived_at: null,
     created_at: '2026-12-07T00:00:00Z',
     updated_at: '2026-12-07T00:00:00Z',
+};
+
+const makePendingDownload = async (): Promise<ProgressiveDownload> => {
+    const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+            controller.enqueue(new Uint8Array(100));
+        },
+    });
+    const fetchMock: typeof fetch = async () =>
+        new Response(body, { status: 200, headers: { 'Content-Length': '5000' } });
+    const started = await ProgressiveDownload.start('https://storage.local/signed.pdf', fetchMock);
+    if (!(started instanceof ProgressiveDownload)) {
+        throw new Error('Expected ProgressiveDownload');
+    }
+    return started;
 };
 
 describe('viewerHandoff', () => {
@@ -38,18 +60,48 @@ describe('viewerHandoff', () => {
         expect(consumeViewerHandoff(DOC.id)).toBeNull();
     });
 
-    it('expires staged handoffs after the 30-second TTL', () => {
+    it('expires staged handoffs after the 30-second TTL and aborts unconsumed prefetched downloads', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-07T12:00:00Z'));
-        stageViewerHandoff(DOC.id, { doc: DOC, role: 'owner' });
+        const download = await makePendingDownload();
+        const abortSpy = vi.spyOn(download, 'abort');
+        stageViewerHandoff(DOC.id, { doc: DOC, role: 'owner', prefetchedDownload: Promise.resolve(download) });
 
         vi.advanceTimersByTime(31_000);
         expect(consumeViewerHandoff(DOC.id)).toBeNull();
+        await Promise.resolve();
+        expect(abortSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('clears all staged handoffs on reset', () => {
-        stageViewerHandoff(DOC.id, { doc: DOC });
+    it('aborts any previous prefetched download when overwritten or reset', async () => {
+        const first = await makePendingDownload();
+        const second = await makePendingDownload();
+        const abortFirst = vi.spyOn(first, 'abort');
+        const abortSecond = vi.spyOn(second, 'abort');
+
+        stageViewerHandoff(DOC.id, { doc: DOC, prefetchedDownload: Promise.resolve(first) });
+        stageViewerHandoff(DOC.id, { doc: DOC, prefetchedDownload: Promise.resolve(second) });
+        await Promise.resolve();
+        expect(abortFirst).toHaveBeenCalledTimes(1);
+        expect(abortSecond).not.toHaveBeenCalled();
+
         resetViewerHandoff();
+        await Promise.resolve();
+        expect(abortSecond).toHaveBeenCalledTimes(1);
         expect(consumeViewerHandoff(DOC.id)).toBeNull();
+    });
+
+    it('claims a prefetched download at most once so StrictMode remounts fall back cleanly', () => {
+        const promise = Promise.resolve(new ArrayBuffer(16));
+        const claim = createOneShotDownloadClaim(promise);
+        expect(claim()).toBe(promise);
+        expect(claim()).toBeNull();
+    });
+
+    it('swallows unhandled rejection on startPrefetchedScoreDownload while preserving rejection for awaiters', async () => {
+        const promise = startPrefetchedScoreDownload('https://storage.local/missing.pdf', () =>
+            Promise.reject(new Error('network down')),
+        );
+        await expect(promise).rejects.toThrow('network down');
     });
 });

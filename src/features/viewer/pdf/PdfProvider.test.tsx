@@ -199,6 +199,62 @@ describe('PdfProvider streaming a score', () => {
         await waitFor(() => expect(screen.getByTestId('probe')).toHaveAttribute('data-status', 'error'));
         expect(screen.getByTestId('probe')).toHaveAttribute('data-error', expect.stringMatching(/HTTP 400/));
     });
+
+    it('adopts a prefetched in-flight download without issuing a second fetch', async () => {
+        const storage = host();
+        const { ProgressiveDownload: DownloadClass } = await import('@/features/viewer/pdf/progressiveDownload');
+        const prefetched = DownloadClass.start('https://storage.example/signed');
+        const onStreamComplete = vi.fn();
+        let pending: Promise<ProgressiveDownload | ArrayBuffer> | null = prefetched;
+        const source = {
+            url: 'https://storage.example/signed',
+            claimDownload: () => {
+                const next = pending;
+                pending = null;
+                return next;
+            },
+        };
+
+        render(
+            <PdfProvider data={source} onStreamComplete={onStreamComplete}>
+                <Probe />
+            </PdfProvider>,
+        );
+
+        await waitFor(() => expect(screen.getByTestId('probe')).toHaveAttribute('data-status', 'ready'));
+        expect(storage.fetchMock).toHaveBeenCalledTimes(1);
+        expect(pdfjs.params[0]).toHaveProperty('range');
+
+        act(() => storage.finish(true));
+        await waitFor(() => expect(onStreamComplete).toHaveBeenCalledTimes(1));
+    });
+
+    it('feeds completedBytes directly into pdf.js when a prefetched download finished before mount', async () => {
+        const storage = host();
+        const { ProgressiveDownload: DownloadClass } = await import('@/features/viewer/pdf/progressiveDownload');
+        const prefetched = await DownloadClass.start('https://storage.example/signed');
+        storage.finish(true);
+        if (prefetched instanceof DownloadClass) {
+            await prefetched.complete;
+            expect(prefetched.completedBytes?.byteLength).toBe(FILE.length);
+        }
+
+        const onStreamComplete = vi.fn();
+        render(
+            <PdfProvider
+                data={{ url: 'https://storage.example/signed', claimDownload: () => Promise.resolve(prefetched) }}
+                onStreamComplete={onStreamComplete}
+            >
+                <Probe />
+            </PdfProvider>,
+        );
+
+        await waitFor(() => expect(screen.getByTestId('probe')).toHaveAttribute('data-status', 'ready'));
+        expect(storage.fetchMock).toHaveBeenCalledTimes(1);
+        expect(pdfjs.params[0]).toHaveProperty('data');
+        expect(pdfjs.params[0]).not.toHaveProperty('range');
+        expect(onStreamComplete).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe('PdfProvider with bytes', () => {

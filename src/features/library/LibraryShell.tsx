@@ -17,7 +17,7 @@ import {
     readCachedLibraryList,
     type LibraryListSnapshot,
 } from '@/features/library/libraryBootstrap';
-import { stageViewerHandoff } from '@/features/viewer/viewerHandoff';
+import { stageViewerHandoff, startPrefetchedScoreDownload } from '@/features/viewer/viewerHandoff';
 import { features } from '@/lib/features';
 import { perfMark } from '@/lib/perf';
 import { prefersReducedMotion } from '@/lib/motion';
@@ -510,6 +510,9 @@ const LibraryFrame = ({
                     message: result.fallback.message,
                 };
             }
+            const willNavigate = !signal?.aborted && stillOn(startedAt);
+            const prefetchedDownload =
+                willNavigate && result.signedUrl ? startPrefetchedScoreDownload(result.signedUrl) : undefined;
             rememberNewScore(before, result.document);
             refreshCap([result.document, ...(beforeSnap?.documents ?? [])]);
             // The user cancelled or moved on while this was in flight: the
@@ -517,12 +520,13 @@ const LibraryFrame = ({
             // (nor kept waiting on the bar) — the toast says where it went.
             if (!signal?.aborted) {
                 if (result.signedUrl) {
-                    stageViewerHandoff(result.document.id, {
-                        doc: result.document,
-                        role: 'owner',
-                        signedUrl: result.signedUrl,
-                    });
-                    if (stillOn(startedAt)) {
+                    if (willNavigate) {
+                        stageViewerHandoff(result.document.id, {
+                            doc: result.document,
+                            role: 'owner',
+                            signedUrl: result.signedUrl,
+                            prefetchedDownload,
+                        });
                         perfMark('imslp-navigate');
                         navigate(`/doc/${result.document.id}`);
                     }

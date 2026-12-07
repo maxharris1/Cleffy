@@ -149,11 +149,13 @@ export const ImslpBrowser = ({
                 perfMark('imslp-work-ready');
                 loadedTitleRef.current = workParam;
                 dispatch({ type: 'workLoaded', work });
-                // Warm the viewer chunk and PDF worker while the user inspects
+                // Warm the viewer chunk and a spare PDF worker while the user inspects
                 // editions so clicking "Add to my library" opens the score hot.
                 prefetchNow('viewer', () => import('@/features/viewer/ViewerPage'));
-                prefetchNow('pdf-worker', () =>
-                    import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()),
+                prefetchNow(
+                    'pdf-worker',
+                    () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()),
+                    { repeat: true },
                 );
             },
             (err: unknown) => {
@@ -189,6 +191,11 @@ export const ImslpBrowser = ({
             return;
         }
         perfMark('imslp-add-click');
+        // Ensure a spare PDF worker is booted while imslp-download runs on the server
+        // (covers users who stayed on the work page past the 60s spare-worker TTL).
+        prefetchNow('pdf-worker', () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()), {
+            repeat: true,
+        });
         importInFlightRef.current = true;
         const { work, selected } = flow;
         const controller = new AbortController();
