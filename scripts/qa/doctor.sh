@@ -46,4 +46,12 @@ for name in $(settings); do
     [ -n "${!name:-}" ] && report "setting $name" ok || report "setting $name" unset
 done
 
+if [ -z "${STRIPE_SECRET_KEY_TEST:-}" ]; then
+    report "stripe key" "STRIPE_SECRET_KEY_TEST unset"
+elif [[ "${STRIPE_SECRET_KEY_TEST}" != sk_test_* ]]; then
+    report "stripe key" "STRIPE_SECRET_KEY_TEST does not start with sk_test_"
+else
+    report "stripe key" ok
+fi
+
 exit "$failed"
