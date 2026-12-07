@@ -170,27 +170,31 @@ host or a `cs_live_` session.
 The `qa-cleffy` environments on `claude-cloud` and `cursor-cloud` allow only
 listed hosts. This repo does not record their existing 15 hosts, so the base
 rows below are the hosts the lane provably calls, not a copy of the live list.
-`stripe-cli.stripe.com` and `storage.googleapis.com` are new for test mode.
+`stripe-cli.stripe.com` and `storage.googleapis.com` are additions to the
+existing 15.
 
-| Host                                     | Why                                                          |
-| ---------------------------------------- | ------------------------------------------------------------ |
-| `api.stripe.com`                         | Stripe API: checkout, `stripe listen`, `stripe trigger`.     |
-| `stripe-cli.stripe.com`                  | New. The websocket `stripe listen` receives events on.       |
-| `api.resend.com`                         | Outgoing mail and `resend-inbound`.                          |
-| `challenges.cloudflare.com`              | Turnstile widget and token check.                            |
-| `api.anthropic.com`                      | `analyze-notes` and `analyze-annotations`.                   |
-| `storage.googleapis.com`                 | New. Upload of QA evidence: screenshots, video and logs.     |
-| `github.com`                             | Stripe CLI and Supabase CLI release downloads.               |
-| `objects.githubusercontent.com`          | Release downloads, after GitHub's redirect.                  |
-| `release-assets.githubusercontent.com`   | Release downloads, after GitHub's redirect.                  |
-| `registry.npmjs.org`                     | `npm ci`, the global CLI installs and Deno's `npm:` imports. |
-| `cdn.playwright.dev`                     | Chromium download.                                           |
-| `playwright.download.prss.microsoft.com` | Chromium download.                                           |
-| `imslp.org`                              | IMSLP search and download.                                   |
+| Host                                     | Why                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------ |
+| `api.stripe.com`                         | Stripe API: checkout, `stripe listen`, `stripe trigger`.                 |
+| `stripe-cli.stripe.com`                  | New. The websocket `stripe listen` receives events on.                   |
+| `api.resend.com`                         | Outgoing mail and `resend-inbound`.                                      |
+| `challenges.cloudflare.com`              | Turnstile widget and token check.                                        |
+| `api.anthropic.com`                      | `analyze-notes` and `analyze-annotations`.                               |
+| `github.com`                             | Stripe CLI and the Supabase CLI's native services, from GitHub Releases. |
+| `release-assets.githubusercontent.com`   | Both GitHub release downloads, after GitHub's redirect.                  |
+| `api.github.com`                         | Supabase CLI update notice.                                              |
+| `eu.i.posthog.com`                       | Supabase CLI telemetry, on unless consent is refused.                    |
+| `registry.npmjs.org`                     | `npm ci`, the Supabase CLI and Deno installs, and Deno's `npm:` imports. |
+| `cdn.playwright.dev`                     | Chromium, headless shell and ffmpeg downloads.                           |
+| `storage.googleapis.com`                 | New. Chromium and headless shell, after `cdn.playwright.dev`'s redirect. |
+| `playwright.download.prss.microsoft.com` | ffmpeg, after `cdn.playwright.dev`'s redirect.                           |
+| `imslp.org`                              | IMSLP search and download.                                               |
 
 `checkout.stripe.com` and `js.stripe.com` are needed only when a journey drives
 hosted Checkout in the browser. `cli.stripe.com` and `r.stripe.com` are not
 needed: `cloud-setup.sh` installs the Stripe CLI from GitHub Releases.
+`supabase-cli-artifacts.s3.us-east-1.amazonaws.com` is not needed either: the
+Supabase CLI falls back to it only when GitHub Releases are blocked.
 
 ## Score scanning
 
