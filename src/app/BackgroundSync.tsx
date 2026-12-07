@@ -9,6 +9,8 @@ import { getSupabase, isSupabaseConfigured } from '@/lib/supabase';
  * sync/backgroundDrain. Renders nothing.
  */
 const SCORE_PAGE_START_DELAY_MS = 5000;
+/** Keep the 4 sync chunks + Dexie scans off the first-paint critical path on /library and /students. */
+const SHELL_PAGE_START_DELAY_MS = 1500;
 
 export const BackgroundSync = () => (isSupabaseConfigured() ? <SignedInDrain /> : null);
 
@@ -22,33 +24,42 @@ const SignedInDrain = () => {
         }
         let cancelled = false;
         let stop: (() => void) | null = null;
-        // Loaded on demand: the landing page and sign-in never need the sync stack.
-        void Promise.all([
-            import('@/sync/backgroundDrain'),
-            import('@/sync/db'),
-            import('@/sync/syncEngine'),
-            import('@/features/viewer/history/snapshotService'),
-        ])
-            .then(([{ startBackgroundDrain }, { getDb }, { createSupabaseAnnotationsApi }, snapshots]) => {
+        const onScore = window.location.pathname.startsWith('/doc/');
+        const bootTimer = window.setTimeout(
+            () => {
                 if (cancelled) {
                     return;
                 }
-                const db = getDb();
-                const drain = startBackgroundDrain({
-                    db,
-                    api: createSupabaseAnnotationsApi(getSupabase()),
-                    userId,
-                    retrySnapshots: () => snapshots.retryPendingSnapshots(db),
-                    countPendingSnapshots: () => snapshots.countPendingSnapshots(db),
-                    // Opened straight onto a score: its viewer drains it, so
-                    // give that viewer time to register before the first look.
-                    startDelayMs: window.location.pathname.startsWith('/doc/') ? SCORE_PAGE_START_DELAY_MS : 0,
-                });
-                stop = () => drain.stop();
-            })
-            .catch((err: unknown) => console.warn('Background sync could not start', err));
+                // Loaded on demand: the landing page and sign-in never need the sync stack,
+                // and library/roster F5 reloads paint first before loading background sync.
+                void Promise.all([
+                    import('@/sync/backgroundDrain'),
+                    import('@/sync/db'),
+                    import('@/sync/syncEngine'),
+                    import('@/features/viewer/history/snapshotService'),
+                ])
+                    .then(([{ startBackgroundDrain }, { getDb }, { createSupabaseAnnotationsApi }, snapshots]) => {
+                        if (cancelled) {
+                            return;
+                        }
+                        const db = getDb();
+                        const drain = startBackgroundDrain({
+                            db,
+                            api: createSupabaseAnnotationsApi(getSupabase()),
+                            userId,
+                            retrySnapshots: () => snapshots.retryPendingSnapshots(db),
+                            countPendingSnapshots: () => snapshots.countPendingSnapshots(db),
+                            startDelayMs: 0,
+                        });
+                        stop = () => drain.stop();
+                    })
+                    .catch((err: unknown) => console.warn('Background sync could not start', err));
+            },
+            onScore ? SCORE_PAGE_START_DELAY_MS : SHELL_PAGE_START_DELAY_MS,
+        );
         return () => {
             cancelled = true;
+            window.clearTimeout(bootTimer);
             stop?.();
         };
     }, [userId]);

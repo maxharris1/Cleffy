@@ -4,6 +4,7 @@ import type { DocumentRow, Entitlements, LibraryTagRow } from '@/types/database'
 
 import { LIBRARY_PAGE_SIZE } from '@/features/library/documentsService';
 import { libraryMutationEpoch } from '@/features/library/libraryCache';
+import { writeHotEntitlements, writeHotLibraryList } from '@/features/library/libraryHotCache';
 
 export interface LibraryBootstrap {
     documents: DocumentRow[];
@@ -50,6 +51,7 @@ const tagMapFrom = (rows: Array<{ document_id: string; tag_id: string }>): Map<s
 
 const cacheBootstrap = async (userId: string, boot: LibraryBootstrap): Promise<void> => {
     const now = new Date().toISOString();
+    writeHotEntitlements(userId, boot.entitlements);
     await Promise.all([
         getDb().entitlements.put({ userId, entitlements: boot.entitlements, cachedAt: now }),
         writeCachedLibraryList(userId, boot, boot.fetchedAtEpoch),
@@ -83,6 +85,7 @@ export const writeCachedLibraryList = async (
     incomingEpoch: number = libraryMutationEpoch(),
 ): Promise<void> => {
     const db = getDb();
+    let wrote = false;
     await db.transaction('rw', db.libraryList, async () => {
         if (libraryMutationEpoch() !== incomingEpoch) {
             return;
@@ -106,7 +109,11 @@ export const writeCachedLibraryList = async (
             cachedAt: new Date().toISOString(),
             writtenAtEpoch: incomingEpoch,
         });
+        wrote = true;
     });
+    if (wrote) {
+        writeHotLibraryList(userId, snapshot);
+    }
 };
 
 /**

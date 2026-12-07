@@ -39,11 +39,32 @@ const ENTRANCE_ROWS = 24;
  * the rows already in place — an animation that replays on every visit stops
  * reading as arrival and starts reading as waiting.
  */
+const ENTRANCE_STORAGE_KEY = 'cleffy:library-entrance';
 let entrancePlayed = false;
+
+const hasEntrancePlayed = (): boolean => {
+    if (entrancePlayed) {
+        return true;
+    }
+    try {
+        if (globalThis.sessionStorage?.getItem(ENTRANCE_STORAGE_KEY) === '1') {
+            entrancePlayed = true;
+            return true;
+        }
+    } catch {
+        // Storage unavailable.
+    }
+    return false;
+};
 
 /** Tests only: start a fresh "session". */
 export const resetEntranceForTests = (): void => {
     entrancePlayed = false;
+    try {
+        globalThis.sessionStorage?.removeItem(ENTRANCE_STORAGE_KEY);
+    } catch {
+        // Best-effort.
+    }
 };
 
 /**
@@ -52,10 +73,15 @@ export const resetEntranceForTests = (): void => {
  * it) must not replay an entrance it already had.
  */
 export const useEntranceDelay = (index: number): number | null => {
-    const [delay] = useState(() => (!entrancePlayed && index < ENTRANCE_ROWS ? Math.min(index, 12) * 30 : null));
+    const [delay] = useState(() => (!hasEntrancePlayed() && index < ENTRANCE_ROWS ? Math.min(index, 12) * 30 : null));
     useEffect(() => {
         // After the commit, so every row of that first paint still gets its turn.
         entrancePlayed = true;
+        try {
+            globalThis.sessionStorage?.setItem(ENTRANCE_STORAGE_KEY, '1');
+        } catch {
+            // Best-effort.
+        }
     }, []);
     return delay;
 };
