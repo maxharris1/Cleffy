@@ -6,6 +6,7 @@ LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
 LANE_USER="${CLEFFY_QA_USER:-cleffy-qa}"
 APP_URL="http://127.0.0.1:5173"
 SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
+STRIPE_LISTEN_ARGS=(listen --all-snapshot --forward-to)
 
 LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found ? found : "C.UTF-8" }')"
 export LANG LC_ALL="$LANG"
@@ -217,7 +218,7 @@ start_stripe_listen() {
         STRIPE_API_KEY="$STRIPE_SECRET_KEY_TEST" \
         STRIPE_NO_AUTO_UPDATE=1 \
         STRIPE_CLI_TELEMETRY_OPTOUT=1 \
-        detach bash -c 'stripe listen --forward-to "$1" 2>&1 | sed -u -E "s/(whsec|sk_test|sk_live|rk_test|rk_live)_[A-Za-z0-9_-]+/\1_[redacted]/g"' _ "$forward_url" \
+        detach bash -c 'stripe "$@" 2>&1 | sed -u -E "s/(whsec|sk_test|sk_live|rk_test|rk_live)_[A-Za-z0-9_-]+/\1_[redacted]/g"' _ "${STRIPE_LISTEN_ARGS[@]}" "$forward_url" \
             >"$log" 2>&1 </dev/null &
         echo $! >"$LANE_DIR/stripe-listen.pid"
     )

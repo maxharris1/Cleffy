@@ -2,6 +2,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL_STRIPE="$(command -v stripe || true)"
 tmp="$(mktemp -d)"
 cleanup() {
     local pid
@@ -289,6 +290,28 @@ case "${1:-}" in
         fi
         [ -n "${FAKE_STRIPE_LISTEN_ARGV:-}" ] && printf '%s\n' "$*" >"$FAKE_STRIPE_LISTEN_ARGV"
         [ -n "${FAKE_STRIPE_LISTEN_ENV:-}" ] && env >"$FAKE_STRIPE_LISTEN_ENV"
+        has_forward=0
+        has_snapshot=0
+        has_thin=0
+        has_events=0
+        for arg in "${@:2}"; do
+            case "$arg" in
+                --forward-to|--forward-to=*) has_forward=1 ;;
+                --all-snapshot) has_snapshot=1 ;;
+                --all-thin) has_thin=1 ;;
+                --events|--events=*|-e) has_events=1 ;;
+            esac
+        done
+        if [ "$has_forward" = 1 ]; then
+            if [ "$has_snapshot" = 0 ] && [ "$has_thin" = 0 ] && [ "$has_events" = 0 ]; then
+                echo "must specify events to forward using --events, --all-snapshot, or --all-thin" >&2
+                exit 1
+            fi
+            if [ "$has_snapshot" = 1 ] && [ "$has_thin" = 1 ]; then
+                echo "cannot forward both snapshot and thin events to the same destination" >&2
+                exit 1
+            fi
+        fi
         echo "Ready! Your webhook signing secret is whsec_fakelistensecret (^C to quit)"
         echo "test mode key sk_test_fixture"
         if [ "${FAKE_STRIPE_LISTEN_EXIT_AFTER_READY:-0}" = 1 ]; then
@@ -412,8 +435,8 @@ kill -0 "$first_listener" 2>/dev/null || fail "first stripe listener ($first_lis
 await_lines "$FAKE_STRIPE_CHILDREN" 1 || fail "first fake stripe child never started"
 first_stripe_child="$(sed -n 1p "$FAKE_STRIPE_CHILDREN")"
 expected_forward_url="$(tr -d '\r\n' <"$CLEFFY_QA_LANE_DIR/functions.url")/functions/v1/stripe-webhook"
-grep -qx "listen --forward-to $expected_forward_url" "$FAKE_STRIPE_LISTEN_ARGV" || fail "unexpected stripe listen argv: $(cat "$FAKE_STRIPE_LISTEN_ARGV")"
-grep -qE -- '--live|--api-key|sk_test_fixture' "$FAKE_STRIPE_LISTEN_ARGV" && fail "stripe listen argv had forbidden flag or key: $(cat "$FAKE_STRIPE_LISTEN_ARGV")"
+grep -qx "listen --all-snapshot --forward-to $expected_forward_url" "$FAKE_STRIPE_LISTEN_ARGV" || fail "unexpected stripe listen argv: $(cat "$FAKE_STRIPE_LISTEN_ARGV")"
+grep -qE -- '--all-thin|--live|--api-key|sk_test_fixture' "$FAKE_STRIPE_LISTEN_ARGV" && fail "stripe listen argv had forbidden flag or key: $(cat "$FAKE_STRIPE_LISTEN_ARGV")"
 grep -qx 'STRIPE_API_KEY=sk_test_fixture' "$FAKE_STRIPE_LISTEN_ENV" || fail "stripe listen missing STRIPE_API_KEY"
 grep -qx 'STRIPE_NO_AUTO_UPDATE=1' "$FAKE_STRIPE_LISTEN_ENV" || fail "stripe listen missing STRIPE_NO_AUTO_UPDATE=1"
 grep -qx 'STRIPE_CLI_TELEMETRY_OPTOUT=1' "$FAKE_STRIPE_LISTEN_ENV" || fail "stripe listen missing STRIPE_CLI_TELEMETRY_OPTOUT=1"
@@ -449,6 +472,39 @@ for secret in whsec_fakelistensecret sk_test_fixture; do
     grep -Fq "$secret" <<<"$dead_listen_out" && fail "start_stripe_listen output leaked $secret after listener exited"
     grep -Fq "$secret" "$listen_log" && fail "stripe-listen.log leaked $secret after listener exited"
 done
+
+status=0
+missing_events_out="$( (STRIPE_LISTEN_ARGS=(listen --forward-to); start_stripe_listen) 2>&1 )" || status=$?
+[ "$status" -ne 0 ] || fail "start_stripe_listen succeeded without an event selector flag"
+grep -Fq 'FAILED stripe-listen: listener did not print Ready!' <<<"$missing_events_out" || fail "missing failure banner for bare --forward-to: $missing_events_out"
+grep -Fq 'must specify events to forward using --events, --all-snapshot, or --all-thin' <<<"$missing_events_out" || fail "missing Stripe CLI 1.56.0 event-selector error: $missing_events_out"
+[ ! -e "$CLEFFY_QA_LANE_DIR/stripe-listen.pid" ] || fail "start_stripe_listen left stripe-listen.pid behind after bare --forward-to failure"
+grep -Fq 'sk_test_fixture' <<<"$missing_events_out" && fail "start_stripe_listen leaked sk_test_fixture on bare --forward-to failure"
+
+status=0
+both_styles_out="$( (STRIPE_LISTEN_ARGS=(listen --all-snapshot --all-thin --forward-to); start_stripe_listen) 2>&1 )" || status=$?
+[ "$status" -ne 0 ] || fail "start_stripe_listen succeeded with both --all-snapshot and --all-thin"
+grep -Fq 'FAILED stripe-listen: listener did not print Ready!' <<<"$both_styles_out" || fail "missing failure banner for --all-snapshot --all-thin: $both_styles_out"
+grep -Fq 'cannot forward both snapshot and thin events to the same destination' <<<"$both_styles_out" || fail "missing Stripe CLI 1.56.0 mixed-style error: $both_styles_out"
+[ ! -e "$CLEFFY_QA_LANE_DIR/stripe-listen.pid" ] || fail "start_stripe_listen left stripe-listen.pid behind after mixed-style failure"
+grep -Fq 'sk_test_fixture' <<<"$both_styles_out" && fail "start_stripe_listen leaked sk_test_fixture on mixed-style failure"
+
+if [ -n "$REAL_STRIPE" ] && STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 "$REAL_STRIPE" --version 2>/dev/null | grep -qw '1\.56\.0'; then
+    real_probe_url="http://127.0.0.1:9/functions/v1/stripe-webhook"
+    status=0
+    real_missing_out="$(NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 STRIPE_API_KEY=sk_test_fixture "$REAL_STRIPE" listen --forward-to "$real_probe_url" --api-base http://127.0.0.1:9 2>&1)" || status=$?
+    [ "$status" -ne 0 ] || fail "real stripe 1.56.0 accepted bare --forward-to"
+    grep -Fq 'must specify events to forward using --events, --all-snapshot, or --all-thin' <<<"$real_missing_out" || fail "unexpected real stripe 1.56.0 bare --forward-to error: $real_missing_out"
+
+    status=0
+    real_both_out="$(NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 STRIPE_API_KEY=sk_test_fixture "$REAL_STRIPE" listen --all-snapshot --all-thin --forward-to "$real_probe_url" --api-base http://127.0.0.1:9 2>&1)" || status=$?
+    [ "$status" -ne 0 ] || fail "real stripe 1.56.0 accepted --all-snapshot --all-thin on one --forward-to"
+    grep -Fq 'cannot forward both snapshot and thin events to the same destination' <<<"$real_both_out" || fail "unexpected real stripe 1.56.0 mixed-style error: $real_both_out"
+
+    real_ok_out="$(NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 STRIPE_API_KEY=sk_test_fixture "$REAL_STRIPE" "${STRIPE_LISTEN_ARGS[@]}" "$real_probe_url" --api-base http://127.0.0.1:9 2>&1 || true)"
+    grep -Fq 'v1/stripecli/sessions' <<<"$real_ok_out" || fail "real stripe 1.56.0 rejected STRIPE_LISTEN_ARGS (${STRIPE_LISTEN_ARGS[*]}): $real_ok_out"
+    echo "OK real stripe 1.56.0 listener flag check"
+fi
 
 prove_lane="$tmp/prove-lane"
 mkdir -p "$prove_lane"

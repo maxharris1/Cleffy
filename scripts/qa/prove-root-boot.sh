@@ -9,6 +9,16 @@ table() { awk -F'\t' '{ printf "%-16s %8s %s\n", $1, $2, substr($3, 1, 200) }'; 
 
 [ "$(id -u)" = 0 ] || fail "run as root; this proves boot-lane.sh drops from root to $LANE_USER"
 STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version || fail "stripe --version failed after cloud-setup.sh"
+probe_out="$(
+    drop_lane_unsafe_settings
+    NO_PROXY=127.0.0.1 \
+    no_proxy=127.0.0.1 \
+    STRIPE_API_KEY="sk_test_qa-placeholder" \
+    STRIPE_NO_AUTO_UPDATE=1 \
+    STRIPE_CLI_TELEMETRY_OPTOUT=1 \
+    stripe "${STRIPE_LISTEN_ARGS[@]}" "http://127.0.0.1:9/functions/v1/stripe-webhook" --api-base http://127.0.0.1:9 2>&1 || true
+)"
+grep -Fq 'v1/stripecli/sessions' <<<"$probe_out" || fail "real stripe rejected listener args (${STRIPE_LISTEN_ARGS[*]}): $probe_out"
 
 export STRIPE_SECRET_KEY_TEST="${STRIPE_SECRET_KEY_TEST:-sk_test_qa-placeholder}"
 for name in $(settings); do export "$name=${!name:-qa-placeholder}"; done
@@ -20,11 +30,11 @@ trap 'rm -rf "$log" "$stub_dir"' EXIT
 cat >"$stub_dir/stripe" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "${1:-}" = listen ] && [ "${2:-}" = --print-secret ]; then
+if [ "${1:-}" = listen ] && [ "${2:-}" = --print-secret ] && [ "$#" -eq 2 ]; then
     echo "whsec_rootbootstub0"
     exit 0
 fi
-if [ "${1:-}" = listen ] && [ "${2:-}" = --forward-to ]; then
+if [ "${1:-}" = listen ] && [ "${2:-}" = --all-snapshot ] && [ "${3:-}" = --forward-to ] && [ -n "${4:-}" ] && [ "$#" -eq 4 ]; then
     echo "Ready! Your webhook signing secret is whsec_rootbootstub0 (^C to quit)"
     trap 'kill "$child" 2>/dev/null || true; exit 0' TERM INT
     sleep infinity &
