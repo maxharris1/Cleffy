@@ -9,6 +9,7 @@ table() { awk -F'\t' '{ printf "%-16s %8s %s\n", $1, $2, substr($3, 1, 200) }'; 
 
 [ "$(id -u)" = 0 ] || fail "run as root; this proves boot-lane.sh drops from root to $LANE_USER"
 
+export STRIPE_SECRET_KEY_TEST="${STRIPE_SECRET_KEY_TEST:-sk_test_qa-placeholder}"
 for name in $(settings); do export "$name=${!name:-qa-placeholder}"; done
 
 log="$(mktemp)"
@@ -33,4 +34,23 @@ if [ -n "$foreign" ]; then
     table <<<"$foreign"
     fail "the processes above do not run as $LANE_USER"
 fi
+
+vite_pids="$(awk -F'\t' 'tolower($3) ~ /vite/ { print $2 }' <<<"$kept")"
+[ -n "$vite_pids" ] || fail "no vite process is running"
+for pid in $vite_pids; do
+    [ -r "/proc/$pid/environ" ] || fail "cannot read /proc/$pid/environ"
+    vite_env_names="$(tr '\0' '\n' <"/proc/$pid/environ" | cut -d= -f1)"
+    for name in $(settings); do
+        case "$name" in
+            VITE_*)
+                grep -qx "$name" <<<"$vite_env_names" || fail "vite pid $pid missing $name in /proc/$pid/environ"
+                ;;
+        esac
+    done
+done
+
+env_file="$LANE_DIR/supabase/functions/.env"
+grep -qx 'STRIPE_MODES=test' "$env_file" || fail "$env_file lacks STRIPE_MODES=test"
+grep -qx 'RESEND_ALLOWED_DOMAINS=resend.dev' "$env_file" || fail "$env_file lacks RESEND_ALLOWED_DOMAINS=resend.dev"
+
 echo "PASS prove-root-boot.sh"

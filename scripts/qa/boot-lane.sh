@@ -18,6 +18,17 @@ settings() {
     fi
 }
 
+check_stripe_key() {
+    if [ -z "${STRIPE_SECRET_KEY_TEST:-}" ]; then
+        echo "FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset" >&2
+        return 1
+    fi
+    if [[ "${STRIPE_SECRET_KEY_TEST}" != sk_test_* ]]; then
+        echo "FAILED stripe-key: STRIPE_SECRET_KEY_TEST does not start with sk_test_" >&2
+        return 1
+    fi
+}
+
 run_step() {
     local name="$1"; shift
     local log="$LANE_DIR/logs/$name.log"
@@ -67,7 +78,7 @@ reexec_as_lane_user() {
     local home; home="$(getent passwd "$LANE_USER" | cut -d: -f6)"
     local -a keep=("PATH=$PATH" "HOME=$home" "USER=$LANE_USER" "CLEFFY_QA_LANE_DIR=$LANE_DIR")
     local name
-    for name in $(settings) NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+    for name in $(settings) CLEFFY_QA_SETTINGS_DOC NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
         [ -n "${!name:-}" ] && keep+=("$name=${!name}")
     done
     exec runuser -u "$LANE_USER" -- env -i "${keep[@]}" bash "$REPO_ROOT/scripts/qa/boot-lane.sh"
@@ -87,26 +98,34 @@ write_config() {
     diff "$REPO_ROOT/supabase/config.toml" "$LANE_DIR/supabase/config.toml" || true
 }
 
-drop_omr_settings() {
+drop_lane_unsafe_settings() {
     local name
     for name in $(compgen -e); do
-        case "$name" in OMR_*) unset "$name" ;; esac
+        case "$name" in
+            OMR_*|STRIPE_*LIVE*|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|STRIPE_WEBHOOK_SECRET_TEST|RESEND_WEBHOOK_SECRET)
+                unset "$name"
+                ;;
+        esac
     done
 }
 
 start_supabase() (
-    drop_omr_settings
+    drop_lane_unsafe_settings
     SUPABASE_EXPERIMENTAL_STACK=1 supabase start --runtime native --output-format json --workdir "$LANE_DIR" >"$LANE_DIR/start.json"
 )
 
 write_functions_env() {
+    check_stripe_key || return 1
     local env_file="$LANE_DIR/supabase/functions/.env" name cert=""
     : >"$env_file"
     chmod 600 "$env_file"
     for name in $(settings); do
+        case "$name" in VITE_*) continue ;; esac
         [ -n "${!name:-}" ] && printf '%s=%s\n' "$name" "${!name}" >>"$env_file"
     done
     printf 'APP_URL=%s\n' "$APP_URL" >>"$env_file"
+    printf 'STRIPE_MODES=test\n' >>"$env_file"
+    printf 'RESEND_ALLOWED_DOMAINS=resend.dev\n' >>"$env_file"
     for name in NODE_EXTRA_CA_CERTS SSL_CERT_FILE; do
         if [ -n "${!name:-}" ] && [ -f "${!name}" ]; then cert="${!name}"; break; fi
     done
@@ -133,9 +152,10 @@ stop_pidfile() {
 start_functions() {
     stop_pidfile "$LANE_DIR/functions.pid"
     rm -f "$LANE_DIR/functions.url"
-    (drop_omr_settings
+    (drop_lane_unsafe_settings
         SUPABASE_URL="$(start_json API_URL)" SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
         SUPABASE_SERVICE_ROLE_KEY="$(start_json SERVICE_ROLE_KEY)" \
+        STRIPE_MODES=test RESEND_ALLOWED_DOMAINS=resend.dev \
         detach deno run -A --env-file="$LANE_DIR/supabase/functions/.env" \
         --config "$LANE_DIR/supabase/functions/deno.json" "$REPO_ROOT/scripts/qa/functions-server.ts" \
         "$LANE_DIR/supabase/functions" "$(start_json API_URL)" "$LANE_DIR/functions.url" \
@@ -154,6 +174,7 @@ start_vite() {
 }
 
 main() {
+    check_stripe_key || exit 1
     if [ "$(id -u)" = 0 ]; then
         reexec_as_lane_user
     fi

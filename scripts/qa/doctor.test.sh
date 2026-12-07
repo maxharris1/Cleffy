@@ -2,6 +2,9 @@
 set -euo pipefail
 
 DOCTOR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/doctor.sh"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SETTINGS_TXT="$REPO_ROOT/scripts/qa/required-settings.txt"
+SETTINGS_MD="$REPO_ROOT/docs/qa-lane.md"
 tmp="$(mktemp -d)"
 cleanup() {
     local pid
@@ -49,4 +52,89 @@ serve 204 >"$tmp/lane/functions.url"
 out="$(run_lane_doctor)" || true
 echo "$out"
 grep -qx 'OK function' <<<"$out" || fail "no OK function line with a function answering 204"
+
+expected_settings=(
+    ANTHROPIC_API_KEY
+    STRIPE_SECRET_KEY_TEST
+    RESEND_API_KEY
+    TURNSTILE_SECRET_KEY
+    STRIPE_PRICE_PERSONAL_MONTHLY
+    STRIPE_PRICE_PERSONAL_ANNUAL
+    STRIPE_PRICE_TEACHER_MONTHLY
+    STRIPE_PRICE_TEACHER_ANNUAL
+    STRIPE_PRICE_ACADEMY_MONTHLY
+    STRIPE_PRICE_ACADEMY_ANNUAL
+    STRIPE_PRICE_FOUNDING_ANNUAL
+    VITE_TURNSTILE_SITE_KEY
+    VITE_STRIPE_TEST_PRICE_PERSONAL_MONTHLY
+    VITE_STRIPE_TEST_PRICE_PERSONAL_ANNUAL
+    VITE_STRIPE_TEST_PRICE_TEACHER_MONTHLY
+    VITE_STRIPE_TEST_PRICE_TEACHER_ANNUAL
+    VITE_STRIPE_TEST_PRICE_ACADEMY_MONTHLY
+    VITE_STRIPE_TEST_PRICE_ACADEMY_ANNUAL
+    VITE_STRIPE_TEST_PRICE_FOUNDING_ANNUAL
+)
+
+awk 'NF && $1 !~ /^#/ {print $1}' "$SETTINGS_TXT" >"$tmp/settings.txt"
+awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_MD" >"$tmp/settings.md"
+printf '%s\n' "${expected_settings[@]}" >"$tmp/settings.expected"
+
+diff -u "$tmp/settings.txt" "$tmp/settings.md" || fail "required-settings.txt and docs/qa-lane.md qa-lane-settings block differ"
+diff -u "$tmp/settings.expected" "$tmp/settings.txt" || fail "required-settings.txt does not match the 19 expected names"
+for excluded in STRIPE_WEBHOOK_SECRET_TEST RESEND_WEBHOOK_SECRET; do
+    grep -qx "$excluded" "$tmp/settings.txt" && fail "required-settings.txt must not contain $excluded"
+    grep -qx "$excluded" "$tmp/settings.md" && fail "docs/qa-lane.md qa-lane-settings must not contain $excluded"
+done
+
+for source_label in required-settings.txt docs/qa-lane.md; do
+    status=0
+    if [ "$source_label" = "required-settings.txt" ]; then
+        out="$(env -i PATH="$PATH" CLEFFY_QA_LANE_DIR="$tmp/lane" bash "$DOCTOR")" || status=$?
+    else
+        out="$(env -i PATH="$PATH" CLEFFY_QA_LANE_DIR="$tmp/lane" CLEFFY_QA_SETTINGS_DOC="$SETTINGS_MD" bash "$DOCTOR")" || status=$?
+    fi
+    [ "$status" -ne 0 ] || fail "doctor.sh exited 0 with all 19 settings unset ($source_label)"
+    for name in "${expected_settings[@]}"; do
+        grep -qx "FAIL setting $name: unset" <<<"$out" || fail "missing FAIL setting $name: unset ($source_label)"
+    done
+done
+
+sentinel_env=("PATH=$PATH" "CLEFFY_QA_LANE_DIR=$tmp/lane")
+sentinel_values=()
+for name in "${expected_settings[@]}"; do
+    if [ "$name" = STRIPE_SECRET_KEY_TEST ]; then
+        val="sk_test_sentinel_stripe_secret"
+    else
+        val="sentinel_value_${name}"
+    fi
+    sentinel_env+=("$name=$val")
+    sentinel_values+=("$val")
+done
+
+out="$(env -i "${sentinel_env[@]}" bash "$DOCTOR")" || true
+for name in "${expected_settings[@]}"; do
+    grep -qx "OK setting $name" <<<"$out" || fail "missing OK setting $name with all 19 settings set"
+done
+grep -qx 'OK stripe key' <<<"$out" || fail "missing OK stripe key with all 19 settings set"
+for val in "${sentinel_values[@]}"; do
+    grep -Fq "$val" <<<"$out" && fail "doctor.sh printed sentinel value $val"
+done
+
+status=0
+out="$(env -i PATH="$PATH" CLEFFY_QA_SETTINGS_DOC="$tmp/doc.md" CLEFFY_QA_LANE_DIR="$tmp/lane" QA_TEST_ALPHA=x QA_TEST_BETA=x bash "$DOCTOR")" || status=$?
+[ "$status" -ne 0 ] || fail "doctor.sh exited 0 with STRIPE_SECRET_KEY_TEST unset"
+grep -qx 'FAIL stripe key: STRIPE_SECRET_KEY_TEST unset' <<<"$out" || fail "missing FAIL stripe key line for unset STRIPE_SECRET_KEY_TEST"
+
+for bad_key in sk_live_fixture rk_test_fixture; do
+    status=0
+    out="$(env -i PATH="$PATH" CLEFFY_QA_SETTINGS_DOC="$tmp/doc.md" CLEFFY_QA_LANE_DIR="$tmp/lane" QA_TEST_ALPHA=x QA_TEST_BETA=x STRIPE_SECRET_KEY_TEST="$bad_key" bash "$DOCTOR")" || status=$?
+    [ "$status" -ne 0 ] || fail "doctor.sh exited 0 with STRIPE_SECRET_KEY_TEST=$bad_key"
+    grep -qx 'FAIL stripe key: STRIPE_SECRET_KEY_TEST does not start with sk_test_' <<<"$out" || fail "missing FAIL stripe key line for $bad_key"
+    grep -Fq "$bad_key" <<<"$out" && fail "doctor.sh leaked $bad_key"
+done
+
+out="$(env -i PATH="$PATH" CLEFFY_QA_SETTINGS_DOC="$tmp/doc.md" CLEFFY_QA_LANE_DIR="$tmp/lane" QA_TEST_ALPHA=x QA_TEST_BETA=x STRIPE_SECRET_KEY_TEST=sk_test_fixture bash "$DOCTOR")" || true
+grep -qx 'OK stripe key' <<<"$out" || fail "missing OK stripe key for sk_test_fixture"
+grep -Fq 'sk_test_fixture' <<<"$out" && fail "doctor.sh leaked sk_test_fixture"
+
 echo "PASS doctor.test.sh"
