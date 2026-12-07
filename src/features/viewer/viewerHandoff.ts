@@ -27,9 +27,10 @@ export interface ViewerHandoff {
 interface StoredHandoff {
     at: number;
     payload: ViewerHandoff;
+    expiryTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const HANDOFF_TTL_MS = 30_000;
+export const HANDOFF_TTL_MS = 30_000;
 const handoffs = new Map<string, StoredHandoff>();
 
 const discardPrefetchedDownload = (download: PrefetchedScoreDownload | undefined): void => {
@@ -44,6 +45,22 @@ const discardPrefetchedDownload = (download: PrefetchedScoreDownload | undefined
         },
         () => undefined,
     );
+};
+
+const clearTimer = (timer: ReturnType<typeof setTimeout> | null): void => {
+    if (timer !== null) {
+        clearTimeout(timer);
+    }
+};
+
+const evictEntry = (docId: string, expected?: StoredHandoff): void => {
+    const current = handoffs.get(docId);
+    if (!current || (expected && current !== expected)) {
+        return;
+    }
+    handoffs.delete(docId);
+    clearTimer(current.expiryTimer);
+    discardPrefetchedDownload(current.payload.prefetchedDownload);
 };
 
 /**
@@ -78,29 +95,60 @@ export const createOneShotDownloadClaim = (
 };
 
 export const stageViewerHandoff = (docId: string, payload: ViewerHandoff): void => {
-    const previous = handoffs.get(docId);
-    if (previous && previous.payload.prefetchedDownload !== payload.prefetchedDownload) {
-        discardPrefetchedDownload(previous.payload.prefetchedDownload);
+    if (!docId || payload.doc.id !== docId) {
+        discardPrefetchedDownload(payload.prefetchedDownload);
+        return;
     }
-    handoffs.set(docId, { at: Date.now(), payload });
+    const previous = handoffs.get(docId);
+    if (previous) {
+        clearTimer(previous.expiryTimer);
+        if (previous.payload.prefetchedDownload !== payload.prefetchedDownload) {
+            discardPrefetchedDownload(previous.payload.prefetchedDownload);
+        }
+    }
+    const entry: StoredHandoff = { at: Date.now(), payload, expiryTimer: null };
+    const timer = setTimeout(() => evictEntry(docId, entry), HANDOFF_TTL_MS);
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+        timer.unref();
+    }
+    entry.expiryTimer = timer;
+    handoffs.set(docId, entry);
 };
 
-export const consumeViewerHandoff = (docId: string): ViewerHandoff | null => {
+export const consumeViewerHandoff = (docId: string, expectedStoragePath?: string): ViewerHandoff | null => {
     const entry = handoffs.get(docId);
     if (!entry) {
         return null;
     }
     handoffs.delete(docId);
-    if (Date.now() - entry.at > HANDOFF_TTL_MS) {
+    clearTimer(entry.expiryTimer);
+    if (
+        Date.now() - entry.at > HANDOFF_TTL_MS ||
+        entry.payload.doc.id !== docId ||
+        (expectedStoragePath !== undefined && entry.payload.doc.storage_path !== expectedStoragePath)
+    ) {
         discardPrefetchedDownload(entry.payload.prefetchedDownload);
         return null;
     }
     return entry.payload;
 };
 
-export const resetViewerHandoff = (): void => {
-    for (const entry of handoffs.values()) {
-        discardPrefetchedDownload(entry.payload.prefetchedDownload);
+/**
+ * Release every staged handoff (aborting any in-flight prefetched PDF stream)
+ * except the one matching `keepDocId`. Called on route changes so navigating
+ * away or cancelling a transition never leaks a staged PDF in RAM.
+ */
+export const clearViewerHandoffsExcept = (keepDocId: string | null = null): void => {
+    for (const [docId, entry] of [...handoffs.entries()]) {
+        if (keepDocId !== null && docId === keepDocId) {
+            continue;
+        }
+        evictEntry(docId, entry);
     }
-    handoffs.clear();
+};
+
+export const stagedViewerHandoffCount = (): number => handoffs.size;
+
+export const resetViewerHandoff = (): void => {
+    clearViewerHandoffsExcept(null);
 };

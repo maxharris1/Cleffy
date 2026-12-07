@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ProgressiveDownload } from '@/features/viewer/pdf/progressiveDownload';
 import {
+    clearViewerHandoffsExcept,
     consumeViewerHandoff,
     createOneShotDownloadClaim,
+    HANDOFF_TTL_MS,
     resetViewerHandoff,
+    stagedViewerHandoffCount,
     stageViewerHandoff,
     startPrefetchedScoreDownload,
 } from '@/features/viewer/viewerHandoff';
@@ -21,6 +24,13 @@ const DOC: DocumentRow = {
     archived_at: null,
     created_at: '2026-12-07T00:00:00Z',
     updated_at: '2026-12-07T00:00:00Z',
+};
+
+const DOC_2: DocumentRow = {
+    ...DOC,
+    id: 'doc-2',
+    title: 'Für Elise',
+    storage_path: 'imslp/cd/other.pdf',
 };
 
 const makePendingDownload = async (): Promise<ProgressiveDownload> => {
@@ -58,19 +68,60 @@ describe('viewerHandoff', () => {
 
         // One-shot consumption prevents stale handoffs on later visits.
         expect(consumeViewerHandoff(DOC.id)).toBeNull();
+        expect(stagedViewerHandoffCount()).toBe(0);
     });
 
-    it('expires staged handoffs after the 30-second TTL and aborts unconsumed prefetched downloads', async () => {
+    it('actively evicts and aborts an unconsumed prefetched download after the 30-second TTL even if viewer never mounts', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-07T12:00:00Z'));
         const download = await makePendingDownload();
         const abortSpy = vi.spyOn(download, 'abort');
         stageViewerHandoff(DOC.id, { doc: DOC, role: 'owner', prefetchedDownload: Promise.resolve(download) });
+        expect(stagedViewerHandoffCount()).toBe(1);
 
-        vi.advanceTimersByTime(31_000);
-        expect(consumeViewerHandoff(DOC.id)).toBeNull();
-        await Promise.resolve();
+        // Viewer never mounts and consumeViewerHandoff is never called — timer must release it.
+        await vi.advanceTimersByTimeAsync(HANDOFF_TTL_MS + 10);
+        expect(stagedViewerHandoffCount()).toBe(0);
         expect(abortSpy).toHaveBeenCalledTimes(1);
+        expect(consumeViewerHandoff(DOC.id)).toBeNull();
+    });
+
+    it('aborts and releases staged downloads for other documents on clearViewerHandoffsExcept', async () => {
+        const first = await makePendingDownload();
+        const second = await makePendingDownload();
+        const abortFirst = vi.spyOn(first, 'abort');
+        const abortSecond = vi.spyOn(second, 'abort');
+
+        stageViewerHandoff(DOC.id, { doc: DOC, prefetchedDownload: Promise.resolve(first) });
+        stageViewerHandoff(DOC_2.id, { doc: DOC_2, prefetchedDownload: Promise.resolve(second) });
+        expect(stagedViewerHandoffCount()).toBe(2);
+
+        clearViewerHandoffsExcept(DOC_2.id);
+        await Promise.resolve();
+        expect(abortFirst).toHaveBeenCalledTimes(1);
+        expect(abortSecond).not.toHaveBeenCalled();
+        expect(stagedViewerHandoffCount()).toBe(1);
+
+        clearViewerHandoffsExcept(null);
+        await Promise.resolve();
+        expect(abortSecond).toHaveBeenCalledTimes(1);
+        expect(stagedViewerHandoffCount()).toBe(0);
+    });
+
+    it('rejects mismatched doc ids on stage and mismatched storage_path on consume, aborting their downloads', async () => {
+        const mismatched = await makePendingDownload();
+        const abortMismatched = vi.spyOn(mismatched, 'abort');
+        stageViewerHandoff(DOC.id, { doc: DOC_2, prefetchedDownload: Promise.resolve(mismatched) });
+        await Promise.resolve();
+        expect(stagedViewerHandoffCount()).toBe(0);
+        expect(abortMismatched).toHaveBeenCalledTimes(1);
+
+        const staleFile = await makePendingDownload();
+        const abortStale = vi.spyOn(staleFile, 'abort');
+        stageViewerHandoff(DOC.id, { doc: DOC, prefetchedDownload: Promise.resolve(staleFile) });
+        expect(consumeViewerHandoff(DOC.id, 'imslp/ab/different-file.pdf')).toBeNull();
+        await Promise.resolve();
+        expect(abortStale).toHaveBeenCalledTimes(1);
     });
 
     it('aborts any previous prefetched download when overwritten or reset', async () => {
