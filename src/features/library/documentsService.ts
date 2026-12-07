@@ -14,6 +14,7 @@ import { readCachedEntitlements } from '@/features/billing/entitlementsService';
 import { parsePostgrestLimitError, type LimitReachedError } from '@/features/billing/limitErrors';
 import { leaveDocument } from '@/features/share/shareService';
 import { documentIdBatches } from '@/features/roster/rosterService';
+import { stageViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { getDb } from '@/sync/db';
 import { closeDocInk, forgetDocInk } from '@/sync/inkRecovery';
 import {
@@ -268,11 +269,16 @@ export const countPdfPages = async (bytes: ArrayBuffer): Promise<number | null> 
 };
 
 /** Backfill documents.page_count when missing (needed before play-along analyze). */
-export const ensureDocumentPageCount = async (doc: DocumentRow, bytes: ArrayBuffer): Promise<DocumentRow> => {
+export const ensureDocumentPageCount = async (
+    doc: DocumentRow,
+    bytes: ArrayBuffer,
+    knownPageCount?: number | null,
+): Promise<DocumentRow> => {
     if (typeof doc.page_count === 'number' && doc.page_count > 0) {
         return doc;
     }
-    const pageCount = await countPdfPages(bytes);
+    const pageCount =
+        typeof knownPageCount === 'number' && knownPageCount > 0 ? knownPageCount : await countPdfPages(bytes);
     if (pageCount === null || pageCount < 1) {
         return doc;
     }
@@ -357,6 +363,10 @@ export const uploadDocument = async (
         await supabase.from('documents').update({ page_count: pageCount }).eq('id', id);
     }
 
+    // Stage bytes in memory so navigating straight into the viewer after upload
+    // skips the Dexie read-back round-trip.
+    stageViewerHandoff(id, { doc: { ...document, page_count: pageCount }, role: 'owner', bytes });
+
     // Seed the offline cache immediately — no need to re-download what we just sent.
     await putCachedPdf({
         docId: id,
@@ -376,8 +386,11 @@ export const uploadDocument = async (
 
 /**
  * IMSLP import: Edge fetches the PDF, creates the documents row and stores
- * the PDF; then hydrate Dexie from Storage (one download leg — no Edge→browser
- * PDF proxy).
+ * the PDF, returning the created row and an RLS-verified signed URL so the
+ * viewer opens immediately via progressive streaming (Page 1 renders long
+ * before the full PDF finishes downloading, and caches into Dexie when the
+ * stream ends). Older Edge responses without `signedUrl` fall back to the
+ * blocking download + page-count path.
  *
  * The row is created server-side, after the PDF is in hand, rather than here
  * first: an import can wait in the deployment-wide IMSLP queue for up to a
@@ -400,7 +413,9 @@ export const importDocumentFromImslp = async (
     ownerId: string,
     acceptedDisclaimer: boolean,
     options: { onStage?: (stage: ImslpDownloadStage) => void; signal?: AbortSignal } = {},
-): Promise<{ ok: true; document: DocumentRow } | { ok: false; fallback: ImslpDownloadFallback }> => {
+): Promise<
+    { ok: true; document: DocumentRow; signedUrl?: string } | { ok: false; fallback: ImslpDownloadFallback }
+> => {
     noteLibraryMutation();
     const id = crypto.randomUUID();
     const title = workTitle.replace(/\.pdf$/i, '').trim() || imslpFilename.replace(/\.pdf$/i, '');
@@ -419,14 +434,21 @@ export const importDocumentFromImslp = async (
     }
     noteLibraryMutationCommitted();
 
-    const document = await fetchDocument(id).catch(() => null);
+    const document = result.document ?? (await fetchDocument(id).catch(() => null));
     perfMark('imslp-fetch-doc-done');
     if (!document) {
         throw new Error('The score was added, but could not be opened yet — refresh your library to see it.');
     }
 
-    // Page count and the offline copy are conveniences: the score is already
-    // stored, so a slow or failed read here must not undo a paid import.
+    // Fast path: Edge returned a caller-RLS signed URL. Hand it straight to
+    // ViewerPage so ProgressiveDownload paints page 1 immediately while caching
+    // the full PDF and backfilling page_count in the background (zero blocking
+    // full-file download and zero throwaway pdf.js worker).
+    if (result.signedUrl) {
+        return { ok: true, document, signedUrl: result.signedUrl };
+    }
+
+    // Legacy fallback: Edge did not return a signed URL — hydrate Dexie now.
     let pageCount: number | null = document.page_count;
     try {
         const bytes = await loadDocumentBytes(document, {

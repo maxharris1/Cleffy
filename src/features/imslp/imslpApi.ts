@@ -3,6 +3,7 @@ import { genericScoreMessage } from '@/features/imslp/imslpDisplay';
 import type { EraId, RelaxedConstraint, SearchFilters, SearchSort } from '@/features/imslp/searchFacets';
 import { perfMark } from '@/lib/perf';
 import { getSupabase, requireSupabaseConfig } from '@/lib/supabase';
+import type { DocumentRow } from '@/types/database';
 
 export interface ImslpSearchHit {
     title: string;
@@ -248,17 +249,68 @@ export const searchImslp = async (
     return result;
 };
 
+const WORK_CACHE = new Map<string, { at: number; detail: ImslpWorkDetail }>();
+const WORK_IN_FLIGHT = new Map<string, Promise<ImslpWorkDetail>>();
+const WORK_CACHE_MAX = 30;
+const WORK_CACHE_TTL_MS = 5 * 60_000;
+
+const workCacheKey = (title: string): string => title.trim().replace(/_/g, ' ').replace(/\s+/g, ' ').toLowerCase();
+
+export const clearImslpWorkCache = (): void => {
+    WORK_CACHE.clear();
+    WORK_IN_FLIGHT.clear();
+};
+
 export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> => {
-    const { data, error } = await getSupabase().functions.invoke<ImslpWorkDetail>('imslp-work', {
-        body: { title },
-    });
-    if (error) {
-        throw new Error(await functionErrorMessage(error));
+    const key = workCacheKey(title);
+    const cached = WORK_CACHE.get(key);
+    if (cached && Date.now() - cached.at < WORK_CACHE_TTL_MS) {
+        WORK_CACHE.delete(key);
+        WORK_CACHE.set(key, cached);
+        return cached.detail;
     }
-    if (!data) {
-        throw new Error("Couldn't load this work. Try again.");
+    const existing = WORK_IN_FLIGHT.get(key);
+    if (existing) {
+        return existing;
     }
-    return data;
+    const request = (async () => {
+        const { data, error } = await getSupabase().functions.invoke<ImslpWorkDetail>('imslp-work', {
+            body: { title },
+        });
+        if (error) {
+            throw new Error(await functionErrorMessage(error));
+        }
+        if (!data) {
+            throw new Error("Couldn't load this work. Try again.");
+        }
+        WORK_CACHE.set(key, { at: Date.now(), detail: data });
+        if (WORK_CACHE.size > WORK_CACHE_MAX) {
+            const oldest = WORK_CACHE.keys().next().value;
+            if (oldest !== undefined) {
+                WORK_CACHE.delete(oldest);
+            }
+        }
+        return data;
+    })();
+    WORK_IN_FLIGHT.set(key, request);
+    try {
+        return await request;
+    } finally {
+        WORK_IN_FLIGHT.delete(key);
+    }
+};
+
+/** Best-effort hover/focus prefetch of a work's edition list. */
+export const prefetchImslpWork = (title: string): void => {
+    if (!title.trim()) {
+        return;
+    }
+    const key = workCacheKey(title);
+    const cached = WORK_CACHE.get(key);
+    if ((cached && Date.now() - cached.at < WORK_CACHE_TTL_MS) || WORK_IN_FLIGHT.has(key)) {
+        return;
+    }
+    void fetchImslpWork(title).catch(() => undefined);
 };
 
 /**
@@ -397,6 +449,15 @@ export interface ImslpImportRequest {
  * out and retries — up to maxWaitMs — reporting `queued` through onStage
  * rather than failing. Each call is bounded by IMSLP_DOWNLOAD_TIMEOUT_MS.
  */
+export interface ImslpImportSuccess {
+    ok: true;
+    filename: string;
+    byteLength: number;
+    storagePath: string;
+    document?: DocumentRow;
+    signedUrl?: string;
+}
+
 export const importImslpPdfToStorage = async ({
     filename,
     documentId,
@@ -406,9 +467,7 @@ export const importImslpPdfToStorage = async ({
     onStage,
     signal,
     maxWaitMs = DOWNLOAD_QUEUE_MAX_WAIT_MS,
-}: ImslpImportRequest): Promise<
-    { ok: true; filename: string; byteLength: number; storagePath: string } | ImslpDownloadFallback
-> => {
+}: ImslpImportRequest): Promise<ImslpImportSuccess | ImslpDownloadFallback> => {
     if (signal?.aborted) {
         throw new ImslpImportCancelledError();
     }
@@ -513,6 +572,8 @@ export const importImslpPdfToStorage = async ({
         filename?: string;
         byteLength?: number;
         storagePath?: string;
+        document?: DocumentRow;
+        signedUrl?: string;
     };
     if (
         body.ok !== true ||
@@ -527,5 +588,7 @@ export const importImslpPdfToStorage = async ({
         filename: body.filename,
         byteLength: body.byteLength,
         storagePath: body.storagePath,
+        ...(body.document && typeof body.document === 'object' ? { document: body.document } : {}),
+        ...(typeof body.signedUrl === 'string' && body.signedUrl.length > 0 ? { signedUrl: body.signedUrl } : {}),
     };
 };

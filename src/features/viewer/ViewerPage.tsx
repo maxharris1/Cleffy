@@ -32,7 +32,9 @@ import {
     prefetchScoreUrl,
     purgeLocalDocument,
 } from '@/features/library/documentsService';
+import { getMemoryThumbnailBlob } from '@/features/library/thumbnailService';
 import { removeCachedLibraryDocument } from '@/features/library/libraryBootstrap';
+import { consumeViewerHandoff, type ViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis } from '@/features/playback/useScoreAnalysis';
 import { NotesPanel } from '@/features/notes/NotesPanel';
@@ -218,12 +220,52 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     useEffect(() => {
         perfMark('viewer-mount');
     }, []);
+    const [handoff] = useState<ViewerHandoff | null>(() => consumeViewerHandoff(docId));
+    const activeHandoff = handoff?.doc.id === docId ? handoff : null;
+    const knownPageCountRef = useRef<{ docId: string; count: number } | null>(null);
+    const previewSrc = useMemo(() => {
+        const blob = getMemoryThumbnailBlob(docId);
+        return blob ? URL.createObjectURL(blob) : undefined;
+    }, [docId]);
+    useEffect(() => {
+        return () => {
+            if (previewSrc) {
+                URL.revokeObjectURL(previewSrc);
+            }
+        };
+    }, [previewSrc]);
+
     /**
      * CloudViewer is not keyed by docId: on a switch to another score, the
      * last one's state stands until the new one's loads. Nothing reads it
      * meanwhile, so its pages are never shown under the new score's ink.
      */
-    const [loadedState, setState] = useState<CloudDocState | null>(null);
+    const [loadedState, setState] = useState<CloudDocState | null>(() => {
+        if (!activeHandoff) {
+            return null;
+        }
+        if (activeHandoff.signedUrl) {
+            const role = activeHandoff.role ?? 'owner';
+            return {
+                doc: activeHandoff.doc,
+                role,
+                pdf: { url: activeHandoff.signedUrl, doc: activeHandoff.doc, role },
+                bytes: null,
+                unconfirmed: true,
+            };
+        }
+        if (activeHandoff.bytes) {
+            const role = activeHandoff.role ?? 'owner';
+            return {
+                doc: activeHandoff.doc,
+                role,
+                pdf: activeHandoff.bytes,
+                bytes: activeHandoff.bytes,
+                unconfirmed: true,
+            };
+        }
+        return null;
+    });
     const state = loadedState?.doc.id === docId ? loadedState : null;
     const [loadError, setLoadError] = useState<string | null>(null);
     const [syncStatus, setSyncStatus] = useState<SyncStatus>('syncing');
@@ -524,13 +566,19 @@ const CloudViewer = ({ docId }: { docId: string }) => {
 
             // Warm open: paint from Dexie immediately with the role stored
             // there (see CloudDocState), then confirm in the background.
-            // Speculate on the private original alongside the row fetch. The
-            // confirmed row's path decides whether that URL can be reused.
-            const prefetch = current ? undefined : prefetchScoreUrl(docId);
+            // Start network metadata in parallel with Dexie so IDB open /
+            // structured-clone latency never delays cold or warm confirmation.
+            const handoffPath = activeHandoff?.doc.storage_path;
+            const prefetch = current
+                ? undefined
+                : handoffPath
+                  ? prefetchScoreUrl(docId, handoffPath)
+                  : prefetchScoreUrl(docId);
             if (!current) {
                 // Its script loads alongside these lookups, not after them.
                 warmPdfWorker();
             }
+            const networkPromise = Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)]);
             const offline = current ? null : await loadDocumentOffline(docId, userId).catch(() => null);
             if (!cancelled && offline) {
                 setState({
@@ -550,10 +598,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                   }
                 : offline;
 
-            const [docResult, roleResult] = await Promise.allSettled([
-                fetchDocument(docId),
-                fetchMyRole(docId, userId),
-            ]);
+            const [docResult, roleResult] = await networkPromise;
             if (cancelled) {
                 return;
             }
@@ -731,7 +776,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return () => {
             cancelled = true;
         };
-    }, [docId, userId, confirmAttempt]);
+    }, [docId, userId, confirmAttempt, activeHandoff?.doc.storage_path]);
 
     // Back online before the server confirmed this score: ask it now. A role
     // read from the cache (or none at all) is re-verified, a provisional paint
@@ -777,6 +822,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return { doc, role };
     }, []);
 
+    const onDocumentLoaded = useCallback(
+        (numPages: number) => {
+            knownPageCountRef.current = { docId, count: numPages };
+        },
+        [docId],
+    );
+
     /**
      * A first open finished streaming: this is the offline copy (and the
      * bytes the import tools need).
@@ -786,7 +838,9 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             const { doc, role } = streamStamp(source);
             void cacheDocumentBytes(doc, bytes, { userId, role });
             setState((prev) => (prev?.pdf === source ? { ...prev, bytes } : prev));
-            void ensureDocumentPageCount(doc, bytes)
+            const knownCount =
+                knownPageCountRef.current?.docId === doc.id ? knownPageCountRef.current.count : undefined;
+            void ensureDocumentPageCount(doc, bytes, knownCount)
                 .then((withPages) => {
                     if (withPages.page_count !== doc.page_count) {
                         setState((prev) =>
@@ -934,6 +988,25 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         );
     }
     if (!state) {
+        if (previewSrc) {
+            return (
+                <div className="fixed inset-0 flex flex-col">
+                    <ViewerHeader
+                        backTo={userTypeOf(session) === 'student' ? '/assignments' : '/library'}
+                        backLabel={userTypeOf(session) === 'student' ? 'Assignments' : 'Library'}
+                        title={activeHandoff?.doc.title ?? 'Opening score…'}
+                    />
+                    <main className="flex min-h-0 flex-1 items-start justify-center overflow-hidden bg-desk p-4">
+                        <img
+                            src={previewSrc}
+                            alt=""
+                            aria-hidden="true"
+                            className="max-h-full max-w-full bg-white object-contain shadow-[0_0_0_1px_rgba(28,25,23,0.08),0_20px_40px_-24px_rgba(28,25,23,0.5)]"
+                        />
+                    </main>
+                </div>
+            );
+        }
         return (
             <main className="paper-page flex min-h-full items-center justify-center p-8">
                 <LoadingText className="text-[15px]">Opening score…</LoadingText>
@@ -1127,6 +1200,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         onStreamComplete={onStreamComplete}
                         onStreamError={onStreamError}
                         onStreamAbandoned={onStreamAbandoned}
+                        onDocumentLoaded={onDocumentLoaded}
                     >
                         <PdfViewport
                             key={docId}
@@ -1134,6 +1208,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             readOnly={readOnly}
                             onStoreReady={onStoreReady}
                             noticeInset={noticeInset}
+                            previewSrc={previewSrc}
                             // Playhead, loop tint and tap-to-seek live only while
                             // the transport is on screen to drive them.
                             playback={playAlongEnabled && playAlongOpen ? playbackFeature : undefined}

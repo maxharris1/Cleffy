@@ -11,6 +11,7 @@ import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/libr
 import { useNearViewport, useScoreThumbnail } from '@/features/library/useScoreThumbnail';
 import { copiesInMenuOrder, type ScoreCopy } from '@/features/roster/copyIndex';
 import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
+import { stageViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { peerColor } from '@/lib/colors';
 import type { DocumentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
@@ -210,6 +211,7 @@ export const ScoreCard = memo(
                         */}
                         <Link
                             to={`/doc/${doc.id}`}
+                            onClick={() => stageViewerHandoff(doc.id, { doc })}
                             // Ungrouped, the visible title drops its "(Chopin)" because
                             // the composer has its own line — but the link still has to
                             // name the score in full for anyone reading it out of
