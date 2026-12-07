@@ -19,10 +19,6 @@ usage() {
     exit 2
 }
 
-start_json() {
-    node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).env?.[process.argv[2]] ?? "")' "$LANE_DIR/start.json" "$1" 2>/dev/null
-}
-
 prove_checkout() {
     [ -s "$LANE_DIR/start.json" ] || fail "missing $LANE_DIR/start.json"
     [ -s "$LANE_DIR/functions.url" ] || fail "missing $LANE_DIR/functions.url"
@@ -123,11 +119,10 @@ prove_checkout() {
 }
 
 prove_webhook() {
-    if [ -z "${STRIPE_SECRET_KEY_TEST:-}" ]; then
-        fail "STRIPE_SECRET_KEY_TEST unset"
-    fi
-    if [[ "${STRIPE_SECRET_KEY_TEST}" != sk_test_* ]]; then
-        fail "STRIPE_SECRET_KEY_TEST does not start with sk_test_"
+    local stripe_problem
+    stripe_problem="$(stripe_test_key_problem)"
+    if [ -n "$stripe_problem" ]; then
+        fail "$stripe_problem"
     fi
 
     local pid_file="$LANE_DIR/stripe-listen.pid"

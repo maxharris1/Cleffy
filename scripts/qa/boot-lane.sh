@@ -6,26 +6,18 @@ LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
 LANE_USER="${CLEFFY_QA_USER:-cleffy-qa}"
 APP_URL="http://127.0.0.1:5173"
 SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
+# shellcheck source=lane-lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane-lib.sh"
 STRIPE_LISTEN_ARGS=(listen --all-snapshot --forward-to)
 
 LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found ? found : "C.UTF-8" }')"
 export LANG LC_ALL="$LANG"
 
-settings() {
-    if grep -q '^```qa-lane-settings$' "$SETTINGS_DOC" 2>/dev/null; then
-        awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_DOC"
-    else
-        awk 'NF && $1 !~ /^#/ {print $1}' "$SETTINGS_DOC"
-    fi
-}
-
 check_stripe_key() {
-    if [ -z "${STRIPE_SECRET_KEY_TEST:-}" ]; then
-        echo "FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset" >&2
-        return 1
-    fi
-    if [[ "${STRIPE_SECRET_KEY_TEST}" != sk_test_* ]]; then
-        echo "FAILED stripe-key: STRIPE_SECRET_KEY_TEST does not start with sk_test_" >&2
+    local problem
+    problem="$(stripe_test_key_problem)"
+    if [ -n "$problem" ]; then
+        echo "FAILED stripe-key: $problem" >&2
         return 1
     fi
 }
@@ -56,8 +48,6 @@ wait_for() {
     printf '%s\n' "${body:0:2000}"
     return 1
 }
-
-start_json() { node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).env[process.argv[2]] ?? "")' "$LANE_DIR/start.json" "$1"; }
 
 blocked_parents() {
     local dir; dir="$(dirname "$1")"
