@@ -13,6 +13,74 @@ trap cleanup EXIT
 
 fail() { echo "FAIL boot-lane.test.sh: $1"; exit 1; }
 
+(
+    bin="$tmp/stripe-bin"
+    mkdir -p "$bin" "$tmp/stripe-fixture"
+    fixture="$tmp/stripe-fixture.tar.gz"
+    export PATH="$bin:$PATH" HOME="$tmp/stripe-home" CURL_LOG="$tmp/curl.log" STRIPE_LOG="$tmp/stripe.log" STRIPE_FIXTURE="$fixture"
+    printf '#!/bin/sh\necho "stripe version 9.9.9-fixture"\n' >"$tmp/stripe-fixture/stripe"
+    chmod +x "$tmp/stripe-fixture/stripe"
+    tar -czf "$fixture" -C "$tmp/stripe-fixture" stripe
+    cat >"$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+while [ "$#" -gt 1 ]; do [ "$1" = -o ] && cp "$STRIPE_FIXTURE" "$2"; shift; done
+echo "$1" >>"$CURL_LOG"
+EOF
+    cat >"$bin/uname" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = -s ]; then echo "$FAKE_UNAME_S"; else echo "$FAKE_UNAME_M"; fi
+EOF
+    cat >"$bin/stripe" <<'EOF'
+#!/usr/bin/env bash
+echo "$STRIPE_NO_AUTO_UPDATE $STRIPE_CLI_TELEMETRY_OPTOUT" >>"$STRIPE_LOG"
+echo "stripe version $FAKE_STRIPE_VERSION"
+EOF
+    chmod +x "$bin"/*
+    # shellcheck source=cloud-setup.sh
+    source "$HERE/cloud-setup.sh"
+    installed="$HOME/.local/bin/stripe"
+
+    export FAKE_STRIPE_VERSION=1.56.0 FAKE_UNAME_S=Linux FAKE_UNAME_M=x86_64
+    status=0
+    out="$(install_stripe 2>&1)" || status=$?
+    [ "$status" -eq 0 ] || fail "install_stripe failed with stripe 1.56.0 present: $out"
+    grep -q 'already installed' <<<"$out" || fail "install_stripe did not skip stripe 1.56.0: $out"
+    [ ! -s "$CURL_LOG" ] || fail "install_stripe downloaded although stripe 1.56.0 is present"
+    grep -qx '1 1' "$STRIPE_LOG" || fail "stripe --version ran without STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1: $(cat "$STRIPE_LOG")"
+
+    install_stripe_tarball "$fixture" "$(sha256sum "$fixture" | cut -d' ' -f1)" "$HOME/.local/bin" || fail "install_stripe_tarball rejected a matching SHA256"
+    [ "$(stat -c %a "$installed")" = 755 ] || fail "installed stripe is not mode 755"
+    [ "$("$installed")" = "stripe version 9.9.9-fixture" ] || fail "installed stripe is not the fixture binary"
+
+    export FAKE_STRIPE_VERSION=1.55.0
+    for case in x86_64:x86_64 aarch64:arm64; do
+        export FAKE_UNAME_M="${case%:*}"
+        rm -rf "$HOME/.local/bin" "$CURL_LOG"
+        status=0
+        out="$(install_stripe 2>&1)" || status=$?
+        [ "$status" -ne 0 ] || fail "install_stripe installed a tarball with the wrong SHA256 on $FAKE_UNAME_M"
+        grep -q 'checksum mismatch' <<<"$out" || fail "install_stripe on $FAKE_UNAME_M did not report a checksum mismatch: $out"
+        grep -qx "https://github.com/stripe/stripe-cli/releases/download/v1.56.0/stripe_1.56.0_linux_${case#*:}.tar.gz" "$CURL_LOG" ||
+            fail "install_stripe on $FAKE_UNAME_M fetched the wrong URL: $(cat "$CURL_LOG")"
+        [ ! -e "$installed" ] || fail "install_stripe on $FAKE_UNAME_M left a stripe binary after a checksum mismatch"
+    done
+    status=0
+    install_stripe_tarball "$fixture" "$(printf '0%.0s' {1..64})" "$tmp/stripe-bad" 2>/dev/null || status=$?
+    [ "$status" -ne 0 ] || fail "install_stripe_tarball accepted a wrong SHA256"
+    [ ! -e "$tmp/stripe-bad/stripe" ] || fail "install_stripe_tarball installed stripe despite a wrong SHA256"
+
+    for platform in Linux/riscv64 Darwin/arm64; do
+        export FAKE_UNAME_S="${platform%/*}" FAKE_UNAME_M="${platform#*/}"
+        rm -rf "$HOME/.local/bin" "$CURL_LOG"
+        status=0
+        out="$(install_stripe 2>&1)" || status=$?
+        [ "$status" -ne 0 ] || fail "install_stripe succeeded on unsupported $platform"
+        grep -q 'FAILED stripe: unsupported platform' <<<"$out" || fail "install_stripe on $platform did not report an unsupported platform: $out"
+        [ ! -s "$CURL_LOG" ] || fail "install_stripe downloaded on unsupported $platform"
+        [ ! -e "$installed" ] || fail "install_stripe installed stripe on unsupported $platform"
+    done
+)
+
 serve() {
     local port_file="$tmp/port.$RANDOM"
     node -e '

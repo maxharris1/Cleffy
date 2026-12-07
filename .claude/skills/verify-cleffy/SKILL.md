@@ -19,7 +19,7 @@ From the repo root:
 npm run qa:boot
 ```
 
-It runs `scripts/qa/boot-lane.sh`. That starts Supabase on the CLI's native runtime, then the edge-functions server, then Vite. The tools it needs (Supabase CLI 3.2.0, Deno 2.7.14, Playwright's Chromium) come from `scripts/qa/cloud-setup.sh`, which the lane image already ran.
+It runs `scripts/qa/boot-lane.sh`. That starts Supabase on the CLI's native runtime, then the edge-functions server, then Vite. The tools it needs (Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0, Playwright's Chromium) come from `scripts/qa/cloud-setup.sh`, which the lane image already ran.
 
 It prints one `[boot-lane] <step>` line per step, then:
 

@@ -8,6 +8,7 @@ fail() { echo "FAIL prove-root-boot.sh: $1"; exit 1; }
 table() { awk -F'\t' '{ printf "%-16s %8s %s\n", $1, $2, substr($3, 1, 200) }'; }
 
 [ "$(id -u)" = 0 ] || fail "run as root; this proves boot-lane.sh drops from root to $LANE_USER"
+STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version || fail "stripe --version failed after cloud-setup.sh"
 
 export STRIPE_SECRET_KEY_TEST="${STRIPE_SECRET_KEY_TEST:-sk_test_qa-placeholder}"
 for name in $(settings); do export "$name=${!name:-qa-placeholder}"; done
