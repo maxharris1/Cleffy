@@ -15,7 +15,11 @@ process: no Docker. Supabase runs on the CLI's native runtime.
 
 The lane's state lives outside the worktree in `${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}`:
 the Supabase config copy, `start.json` (the start output), `functions.url`,
-`functions.pid`, `vite.pid` and one log per step under `logs/`.
+`functions.pid`, `vite.pid`, `stripe-listen.pid`, `logs/stripe-listen.log` and one
+log per step under `logs/`. `boot-lane.sh` writes `STRIPE_WEBHOOK_SECRET_TEST`
+from `stripe listen --print-secret` into `supabase/functions/.env` before starting
+edge functions and runs a detached `stripe listen` that redacts Stripe secrets
+before writing `logs/stripe-listen.log`.
 
 ## Seeded states
 

@@ -22,6 +22,8 @@ echo "$out"
 [ "$status" -ne 0 ] || fail "doctor.sh exited 0 with QA_TEST_BETA unset"
 grep -qx 'FAIL setting QA_TEST_BETA: unset' <<<"$out" || fail "no FAIL line naming QA_TEST_BETA"
 grep -qx 'OK setting QA_TEST_ALPHA' <<<"$out" || fail "no OK line for QA_TEST_ALPHA"
+grep -qx "FAIL stripe listener: no $tmp/lane/start.json" <<<"$out" || fail "missing FAIL stripe listener line when start.json is absent"
+grep -qx "FAIL webhook secret: no $tmp/lane/start.json" <<<"$out" || fail "missing FAIL webhook secret line when start.json is absent"
 grep -q placeholder <<<"$out" && fail "doctor.sh printed a setting's value"
 
 serve() {
@@ -136,5 +138,47 @@ done
 out="$(env -i PATH="$PATH" CLEFFY_QA_SETTINGS_DOC="$tmp/doc.md" CLEFFY_QA_LANE_DIR="$tmp/lane" QA_TEST_ALPHA=x QA_TEST_BETA=x STRIPE_SECRET_KEY_TEST=sk_test_fixture bash "$DOCTOR")" || true
 grep -qx 'OK stripe key' <<<"$out" || fail "missing OK stripe key for sk_test_fixture"
 grep -Fq 'sk_test_fixture' <<<"$out" && fail "doctor.sh leaked sk_test_fixture"
+
+rm -f "$tmp/lane/stripe-listen.pid"
+status=0
+out="$(run_lane_doctor)" || status=$?
+[ "$status" -ne 0 ] || fail "doctor.sh exited 0 with stripe-listen.pid missing"
+grep -qx 'FAIL stripe listener: no live process in stripe-listen.pid' <<<"$out" || fail "missing FAIL stripe listener for missing pidfile: $out"
+
+(exit 0) &
+dead_pid=$!
+wait "$dead_pid"
+echo "$dead_pid" >"$tmp/lane/stripe-listen.pid"
+status=0
+out="$(run_lane_doctor)" || status=$?
+[ "$status" -ne 0 ] || fail "doctor.sh exited 0 with dead stripe-listen.pid"
+grep -qx 'FAIL stripe listener: no live process in stripe-listen.pid' <<<"$out" || fail "missing FAIL stripe listener for dead pid: $out"
+
+sleep 300 &
+live_pid=$!
+echo "$live_pid" >>"$tmp/server-pids"
+echo "$live_pid" >"$tmp/lane/stripe-listen.pid"
+out="$(run_lane_doctor)" || true
+grep -qx 'OK stripe listener' <<<"$out" || fail "missing OK stripe listener for live pid: $out"
+
+mkdir -p "$tmp/lane/supabase/functions"
+env_file="$tmp/lane/supabase/functions/.env"
+printf 'STRIPE_MODES=test\n' >"$env_file"
+status=0
+out="$(run_lane_doctor)" || status=$?
+[ "$status" -ne 0 ] || fail "doctor.sh exited 0 with STRIPE_WEBHOOK_SECRET_TEST missing from .env"
+grep -qx 'FAIL webhook secret: STRIPE_WEBHOOK_SECRET_TEST in .env does not start with whsec_' <<<"$out" || fail "missing FAIL webhook secret when line is absent: $out"
+
+printf 'STRIPE_WEBHOOK_SECRET_TEST=sk_test_wrongslot\n' >"$env_file"
+status=0
+out="$(run_lane_doctor)" || status=$?
+[ "$status" -ne 0 ] || fail "doctor.sh exited 0 with non-whsec_ STRIPE_WEBHOOK_SECRET_TEST"
+grep -qx 'FAIL webhook secret: STRIPE_WEBHOOK_SECRET_TEST in .env does not start with whsec_' <<<"$out" || fail "missing FAIL webhook secret for wrong prefix: $out"
+grep -Fq 'sk_test_wrongslot' <<<"$out" && fail "doctor.sh leaked sk_test_wrongslot"
+
+printf 'STRIPE_WEBHOOK_SECRET_TEST=whsec_doctorsentinel\n' >"$env_file"
+out="$(run_lane_doctor)" || true
+grep -qx 'OK webhook secret' <<<"$out" || fail "missing OK webhook secret for valid whsec_ line: $out"
+grep -Fq 'whsec_doctorsentinel' <<<"$out" && fail "doctor.sh leaked whsec_doctorsentinel"
 
 echo "PASS doctor.test.sh"

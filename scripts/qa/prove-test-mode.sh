@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
-APP_URL="http://127.0.0.1:5173"
+# shellcheck source=boot-lane.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/boot-lane.sh"
+
+SCOPE=""
 workdir=""
 cleanup() { [ -n "$workdir" ] && rm -rf "$workdir" || true; }
 trap cleanup EXIT
 
 fail() {
-    echo "FAIL checkout: $1" >&2
+    echo "FAIL ${SCOPE:-prove-test-mode}: $1" >&2
     exit 1
 }
 
 usage() {
-    echo "usage: $(basename "$0") checkout" >&2
+    echo "usage: $(basename "$0") checkout|webhook" >&2
     exit 2
 }
 
@@ -121,8 +122,71 @@ prove_checkout() {
     echo "OK checkout: host=checkout.stripe.com session=cs_test_"
 }
 
+prove_webhook() {
+    if [ -z "${STRIPE_SECRET_KEY_TEST:-}" ]; then
+        fail "STRIPE_SECRET_KEY_TEST unset"
+    fi
+    if [[ "${STRIPE_SECRET_KEY_TEST}" != sk_test_* ]]; then
+        fail "STRIPE_SECRET_KEY_TEST does not start with sk_test_"
+    fi
+
+    local pid_file="$LANE_DIR/stripe-listen.pid"
+    local log="$LANE_DIR/logs/stripe-listen.log"
+    local secret_re='(whsec|sk_test|sk_live|rk_test|rk_live)_[A-Za-z0-9]'
+    local pid="" before_lines=0 timeout="${CLEFFY_QA_WEBHOOK_TIMEOUT:-30}" ticks=1 new_lines=""
+
+    if [ -r "$pid_file" ]; then
+        pid="$(tr -d '[:space:]' <"$pid_file")"
+    fi
+    if ! [[ "$pid" =~ ^[0-9]+$ ]] || ! ps -p "$pid" -o stat= 2>/dev/null | grep -Eq '^[[:space:]]*[^[:space:]Z]'; then
+        fail "no live process in $pid_file"
+    fi
+
+    [ -r "$log" ] || fail "missing $log"
+    grep -Fq 'Ready!' "$log" || fail "$log does not contain Ready!"
+    if grep -Eq "$secret_re" "$log"; then
+        fail "$log contains an unredacted Stripe secret"
+    fi
+
+    before_lines="$(wc -l <"$log")"
+
+    if ! (
+        drop_lane_unsafe_settings
+        STRIPE_API_KEY="$STRIPE_SECRET_KEY_TEST" \
+        STRIPE_NO_AUTO_UPDATE=1 \
+        STRIPE_CLI_TELEMETRY_OPTOUT=1 \
+        stripe trigger customer.created >/dev/null 2>&1
+    ); then
+        fail "stripe trigger customer.created failed"
+    fi
+
+    ticks=$((timeout * 5))
+    [ "$ticks" -lt 1 ] && ticks=1
+
+    for _ in $(seq 1 "$ticks"); do
+        if grep -Eq "$secret_re" "$log"; then
+            fail "$log contains an unredacted Stripe secret"
+        fi
+        new_lines="$(tail -n "+$((before_lines + 1))" "$log" 2>/dev/null || true)"
+        if grep -Eq '\[400\][[:space:]]+POST[[:space:]]+.*/functions/v1/stripe-webhook' <<<"$new_lines"; then
+            fail "stripe-webhook returned HTTP 400"
+        fi
+        if grep -Eq '\[200\][[:space:]]+POST[[:space:]]+.*/functions/v1/stripe-webhook' <<<"$new_lines"; then
+            echo "OK webhook: listener Ready! (secret redacted), stripe-webhook [200]"
+            return 0
+        fi
+        sleep 0.2
+    done
+
+    if grep -Eq "$secret_re" "$log"; then
+        fail "$log contains an unredacted Stripe secret"
+    fi
+    fail "timed out waiting for stripe-webhook [200] in $log"
+}
+
 [ "$#" -eq 1 ] || usage
 case "$1" in
-    checkout) prove_checkout ;;
+    checkout) SCOPE=checkout; prove_checkout ;;
+    webhook) SCOPE=webhook; prove_webhook ;;
     *) usage ;;
 esac

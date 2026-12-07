@@ -37,9 +37,26 @@ if [ -s "$LANE_DIR/start.json" ]; then
     else
         report function "OPTIONS $functions_url/imslp-search returned $code${body:+ ${body:0:300}}"
     fi
+    listener_pid=""
+    if [ -r "$LANE_DIR/stripe-listen.pid" ]; then
+        listener_pid="$(tr -d '[:space:]' <"$LANE_DIR/stripe-listen.pid")"
+    fi
+    if [[ "$listener_pid" =~ ^[0-9]+$ ]] && ps -p "$listener_pid" -o stat= 2>/dev/null | grep -Eq '^[[:space:]]*[^[:space:]Z]'; then
+        report "stripe listener" ok
+    else
+        report "stripe listener" "no live process in stripe-listen.pid"
+    fi
+    env_file="$LANE_DIR/supabase/functions/.env"
+    if [ -r "$env_file" ] && grep -q '^STRIPE_WEBHOOK_SECRET_TEST=whsec_[A-Za-z0-9]' "$env_file" 2>/dev/null; then
+        report "webhook secret" ok
+    else
+        report "webhook secret" "STRIPE_WEBHOOK_SECRET_TEST in .env does not start with whsec_"
+    fi
 else
     report api "no $LANE_DIR/start.json"
     report function "no $LANE_DIR/start.json"
+    report "stripe listener" "no $LANE_DIR/start.json"
+    report "webhook secret" "no $LANE_DIR/start.json"
 fi
 
 for name in $(settings); do
