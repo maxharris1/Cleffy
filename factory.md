@@ -36,13 +36,22 @@ hold:
     - tests/billing/**
 skills: []
 qa:
-  enabled: false
+  enabled: true
   gate: report
   visual_hold: true
-  runners: [local-docker]
-  local_docker:
-    environment: qa-local
+  runners: [claude-cloud, cursor-cloud]
+  claude_cloud:
+    environment: qa-cleffy
+  cursor_cloud:
+    environment: qa-cleffy
   profile: full-stack
+  verify: verify-cleffy
+  paths:
+    - src/**
+    - supabase/functions/**
+    - public/**
+    - index.html
+  lanes: 1
   setup: bash scripts/qa/cloud-setup.sh
   lane:
     boot: npm run qa:boot
@@ -53,7 +62,7 @@ qa:
 ---
 
 ## QA
-The QA lane runs on the `local-docker` runner using the scripts in `scripts/qa/` (`docs/qa-lane.md`). `qa-local` uses the runner's default Playwright image unless replaced with a prepared image name (containing `:` or `/`). `profile: full-stack` only labels the result comment's `env=` field: the factory starts no service for any profile; `npm run qa:boot` starts local Supabase, the Deno edge functions server, and Vite at `http://127.0.0.1:5173`. `gate: report` posts the result and never gates a ship. `visual_hold: true` holds a passing UI-changing PR with screenshots or video in `awaiting-ok` until an approver posts `/ok <sha>`. To turn QA on, add `projects[maxharris1/Cleffy].qa_storage` in `orch.local.yml`, then flip `qa.enabled` to `true`.
+Live App QA runs in `report` mode on the `claude-cloud` and `cursor-cloud` runners (`qa-cleffy` allowlist-only environments) for diffs touching `qa.paths`, using `scripts/qa/` (`npm run qa:boot`, `npm run qa:doctor`, `npm run qa:recover`) and `.claude/skills/verify-cleffy/`. `profile: full-stack` only labels the result comment's `env=` field; `npm run qa:boot` starts local Supabase, the Deno edge functions server, and Vite at `http://127.0.0.1:5173`. `gate: report` posts results and never blocks ship; promotion to `gate: block` requires 1 real-lane proof + 3 consecutive clean runs (`maxharris1/factory#1038`). `visual_hold: true` holds a passing UI-changing PR with screenshots or video in `awaiting-ok` until an approver posts `/ok <sha>`.
 
 ## Context
 
