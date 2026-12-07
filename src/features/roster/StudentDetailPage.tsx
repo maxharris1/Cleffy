@@ -19,7 +19,13 @@ import {
     type ScoreCopy,
 } from '@/features/roster/copyIndex';
 import { formatDue, nextDueOf } from '@/features/roster/nextDue';
-import { persistAssignmentCount, persistRosterStudent } from '@/features/roster/rosterCache';
+import {
+    persistAssignmentChange,
+    persistAssignmentCount,
+    persistRosterStudent,
+    readRosterCacheBasis,
+    type RosterCacheBasis,
+} from '@/features/roster/rosterCache';
 import {
     archiveStudent,
     attestationFor,
@@ -66,6 +72,7 @@ type Loaded = {
     status: 'ready';
     student: ManagedStudentRow;
     scores: Scores;
+    cacheBasis: RosterCacheBasis;
 };
 
 type PageState = { status: 'loading' } | { status: 'failed'; message: string } | { status: 'missing' } | Loaded;
@@ -149,9 +156,11 @@ const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
     }
 };
 
-const loadStudent = async (studentId: string): Promise<Loaded | null> => {
+const loadStudent = async (userId: string, studentId: string): Promise<Loaded | null> => {
+    const basisRead = readRosterCacheBasis(userId);
     const student = await findRosterStudent(studentId);
-    return student ? { status: 'ready', student, scores: await loadScores(student) } : null;
+    const cacheBasis = await basisRead;
+    return student ? { status: 'ready', student, scores: await loadScores(student), cacheBasis } : null;
 };
 
 export const StudentDetailPage = () => {
@@ -171,7 +180,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
 
     useEffect(() => {
         let mounted = true;
-        loadStudent(studentId).then(
+        loadStudent(userId, studentId).then(
             (loaded) => {
                 if (mounted) {
                     setState(loaded ?? { status: 'missing' });
@@ -189,7 +198,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         return () => {
             mounted = false;
         };
-    }, [studentId]);
+    }, [userId, studentId]);
 
     const commitThenRefresh = async (
         action: () => Promise<unknown>,
@@ -211,9 +220,13 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
         }
         const applied: Scores = { ...scores, assignments: apply(scores.assignments) };
         setState({ ...state, scores: applied });
-        void persistAssignmentCount(userId, studentUserId, applied.assignments.length);
+        void persistAssignmentChange(userId, studentUserId, {
+            basis: state.cacheBasis,
+            from: scores.assignments.length,
+            to: applied.assignments.length,
+        });
         try {
-            const loaded = await loadStudent(studentId);
+            const loaded = await loadStudent(userId, studentId);
             if (!loaded) {
                 setState({ status: 'missing' });
             } else if (loaded.scores.status === 'failed') {
@@ -221,7 +234,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
                 setActionError(loaded.scores.message);
             } else {
                 setState(loaded);
-                void persistAssignmentCount(userId, studentUserId, loaded.scores.assignments.length);
+                void persistAssignmentCount(userId, studentUserId, loaded.scores.assignments.length, loaded.cacheBasis);
             }
         } catch (err) {
             setActionError(err instanceof Error ? err.message : 'Something went wrong.');
