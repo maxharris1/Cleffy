@@ -375,7 +375,7 @@ body {
     box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
-input[type='search'].landing-input::-webkit-search-cancel-button {
+input[type='search'].imslp-search-input::-webkit-search-cancel-button {
     appearance: none;
 }
 

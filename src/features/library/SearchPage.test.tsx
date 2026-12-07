@@ -9,6 +9,7 @@ import * as api from '@/features/imslp/imslpApi';
 import { ImslpSearchPanel } from '@/features/imslp/ImslpSearchPanel';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { SearchPage } from '@/features/library/SearchPage';
+import { indexCssHidesNativeSearchCancel } from '@/test/nativeSearchCancel';
 
 vi.mock('@/features/imslp/ImslpBrowser', () => ({ ImslpBrowser: () => null }));
 
@@ -93,6 +94,10 @@ describe('SearchPage search field', () => {
         expect(input).toHaveValue('');
         expect(input).toHaveFocus();
         expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull();
+    });
+
+    it('hides the native search clear button, which the Clear search button replaces', () => {
+        expect(indexCssHidesNativeSearchCancel(renderPanel())).toBe(true);
     });
 
     it('leaves Escape on an empty field to outer handlers and claims it on a non-empty one', async () => {

@@ -59,7 +59,7 @@ const DEFAULT_INSTRUMENT = 'piano';
 const GRID_UL_CLASS = 'grid grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
 
 const SEARCH_FIELD_CLASS =
-    'landing-input h-[52px] w-full rounded-xl border-[1.5px] border-field-line bg-white pr-12 pl-[42px] text-base text-ink outline-none transition-colors placeholder:text-ink-muted';
+    'landing-input imslp-search-input h-[52px] w-full rounded-xl border-[1.5px] border-field-line bg-white pr-12 pl-[42px] text-base text-ink outline-none transition-colors placeholder:text-ink-muted';
 
 const COLUMNS_CLASS = 'columns-[2_420px] gap-x-14';
 
