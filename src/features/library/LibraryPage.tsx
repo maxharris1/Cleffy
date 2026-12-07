@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+    lazy,
+    memo,
+    Suspense,
+    useCallback,
+    useEffect,
+    useEffectEvent,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 
 import { HomeScreenPromptBanner } from '@/features/install/HomeScreenPromptBanner';
@@ -20,6 +31,7 @@ import {
     writeCachedLibraryList,
 } from '@/features/library/libraryBootstrap';
 import { libraryMutationEpoch } from '@/features/library/libraryCache';
+import { readHotLibraryList } from '@/features/library/libraryHotCache';
 import { coverDownloadsSettled } from '@/features/library/thumbnailRemote';
 import {
     appendPage,
@@ -47,8 +59,6 @@ import { ScoreCard } from '@/features/library/ScoreCard';
 import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/library/scoreRow';
 import { ScoreLimitNotice } from '@/features/library/ScoreLimitNotice';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
-import { TagAssignDialog } from '@/features/library/TagAssignDialog';
-import { TagManageDialog } from '@/features/library/TagManageDialog';
 import {
     createLibraryTag,
     deleteLibraryTag,
@@ -57,10 +67,8 @@ import {
     renameLibraryTag,
     setDocumentTag,
 } from '@/features/library/tagsService';
-import { AssignDialog } from '@/features/roster/AssignDialog';
 import { fetchCopyIndex, firstNameOf, type CopyIndex, type ScoreCopy } from '@/features/roster/copyIndex';
 import { listRoster } from '@/features/roster/rosterService';
-import { ShareDialog } from '@/features/share/ShareDialog';
 import type { DocumentRow, LibraryTagRow, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
@@ -78,6 +86,17 @@ import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 import { ViewToggle } from '@/ui/ViewToggle';
 import { buttonClassName, chipClassName, chipRowClassName } from '@/ui/classNames';
 import { CloseIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon, TagIcon, UploadIcon } from '@/ui/icons';
+
+// Lazy: dialog bodies (share link management, student roster assignment, tag
+// editors) are opened on demand and don't belong on the initial /library parse.
+const ShareDialog = lazy(() => import('@/features/share/ShareDialog').then((m) => ({ default: m.ShareDialog })));
+const AssignDialog = lazy(() => import('@/features/roster/AssignDialog').then((m) => ({ default: m.AssignDialog })));
+const TagAssignDialog = lazy(() =>
+    import('@/features/library/TagAssignDialog').then((m) => ({ default: m.TagAssignDialog })),
+);
+const TagManageDialog = lazy(() =>
+    import('@/features/library/TagManageDialog').then((m) => ({ default: m.TagManageDialog })),
+);
 
 /** Max assigned tag names shown under a score title before “+N”. */
 const INLINE_TAG_LIMIT = 3;
@@ -161,17 +180,18 @@ export const LibraryPage = () => {
         quotaUpgradeHint = true,
         openPricing,
     } = useOutletContext<LibraryOutletContext>();
-    const [documents, setDocuments] = useState<DocumentRow[] | null>(null);
+    const [initialHot] = useState(() => readHotLibraryList(userId));
+    const [documents, setDocuments] = useState<DocumentRow[] | null>(() => initialHot?.documents ?? null);
     const [searchParams, setSearchParams] = useSearchParams();
     const copiesParam = canManageStudents ? searchParams.get('copies') : null;
     const copiesMode = copiesParam !== null;
     const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
     const [copyRows, setCopyRows] = useState<CopyRows | null>(null);
     const [copyBookGeneration, setCopyBookGeneration] = useState(0);
-    const [favorites, setFavorites] = useState<Set<string>>(new Set());
-    const [tags, setTags] = useState<LibraryTagRow[]>([]);
-    const [assignments, setAssignments] = useState<Map<string, string[]>>(new Map());
-    const [hasMore, setHasMore] = useState(false);
+    const [favorites, setFavorites] = useState<Set<string>>(() => initialHot?.favoriteIds ?? new Set());
+    const [tags, setTags] = useState<LibraryTagRow[]>(() => initialHot?.tags ?? []);
+    const [assignments, setAssignments] = useState<Map<string, string[]>>(() => initialHot?.documentTags ?? new Map());
+    const [hasMore, setHasMore] = useState(() => initialHot?.hasMore ?? false);
     const [error, setError] = useState<string | null>(null);
     /**
      * Nothing to show because the list could not be loaded at all — no
@@ -357,7 +377,7 @@ export const LibraryPage = () => {
                     autoRetriesRef.current = 0;
                     perfMark('library-network-paint');
                     perfLogIfDev();
-                    void sweepPendingStorageCleanup(userId);
+                    window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
                     return;
                 } catch (err: unknown) {
                     // Fallback: four parallel GETs if the bootstrap RPC is unavailable.
@@ -392,7 +412,7 @@ export const LibraryPage = () => {
                         autoRetriesRef.current = 0;
                         perfMark('library-network-paint');
                         perfLogIfDev();
-                        void sweepPendingStorageCleanup(userId);
+                        window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
                         return;
                     } catch (fallbackErr: unknown) {
                         if (cancelled) {
@@ -1550,44 +1570,46 @@ export const LibraryPage = () => {
                         onCancel={() => setLeaveTarget(null)}
                     />
                 ) : null}
-                {shareTarget ? (
-                    <ShareDialog
-                        docId={shareTarget.id}
-                        userId={userId}
-                        role="owner"
-                        onClose={() => setShareTarget(null)}
-                        onMembersRemoved={forgetCopyBook}
-                    />
-                ) : null}
-                {assignTarget ? (
-                    <AssignDialog
-                        documentId={assignTarget.id}
-                        documentTitle={assignTarget.title}
-                        onClose={() => setAssignTarget(null)}
-                        onAssigned={forgetCopyBook}
-                    />
-                ) : null}
-                {tagTarget ? (
-                    <TagAssignDialog
-                        scoreTitle={tagTarget.title}
-                        tags={tags}
-                        assignedTagIds={new Set(assignments.get(tagTarget.id) ?? [])}
-                        busy={busyAction}
-                        onClose={() => setTagTarget(null)}
-                        onToggleTag={handleToggleTag}
-                        onCreateTag={handleCreateAndAssignTag}
-                    />
-                ) : null}
-                {manageTagsOpen ? (
-                    <TagManageDialog
-                        tags={tags}
-                        busy={busyAction}
-                        onClose={() => setManageTagsOpen(false)}
-                        onCreateTag={handleCreateTagOnly}
-                        onRenameTag={handleRenameTag}
-                        onDeleteTag={handleDeleteTag}
-                    />
-                ) : null}
+                <Suspense fallback={null}>
+                    {shareTarget ? (
+                        <ShareDialog
+                            docId={shareTarget.id}
+                            userId={userId}
+                            role="owner"
+                            onClose={() => setShareTarget(null)}
+                            onMembersRemoved={forgetCopyBook}
+                        />
+                    ) : null}
+                    {assignTarget ? (
+                        <AssignDialog
+                            documentId={assignTarget.id}
+                            documentTitle={assignTarget.title}
+                            onClose={() => setAssignTarget(null)}
+                            onAssigned={forgetCopyBook}
+                        />
+                    ) : null}
+                    {tagTarget ? (
+                        <TagAssignDialog
+                            scoreTitle={tagTarget.title}
+                            tags={tags}
+                            assignedTagIds={new Set(assignments.get(tagTarget.id) ?? [])}
+                            busy={busyAction}
+                            onClose={() => setTagTarget(null)}
+                            onToggleTag={handleToggleTag}
+                            onCreateTag={handleCreateAndAssignTag}
+                        />
+                    ) : null}
+                    {manageTagsOpen ? (
+                        <TagManageDialog
+                            tags={tags}
+                            busy={busyAction}
+                            onClose={() => setManageTagsOpen(false)}
+                            onCreateTag={handleCreateTagOnly}
+                            onRenameTag={handleRenameTag}
+                            onDeleteTag={handleDeleteTag}
+                        />
+                    ) : null}
+                </Suspense>
             </div>
         </FileDropZone>
     );

@@ -678,21 +678,49 @@ export class AnnotationStore {
      * theirs, and treats another account's marks as its own.
      */
     async markSynced(id: string, createdBy: string | null): Promise<void> {
+        await this.markSyncedBatch([{ id, createdBy }]);
+    }
+
+    async markSyncedBatch(entries: ReadonlyArray<{ id: string; createdBy: string | null }>): Promise<void> {
+        if (entries.length === 0) {
+            return;
+        }
         await this.ensureLoaded();
-        const current = this.byId.get(id);
-        if (current && createdBy && !current.createdBy) {
-            this.applyMemory({ ...current, createdBy });
-            this.notifyPage(current.page);
+        const touchedPages = new Set<number>();
+        const ids: string[] = [];
+        const createdByMap = new Map<string, string | null>();
+        for (const { id, createdBy } of entries) {
+            const current = this.byId.get(id);
+            if (current && createdBy && !current.createdBy) {
+                this.applyMemory({ ...current, createdBy });
+                touchedPages.add(current.page);
+            }
+            if (!createdByMap.has(id) || createdBy) {
+                createdByMap.set(id, createdBy);
+                ids.push(id);
+            }
         }
-        const mirror = await this.db.annotations.get(id);
-        if (!mirror) {
-            return;
+        for (const page of touchedPages) {
+            this.notifyPage(page);
         }
-        const attributed = mirror.createdBy ?? createdBy;
-        if (mirror.pending === 0 && mirror.createdBy === attributed) {
-            return;
+        const uniqueIds = [...new Set(ids)];
+        const mirrors = await this.db.annotations.bulkGet(uniqueIds);
+        const updates: LocalAnnotation[] = [];
+        for (let i = 0; i < uniqueIds.length; i++) {
+            const mirror = mirrors[i];
+            if (!mirror) {
+                continue;
+            }
+            const createdBy = createdByMap.get(uniqueIds[i]!) ?? null;
+            const attributed = mirror.createdBy ?? createdBy;
+            if (mirror.pending === 0 && mirror.createdBy === attributed) {
+                continue;
+            }
+            updates.push({ ...mirror, pending: 0, createdBy: attributed });
         }
-        await this.db.annotations.put({ ...mirror, pending: 0, createdBy: attributed });
+        if (updates.length > 0) {
+            await this.db.annotations.bulkPut(updates);
+        }
     }
 
     /**

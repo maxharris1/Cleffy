@@ -18,6 +18,7 @@ import {
     type AssignedScore,
 } from '@/features/student/studentApi';
 import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/useEndedSignInInkPrompt';
+import { prefetchWhenIdle } from '@/lib/idlePrefetch';
 import { getDb } from '@/sync/db';
 import { Badge } from '@/ui/Badge';
 import { EmptyState } from '@/ui/EmptyState';
@@ -194,6 +195,14 @@ const AssignmentsView = ({ session }: { session: Session }) => {
             window.removeEventListener('focus', refresh);
         };
     }, [session.user.id, navigate, askAboutHeldInk]);
+
+    const hasScores = scores !== null && scores.length > 0;
+    useEffect(() => {
+        if (!hasScores) {
+            return;
+        }
+        prefetchWhenIdle('viewer', () => import('@/features/viewer/ViewerPage'));
+    }, [hasScores]);
 
     const handleSignOut = async () => {
         await signOut();

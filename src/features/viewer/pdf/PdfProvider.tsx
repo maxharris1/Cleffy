@@ -41,6 +41,8 @@ export interface PdfProviderProps {
      * will not be called). Without it, the download is aborted.
      */
     onStreamAbandoned?: (source: StreamedPdfSource, download: ProgressiveDownload) => void;
+    /** Called once pdf.js opens the document so callers can record page_count without spawning a second worker. */
+    onDocumentLoaded?: (numPages: number) => void;
     children: ReactNode;
 }
 
@@ -74,15 +76,13 @@ const pageSize = async (doc: PDFDocumentProxy, pageNumber: number): Promise<Page
     return { width: viewport.width, height: viewport.height };
 };
 
-const allPageSizes = async (doc: PDFDocumentProxy): Promise<PageSize[]> => {
-    const sizes: PageSize[] = [];
-    for (let i = 1; i <= doc.numPages; i++) {
-        sizes.push(await pageSize(doc, i));
-    }
-    return sizes;
-};
+/** Small ArrayBuffer scores resolve every page size in parallel in one pass; large scores paint page 1 first. */
+const EAGER_PAGE_SIZE_LIMIT = 8;
 
-/** Shortest gap between two page-size corrections while a streamed score's sizes come in. */
+const allPageSizes = async (doc: PDFDocumentProxy): Promise<PageSize[]> =>
+    Promise.all(Array.from({ length: doc.numPages }, (_, i) => pageSize(doc, i + 1)));
+
+/** Shortest gap between two page-size corrections while a score's sizes come in. */
 const SIZE_FLUSH_MS = 250;
 
 const errorValue = (err: unknown): PdfContextValue => ({
@@ -97,15 +97,16 @@ export const PdfProvider = ({
     onStreamComplete,
     onStreamError,
     onStreamAbandoned,
+    onDocumentLoaded,
     children,
 }: PdfProviderProps) => {
     // Keyed by source: while `source !== data` the derived value is "loading",
     // so no synchronous setState is needed when the input changes.
     const [loaded, setLoaded] = useState<{ source: PdfSource; value: PdfContextValue } | null>(null);
-    const callbacks = useRef({ onStreamComplete, onStreamError, onStreamAbandoned });
+    const callbacks = useRef({ onStreamComplete, onStreamError, onStreamAbandoned, onDocumentLoaded });
     useEffect(() => {
-        callbacks.current = { onStreamComplete, onStreamError, onStreamAbandoned };
-    }, [onStreamComplete, onStreamError, onStreamAbandoned]);
+        callbacks.current = { onStreamComplete, onStreamError, onStreamAbandoned, onDocumentLoaded };
+    }, [onStreamComplete, onStreamError, onStreamAbandoned, onDocumentLoaded]);
 
     useEffect(() => {
         let cancelled = false;
@@ -175,7 +176,11 @@ export const PdfProvider = ({
                 }
 
                 const doc = await loadingTask.promise;
-                if (!download) {
+                if (cancelled) {
+                    return;
+                }
+                callbacks.current.onDocumentLoaded?.(doc.numPages);
+                if (!download && doc.numPages <= EAGER_PAGE_SIZE_LIMIT) {
                     const sizes = await allPageSizes(doc);
                     if (!cancelled) {
                         setLoaded({ source: data, value: { doc, pageSizes: sizes, status: 'ready', error: null } });
@@ -184,17 +189,10 @@ export const PdfProvider = ({
                     return;
                 }
 
-                // Streaming: show the score as soon as page 1 is known. Every
-                // page takes page 1's size until pdf.js has read its own —
-                // reading all the sizes first can cost a round trip per page
-                // (any part of the page tree pdf.js has not fetched yet),
-                // which is the wait this is avoiding. Scores are almost always
-                // one size throughout; the pages that differ are corrected as
-                // their sizes come in, not when the download ends, so a page
-                // is drawn stretched to page 1's box for as short a time as
-                // possible. On a flat page tree pdf.js fetched every page
-                // dictionary to open, so that is at once. PdfViewport keeps
-                // the reader's place across each correction.
+                // Streamed scores and large cached books (>8 pages): show the
+                // score as soon as page 1 is known. Every other page takes page
+                // 1's size until pdf.js reads its own, preventing 150 sequential
+                // worker IPCs (or Range RTTs) from blocking first paint.
                 const first = await pageSize(doc, 1);
                 if (cancelled) {
                     return;
@@ -210,18 +208,42 @@ export const PdfProvider = ({
                     flushedAt = performance.now();
                     setLoaded({ source: data, value: { doc, pageSizes: [...sizes], status: 'ready', error: null } });
                 };
-                for (let i = 2; i <= doc.numPages; i++) {
-                    const size = await pageSize(doc, i);
-                    if (cancelled) {
-                        return;
+                if (!download) {
+                    // Large local/cached book: backfill pages 2..N in parallel chunks of 8.
+                    const CHUNK = 8;
+                    for (let start = 2; start <= doc.numPages; start += CHUNK) {
+                        const end = Math.min(doc.numPages, start + CHUNK - 1);
+                        const chunkSizes = await Promise.all(
+                            Array.from({ length: end - start + 1 }, (_, k) => pageSize(doc, start + k)),
+                        );
+                        if (cancelled) {
+                            return;
+                        }
+                        for (let k = 0; k < chunkSizes.length; k++) {
+                            const size = chunkSizes[k]!;
+                            if (size.width !== first.width || size.height !== first.height) {
+                                sizes[start + k - 1] = size;
+                                dirty = true;
+                            }
+                        }
+                        if (dirty && performance.now() - flushedAt >= SIZE_FLUSH_MS) {
+                            flush();
+                        }
                     }
-                    if (size.width !== first.width || size.height !== first.height) {
-                        sizes[i - 1] = size;
-                        dirty = true;
-                    }
-                    // One relayout per batch, not per page, when pages trickle in.
-                    if (dirty && performance.now() - flushedAt >= SIZE_FLUSH_MS) {
-                        flush();
+                } else {
+                    for (let i = 2; i <= doc.numPages; i++) {
+                        const size = await pageSize(doc, i);
+                        if (cancelled) {
+                            return;
+                        }
+                        if (size.width !== first.width || size.height !== first.height) {
+                            sizes[i - 1] = size;
+                            dirty = true;
+                        }
+                        // One relayout per batch, not per page, when pages trickle in.
+                        if (dirty && performance.now() - flushedAt >= SIZE_FLUSH_MS) {
+                            flush();
+                        }
                     }
                 }
                 if (dirty) {

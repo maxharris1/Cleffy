@@ -396,6 +396,10 @@ export class DocRealtimeChannel {
     private lastPresenceTrackAt = 0;
     private presenceTrackTimer: ReturnType<typeof setTimeout> | null = null;
 
+    /** Active-score wake: skip backoff when the tab returns or comes back online. */
+    private activeWakeListening = false;
+    private lastActiveWakeAt = 0;
+
     constructor(private opts: DocRealtimeChannelOptions) {}
 
     /** Archived: the tab is back in view, focused or online, so ask now (ARCHIVED_WAKE_MIN_MS). */
@@ -415,6 +419,47 @@ export class DocRealtimeChannel {
         this.refreshEpoch();
     };
 
+    private readonly onActiveWake = (): void => {
+        if (this.stopped || this.archived) {
+            return;
+        }
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            return;
+        }
+        const now = Date.now();
+        if (now - this.lastActiveWakeAt < 2_000) {
+            return;
+        }
+        let kicked = false;
+        for (const key of ['live', 'db'] as const) {
+            if (!this.joined[key] && this.rejoinTimers[key]) {
+                this.clearRejoinTimer(key);
+                this.rejoinAttempts[key] = 0;
+                void this.rejoin(key);
+                kicked = true;
+            }
+        }
+        if (this.dbFallback && !this.joined.db) {
+            this.opts.onResync();
+            kicked = true;
+        }
+        if (kicked) {
+            this.lastActiveWakeAt = now;
+        }
+    };
+
+    private listenForActiveWake(listen: boolean): void {
+        if (typeof window === 'undefined' || listen === this.activeWakeListening) {
+            return;
+        }
+        this.activeWakeListening = listen;
+        const method = listen ? 'addEventListener' : 'removeEventListener';
+        window[method]('online', this.onActiveWake);
+        if (typeof document !== 'undefined') {
+            document[method]('visibilitychange', this.onActiveWake);
+        }
+    }
+
     private listenForWake(listen: boolean): void {
         if (typeof window === 'undefined' || listen === this.wakeListening) {
             return;
@@ -429,6 +474,7 @@ export class DocRealtimeChannel {
     }
 
     start(): void {
+        this.listenForActiveWake(true);
         if (!this.opts.fetchTopicEpoch) {
             this.openLive();
             this.openDb();
@@ -1126,6 +1172,7 @@ export class DocRealtimeChannel {
         this.clearEpochRetry();
         this.clearArchivedRecheck();
         this.listenForWake(false);
+        this.listenForActiveWake(false);
         if (this.rotationTimer) {
             clearTimeout(this.rotationTimer);
             this.rotationTimer = null;

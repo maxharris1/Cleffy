@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { loadEntitlements, readCachedEntitlements } from '@/features/billing/entitlementsService';
+import { downgradeExpired, loadEntitlements, readCachedEntitlements } from '@/features/billing/entitlementsService';
 import { fetchLibraryBootstrap } from '@/features/library/libraryBootstrap';
+import { readHotEntitlements } from '@/features/library/libraryHotCache';
 import type { Entitlements } from '@/types/database';
 
 export interface EntitlementsState {
@@ -29,8 +30,14 @@ export interface UseEntitlementsOptions {
  */
 export const useEntitlements = (userId: string | null, options: UseEntitlementsOptions = {}): EntitlementsState => {
     const viaBootstrap = options.viaLibraryBootstrap === true;
-    const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
-    const [loading, setLoading] = useState(userId !== null);
+    const [entitlements, setEntitlements] = useState<Entitlements | null>(() => {
+        if (!userId) {
+            return null;
+        }
+        const hot = readHotEntitlements(userId);
+        return hot ? downgradeExpired(hot, Date.now()) : null;
+    });
+    const [loading, setLoading] = useState(userId !== null && entitlements === null);
 
     const refresh = useCallback(async () => {
         if (!userId) {

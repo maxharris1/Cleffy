@@ -1,4 +1,4 @@
-import { getDocument } from 'pdfjs-dist';
+import { getDocument, type PDFWorker } from 'pdfjs-dist';
 
 import { createPdfWorker } from '@/features/viewer/pdf/pdfWorker';
 import { pdfDocumentOptions } from '@/features/viewer/pdf/pdfDocumentOptions';
@@ -7,6 +7,42 @@ import { THUMB_MAX_SIDE } from '@/features/library/thumbnailSize';
 export { THUMB_MAX_SIDE };
 
 const THUMB_JPEG_QUALITY = 0.85;
+/** How long the shared thumbnail worker stays alive between queued renders. */
+const THUMB_WORKER_IDLE_MS = 10_000;
+
+let sharedThumbWorker: PDFWorker | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+const acquireThumbWorker = (): PDFWorker => {
+    if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+    }
+    if (!sharedThumbWorker) {
+        sharedThumbWorker = createPdfWorker();
+    }
+    return sharedThumbWorker;
+};
+
+const releaseThumbWorker = (worker: PDFWorker, broken: boolean): void => {
+    if (broken) {
+        if (sharedThumbWorker === worker) {
+            sharedThumbWorker = null;
+        }
+        worker.destroy();
+        return;
+    }
+    if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+    }
+    idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (sharedThumbWorker === worker) {
+            sharedThumbWorker = null;
+            worker.destroy();
+        }
+    }, THUMB_WORKER_IDLE_MS);
+};
 
 /**
  * Render page 1 of a PDF as a small JPEG for the library list.
@@ -19,7 +55,8 @@ const THUMB_JPEG_QUALITY = 0.85;
 export const renderFirstPageJpeg = async (
     bytes: ArrayBuffer,
 ): Promise<{ blob: Blob; width: number; height: number }> => {
-    const worker = createPdfWorker();
+    const worker = acquireThumbWorker();
+    let failed = false;
     // `.slice(0)`: pdf.js transfers (and detaches) the buffer it is handed, so
     // the caller's copy — often the only one, straight out of the byte cache —
     // must not be the one that goes over the wire.
@@ -65,8 +102,11 @@ export const renderFirstPageJpeg = async (
         page.cleanup();
 
         return { blob, width, height };
+    } catch (err) {
+        failed = true;
+        throw err;
     } finally {
         await task.destroy().catch(() => undefined);
-        worker.destroy();
+        releaseThumbWorker(worker, failed);
     }
 };

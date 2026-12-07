@@ -3,6 +3,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 
 import { bitmapDims, INK_MAX_DPR, type PageLayout } from '@/features/viewer/geometry';
 import type { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
+import { takePrerenderedCanvas } from '@/features/viewer/pdf/standPrerender';
 import { perfImportSummaryIfDev, perfMark } from '@/lib/perf';
 
 export interface PageViewProps {
@@ -17,6 +18,8 @@ export interface PageViewProps {
      */
     pixelRatio: number;
     registry: CanvasRegistry;
+    /** Already-decoded cover image URL shown beneath Page 1 until the first PDF raster finishes. */
+    previewSrc?: string;
 }
 
 /**
@@ -26,13 +29,28 @@ export interface PageViewProps {
  * 3. live canvas: the in-flight stroke (local or remote), cleared per frame.
  * Positioned absolutely by the parent in scaled CSS px.
  */
-export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, registry }: PageViewProps) => {
+export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, registry, previewSrc }: PageViewProps) => {
     const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const hasPaintedRef = useRef(false);
+    const [painted, setPainted] = useState(false);
     const [renderFailed, setRenderFailed] = useState(false);
 
-    // pdf.js raster.
+    // Free PDF canvas backing store on unmount (required on iOS Safari).
+    useEffect(() => {
+        const canvas = pdfCanvasRef.current;
+        return () => {
+            if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
+            hasPaintedRef.current = false;
+        };
+    }, []);
+
+    // pdf.js raster (instant blit from standPrerender if available; double-buffered
+    // on resizes/zoom settles so the page never flashes white).
     useEffect(() => {
         const canvas = pdfCanvasRef.current;
         if (!canvas) {
@@ -40,8 +58,27 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         }
         let renderTask: RenderTask | null = null;
         let paintFrame: number | null = null;
+        let offscreen: HTMLCanvasElement | null = null;
         let cancelled = false;
         setRenderFailed(false);
+
+        const dims = bitmapDims(layout, scale, pixelRatio);
+        const initialCtx = canvas.getContext('2d');
+        const pre = takePrerenderedCanvas(doc, pageIndex, dims.pxPerBase);
+        if (pre && initialCtx && typeof initialCtx.drawImage === 'function') {
+            canvas.width = pre.width;
+            canvas.height = pre.height;
+            initialCtx.drawImage(pre, 0, 0);
+            pre.width = 0;
+            pre.height = 0;
+            hasPaintedRef.current = true;
+            setPainted(true);
+            return;
+        }
+        if (pre) {
+            pre.width = 0;
+            pre.height = 0;
+        }
 
         (async () => {
             try {
@@ -49,19 +86,57 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 if (cancelled) {
                     return;
                 }
-                const dims = bitmapDims(layout, scale, pixelRatio);
                 const viewport = page.getViewport({ scale: dims.pxPerBase });
-                canvas.width = Math.floor(viewport.width);
-                canvas.height = Math.floor(viewport.height);
-                const ctx = canvas.getContext('2d');
-                if (!ctx) {
+                const targetWidth = Math.floor(viewport.width);
+                const targetHeight = Math.floor(viewport.height);
+                const visibleCtx = canvas.getContext('2d');
+                if (!visibleCtx) {
                     return;
+                }
+                const canDoubleBuffer = hasPaintedRef.current && typeof visibleCtx.drawImage === 'function';
+                let drawCanvas = canvas;
+                let drawCtx = visibleCtx;
+                if (canDoubleBuffer) {
+                    offscreen = document.createElement('canvas');
+                    offscreen.width = targetWidth;
+                    offscreen.height = targetHeight;
+                    const offCtx = offscreen.getContext('2d');
+                    if (offCtx) {
+                        drawCanvas = offscreen;
+                        drawCtx = offCtx;
+                    } else {
+                        offscreen.width = 0;
+                        offscreen.height = 0;
+                        offscreen = null;
+                    }
+                }
+                if (!offscreen) {
+                    canvas.width = targetWidth;
+                    canvas.height = targetHeight;
                 }
                 // PDFs without an explicit background are transparent — paint the
                 // paper white ourselves so scans and vector pages look the same.
-                renderTask = page.render({ canvasContext: ctx, viewport, canvas, background: 'rgba(255,255,255,1)' });
+                renderTask = page.render({
+                    canvasContext: drawCtx,
+                    viewport,
+                    canvas: drawCanvas,
+                    background: 'rgba(255,255,255,1)',
+                });
                 await renderTask.promise;
-                if (pageIndex === 0 && !cancelled) {
+                if (cancelled) {
+                    return;
+                }
+                if (offscreen) {
+                    canvas.width = targetWidth;
+                    canvas.height = targetHeight;
+                    visibleCtx.drawImage(offscreen, 0, 0);
+                    offscreen.width = 0;
+                    offscreen.height = 0;
+                    offscreen = null;
+                }
+                hasPaintedRef.current = true;
+                setPainted(true);
+                if (pageIndex === 0) {
                     paintFrame = requestAnimationFrame(() => {
                         perfMark('pdf-page1-painted');
                         perfImportSummaryIfDev();
@@ -82,9 +157,11 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
             if (paintFrame !== null) {
                 cancelAnimationFrame(paintFrame);
             }
-            // Required to actually free canvas memory on iOS.
-            canvas.width = 0;
-            canvas.height = 0;
+            if (offscreen) {
+                offscreen.width = 0;
+                offscreen.height = 0;
+                offscreen = null;
+            }
         };
     }, [doc, pageIndex, layout, scale, pixelRatio]);
 
@@ -123,6 +200,14 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 height: layout.height * scale,
             }}
         >
+            {previewSrc && !painted ? (
+                <img
+                    src={previewSrc}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover object-top"
+                />
+            ) : null}
             <canvas ref={pdfCanvasRef} className="absolute inset-0 h-full w-full" data-page-index={pageIndex} />
             <canvas ref={committedCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="committed" />
             <canvas ref={liveCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="live" />

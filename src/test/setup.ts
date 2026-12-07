@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 // Idle prefetches import whole route chunks (pdf.js among them) on a timer,
 // which in jsdom would land after the test that scheduled them has finished.
 // idlePrefetch.test.ts tests the real module.
-vi.mock('@/lib/idlePrefetch', () => ({ prefetchWhenIdle: vi.fn() }));
+vi.mock('@/lib/idlePrefetch', () => ({ prefetchWhenIdle: vi.fn(), prefetchNow: vi.fn() }));
 
 // The Base UI dialog and menu are lazy chunks (ui/lazyPrimitives). Importing
 // them here only warms the test runner's module cache: components still take

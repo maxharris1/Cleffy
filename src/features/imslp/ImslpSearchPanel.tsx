@@ -8,7 +8,7 @@ import {
     searchTokens,
     splitSearchResults,
 } from '@/features/imslp/imslpDisplay';
-import { searchImslp, type ImslpPeriod, type ImslpSearchHit } from '@/features/imslp/imslpApi';
+import { prefetchImslpWork, searchImslp, type ImslpPeriod, type ImslpSearchHit } from '@/features/imslp/imslpApi';
 import { ImslpScoreCard } from '@/features/imslp/ImslpScoreCard';
 import { readImslpView, writeImslpView, type ImslpView } from '@/features/imslp/imslpPrefs';
 import {
@@ -250,7 +250,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     );
 
     useEffect(() => {
-        const delay = immediateRef.current ? 0 : 280;
+        const delay = immediateRef.current ? 0 : 120;
         immediateRef.current = false;
         const handle = window.setTimeout(() => {
             if (punctuationOnly) {
@@ -523,6 +523,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                 disabled={disabled}
                 settled
                 onClick={() => onSelectTitle(hit.title)}
+                onPrefetch={() => prefetchImslpWork(hit.title)}
             />
         );
     };
@@ -700,6 +701,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                                                 description={item.note ?? null}
                                                 disabled={disabled}
                                                 onClick={() => onSelectTitle(item.title)}
+                                                onPrefetch={() => prefetchImslpWork(item.title)}
                                             />
                                         ) : (
                                             <li

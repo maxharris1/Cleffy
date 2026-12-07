@@ -17,6 +17,7 @@ import {
     readCachedLibraryList,
     type LibraryListSnapshot,
 } from '@/features/library/libraryBootstrap';
+import { stageViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { features } from '@/lib/features';
 import { perfMark } from '@/lib/perf';
 import { prefersReducedMotion } from '@/lib/motion';
@@ -198,7 +199,9 @@ const LibraryFrame = ({
     const [uploadLimit, setUploadLimit] = useState<LimitReachedError | null>(null);
     const [capReached, setCapReached] = useState(false);
     const [pricingOpen, setPricingOpen] = useState(false);
-    const { entitlements } = useEntitlements(userId, { viaLibraryBootstrap: true });
+    const { pathname } = useLocation();
+    const libraryMatch = useMatch('/library');
+    const { entitlements } = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
     const headerRef = useRef<HTMLElement | null>(null);
     const [barHeight, setBarHeight] = useState<number | null>(null);
 
@@ -226,8 +229,6 @@ const LibraryFrame = ({
     const navigate = useNavigate();
     // Where the teacher is, read by an upload that finishes later: a bar they
     // have navigated away from has no one to finish in front of.
-    const { pathname } = useLocation();
-    const libraryMatch = useMatch('/library');
     const pathnameRef = useRef(pathname);
     useEffect(() => {
         pathnameRef.current = pathname;
@@ -515,15 +516,27 @@ const LibraryFrame = ({
             // score is in their library, but they are not pulled back to it
             // (nor kept waiting on the bar) — the toast says where it went.
             if (!signal?.aborted) {
-                // The sweep becomes a full bar for the same finishing beat.
-                setImslpFilled(true);
-                await settleBar(startedAt, { fillMs: 0, hold: true });
-                // Leaving during the hold or the fade is moving on too: Search
-                // unmounting aborts the import, and this is no longer the page
-                // it started on (nor, past the shell, a page of it at all).
-                if (!signal?.aborted && stillOn(startedAt)) {
-                    perfMark('imslp-navigate');
-                    navigate(`/doc/${result.document.id}`);
+                if (result.signedUrl) {
+                    stageViewerHandoff(result.document.id, {
+                        doc: result.document,
+                        role: 'owner',
+                        signedUrl: result.signedUrl,
+                    });
+                    if (stillOn(startedAt)) {
+                        perfMark('imslp-navigate');
+                        navigate(`/doc/${result.document.id}`);
+                    }
+                } else {
+                    // The sweep becomes a full bar for the same finishing beat.
+                    setImslpFilled(true);
+                    await settleBar(startedAt, { fillMs: 0, hold: true });
+                    // Leaving during the hold or the fade is moving on too: Search
+                    // unmounting aborts the import, and this is no longer the page
+                    // it started on (nor, past the shell, a page of it at all).
+                    if (!signal?.aborted && stillOn(startedAt)) {
+                        perfMark('imslp-navigate');
+                        navigate(`/doc/${result.document.id}`);
+                    }
                 }
             }
             toast.success('Score imported', { description: result.document.title });

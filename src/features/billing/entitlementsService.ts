@@ -1,3 +1,4 @@
+import { clearHotCaches, writeHotEntitlements } from '@/features/library/libraryHotCache';
 import { getSupabase } from '@/lib/supabase';
 import { getDb } from '@/sync/db';
 import type { EffectiveTier, Entitlements, EntitlementLimits, UsageMetric } from '@/types/database';
@@ -71,6 +72,7 @@ export const readCachedEntitlements = async (userId: string): Promise<Entitlemen
 };
 
 const cacheEntitlements = async (userId: string, entitlements: Entitlements): Promise<void> => {
+    writeHotEntitlements(userId, entitlements);
     await getDb().entitlements.put({ userId, entitlements, cachedAt: new Date().toISOString() });
 };
 
@@ -96,6 +98,7 @@ export const loadEntitlements = async (userId: string): Promise<Entitlements> =>
 
 /** Drop the cache on sign-out so a shared device never leaks the previous plan. */
 export const clearCachedEntitlements = async (userId: string): Promise<void> => {
+    clearHotCaches(userId);
     await getDb().entitlements.delete(userId);
 };
 

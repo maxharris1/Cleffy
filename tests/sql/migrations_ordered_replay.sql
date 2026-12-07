@@ -282,6 +282,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261201120000_backfill_assignment_copies.sql
 \ir ../../supabase/migrations/20261201130000_assignments_only_on_copies.sql
 \ir ../../supabase/migrations/20261202120000_signup_attest_16.sql
+\ir ../../supabase/migrations/20261207120000_imslp_perf_cache_and_search.sql
 
 reset client_min_messages;
 

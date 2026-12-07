@@ -32,6 +32,18 @@ export const ensureDayStartingSnapshot = async (
     live: () => boolean = () => true,
 ): Promise<LocalAnnotationSnapshot | null> => {
     const capturedOn = localDateString();
+
+    // Fast path: 99%+ of edits already have today's starting point. A read-only
+    // index key count avoids opening an exclusive rw transaction on every pen-up
+    // and erase while staying strictly consistent with clears and rollbacks.
+    const existingReadOnly = await db.annotationSnapshots
+        .where('[docId+capturedOn]')
+        .equals([docId, capturedOn])
+        .count();
+    if (existingReadOnly > 0) {
+        return null;
+    }
+
     const createdAt = new Date().toISOString();
 
     // Check-and-add in one rw transaction: two edits in the same tick (a
@@ -41,14 +53,14 @@ export const ensureDayStartingSnapshot = async (
     let snapshot: LocalAnnotationSnapshot | null;
     try {
         snapshot = await db.transaction('rw', db.annotationSnapshots, async () => {
-            // This runs before every edit, and almost always finds the day's
-            // row. Count it by key: reading it would deserialize the whole
-            // snapshot (every mark on the score) on each pen-up.
             const existing = await db.annotationSnapshots
                 .where('[docId+capturedOn]')
                 .equals([docId, capturedOn])
                 .count();
-            if (existing > 0 || !live()) {
+            if (existing > 0) {
+                return null;
+            }
+            if (!live()) {
                 return null;
             }
             // Copied only when it is kept: the marks are replaced, never
@@ -224,11 +236,9 @@ export const retryPendingSnapshots = (db: ScribblerDb = getDb(), docId?: string)
     const epoch = writeEpoch;
     retryInFlight = (async () => {
         try {
-            // No pending index — the table holds one row per document-day and
-            // is small; a filtered scan is cheaper than a schema version.
-            const pending = await db.annotationSnapshots
-                .filter((row) => row.pending === 1 && isCloudDocId(row.docId) && (!docId || row.docId === docId))
-                .toArray();
+            const pending = (await db.annotationSnapshots.where('pending').equals(1).toArray()).filter(
+                (row) => isCloudDocId(row.docId) && (!docId || row.docId === docId),
+            );
             for (const snapshot of pending) {
                 if (epoch !== writeEpoch) {
                     return;
@@ -266,7 +276,11 @@ export const installSnapshotRetry = (db: ScribblerDb = getDb()): void => {
 
 /** Pending day snapshots for cloud documents (sign-out counts these). */
 export const countPendingSnapshots = async (db: ScribblerDb = getDb()): Promise<number> =>
-    db.annotationSnapshots.filter((row) => row.pending === 1 && isCloudDocId(row.docId)).count();
+    db.annotationSnapshots
+        .where('pending')
+        .equals(1)
+        .filter((row) => isCloudDocId(row.docId))
+        .count();
 
 /** Cap remote snapshot pull — lesson history UI is recent-first. */
 export const SNAPSHOT_PULL_LIMIT = 30;

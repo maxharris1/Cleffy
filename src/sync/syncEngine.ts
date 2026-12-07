@@ -1113,12 +1113,16 @@ export class SyncEngine {
             // update over a collaborator's newer edit, or a restore over
             // their delete.
             const missed: PendingOp[] = [];
+            const acked: PendingOp[] = [];
             for (const op of batch) {
                 if (result.updatedIds && !result.updatedIds.has(op.annotationId)) {
                     missed.push(op);
                 } else {
-                    await this.ackOp(op);
+                    acked.push(op);
                 }
+            }
+            if (acked.length > 0) {
+                await this.ackOps(acked);
             }
             for (const op of missed) {
                 if (!(await this.reject(op, 'the change matched no row this account may edit'))) {
@@ -1311,30 +1315,56 @@ export class SyncEngine {
     }
 
     private async ackOp(op: PendingOp): Promise<void> {
-        this.landed.set(op.annotationId, { at: ++this.clock, op });
-        await this.deps.db.ops.delete(op.opId as number);
-        if ((await this.queuedFor(op.annotationId)) === 0) {
-            const createdBy = op.type === 'create' ? this.deps.getUserId() : null;
-            await this.deps.store.markSynced(op.annotationId, createdBy);
-            // A row held back since before this push predates the change it
-            // just landed; one that came after may be its echo, or newer —
-            // or a read that crossed it, which applyDeferred asks about
-            // again (landedSince).
-            const held = this.deferred.get(op.annotationId);
-            if (held && held.at < this.pushedAt) {
-                this.deferred.delete(op.annotationId);
+        await this.ackOps([op]);
+    }
+
+    private async ackOps(ops: ReadonlyArray<PendingOp>): Promise<void> {
+        if (ops.length === 0) {
+            return;
+        }
+        const opIds: number[] = [];
+        const byAnnotation = new Map<string, PendingOp>();
+        for (const op of ops) {
+            this.landed.set(op.annotationId, { at: ++this.clock, op });
+            opIds.push(op.opId as number);
+            const prev = byAnnotation.get(op.annotationId);
+            if (!prev || op.type === 'create') {
+                byAnnotation.set(op.annotationId, op);
             }
-            this.settled.add(op.annotationId);
+        }
+        await this.deps.db.ops.bulkDelete(opIds);
+
+        const settledEntries: Array<{ id: string; createdBy: string | null }> = [];
+        const userId = this.deps.getUserId();
+        const annotationIds = [...byAnnotation.keys()];
+        const remainingCounts = await Promise.all(annotationIds.map((id) => this.queuedFor(id)));
+        for (let i = 0; i < annotationIds.length; i++) {
+            if (remainingCounts[i] !== 0) {
+                continue;
+            }
+            const id = annotationIds[i]!;
+            const op = byAnnotation.get(id)!;
+            settledEntries.push({ id, createdBy: op.type === 'create' ? userId : null });
+        }
+        if (settledEntries.length > 0) {
+            await this.deps.store.markSyncedBatch(settledEntries);
+            for (const { id } of settledEntries) {
+                // A row held back since before this push predates the change it
+                // just landed; one that came after may be its echo, or newer —
+                // or a read that crossed it, which applyDeferred asks about
+                // again (landedSince).
+                const held = this.deferred.get(id);
+                if (held && held.at < this.pushedAt) {
+                    this.deferred.delete(id);
+                }
+                this.settled.add(id);
+            }
         }
     }
 
     private queuedFor(annotationId: string): Promise<number> {
         const { db, docId } = this.deps;
-        return db.ops
-            .where('docId')
-            .equals(docId)
-            .filter((o) => o.annotationId === annotationId)
-            .count();
+        return db.ops.where('[docId+annotationId]').equals([docId, annotationId]).count();
     }
 
     /**
