@@ -4,6 +4,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 
 import { App } from '@/app/App';
+import { preloadRouteChunk } from '@/app/routePreload';
 import { captureAuthUrlError } from '@/features/auth/authUrlError';
 import { isLinkSessionPath } from '@/features/share/linkPaths';
 import { captureAttribution } from '@/lib/attribution';
@@ -19,6 +20,9 @@ import './index.css';
 // A lazy chunk from the build this tab was loaded with can be gone after a
 // deploy: reload once for the current build rather than go blank.
 installStaleChunkRecovery();
+
+// Start fetching the active lazy route chunk in parallel with auth hydration.
+preloadRouteChunk(window.location.pathname);
 
 // Before the Supabase client reads the URL and before any gate can redirect
 // away from it: an expired email link's reason travels in the URL only.

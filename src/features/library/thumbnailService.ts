@@ -69,6 +69,60 @@ let queue: Promise<unknown> = Promise.resolve();
  * download the PDF itself — the library must not turn a scroll into fifty
  * multi-megabyte fetches, and a metered connection must not pay for art.
  */
+/** Recent cover Blobs & object URLs kept in RAM (capped) so clicking a card hands Page 1 to ViewerPage synchronously. */
+const recentBlobs = new Map<string, Blob>();
+const recentUrls = new Map<string, string>();
+const RECENT_BLOBS_LIMIT = 32;
+
+const revokeRecentUrl = (docId: string): void => {
+    const url = recentUrls.get(docId);
+    if (url) {
+        recentUrls.delete(docId);
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(url);
+        }
+    }
+};
+
+const rememberRecentBlob = (docId: string, blob: Blob | null): Blob | null => {
+    if (!blob) {
+        return null;
+    }
+    const prev = recentBlobs.get(docId);
+    if (prev && prev !== blob) {
+        revokeRecentUrl(docId);
+    }
+    recentBlobs.delete(docId);
+    recentBlobs.set(docId, blob);
+    while (recentBlobs.size > RECENT_BLOBS_LIMIT) {
+        const oldest = recentBlobs.keys().next();
+        if (oldest.done) {
+            break;
+        }
+        recentBlobs.delete(oldest.value);
+        revokeRecentUrl(oldest.value);
+    }
+    return blob;
+};
+
+/** Synchronous read of a recently displayed cover Blob (for <16 ms viewer handoff). */
+export const getMemoryThumbnailBlob = (docId: string): Blob | null => recentBlobs.get(docId) ?? null;
+
+/** Synchronous read of a managed object URL for a recently displayed cover (revoked only on eviction). */
+export const getMemoryThumbnailUrl = (docId: string): string | undefined => {
+    const existing = recentUrls.get(docId);
+    if (existing) {
+        return existing;
+    }
+    const blob = recentBlobs.get(docId);
+    if (!blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return undefined;
+    }
+    const url = URL.createObjectURL(blob);
+    recentUrls.set(docId, url);
+    return url;
+};
+
 export const getThumbnail = (
     docId: string,
     contentRev: number,
@@ -80,9 +134,11 @@ export const getThumbnail = (
     if (existing) {
         return existing;
     }
-    const pending = resolveThumbnail(docId, contentRev, thumbRev).finally(() => {
-        inFlight.delete(docId);
-    });
+    const pending = resolveThumbnail(docId, contentRev, thumbRev)
+        .then((blob) => rememberRecentBlob(docId, blob))
+        .finally(() => {
+            inFlight.delete(docId);
+        });
     inFlight.set(docId, pending);
     return pending;
 };
@@ -108,7 +164,8 @@ const resolveThumbnail = async (docId: string, contentRev: number, thumbRev: num
             }
         } else if (thumbRev === thumb.contentRev && thumb.blob.type === 'image/jpeg') {
             // Row says this revision is published, but the object may be gone.
-            // One probe per session; a 404 republishes the local JPEG.
+            // Verified keys persist across F5 in sessionStorage so refreshes do
+            // not replay N sequential HEAD probes for already-verified covers.
             void verifyPublishedOrRepublish(docId, thumb.contentRev, thumb.blob);
         }
         return thumb.blob;
@@ -133,6 +190,33 @@ const resolveThumbnail = async (docId: string, contentRev: number, thumbRev: num
     return renderAndStore(docId, contentRev, thumbRev, thumb);
 };
 
+const PROBED_STORAGE_KEY = 'cleffy:thumb-probed';
+const PROBED_STORAGE_MAX = 200;
+
+const readSessionProbed = (): Set<string> => {
+    try {
+        const raw = globalThis.sessionStorage?.getItem(PROBED_STORAGE_KEY);
+        if (!raw) {
+            return new Set();
+        }
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+    } catch {
+        return new Set();
+    }
+};
+
+const persistSessionProbed = (key: string): void => {
+    try {
+        const set = readSessionProbed();
+        set.add(key);
+        const list = [...set].slice(-PROBED_STORAGE_MAX);
+        globalThis.sessionStorage?.setItem(PROBED_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+        // Best-effort — private browsing or quota.
+    }
+};
+
 /**
  * `${docId}:${rev}` pairs already probed for a published object this session.
  * A current local JPEG must not download on every scroll just to learn the
@@ -143,13 +227,15 @@ const publishedProbed = new Set<string>();
 /** Row names this rev, local JPEG is current — confirm the object, republish on 404. */
 const verifyPublishedOrRepublish = async (docId: string, contentRev: number, localJpeg: Blob): Promise<void> => {
     const key = `${docId}:${contentRev}`;
-    if (publishedProbed.has(key)) {
+    if (publishedProbed.has(key) || readSessionProbed().has(key)) {
+        publishedProbed.add(key);
         return;
     }
     publishedProbed.add(key);
     const status = await probePublishedThumbnail(docId, contentRev);
     switch (status) {
         case 'found':
+            persistSessionProbed(key);
             return;
         case 'unavailable':
             return;

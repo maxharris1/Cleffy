@@ -319,6 +319,7 @@ const supabaseRoutes = (overrides: Record<string, Route>): Record<string, Route>
     'POST /rest/v1/rpc/can_import_imslp': () => true,
     'POST /rest/v1/rpc/account_deletion_pending': () => false,
     'GET /rest/v1/imslp_pdf_cache': () => [],
+    'GET /rest/v1/imslp_work_editions_cache': () => [],
     'POST /rest/v1/rpc/claim_imslp_pdf': () => true,
     'POST /rest/v1/rpc/release_imslp_pdf': () => null,
     'POST /rest/v1/rpc/is_shared_imslp_pdf': () => true,
@@ -338,6 +339,7 @@ const supabaseRoutes = (overrides: Record<string, Route>): Record<string, Route>
     'POST /rest/v1/documents': () => [],
     'PATCH /rest/v1/documents': () => ({ id: DOCUMENT_ID }),
     'POST /rest/v1/rpc/publish_imslp_pdf': () => null,
+    'POST /storage/v1/object/sign': () => ({ signedURL: '/object/sign/scores/shared.pdf?token=abc' }),
     ...overrides,
 });
 
@@ -347,7 +349,11 @@ const fakeNetwork =
         const req = new Request(input, init);
         const url = new URL(req.url);
         if (url.origin === SUPABASE) {
-            const path = url.pathname.startsWith('/storage/v1/object/') ? '/storage/v1/object' : url.pathname;
+            const path = url.pathname.startsWith('/storage/v1/object/sign/')
+                ? '/storage/v1/object/sign'
+                : url.pathname.startsWith('/storage/v1/object/')
+                  ? '/storage/v1/object'
+                  : url.pathname;
             const route = routes[`${req.method} ${path}`];
             if (!route) throw new Error(`unexpected Supabase call ${req.method} ${url.pathname}`);
             return json(await route(req, url));

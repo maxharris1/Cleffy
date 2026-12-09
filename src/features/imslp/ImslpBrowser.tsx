@@ -11,6 +11,7 @@ import { isEditionImportable, recommendEdition, suggestedPdfName } from '@/featu
 import { ImslpSearchPanel } from '@/features/imslp/ImslpSearchPanel';
 import { ImslpWorkPanel, type DownloadStatus } from '@/features/imslp/ImslpWorkPanel';
 import type { LimitReachedError } from '@/features/billing/limitErrors';
+import { prefetchNow } from '@/lib/idlePrefetch';
 import { perfMark } from '@/lib/perf';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
@@ -148,6 +149,12 @@ export const ImslpBrowser = ({
                 perfMark('imslp-work-ready');
                 loadedTitleRef.current = workParam;
                 dispatch({ type: 'workLoaded', work });
+                // Warm the viewer chunk and PDF worker while the user inspects
+                // editions so clicking "Add to my library" opens the score hot.
+                prefetchNow('viewer', () => import('@/features/viewer/ViewerPage'));
+                prefetchNow('pdf-worker', () =>
+                    import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()),
+                );
             },
             (err: unknown) => {
                 if (seq !== workSeqRef.current) {

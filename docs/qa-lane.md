@@ -6,16 +6,17 @@ process: no Docker. Supabase runs on the CLI's native runtime.
 
 ## Scripts
 
-| Script                      | npm          | What it does                                                                                                              |
-| --------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `scripts/qa/cloud-setup.sh` |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14. Starts nothing. |
-| `scripts/qa/boot-lane.sh`   | `qa:boot`    | Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                          |
-| `scripts/qa/doctor.sh`      | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                    |
-| `scripts/qa/recover.sh`     | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                        |
+| Script                      | npm          | What it does                                                                                                                                                  |
+| --------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/qa/cloud-setup.sh` |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0 (SHA256-checked). Starts nothing. |
+| `scripts/qa/boot-lane.sh`   | `qa:boot`    | Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                                                              |
+| `scripts/qa/doctor.sh`      | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                                                        |
+| `scripts/qa/recover.sh`     | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                                                            |
 
 The lane's state lives outside the worktree in `${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}`:
 the Supabase config copy, `start.json` (the start output), `functions.url`,
-`functions.pid`, `vite.pid` and one log per step under `logs/`.
+`functions.pid`, `vite.pid`, `stripe-listen.pid`, `logs/stripe-listen.log` and one
+log per step under `logs/`. [Test mode](#test-mode) covers the Stripe listener.
 
 ## Seeded states
 
@@ -72,16 +73,128 @@ server and Vite before starting new ones, so Vite always gets the current
 
 ## Outside-service settings
 
-A lane reads these names from the machine's environment and passes them to the
-edge functions. `doctor.sh` fails, naming the setting, when one is unset. Both
-scripts read this block, so adding a name here needs no script change.
+`scripts/qa/required-settings.txt` lists the environment variables the lane
+passes to edge functions. `doctor.sh` reports the name of each missing variable
+and exits with a failure. Lanes that set `CLEFFY_QA_SETTINGS_DOC=docs/qa-lane.md`
+read the same names from this block.
 
 ```qa-lane-settings
 ANTHROPIC_API_KEY
+STRIPE_SECRET_KEY_TEST
+RESEND_API_KEY
+TURNSTILE_SECRET_KEY
+STRIPE_PRICE_PERSONAL_MONTHLY
+STRIPE_PRICE_PERSONAL_ANNUAL
+STRIPE_PRICE_TEACHER_MONTHLY
+STRIPE_PRICE_TEACHER_ANNUAL
+STRIPE_PRICE_ACADEMY_MONTHLY
+STRIPE_PRICE_ACADEMY_ANNUAL
+STRIPE_PRICE_FOUNDING_ANNUAL
+VITE_TURNSTILE_SITE_KEY
+VITE_STRIPE_TEST_PRICE_PERSONAL_MONTHLY
+VITE_STRIPE_TEST_PRICE_PERSONAL_ANNUAL
+VITE_STRIPE_TEST_PRICE_TEACHER_MONTHLY
+VITE_STRIPE_TEST_PRICE_TEACHER_ANNUAL
+VITE_STRIPE_TEST_PRICE_ACADEMY_MONTHLY
+VITE_STRIPE_TEST_PRICE_ACADEMY_ANNUAL
+VITE_STRIPE_TEST_PRICE_FOUNDING_ANNUAL
 ```
 
-Stripe, Resend and Turnstile are left out, so a lane never charges a card or
-sends mail.
+`write_functions_env` writes each name that does not start with `VITE_` to the
+functions `.env`. `VITE_*` names stay in the environment that starts Vite, and
+the root re-exec keeps them. `STRIPE_WEBHOOK_SECRET_TEST` is not a setting: the
+boot makes it. Every name holds a test or dev value, never a live one.
+
+## Test mode
+
+A lane runs Stripe, Resend and Turnstile against their test accounts.
+
+`boot-lane.sh` checks `STRIPE_SECRET_KEY_TEST` first, and again before each
+Stripe step. It stops with one of these lines:
+
+```text
+FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset
+FAILED stripe-key: STRIPE_SECRET_KEY_TEST does not start with sk_test_
+```
+
+`doctor.sh` makes the same check and prints
+`FAIL stripe key: STRIPE_SECRET_KEY_TEST does not start with sk_test_` (or
+`... unset`).
+
+The boot writes `STRIPE_MODES=test` to the functions `.env` and also sets it in
+the Deno process's environment. `servedModes` in
+`supabase/functions/_shared/stripeMode.ts` then serves only `test`, so a caller
+from a live-mode origin such as `https://cleffy.io` gets no Stripe mode and is
+refused.
+
+`drop_lane_unsafe_settings` unsets `OMR_*`, `STRIPE_*LIVE*`,
+`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET_TEST` and
+`RESEND_WEBHOOK_SECRET` before `supabase start`, `stripe listen
+--print-secret`, the functions server and the forwarding listener.
+
+Before the functions start, the boot runs `stripe listen --print-secret` with
+the test key. The output must match `^whsec_[A-Za-z0-9]+$`, or the boot fails
+with `FAILED stripe-secret: stripe listen --print-secret did not print a whsec_
+secret`. It rewrites the `.env` through a mode-600 temp file and a rename,
+replacing any old `STRIPE_WEBHOOK_SECRET_TEST` line, and prints only
+`wrote STRIPE_WEBHOOK_SECRET_TEST (whsec_[redacted])`. Once the functions
+answer, it starts a detached `stripe listen` that forwards events to
+`/functions/v1/stripe-webhook` and waits for `Ready!`. The listener's output
+goes to `logs/stripe-listen.log` with every `whsec_`, `sk_test_`, `sk_live_`,
+`rk_test_` and `rk_live_` value redacted. The doctor's `stripe listener` check
+needs a live process in `stripe-listen.pid`, and its `webhook secret` check
+needs a `whsec_` value in the `.env`. `bash scripts/qa/prove-test-mode.sh
+webhook` runs `stripe trigger customer.created` and prints
+`OK webhook: listener Ready! (secret redacted), stripe-webhook [200]`.
+
+The boot sets `RESEND_ALLOWED_DOMAINS=resend.dev` in the same two places.
+`sendViaResend` in `supabase/functions/_shared/resendDelivery.ts` then checks
+every `to`, `cc` and `bcc` recipient before any network call. It allows only
+Resend's test inboxes: `delivered@`, `bounced@` and `complained@resend.dev`,
+each with an optional `+label`, and `suppressed@resend.dev` with no label. Any
+other recipient returns `rejected` with `recipient_not_allowed`. Auth mail
+never reaches Resend: `supabase/config.toml` leaves `[auth.email.smtp]` off and
+`[local_smtp]` on, so sign-up and reset mail stays in the local stack's mail
+catcher.
+
+`TURNSTILE_SECRET_KEY` and `VITE_TURNSTILE_SITE_KEY` hold Cloudflare's Turnstile
+test keys.
+
+`bash scripts/qa/prove-test-mode.sh checkout` signs in as `qa-new@cleffy.test`,
+asks `stripe-checkout` for a Personal monthly session and prints
+`OK checkout: host=checkout.stripe.com session=cs_test_`. It fails on any other
+host or a `cs_live_` session.
+
+## Network allowlist
+
+The `qa-cleffy` environments on `claude-cloud` and `cursor-cloud` allow only
+listed hosts. This repo does not record their existing 15 hosts, so the base
+rows below are the hosts the lane provably calls, not a copy of the live list.
+`stripe-cli.stripe.com` and `storage.googleapis.com` are additions to the
+existing 15.
+
+| Host                                     | Why                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------ |
+| `api.stripe.com`                         | Stripe API: checkout, `stripe listen`, `stripe trigger`.                 |
+| `stripe-cli.stripe.com`                  | New. The websocket `stripe listen` receives events on.                   |
+| `api.resend.com`                         | Outgoing mail and `resend-inbound`.                                      |
+| `challenges.cloudflare.com`              | Turnstile widget and token check.                                        |
+| `api.anthropic.com`                      | `analyze-notes` and `analyze-annotations`.                               |
+| `github.com`                             | Stripe CLI and the Supabase CLI's native services, from GitHub Releases. |
+| `release-assets.githubusercontent.com`   | Both GitHub release downloads, after GitHub's redirect.                  |
+| `api.github.com`                         | Supabase CLI update notice.                                              |
+| `eu.i.posthog.com`                       | Supabase CLI telemetry, on unless consent is refused.                    |
+| `registry.npmjs.org`                     | `npm ci`, the Supabase CLI and Deno installs, and Deno's `npm:` imports. |
+| `cdn.playwright.dev`                     | Chromium, headless shell and ffmpeg downloads.                           |
+| `storage.googleapis.com`                 | New. Chromium and headless shell, after `cdn.playwright.dev`'s redirect. |
+| `playwright.download.prss.microsoft.com` | ffmpeg, after `cdn.playwright.dev`'s redirect.                           |
+| `imslp.org`                              | IMSLP search and download.                                               |
+
+`checkout.stripe.com` and `js.stripe.com` are needed only when a journey drives
+hosted Checkout in the browser. `cli.stripe.com` and `r.stripe.com` are not
+needed: `cloud-setup.sh` installs the Stripe CLI from GitHub Releases.
+`supabase-cli-artifacts.s3.us-east-1.amazonaws.com` is not needed either: the
+Supabase CLI falls back to it only when GitHub Releases are blocked.
 
 ## Score scanning
 
@@ -128,11 +241,17 @@ adds the others-execute bit to each such folder and prints
 `[boot-lane] let cleffy-qa enter <folder>`. That bit lets a user pass through
 the folder. It does not let a user list it.
 
-`scripts/qa/prove-root-boot.sh` proves the drop. It must run as root. It sets a
-placeholder value for each unset setting, then requires a `READY` line from
-the boot and exit 0 from `doctor.sh`. Then it prints every Postgres, PostgREST,
-Auth, Supabase, Deno and Vite process from `ps`. It fails unless a Postgres
-process is running and every listed process runs as `cleffy-qa`. The
+`scripts/qa/prove-root-boot.sh` proves the drop. It must run as root. It first
+runs the real `stripe` with the listener's arguments against a dead API base,
+and fails unless the CLI accepts them and asks for `v1/stripecli/sessions`.
+Then it puts a stub `stripe` on `PATH` that prints a fixed `whsec_` secret and
+`Ready!`. It sets a placeholder value for each unset setting, then requires a
+`READY` line from the boot and exit 0 from `doctor.sh`. Then it prints every
+Postgres, PostgREST, Auth, Supabase, Deno, Vite and Stripe process from `ps`. It
+fails unless Postgres and Stripe processes are running and every listed process
+runs as `cleffy-qa`. It also checks each `VITE_*` setting in Vite's environment,
+`STRIPE_MODES=test`, `RESEND_ALLOWED_DOMAINS=resend.dev` and a `whsec_` secret
+in the `.env`, and a redacted `logs/stripe-listen.log`. The
 `QA lane root boot` workflow (`.github/workflows/qa-lane-root.yml`) runs it
 under `sudo` on a fresh GitHub runner for each pull request that changes
 `scripts/qa/` or `supabase/config.toml`.
@@ -160,6 +279,14 @@ around both and does not wait on a fix.
 ```bash
 bash scripts/qa/cloud-setup.sh
 export ANTHROPIC_API_KEY=...
+export STRIPE_SECRET_KEY_TEST=sk_test_...
+export RESEND_API_KEY=...
+export TURNSTILE_SECRET_KEY=...
+export VITE_TURNSTILE_SITE_KEY=...
 npm run qa:boot
 npm run qa:doctor
+bash scripts/qa/prove-test-mode.sh checkout
 ```
+
+Set every name in the settings block, not only these. `doctor.sh` names each
+one that is missing.

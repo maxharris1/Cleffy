@@ -1,4 +1,4 @@
-import type { AgeGate } from '@/features/auth/ageCheck';
+import type { Attest16Gate } from '@/features/auth/ageCheck';
 import { requireSupabaseConfig } from '@/lib/supabase';
 
 export interface InvitePeek {
@@ -74,7 +74,7 @@ export const peekInvite = async (token: string): Promise<PeekResult> => {
 export const acceptInvite = async (
     token: string,
     accessToken: string | null,
-    extra: { password?: string; ageGate?: AgeGate } = {},
+    extra: { password?: string; ageGate?: Attest16Gate } = {},
 ): Promise<AcceptResult> => {
     try {
         const { status, body } = await callInviteAccept(

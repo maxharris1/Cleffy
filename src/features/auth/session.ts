@@ -1,7 +1,8 @@
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 
-import type { AgeGate, LinkGuestGate } from '@/features/auth/ageCheck';
+import type { Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
+import { isAuthSessionKey, localStorageKeys } from '@/features/auth/authStorage';
 import { readAttribution } from '@/lib/attribution';
 import { perfMark } from '@/lib/perf';
 import { anonymousName } from '@/features/share/anonymousAnimals';
@@ -45,6 +46,53 @@ const captchaOptions = (captchaToken?: string | null): { captchaToken: string } 
     captchaToken ? { captchaToken } : {};
 
 /**
+ * Synchronously read a persisted Supabase session from localStorage so F5
+ * reloads paint the app shell and cached scores on Frame 1 without flashing
+ * BrandLoading or blocking on an expired-JWT refresh round-trip. GoTrue's
+ * getSession() + onAuthStateChange() still run in the background to confirm
+ * or refresh the token (and clear state if revoked).
+ */
+const readStoredSessionSync = (): Session | null => {
+    try {
+        if (typeof window !== 'undefined' && window.location.pathname.startsWith('/auth/callback')) {
+            return null;
+        }
+        const storage = globalThis.localStorage;
+        if (!storage) {
+            return null;
+        }
+        for (const key of localStorageKeys()) {
+            if (!isAuthSessionKey(key)) {
+                continue;
+            }
+            const raw = storage.getItem(key);
+            if (!raw) {
+                continue;
+            }
+            const parsed: unknown = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') {
+                continue;
+            }
+            const candidate = parsed as Partial<Session>;
+            if (
+                typeof candidate.access_token === 'string' &&
+                candidate.access_token.length > 0 &&
+                typeof candidate.refresh_token === 'string' &&
+                candidate.refresh_token.length > 0 &&
+                candidate.user &&
+                typeof candidate.user.id === 'string' &&
+                candidate.user.id.length > 0
+            ) {
+                return candidate as Session;
+            }
+        }
+    } catch {
+        // Private browsing or malformed JSON — fall back to async getSession().
+    }
+    return null;
+};
+
+/**
  * Last session observed in this tab. `undefined` means nothing has resolved yet
  * (cold start); `null` means we know the user is signed out. Remounts of
  * useSession / auth gates read this synchronously so SPA navigations do not
@@ -61,13 +109,28 @@ const rememberSession = (session: Session | null): void => {
     }
 };
 
+const sameSession = (a: Session | null, b: Session | null): boolean =>
+    a === b ||
+    (a !== null &&
+        b !== null &&
+        a.access_token === b.access_token &&
+        a.user.id === b.user.id &&
+        a.expires_at === b.expires_at);
+
 /** Reactive Supabase session. */
 export const useSession = (): SessionState => {
-    const [state, setState] = useState<SessionState>(() =>
-        knownSession !== undefined
-            ? { session: knownSession, loading: false, lastEvent: null }
-            : { session: null, loading: true, lastEvent: null },
-    );
+    const [state, setState] = useState<SessionState>(() => {
+        if (knownSession !== undefined) {
+            return { session: knownSession, loading: false, lastEvent: null };
+        }
+        const stored = readStoredSessionSync();
+        if (stored) {
+            rememberSession(stored);
+            perfMark('session-known');
+            return { session: stored, loading: false, lastEvent: null };
+        }
+        return { session: null, loading: true, lastEvent: null };
+    });
 
     useEffect(() => {
         const supabase = getSupabase();
@@ -79,7 +142,11 @@ export const useSession = (): SessionState => {
             }
             rememberSession(data.session);
             if (mounted) {
-                setState((prev) => ({ ...prev, session: data.session, loading: false }));
+                setState((prev) =>
+                    !prev.loading && sameSession(prev.session, data.session)
+                        ? prev
+                        : { ...prev, session: data.session, loading: false },
+                );
             }
         });
         const {
@@ -87,7 +154,11 @@ export const useSession = (): SessionState => {
         } = supabase.auth.onAuthStateChange((event, session) => {
             rememberSession(session);
             if (mounted) {
-                setState({ session, loading: false, lastEvent: event });
+                setState((prev) =>
+                    !prev.loading && prev.lastEvent === event && sameSession(prev.session, session)
+                        ? prev
+                        : { session, loading: false, lastEvent: event },
+                );
             }
         });
         return () => {
@@ -131,15 +202,12 @@ export const signUpWithPassword = async (
     email: string,
     password: string,
     captchaToken: string | null | undefined,
-    ageGate: AgeGate,
+    ageGate: Attest16Gate,
 ): Promise<{ needsEmailConfirmation: boolean }> => {
     const { data, error } = await getSupabase().auth.signUp({
         email,
         password,
-        // age_gate is what the before_user_created hook checks
-        // (20261021120000_consent_age.sql): country and the age it requires,
-        // never the birthday the age screen compared it with. attribution is
-        // the first-touch campaign tags (lib/attribution), copied into
+        // attribution is the first-touch campaign tags (lib/attribution), copied into
         // signup_attribution by a trigger (20261112120000_web_events.sql);
         // undefined, and so left out of the request, when there are none.
         options: {
@@ -229,7 +297,7 @@ export const updatePassword = async (password: string): Promise<void> => {
 export const signInAnonymouslyWithName = async (
     displayName: string | undefined,
     captchaToken: string | null | undefined,
-    ageGate: AgeGate | LinkGuestGate,
+    ageGate: Attest16Gate | LinkGuestGate,
 ): Promise<void> => {
     const supabase = getSupabase();
     // A guest is a new auth user like any other, so the hook checks its

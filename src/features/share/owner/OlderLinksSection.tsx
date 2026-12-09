@@ -14,6 +14,7 @@ export interface OlderLinksSectionProps {
     /** Unrevoked links made before General access (D2). */
     links: ShareLinkRow[];
     onChanged: () => Promise<void>;
+    onMembersRemoved?: () => void;
 }
 
 /**
@@ -21,7 +22,7 @@ export interface OlderLinksSectionProps {
  * only, nothing new is made here (D2). Revoking always takes the people who
  * joined with the link with it (D4).
  */
-export const OlderLinksSection = ({ links, onChanged }: OlderLinksSectionProps) => {
+export const OlderLinksSection = ({ links, onChanged, onMembersRemoved }: OlderLinksSectionProps) => {
     const [target, setTarget] = useState<ShareLinkRow | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -45,6 +46,7 @@ export const OlderLinksSection = ({ links, onChanged }: OlderLinksSectionProps) 
         setError(null);
         try {
             await revokeShareLink(link.token, { removeMembers: true });
+            onMembersRemoved?.();
             await onChanged();
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not revoke the link.');

@@ -1,4 +1,4 @@
-import type { AgeGate } from '@/features/auth/ageCheck';
+import type { Attest16Gate } from '@/features/auth/ageCheck';
 import { callEdgeFunction } from '@/features/billing/billingApi';
 import { getSupabase } from '@/lib/supabase';
 
@@ -86,18 +86,14 @@ export const confirmGuestEmailUpgrade = async (input: {
      * hand. Null on a build with no site key, and then nothing is sent.
      */
     captchaToken?: string | null;
-    /**
-     * The age screen's answer, for a guest who has none on their account (an
-     * editor-link guest, Share v2): guest-email-confirm asks for it then.
-     */
-    ageGate?: AgeGate | null;
+    ageGate: Attest16Gate;
 }): Promise<'signed_in' | 'sign_in_needed'> => {
     const typed = input.email.trim();
     const body = (await post('guest-email-confirm', {
         email: typed,
         code: input.code,
         password: input.password,
-        ...(input.ageGate ? { age_gate: input.ageGate } : {}),
+        age_gate: input.ageGate,
     })) as {
         email?: unknown;
     };

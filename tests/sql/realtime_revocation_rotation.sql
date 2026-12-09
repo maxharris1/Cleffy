@@ -3,7 +3,7 @@
 -- realtime topic generation, once per transaction, at commit; whoever lost
 -- access is refused the new topics, whoever kept it joins them, and an editor
 -- turned viewer joins without being able to send live ink. Paths: role
--- downgrade, assign_score flipping to view-only, remove, leave, link revoke
+-- downgrade, set_assignment_access flipping to view-only, remove, leave, link revoke
 -- with removal, unassign, a student's sessions ended (reset), archive, and the
 -- district soft delete. Then 20261022120100_realtime_revocation_races.sql: an
 -- archived score has no realtime and archiving moves it, the generation no
@@ -29,6 +29,9 @@
 -- `failures | total`. No DROP / DELETE / TRUNCATE keyword (see README.md).
 \set ON_ERROR_STOP on
 begin;
+-- Seeds assignments on originals, the shape every assignment had before
+-- 20261201130000 turned on assignments_only_on_copies.
+alter table public.assignments disable trigger assignments_only_on_copies;
 create temp table t_results (name text, ok boolean, detail text);
 grant all on t_results to anon, authenticated, service_role;
 create function pg_temp.u(n int) returns uuid language sql immutable as $f$ select ('c0de4e00-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid $f$;
@@ -309,10 +312,10 @@ select pg_temp.chk('16 a plain revoke (no member withdrawn) moves nothing', $q$s
 -- ---- assignment flipped to view-only, then unassigned
 select pg_temp.snap();
 select pg_temp.as_user(1);
-select public.assign_score(pg_temp.d(3), pg_temp.u(7), 'view');
+select public.set_assignment_access(pg_temp.d(3), pg_temp.u(7), 'view');
 select pg_temp.as_postgres();
 select pg_temp.at_commit();
-select pg_temp.chk('17 assign_score flipping an assignment to view-only: the score moved once', $q$select pg_temp.moved_once(pg_temp.d(3)) and (select role = 'viewer' from public.document_members where document_id = pg_temp.d(3) and user_id = pg_temp.u(7))$q$);
+select pg_temp.chk('17 set_assignment_access flipping an assignment to view-only: the score moved once', $q$select pg_temp.moved_once(pg_temp.d(3)) and (select role = 'viewer' from public.document_members where document_id = pg_temp.d(3) and user_id = pg_temp.u(7))$q$);
 select pg_temp.as_user(7);
 select pg_temp.chk('17b the student joins generation 1 without sending live ink', $q$select pg_temp.joins(pg_temp.d(3), 1) and not pg_temp.can_send(pg_temp.live(pg_temp.d(3), 1))$q$);
 select pg_temp.as_postgres();

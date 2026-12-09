@@ -6,15 +6,18 @@ import { ArrowLeftIcon } from '@/ui/icons';
 import { OnInkContext } from '@/ui/onInk';
 
 interface ViewerHeaderProps {
-    backTo: string;
+    backTo: string | null;
     backLabel: string;
     title: string;
+    /** Beside the title, which truncates first: whose copy of the score is open. */
+    copy?: ReactNode;
     /** Right-side chrome: presence, sync status, badges, actions. */
     children?: ReactNode;
     primary?: ReactNode;
 }
 
 const TITLE_SEPARATOR = ' — ';
+const backClass = 'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-on-ink-muted';
 
 const ScoreTitle = ({ title }: { title: string }) => {
     const at = title.indexOf(TITLE_SEPARATOR);
@@ -39,7 +42,7 @@ const ScoreTitle = ({ title }: { title: string }) => {
  * Share onto a row of its own at the far left, and the title and Share sit on
  * the cluster's first row rather than centred on all of its rows.
  */
-export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: ViewerHeaderProps) => {
+export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary }: ViewerHeaderProps) => {
     const [titleOpen, setTitleOpen] = useState(false);
     useRecordPointerKinds();
     return (
@@ -47,14 +50,26 @@ export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: Vi
             <OnInkContext.Provider value>
                 <div className="flex min-h-[3.25rem] flex-wrap items-center gap-x-4 gap-y-0.5 lg:max-[90rem]:flex-nowrap lg:max-[90rem]:items-start">
                     <div className="flex min-w-[12rem] flex-1 items-center gap-0.5 sm:gap-1.5">
-                        <Link
-                            to={backTo}
-                            aria-label={backLabel}
-                            title={backLabel}
-                            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-on-ink-muted transition-colors hover:bg-paper/10"
-                        >
-                            <ArrowLeftIcon size={20} />
-                        </Link>
+                        {backTo === null ? (
+                            <button
+                                type="button"
+                                disabled
+                                aria-label={backLabel}
+                                title={backLabel}
+                                className={`${backClass} opacity-50`}
+                            >
+                                <ArrowLeftIcon size={20} />
+                            </button>
+                        ) : (
+                            <Link
+                                to={backTo}
+                                aria-label={backLabel}
+                                title={backLabel}
+                                className={`${backClass} transition-colors hover:bg-paper/10`}
+                            >
+                                <ArrowLeftIcon size={20} />
+                            </Link>
+                        )}
                         {/* Truncated to one line; a tap (or click) shows the whole title, which
                         a phone otherwise had no way to read — there is no hover there. */}
                         <button
@@ -62,12 +77,13 @@ export const ViewerHeader = ({ backTo, backLabel, title, children, primary }: Vi
                             aria-expanded={titleOpen}
                             title={titleOpen ? undefined : title}
                             onClick={() => setTitleOpen((open) => !open)}
-                            className={`min-w-0 flex-1 cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:min-h-11 sm:text-[22px] ${
+                            className={`min-w-0 ${copy ? 'flex-initial' : 'flex-1'} cursor-default text-left font-display text-[19px] font-semibold leading-tight tracking-[-0.01em] text-paper [font-variation-settings:'opsz'_10] pointer-coarse:min-h-11 sm:text-[22px] ${
                                 titleOpen ? '[overflow-wrap:anywhere]' : 'truncate'
                             }`}
                         >
                             <ScoreTitle title={title} />
                         </button>
+                        {copy}
                     </div>
                     {children ? (
                         <nav

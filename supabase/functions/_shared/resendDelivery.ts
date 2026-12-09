@@ -47,9 +47,10 @@
  * `invalid_idempotency_key`, which `resendIdempotencyKey` cannot produce). A
  * row still retrying after that can be sent again; outboxes alert long before.
  *
- * Self-contained on purpose -- no imports, no Deno globals, the API key and
- * fetch handed in -- so every outbox can use this one file as it is, and
- * vitest can load the exact file Deno runs.
+ * Self-contained on purpose: no imports, the API key and fetch handed in, and
+ * one guarded `RESEND_ALLOWED_DOMAINS` env read via `globalThis` (Deno.env or
+ * process.env), so every outbox can use this one file as it is, and vitest can
+ * load the exact file Deno runs.
  */
 
 export const RESEND_EMAILS_URL = 'https://api.resend.com/emails';
@@ -65,8 +66,9 @@ export type ResendOutcome = 'sent' | 'rejected' | 'unknown';
 export interface ResendResult {
     outcome: ResendOutcome;
     /**
-     * Why, for logs: `sent`, `unconfigured`, `invalid_request`, `timeout`,
-     * `network`, `unparseable_response`, or `http_<status>`. Never an address.
+     * Why, for logs: `sent`, `unconfigured`, `invalid_request`,
+     * `recipient_not_allowed`, `timeout`, `network`, `unparseable_response`,
+     * or `http_<status>`. Never an address.
      */
     reason: string;
     /** The HTTP status, or null when no response came back (or no request was made). */
@@ -85,6 +87,8 @@ export interface ResendResult {
 export interface ResendEmail {
     from: string;
     to: string[];
+    cc?: string | string[];
+    bcc?: string | string[];
     subject: string;
     text?: string;
     html?: string;
@@ -108,6 +112,129 @@ const OUTBOX_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ROW_ID = /^[A-Za-z0-9_-]+$/;
 /** What sendViaResend accepts as a key: visible ASCII, within Resend's limit. */
 const KEY = /^[\x21-\x7e]+$/;
+const ADDRESS_FORBIDDEN = /[\s,;<>]/;
+const LOCAL_PART = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
+const DOMAIN_PART = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const RESEND_DEV_TEST_INBOX = /^(?:(?:delivered|bounced|complained)(?:\+[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)?|suppressed)$/;
+
+type EnvRuntime = {
+    Deno?: { env?: { get?: (key: string) => string | undefined } };
+    process?: { env?: Record<string, string | undefined> };
+};
+type AllowedDomainsEnv = { ok: true; value: string | undefined } | { ok: false };
+type ParsedRecipient = { local: string; domain: string };
+
+const readAllowedDomainsEnv = (): AllowedDomainsEnv => {
+    try {
+        const runtime = globalThis as unknown as EnvRuntime;
+        if (runtime.Deno?.env && typeof runtime.Deno.env.get === 'function') {
+            return { ok: true, value: runtime.Deno.env.get('RESEND_ALLOWED_DOMAINS') };
+        }
+        return { ok: true, value: runtime.process?.env?.RESEND_ALLOWED_DOMAINS };
+    } catch {
+        return { ok: false };
+    }
+};
+
+const parseAllowedDomains = (raw: string | undefined): ReadonlySet<string> | null => {
+    if (raw === undefined || raw.trim() === '') {
+        return null;
+    }
+    const domains = new Set<string>();
+    for (const entry of raw.split(',')) {
+        const domain = entry.trim().toLowerCase();
+        if (domain) {
+            domains.add(domain);
+        }
+    }
+    return domains;
+};
+
+const collectRecipients = (email: ResendEmail): string[] | null => {
+    const recipients: string[] = [];
+    for (const field of [email.to, email.cc, email.bcc]) {
+        if (field === undefined) {
+            continue;
+        }
+        if (typeof field === 'string') {
+            recipients.push(field);
+            continue;
+        }
+        if (Array.isArray(field)) {
+            for (const item of field) {
+                if (typeof item !== 'string') {
+                    return null;
+                }
+                recipients.push(item);
+            }
+            continue;
+        }
+        return null;
+    }
+    return recipients;
+};
+
+const hasAsciiControl = (value: string): boolean => {
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) {
+            return true;
+        }
+    }
+    return false;
+};
+
+const parseRecipientAddress = (raw: string): ParsedRecipient | null => {
+    if (hasAsciiControl(raw)) {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    let address: string;
+    if (trimmed.includes('<') || trimmed.includes('>')) {
+        const open = trimmed.indexOf('<');
+        const close = trimmed.indexOf('>');
+        if (open === -1 || close !== trimmed.length - 1 || trimmed.indexOf('<', open + 1) !== -1) {
+            return null;
+        }
+        const displayName = trimmed.slice(0, open);
+        if (displayName.includes(',') || displayName.includes(';') || displayName.includes('@')) {
+            return null;
+        }
+        address = trimmed.slice(open + 1, close);
+    } else {
+        address = trimmed;
+    }
+    if (ADDRESS_FORBIDDEN.test(address)) {
+        return null;
+    }
+    const at = address.indexOf('@');
+    if (at <= 0 || at === address.length - 1 || address.indexOf('@', at + 1) !== -1) {
+        return null;
+    }
+    const local = address.slice(0, at).toLowerCase();
+    const domain = address.slice(at + 1).toLowerCase();
+    if (local.startsWith('.') || local.endsWith('.') || local.includes('..') || !LOCAL_PART.test(local)) {
+        return null;
+    }
+    if (!DOMAIN_PART.test(domain)) {
+        return null;
+    }
+    return { local, domain };
+};
+
+const isRecipientAllowed = (recipient: string, allowedDomains: ReadonlySet<string>): boolean => {
+    const parsed = parseRecipientAddress(recipient);
+    if (!parsed || !allowedDomains.has(parsed.domain)) {
+        return false;
+    }
+    if (parsed.domain === 'resend.dev') {
+        return RESEND_DEV_TEST_INBOX.test(parsed.local);
+    }
+    return true;
+};
 
 /**
  * `<outbox>-<row id>`, e.g. `billing-outbox-1b2c...`: derived from the row and
@@ -195,6 +322,17 @@ export const sendViaResend = async (send: ResendSend): Promise<ResendResult> => 
         email.to.some((to) => typeof to !== 'string' || !to)
     ) {
         return rejected('invalid_request');
+    }
+    const allowedDomainsEnv = readAllowedDomainsEnv();
+    if (!allowedDomainsEnv.ok) {
+        return rejected('recipient_not_allowed');
+    }
+    const allowedDomains = parseAllowedDomains(allowedDomainsEnv.value);
+    if (allowedDomains !== null) {
+        const recipients = collectRecipients(email);
+        if (!recipients || !recipients.every((recipient) => isRecipientAllowed(recipient, allowedDomains))) {
+            return rejected('recipient_not_allowed');
+        }
     }
     let body: string;
     try {

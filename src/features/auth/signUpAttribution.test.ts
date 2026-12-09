@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgeGate } from '@/features/auth/ageCheck';
+import { attest16Gate } from '@/features/auth/ageCheck';
 import { signUpWithPassword } from '@/features/auth/session';
 import { captureAttribution, readAttribution, resetAttributionForTests } from '@/lib/attribution';
 
@@ -14,7 +14,7 @@ vi.mock('@/lib/supabase', () => ({
 
 vi.mock('@/lib/webEvents', () => ({ track: h.track }));
 
-const gate = { country: 'US', min_age: 13, source: 'self', v: 1 } as unknown as AgeGate;
+const gate = attest16Gate(new Date('2026-12-02T10:00:00.000Z'));
 
 beforeEach(() => {
     h.signUp.mockReset();
@@ -39,6 +39,8 @@ describe('signUpWithPassword and attribution', () => {
         });
 
         expect(sentData()).toEqual({ age_gate: gate, attribution: readAttribution() });
+        expect(sentData()['age_gate']).toEqual({ method: 'attest_16', at: '2026-12-02T10:00:00.000Z', v: 1 });
+        expect(Object.keys(sentData()['age_gate'] as object)).toEqual(['method', 'at', 'v']);
         expect(sentData()['attribution']).toEqual(
             expect.objectContaining({ utm_campaign: 'launch_v1', utm_content: 'hero_a', landing_path: '/try' }),
         );

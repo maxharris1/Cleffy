@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
-import type { AgeGate } from '@/features/auth/ageCheck';
-import { AgeScreen } from '@/features/auth/AgeScreen';
+import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { ResendConfirmation } from '@/features/auth/ResendConfirmation';
@@ -22,8 +21,6 @@ const RegisterForm = () => {
     const navigate = useNavigate();
     const [needsConfirm, setNeedsConfirm] = useState(false);
     const [email, setEmail] = useState('');
-    /** The age screen's outcome; the form is not shown until there is one. */
-    const [ageGate, setAgeGate] = useState<AgeGate | null>(null);
 
     if (needsConfirm) {
         return (
@@ -48,17 +45,6 @@ const RegisterForm = () => {
         );
     }
 
-    if (!ageGate) {
-        return (
-            <AgeScreen
-                art={<SignInArt sentence="register" />}
-                purpose="register"
-                onPass={setAgeGate}
-                footer={<SignInInstead />}
-            />
-        );
-    }
-
     return (
         <SplitBrandShell
             art={<SignInArt sentence="register" />}
@@ -78,12 +64,12 @@ const RegisterForm = () => {
                 captchaAction="signup"
                 footer={
                     <>
-                        <AgreementNote action="creating an account" tone="form-note" className="mt-4" />
+                        <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
                         <SignInInstead />
                     </>
                 }
                 onSubmit={async ({ email: nextEmail, password, captchaToken }) => {
-                    const result = await signUpWithPassword(nextEmail, password, captchaToken, ageGate);
+                    const result = await signUpWithPassword(nextEmail, password, captchaToken, attest16Gate());
                     if (result.needsEmailConfirmation) {
                         setEmail(nextEmail);
                         setNeedsConfirm(true);

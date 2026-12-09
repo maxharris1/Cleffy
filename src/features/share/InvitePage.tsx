@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 
-import type { AgeGate } from '@/features/auth/ageCheck';
-import { AgeScreen } from '@/features/auth/AgeScreen';
+import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { isRegisteredSession, signInWithPassword, signOut, useSession } from '@/features/auth/session';
+import { AgreementNote } from '@/features/legal/AgreementNote';
 import {
     acceptInvite,
     deadInviteMessage,
@@ -28,15 +28,15 @@ type Step =
     | { kind: 'ready' }
     | { kind: 'mismatch' }
     | { kind: 'signIn' }
-    | { kind: 'age' }
     | { kind: 'refused' }
-    | { kind: 'password'; ageGate: AgeGate };
+    | { kind: 'password' };
 
 /**
  * /invite#<token> (Share v2, D5): someone invited by email. An account
- * holder accepts in one tap (or signs in first); someone new passes the age
- * screen and chooses a password, and the account is made on accept. A
- * refusal at the age screen sends nothing, so no account is made.
+ * holder accepts in one tap (or signs in first); someone new chooses a
+ * password, confirms they are 16 or older by submitting it, and the account
+ * is made on accept. `refused` stays for a server that still answers
+ * below_consent_age.
  */
 export const InvitePage = () => {
     const location = useLocation();
@@ -91,7 +91,7 @@ export const InvitePage = () => {
                     setStep(result);
                     return true;
                 case 'age_check_missing':
-                    setStep({ kind: 'age' });
+                    setStep({ kind: 'password' });
                     return true;
                 case 'weak_password':
                 case 'failed':
@@ -130,18 +130,6 @@ export const InvitePage = () => {
             <SplitBrandShell art={<SignInArt />} title="Invite">
                 <LoadingText className="text-center">Opening the invite…</LoadingText>
             </SplitBrandShell>
-        );
-    }
-    if (step.kind === 'age') {
-        return (
-            <AgeScreen
-                art={<SignInArt />}
-                purpose="join"
-                onPass={(ageGate) => {
-                    setError(null);
-                    setStep({ kind: 'password', ageGate });
-                }}
-            />
         );
     }
 
@@ -219,8 +207,12 @@ export const InvitePage = () => {
                         submitLabel="Create account and open"
                         busyLabel="Creating your account…"
                         describeError={(err) => (err instanceof Error ? err.message : 'Something went wrong.')}
+                        footer={<AgreementNote variant="attest16" tone="form-note" className="mt-4" />}
                         onSubmit={async ({ password, captchaToken }) => {
-                            const result = await acceptInvite(token, null, { password, ageGate: step.ageGate });
+                            const result = await acceptInvite(token, null, {
+                                password,
+                                ageGate: attest16Gate(),
+                            });
                             if (result.kind === 'ok' && result.email) {
                                 await signInWithPassword(result.email, password, captchaToken);
                             }

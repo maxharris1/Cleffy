@@ -49,11 +49,14 @@ describe('IMSLP entry point security wiring', () => {
         expect(source).toContain("Deno.serve(withServerTiming('imslp-download', handle));");
     });
 
-    it('keeps policy helpers out of RPC schemas and drops the unused import URL', () => {
+    it('keeps policy helpers out of RPC schemas and signs import URLs through caller RLS', () => {
         const config = readFileSync('supabase/config.toml', 'utf8');
         expect(config).toContain('schemas = ["public", "graphql_public"]');
         expect(config).not.toMatch(/schemas = .*imslp_private/);
-        expect(source).not.toContain('createSignedUrl');
+        expect(source).toContain(
+            "userClient.storage\n                    .from('scores')\n                    .createSignedUrl(",
+        );
+        expect(source).not.toMatch(/admin\.storage\s*\.\s*from\([^)]*\)\s*\.\s*createSignedUrl/);
         expect(source).toContain('() => downloadQueued(30)');
     });
 });

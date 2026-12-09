@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateJobRequest } from './server.js';
+import { validateJobRequest } from './jobRequest.js';
 
 const DOC = '0c7fdd18-7d2d-4d24-b4dc-a17971a2b3a4';
 const SUPA = 'https://project.supabase.co';
@@ -51,6 +51,35 @@ describe('validateJobRequest', () => {
                 {
                     documentId: DOC,
                     pdfSignedUrl: `${SUPA}/storage/v1/object/sign/scores/${other}/original.pdf?token=abc`,
+                },
+                SUPA,
+            ),
+        ).toBeNull();
+    });
+
+    it('accepts the PDF at exactly the read-through path the edge checked, nothing else outside the folder', () => {
+        const legacy = '11111111-1111-1111-1111-111111111111';
+        const shared = `${SUPA}/storage/v1/object/sign/scores/${legacy}/original.pdf?token=abc`;
+        expect(
+            validateJobRequest(
+                { documentId: DOC, pdfSignedUrl: shared, pageCount: 2, readThroughPath: `${legacy}/original.pdf` },
+                SUPA,
+            ),
+        ).toEqual({ documentId: DOC, pdfSignedUrl: shared, pageCount: 2 });
+        expect(validateJobRequest({ documentId: DOC, pdfSignedUrl: shared }, SUPA)).toBeNull();
+        const third = '22222222-2222-2222-2222-222222222222';
+        expect(
+            validateJobRequest(
+                { documentId: DOC, pdfSignedUrl: shared, readThroughPath: `${third}/original.pdf` },
+                SUPA,
+            ),
+        ).toBeNull();
+        expect(
+            validateJobRequest(
+                {
+                    documentId: DOC,
+                    pdfSignedUrl: `${SUPA}/storage/v1/object/sign/scores/${legacy}/cover.png?token=abc`,
+                    readThroughPath: `${legacy}/cover.png`,
                 },
                 SUPA,
             ),

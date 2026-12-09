@@ -8,7 +8,7 @@ import {
     searchTokens,
     splitSearchResults,
 } from '@/features/imslp/imslpDisplay';
-import { searchImslp, type ImslpPeriod, type ImslpSearchHit } from '@/features/imslp/imslpApi';
+import { prefetchImslpWork, searchImslp, type ImslpPeriod, type ImslpSearchHit } from '@/features/imslp/imslpApi';
 import { ImslpScoreCard } from '@/features/imslp/ImslpScoreCard';
 import { readImslpView, writeImslpView, type ImslpView } from '@/features/imslp/imslpPrefs';
 import {
@@ -39,7 +39,7 @@ import { EmptyState } from '@/ui/EmptyState';
 import { ErrorText } from '@/ui/ErrorText';
 import { ViewToggle } from '@/ui/ViewToggle';
 import { chipClassName, chipRowClassName } from '@/ui/classNames';
-import { ChevronRightIcon, SearchIcon } from '@/ui/icons';
+import { ChevronRightIcon, CloseIcon, SearchIcon } from '@/ui/icons';
 
 interface ImslpSearchPanelProps {
     disabled?: boolean;
@@ -59,7 +59,7 @@ const DEFAULT_INSTRUMENT = 'piano';
 const GRID_UL_CLASS = 'grid grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
 
 const SEARCH_FIELD_CLASS =
-    'landing-input h-[52px] w-full rounded-xl border-[1.5px] border-field-line bg-white pr-3.5 pl-[42px] text-base text-ink outline-none transition-colors placeholder:text-ink-muted';
+    'landing-input imslp-search-input h-[52px] w-full rounded-xl border-[1.5px] border-field-line bg-white pr-12 pl-[42px] text-base text-ink outline-none transition-colors placeholder:text-ink-muted';
 
 const COLUMNS_CLASS = 'columns-[2_420px] gap-x-14';
 
@@ -250,7 +250,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     );
 
     useEffect(() => {
-        const delay = immediateRef.current ? 0 : 280;
+        const delay = immediateRef.current ? 0 : 120;
         immediateRef.current = false;
         const handle = window.setTimeout(() => {
             if (punctuationOnly) {
@@ -296,15 +296,17 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
         moreRef.current = null;
     }, [q, filters, sort]);
 
-    useEffect(() => {
+    const appendSearchPage = useEffectEvent(() => {
         const params = moreRef.current;
         if (!params) {
             return;
         }
         moreRef.current = null;
         void runSearch(q, filters, sort, { ...params, append: true });
-        // q/filters/sort are read from the click render; a later change clears moreRef instead of appending.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+    });
+
+    useEffect(() => {
+        appendSearchPage();
     }, [moreTick]);
 
     useEffect(
@@ -463,6 +465,12 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
         setDimension('composer');
     };
 
+    const clearQuery = () => {
+        setQuery('');
+        setIgnoreQueryPeriod(false);
+        searchRef.current?.focus();
+    };
+
     const showMore = () => {
         // runSearch is an Effect Event, callable only from effects — the click
         // stages its params and bumps the tick for the effect below to consume.
@@ -515,6 +523,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                 disabled={disabled}
                 settled
                 onClick={() => onSelectTitle(hit.title)}
+                onPrefetch={() => prefetchImslpWork(hit.title)}
             />
         );
     };
@@ -557,11 +566,27 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                             // An edited query voids the "ignore its period" choice.
                             setIgnoreQueryPeriod(false);
                         }}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Escape' && query !== '') {
+                                e.preventDefault();
+                                clearQuery();
+                            }
+                        }}
                         placeholder="Beethoven moonlight, bolero, Chopin nocturne…"
                         className={SEARCH_FIELD_CLASS}
                         autoComplete="off"
                         enterKeyHint="search"
                     />
+                    {query !== '' && (
+                        <button
+                            type="button"
+                            aria-label="Clear search"
+                            onClick={clearQuery}
+                            className="absolute top-1/2 right-1 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-ink-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                        >
+                            <CloseIcon size={18} aria-hidden="true" />
+                        </button>
+                    )}
                 </form>
 
                 <div className="mt-[18px] flex items-center justify-between gap-3.5">
@@ -676,6 +701,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                                                 description={item.note ?? null}
                                                 disabled={disabled}
                                                 onClick={() => onSelectTitle(item.title)}
+                                                onPrefetch={() => prefetchImslpWork(item.title)}
                                             />
                                         ) : (
                                             <li

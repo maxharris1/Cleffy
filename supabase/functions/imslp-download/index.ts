@@ -1,3 +1,5 @@
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
+
 import { requireUser } from '../_shared/auth.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import {
@@ -5,6 +7,7 @@ import {
     accountDeletionPending,
     DELETION_CHECK_UNAVAILABLE,
 } from '../_shared/deletionPending.ts';
+import type { Entitlements } from '../_shared/entitlements.ts';
 import { logError } from '../_shared/errorReporting.ts';
 import {
     checkRateLimit,
@@ -39,6 +42,7 @@ import {
 import { imslpCachedClearance } from '../_shared/imslpCachedClearance.ts';
 import { imslpPdfCacheStore } from '../_shared/imslpPdfCacheStore.ts';
 import { buildImslpProvenance } from '../_shared/imslpProvenance.ts';
+import { readCachedFileCredits } from '../_shared/imslpWorkCache.ts';
 import { wikitextFromMwPage } from '../_shared/imslpWorkPage.ts';
 import { enforce, refund } from '../_shared/quota.ts';
 import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedJson } from '../_shared/readCappedJson.ts';
@@ -71,13 +75,24 @@ const LICENSE_PARSE_OPTIONS = { attempts: 1, timeoutMs: 15_000 };
 /** Longest stored score title (the browser derives it from the IMSLP work title). */
 const MAX_TITLE_LENGTH = 300;
 
+/** TTL for the streaming signed URL handed straight to the viewer after import. */
+const IMPORT_SIGNED_URL_TTL_S = 60 * 60;
+
 /**
- * Who IMSLP credits for this file, read from the work page's file block — one
- * MediaWiki call, after the PDF is already stored. Best-effort and single-try:
- * a slow API must not hold up (or fail) an import whose license is already
- * verified, so a miss records the composer and license without these credits.
+ * Who IMSLP credits for this file, read from the server-side work editions cache
+ * first (populated by imslp-work) and falling back to one MediaWiki call when
+ * uncached. Best-effort and single-try: a slow API must not hold up (or fail)
+ * an import whose license is already verified.
  */
-const fetchFileCredits = async (workTitle: string, filename: string): Promise<ImslpFileCredits | null> => {
+const fetchFileCredits = async (
+    admin: SupabaseClient,
+    workTitle: string,
+    filename: string,
+): Promise<ImslpFileCredits | null> => {
+    const cached = await readCachedFileCredits(admin, workTitle, filename);
+    if (cached) {
+        return cached;
+    }
     try {
         const data = (await mwFetch(
             { action: 'query', titles: workTitle, prop: 'revisions', rvprop: 'content', redirects: '1' },
@@ -272,6 +287,7 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
     }
 
     let flow: FlowResponse;
+    let createdDoc: Record<string, unknown> | null = null;
     try {
         flow = await withImslpPdfCache(
             canonicalFilename,
@@ -282,6 +298,7 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                 let verifiedWork = cache.entry?.work_title ?? workTitle;
                 let verifiedLicense = cache.entry?.license_label ?? null;
                 let freshClearance = false;
+                let cachedEntitlements: Entitlements | null = null;
                 return await runImslpImport(
                     {
                         filename: canonicalFilename,
@@ -311,11 +328,10 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                         },
 
                         precheckCreate: async () => {
-                            const { data: existing, error: existingError } = await admin
-                                .from('documents')
-                                .select('id')
-                                .eq('id', documentId)
-                                .maybeSingle();
+                            const [{ data: existing, error: existingError }, { data: ent }] = await Promise.all([
+                                admin.from('documents').select('id').eq('id', documentId).maybeSingle(),
+                                admin.rpc('get_entitlements', { p_user: userId }),
+                            ]);
                             if (existingError) {
                                 return { status: 502, body: { error: 'Could not check the library' } };
                             }
@@ -325,8 +341,8 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                             // UX pre-check of the cloud-score cap so a full library costs no
                             // IMSLP request; the documents_enforce_score_cap trigger on the
                             // insert below remains the enforcement.
-                            const { data: ent } = await admin.rpc('get_entitlements', { p_user: userId });
-                            const entitlements = ent as { tier?: unknown; limits?: { cloud_scores?: unknown } } | null;
+                            const entitlements = ent as Entitlements | null;
+                            cachedEntitlements = entitlements;
                             fields.tier = typeof entitlements?.tier === 'string' ? entitlements.tier : null;
                             const limit = entitlements?.limits?.cloud_scores;
                             if (typeof limit === 'number' && limit >= 0) {
@@ -413,8 +429,9 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                         },
 
                         // Metered as smart_imports, gated before the IMSLP fetch it pays for.
+                        // Reuses entitlements already fetched during precheckCreate to avoid a second RPC.
                         enforceQuota: async () => {
-                            const gate = await enforce(admin, userId, 'smart_imports');
+                            const gate = await enforce(admin, userId, 'smart_imports', cachedEntitlements);
                             if (gate.ok) {
                                 fields.tier = gate.entitlements.tier;
                             } else if ('tier' in gate.body) {
@@ -450,7 +467,7 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                                     };
                                 }
                                 const credits = await timing.time('imslp_credits', () =>
-                                    fetchFileCredits(verifiedWork, canonicalFilename),
+                                    fetchFileCredits(admin, verifiedWork, canonicalFilename),
                                 );
                                 entry = await timing.time('hash_upload_pub', () =>
                                     cache.store(result.bytes, {
@@ -528,13 +545,16 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                             if (!entry) {
                                 return 'Shared original is missing';
                             }
-                            const { error } = await admin
+                            const { data, error } = await admin
                                 .from('documents')
                                 .update({ ...entry.provenance, storage_path: entry.storage_path })
                                 .eq('id', documentId)
                                 .eq('owner_id', userId)
-                                .select('id')
+                                .select('*')
                                 .single();
+                            if (!error && data && typeof data === 'object') {
+                                createdDoc = data as Record<string, unknown>;
+                            }
                             return error ? error.message : null;
                         },
                     }),
@@ -556,6 +576,33 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                       },
                   }
                 : { status: 502, body: { error: err instanceof Error ? err.message : 'Shared IMSLP cache failed' } };
+    }
+    if (flow.status === 200 && creating && flow.body && typeof flow.body === 'object') {
+        const bodyObj = flow.body as Record<string, unknown>;
+        const path = typeof bodyObj['storagePath'] === 'string' ? bodyObj['storagePath'] : null;
+        let signedUrl: string | null = null;
+        if (path) {
+            try {
+                // Mint through userClient so Storage RLS (including imslp_private.can_read_pdf)
+                // authorizes the caller's read of the shared original.
+                const { data: signed } = await userClient.storage
+                    .from('scores')
+                    .createSignedUrl(path, IMPORT_SIGNED_URL_TTL_S);
+                if (signed?.signedUrl) {
+                    signedUrl = signed.signedUrl;
+                }
+            } catch {
+                // Best-effort: the viewer can still sign the URL itself.
+            }
+        }
+        flow = {
+            status: 200,
+            body: {
+                ...bodyObj,
+                ...(createdDoc ? { document: createdDoc } : {}),
+                ...(signedUrl ? { signedUrl } : {}),
+            },
+        };
     }
     reportFailure(flow, { documentId, creating });
     return respond(flow);

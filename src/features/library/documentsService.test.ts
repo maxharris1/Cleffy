@@ -737,7 +737,7 @@ describe('loadDocumentSource (viewer open)', () => {
         // Signing has started before the row is handed to the source loader.
         expect(calls.createSignedUrl).toHaveBeenCalled();
         const source = await loadDocumentSource(d, { prefetch, userId: 'user-1', role: 'owner' });
-        expect(source).toEqual({ url: `https://storage.test/sign/${d.storage_path}` });
+        expect(source).toEqual({ doc: d, url: `https://storage.test/sign/${d.storage_path}` });
         // Nothing downloaded, and nothing cached until the stream ends.
         expect(calls.download).not.toHaveBeenCalled();
         expect(memCache.has(d.id)).toBe(false);
@@ -749,19 +749,20 @@ describe('loadDocumentSource (viewer open)', () => {
         const unknownPath = prefetchScoreUrl(d.id);
         expect(await unknownPath.url).toBe(`https://storage.test/sign/${d.id}/original.pdf`);
         expect(await loadDocumentSource(d, { prefetch: unknownPath })).toEqual({
+            doc: d,
             url: `https://storage.test/sign/${d.storage_path}`,
         });
         const knownPath = prefetchScoreUrl(d.id, d.storage_path);
         expect(knownPath.path).toBe(d.storage_path);
         expect(await knownPath.url).toBe(`https://storage.test/sign/${d.storage_path}`);
-        expect(await loadDocumentSource(d, { prefetch: knownPath })).toEqual({ url: await knownPath.url });
+        expect(await loadDocumentSource(d, { prefetch: knownPath })).toEqual({ doc: d, url: await knownPath.url });
     });
 
     it('mints a URL for the row’s own path when the early one was for another', async () => {
         makeStub();
         const d = doc({ storage_path: 'a4ccff59-6f2f-4dc7-a2a8-5c8f2b6f1de1/renamed.pdf' });
         const source = await loadDocumentSource(d, { prefetch: prefetchScoreUrl(d.id) });
-        expect(source).toEqual({ url: `https://storage.test/sign/${d.storage_path}` });
+        expect(source).toEqual({ doc: d, url: `https://storage.test/sign/${d.storage_path}` });
     });
 
     it('opens the cached bytes of the current revision without the network', async () => {
@@ -1212,14 +1213,18 @@ describe('reading a copy whose original was replaced', () => {
     it.each([true, false])(
         'opens a copy held from before the replacement from its own bytes, not a stream of the replaced PDF (revision bumped: %s)',
         async (repointBumpsRev) => {
-            const { fresh } = await replaceWithCopy(repointBumpsRev);
+            const { backend, fresh } = await replaceWithCopy(repointBumpsRev);
             cancelBackgroundPdfCache();
 
             const source = await loadDocumentSource(heldCopy, { userId: 'user-1', role: 'owner' });
             const reopen = text(await loadDocumentBytes(fresh, { userId: 'user-1', role: 'owner' }));
 
-            expect({ url: source.url, opened: source.bytes && text(source.bytes), reopen }).toEqual({
-                url: undefined,
+            expect({
+                path: source.doc.storage_path,
+                opened: source.bytes ? text(source.bytes) : backend.files.get(source.url.replace(/^signed:/, '')),
+                reopen,
+            }).toEqual({
+                path: fresh.storage_path,
                 opened: 'before',
                 reopen: 'before',
             });
@@ -1349,7 +1354,14 @@ describe('reading a copy whose original was replaced', () => {
 
         const assignedImslpCopy = () => {
             const files = new Map([[imslpPath, 'imslp']]);
-            const server = { row: { storage_path: imslpPath, content_rev: 0 }, rowLookupFails: false, files };
+            const server = {
+                row: { storage_path: imslpPath, content_rev: 0 },
+                rowLookupFails: false,
+                storageFails: false,
+                onDownload: (): Promise<void> | void => undefined,
+                files,
+            };
+            const storageDown = { data: null, error: { message: 'Failed to fetch' } };
             const rows = {
                 select: () => rows,
                 eq: () => rows,
@@ -1372,16 +1384,21 @@ describe('reading a copy whose original was replaced', () => {
                             files.set(path, 'backup');
                             return Promise.resolve({ error: null });
                         },
-                        download: (path: string) => {
+                        download: async (path: string) => {
+                            await server.onDownload();
                             const file = files.get(path);
-                            return Promise.resolve(
-                                file === undefined
-                                    ? { data: null, error: { message: 'Object not found' } }
-                                    : { data: new Blob([file]), error: null },
-                            );
+                            return server.storageFails
+                                ? storageDown
+                                : file === undefined
+                                  ? { data: null, error: { message: 'Object not found' } }
+                                  : { data: new Blob([file]), error: null };
                         },
                         createSignedUrl: (path: string) =>
-                            Promise.resolve({ data: { signedUrl: `signed:${path}` }, error: null }),
+                            Promise.resolve(
+                                server.storageFails
+                                    ? storageDown
+                                    : { data: { signedUrl: `signed:${path}` }, error: null },
+                            ),
                     }),
                 },
                 rpc: () => {
@@ -1461,6 +1478,90 @@ describe('reading a copy whose original was replaced', () => {
                 });
             },
         );
+
+        it.each([false, true])(
+            'follows the moved row with an older offline IMSLP copy (warm-open bytes: %s)',
+            async (warm) => {
+                const server = assignedImslpCopy();
+                await cacheDocumentBytes(assigned, encode('imslp').buffer as ArrayBuffer, stamp);
+                const privatePath = `${assigned.id}/original.pdf`;
+                server.files.set(privatePath, 'private');
+                server.row = { storage_path: privatePath, content_rev: 1 };
+                const preloaded = warm
+                    ? { bytes: encode('imslp').buffer as ArrayBuffer, contentRev: 0, archivedAt: null }
+                    : undefined;
+
+                const source = await loadDocumentSource(assigned, { ...stamp, preloaded });
+                const read = text(await loadDocumentBytes(assigned, { ...stamp, preloaded }));
+
+                expect({
+                    open: source.bytes ? text(source.bytes) : server.files.get(source.url.replace(/^signed:/, '')),
+                    read,
+                }).toEqual({ open: 'private', read: 'private' });
+            },
+        );
+
+        it('recovers the private PDF after a moved-row download temporarily fails', async () => {
+            const server = assignedImslpCopy();
+            await cacheDocumentBytes(assigned, encode('old IMSLP').buffer as ArrayBuffer, stamp);
+            const privatePath = `${assigned.id}/original.pdf`;
+            server.files.set(privatePath, 'new private');
+            server.row = { storage_path: privatePath, content_rev: 1 };
+            server.storageFails = true;
+
+            const fallback = await loadDocumentSource(assigned, stamp);
+            server.storageFails = false;
+            const recovered = await loadDocumentSource(fallback.doc, {
+                ...stamp,
+                preloaded: {
+                    bytes: fallback.bytes!,
+                    contentRev: fallback.doc.content_rev ?? 0,
+                    archivedAt: fallback.doc.archived_at,
+                },
+            });
+
+            expect({
+                fallback: {
+                    bytes: fallback.bytes && text(fallback.bytes),
+                    path: fallback.doc.storage_path,
+                    rev: fallback.doc.content_rev,
+                },
+                recovered: recovered.bytes
+                    ? text(recovered.bytes)
+                    : server.files.get(recovered.url.replace(/^signed:/, '')),
+            }).toEqual({
+                fallback: { bytes: 'old IMSLP', path: imslpPath, rev: 0 },
+                recovered: 'new private',
+            });
+        });
+
+        it('reports the revision that supplied fallback bytes another open cached during the download', async () => {
+            const server = assignedImslpCopy();
+            await cacheDocumentBytes(assigned, encode('old IMSLP').buffer as ArrayBuffer, stamp);
+            const privatePath = `${assigned.id}/original.pdf`;
+            const moved = { ...assigned, storage_path: privatePath, content_rev: 1 };
+            server.row = { storage_path: privatePath, content_rev: 1 };
+            server.storageFails = true;
+            let started!: () => void;
+            const downloadStarted = new Promise<void>((resolve) => (started = resolve));
+            let release!: () => void;
+            server.onDownload = () => {
+                started();
+                return new Promise<void>((resolve) => (release = resolve));
+            };
+
+            const opening = loadDocumentSource(moved, stamp);
+            await downloadStarted;
+            await cacheDocumentBytes(moved, encode('private-r1').buffer as ArrayBuffer, stamp);
+            release();
+            const opened = await opening;
+
+            expect({
+                openedBytes: opened.bytes && text(opened.bytes),
+                path: opened.doc.storage_path,
+                revision: opened.doc.content_rev,
+            }).toEqual({ openedBytes: 'private-r1', path: privatePath, revision: 1 });
+        });
     });
 });
 

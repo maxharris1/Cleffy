@@ -12,6 +12,7 @@ import { BusyCountdown } from '@/features/share/BusyCountdown';
 import { requestShareSession, type DeadAnswer, type ShareSessionAnswer } from '@/features/share/linkSession';
 import { peekShareLink, redeemShareLink } from '@/features/share/shareService';
 import { deadLinkMessage, LINK_TOKEN, tokenFromHash } from '@/features/share/shareLinkText';
+import { prefetchNow } from '@/lib/idlePrefetch';
 import type { ShareRole } from '@/types/database';
 import { SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
@@ -90,6 +91,10 @@ export const ShareLinkPage = () => {
             return;
         }
         let current = true;
+        // Start loading the link viewer chunk and PDF worker in parallel with
+        // share-session instead of waiting for share-session to answer first.
+        prefetchNow('link-viewer', () => import('@/features/share/LinkViewerPage'));
+        prefetchNow('pdf-worker', () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()));
         void check(token).then((next) => {
             if (current) {
                 setPhase(next);

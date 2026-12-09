@@ -315,6 +315,35 @@ const fillCachedMembership = async (
     }
 };
 
+interface LocalSearchRow {
+    page_title?: string;
+    page_id?: number;
+    categories?: string[];
+    touched?: string | null;
+}
+
+const LOCAL_SEARCH_MIN_HITS = 5;
+
+const searchLocalCatalog = async (
+    tokens: string[],
+    aliasTitles: string[],
+    limit: number,
+): Promise<LocalSearchRow[] | null> => {
+    const admin = serviceClient();
+    if (!admin) {
+        return null;
+    }
+    const { data, error } = await admin.rpc('imslp_search_works', {
+        p_tokens: tokens,
+        p_alias_titles: aliasTitles,
+        p_limit: limit,
+    });
+    if (error || !Array.isArray(data)) {
+        return null;
+    }
+    return data as LocalSearchRow[];
+};
+
 const categoriesMissingSnapshot = async (categories: string[]): Promise<string[]> => {
     if (categories.length === 0) {
         return [];
@@ -424,22 +453,8 @@ Deno.serve(async (req) => {
         // page outright; it leads the nickname aliases.
         const labelTitles = labelTitlesForQuery(searchQ, POPULAR_WORKS);
         let aliasTitles = uniq([...labelTitles, ...aliasTitlesForQuery(q, WORK_ALIASES)]);
-        const variants = buildSearchVariants(searchQ, { aliasTitles, facetTokens: facetTokens(typedFilters) });
 
-        const perQuery = Math.min(50, Math.max(limit, 30));
-        let variantFailures = 0;
-        let lastVariantError: unknown;
-        const batches: RankBatch[] = await Promise.all(
-            variants.map(async (variant: SearchVariant) => {
-                try {
-                    return { variant, hits: await mwSearch(variant.q, perQuery, variant.what) };
-                } catch (err) {
-                    variantFailures += 1;
-                    lastVariantError = err;
-                    return { variant, hits: [] as MwSearchHit[] };
-                }
-            }),
-        );
+        const batches: RankBatch[] = [];
         const pushAliasBatch = (titles: string[]) => {
             if (titles.length > 0) {
                 batches.push({
@@ -448,30 +463,13 @@ Deno.serve(async (req) => {
                 });
             }
         };
-        pushAliasBatch(aliasTitles);
-        if (variants.length > 0 && variantFailures === variants.length && aliasTitles.length === 0) {
-            throw lastVariantError instanceof Error ? lastVariantError : new Error('Score search failed');
-        }
 
-        const collectTitles = (): string[] => {
-            const seen = new Set<string>();
-            for (const batch of batches) {
-                for (const hit of batch.hits) {
-                    seen.add(hit.title);
-                }
-            }
-            return [...seen];
+        const resolution: TitleResolution = {
+            resolvedTitles: new Map(),
+            resolvedPageIds: new Map(),
+            categoryHits: new Map(),
+            unverified: new Set(),
         };
-
-        const resolution = await resolveTitles(collectTitles(), liveCategories);
-        const fillMembership = async (titles: string[]) => {
-            await fillCachedMembership(
-                titlesForCachedMembership(titles, resolution.resolvedTitles),
-                cachedCategories,
-                resolution,
-            );
-        };
-        await fillMembership(collectTitles());
 
         const rank = (requiredGroups: string[][]): RankedHit[] => {
             const ranked = mergeAndRank(batches, {
@@ -493,7 +491,113 @@ Deno.serve(async (req) => {
             return ranked.filter((h) => titleMatchesFilters(h.title, typedFilters));
         };
 
-        let ranked = rank(allGroups);
+        // Fast path: query the 244k-work local Postgres mirror first when all
+        // active categories are snapshot-backed, avoiding 2–14 live IMSLP HTTP
+        // round-trips on ~95% of searches.
+        let usedLocalOnly = false;
+        let ranked: RankedHit[] = [];
+        if (liveCategories.length === 0 && (tokens.length > 0 || aliasTitles.length > 0)) {
+            const localRows = await searchLocalCatalog(tokens, aliasTitles, Math.min(300, Math.max(limit * 2, 150)));
+            if (localRows && localRows.length > 0) {
+                const localHits: MwSearchHit[] = [];
+                for (const row of localRows) {
+                    if (!row.page_title || typeof row.page_id !== 'number') {
+                        continue;
+                    }
+                    localHits.push({
+                        title: row.page_title,
+                        pageid: row.page_id,
+                        timestamp: row.touched ?? undefined,
+                    });
+                    resolution.resolvedPageIds.set(row.page_title, row.page_id);
+                    if (Array.isArray(row.categories)) {
+                        for (const cat of row.categories) {
+                            mergeCategoryHits(resolution.categoryHits, row.page_title, cat);
+                        }
+                    }
+                }
+                if (localHits.length > 0) {
+                    batches.push({ variant: { q: searchQ, weight: 1.0 }, hits: localHits });
+                    pushAliasBatch(aliasTitles);
+                    const localRanked = rank(allGroups);
+                    const hasExactAlias =
+                        aliasTitles.length > 0 && localRanked.some((h) => aliasTitles.includes(h.title));
+                    if (localRanked.length >= LOCAL_SEARCH_MIN_HITS || hasExactAlias) {
+                        ranked = localRanked;
+                        usedLocalOnly = true;
+                    }
+                }
+            }
+        }
+
+        const perQuery = Math.min(50, Math.max(limit, 30));
+        const collectTitles = (): string[] => {
+            const seen = new Set<string>();
+            for (const batch of batches) {
+                for (const hit of batch.hits) {
+                    seen.add(hit.title);
+                }
+            }
+            return [...seen];
+        };
+
+        const fillMembership = async (titles: string[]) => {
+            await fillCachedMembership(
+                titlesForCachedMembership(titles, resolution.resolvedTitles),
+                cachedCategories,
+                resolution,
+            );
+        };
+
+        if (!usedLocalOnly) {
+            const variants = buildSearchVariants(searchQ, { aliasTitles, facetTokens: facetTokens(typedFilters) });
+            let variantFailures = 0;
+            let lastVariantError: unknown;
+            const liveBatches: RankBatch[] = await Promise.all(
+                variants.map(async (variant: SearchVariant) => {
+                    try {
+                        return { variant, hits: await mwSearch(variant.q, perQuery, variant.what) };
+                    } catch (err) {
+                        variantFailures += 1;
+                        lastVariantError = err;
+                        return { variant, hits: [] as MwSearchHit[] };
+                    }
+                }),
+            );
+            batches.push(...liveBatches);
+            if (batches.every((b) => b.variant.q !== '__alias__')) {
+                pushAliasBatch(aliasTitles);
+            }
+            if (
+                variants.length > 0 &&
+                variantFailures === variants.length &&
+                aliasTitles.length === 0 &&
+                batches.length === 0
+            ) {
+                throw lastVariantError instanceof Error ? lastVariantError : new Error('Score search failed');
+            }
+
+            const unresolved = collectTitles().filter(
+                (t) => !resolution.resolvedPageIds.has(t) && !resolution.resolvedTitles.has(t),
+            );
+            const liveResolution = await resolveTitles(unresolved, liveCategories);
+            for (const [from, to] of liveResolution.resolvedTitles) {
+                resolution.resolvedTitles.set(from, to);
+            }
+            for (const [title, id] of liveResolution.resolvedPageIds) {
+                resolution.resolvedPageIds.set(title, id);
+            }
+            for (const [title, cats] of liveResolution.categoryHits) {
+                for (const cat of cats) {
+                    mergeCategoryHits(resolution.categoryHits, title, cat);
+                }
+            }
+            for (const title of liveResolution.unverified) {
+                resolution.unverified.add(title);
+            }
+            await fillMembership(unresolved);
+            ranked = rank(allGroups);
+        }
 
         if (ranked.length < 5) {
             const corrected = correctTokens(tokens, CORRECTION_VOCAB);

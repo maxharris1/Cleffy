@@ -1,11 +1,23 @@
 import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 
+import {
+    loadAccountPage,
+    loadAssignmentsPage,
+    loadDemoPage,
+    loadLandingPage,
+    loadLoginPage,
+    loadNotFoundPage,
+    loadRosterPage,
+    loadSearchPage,
+    loadShareLinkPage,
+    loadStudentDetailPage,
+    loadViewerPage,
+} from '@/app/routePreload';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { AuthCallbackPage } from '@/features/auth/AuthCallbackPage';
 import { LibraryPage } from '@/features/library/LibraryPage';
 import { LibraryShell } from '@/features/library/LibraryShell';
-import { NotFoundPage } from '@/features/marketing/NotFoundPage';
 import { useRecordPointerKinds } from '@/features/viewer/useRecordPointerKinds';
 import { features } from '@/lib/features';
 import { trackPointerKinds } from '@/state/store';
@@ -13,13 +25,14 @@ import { BrandLoading } from '@/ui/BrandShell';
 import { LoadingText } from '@/ui/Loading';
 
 // Lazy: keeps pdf.js (large, browser-only) out of the app-shell bundle.
-const ViewerPage = lazy(() => import('@/features/viewer/ViewerPage').then((m) => ({ default: m.ViewerPage })));
+const ViewerPage = lazy(() => loadViewerPage().then((m) => ({ default: m.ViewerPage })));
 
 // Lazy: a signed-in teacher lands on /library and never sees the storefront
 // or the sign-in forms again — the hero demo and product showcase alone are
 // a good slice of the shell bundle that every session used to download.
-const LandingPage = lazy(() => import('@/features/marketing/LandingPage').then((m) => ({ default: m.LandingPage })));
-const LoginPage = lazy(() => import('@/features/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
+const LandingPage = lazy(() => loadLandingPage().then((m) => ({ default: m.LandingPage })));
+const NotFoundPage = lazy(() => loadNotFoundPage().then((m) => ({ default: m.NotFoundPage })));
+const LoginPage = lazy(() => loadLoginPage().then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('@/features/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
 const ForgotPasswordPage = lazy(() =>
     import('@/features/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })),
@@ -28,22 +41,20 @@ const UpdatePasswordPage = lazy(() =>
     import('@/features/auth/UpdatePasswordPage').then((m) => ({ default: m.UpdatePasswordPage })),
 );
 // Lazy: IMSLP search is its own surface with its own API module.
-const SearchPage = lazy(() => import('@/features/library/SearchPage').then((m) => ({ default: m.SearchPage })));
+const SearchPage = lazy(() => loadSearchPage().then((m) => ({ default: m.SearchPage })));
 // Lazy: the invite landing is reached once per share link, by a guest.
 const JoinPage = lazy(() => import('@/features/share/JoinPage').then((m) => ({ default: m.JoinPage })));
-const ShareLinkPage = lazy(() => import('@/features/share/ShareLinkPage').then((m) => ({ default: m.ShareLinkPage })));
-const LinkUnavailable = lazy(() =>
-    import('@/features/share/ShareLinkPage').then((m) => ({ default: m.LinkUnavailable })),
-);
+const ShareLinkPage = lazy(() => loadShareLinkPage().then((m) => ({ default: m.ShareLinkPage })));
+const LinkUnavailable = lazy(() => loadShareLinkPage().then((m) => ({ default: m.LinkUnavailable })));
 const InvitePage = lazy(() => import('@/features/share/InvitePage').then((m) => ({ default: m.InvitePage })));
 
 // Lazy: the /try demo is where the ads land. Its viewer (pdf.js and the ink
 // stack) is a further chunk the page requests itself (features/demo/DemoPage).
-const DemoPage = lazy(() => import('@/features/demo/DemoPage').then((m) => ({ default: m.DemoPage })));
+const DemoPage = lazy(() => loadDemoPage().then((m) => ({ default: m.DemoPage })));
 
 // Lazy: the account surface is rarely visited — keep Stripe copy and the
 // pricing dialog out of the shell bundle that every session pays for.
-const AccountPage = lazy(() => import('@/features/account/AccountPage').then((m) => ({ default: m.AccountPage })));
+const AccountPage = lazy(() => loadAccountPage().then((m) => ({ default: m.AccountPage })));
 
 // Lazy: the student surfaces are the other half of the app — a teacher session never
 // mounts them, and a student loads only these, so neither side pays for the other.
@@ -56,9 +67,7 @@ const StudentClaimPage = lazy(() =>
 const StudentWelcomePage = lazy(() =>
     import('@/features/student/StudentWelcomePage').then((m) => ({ default: m.StudentWelcomePage })),
 );
-const AssignmentsPage = lazy(() =>
-    import('@/features/student/AssignmentsPage').then((m) => ({ default: m.AssignmentsPage })),
-);
+const AssignmentsPage = lazy(() => loadAssignmentsPage().then((m) => ({ default: m.AssignmentsPage })));
 
 // Lazy: the legal pages are long, rarely read, and reached from links only.
 const PrivacyPage = lazy(() => import('@/features/legal/LegalPage').then((m) => ({ default: m.PrivacyPage })));
@@ -86,10 +95,8 @@ const AccountDeletedPage = lazy(() =>
 );
 
 // Lazy: the roster is a Teacher/Academy-only surface — personal accounts never open it.
-const RosterPage = lazy(() => import('@/features/roster/RosterPage').then((m) => ({ default: m.RosterPage })));
-const StudentDetailPage = lazy(() =>
-    import('@/features/roster/StudentDetailPage').then((m) => ({ default: m.StudentDetailPage })),
-);
+const RosterPage = lazy(() => loadRosterPage().then((m) => ({ default: m.RosterPage })));
+const StudentDetailPage = lazy(() => loadStudentDetailPage().then((m) => ({ default: m.StudentDetailPage })));
 
 /**
  * The billing surface moved to /account, but Stripe returns users to /settings:
@@ -364,7 +371,14 @@ export const AppRoutes = () => {
                     </Suspense>
                 }
             />
-            <Route path="*" element={<NotFoundPage />} />
+            <Route
+                path="*"
+                element={
+                    <Suspense fallback={<PageFallback label="Loading…" />}>
+                        <NotFoundPage />
+                    </Suspense>
+                }
+            />
         </Routes>
     );
 };

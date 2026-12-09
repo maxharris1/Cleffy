@@ -31,9 +31,13 @@ const transport = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     if (url.pathname.endsWith('/documents')) {
         const ids = (params.get('id') ?? '').replace(/^in\.\(|\)$/g, '').split(',');
         return Response.json(
-            ids
-                .slice(0, MAX_ROWS)
-                .map((id) => ({ id: id.replace(/"/g, ''), title: `Title of ${id}`, content_rev: 9, thumb_rev: 9 })),
+            ids.slice(0, MAX_ROWS).map((id) => ({
+                id: id.replace(/"/g, ''),
+                title: `Title of ${id}`,
+                copy_of: `original-of-${id.replace(/"/g, '')}`,
+                content_rev: 9,
+                thumb_rev: 9,
+            })),
         );
     }
     const student = params.get('student_user_id')?.replace(/^eq\./, '');
@@ -64,6 +68,7 @@ describe('listAssignmentsForStudent', () => {
 
         expect(rows.map(({ assignment: row }) => row.id)).toEqual(['a-00000']);
         expect(rows[0]?.documentTitle).toBe('Title of doc-0');
+        expect(rows[0]?.copyOf).toBe('original-of-doc-0');
     });
 
     it('reads every page when the student alone has more assignments than one response holds', async () => {

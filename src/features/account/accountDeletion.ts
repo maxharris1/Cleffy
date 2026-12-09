@@ -1,7 +1,10 @@
+import { providerLabelOf } from '@/features/account/signInMethod';
 import { forgetStoredSessions, localStorageKeys } from '@/features/auth/authStorage';
 import { callEdgeFunction } from '@/features/billing/billingApi';
 import { getSupabase } from '@/lib/supabase';
 import { getDb } from '@/sync/db';
+
+import type { FreshOAuthProvider } from '../../../supabase/functions/_shared/deletionReauth';
 
 /**
  * Client half of self-serve account deletion. The server half — what is
@@ -78,6 +81,37 @@ export const requestAccountDeletion = async (password?: string): Promise<void> =
         typeof body.code === 'string' ? body.code : null,
         response.status,
     );
+};
+
+/**
+ * Google documents no forced password prompt, so it gets the account picker;
+ * Microsoft's `prompt=login` makes the person sign in again. Either way the
+ * round trip renews GoTrue's oauth amr timestamp, which is what delete-account checks.
+ * GoTrue reads an Azure account's email only with the `email` scope.
+ */
+const PROVIDER_SIGN_IN: Record<FreshOAuthProvider, { scopes?: string; queryParams: Record<string, string> }> = {
+    google: { queryParams: { prompt: 'select_account' } },
+    azure: { scopes: 'email', queryParams: { prompt: 'login' } },
+};
+
+/** Resolves as the browser starts leaving the page. */
+export const startDeletionReauth = async (provider: FreshOAuthProvider, email: string | undefined): Promise<void> => {
+    const { scopes, queryParams } = PROVIDER_SIGN_IN[provider];
+    const { error } = await getSupabase().auth.signInWithOAuth({
+        provider,
+        options: {
+            redirectTo: `${window.location.origin}/account?reauth=delete`,
+            ...(scopes ? { scopes } : {}),
+            queryParams: email ? { ...queryParams, login_hint: email } : queryParams,
+        },
+    });
+    if (error) {
+        throw new AccountDeletionError(
+            `We could not reach ${providerLabelOf([provider])}. Please try again.`,
+            null,
+            error.status ?? 0,
+        );
+    }
 };
 
 /**

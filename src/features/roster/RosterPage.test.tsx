@@ -60,6 +60,7 @@ const rosterAssignment = (documentId: string, documentTitle: string, studentUser
         updated_at: '2026-08-01T00:00:00Z',
     },
     documentTitle,
+    copyOf: null,
 });
 
 const deferred = <T,>() => {
@@ -188,6 +189,16 @@ describe('RosterPage', () => {
         await waitFor(() => expect(ada).toHaveTextContent(`Next due ${expected}`));
         expect(screen.getByRole('link', { name: /Bo Diddley/ })).not.toHaveTextContent('Next due');
         expect(listAssignmentsForStudents).toHaveBeenCalledOnce();
+    });
+
+    it('tells the teacher each student gets their own copy of what is assigned', async () => {
+        renderRoster();
+
+        expect(
+            await screen.findByText(
+                'Each student gets their own sign-in and their own copy of every score you assign. Open a student to see their scores and notes.',
+            ),
+        ).toBeInTheDocument();
     });
 
     it('heads the roster with its known counts, a zero still-to-set-up included', async () => {

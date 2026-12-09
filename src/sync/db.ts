@@ -380,6 +380,25 @@ export class ScribblerDb extends Dexie {
             rosterCache: 'userId',
             assignmentsCache: 'userId',
         });
+        // v11 adds two hot-path indexes:
+        // - ops `[docId+annotationId]` avoids full per-doc outbox scans on every ack
+        // - annotationSnapshots `pending` avoids full-table deserialization scans on
+        //   every viewer open, reconnect, and 30s background drain wake.
+        this.version(11).stores({
+            annotations: 'id, docId, [docId+page], [docId+seq]',
+            ops: '++opId, docId, [docId+annotationId]',
+            syncState: 'docId',
+            pdfCache: 'docId',
+            pdfMeta: 'docId',
+            annotationSnapshots: 'id, docId, &[docId+capturedOn], capturedOn, pending',
+            scoreCache: 'docId',
+            fingeringRegions: 'id, docId, createdAt',
+            entitlements: 'userId',
+            thumbnails: 'docId',
+            libraryList: 'userId',
+            rosterCache: 'userId',
+            assignmentsCache: 'userId',
+        });
     }
 }
 

@@ -43,6 +43,58 @@ export default tseslint.config(
         },
     },
     {
+        files: ['src/**/*.{ts,tsx}'],
+        ignores: ['src/**/*.test.{ts,tsx}', 'src/test/**'],
+        rules: {
+            'no-console': ['error', { allow: ['warn', 'error', 'table'] }],
+            'no-restricted-syntax': [
+                'error',
+                {
+                    selector:
+                        "CallExpression[callee.property.name='delete'][callee.object.type='CallExpression'][callee.object.callee.property.name='from'][callee.object.arguments.0.value='annotations']",
+                    message:
+                        'Never hard-delete rows from annotations; write a soft-delete tombstone (deleted_at) instead.',
+                },
+            ],
+        },
+    },
+    {
+        files: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.{ts,tsx}'],
+        rules: {
+            'no-restricted-syntax': [
+                'error',
+                {
+                    selector:
+                        "AssignmentExpression[left.type='MemberExpression'][left.object.type='Identifier'][left.object.name=/^(window|globalThis)$/]",
+                    message: 'Use vi.stubGlobal(...) instead of assigning directly to window or globalThis in tests.',
+                },
+                {
+                    selector:
+                        "AssignmentExpression[left.type='MemberExpression'][left.object.type='MemberExpression'][left.object.object.name='process'][left.object.property.name='env']",
+                    message: 'Use vi.stubEnv(...) instead of mutating process.env directly in tests.',
+                },
+                {
+                    selector:
+                        "UnaryExpression[operator='delete'][argument.type='MemberExpression'][argument.object.type='MemberExpression'][argument.object.object.name='process'][argument.object.property.name='env']",
+                    message: 'Use vi.stubEnv(...) instead of deleting from process.env directly in tests.',
+                },
+                {
+                    selector:
+                        'CallExpression:matches([callee.name=/^(describe|it|test)$/], ' +
+                        '[callee.object.name=/^(describe|it|test)$/], [callee.callee.object.name=/^(describe|it|test)$/])' +
+                        ' > ObjectExpression.arguments > Property:matches([key.name="retry"], [key.value="retry"]):not([value.value=0])',
+                    message: 'Fix the failing test instead of retrying it.',
+                },
+                {
+                    selector:
+                        "CallExpression[callee.type='MemberExpression'][callee.object.type='Identifier'][callee.object.name=/^(describe|it|test)$/][callee.property.name='skip']",
+                    message:
+                        'Never use .skip in tests; fix leaks or gate environment-specific suites with .skipIf(...).',
+                },
+            ],
+        },
+    },
+    {
         files: ['**/*.js', '**/*.mjs'],
         extends: [js.configs.recommended],
         languageOptions: {

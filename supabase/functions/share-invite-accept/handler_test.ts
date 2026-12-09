@@ -16,7 +16,7 @@ const assert = (condition: unknown, message = 'assertion failed'): void => {
 const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde';
 const DOC = '0d0c0000-0000-4000-8000-000000000001';
 const NEW_USER = '05e70000-0000-4000-8000-000000000001';
-const GATE = { country: 'US', min_age: 13 };
+const GATE = { method: 'attest_16', at: '2026-12-02T00:00:00.000Z', v: 1 };
 
 const pending: PeekResult = {
     state: 'pending',
@@ -59,6 +59,7 @@ const harness = (
     const calls: string[] = [];
     const deleted: string[] = [];
     const created: { email: string; password: string; ageGate: Record<string, unknown> }[] = [];
+    const checkedGates: Record<string, unknown>[] = [];
     const deps: ShareInviteAcceptDeps = {
         enabled: () => options.enabled ?? true,
         json,
@@ -78,8 +79,9 @@ const harness = (
             return Promise.resolve(options.consume === undefined ? { ok: true, document_id: DOC } : options.consume);
         },
         emailTaken: () => Promise.resolve(options.taken ?? false),
-        ageGateProblem: () => {
+        ageGateProblem: (gate) => {
             calls.push('age');
+            checkedGates.push(gate);
             return Promise.resolve(options.age === undefined ? null : options.age);
         },
         password: { passwordProblem, passwordProblemMessage },
@@ -94,7 +96,7 @@ const harness = (
             return Promise.resolve();
         },
     };
-    return { deps, calls, deleted, created };
+    return { deps, calls, deleted, created, checkedGates };
 };
 
 Deno.test('answers 404 when SHARE_V2_ENABLED is unset', async () => {
@@ -235,6 +237,7 @@ Deno.test('signed out, the account is created confirmed with the age gate, then 
         JSON.stringify(h.created) ===
             JSON.stringify([{ email: 'jane@example.com', password: 'Correct1horse', ageGate: GATE }]),
     );
+    assert(JSON.stringify(h.checkedGates) === JSON.stringify([GATE]));
     assert(h.calls.indexOf('create') < h.calls.indexOf(`consume:${NEW_USER}`));
     assert(h.deleted.length === 0);
 });

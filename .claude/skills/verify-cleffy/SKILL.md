@@ -19,7 +19,7 @@ From the repo root:
 npm run qa:boot
 ```
 
-It runs `scripts/qa/boot-lane.sh`. That starts Supabase on the CLI's native runtime, then the edge-functions server, then Vite. The tools it needs (Supabase CLI 3.2.0, Deno 2.7.14, Playwright's Chromium) come from `scripts/qa/cloud-setup.sh`, which the lane image already ran.
+It runs `scripts/qa/boot-lane.sh`. That starts Supabase on the CLI's native runtime, then the edge-functions server, then Vite. The tools it needs (Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0, Playwright's Chromium) come from `scripts/qa/cloud-setup.sh`, which the lane image already ran.
 
 It prints one `[boot-lane] <step>` line per step, then:
 
@@ -147,13 +147,13 @@ Stop what you started, and only that.
 
 ## Feature map
 
-[`feature-map.md`](feature-map.md) has one row for every top-level folder under `src/`, every folder under `src/features/`, and every function under `supabase/functions/`. Each row gives the user journey the area affects and the one smoke check that shows the journey still works.
+The area map in [`features/README.md`](features/README.md) has one row for every top-level folder under `src/`, every folder under `src/features/`, and every function under `supabase/functions/`. Each row names the journey file `features/<journey-id>.md` and the one smoke check that shows the journey still works.
 
 To choose what to drive for a pull request:
 
 1. List the changed paths: `git diff --name-only <base>...HEAD`.
-2. For each path under `src/` or `supabase/functions/`, take the most specific row that contains it. `src/features/library/ScoreCard.tsx` takes the `src/features/library` row. `supabase/functions/_shared/` is shared by every function, so take the row of each function the pull request names, or `supabase/functions/imslp-search` when it names none.
-3. Drive each chosen row's smoke check, plus the journey the pull request itself describes.
+2. For each path under `src/` or `supabase/functions/`, take the most specific row that contains it. `src/features/library/ScoreCard.tsx` takes the `src/features/library` row. `supabase/functions/_shared/` is shared by every function, so take the row of each function the pull request names, or `supabase/functions/imslp-search` when it names none. The chosen row names the journey file to open.
+3. Open that row's `features/<journey-id>.md` and drive the row's smoke check, plus the journey the pull request itself describes.
 4. A changed path outside both trees (docs, `scripts/`, CI) needs no drive of its own. Say so in your report.
 
 If a changed folder has no row, the map is out of date. Report that, and drive the journey the pull request describes.
