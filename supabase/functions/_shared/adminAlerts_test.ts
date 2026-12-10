@@ -106,6 +106,20 @@ Deno.test('flag ON with a recipient: a demo visit, an email sign-up and a guest 
     assert(shouldAlertEvent(upgrade, ON), 'guest upgraded to registered');
 });
 
+Deno.test('a guest upgrade alerts only on a confirmed is_anonymous true-to-false transition', () => {
+    const { previousIsAnonymous: _previous, ...noPrevious } = upgrade;
+    const { isAnonymous: _current, ...noCurrent } = upgrade;
+    assert(shouldAlertEvent(upgrade, ON), 'true to false');
+    assert(!shouldAlertEvent({ ...upgrade, isAnonymous: true }, ON), 'still anonymous');
+    assert(!shouldAlertEvent({ ...upgrade, isAnonymous: null }, ON), 'unknown current state');
+    assert(!shouldAlertEvent(noCurrent, ON), 'omitted current state');
+    assert(!shouldAlertEvent({ ...upgrade, previousIsAnonymous: false }, ON), 'was not a guest');
+    assert(!shouldAlertEvent({ ...upgrade, previousIsAnonymous: null }, ON), 'unknown prior state');
+    assert(!shouldAlertEvent(noPrevious, ON), 'omitted prior state');
+    assert(!shouldAlertEvent({ ...upgrade, previousIsAnonymous: null, isAnonymous: null }, ON), 'both unknown');
+    assert(shouldAlertEvent(signedOutDemo, ON), 'signed-out demo stays eligible');
+});
+
 Deno.test('flag OFF, a missing config or a blank recipient never alert', () => {
     for (const candidate of [signedOutDemo, signedInDemo, signup, upgrade]) {
         assert(!shouldAlertEvent(candidate, OFF), 'flag off');

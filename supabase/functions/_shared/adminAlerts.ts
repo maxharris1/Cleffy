@@ -100,7 +100,7 @@ export const shouldAlertEvent = (candidate: AdminAlertCandidate, config: AdminAl
     if (
         candidate.eventType === 'new_teacher' &&
         candidate.transition === 'guest_upgrade' &&
-        candidate.previousIsAnonymous !== true
+        (candidate.previousIsAnonymous !== true || candidate.isAnonymous !== false)
     ) {
         return false;
     }
