@@ -1885,9 +1885,10 @@ on any project).
 - `SHARE_INVITE_FROM` (optional, default `Cleffy <noreply@cleffy.io>`) and the
   existing `APP_URL` (links in invite mail) and `RESEND_API_KEY`.
 
-**Mail budget.** `share-invite` takes 10/hour and 50/day out of
-`LAUNCH_MAIL_SPLIT` (guest codes 9/60, content-report acks 6/25, support
-inbound 6/25, student account mail 5/25); the total stays 60/300.
+**Mail budget.** `share-invite` takes 7/hour and 35/day out of
+`LAUNCH_MAIL_SPLIT` (guest codes 6/45, content-report acks 6/25, support
+inbound 6/25, student account mail 5/25, admin activity alerts 6/30); the total
+stays 60/300.
 
 **Cron jobs** (scheduled by `20261113120200`, nothing to do by hand):
 
