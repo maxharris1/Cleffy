@@ -1,0 +1,205 @@
+export type AdminAlertEventType = 'demo_visit' | 'new_teacher';
+export type AdminAlertStatus = 'pending' | 'sent' | 'suppressed' | 'dropped';
+
+export type AdminAlertDelivery =
+    | { outcome: 'sent' }
+    | { outcome: 'dropped'; reason: string }
+    | { outcome: 'suppressed'; reason: string }
+    | { outcome: 'retry'; reason: string; afterMs?: number; uncertain?: true };
+
+export interface AdminAlertConfig {
+    enabled: boolean;
+    recipientEmail: string | null;
+    excludedEmails: readonly string[];
+    excludedUserIds: readonly string[];
+    hourlyCap: number;
+}
+
+interface CandidateActor {
+    userId?: string | null;
+    email?: string | null;
+    isAnonymous?: boolean | null;
+    userType?: string | null;
+}
+
+export type AdminAlertCandidate =
+    | ({ eventType: 'demo_visit' } & CandidateActor)
+    | ({
+          eventType: 'new_teacher';
+          transition: 'signup' | 'guest_upgrade';
+          previousIsAnonymous?: boolean | null;
+      } & CandidateActor);
+
+export interface AdminAlertRow {
+    id: string;
+    eventType: AdminAlertEventType;
+    occurredAt: string;
+    attempts: number;
+    claimToken: string;
+    status?: AdminAlertStatus;
+}
+
+export interface AdminAlertEmail {
+    subject: string;
+    text: string;
+}
+
+export interface AdminAlertSendResult {
+    outcome: 'sent' | 'rejected' | 'unknown';
+    reason: string;
+    retryAfterMs?: number;
+}
+
+export interface AdminAlertDrainDeps {
+    config: AdminAlertConfig | null;
+    claim: (limit: number) => Promise<AdminAlertRow[]>;
+    /** False when the lease was taken over meanwhile. */
+    settle: (row: AdminAlertRow, delivery: AdminAlertDelivery, retryAfterMs: number) => Promise<boolean>;
+    sendEmail: (
+        to: string,
+        email: AdminAlertEmail,
+        options: { idempotencyKey: string },
+    ) => Promise<AdminAlertSendResult>;
+    idempotencyKey: (outbox: string, rowId: string) => string;
+    log: (message: string) => void;
+    logError: (code: string, err: unknown) => void;
+}
+
+export interface AdminAlertDrainSummary {
+    claimed: number;
+    sent: number;
+    suppressed: number;
+    dropped: number;
+    retried: number;
+}
+
+export const ADMIN_ALERTS_OUTBOX_KEY = 'admin-alerts';
+export const ADMIN_ALERTS_LEASE = '2 minutes';
+export const ADMIN_ALERTS_BATCH = 20;
+export const ADMIN_ALERTS_MAX_ROUNDS = 5;
+
+export const retryDelayMs = (attempts: number): number =>
+    Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 6 * 60 * 60_000);
+
+export const isAlertConfigured = (
+    config: AdminAlertConfig | null,
+): config is AdminAlertConfig & { recipientEmail: string } =>
+    config?.enabled === true && Boolean(config.recipientEmail?.trim());
+
+const normalize = (value: string | null | undefined): string => value?.trim().toLowerCase() ?? '';
+
+const listed = (value: string | null | undefined, list: readonly string[]): boolean => {
+    const needle = normalize(value);
+    return needle !== '' && list.some((entry) => normalize(entry) === needle);
+};
+
+export const shouldAlertEvent = (candidate: AdminAlertCandidate, config: AdminAlertConfig | null): boolean => {
+    if (!isAlertConfigured(config)) return false;
+    if (normalize(candidate.userType) === 'student') return false;
+    if (candidate.isAnonymous === true) return false;
+    if (
+        candidate.eventType === 'new_teacher' &&
+        candidate.transition === 'guest_upgrade' &&
+        candidate.previousIsAnonymous !== true
+    ) {
+        return false;
+    }
+    return !listed(candidate.userId, config.excludedUserIds) && !listed(candidate.email, config.excludedEmails);
+};
+
+const EASTERN = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+});
+
+/** Assembled from parts: ICU versions differ on the space before AM/PM (some emit U+202F). */
+export const formatEasternTime = (occurredAtIso: string): string => {
+    const ms = Date.parse(occurredAtIso);
+    if (!Number.isFinite(ms))
+        throw new RangeError(`formatEasternTime: invalid timestamp ${JSON.stringify(occurredAtIso)}`);
+    const part = Object.fromEntries(EASTERN.formatToParts(ms).map((p) => [p.type, p.value]));
+    return `${part.month} ${part.day}, ${part.year}, ${part.hour}:${part.minute}:${part.second} ${part.dayPeriod} ET`;
+};
+
+const EVENT_LABEL: Record<AdminAlertEventType, string> = {
+    demo_visit: 'Demo try',
+    new_teacher: 'New teacher account',
+};
+
+export const renderAdminAlertEmail = (eventType: AdminAlertEventType, occurredAtIso: string): AdminAlertEmail => {
+    const label = EVENT_LABEL[eventType];
+    return { subject: label, text: `${label}\nTime: ${formatEasternTime(occurredAtIso)}` };
+};
+
+const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<AdminAlertDelivery> => {
+    const config = deps.config;
+    if (!isAlertConfigured(config)) return { outcome: 'dropped', reason: 'alerts_disabled' };
+    let email: AdminAlertEmail;
+    let idempotencyKey: string;
+    try {
+        email = renderAdminAlertEmail(row.eventType, row.occurredAt);
+        idempotencyKey = deps.idempotencyKey(ADMIN_ALERTS_OUTBOX_KEY, row.id);
+    } catch (err) {
+        return { outcome: 'retry', reason: message(err) };
+    }
+    let result: AdminAlertSendResult;
+    try {
+        result = await deps.sendEmail(config.recipientEmail.trim(), email, { idempotencyKey });
+    } catch (err) {
+        return { outcome: 'retry', reason: message(err), uncertain: true };
+    }
+    if (result.outcome === 'sent') return { outcome: 'sent' };
+    if (result.outcome === 'rejected') {
+        return {
+            outcome: 'retry',
+            reason: result.reason,
+            afterMs: Math.max(60_000, result.retryAfterMs ?? retryDelayMs(row.attempts)),
+        };
+    }
+    return { outcome: 'retry', reason: result.reason, uncertain: true };
+};
+
+/** Sends what is due. Never throws: a row it could not settle is retaken when its lease runs out. */
+export const drainAdminAlerts = async (deps: AdminAlertDrainDeps): Promise<AdminAlertDrainSummary> => {
+    const summary: AdminAlertDrainSummary = { claimed: 0, sent: 0, suppressed: 0, dropped: 0, retried: 0 };
+    for (let round = 0; round < ADMIN_ALERTS_MAX_ROUNDS; round += 1) {
+        let rows: AdminAlertRow[];
+        try {
+            rows = await deps.claim(ADMIN_ALERTS_BATCH);
+        } catch (err) {
+            deps.logError('admin_alerts_claim_failed', err);
+            return summary;
+        }
+        summary.claimed += rows.length;
+        for (const row of rows) {
+            const delivery = await deliver(row, deps);
+            let retryAfterMs = 0;
+            if (delivery.outcome === 'retry') {
+                summary.retried += 1;
+                retryAfterMs = delivery.afterMs ?? retryDelayMs(row.attempts);
+                deps.log(
+                    `admin alert ${row.eventType} ${row.id}: attempt ${row.attempts} ${delivery.uncertain ? 'outcome unknown' : 'not sent'} (${delivery.reason})`,
+                );
+            } else {
+                summary[delivery.outcome] += 1;
+            }
+            try {
+                if (!(await deps.settle(row, delivery, retryAfterMs))) {
+                    deps.log(`admin alert ${row.eventType} ${row.id}: lease taken over before it was settled`);
+                }
+            } catch (err) {
+                deps.logError('admin_alerts_settle_failed', err);
+            }
+        }
+        if (rows.length < ADMIN_ALERTS_BATCH) break;
+    }
+    return summary;
+};
