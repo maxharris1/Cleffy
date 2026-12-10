@@ -1,0 +1,253 @@
+\set ON_ERROR_STOP on
+\o /dev/null
+begin;
+
+create temp table t_results (name text, ok boolean, detail text);
+grant all on t_results to service_role;
+
+create temp table t_pokes (at timestamptz not null default clock_timestamp());
+grant all on t_pokes to service_role;
+
+create temp table t_queue_mark (label text primary key, max_id bigint not null);
+grant all on t_queue_mark to service_role;
+
+create function pg_temp.chk(p_name text, p_sql text) returns void language plpgsql as $f$
+declare v boolean;
+begin
+    execute p_sql into v;
+    insert into t_results values (p_name, coalesce(v, false), null);
+exception when others then
+    insert into t_results values (p_name, false, sqlstate || ' ' || sqlerrm);
+end $f$;
+
+create function pg_temp.runs(p_name text, p_sql text) returns void language plpgsql as $f$
+begin
+    execute p_sql;
+    insert into t_results values (p_name, true, null);
+exception when others then
+    insert into t_results values (p_name, false, sqlstate || ' ' || sqlerrm);
+end $f$;
+
+create function pg_temp.as_service() returns void language plpgsql as $f$
+begin
+    perform set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+    perform set_config('role', 'service_role', true);
+end $f$;
+
+grant execute on all functions in schema pg_temp to service_role;
+
+delete from public.admin_activity_alerts;
+delete from vault.secrets where name in ('admin_alerts_url', 'admin_alerts_secret');
+
+select pg_temp.chk('01 both functions are SECURITY DEFINER with search_path pinned empty', $q$
+    select count(*) = 2
+       and bool_and(p.prosecdef and p.proconfig @> array['search_path=""'])
+    from pg_proc p
+    where p.oid in (
+        'public.poke_admin_alerts_worker()'::regprocedure,
+        'public.admin_activity_alerts_tick()'::regprocedure
+    )$q$);
+
+select pg_temp.chk('02 both functions are executable by service_role only with no PUBLIC proacl entry', $q$
+    select count(*) = 2
+       and bool_and(
+           has_function_privilege('service_role', p.oid, 'execute')
+           and not has_function_privilege('public', p.oid, 'execute')
+           and not has_function_privilege('anon', p.oid, 'execute')
+           and not has_function_privilege('authenticated', p.oid, 'execute')
+           and p.proacl is not null
+           and not exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0)
+           and not exists (select 1 from unnest(p.proacl::text[]) e where e like '=X/%')
+       )
+    from pg_proc p
+    where p.oid in (
+        'public.poke_admin_alerts_worker()'::regprocedure,
+        'public.admin_activity_alerts_tick()'::regprocedure
+    )$q$);
+
+select pg_temp.chk('03 cron.job schedules admin-activity-alerts every 5 minutes calling admin_activity_alerts_tick', $q$
+    select count(*) = 1
+       and bool_and(
+           schedule = '*/5 * * * *'
+           and command like '%admin_activity_alerts_tick%'
+       )
+    from cron.job
+    where jobname = 'admin-activity-alerts'$q$);
+
+insert into t_queue_mark (label, max_id)
+select 'before_absent', coalesce(max(id), 0) from net.http_request_queue;
+
+insert into public.admin_activity_alerts (event_type, source_key, occurred_at, next_attempt_at)
+values ('demo_visit', 'absent:due', now() - interval '1 minute', now() - interval '1 minute');
+
+select pg_temp.as_service();
+select pg_temp.runs('10 poke returns without raising when Vault secrets are absent', $q$
+    select public.poke_admin_alerts_worker()$q$);
+select pg_temp.runs('11 tick with due row returns without raising when Vault secrets are absent', $q$
+    select public.admin_activity_alerts_tick()$q$);
+reset role;
+
+select pg_temp.chk('12 no net.http_request_queue row is queued when Vault secrets are absent', $q$
+    select not exists (
+        select 1
+        from net.http_request_queue
+        where id > (select max_id from t_queue_mark where label = 'before_absent')
+    )$q$);
+
+insert into t_queue_mark (label, max_id)
+select 'before_poke', coalesce(max(id), 0) from net.http_request_queue;
+
+select vault.create_secret('http://127.0.0.1:9/admin-alerts/', 'admin_alerts_url', 'proof');
+select vault.create_secret('s3cret', 'admin_alerts_secret', 'proof');
+
+select pg_temp.as_service();
+select pg_temp.runs('20 poke queues HTTP POST when Vault secrets are present', $q$
+    select public.poke_admin_alerts_worker()$q$);
+reset role;
+
+select pg_temp.chk('21 exactly one net.http_request_queue row has trimmed URL, POST method, and secret header', $q$
+    select count(*) = 1
+       and bool_and(
+           url = 'http://127.0.0.1:9/admin-alerts'
+           and method = 'POST'
+           and headers ->> 'x-admin-alerts-secret' = 's3cret'
+           and coalesce(headers ->> 'Content-Type', headers ->> 'content-type') = 'application/json'
+           and timeout_milliseconds = 5000
+       )
+    from net.http_request_queue
+    where id > (select max_id from t_queue_mark where label = 'before_poke')$q$);
+
+create or replace function public.poke_admin_alerts_worker ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    insert into pg_temp.t_pokes default values;
+end;
+$$;
+
+delete from public.admin_activity_alerts;
+truncate t_pokes;
+
+select pg_temp.as_service();
+select public.admin_activity_alerts_tick();
+reset role;
+select pg_temp.chk('30a tick with no rows does not call poke', $q$
+    select count(*) = 0 from t_pokes$q$);
+
+insert into public.admin_activity_alerts (event_type, source_key, occurred_at, next_attempt_at)
+values ('demo_visit', 'tick:future', now(), now() + interval '10 minutes');
+select pg_temp.as_service();
+select public.admin_activity_alerts_tick();
+reset role;
+select pg_temp.chk('30b tick with only future next_attempt_at does not call poke', $q$
+    select count(*) = 0 from t_pokes$q$);
+
+insert into public.admin_activity_alerts (event_type, source_key, occurred_at, next_attempt_at, claim_token, claimed_until)
+values ('demo_visit', 'tick:leased', now() - interval '2 minutes', now() - interval '1 minute', gen_random_uuid(), now() + interval '2 minutes');
+select pg_temp.as_service();
+select public.admin_activity_alerts_tick();
+reset role;
+select pg_temp.chk('30c tick with only actively leased pending row does not call poke', $q$
+    select count(*) = 0 from t_pokes$q$);
+
+insert into public.admin_activity_alerts (event_type, source_key, occurred_at, next_attempt_at)
+values ('new_teacher', 'tick:due', now() - interval '2 minutes', now() - interval '1 minute');
+select pg_temp.as_service();
+select public.admin_activity_alerts_tick();
+reset role;
+select pg_temp.chk('30d tick with due pending row calls poke exactly once', $q$
+    select count(*) = 1 from t_pokes$q$);
+
+delete from public.admin_activity_alerts where source_key = 'tick:due';
+truncate t_pokes;
+update public.admin_activity_alerts
+set claimed_until = now()
+where source_key = 'tick:leased';
+select pg_temp.as_service();
+select public.admin_activity_alerts_tick();
+reset role;
+select pg_temp.chk('30e tick with expired lease pending row calls poke exactly once', $q$
+    select count(*) = 1 from t_pokes$q$);
+
+delete from public.admin_activity_alerts;
+truncate t_pokes;
+
+insert into public.admin_activity_alerts (event_type, source_key, occurred_at, status, next_attempt_at, created_at, sent_at)
+values
+    ('demo_visit',  'purge:sent_old',       now() - interval '31 days', 'sent',       now() - interval '31 days', now() - interval '31 days', now() - interval '31 days'),
+    ('demo_visit',  'purge:suppressed_old', now() - interval '31 days', 'suppressed', now() - interval '31 days', now() - interval '31 days', null),
+    ('new_teacher', 'purge:dropped_old',    now() - interval '31 days', 'dropped',    now() - interval '31 days', now() - interval '31 days', null),
+    ('demo_visit',  'purge:sent_new',       now() - interval '40 days', 'sent',       now() - interval '40 days', now() - interval '40 days', now() - interval '29 days'),
+    ('demo_visit',  'purge:suppressed_new', now() - interval '29 days', 'suppressed', now() - interval '29 days', now() - interval '29 days', null),
+    ('new_teacher', 'purge:dropped_new',    now() - interval '29 days', 'dropped',    now() - interval '29 days', now() - interval '29 days', null),
+    ('new_teacher', 'purge:pending_old',    now() - interval '40 days', 'pending',    now() + interval '10 minutes', now() - interval '40 days', null);
+
+select pg_temp.as_service();
+select public.admin_activity_alerts_tick();
+reset role;
+
+select pg_temp.chk('40 tick deletes sent/suppressed/dropped older than 30 days and keeps newer and pending rows', $q$
+    select (select count(*) from public.admin_activity_alerts) = 4
+       and not exists (
+           select 1 from public.admin_activity_alerts
+           where source_key in ('purge:sent_old', 'purge:suppressed_old', 'purge:dropped_old')
+       )
+       and (
+           select count(*) from public.admin_activity_alerts
+           where source_key in ('purge:sent_new', 'purge:suppressed_new', 'purge:dropped_new', 'purge:pending_old')
+       ) = 4
+       and (select count(*) from t_pokes) = 0$q$);
+
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20261210130000_admin_activity_alerts_poke.sql
+reset client_min_messages;
+
+select pg_temp.chk('50 rerun preserves SECURITY DEFINER, empty search_path, grants, and single cron job', $q$
+    select (
+        select count(*) = 2
+           and bool_and(
+               p.prosecdef
+               and p.proconfig @> array['search_path=""']
+               and has_function_privilege('service_role', p.oid, 'execute')
+               and not has_function_privilege('public', p.oid, 'execute')
+               and not has_function_privilege('anon', p.oid, 'execute')
+               and not has_function_privilege('authenticated', p.oid, 'execute')
+               and p.proacl is not null
+               and not exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0)
+               and not exists (select 1 from unnest(p.proacl::text[]) e where e like '=X/%')
+           )
+        from pg_proc p
+        where p.oid in (
+            'public.poke_admin_alerts_worker()'::regprocedure,
+            'public.admin_activity_alerts_tick()'::regprocedure
+        )
+    ) and (
+        select count(*) = 1
+           and bool_and(
+               schedule = '*/5 * * * *'
+               and command like '%admin_activity_alerts_tick%'
+           )
+        from cron.job
+        where jobname = 'admin-activity-alerts'
+    )$q$);
+
+insert into t_queue_mark (label, max_id)
+select 'after_rerun', coalesce(max(id), 0) from net.http_request_queue;
+
+select pg_temp.as_service();
+select public.poke_admin_alerts_worker();
+reset role;
+
+select pg_temp.chk('51 rerun restores real poke function', $q$
+    select count(*) = 1
+       and bool_and(url = 'http://127.0.0.1:9/admin-alerts' and method = 'POST')
+    from net.http_request_queue
+    where id > (select max_id from t_queue_mark where label = 'after_rerun')$q$);
+
+\o
+select name, ok, coalesce(detail, '') from t_results order by name;
+select count(*) filter (where not ok) as failures, count(*) as total from t_results;
+rollback;

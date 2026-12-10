@@ -193,6 +193,8 @@ describe('imslp-sync — the cron job the push has to pause', () => {
         // is the policy, and the PR lists the counts to check beforehand.
         const retention = ['20261021120300_retention_jobs.sql'];
         expect(Object.fromEntries([...touched].sort())).toEqual({
+            // Safe across a push (#547): calls only functions this migration defines, purges settled rows >30d, and skips HTTP without Vault secrets.
+            'admin-activity-alerts': ['20261210130000_admin_activity_alerts_poke.sql'],
             'billing-mail-outbox': ['20261020160200_billing_mail_outbox.sql'],
             // Safe to leave running across a push: it calls a function its own
             // migration defines, and only pokes content-notices while notices are due.
