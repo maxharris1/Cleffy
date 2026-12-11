@@ -118,15 +118,14 @@ export const RosterPage = () => {
     const [invitedEmail, setInvitedEmail] = useState<string | null>(null);
     const rosterGen = useRef(0);
 
-    /** The newest counts known, confirmed or cached, for every snapshot this page writes. */
-    const countsRef = useRef<Array<[string, number]> | null>(null);
+    const newestCountsRef = useRef<Array<[string, number]> | null>(null);
 
     useEffect(() => {
         let mounted = true;
         const gen = rosterGen.current;
         let rosterResolved = false;
         let assignmentsApplied = false;
-        countsRef.current = null;
+        newestCountsRef.current = null;
         const rosterRead = listRoster();
         rosterRead.then(
             () => {
@@ -141,10 +140,10 @@ export const RosterPage = () => {
                     return;
                 }
                 assignmentsApplied = true;
-                countsRef.current = countsOf(grouped);
+                newestCountsRef.current = countsOf(grouped);
                 setAssignments(grouped);
                 setCachedCounts(null);
-                void persistAssignmentCounts(userId, countsRef.current);
+                void persistAssignmentCounts(userId, newestCountsRef.current);
             },
             () => {
                 if (mounted) {
@@ -158,7 +157,7 @@ export const RosterPage = () => {
                 .catch(() => undefined);
             await Promise.resolve();
             if (mounted && cached) {
-                countsRef.current ??= cached.assignmentCounts;
+                newestCountsRef.current ??= cached.assignmentCounts;
             }
             if (mounted && !rosterResolved && gen === rosterGen.current && cached && cached.students.length > 0) {
                 setStudents(cached.students);
@@ -174,7 +173,7 @@ export const RosterPage = () => {
                 }
                 setStudents(roster);
                 setLoadError(null);
-                void persistRosterSnapshot(userId, roster, countsRef.current ?? []);
+                void persistRosterSnapshot(userId, roster, newestCountsRef.current ?? []);
             } catch (err) {
                 if (!mounted || gen !== rosterGen.current) {
                     return;
@@ -209,7 +208,7 @@ export const RosterPage = () => {
         setStudents(roster);
         setLoadError(null);
         setActionError(null);
-        void persistRosterSnapshot(userId, roster, countsRef.current ?? []);
+        void persistRosterSnapshot(userId, roster, newestCountsRef.current ?? []);
     };
 
     /**

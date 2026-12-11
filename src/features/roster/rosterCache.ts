@@ -82,7 +82,6 @@ export const persistAssignmentChange = async (
         );
     });
 
-/** Keeps each student's revision while their count is unchanged and renews it when it changed. */
 const revisedRevs = (prior: CachedRoster | undefined, assignmentCounts: Array<[string, number]>): AssignmentRevs => {
     const priorCounts = prior?.assignmentCounts ?? [];
     const priorRevs = prior?.assignmentRevs ?? [];
@@ -98,7 +97,7 @@ const revisedRevs = (prior: CachedRoster | undefined, assignmentCounts: Array<[s
     return assignmentRevs;
 };
 
-/** Writes confirmed counts into an existing snapshot, keeping its roster. */
+/** Writes counts into the existing snapshot; does nothing when there is none. */
 export const persistAssignmentCounts = async (
     userId: string,
     assignmentCounts: Array<[string, number]>,
