@@ -67,7 +67,12 @@ const quartet = (id: string, names: string[]): ScoreCopy => ({
     members: names.map((name, i) => ({ studentUserId: `u-${id}-${i}`, rosterId: `r-${id}-${i}`, name })),
 });
 // Same first names and last initials, so the open group's label is its members' full names.
-const groupA = quartet('c-a', ['Alexandra Montgomery', 'Benjamin Thompson', 'Christopher Williams', 'Isabella Rodriguez']);
+const groupA = quartet('c-a', [
+    'Alexandra Montgomery',
+    'Benjamin Thompson',
+    'Christopher Williams',
+    'Isabella Rodriguez',
+]);
 const groupB = quartet('c-b', ['Alexandra Mitchell', 'Benjamin Taylor', 'Christopher Wilson', 'Isabella Robinson']);
 
 const HEADER = renderToStaticMarkup(
@@ -195,6 +200,7 @@ describe.skipIf(!CHROMIUM)('Copy pill on a phone', () => {
                     const right = (el: Element) => el.getBoundingClientRect().right;
                     return {
                         viewport: window.innerWidth,
+                        title: document.querySelector('button[aria-expanded]')!.getBoundingClientRect().width,
                         scrollWidth: document.documentElement.scrollWidth,
                         label: pill.getAttribute('aria-label'),
                         pill: right(pill),
@@ -207,6 +213,7 @@ describe.skipIf(!CHROMIUM)('Copy pill on a phone', () => {
                 expect(layout.pill).toBeLessThanOrEqual(layout.viewport);
                 expect(layout.chevron).toBeLessThanOrEqual(layout.pill);
                 expect(layout.share).toBeLessThanOrEqual(layout.viewport);
+                expect(layout.title).toBeGreaterThan(0);
             } finally {
                 await page.close();
             }
