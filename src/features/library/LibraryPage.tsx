@@ -67,7 +67,7 @@ import {
     renameLibraryTag,
     setDocumentTag,
 } from '@/features/library/tagsService';
-import { fetchCopyIndex, firstNameOf, type CopyIndex, type ScoreCopy } from '@/features/roster/copyIndex';
+import { fetchCopyIndex, firstNameOf, withoutCopy, type CopyIndex, type ScoreCopy } from '@/features/roster/copyIndex';
 import { listRoster } from '@/features/roster/rosterService';
 import type { DocumentRow, LibraryTagRow, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
@@ -1093,10 +1093,19 @@ export const LibraryPage = () => {
         }
     };
 
-    const dropCopyRow = (docId: string) =>
+    /** Drop a score from the copy rows and the copy index, so a failed index reload cannot bring it back. */
+    const dropCopy = (docId: string) => {
         setCopyRows((prev) =>
             prev && 'documents' in prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== docId) } : prev,
         );
+        setCopyBook((prev) => {
+            if (prev?.status !== 'ready') {
+                return prev;
+            }
+            const index = withoutCopy(prev.index, docId);
+            return index === prev.index ? prev : { ...prev, index };
+        });
+    };
 
     const confirmDelete = async () => {
         if (!deleteTarget) {
@@ -1107,7 +1116,7 @@ export const LibraryPage = () => {
         try {
             await deleteDocument(target);
             setDocuments((docs) => docs?.filter((d) => d.id !== target.id) ?? docs);
-            dropCopyRow(target.id);
+            dropCopy(target.id);
             if (target.copy_kind) {
                 forgetCopyBook();
             }
@@ -1136,7 +1145,7 @@ export const LibraryPage = () => {
     /** Drop a score from every piece of list state, after it left the library. */
     const forgetLocally = (docId: string) => {
         setDocuments((docs) => docs?.filter((d) => d.id !== docId) ?? docs);
-        dropCopyRow(docId);
+        dropCopy(docId);
         // Server search / A-Z / filter results too, or the score lingers there.
         setRemote((prev) => (prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== docId) } : prev));
         setFavorites((prev) => {

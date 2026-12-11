@@ -7,6 +7,7 @@ import {
     copiesOfScore,
     copyMenuDetail,
     fetchCopyIndex,
+    withoutCopy,
     type CopyMember,
     type ScoreCopy,
 } from '@/features/roster/copyIndex';
@@ -100,6 +101,35 @@ describe('buildCopyIndex', () => {
         );
 
         expect(index.byOriginal.get('o1')?.map(({ id }) => id)).toEqual(['c1', 'c2']);
+    });
+});
+
+describe('withoutCopy', () => {
+    const index = buildCopyIndex(
+        [...assigned('c1', 'u-leo'), ...assigned('c2', 'u-leo', 'u-ana')],
+        [copyRow('c1', 'student', 'o1'), copyRow('c2', 'group', 'o1')],
+        roster,
+    );
+
+    it('drops the copy from every lookup and keeps its siblings', () => {
+        const pruned = withoutCopy(index, 'c1');
+
+        expect(pruned.byCopy.has('c1')).toBe(false);
+        expect(pruned.byOriginal.get('o1')?.map(({ id }) => id)).toEqual(['c2']);
+        expect(pruned.byStudent.get('r-leo')?.map(({ id }) => id)).toEqual(['c2']);
+        expect(pruned.byStudent.get('r-ana')?.map(({ id }) => id)).toEqual(['c2']);
+        expect(index.byCopy.has('c1')).toBe(true);
+    });
+
+    it('removes a key left with no copies', () => {
+        const pruned = withoutCopy(withoutCopy(index, 'c1'), 'c2');
+
+        expect(pruned.byOriginal.has('o1')).toBe(false);
+        expect(pruned.byStudent.has('r-leo')).toBe(false);
+    });
+
+    it('returns the same index for a score that is not a copy', () => {
+        expect(withoutCopy(index, 'o1')).toBe(index);
     });
 });
 

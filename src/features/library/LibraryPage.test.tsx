@@ -2151,6 +2151,33 @@ describe('LibraryPage student copies', () => {
         expect(screen.queryByText('Copy lookup failed.')).not.toBeInTheDocument();
     });
 
+    it('leaves no link to a deleted copy in My scores when the copy index reload after the delete fails', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        const user = userEvent.setup();
+        deleteDocument.mockResolvedValue(undefined);
+        renderLibrary('/library?copies=s-leo');
+        let tile: HTMLElement = await screen.findByRole('link', { name: /Gymnopédie/ });
+        while (within(tile).queryAllByRole('button', { name: 'Score actions' }).length === 0) {
+            tile = tile.parentElement!;
+        }
+        const failReload = holdNextCopyIndex();
+        await user.click(within(tile).getByRole('button', { name: 'Score actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+        const dialog = await screen.findByRole('alertdialog');
+        await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(2));
+        await act(async () => failReload());
+        expect(screen.queryByRole('link', { name: /Gymnopédie/ })).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'My scores' }));
+        const groupCopy = await screen.findByRole('link', {
+            name: '1 student copy of Prelude and Fugue (Bach, Johann Sebastian)',
+        });
+        expect(groupCopy).toHaveAttribute('href', '/doc/c-group');
+        expect(document.querySelector('a[href="/doc/c-leo-1"]')).not.toBeInTheDocument();
+    });
+
     it('keeps tile copy rows while the copy index reloads after an assign, and when that reload fails', async () => {
         window.localStorage.setItem('cleffy:library-view', 'grid');
         const user = userEvent.setup();
