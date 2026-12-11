@@ -117,8 +117,8 @@ const viewerTrigger = (open: ScoreCopy | null, groupNames: GroupNames): CopyTrig
     const label = !open ? ORIGINAL_LABEL : open.kind === 'group' ? groupNames.get(open.id)!.label : copyLabel(open);
     return {
         label: `Whose copy: ${label}. Switch copy`,
-        triggerClassName: `ml-1 inline-flex min-h-11 flex-none items-center justify-center gap-0.5 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 max-sm:w-11 sm:ml-3 sm:min-w-0 sm:flex-initial sm:gap-2 sm:pr-3 ${
-            open ? 'sm:pl-2' : 'sm:pl-3'
+        triggerClassName: `ml-1 inline-flex min-h-11 flex-none items-center justify-center gap-0.5 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 max-sm:w-11 sm:ml-3 sm:flex-initial sm:gap-2 sm:pr-3 ${
+            open ? 'sm:min-w-20 sm:pl-2' : 'sm:min-w-13 sm:pl-3'
         }`,
         triggerContent: (
             <>
