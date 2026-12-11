@@ -117,14 +117,14 @@ const viewerTrigger = (open: ScoreCopy | null, groupNames: GroupNames): CopyTrig
     const label = !open ? ORIGINAL_LABEL : open.kind === 'group' ? groupNames.get(open.id)!.label : copyLabel(open);
     return {
         label: `Whose copy: ${label}. Switch copy`,
-        triggerClassName: `ml-1 inline-flex min-h-11 flex-none items-center justify-center gap-0.5 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 max-sm:w-11 sm:ml-3 sm:gap-2 sm:pr-3 ${
+        triggerClassName: `ml-1 inline-flex min-h-11 flex-none items-center justify-center gap-0.5 rounded-full border-[1.5px] border-paper/34 bg-paper/8 text-sm font-semibold text-paper hover:bg-paper/14 max-sm:w-11 sm:ml-3 sm:min-w-0 sm:flex-initial sm:gap-2 sm:pr-3 ${
             open ? 'sm:pl-2' : 'sm:pl-3'
         }`,
         triggerContent: (
             <>
                 {open ? <PillAvatar copy={open} /> : <FileTextIcon size={20} className="sm:hidden" />}
-                <span className="hidden whitespace-nowrap sm:inline">{label}</span>
-                <ChevronDownIcon size={16} className="max-sm:size-3.5" />
+                <span className="hidden min-w-0 max-w-60 truncate sm:block">{label}</span>
+                <ChevronDownIcon size={16} className="shrink-0 max-sm:size-3.5" />
             </>
         ),
     };

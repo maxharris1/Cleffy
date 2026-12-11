@@ -68,7 +68,7 @@ describe('CopySwitcherMenu', () => {
     ])('keeps the %s trigger named while hiding its label below sm', (current, label) => {
         renderMenu(current);
         const trigger = screen.getByRole('button', { name: `Whose copy: ${label}. Switch copy` });
-        expect(within(trigger).getByText(label)).toHaveClass('hidden', 'sm:inline');
+        expect(within(trigger).getByText(label)).toHaveClass('hidden', 'sm:block');
     });
 
     it('lists the original, then student and group copies, ticking the open one', async () => {

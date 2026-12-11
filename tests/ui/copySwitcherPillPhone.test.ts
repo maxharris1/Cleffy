@@ -11,6 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ScoreCopy } from '@/features/roster/copyIndex';
 import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
+import { ViewerHeader } from '@/features/viewer/ViewerHeader';
+import { Button } from '@/ui/Button';
 
 /**
  * The viewer's closed copy pill, laid out with the app's Tailwind CSS in a
@@ -57,6 +59,35 @@ const pillMarkup = (current: ScoreCopy) =>
     );
 
 const PILLS = { student: pillMarkup(leo), group: pillMarkup(group) };
+
+const quartet = (id: string, names: string[]): ScoreCopy => ({
+    id,
+    originalId: 'orig',
+    kind: 'group',
+    members: names.map((name, i) => ({ studentUserId: `u-${id}-${i}`, rosterId: `r-${id}-${i}`, name })),
+});
+// Same first names and last initials, so the open group's label is its members' full names.
+const groupA = quartet('c-a', ['Alexandra Montgomery', 'Benjamin Thompson', 'Christopher Williams', 'Isabella Rodriguez']);
+const groupB = quartet('c-b', ['Alexandra Mitchell', 'Benjamin Taylor', 'Christopher Wilson', 'Isabella Robinson']);
+
+const HEADER = renderToStaticMarkup(
+    createElement(
+        MemoryRouter,
+        null,
+        createElement(ViewerHeader, {
+            backTo: '/library',
+            backLabel: 'Back to library',
+            title: 'Chopin — Nocturne',
+            copy: createElement(CopySwitcherMenu, {
+                title: 'Chopin — Nocturne',
+                current: groupA.id,
+                originalId: 'orig',
+                copies: [groupA, groupB],
+            }),
+            primary: createElement(Button, { variant: 'inkPrimary', size: 'sm' }, 'Share'),
+        }),
+    ),
+);
 const MOBILE_AVATAR = ' max-sm:size-5 max-sm:text-[9px] max-sm:shadow-[0_0_0_1px_#1c1917]';
 
 describe.skipIf(!CHROMIUM)('Copy pill on a phone', () => {
@@ -71,7 +102,7 @@ describe.skipIf(!CHROMIUM)('Copy pill on a phone', () => {
             onDependency: () => {},
         });
         const candidates = new Scanner({ sources: [] }).scanFiles(
-            Object.values(PILLS).map((content) => ({ content, extension: 'html' })),
+            [...Object.values(PILLS), HEADER].map((content) => ({ content, extension: 'html' })),
         );
         css = compiler.build(candidates);
     }, 60_000);
@@ -149,6 +180,36 @@ describe.skipIf(!CHROMIUM)('Copy pill on a phone', () => {
             const layout = await measure(markup, 1024);
             expect(layout.pill.width).toBeGreaterThan(44);
             expect(inkInsideBorder(layout)).toBe(true);
+        },
+        30_000,
+    );
+
+    it.each([640, 768, 1024, 1440])(
+        'keeps a long group name’s pill, chevron and Share on screen in the viewer header at %ipx',
+        async (width) => {
+            const page = await browser.newPage({ viewport: { width, height: 900 } });
+            try {
+                await page.setContent(`<style>${css}</style>${HEADER}`);
+                const layout = await page.evaluate(() => {
+                    const pill = document.querySelector<HTMLElement>('button[aria-label^="Whose copy"]')!;
+                    const right = (el: Element) => el.getBoundingClientRect().right;
+                    return {
+                        viewport: window.innerWidth,
+                        scrollWidth: document.documentElement.scrollWidth,
+                        label: pill.getAttribute('aria-label'),
+                        pill: right(pill),
+                        chevron: right(pill.querySelector('svg:last-child')!),
+                        share: right([...document.querySelectorAll('button')].find((b) => b.textContent === 'Share')!),
+                    };
+                });
+                expect(layout.label).toContain('Alexandra Montgomery');
+                expect(layout.scrollWidth).toBeLessThanOrEqual(layout.viewport);
+                expect(layout.pill).toBeLessThanOrEqual(layout.viewport);
+                expect(layout.chevron).toBeLessThanOrEqual(layout.pill);
+                expect(layout.share).toBeLessThanOrEqual(layout.viewport);
+            } finally {
+                await page.close();
+            }
         },
         30_000,
     );
