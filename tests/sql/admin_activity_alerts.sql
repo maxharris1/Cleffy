@@ -247,6 +247,130 @@ select pg_temp.chk('51 rerun restores real poke function', $q$
     from net.http_request_queue
     where id > (select max_id from t_queue_mark where label = 'after_rerun')$q$);
 
+create or replace function public.poke_admin_alerts_worker ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    insert into pg_temp.t_pokes default values;
+end;
+$$;
+
+delete from public.admin_activity_alerts;
+truncate t_pokes;
+
+delete from public.admin_alert_config;
+insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid());
+select pg_temp.chk('60 config row absent: demo_visit queues nothing', $q$
+    select (select count(*) from public.admin_activity_alerts) = 0
+       and (select count(*) from t_pokes) = 0$q$);
+
+insert into public.admin_alert_config (enabled, recipient_email) values (false, 'ops@example.invalid');
+insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid());
+select pg_temp.chk('61 enabled = false: demo_visit queues nothing', $q$
+    select (select count(*) from public.admin_activity_alerts) = 0
+       and (select count(*) from t_pokes) = 0$q$);
+
+update public.admin_alert_config set enabled = true, recipient_email = '  ';
+insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid());
+select pg_temp.chk('62 blank recipient: demo_visit queues nothing', $q$
+    select (select count(*) from public.admin_activity_alerts) = 0
+       and (select count(*) from t_pokes) = 0$q$);
+
+update public.admin_alert_config set recipient_email = 'ops@example.invalid';
+create temp table t_demo_visit (id bigint not null);
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_demo_visit select id from ins;
+select pg_temp.chk('63 enabled config with recipient: signed-out demo_visit queues exactly one pending row and one poke', $q$
+    select (
+        select count(*) = 1
+           and bool_and(
+               a.event_type = 'demo_visit'
+               and a.source_key = 'demo_visit:' || (select id from t_demo_visit)
+               and a.status = 'pending'
+           )
+        from public.admin_activity_alerts a
+    ) and (select count(*) = 1 from t_pokes)$q$);
+
+select pg_temp.chk('70 both new functions are SECURITY DEFINER with search_path pinned empty', $q$
+    select count(*) = 2
+       and bool_and(p.prosecdef and p.proconfig @> array['search_path=""'])
+    from pg_proc p
+    where p.oid in (
+        'public.enqueue_admin_activity_alert(text,text,timestamptz,uuid)'::regprocedure,
+        'public.admin_alert_on_web_event()'::regprocedure
+    )$q$);
+
+select pg_temp.chk('71 public, anon, authenticated and service_role cannot execute either new function', $q$
+    select count(*) = 2
+       and bool_and(
+           not has_function_privilege('public', p.oid, 'execute')
+           and not has_function_privilege('anon', p.oid, 'execute')
+           and not has_function_privilege('authenticated', p.oid, 'execute')
+           and not has_function_privilege('service_role', p.oid, 'execute')
+           and p.proacl is not null
+           and not exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0)
+       )
+    from pg_proc p
+    where p.oid in (
+        'public.enqueue_admin_activity_alert(text,text,timestamptz,uuid)'::regprocedure,
+        'public.admin_alert_on_web_event()'::regprocedure
+    )$q$);
+
+select pg_temp.chk('72 exactly one AFTER INSERT ROW trigger admin_alert_on_web_event on public.web_events', $q$
+    select count(*) = 1
+       and bool_and(
+           t.tgtype = 5
+           and t.tgfoid = 'public.admin_alert_on_web_event()'::regprocedure
+           and t.tgenabled = 'O'
+           and pg_get_triggerdef(t.oid) like '%demo_visit%'
+       )
+    from pg_trigger t
+    where t.tgrelid = 'public.web_events'::regclass
+      and not t.tgisinternal
+      and t.tgname = 'admin_alert_on_web_event'$q$);
+
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20261211130000_admin_activity_alerts_web_events.sql
+reset client_min_messages;
+
+select pg_temp.chk('73 rerun keeps SECURITY DEFINER, empty search_path, no execute grants, and exactly one trigger', $q$
+    select (
+        select count(*) = 2
+           and bool_and(
+               p.prosecdef
+               and p.proconfig @> array['search_path=""']
+               and not has_function_privilege('public', p.oid, 'execute')
+               and not has_function_privilege('anon', p.oid, 'execute')
+               and not has_function_privilege('authenticated', p.oid, 'execute')
+               and not has_function_privilege('service_role', p.oid, 'execute')
+               and p.proacl is not null
+               and not exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0)
+           )
+        from pg_proc p
+        where p.oid in (
+            'public.enqueue_admin_activity_alert(text,text,timestamptz,uuid)'::regprocedure,
+            'public.admin_alert_on_web_event()'::regprocedure
+        )
+    ) and (
+        select count(*) = 1
+           and bool_and(
+               t.tgtype = 5
+               and t.tgfoid = 'public.admin_alert_on_web_event()'::regprocedure
+               and t.tgenabled = 'O'
+               and pg_get_triggerdef(t.oid) like '%demo_visit%'
+           )
+        from pg_trigger t
+        where t.tgrelid = 'public.web_events'::regclass
+          and not t.tgisinternal
+          and t.tgname = 'admin_alert_on_web_event'
+    )$q$);
+
 \o
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
