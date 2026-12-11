@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -156,5 +156,61 @@ describe('scripts/qa/doctor.sh', () => {
         expect(lines).toContain('OK setting STRIPE_SECRET_KEY_TEST');
         expect(lines).toContain('OK stripe key');
         expect(result.stdout + result.stderr).not.toContain('sk_live_y');
+    });
+
+    const TURNSTILE_SECRET = '1x0000000000000000000000000000000AA';
+    const TURNSTILE_SITE = '1x00000000000000000000AA';
+    const TURNSTILE_FAILS = [
+        "FAIL setting TURNSTILE_SECRET_KEY: is not Cloudflare's always-pass test key",
+        "FAIL setting VITE_TURNSTILE_SITE_KEY: is not Cloudflare's always-pass test key",
+    ];
+
+    it.each([
+        ['qa-placeholder', 'qa-placeholder', 'qa-placeholder'],
+        ['the always-fail test keys', '2x0000000000000000000000000000000AA', '2x00000000000000000000AB'],
+        ["each other's key", TURNSTILE_SITE, TURNSTILE_SECRET],
+    ])('fails both Turnstile settings on %s without printing them', { timeout: 30_000 }, (_label, secret, site) => {
+        writeFileSync(join(dir, 'doc.md'), 'TURNSTILE_SECRET_KEY\nVITE_TURNSTILE_SITE_KEY\n');
+        const result = runLaneDoctor(`STRIPE_MODES=test\n${WHSEC}\n`, {
+            TURNSTILE_SECRET_KEY: secret,
+            VITE_TURNSTILE_SITE_KEY: site,
+        });
+        const lines = result.stdout.split('\n');
+
+        expect(result.status).not.toBe(0);
+        for (const line of TURNSTILE_FAILS) expect(lines).toContain(line);
+        expect(lines).not.toContain('OK setting TURNSTILE_SECRET_KEY');
+        expect(lines).not.toContain('OK setting VITE_TURNSTILE_SITE_KEY');
+        expect(result.stdout + result.stderr).not.toContain(secret);
+        expect(result.stdout + result.stderr).not.toContain(site);
+    });
+
+    it('passes both Turnstile settings on the always-pass test keys', { timeout: 30_000 }, () => {
+        writeFileSync(join(dir, 'doc.md'), 'TURNSTILE_SECRET_KEY\nVITE_TURNSTILE_SITE_KEY\n');
+        const result = runLaneDoctor(`STRIPE_MODES=test\n${WHSEC}\n`, {
+            TURNSTILE_SECRET_KEY: TURNSTILE_SECRET,
+            VITE_TURNSTILE_SITE_KEY: TURNSTILE_SITE,
+        });
+        const lines = result.stdout.split('\n');
+
+        expect(lines).toContain('OK setting TURNSTILE_SECRET_KEY');
+        expect(lines).toContain('OK setting VITE_TURNSTILE_SITE_KEY');
+    });
+
+    it('enforces the Turnstile test keys with the default required-settings.txt', { timeout: 30_000 }, () => {
+        const settings = readFileSync(join(ROOT, 'scripts/qa/required-settings.txt'), 'utf8')
+            .split('\n')
+            .filter((line) => line.trim() && !line.startsWith('#'));
+        const env = Object.fromEntries(settings.map((name) => [name, 'qa-placeholder']));
+        const result = runLaneDoctor(`STRIPE_MODES=test\n${WHSEC}\n`, {
+            ...env,
+            STRIPE_SECRET_KEY_TEST: 'sk_test_fixture',
+            CLEFFY_QA_SETTINGS_DOC: join(ROOT, 'scripts/qa/required-settings.txt'),
+        });
+        const lines = result.stdout.split('\n');
+
+        expect(result.status).not.toBe(0);
+        for (const line of TURNSTILE_FAILS) expect(lines).toContain(line);
+        expect(lines).toContain('OK setting RESEND_API_KEY');
     });
 });
