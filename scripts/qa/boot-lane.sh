@@ -13,13 +13,19 @@ STRIPE_LISTEN_ARGS=(listen --all-snapshot --forward-to)
 LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found ? found : "C.UTF-8" }')"
 export LANG LC_ALL="$LANG"
 
-check_stripe_key() {
-    local problem
+check_settings() {
+    local problem name
     problem="$(stripe_test_key_problem)"
     if [ -n "$problem" ]; then
         echo "FAILED stripe-key: $problem" >&2
         return 1
     fi
+    for name in $(settings); do
+        if [ "$(setting_problem "$name")" = "contains a line break" ]; then
+            echo "FAILED settings: $name contains a line break" >&2
+            return 1
+        fi
+    done
 }
 
 run_step() {
@@ -106,12 +112,12 @@ start_supabase() (
 )
 
 write_functions_env() {
-    check_stripe_key || return 1
+    check_settings || return 1
     local env_file="$LANE_DIR/supabase/functions/.env" name cert=""
     : >"$env_file"
     chmod 600 "$env_file"
     for name in $(settings); do
-        case "$name" in VITE_*) continue ;; esac
+        case "$name" in VITE_*|STRIPE_MODES|STRIPE_*LIVE*) continue ;; esac
         [ -n "${!name:-}" ] && printf '%s=%s\n' "$name" "${!name}" >>"$env_file"
     done
     printf 'APP_URL=%s\n' "$APP_URL" >>"$env_file"
@@ -125,7 +131,7 @@ write_functions_env() {
 }
 
 inject_webhook_secret() {
-    check_stripe_key || return 1
+    check_settings || return 1
     local env_file="$LANE_DIR/supabase/functions/.env" secret="" tmp_env=""
     if ! secret="$(
         drop_lane_unsafe_settings
@@ -190,7 +196,7 @@ start_functions() {
 }
 
 start_stripe_listen() {
-    check_stripe_key || return 1
+    check_settings || return 1
     local functions_url="" forward_url="" log="$LANE_DIR/logs/stripe-listen.log" pid="" snippet=""
     if [ -s "$LANE_DIR/functions.url" ]; then
         functions_url="$(tr -d '\r\n' <"$LANE_DIR/functions.url")"
@@ -248,7 +254,7 @@ start_vite() {
 }
 
 main() {
-    check_stripe_key || exit 1
+    check_settings || exit 1
     if [ "$(id -u)" = 0 ]; then
         reexec_as_lane_user
     fi

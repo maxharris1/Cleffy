@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -423,6 +423,18 @@ describe('LibraryPage', () => {
         } finally {
             document.removeEventListener('keydown', record);
         }
+    });
+
+    it('leaves Escape that ends an IME composition to the input method', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        const search = await screen.findByRole('searchbox', { name: 'Search scores' });
+        await user.type(search, 'bach');
+
+        const notPrevented = fireEvent.keyDown(search, { key: 'Escape', isComposing: true });
+
+        expect(notPrevented).toBe(true);
+        expect(search).toHaveValue('bach');
     });
 
     it('says “1 page”, not “1 pages”, for a single-page score', async () => {
@@ -1523,6 +1535,29 @@ describe('pagination and server search', () => {
         expect(screen.queryByText(/Couldn’t search all of your scores/)).not.toBeInTheDocument();
     });
 
+    it('ignores a server search that settles after the query was cleared', async () => {
+        const user = userEvent.setup();
+        mockBootstrap({ documents: firstPage, hasMore: true });
+        let failFirst!: (reason: Error) => void;
+        fetchLibraryPage
+            .mockReturnValueOnce(new Promise((_, reject) => (failFirst = reject)))
+            .mockReturnValueOnce(new Promise(() => undefined));
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        const search = screen.getByLabelText('Search scores');
+        await user.type(search, 'gymno');
+        await waitFor(() => expect(fetchLibraryPage).toHaveBeenCalledTimes(1));
+        expect(screen.queryByText('Prelude and Fugue (Bach, Johann Sebastian)')).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Clear search' }));
+        expect(await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)')).toBeInTheDocument();
+        await act(async () => failFirst(new Error('Could not load scores: offline')));
+
+        await user.type(search, 'gymno');
+        await waitFor(() => expect(fetchLibraryPage).toHaveBeenCalledTimes(2));
+        expect(screen.queryByText(/Couldn’t search all of your scores/)).not.toBeInTheDocument();
+    });
+
     it('drops a deleted score from server results too', async () => {
         const user = userEvent.setup();
         deleteDocument.mockResolvedValue(undefined);
@@ -2112,6 +2147,112 @@ describe('LibraryPage student copies', () => {
             'href',
             '/doc/c-leo-1',
         );
+    });
+
+    const holdNextCopyIndex = () => {
+        let fail!: () => void;
+        fetchCopyIndex.mockImplementationOnce(
+            () =>
+                new Promise((_resolve, reject) => {
+                    fail = () => reject(new Error('Copy lookup failed.'));
+                }),
+        );
+        return () => fail();
+    };
+
+    it('keeps the student shelf up while the copy index reloads after a delete, and when that reload fails', async () => {
+        const user = userEvent.setup();
+        deleteDocument.mockResolvedValue(undefined);
+        renderLibrary('/library?copies=s-leo');
+        const row = (await screen.findByText('Gymnopédie No. 1 (Satie, Erik)')).closest('li')!;
+        const failReload = holdNextCopyIndex();
+        await user.click(within(row).getByRole('button', { name: 'Score actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+        const dialog = await screen.findByRole('alertdialog');
+        await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(2));
+
+        const shelfIsUp = () => {
+            expect(screen.queryByText('Loading copies…')).not.toBeInTheDocument();
+            expect(screen.getByRole('combobox', { name: 'Student' })).toHaveValue('s-leo');
+            expect(screen.getByText('Clair de lune (Debussy, Claude)')).toBeInTheDocument();
+            expect(screen.getByText('Canon in D (Pachelbel, Johann)')).toBeInTheDocument();
+            expect(screen.queryByText('Gymnopédie No. 1 (Satie, Erik)')).not.toBeInTheDocument();
+        };
+        shelfIsUp();
+        await act(async () => failReload());
+        shelfIsUp();
+        expect(screen.queryByText('Copy lookup failed.')).not.toBeInTheDocument();
+    });
+
+    it('leaves no link to a deleted copy in My scores when the copy index reload after the delete fails', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        const user = userEvent.setup();
+        deleteDocument.mockResolvedValue(undefined);
+        renderLibrary('/library?copies=s-leo');
+        let tile: HTMLElement = await screen.findByRole('link', { name: /Gymnopédie/ });
+        while (within(tile).queryAllByRole('button', { name: 'Score actions' }).length === 0) {
+            tile = tile.parentElement!;
+        }
+        const failReload = holdNextCopyIndex();
+        await user.click(within(tile).getByRole('button', { name: 'Score actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+        const dialog = await screen.findByRole('alertdialog');
+        await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(2));
+        await act(async () => failReload());
+        expect(screen.queryByRole('link', { name: /Gymnopédie/ })).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'My scores' }));
+        const groupCopy = await screen.findByRole('link', {
+            name: '1 student copy of Prelude and Fugue (Bach, Johann Sebastian)',
+        });
+        expect(groupCopy).toHaveAttribute('href', '/doc/c-group');
+        expect(document.querySelector('a[href="/doc/c-leo-1"]')).not.toBeInTheDocument();
+    });
+
+    it('keeps tile copy rows while the copy index reloads after an assign, and when that reload fails', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        const user = userEvent.setup();
+        countLiveMarks.mockResolvedValue(0);
+        listAssignmentsForStudents.mockResolvedValue(new Map());
+        assignCopies.mockResolvedValue(['c-new']);
+        renderLibrary();
+        const tileRow = { name: '2 student copies of Prelude and Fugue (Bach, Johann Sebastian)' };
+        await screen.findByRole('button', tileRow);
+        const failReload = holdNextCopyIndex();
+        await openScoreMenu(user, 1);
+        await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Assign to students' });
+        await user.click(await within(dialog).findByRole('checkbox', { name: /Leo Martin/ }));
+        await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(2));
+
+        expect(screen.getByRole('button', tileRow)).toBeInTheDocument();
+        await act(async () => failReload());
+        expect(screen.getByRole('button', tileRow)).toBeInTheDocument();
+    });
+
+    it('retries a failed tile lookup in My scores when the browser comes back online', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        fetchCopyIndex.mockRejectedValueOnce(new Error('Copy lookup failed.'));
+        renderLibrary();
+        await screen.findByRole('link', { name: 'Prelude and Fugue (Bach, Johann Sebastian)' });
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('button', { name: /student copies of Prelude/ })).not.toBeInTheDocument();
+
+        act(() => {
+            window.dispatchEvent(new Event('online'));
+        });
+        expect(
+            await screen.findByRole('button', {
+                name: '2 student copies of Prelude and Fugue (Bach, Johann Sebastian)',
+            }),
+        ).toBeInTheDocument();
+        expect(fetchCopyIndex).toHaveBeenCalledTimes(2);
     });
 
     it('opens on My scores, listing the originals', async () => {
