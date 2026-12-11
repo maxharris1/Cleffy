@@ -140,11 +140,14 @@ const FLOATING_CONTROLS_STRIP = 66;
  */
 const edgeTapStripPx = (viewportWidth: number): number => Math.min(64, Math.max(36, viewportWidth * 0.08));
 
+/** offsetHeight rounds to whole px; toolbar geometry is read fractionally, so the inset must be too. */
+const probeHeight = (probe: HTMLElement | null) => probe?.getBoundingClientRect().height ?? 0;
+
 const measureLiveEdges = (
     el: HTMLElement,
     probe: HTMLElement | null,
 ): { snapshot: EdgeSnapshot; docksPublished: boolean } => {
-    const inset = probe?.offsetHeight ?? 0;
+    const inset = probeHeight(probe);
     const overlay = el.querySelector('[data-toolbar]');
     let toolbar: EdgeSnapshot['toolbar'] = null;
     if (overlay) {
@@ -462,6 +465,12 @@ export const PdfViewport = ({
     const settleGlideRef = useRef<number | null>(null);
     const insetSettleRef = useRef<InsetSettleState>({ phase: 'uninitialized' });
     const insetFrameRef = useRef<number | null>(null);
+    /**
+     * Last view a move to the bottom bound wrote, mid-glide included: an inset
+     * pin follows it even after an unsettled inset report moved it off the
+     * baseline's end. Any other view write replaces the object, ending it.
+     */
+    const endAnchorRef = useRef<ViewState | null>(null);
     const programmaticViewWriteRef = useRef(false);
     const writeProgrammaticView = useCallback((next: ViewState) => {
         programmaticViewWriteRef.current = true;
@@ -510,8 +519,15 @@ export const PdfViewport = ({
         }
         slackRef.current = null;
         settlePendingRef.current = false;
+        const toEnd =
+            target.scrollY ===
+            clampScroll({ ...from, scrollY: Infinity }, layoutRef.current, width, height, obscuredRef.current).scrollY;
+        const write = (next: ViewState) => {
+            writeProgrammaticView(next);
+            endAnchorRef.current = toEnd ? next : null;
+        };
         if (prefersReducedMotion()) {
-            writeProgrammaticView(target);
+            write(target);
             return;
         }
         const startedAt = performance.now();
@@ -534,7 +550,7 @@ export const PdfViewport = ({
                           scrollX: from.scrollX + (target.scrollX - from.scrollX) * ease,
                           scrollY: from.scrollY + (target.scrollY - from.scrollY) * ease,
                       };
-            writeProgrammaticView(last);
+            write(last);
             settleGlideRef.current = t >= 1 ? null : requestAnimationFrame(step);
         };
         settleGlideRef.current = requestAnimationFrame(step);
@@ -590,13 +606,15 @@ export const PdfViewport = ({
                 top: obscuredRef.current.top,
                 bottom: result.baselineObscuredBottom,
             });
-            if (Math.abs(v.scrollY - oldEnd.scrollY) > 0.5) {
+            if (Math.abs(v.scrollY - oldEnd.scrollY) > 0.5 && v !== endAnchorRef.current) {
                 return;
             }
             cancelSettleGlide();
             slackRef.current = null;
             settlePendingRef.current = false;
-            writeProgrammaticView(end(size.width, size.height, obscuredRef.current));
+            const pinned = end(size.width, size.height, obscuredRef.current);
+            writeProgrammaticView(pinned);
+            endAnchorRef.current = pinned;
         };
         step();
     }, [cancelInsetFrame, cancelSettleGlide, writeProgrammaticView]);
@@ -625,12 +643,7 @@ export const PdfViewport = ({
         },
         [applyObscured, signalInsetSettle],
     );
-    useEffect(() => {
-        const unsubscribe = subscribeBottomDocks(signalInsetSettle);
-        return () => {
-            unsubscribe();
-        };
-    }, [signalInsetSettle]);
+    useEffect(() => subscribeBottomDocks(signalInsetSettle), [signalInsetSettle]);
     useEffect(() => {
         const viewportChanged =
             viewportSizeRef.current.width !== viewportSize.width ||
@@ -775,7 +788,7 @@ export const PdfViewport = ({
             // Before the size reaches state, so the first fit already sees it.
             // Stand mode hides the pager and zoom row.
             controlsStripRef.current = standModeRef.current ? 0 : controlsStripFor(width);
-            const safeBottom = safeBottomProbeRef.current?.offsetHeight ?? 0;
+            const safeBottom = probeHeight(safeBottomProbeRef.current);
             const safeBottomChanged = safeBottom !== safeBottomRef.current;
             safeBottomRef.current = safeBottom;
             applyObscured();

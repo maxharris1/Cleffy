@@ -64,6 +64,9 @@ beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewport.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewport.height);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.className.includes('h-[var(--safe-bottom)]')) {
+            return DOMRect.fromRect({ x: 0, y: viewport.height, width: viewport.width, height: 0 });
+        }
         if (this.hasAttribute('data-ui-overlay') && this.querySelector('button[aria-label="Pen"]') !== null) {
             return viewport.width < SM_BREAKPOINT
                 ? DOMRect.fromRect({ x: 0, y: viewport.height - 12 - 54, width: viewport.width, height: 54 })
