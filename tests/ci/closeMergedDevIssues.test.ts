@@ -24,11 +24,32 @@ type Call = [method: string, params: Record<string, unknown>];
 
 const httpError = (status: number): Error => Object.assign(new Error(`HTTP ${status}`), { status });
 
+interface PullRequest {
+    number: number;
+    body: string | null;
+    head: { ref: string };
+    merged_at: string | null;
+    merge_commit_sha: string;
+}
+
+const PUSHED_SHA = 'f00dfeed';
+
+const merged = (pr: { body: string | null; headRef: string; number?: number }): PullRequest => ({
+    number: pr.number ?? 900,
+    body: pr.body,
+    head: { ref: pr.headRef },
+    merged_at: '2026-12-11T00:00:00Z',
+    merge_commit_sha: PUSHED_SHA,
+});
+
+let listed: Call[] = [];
+
 const run = async (
-    pr: { body: string | null; headRef: string; number?: number },
+    pr: { body: string | null; headRef: string; number?: number } | PullRequest[],
     issues: Record<number, Issue | number> = {},
     { removeLabelStatus }: { removeLabelStatus?: number } = {},
 ): Promise<Call[]> => {
+    const recent = Array.isArray(pr) ? pr : [merged(pr)];
     const calls: Call[] = [];
     const record =
         (method: string, result: (params: Record<string, unknown>) => unknown = () => ({ data: {} })) =>
@@ -38,6 +59,7 @@ const run = async (
         };
     const github = {
         rest: {
+            pulls: { list: record('pulls.list', () => ({ data: recent })) },
             issues: {
                 get: record('get', (params) => {
                     const issue = issues[params.issue_number as number] ?? 404;
@@ -55,14 +77,16 @@ const run = async (
     };
     const context = {
         repo: { owner: 'acme', repo: 'cleffy' },
-        payload: { pull_request: { number: pr.number ?? 900, body: pr.body, head: { ref: pr.headRef } } },
+        sha: PUSHED_SHA,
+        payload: {},
     };
     const core = { info: (): void => undefined };
     const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
         ...args: string[]
     ) => (...params: unknown[]) => Promise<void>;
     await new AsyncFunction('github', 'context', 'core', inlineScript())(github, context, core);
-    return calls;
+    listed = calls.filter(([method]) => method === 'pulls.list');
+    return calls.filter(([method]) => method !== 'pulls.list');
 };
 
 const looked = (calls: Call[]): number[] =>
@@ -71,17 +95,15 @@ const looked = (calls: Call[]): number[] =>
 const open = (...labels: string[]): Issue => ({ state: 'open', labels: labels.map((name) => ({ name })) });
 
 describe('close-merged-dev-issues workflow', () => {
-    it('triggers only on closed pull_request_target events into dev', () => {
+    it('triggers on pushes to dev, so the workflow runs from dev rather than the default branch', () => {
         const on = /^on:\n((?:[ \t]+.*\n|\n)*)/m.exec(WORKFLOW)?.[1] ?? '';
         expect(
             on
                 .trim()
                 .split('\n')
                 .map((line) => line.trim()),
-        ).toEqual(['pull_request_target:', 'types: [closed]', 'branches: [dev]']);
-        expect(WORKFLOW).toContain(
-            "if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'dev'",
-        );
+        ).toEqual(['push:', 'branches: [dev]']);
+        expect(WORKFLOW).not.toMatch(/^\s*(?:pull_request_target|workflow_run|pull_request):/m);
     });
 
     it('grants only issues: write and pull-requests: read', () => {
@@ -98,10 +120,39 @@ describe('close-merged-dev-issues workflow', () => {
     it('never checks out or runs PR code', () => {
         expect(WORKFLOW).not.toMatch(/actions\/checkout/);
         expect(WORKFLOW).not.toMatch(/^\s*(?:-\s+)?run:/m);
-        expect(WORKFLOW).not.toContain('${{ github.event.pull_request');
+        expect(WORKFLOW).not.toContain('${{');
         expect(WORKFLOW.match(/^\s*(?:-\s+)?uses:.*$/gm)?.map((line) => line.trim())).toEqual([
             'uses: actions/github-script@v7',
         ]);
+    });
+
+    describe('merged pull request lookup', () => {
+        it('looks up closed pull requests into dev', async () => {
+            await run({ body: null, headRef: 'x' });
+            expect(listed).toEqual([
+                [
+                    'pulls.list',
+                    expect.objectContaining({ owner: 'acme', repo: 'cleffy', state: 'closed', base: 'dev' }),
+                ],
+            ]);
+        });
+
+        it('acts on the merged pull request whose merge commit is the pushed commit', async () => {
+            const other = { ...merged({ body: 'Closes #1', headRef: 'x', number: 1 }), merge_commit_sha: 'abc123' };
+            const unmerged = { ...merged({ body: 'Closes #2', headRef: 'x', number: 2 }), merged_at: null };
+            const calls = await run([other, unmerged, merged({ body: 'Closes #3', headRef: 'x', number: 3 })], {
+                3: open(),
+            });
+            expect(looked(calls)).toEqual([3]);
+            expect(calls.at(-2)?.[1]).toMatchObject({ body: expect.stringContaining('#3') as unknown });
+        });
+
+        it('does nothing for a push that is not a pull request merge', async () => {
+            const direct = { ...merged({ body: 'Closes #4', headRef: 'factory/issue-4' }), merge_commit_sha: 'abc123' };
+            const calls = await run([direct], { 4: open('factory:ready') });
+            expect(listed).toHaveLength(1);
+            expect(calls).toEqual([]);
+        });
     });
 
     describe('issue extraction', () => {
@@ -116,6 +167,39 @@ describe('close-merged-dev-issues workflow', () => {
                 headRef: 'x',
             });
             expect(looked(calls)).toEqual([1, 2, 3, 4, 5, 6]);
+        });
+
+        it('ignores closing keywords in documentation examples: code spans, code blocks and comments', async () => {
+            const calls = await run({
+                body: [
+                    'Document the auto-close workflow. Write `Closes #1` in a PR body to close issue 1.',
+                    'Double-backtick spans too: ``Fixes #5``.',
+                    '```md',
+                    'Resolves #3',
+                    '```',
+                    '~~~',
+                    'Fixes #4',
+                    '~~~',
+                    '<!-- Closes #6 -->',
+                    '',
+                    'Closes #2',
+                ].join('\n'),
+                headRef: 'docs/auto-close',
+            });
+            expect(looked(calls)).toEqual([2]);
+        });
+
+        it('still reads keywords after an inline code span or a closed code block', async () => {
+            const calls = await run({
+                body: 'Run `npm test` then Fixes #7\n```\ncode\n```\nCloses #8\r\n',
+                headRef: 'x',
+            });
+            expect(looked(calls)).toEqual([7, 8]);
+        });
+
+        it('does not treat stray backticks in different paragraphs as one code span', async () => {
+            const calls = await run({ body: 'Use a ` for code.\n\nCloses #9\n\nAnother ` here.', headRef: 'x' });
+            expect(looked(calls)).toEqual([9]);
         });
 
         it('reads the factory branch name and de-duplicates', async () => {
