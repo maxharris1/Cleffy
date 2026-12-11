@@ -8,8 +8,8 @@ const LINES = WORKFLOW.split('\n');
 
 const indentOf = (line: string): number => line.length - line.trimStart().length;
 
-const refsScript = (): string => {
-    const idAt = LINES.findIndex((line) => line.trim() === 'id: refs');
+const scriptOf = (id: string): string => {
+    const idAt = LINES.findIndex((line) => line.trim() === `id: ${id}`);
     const scriptAt = LINES.findIndex((line, index) => index > idAt && line.trim() === 'script: |');
     const scriptIndent = indentOf(LINES[scriptAt] ?? '');
     const block: string[] = [];
@@ -21,15 +21,67 @@ const refsScript = (): string => {
     return block.map((line) => line.slice(dedent)).join('\n');
 };
 
-type RefsRun = (context: unknown, core: unknown) => Promise<unknown>;
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => RefsRun;
-const run = new AsyncFunction('context', 'core', refsScript());
+type Script = (...args: unknown[]) => Promise<unknown>;
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => Script;
+const run = new AsyncFunction('context', 'core', scriptOf('refs'));
+const close = new AsyncFunction('github', 'context', 'core', 'process', scriptOf('close'));
 
 const extract = async (body: string | null, ref = 'some-branch'): Promise<{ result: unknown; logs: string[] }> => {
     const logs: string[] = [];
     const core = { info: (message: string) => logs.push(message) };
     const result = await run({ payload: { pull_request: { body, head: { ref } } } }, core);
     return { result, logs };
+};
+
+type Method = 'get' | 'removeLabel' | 'createComment' | 'update';
+type Fixture = { state?: 'open' | 'closed'; pull_request?: { url: string }; fail?: Partial<Record<Method, number>> };
+type Call = [Method, Record<string, unknown>];
+
+const closeIssues = (issues: string, fixtures: Record<number, Fixture> = {}) => {
+    const calls: Call[] = [];
+    const logs: string[] = [];
+    const answer =
+        (method: Method) =>
+        async (args: { issue_number: number }): Promise<{ data: Record<string, unknown> }> => {
+            calls.push([method, args]);
+            const fixture = fixtures[args.issue_number] ?? {};
+            const status = fixture.fail?.[method];
+            if (status !== undefined) throw Object.assign(new Error(`HTTP ${status}`), { status });
+            return {
+                data: method === 'get' ? { state: fixture.state ?? 'open', pull_request: fixture.pull_request } : {},
+            };
+        };
+    const github = {
+        rest: {
+            issues: {
+                get: answer('get'),
+                removeLabel: answer('removeLabel'),
+                createComment: answer('createComment'),
+                update: answer('update'),
+            },
+        },
+    };
+    const context = { repo: { owner: 'o', repo: 'r' }, payload: { pull_request: { number: 900 } } };
+    const core = { info: (message: string) => logs.push(message) };
+    const done = close(github, context, core, { env: { ISSUES: issues } });
+    return { calls, logs, done };
+};
+
+const target = (issue_number: number) => ({ owner: 'o', repo: 'r', issue_number });
+const closedCalls = (issue_number: number): Call[] => [
+    ['removeLabel', { ...target(issue_number), name: 'factory:ready' }],
+    ['createComment', { ...target(issue_number), body: 'Closed by #900, which merged into `dev`.' }],
+    ['update', { ...target(issue_number), state: 'closed', state_reason: 'completed' }],
+];
+
+const stepBlock = (key: string): string[] => {
+    const at = LINES.findIndex((line) => line.trim() === `${key}:`);
+    const block: string[] = [];
+    for (const line of LINES.slice(at + 1)) {
+        if (line.trim() !== '' && indentOf(line) <= indentOf(LINES[at] ?? '')) break;
+        if (line.trim() !== '') block.push(line.trim());
+    }
+    return block;
 };
 
 const blockUnder = (key: string): string[] => {
@@ -64,19 +116,119 @@ describe('workflow shape', () => {
     it('never checks out or runs pull request code', () => {
         expect(WORKFLOW).not.toContain('actions/checkout');
         expect(WORKFLOW).not.toMatch(/^\s*(?:- )?run:/m);
-        expect(WORKFLOW).not.toMatch(/^\s*env:/m);
         const uses = LINES.flatMap((line) => /^\s*(?:- )?uses:\s*(\S+)/.exec(line)?.[1] ?? []);
-        expect(uses).toEqual(['actions/github-script@v9']);
+        expect(uses).toEqual(['actions/github-script@v9', 'actions/github-script@v9']);
+        const ids = LINES.flatMap((line) => /^\s*id:\s*(\S+)/.exec(line)?.[1] ?? []);
+        expect(ids).toEqual(['refs', 'close']);
     });
 
-    it('interpolates no expression', () => {
-        expect(WORKFLOW).not.toContain('${{');
+    it('passes only the reference numbers to the close step', () => {
+        expect(WORKFLOW.match(/^\s*env:/gm)).toHaveLength(1);
+        const envAt = LINES.findIndex((line) => line.trim() === 'env:');
+        const closeAt = LINES.findIndex((line) => line.trim() === 'id: close');
+        expect(envAt).toBeGreaterThan(closeAt);
+        expect(stepBlock('env')).toEqual(['ISSUES: ${{ steps.refs.outputs.result }}']);
+        expect(WORKFLOW.match(/\$\{\{/g)).toEqual(['${{']);
     });
 
-    it('writes to no issue', () => {
-        for (const client of ['github.rest', 'github.request', 'github.graphql', 'octokit', 'getOctokit']) {
-            expect(WORKFLOW).not.toContain(client);
+    it('keeps the reference step free of any client', () => {
+        for (const client of ['github.', 'octokit', 'getOctokit']) {
+            expect(scriptOf('refs')).not.toContain(client);
         }
+    });
+
+    it('closes through the issues REST client only and reads no pull request text', () => {
+        const script = scriptOf('close');
+        expect(new Set(script.match(/\bgithub\.[\w.]+/g))).toEqual(
+            new Set([
+                'github.rest.issues.get',
+                'github.rest.issues.removeLabel',
+                'github.rest.issues.createComment',
+                'github.rest.issues.update',
+            ]),
+        );
+        expect(script).not.toMatch(/octokit/i);
+        expect(script).toContain('process.env.ISSUES');
+        expect(script.match(/context\.payload[\w.]*/g)).toEqual(['context.payload.pull_request.number']);
+    });
+});
+
+describe('closing issues', () => {
+    it('removes the label, comments naming the merged pull request, then closes an open issue', async () => {
+        const { calls, logs, done } = closeIssues('[5]');
+        await expect(done).resolves.toBeUndefined();
+        expect(calls).toEqual([['get', target(5)], ...closedCalls(5)]);
+        expect(logs).toEqual(['Closed #5']);
+    });
+
+    it('still comments and closes when the label is absent', async () => {
+        const { calls, done } = closeIssues('[5]', { 5: { fail: { removeLabel: 404 } } });
+        await expect(done).resolves.toBeUndefined();
+        expect(calls).toEqual([['get', target(5)], ...closedCalls(5)]);
+    });
+
+    it('fails without closing when removing the label errors otherwise', async () => {
+        const { calls, done } = closeIssues('[5]', { 5: { fail: { removeLabel: 500 } } });
+        await expect(done).rejects.toMatchObject({ status: 500 });
+        expect(calls).toEqual([
+            ['get', target(5)],
+            ['removeLabel', { ...target(5), name: 'factory:ready' }],
+        ]);
+    });
+
+    it('skips an already closed issue', async () => {
+        const { calls, logs, done } = closeIssues('[5]', { 5: { state: 'closed' } });
+        await expect(done).resolves.toBeUndefined();
+        expect(calls).toEqual([['get', target(5)]]);
+        expect(logs).toEqual(['Skipped #5: already closed']);
+    });
+
+    it('skips a pull request', async () => {
+        const { calls, logs, done } = closeIssues('[5]', { 5: { pull_request: { url: 'https://x' } } });
+        await expect(done).resolves.toBeUndefined();
+        expect(calls).toEqual([['get', target(5)]]);
+        expect(logs).toEqual(['Skipped #5: pull request']);
+    });
+
+    it.each([404, 410])('skips a missing issue (%i)', async (status) => {
+        const { calls, logs, done } = closeIssues('[5]', { 5: { fail: { get: status } } });
+        await expect(done).resolves.toBeUndefined();
+        expect(calls).toEqual([['get', target(5)]]);
+        expect(logs).toEqual(['Skipped #5: not found']);
+    });
+
+    it('fails when reading an issue errors otherwise', async () => {
+        const { calls, done } = closeIssues('[5]', { 5: { fail: { get: 500 } } });
+        await expect(done).rejects.toMatchObject({ status: 500 });
+        expect(calls).toEqual([['get', target(5)]]);
+    });
+
+    it('closes only the open issue in a mixed list', async () => {
+        const { calls, done } = closeIssues('[3,4,5,6]', {
+            3: { fail: { get: 404 } },
+            4: { state: 'closed' },
+            5: { pull_request: { url: 'https://x' } },
+        });
+        await expect(done).resolves.toBeUndefined();
+        expect(calls).toEqual([
+            ['get', target(3)],
+            ['get', target(4)],
+            ['get', target(5)],
+            ['get', target(6)],
+            ...closedCalls(6),
+        ]);
+    });
+
+    it('makes no call for an empty list', async () => {
+        const { calls, done } = closeIssues('[]');
+        await expect(done).resolves.toBeUndefined();
+        expect(calls).toEqual([]);
+    });
+
+    it.each(['{"a":1}', '["5"]', '[0]', '[1.5]'])('rejects %s before any call', async (issues) => {
+        const { calls, done } = closeIssues(issues);
+        await expect(done).rejects.toThrow('ISSUES is not a list of issue numbers');
+        expect(calls).toEqual([]);
     });
 });
 

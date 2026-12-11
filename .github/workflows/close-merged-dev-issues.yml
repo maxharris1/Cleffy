@@ -153,3 +153,42 @@ jobs:
                       const refs = [...numbers].sort((a, b) => a - b);
                       core.info(refs.length ? `Closing references: ${refs.join(', ')}` : 'No closing references found');
                       return refs;
+            - name: Close referenced issues
+              id: close
+              uses: actions/github-script@v9
+              env:
+                  ISSUES: ${{ steps.refs.outputs.result }}
+              with:
+                  script: |
+                      const issues = JSON.parse(process.env.ISSUES);
+                      if (!Array.isArray(issues) || !issues.every((n) => Number.isSafeInteger(n) && n > 0)) {
+                          throw new Error(`ISSUES is not a list of issue numbers: ${process.env.ISSUES}`);
+                      }
+                      const pr = context.payload.pull_request.number;
+                      for (const issue_number of issues) {
+                          const target = { ...context.repo, issue_number };
+                          let issue;
+                          try {
+                              ({ data: issue } = await github.rest.issues.get(target));
+                          } catch (error) {
+                              if (error.status !== 404 && error.status !== 410) throw error;
+                              core.info(`Skipped #${issue_number}: not found`);
+                              continue;
+                          }
+                          if (issue.pull_request) {
+                              core.info(`Skipped #${issue_number}: pull request`);
+                              continue;
+                          }
+                          if (issue.state === 'closed') {
+                              core.info(`Skipped #${issue_number}: already closed`);
+                              continue;
+                          }
+                          try {
+                              await github.rest.issues.removeLabel({ ...target, name: 'factory:ready' });
+                          } catch (error) {
+                              if (error.status !== 404) throw error;
+                          }
+                          await github.rest.issues.createComment({ ...target, body: `Closed by #${pr}, which merged into \`dev\`.` });
+                          await github.rest.issues.update({ ...target, state: 'closed', state_reason: 'completed' });
+                          core.info(`Closed #${issue_number}`);
+                      }
