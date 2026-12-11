@@ -1,0 +1,55 @@
+# GitHub auto-closes `Closes #N` issues only on merges into the default branch (main); factory PRs merge into dev.
+# pull_request_target so fork PRs get a writable token. Safe because nothing checks out or runs PR code:
+# the script reads the body and head ref from context.payload as data, never through expression interpolation.
+name: Close merged dev issues
+
+on:
+    pull_request_target:
+        types: [closed]
+        branches: [dev]
+
+permissions:
+    issues: write
+    pull-requests: read
+
+jobs:
+    close-issues:
+        if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'dev'
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - name: Close linked issues
+              uses: actions/github-script@v7
+              with:
+                  script: |
+                      const pr = context.payload.pull_request;
+                      const numbers = new Set();
+                      const keyword = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi;
+                      for (const match of (pr.body ?? '').matchAll(keyword)) numbers.add(Number(match[1]));
+                      const branch = /^factory\/issue-(\d+)(?!\d)/.exec(pr.head.ref);
+                      if (branch) numbers.add(Number(branch[1]));
+
+                      const { owner, repo } = context.repo;
+                      for (const issue_number of [...numbers].sort((a, b) => a - b)) {
+                          const target = { owner, repo, issue_number };
+                          let issue;
+                          try {
+                              ({ data: issue } = await github.rest.issues.get(target));
+                          } catch (error) {
+                              if (error.status !== 404 && error.status !== 410) throw error;
+                              core.info(`#${issue_number}: not found, skipping`);
+                              continue;
+                          }
+                          if (issue.pull_request || issue.state === 'closed') {
+                              core.info(`#${issue_number}: ${issue.pull_request ? 'a pull request' : 'already closed'}, skipping`);
+                              continue;
+                          }
+                          if (issue.labels.some((label) => (label.name ?? label) === 'factory:ready')) {
+                              await github.rest.issues.removeLabel({ ...target, name: 'factory:ready' }).catch((error) => {
+                                  if (error.status !== 404) throw error;
+                              });
+                          }
+                          await github.rest.issues.createComment({ ...target, body: `Closed by #${pr.number}, which merged into \`dev\`.` });
+                          await github.rest.issues.update({ ...target, state: 'closed', state_reason: 'completed' });
+                          core.info(`#${issue_number}: closed`);
+                      }
