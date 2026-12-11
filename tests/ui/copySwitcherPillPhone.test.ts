@@ -80,7 +80,6 @@ describe.skipIf(!CHROMIUM)('Copy pill on a phone', () => {
         await browser?.close();
     });
 
-    /** The pill's box and border, and the avatar's box grown by its ring. */
     const measure = async (markup: string, width: number) => {
         const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true });
         try {
