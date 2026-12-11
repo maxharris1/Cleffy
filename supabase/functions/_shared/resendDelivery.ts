@@ -150,7 +150,7 @@ const parseAllowedDomains = (raw: string | undefined): ReadonlySet<string> | nul
     return domains;
 };
 
-const collectRecipients = (email: ResendEmail): string[] | null => {
+const collectRecipients = (email: Record<string, unknown>): string[] | null => {
     const recipients: string[] = [];
     for (const field of [email.to, email.cc, email.bcc]) {
         if (field === undefined) {
@@ -172,6 +172,18 @@ const collectRecipients = (email: ResendEmail): string[] | null => {
         return null;
     }
     return recipients;
+};
+
+const RECIPIENT_HEADERS: ReadonlySet<string> = new Set(['to', 'cc', 'bcc']);
+
+const hasRecipientHeader = (headers: unknown): boolean => {
+    if (headers === undefined) {
+        return false;
+    }
+    if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) {
+        return true;
+    }
+    return Object.keys(headers).some((key) => RECIPIENT_HEADERS.has(key.trim().toLowerCase()));
 };
 
 const hasAsciiControl = (value: string): boolean => {
@@ -234,6 +246,20 @@ const isRecipientAllowed = (recipient: string, allowedDomains: ReadonlySet<strin
         return RESEND_DEV_TEST_INBOX.test(parsed.local);
     }
     return true;
+};
+
+const isSerializedPayloadAllowed = (body: string, allowedDomains: ReadonlySet<string>): boolean => {
+    const payload: unknown = JSON.parse(body);
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+        return false;
+    }
+    const fields = payload as Record<string, unknown>;
+    const recipients = collectRecipients(fields);
+    return (
+        recipients !== null &&
+        recipients.every((recipient) => isRecipientAllowed(recipient, allowedDomains)) &&
+        !hasRecipientHeader(fields.headers)
+    );
 };
 
 /**
@@ -327,18 +353,18 @@ export const sendViaResend = async (send: ResendSend): Promise<ResendResult> => 
     if (!allowedDomainsEnv.ok) {
         return rejected('recipient_not_allowed');
     }
-    const allowedDomains = parseAllowedDomains(allowedDomainsEnv.value);
-    if (allowedDomains !== null) {
-        const recipients = collectRecipients(email);
-        if (!recipients || !recipients.every((recipient) => isRecipientAllowed(recipient, allowedDomains))) {
-            return rejected('recipient_not_allowed');
-        }
-    }
     let body: string;
     try {
         body = JSON.stringify(email);
     } catch {
         return rejected('invalid_request');
+    }
+    if (typeof body !== 'string') {
+        return rejected('invalid_request');
+    }
+    const allowedDomains = parseAllowedDomains(allowedDomainsEnv.value);
+    if (allowedDomains !== null && !isSerializedPayloadAllowed(body, allowedDomains)) {
+        return rejected('recipient_not_allowed');
     }
     const doFetch = send.fetch ?? globalThis.fetch;
 

@@ -101,7 +101,8 @@ VITE_STRIPE_TEST_PRICE_FOUNDING_ANNUAL
 ```
 
 `write_functions_env` writes each name that does not start with `VITE_` to the
-functions `.env`. `VITE_*` names stay in the environment that starts Vite, and
+functions `.env`, except `STRIPE_MODES` and any `STRIPE_*LIVE*` name, which it
+never copies. `VITE_*` names stay in the environment that starts Vite, and
 the root re-exec keeps them. `STRIPE_WEBHOOK_SECRET_TEST` is not a setting: the
 boot makes it. Every name holds a test or dev value, never a live one.
 
@@ -115,17 +116,32 @@ Stripe step. It stops with one of these lines:
 ```text
 FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset
 FAILED stripe-key: STRIPE_SECRET_KEY_TEST does not start with sk_test_
+FAILED stripe-key: STRIPE_SECRET_KEY_TEST contains a line break
+FAILED settings: <NAME> contains a line break
 ```
 
-`doctor.sh` makes the same check and prints
+A value with a CR or LF in it would add extra lines, such as
+`STRIPE_SECRET_KEY_LIVE=...`, to the functions `.env`, so the boot refuses it
+before it writes the file. It names the setting and never prints the value.
+
+`doctor.sh` makes the same checks and prints
 `FAIL stripe key: STRIPE_SECRET_KEY_TEST does not start with sk_test_` (or
-`... unset`).
+`... unset`, or `... contains a line break`), and
+`FAIL setting <NAME>: contains a line break` (or `... unset`), and
+`FAIL setting <NAME>: is not Cloudflare's always-pass test key` for a
+`TURNSTILE_SECRET_KEY` or `VITE_TURNSTILE_SITE_KEY` that is not the test key.
 
 The boot writes `STRIPE_MODES=test` to the functions `.env` and also sets it in
 the Deno process's environment. `servedModes` in
 `supabase/functions/_shared/stripeMode.ts` then serves only `test`, so a caller
 from a live-mode origin such as `https://cleffy.io` gets no Stripe mode and is
 refused.
+
+The doctor's `functions env` check reads the functions `.env` and fails unless
+it has exactly one `STRIPE_MODES=test` line and no `STRIPE_*LIVE*` name. The
+boot takes its fast path to `READY` only when the doctor passes, so a stale
+`.env`, such as one with `STRIPE_MODES=live`, goes through a full rewrite
+before `READY`.
 
 `drop_lane_unsafe_settings` unsets `OMR_*`, `STRIPE_*LIVE*`,
 `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET_TEST` and
@@ -157,8 +173,13 @@ never reaches Resend: `supabase/config.toml` leaves `[auth.email.smtp]` off and
 `[local_smtp]` on, so sign-up and reset mail stays in the local stack's mail
 catcher.
 
-`TURNSTILE_SECRET_KEY` and `VITE_TURNSTILE_SITE_KEY` hold Cloudflare's Turnstile
-test keys.
+The lane must use Cloudflare's always-pass Turnstile test keys,
+`TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA` and
+`VITE_TURNSTILE_SITE_KEY=1x00000000000000000000AA`. A real site key fails every
+challenge on `127.0.0.1`. `scripts/qa/lane-lib.sh` holds both keys, and the
+doctor prints
+`FAIL setting <NAME>: is not Cloudflare's always-pass test key` for any other
+value. `scripts/qa/prove-root-boot.sh` defaults both settings to these keys.
 
 `bash scripts/qa/prove-test-mode.sh checkout` signs in as `qa-new@cleffy.test`,
 asks `stripe-checkout` for a Personal monthly session and prints
@@ -281,8 +302,8 @@ bash scripts/qa/cloud-setup.sh
 export ANTHROPIC_API_KEY=...
 export STRIPE_SECRET_KEY_TEST=sk_test_...
 export RESEND_API_KEY=...
-export TURNSTILE_SECRET_KEY=...
-export VITE_TURNSTILE_SITE_KEY=...
+export TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+export VITE_TURNSTILE_SITE_KEY=1x00000000000000000000AA
 npm run qa:boot
 npm run qa:doctor
 bash scripts/qa/prove-test-mode.sh checkout

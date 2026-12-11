@@ -5,6 +5,9 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     exit 2
 fi
 
+TURNSTILE_TEST_SECRET_KEY=1x0000000000000000000000000000000AA
+TURNSTILE_TEST_SITE_KEY=1x00000000000000000000AA
+
 settings() {
     if grep -q '^```qa-lane-settings$' "$SETTINGS_DOC" 2>/dev/null; then
         awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_DOC"
@@ -21,7 +24,20 @@ start_json() {
 stripe_test_key_problem() {
     if [ -z "${STRIPE_SECRET_KEY_TEST:-}" ]; then
         printf '%s\n' "STRIPE_SECRET_KEY_TEST unset"
+    elif [[ "${STRIPE_SECRET_KEY_TEST}" == *[$'\r\n']* ]]; then
+        printf '%s\n' "STRIPE_SECRET_KEY_TEST contains a line break"
     elif [[ "${STRIPE_SECRET_KEY_TEST}" != sk_test_* ]]; then
         printf '%s\n' "STRIPE_SECRET_KEY_TEST does not start with sk_test_"
+    fi
+}
+
+setting_problem() {
+    if [ -z "${!1:-}" ]; then
+        printf '%s\n' unset
+    elif [[ "${!1}" == *[$'\r\n']* ]]; then
+        printf '%s\n' "contains a line break"
+    elif { [ "$1" = TURNSTILE_SECRET_KEY ] && [ "${!1}" != "$TURNSTILE_TEST_SECRET_KEY" ]; } ||
+        { [ "$1" = VITE_TURNSTILE_SITE_KEY ] && [ "${!1}" != "$TURNSTILE_TEST_SITE_KEY" ]; }; then
+        printf '%s\n' "is not Cloudflare's always-pass test key"
     fi
 }
