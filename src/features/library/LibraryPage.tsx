@@ -656,6 +656,7 @@ export const LibraryPage = () => {
 
     useEffect(() => {
         if (remoteKey === null) {
+            remoteRequest.current++;
             return;
         }
         const requestId = ++remoteRequest.current;
@@ -1319,7 +1320,7 @@ export const LibraryPage = () => {
                                         value={query}
                                         onChange={(e) => setQuery(e.target.value)}
                                         onKeyDown={(e) => {
-                                            if (e.key === 'Escape' && query !== '') {
+                                            if (e.key === 'Escape' && query !== '' && !e.nativeEvent.isComposing) {
                                                 e.preventDefault();
                                                 clearQuery();
                                             }
