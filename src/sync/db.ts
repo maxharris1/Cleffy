@@ -208,6 +208,8 @@ export interface CachedRoster {
     students: ManagedStudentRow[];
     /** student_user_id → assignment count (titles filled on network refresh). */
     assignmentCounts: Array<[string, number]>;
+    /** student_user_id → opaque revision, renewed whenever that student's count changes. */
+    assignmentRevs?: Array<[string, string]>;
     cachedAt: string;
 }
 

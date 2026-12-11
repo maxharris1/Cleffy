@@ -1,0 +1,86 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { persistAssignmentChange, persistRosterSnapshot, readRosterCacheBasis } from '@/features/roster/rosterCache';
+import { getDb } from '@/sync/db';
+import type { ManagedStudentRow } from '@/types/database';
+
+const leo: ManagedStudentRow = {
+    id: 's1',
+    teacher_id: 'teacher-1',
+    student_user_id: 's1-user',
+    display_name: 'Leo Martin',
+    parent_email: null,
+    auth_method: 'code',
+    username: 'leo_plays',
+    student_email: null,
+    claimed_at: '2026-08-02T00:00:00Z',
+    archived_at: null,
+    created_at: '2026-08-01T00:00:00Z',
+    updated_at: '2026-08-01T00:00:00Z',
+    country: null,
+    age_attested_at: null,
+    age_attested_min_age: null,
+};
+
+const snapshot = (count: number) => persistRosterSnapshot('teacher-1', [leo], [['s1-user', count]]);
+
+const cachedCount = async () =>
+    new Map((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).get('s1-user') ?? 0;
+
+const unassign = async (basis: Awaited<ReturnType<typeof readRosterCacheBasis>>) =>
+    persistAssignmentChange('teacher-1', 's1-user', { basis, from: 2, to: 1 });
+
+beforeEach(async () => {
+    await getDb().rosterCache.clear();
+});
+
+afterEach(async () => {
+    await getDb().rosterCache.clear();
+});
+
+describe('persistAssignmentChange', () => {
+    it('applies the change when the snapshot is the one the basis was read from', async () => {
+        await snapshot(2);
+        await unassign(await readRosterCacheBasis('teacher-1'));
+
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('applies the change over a newer snapshot that left the student’s count alone', async () => {
+        await snapshot(2);
+        const basis = await readRosterCacheBasis('teacher-1');
+        await snapshot(2);
+        await unassign(basis);
+
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('keeps a newer snapshot whose count changed and came back to the change’s from count', async () => {
+        await snapshot(2);
+        const basis = await readRosterCacheBasis('teacher-1');
+        await snapshot(3);
+        await snapshot(2);
+        await unassign(basis);
+
+        expect(await cachedCount()).toBe(2);
+    });
+
+    it('falls back to the from count for a snapshot saved without revisions', async () => {
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [leo],
+            assignmentCounts: [['s1-user', 2]],
+            cachedAt: '2026-08-29T00:00:00Z',
+        });
+        const basis = await readRosterCacheBasis('teacher-1');
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [leo],
+            assignmentCounts: [['s1-user', 2]],
+            cachedAt: '2026-08-30T00:00:00Z',
+        });
+        await unassign(basis);
+
+        expect(await cachedCount()).toBe(1);
+    });
+});
