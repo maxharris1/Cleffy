@@ -158,6 +158,43 @@ describe('persistAssignmentChange', () => {
     });
 });
 
+describe('an access-only change', () => {
+    const access = async (basis: Awaited<ReturnType<typeof readRosterCacheBasis>>) =>
+        persistAssignmentChange('teacher-1', 's1-user', { basis, from: 1, to: 1 });
+
+    it('reconciles a stale cached count over the snapshot the basis was read from', async () => {
+        await snapshot(2);
+        await access(await readRosterCacheBasis('teacher-1'));
+
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('reconciles a stale cached count in a snapshot saved without revisions', async () => {
+        await seedLegacy(2, '2026-08-29T00:00:00Z');
+        await access(await readRosterCacheBasis('teacher-1'));
+
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('leaves the revision alone when the snapshot already holds the result', async () => {
+        await snapshot(1);
+        const rev = await cachedRev();
+        await access(await readRosterCacheBasis('teacher-1'));
+
+        expect(await cachedCount()).toBe(1);
+        expect(await cachedRev()).toBe(rev);
+    });
+
+    it('keeps a count changed since the basis was read', async () => {
+        await snapshot(1);
+        const basis = await readRosterCacheBasis('teacher-1');
+        await snapshot(2);
+        await access(basis);
+
+        expect(await cachedCount()).toBe(2);
+    });
+});
+
 describe('a delayed assignment read after an acknowledged change', () => {
     it('keeps a change whose result the snapshot already held', async () => {
         await snapshot(1);

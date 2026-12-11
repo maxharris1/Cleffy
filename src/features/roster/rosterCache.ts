@@ -67,6 +67,7 @@ export const persistAssignmentCount = async (
 /**
  * Applies a count change made against `basis` unless the student's count changed since, renewing
  * the student's revision even when the snapshot already holds `to`, so older reads cannot undo it.
+ * A change that left the count alone (`from` equals `to`) writes only to correct a stale count.
  * When neither snapshot has a revision for the student (saved before revisions), it applies over
  * the unchanged basis snapshot, and over any other only when its count is `from` or `to`.
  */
@@ -76,10 +77,13 @@ export const persistAssignmentChange = async (
     change: { basis: RosterCacheBasis; from: number; to: number },
 ): Promise<void> =>
     writeAssignmentCount(userId, studentUserId, change.to, (cached) => {
-        if (change.from === change.to || !sameStudentRev(cached, change.basis, studentUserId)) {
+        const count = countOf(cached.assignmentCounts, studentUserId);
+        if (
+            (change.from === change.to && count === change.to) ||
+            !sameStudentRev(cached, change.basis, studentUserId)
+        ) {
             return false;
         }
-        const count = countOf(cached.assignmentCounts, studentUserId);
         return (
             revOf(cached.assignmentRevs, studentUserId) !== undefined ||
             cached.cachedAt === change.basis?.cachedAt ||
