@@ -541,6 +541,23 @@ describe('CloudViewer warm open', () => {
         expect(await screen.findByRole('dialog', { name: 'About this score' })).toHaveTextContent('A. Engraver');
     });
 
+    it('goes back to the student from a cached student copy whose bytes fall back to the cache', async () => {
+        loadDocumentOffline.mockResolvedValue(cachedOpen('owner'));
+        fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
+        fetchMyRole.mockResolvedValue('owner');
+        loadDocumentSource.mockRejectedValue(new Error('offline'));
+        fetchCopyStudent.mockResolvedValue({ studentUserId: 'u-leo', rosterId: 'r-leo', name: 'Leo Park' });
+
+        renderViewer();
+
+        expect(await screen.findByRole('link', { name: 'Back to Leo Park' })).toHaveAttribute(
+            'href',
+            '/students/r-leo',
+        );
+        expect(fetchCopyStudent).toHaveBeenCalledWith(DOC_ID);
+        expect(screen.queryByRole('link', { name: 'Back to library' })).not.toBeInTheDocument();
+    });
+
     it('offers no Source control for an uploaded score', async () => {
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());

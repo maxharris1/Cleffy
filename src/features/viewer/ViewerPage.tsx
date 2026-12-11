@@ -94,6 +94,7 @@ const TransportBar = lazy(() => import('@/features/playback/TransportBar').then(
 const confirmedMeta = (doc: DocumentRow) => ({
     storage_path: doc.storage_path,
     archived_at: doc.archived_at,
+    copy_kind: doc.copy_kind ?? null,
     source_url: doc.source_url ?? null,
     source_filename: doc.source_filename ?? null,
     source_license: doc.source_license ?? null,
