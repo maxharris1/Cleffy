@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -423,6 +423,18 @@ describe('LibraryPage', () => {
         } finally {
             document.removeEventListener('keydown', record);
         }
+    });
+
+    it('leaves Escape that ends an IME composition to the input method', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        const search = await screen.findByRole('searchbox', { name: 'Search scores' });
+        await user.type(search, 'bach');
+
+        const notPrevented = fireEvent.keyDown(search, { key: 'Escape', isComposing: true });
+
+        expect(notPrevented).toBe(true);
+        expect(search).toHaveValue('bach');
     });
 
     it('says “1 page”, not “1 pages”, for a single-page score', async () => {
@@ -1520,6 +1532,29 @@ describe('pagination and server search', () => {
         expect(screen.getByText('An Chloe (Mozart, Wolfgang Amadeus)')).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByText('Gymnopédie (Satie, Erik)')).toBeInTheDocument();
+        expect(screen.queryByText(/Couldn’t search all of your scores/)).not.toBeInTheDocument();
+    });
+
+    it('ignores a server search that settles after the query was cleared', async () => {
+        const user = userEvent.setup();
+        mockBootstrap({ documents: firstPage, hasMore: true });
+        let failFirst!: (reason: Error) => void;
+        fetchLibraryPage
+            .mockReturnValueOnce(new Promise((_, reject) => (failFirst = reject)))
+            .mockReturnValueOnce(new Promise(() => undefined));
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        const search = screen.getByLabelText('Search scores');
+        await user.type(search, 'gymno');
+        await waitFor(() => expect(fetchLibraryPage).toHaveBeenCalledTimes(1));
+        expect(screen.queryByText('Prelude and Fugue (Bach, Johann Sebastian)')).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Clear search' }));
+        expect(await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)')).toBeInTheDocument();
+        await act(async () => failFirst(new Error('Could not load scores: offline')));
+
+        await user.type(search, 'gymno');
+        await waitFor(() => expect(fetchLibraryPage).toHaveBeenCalledTimes(2));
         expect(screen.queryByText(/Couldn’t search all of your scores/)).not.toBeInTheDocument();
     });
 
