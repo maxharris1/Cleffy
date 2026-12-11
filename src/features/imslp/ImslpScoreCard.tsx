@@ -2,8 +2,8 @@ import { useEffect, useRef, type ReactNode } from 'react';
 
 import { TypesetCover } from '@/ui/TypesetCover';
 
-/** Short hover-intent delay so passing the pointer across cards does not spam prefetches. */
-const PREFETCH_HOVER_MS = 65;
+/** Hover-intent delay so passing the pointer across cards does not spam prefetches. */
+export const PREFETCH_HOVER_MS = 250;
 
 /**
  * One IMSLP work as a card on the search shelf, used for live hits and the

@@ -1,5 +1,6 @@
 import { parseLimitResponse } from '@/features/billing/limitErrors';
 import { genericScoreMessage } from '@/features/imslp/imslpDisplay';
+import { POPULAR_WORKS } from '@/features/imslp/popularWorks';
 import type { EraId, RelaxedConstraint, SearchFilters, SearchSort } from '@/features/imslp/searchFacets';
 import { perfMark } from '@/lib/perf';
 import { getSupabase, requireSupabaseConfig } from '@/lib/supabase';
@@ -251,14 +252,78 @@ export const searchImslp = async (
 
 const WORK_CACHE = new Map<string, { at: number; detail: ImslpWorkDetail }>();
 const WORK_IN_FLIGHT = new Map<string, Promise<ImslpWorkDetail>>();
+const PREFETCH_IN_FLIGHT = new Map<string, Promise<ImslpWorkDetail | null>>();
+const PREFETCH_MISSED = new Map<string, number>();
+let prefetchTimestamps: number[] = [];
+
 const WORK_CACHE_MAX = 30;
 const WORK_CACHE_TTL_MS = 5 * 60_000;
+const PREFETCH_MISS_TTL_MS = 5 * 60_000;
 
-const workCacheKey = (title: string): string => title.trim().replace(/_/g, ' ').replace(/\s+/g, ' ').toLowerCase();
+export const PREFETCH_MAX_CONCURRENT = 1;
+export const PREFETCH_MAX_PER_MINUTE = 6;
+export const PREFETCH_WINDOW_MS = 60_000;
+
+/**
+ * Canonical MediaWiki title key: trims, converts `_` to spaces, collapses
+ * whitespace, and uppercases ONLY the first character (MediaWiki page titles
+ * are case-sensitive after index 0, so full lowercasing could collide works).
+ */
+export const workCacheKey = (title: string): string => {
+    const normalized = title.trim().replace(/_/g, ' ').replace(/\s+/g, ' ');
+    if (!normalized) {
+        return '';
+    }
+    return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+};
+
+let popularWorkKeys: ReadonlySet<string> | null = null;
+const getPopularWorkKeys = (): ReadonlySet<string> => {
+    if (!popularWorkKeys) {
+        popularWorkKeys = new Set(POPULAR_WORKS.map((w) => workCacheKey(w.title)).filter(Boolean));
+    }
+    return popularWorkKeys;
+};
+
+export const isPopularImslpWork = (title: string): boolean => {
+    const key = workCacheKey(title);
+    return key.length > 0 && getPopularWorkKeys().has(key);
+};
+
+/**
+ * Only prefetch works that are in the curated Popular catalog (pre-warmed on
+ * the server) or already cached in RAM, so hovering search hits never triggers
+ * a live IMSLP scrape.
+ */
+export const canPrefetchImslpWork = (title: string): boolean => {
+    const key = workCacheKey(title);
+    if (!key) {
+        return false;
+    }
+    const cached = WORK_CACHE.get(key);
+    if (cached && Date.now() - cached.at < WORK_CACHE_TTL_MS) {
+        return true;
+    }
+    return getPopularWorkKeys().has(key);
+};
 
 export const clearImslpWorkCache = (): void => {
     WORK_CACHE.clear();
     WORK_IN_FLIGHT.clear();
+    PREFETCH_IN_FLIGHT.clear();
+    PREFETCH_MISSED.clear();
+    prefetchTimestamps = [];
+};
+
+const rememberWorkDetail = (key: string, detail: ImslpWorkDetail): void => {
+    WORK_CACHE.set(key, { at: Date.now(), detail });
+    PREFETCH_MISSED.delete(key);
+    if (WORK_CACHE.size > WORK_CACHE_MAX) {
+        const oldest = WORK_CACHE.keys().next().value;
+        if (oldest !== undefined) {
+            WORK_CACHE.delete(oldest);
+        }
+    }
 };
 
 export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> => {
@@ -273,6 +338,17 @@ export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> =>
     if (existing) {
         return existing;
     }
+    // If a hover prefetch for this exact work is currently in flight, wait for
+    // it safely: on a cache hit we reuse it (1 HTTP call total); on a cache
+    // miss, 429, or any error it resolves to null and we seamlessly run the
+    // real live fetch below without poisoning the click.
+    const inFlightPrefetch = PREFETCH_IN_FLIGHT.get(key);
+    if (inFlightPrefetch) {
+        const prefetched = await inFlightPrefetch.catch(() => null);
+        if (prefetched) {
+            return prefetched;
+        }
+    }
     const request = (async () => {
         const { data, error } = await getSupabase().functions.invoke<ImslpWorkDetail>('imslp-work', {
             body: { title },
@@ -283,13 +359,7 @@ export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> =>
         if (!data) {
             throw new Error("Couldn't load this work. Try again.");
         }
-        WORK_CACHE.set(key, { at: Date.now(), detail: data });
-        if (WORK_CACHE.size > WORK_CACHE_MAX) {
-            const oldest = WORK_CACHE.keys().next().value;
-            if (oldest !== undefined) {
-                WORK_CACHE.delete(oldest);
-            }
-        }
+        rememberWorkDetail(key, data);
         return data;
     })();
     WORK_IN_FLIGHT.set(key, request);
@@ -300,17 +370,73 @@ export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> =>
     }
 };
 
-/** Best-effort hover/focus prefetch of a work's edition list. */
+/**
+ * Best-effort hover/focus prefetch of a work's edition list.
+ * Strictly capped (at most 1 concurrent, at most 6 per minute), deduped,
+ * restricted to popular/already-cached works with `cacheOnly: true` so hover
+ * sweeps never trigger a live IMSLP scrape, and isolated so a prefetch 429 or
+ * error never blocks or poisons a real click.
+ */
 export const prefetchImslpWork = (title: string): void => {
-    if (!title.trim()) {
+    const trimmed = title.trim();
+    if (!trimmed) {
         return;
     }
-    const key = workCacheKey(title);
+    const key = workCacheKey(trimmed);
+    const now = Date.now();
     const cached = WORK_CACHE.get(key);
-    if ((cached && Date.now() - cached.at < WORK_CACHE_TTL_MS) || WORK_IN_FLIGHT.has(key)) {
+    if (cached && now - cached.at < WORK_CACHE_TTL_MS) {
         return;
     }
-    void fetchImslpWork(title).catch(() => undefined);
+    if (!isPopularImslpWork(trimmed)) {
+        return;
+    }
+    if (WORK_IN_FLIGHT.has(key) || PREFETCH_IN_FLIGHT.has(key)) {
+        return;
+    }
+    const missedAt = PREFETCH_MISSED.get(key);
+    if (missedAt !== undefined && now - missedAt < PREFETCH_MISS_TTL_MS) {
+        return;
+    }
+    if (PREFETCH_IN_FLIGHT.size >= PREFETCH_MAX_CONCURRENT) {
+        return;
+    }
+    prefetchTimestamps = prefetchTimestamps.filter((ts) => now - ts < PREFETCH_WINDOW_MS);
+    if (prefetchTimestamps.length >= PREFETCH_MAX_PER_MINUTE) {
+        return;
+    }
+    prefetchTimestamps.push(now);
+
+    const request = (async (): Promise<ImslpWorkDetail | null> => {
+        try {
+            const { data, error } = await getSupabase().functions.invoke<ImslpWorkDetail | { cached: false }>(
+                'imslp-work',
+                { body: { title: trimmed, cacheOnly: true } },
+            );
+            if (error || !data) {
+                return null;
+            }
+            if ('cached' in data && data.cached === false) {
+                PREFETCH_MISSED.set(key, Date.now());
+                return null;
+            }
+            if ('editions' in data && Array.isArray(data.editions)) {
+                rememberWorkDetail(key, data);
+                return data;
+            }
+            return null;
+        } catch {
+            // Prefetch failures (including 429) must never block or poison a real click.
+            return null;
+        }
+    })();
+
+    PREFETCH_IN_FLIGHT.set(key, request);
+    void request.finally(() => {
+        if (PREFETCH_IN_FLIGHT.get(key) === request) {
+            PREFETCH_IN_FLIGHT.delete(key);
+        }
+    });
 };
 
 /**

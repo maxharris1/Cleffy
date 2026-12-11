@@ -36,6 +36,7 @@ export const resolveLicenses = async (
     io: LicenseIo,
     workTitle: string,
     pdfTitles: string[],
+    options: { cacheOnly?: boolean } = {},
 ): Promise<{ licenses: Map<string, FileLicense>; source: 'cache' | 'live' | 'unavailable' }> => {
     const licenses = new Map<string, FileLicense>();
     if (pdfTitles.length === 0) {
@@ -69,6 +70,10 @@ export const resolveLicenses = async (
         } catch {
             // fall through to a live parse
         }
+    }
+
+    if (options.cacheOnly) {
+        return { licenses, source: 'unavailable' };
     }
 
     const parsed = await io.timing.time('lic_parse', async () => {

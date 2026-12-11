@@ -386,6 +386,16 @@ export class ScribblerDb extends Dexie {
         // - ops `[docId+annotationId]` avoids full per-doc outbox scans on every ack
         // - annotationSnapshots `pending` avoids full-table deserialization scans on
         //   every viewer open, reconnect, and 30s background drain wake.
+        //
+        // Rollback story: IndexedDB schema versions are strictly monotonic — once a
+        // browser upgrades to v11 (IDB version 110), opening at IDB version 100
+        // fails with `VersionError`. Because v11 only adds two non-unique indexes
+        // and mutates zero records, Dexie 4 can still open the existing v11 store
+        // read/write in versionless fallback mode if rolled back to v10, but older
+        // builds cannot alter schema or run migrations (and any direct versioned
+        // open throws `VersionError`). To remove or change these indexes cleanly,
+        // ship a forward v12 migration rather than reverting v11; in an emergency,
+        // clearing site storage resets the local cache.
         this.version(11).stores({
             annotations: 'id, docId, [docId+page], [docId+seq]',
             ops: '++opId, docId, [docId+annotationId]',
