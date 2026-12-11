@@ -61,6 +61,9 @@ beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewport.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewport.height);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.className.includes('h-[var(--safe-bottom)]')) {
+            return DOMRect.fromRect({ x: 0, y: viewport.height, width: viewport.width, height: 0 });
+        }
         if (this.hasAttribute('data-viewer-notices')) {
             const cards = this.children.length;
             const height = cards === 0 ? 0 : cards * noticePx + (cards - 1) * NOTICE_GAP_PX;

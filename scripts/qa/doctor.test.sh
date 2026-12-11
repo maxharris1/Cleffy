@@ -5,6 +5,8 @@ DOCTOR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/doctor.sh"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SETTINGS_TXT="$REPO_ROOT/scripts/qa/required-settings.txt"
 SETTINGS_MD="$REPO_ROOT/docs/qa-lane.md"
+# shellcheck source=lane-lib.sh
+source "$REPO_ROOT/scripts/qa/lane-lib.sh"
 tmp="$(mktemp -d)"
 cleanup() {
     local pid
@@ -106,6 +108,10 @@ sentinel_values=()
 for name in "${expected_settings[@]}"; do
     if [ "$name" = STRIPE_SECRET_KEY_TEST ]; then
         val="sk_test_sentinel_stripe_secret"
+    elif [ "$name" = TURNSTILE_SECRET_KEY ]; then
+        val="$TURNSTILE_TEST_SECRET_KEY"
+    elif [ "$name" = VITE_TURNSTILE_SITE_KEY ]; then
+        val="$TURNSTILE_TEST_SITE_KEY"
     else
         val="sentinel_value_${name}"
     fi
