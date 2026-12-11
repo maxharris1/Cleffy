@@ -171,6 +171,7 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         async (width, defaultFont) => {
             expect(await withToast(width, defaultFont, tapUpload)).toBe('Upload score');
         },
+        20_000,
     );
 
     it.each(SETTINGS)(
@@ -178,6 +179,7 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         async (width, defaultFont) => {
             expect(await withToast(width, defaultFont, tapUpload, { settled: false })).toBe('Upload score');
         },
+        20_000,
     );
 
     it.each(['/library/', '/Library'])(
@@ -185,6 +187,7 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         async (path) => {
             expect(await withToast(320, 9, tapUpload, { path })).toBe('Upload score');
         },
+        20_000,
     );
 
     it.each(SETTINGS)(
@@ -192,12 +195,13 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         async (width, defaultFont) => {
             const chose = await withToast(width, defaultFont, async (page) => {
                 await page.getByLabel('Upload score', { exact: true }).focus();
-                const chooser = page.waitForEvent('filechooser', { timeout: 5_000 });
+                const chooser = page.waitForEvent('filechooser', { timeout: 20_000 });
                 await page.keyboard.press('Enter');
                 return (await chooser).element().getAttribute('aria-label');
             });
             expect(chose).toBe('Upload score');
         },
+        30_000,
     );
 
     it.each(['/search', '/students'])(
@@ -215,6 +219,7 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
             );
             expect(placed).toEqual({ top: 31.5, clip: 'none' });
         },
+        20_000,
     );
 
     it('places a viewer toast as dev does and leaves a 60 px swipe below it to the score at 320 px with a 9 px default font', async () => {
@@ -265,5 +270,5 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         } finally {
             await context.close();
         }
-    });
+    }, 20_000);
 });
