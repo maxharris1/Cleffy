@@ -7,6 +7,7 @@ import { LimitReachedError } from '@/features/billing/limitErrors';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { getDb } from '@/sync/db';
 import { RosterPage } from '@/features/roster/RosterPage';
+import { persistAssignmentChange, persistAssignmentCount, readRosterCacheBasis } from '@/features/roster/rosterCache';
 import type { RosterAssignment } from '@/features/roster/rosterService';
 import type { ManagedStudentRow } from '@/types/database';
 
@@ -529,6 +530,236 @@ describe('RosterPage', () => {
         expect(screen.getByRole('link', { name: /Ada Lovelace/ })).toBeInTheDocument();
         expect(screen.queryByText('Could not refresh roster')).not.toBeInTheDocument();
     });
+
+    it('shows the first assignment read after a failed first roster read and a successful add refresh', async () => {
+        const user = userEvent.setup();
+        await getDb().rosterCache.clear();
+        const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
+        listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+        listRoster.mockRejectedValueOnce(new Error('network down'));
+        provisionStudent.mockImplementation(async () => {
+            listRoster.mockResolvedValue([student('s1', 'Ada Lovelace')]);
+            return codeResult('Ada Lovelace');
+        });
+        try {
+            renderRoster();
+            await screen.findByText('network down');
+
+            const dialog = await openAdd(user);
+            await fillValidAdd(user, dialog, 'Ada Lovelace');
+            await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+            const card = await screen.findByRole('dialog', { name: 'Setup card' });
+            await user.click(within(card).getByRole('button', { name: 'Done' }));
+            const ada = await screen.findByRole('link', { name: /Ada Lovelace/ });
+
+            const due = rosterAssignment('doc-1', 'Prelude', 's1-user');
+            due.assignment.due_at = new Date(Date.now() + 3 * 86_400_000).toISOString();
+            await act(async () => {
+                firstAssignments.resolve(new Map([['s1-user', [due]]]));
+            });
+
+            expect(ada).toHaveTextContent(/Next due/);
+            expect(ada).toHaveTextContent('1 score');
+            expect(ada).not.toHaveTextContent('No scores');
+        } finally {
+            await getDb().rosterCache.clear();
+        }
+    });
+
+    it('clears a refresh error once a later add’s refresh succeeds', async () => {
+        const user = userEvent.setup();
+        const firstRefresh = deferred<ManagedStudentRow[]>();
+        const secondProvision = deferred<ReturnType<typeof codeResult>>();
+        listRoster
+            .mockResolvedValueOnce([])
+            .mockReturnValueOnce(firstRefresh.promise)
+            .mockResolvedValueOnce([student('s1', 'Ada Lovelace'), student('s2', 'Bo Diddley')]);
+        provisionStudent.mockResolvedValueOnce(codeResult('Ada Lovelace')).mockReturnValueOnce(secondProvision.promise);
+        renderRoster();
+
+        const first = await openAdd(user);
+        await fillValidAdd(user, first, 'Ada Lovelace');
+        await user.click(within(first).getByRole('button', { name: 'Add student' }));
+        const card = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(card).getByRole('button', { name: 'Done' }));
+
+        const second = await openAdd(user);
+        await fillValidAdd(user, second, 'Bo Diddley');
+        await user.click(within(second).getByRole('button', { name: 'Add student' }));
+        await act(async () => {
+            firstRefresh.reject(new Error('Could not refresh roster'));
+        });
+        await act(async () => {
+            secondProvision.resolve(codeResult('Bo Diddley'));
+        });
+        const secondCard = await screen.findByRole('dialog', { name: 'Setup card' });
+        await user.click(within(secondCard).getByRole('button', { name: 'Done' }));
+
+        expect(await screen.findByRole('link', { name: /Bo Diddley/ })).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /Ada Lovelace/ })).toBeInTheDocument();
+        expect(screen.queryByText('Could not refresh roster')).not.toBeInTheDocument();
+    });
+
+    it('caches the count from a first assignment read that lands after an add refreshed the roster', async () => {
+        const user = userEvent.setup();
+        const existing = student('s0', 'Existing Student');
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [existing],
+            assignmentCounts: [['s0-user', 2]],
+            cachedAt: '2026-08-29T00:00:00Z',
+        });
+        const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
+        listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+        listRoster.mockResolvedValue([existing]);
+        provisionStudent.mockImplementation(async () => {
+            listRoster.mockResolvedValue([existing, student('s1', 'Ada Lovelace')]);
+            return codeResult('Ada Lovelace');
+        });
+        try {
+            const { unmount } = renderRoster();
+            await screen.findByRole('link', { name: /Existing Student/ });
+
+            const dialog = await openAdd(user);
+            await fillValidAdd(user, dialog, 'Ada Lovelace');
+            await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+            const card = await screen.findByRole('dialog', { name: 'Setup card' });
+            await user.click(within(card).getByRole('button', { name: 'Done' }));
+            await screen.findByRole('link', { name: /Ada Lovelace/ });
+            await waitFor(async () => expect((await getDb().rosterCache.get('teacher-1'))?.students).toHaveLength(2));
+
+            await act(async () => {
+                firstAssignments.resolve(new Map([['s0-user', [rosterAssignment('doc-1', 'Prelude', 's0-user')]]]));
+            });
+            await waitFor(async () =>
+                expect((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).toContainEqual(['s0-user', 1]),
+            );
+            unmount();
+
+            listRoster.mockReturnValue(new Promise(() => undefined));
+            listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+            renderRoster();
+            const remounted = await screen.findByRole('link', { name: /Existing Student/ });
+            expect(remounted).toHaveTextContent('1 score');
+        } finally {
+            await getDb().rosterCache.clear();
+        }
+    });
+
+    it('keeps known counts when the roster read lands before the cache and the assignment read fails', async () => {
+        const ada = student('s1', 'Ada Lovelace');
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [ada],
+            assignmentCounts: [['s1-user', 3]],
+            cachedAt: '2026-08-29T00:00:00Z',
+        });
+        const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
+        listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+        listRoster.mockResolvedValue([ada]);
+        try {
+            renderRoster();
+            const row = await screen.findByRole('link', { name: /Ada Lovelace/ });
+            await act(async () => {
+                firstAssignments.reject(new Error('network down'));
+            });
+
+            expect(row).toHaveTextContent('3 scores');
+        } finally {
+            await getDb().rosterCache.clear();
+        }
+    });
+
+    it.each([
+        ['', false, 2],
+        [' or a later add’s snapshot', true, 2],
+        [' even when the cache already held its result', false, 1],
+    ])(
+        'does not let a delayed assignment read%s overwrite a later acknowledged count change',
+        async (_, thenAdd, seededCount) => {
+            const user = userEvent.setup();
+            const existing = student('s0', 'Existing Student');
+            await getDb().rosterCache.put({
+                userId: 'teacher-1',
+                students: [existing],
+                assignmentCounts: [['s0-user', seededCount]],
+                assignmentRevs: [['s0-user', 'prior-rev']],
+                cachedAt: '2026-08-29T00:00:00Z',
+            });
+            const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
+            listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+            listRoster.mockResolvedValue([existing]);
+            provisionStudent.mockImplementation(async () => {
+                listRoster.mockResolvedValue([existing, student('s1', 'Ada Lovelace')]);
+                return codeResult('Ada Lovelace');
+            });
+            try {
+                const { unmount } = renderRoster();
+                await screen.findByRole('link', { name: /Existing Student/ });
+
+                const dialog = await openAdd(user);
+                await fillValidAdd(user, dialog, 'Ada Lovelace');
+                await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+                const card = await screen.findByRole('dialog', { name: 'Setup card' });
+                await user.click(within(card).getByRole('button', { name: 'Done' }));
+                await screen.findByRole('link', { name: /Ada Lovelace/ });
+                await waitFor(async () =>
+                    expect((await getDb().rosterCache.get('teacher-1'))?.students).toHaveLength(2),
+                );
+
+                await persistAssignmentChange('teacher-1', 's0-user', {
+                    basis: await readRosterCacheBasis('teacher-1'),
+                    from: 2,
+                    to: 1,
+                });
+                await persistAssignmentCount('teacher-1', 's0-user', 1, await readRosterCacheBasis('teacher-1'));
+                expect((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).toContainEqual(['s0-user', 1]);
+
+                await act(async () => {
+                    firstAssignments.resolve(
+                        new Map([
+                            [
+                                's0-user',
+                                [
+                                    rosterAssignment('doc-1', 'Prelude', 's0-user'),
+                                    rosterAssignment('doc-2', 'Gavotte', 's0-user'),
+                                ],
+                            ],
+                        ]),
+                    );
+                });
+                await getDb().transaction('r', getDb().rosterCache, () => undefined);
+
+                if (thenAdd) {
+                    provisionStudent.mockImplementation(async () => {
+                        listRoster.mockResolvedValue([
+                            existing,
+                            student('s1', 'Ada Lovelace'),
+                            student('s2', 'Bo Diddley'),
+                        ]);
+                        return codeResult('Bo Diddley');
+                    });
+                    const again = await openAdd(user);
+                    await fillValidAdd(user, again, 'Bo Diddley');
+                    await user.click(within(again).getByRole('button', { name: 'Add student' }));
+                    const secondCard = await screen.findByRole('dialog', { name: 'Setup card' });
+                    await user.click(within(secondCard).getByRole('button', { name: 'Done' }));
+                    await waitFor(async () =>
+                        expect((await getDb().rosterCache.get('teacher-1'))?.students).toHaveLength(3),
+                    );
+                }
+                unmount();
+
+                listRoster.mockReturnValue(new Promise(() => undefined));
+                listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+                renderRoster();
+                const remounted = await screen.findByRole('link', { name: /Existing Student/ });
+                expect(remounted).toHaveTextContent('1 score');
+            } finally {
+                await getDb().rosterCache.clear();
+            }
+        },
+    );
 
     it('keeps an issued setup card up when a fresh entitlement drops students from the plan', async () => {
         const user = userEvent.setup();
