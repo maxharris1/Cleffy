@@ -1,3 +1,5 @@
+import type { MailWindow } from './mailBudget.ts';
+
 export type AdminAlertEventType = 'demo_visit' | 'new_teacher';
 export type AdminAlertStatus = 'pending' | 'sent' | 'suppressed' | 'dropped';
 
@@ -50,8 +52,14 @@ export interface AdminAlertSendResult {
     retryAfterMs?: number;
 }
 
+export type RateLimitGate = { ok: true } | { ok: false; retryAfterSec: number };
+
 export interface AdminAlertDrainDeps {
     config: AdminAlertConfig | null;
+    /** `mailLimit('adminActivityAlert', …)` from mailBudget.ts. */
+    mailBudget: { hour: MailWindow; day: MailWindow };
+    checkRateLimit: (key: string, limit: number, windowMs: number) => Promise<RateLimitGate>;
+    refundRateLimit: (key: string) => Promise<void>;
     claim: (limit: number) => Promise<AdminAlertRow[]>;
     /** False when the lease was taken over meanwhile. */
     settle: (row: AdminAlertRow, delivery: AdminAlertDelivery, retryAfterMs: number) => Promise<boolean>;
@@ -77,6 +85,11 @@ export const ADMIN_ALERTS_OUTBOX_KEY = 'admin-alerts';
 export const ADMIN_ALERTS_LEASE = '2 minutes';
 export const ADMIN_ALERTS_BATCH = 20;
 export const ADMIN_ALERTS_MAX_ROUNDS = 5;
+
+export const ADMIN_ALERT_BUDGET_KEYS = {
+    hour: 'admin-activity-alert:global',
+    day: 'admin-activity-alert:global-day',
+} as const;
 
 export const retryDelayMs = (attempts: number): number =>
     Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 6 * 60 * 60_000);
@@ -139,6 +152,15 @@ export const renderAdminAlertEmail = (eventType: AdminAlertEventType, occurredAt
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+const clampCap = (n: number): number => (Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0);
+
+const effectiveHourlyCap = (config: AdminAlertConfig, mailBudget: AdminAlertDrainDeps['mailBudget']): number =>
+    Math.min(clampCap(config.hourlyCap), clampCap(mailBudget.hour.limit));
+
+const BUDGET_WINDOWS = ['hour', 'day'] as const;
+
+const SUPPRESSED_REASON = { hour: 'hourly_cap_exceeded', day: 'daily_budget_exceeded' } as const;
+
 const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<AdminAlertDelivery> => {
     const config = deps.config;
     if (!isAlertConfigured(config)) return { outcome: 'dropped', reason: 'alerts_disabled' };
@@ -150,6 +172,30 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     } catch (err) {
         return { outcome: 'retry', reason: message(err) };
     }
+    const limits = {
+        hour: effectiveHourlyCap(config, deps.mailBudget),
+        day: clampCap(deps.mailBudget.day.limit),
+    };
+    for (const window of BUDGET_WINDOWS) {
+        if (limits[window] <= 0) return { outcome: 'suppressed', reason: SUPPRESSED_REASON[window] };
+    }
+    const counted: string[] = [];
+    const refund = () => Promise.all(counted.map((key) => deps.refundRateLimit(key).catch(() => undefined)));
+    for (const window of BUDGET_WINDOWS) {
+        const key = ADMIN_ALERT_BUDGET_KEYS[window];
+        let gate: RateLimitGate;
+        try {
+            gate = await deps.checkRateLimit(key, limits[window], deps.mailBudget[window].windowMs);
+        } catch (err) {
+            await refund();
+            return { outcome: 'retry', reason: message(err) };
+        }
+        if (!gate.ok) {
+            await refund();
+            return { outcome: 'suppressed', reason: SUPPRESSED_REASON[window] };
+        }
+        counted.push(key);
+    }
     let result: AdminAlertSendResult;
     try {
         result = await deps.sendEmail(config.recipientEmail.trim(), email, { idempotencyKey });
@@ -158,6 +204,7 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     if (result.outcome === 'sent') return { outcome: 'sent' };
     if (result.outcome === 'rejected') {
+        await refund();
         return {
             outcome: 'retry',
             reason: result.reason,
@@ -167,19 +214,18 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     return { outcome: 'retry', reason: result.reason, uncertain: true };
 };
 
-/** Sends what is due. Never throws: a row it could not settle is retaken when its lease runs out. */
-export const drainAdminAlerts = async (deps: AdminAlertDrainDeps): Promise<AdminAlertDrainSummary> => {
-    const summary: AdminAlertDrainSummary = { claimed: 0, sent: 0, suppressed: 0, dropped: 0, retried: 0 };
+const drainRounds = async (deps: AdminAlertDrainDeps, summary: AdminAlertDrainSummary): Promise<void> => {
     for (let round = 0; round < ADMIN_ALERTS_MAX_ROUNDS; round += 1) {
         let rows: AdminAlertRow[];
         try {
             rows = await deps.claim(ADMIN_ALERTS_BATCH);
         } catch (err) {
             deps.logError('admin_alerts_claim_failed', err);
-            return summary;
+            return;
         }
         summary.claimed += rows.length;
         for (const row of rows) {
+            if (row.status !== undefined && row.status !== 'pending') continue;
             const delivery = await deliver(row, deps);
             let retryAfterMs = 0;
             if (delivery.outcome === 'retry') {
@@ -200,6 +246,22 @@ export const drainAdminAlerts = async (deps: AdminAlertDrainDeps): Promise<Admin
             }
         }
         if (rows.length < ADMIN_ALERTS_BATCH) break;
+    }
+};
+
+/** Sends what is due. Never throws: a row it could not settle is retaken when its lease runs out. */
+export const drainAdminAlerts = async (deps: AdminAlertDrainDeps): Promise<AdminAlertDrainSummary> => {
+    const summary: AdminAlertDrainSummary = { claimed: 0, sent: 0, suppressed: 0, dropped: 0, retried: 0 };
+    await drainRounds(deps, summary);
+    if (summary.suppressed > 0 && deps.config !== null) {
+        deps.log(
+            JSON.stringify({
+                event: 'admin_alerts_suppressed',
+                suppressed: summary.suppressed,
+                sent: summary.sent,
+                effectiveHourlyCap: effectiveHourlyCap(deps.config, deps.mailBudget),
+            }),
+        );
     }
     return summary;
 };

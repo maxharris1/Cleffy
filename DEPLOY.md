@@ -1510,11 +1510,11 @@ from the Network tab. Evaluate these expressions separately:
 
 ```js
 const r = await fetch(u);
-[r.headers.get('content-length'), r.headers.get('content-encoding')]
+[r.headers.get('content-length'), r.headers.get('content-encoding')];
 ```
 
 ```js
-(await fetch(u, { headers: { Range: 'bytes=0-99' } })).status
+(await fetch(u, { headers: { Range: 'bytes=0-99' } })).status;
 ```
 
 Expect the file size and `null`, then `206`. Open a large uncached score with
@@ -1679,9 +1679,9 @@ the repo or in `config.toml`.
 The redirect URI to paste into the Google Cloud console and the Azure app
 registration is the project's GoTrue callback:
 
-| Site | Supabase project | OAuth callback URL |
-| --- | --- | --- |
-| cleffy.io | `jibgwgosihadbjgxdsfe` | `https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback` |
+| Site          | Supabase project       | OAuth callback URL                                          |
+| ------------- | ---------------------- | ----------------------------------------------------------- |
+| cleffy.io     | `jibgwgosihadbjgxdsfe` | `https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback` |
 | dev.cleffy.io | `qdbnlrgylelelvwbkvnm` | `https://qdbnlrgylelelvwbkvnm.supabase.co/auth/v1/callback` |
 
 Each project must also allow the app pages a provider sign-in returns to:
@@ -1885,9 +1885,10 @@ on any project).
 - `SHARE_INVITE_FROM` (optional, default `Cleffy <noreply@cleffy.io>`) and the
   existing `APP_URL` (links in invite mail) and `RESEND_API_KEY`.
 
-**Mail budget.** `share-invite` takes 10/hour and 50/day out of
-`LAUNCH_MAIL_SPLIT` (guest codes 9/60, content-report acks 6/25, support
-inbound 6/25, student account mail 5/25); the total stays 60/300.
+**Mail budget.** `share-invite` takes 7/hour and 35/day out of
+`LAUNCH_MAIL_SPLIT` (guest codes 6/45, content-report acks 6/25, support
+inbound 6/25, student account mail 5/25, admin activity alerts 6/30); the total
+stays 60/300.
 
 **Cron jobs** (scheduled by `20261113120200`, nothing to do by hand):
 

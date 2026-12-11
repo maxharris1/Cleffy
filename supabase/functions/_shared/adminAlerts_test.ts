@@ -1,4 +1,5 @@
 import {
+    ADMIN_ALERT_BUDGET_KEYS,
     ADMIN_ALERTS_BATCH,
     type AdminAlertCandidate,
     type AdminAlertConfig,
@@ -12,6 +13,7 @@ import {
     renderAdminAlertEmail,
     shouldAlertEvent,
 } from './adminAlerts.ts';
+import { mailLimit, type MailWindow } from './mailBudget.ts';
 
 const assert = (condition: unknown, message = 'assertion failed'): void => {
     if (!condition) throw new Error(message);
@@ -79,8 +81,23 @@ const harness = (
     const sent: Sent[] = [];
     const settled: Settled[] = [];
     const errors: string[] = [];
+    const logs: string[] = [];
+    const counts = new Map<string, number>();
+    const limiterCalls: { key: string; limit: number; windowMs: number }[] = [];
     const deps: AdminAlertDrainDeps = {
         config,
+        mailBudget: { hour: mailLimit('adminActivityAlert', 'hour'), day: mailLimit('adminActivityAlert', 'day') },
+        checkRateLimit: (key, limit, windowMs) => {
+            limiterCalls.push({ key, limit, windowMs });
+            const used = counts.get(key) ?? 0;
+            if (used >= limit) return Promise.resolve({ ok: false, retryAfterSec: 3600 });
+            counts.set(key, used + 1);
+            return Promise.resolve({ ok: true });
+        },
+        refundRateLimit: (key) => {
+            counts.set(key, Math.max(0, (counts.get(key) ?? 0) - 1));
+            return Promise.resolve();
+        },
         claim: () => Promise.resolve(batches.shift() ?? []),
         settle: (r, delivery, retryAfterMs) => {
             settled.push({ rowId: r.id, delivery, retryAfterMs });
@@ -91,12 +108,14 @@ const harness = (
             return send(to);
         },
         idempotencyKey: (outbox, rowId) => `${outbox}-${rowId}`,
-        log: () => {},
+        log: (line) => {
+            logs.push(line);
+        },
         logError: (code) => {
             errors.push(code);
         },
     };
-    return { deps, sent, settled, errors };
+    return { deps, sent, settled, errors, logs, counts, limiterCalls };
 };
 
 Deno.test('flag ON with a recipient: a demo visit, an email sign-up and a guest upgrade each alert', () => {
@@ -219,7 +238,8 @@ Deno.test('drain settles a row it cannot render as a retry and carries on with t
 
 Deno.test('drain claims again only after a full batch, and survives claim and settle failures', async () => {
     const full = Array.from({ length: ADMIN_ALERTS_BATCH }, (_, i) => row(`f${i}`, 'demo_visit'));
-    const { deps, sent } = harness(ON, [full, [row('last', 'demo_visit')]]);
+    const { deps, sent } = harness({ ...ON, hourlyCap: 50 }, [full, [row('last', 'demo_visit')]]);
+    deps.mailBudget = { hour: { limit: 50, windowMs: 3_600_000 }, day: { limit: 100, windowMs: 86_400_000 } };
     const summary = await drainAdminAlerts(deps);
     assertEquals(sent.length, ADMIN_ALERTS_BATCH + 1);
     assertEquals(summary.claimed, ADMIN_ALERTS_BATCH + 1);
@@ -284,4 +304,129 @@ Deno.test('an invalid timestamp throws RangeError', () => {
         }
         assert(thrown instanceof RangeError, `expected RangeError for ${JSON.stringify(bad)}`);
     }
+});
+
+const burst = (n: number): AdminAlertRow[] => Array.from({ length: n }, (_, i) => row(`b${i}`, 'demo_visit'));
+const window = (limit: number, windowMs: number): MailWindow => ({ limit, windowMs });
+
+Deno.test(
+    'a burst sends at most the configured hourly cap and suppresses the rest with one structured log',
+    async () => {
+        const { deps, sent, settled, logs } = harness({ ...ON, hourlyCap: 3 }, [burst(10)]);
+        const summary = await drainAdminAlerts(deps);
+        assertEquals(sent.length, 3);
+        assertEquals(summary, { claimed: 10, sent: 3, suppressed: 7, dropped: 0, retried: 0 });
+        assertEquals(
+            settled.slice(3).map((s) => [s.delivery, s.retryAfterMs]),
+            Array(7).fill([{ outcome: 'suppressed', reason: 'hourly_cap_exceeded' }, 0]),
+        );
+        assertEquals(logs, [
+            JSON.stringify({ event: 'admin_alerts_suppressed', suppressed: 7, sent: 3, effectiveHourlyCap: 3 }),
+        ]);
+        assert(!logs[0]!.includes('@') && !logs[0]!.includes('b0'), 'suppression log carries no PII or row ids');
+    },
+);
+
+Deno.test('a burst never sends past the adminActivityAlert mail budget, whatever the configured cap', async () => {
+    const { deps, sent, limiterCalls } = harness({ ...ON, hourlyCap: 100 }, [burst(10)]);
+    await drainAdminAlerts(deps);
+    assertEquals(sent.length, mailLimit('adminActivityAlert', 'hour').limit);
+    assertEquals(sent.length, 6);
+    assertEquals(limiterCalls[0], { key: ADMIN_ALERT_BUDGET_KEYS.hour, limit: 6, windowMs: 3_600_000 });
+    assertEquals(limiterCalls[1], { key: ADMIN_ALERT_BUDGET_KEYS.day, limit: 30, windowMs: 86_400_000 });
+});
+
+Deno.test('a smaller MAIL_BUDGET_PER_HOUR narrows the alert share and leaves AUTH_MAIL_RESERVE whole', async () => {
+    const env = (name: string) => (name === 'MAIL_BUDGET_PER_HOUR' ? '50' : undefined);
+    const { deps, sent } = harness({ ...ON, hourlyCap: 20 }, [burst(5)]);
+    deps.mailBudget = {
+        hour: mailLimit('adminActivityAlert', 'hour', env),
+        day: mailLimit('adminActivityAlert', 'day', env),
+    };
+    const summary = await drainAdminAlerts(deps);
+    assertEquals(deps.mailBudget.hour.limit, 1);
+    assertEquals(sent.length, 1);
+    assertEquals(summary.suppressed, 4);
+});
+
+Deno.test('a zero cap suppresses everything without touching the limiter', async () => {
+    for (const [config, budget] of [
+        [{ ...ON, hourlyCap: 0 }, null],
+        [ON, { hour: window(0, 3_600_000), day: window(30, 86_400_000) }],
+        [ON, { hour: window(6, 3_600_000), day: window(0, 86_400_000) }],
+    ] as const) {
+        const { deps, sent, settled, limiterCalls } = harness(config, [burst(2)]);
+        if (budget) deps.mailBudget = budget;
+        await drainAdminAlerts(deps);
+        assertEquals(sent.length, 0);
+        assertEquals(limiterCalls.length, 0);
+        assertEquals(
+            settled.map((s) => s.delivery.outcome),
+            ['suppressed', 'suppressed'],
+        );
+    }
+});
+
+Deno.test('a spent daily budget suppresses and hands the hourly reservation back', async () => {
+    const { deps, sent, settled, counts } = harness(ON, [burst(3)]);
+    deps.mailBudget = { hour: window(6, 3_600_000), day: window(2, 86_400_000) };
+    await drainAdminAlerts(deps);
+    assertEquals(sent.length, 2);
+    assertEquals(settled[2]!.delivery, { outcome: 'suppressed', reason: 'daily_budget_exceeded' });
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 2);
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 2);
+});
+
+Deno.test('a rejected send refunds both reservations; an unknown or thrown send keeps them', async () => {
+    const cases: [() => Promise<AdminAlertSendResult>, number][] = [
+        [() => Promise.resolve({ outcome: 'rejected', reason: 'http_422' }), 0],
+        [() => Promise.resolve({ outcome: 'unknown', reason: 'timeout' }), 1],
+        [() => Promise.reject(new Error('network down')), 1],
+        [() => Promise.resolve({ outcome: 'sent', reason: 'ok' }), 1],
+    ];
+    for (const [send, kept] of cases) {
+        const { deps, counts } = harness(ON, [[row('r1', 'demo_visit')]], send);
+        await drainAdminAlerts(deps);
+        assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), kept);
+        assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.day), kept);
+    }
+});
+
+Deno.test('a limiter failure retries the row and refunds what it had counted', async () => {
+    const { deps, sent, settled, counts } = harness(ON, [[row('r1', 'demo_visit')]]);
+    const check = deps.checkRateLimit;
+    deps.checkRateLimit = (key, limit, windowMs) =>
+        key === ADMIN_ALERT_BUDGET_KEYS.day ? Promise.reject(new Error('rpc down')) : check(key, limit, windowMs);
+    await drainAdminAlerts(deps);
+    assertEquals(sent.length, 0);
+    assertEquals(settled[0]!.delivery, { outcome: 'retry', reason: 'rpc down' });
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 0);
+});
+
+Deno.test('re-processing a settled row sends nothing', async () => {
+    const settledRows = (['sent', 'suppressed', 'dropped'] as const).map((status) => ({
+        ...row(`s-${status}`, 'demo_visit'),
+        status,
+    }));
+    const { deps, sent, settled, limiterCalls } = harness(ON, [settledRows]);
+    const summary = await drainAdminAlerts(deps);
+    assertEquals(sent.length, 0);
+    assertEquals(settled.length, 0);
+    assertEquals(limiterCalls.length, 0);
+    assertEquals(summary, { claimed: 3, sent: 0, suppressed: 0, dropped: 0, retried: 0 });
+});
+
+Deno.test('draining a stateful outbox twice sends each row once', async () => {
+    const outbox = new Map(burst(8).map((r) => [r.id, { ...r, status: 'pending' as const }]));
+    const { deps, sent } = harness({ ...ON, hourlyCap: 3 }, []);
+    deps.claim = () => Promise.resolve([...outbox.values()].map((r) => ({ ...r })));
+    deps.settle = (r, delivery) => {
+        if (delivery.outcome !== 'retry') outbox.set(r.id, { ...r, status: delivery.outcome } as never);
+        return Promise.resolve(true);
+    };
+    const first = await drainAdminAlerts(deps);
+    const second = await drainAdminAlerts(deps);
+    assertEquals(first, { claimed: 8, sent: 3, suppressed: 5, dropped: 0, retried: 0 });
+    assertEquals(second, { claimed: 8, sent: 0, suppressed: 0, dropped: 0, retried: 0 });
+    assertEquals(sent.length, 3);
 });
