@@ -1,5 +1,5 @@
 import type { MailWindow } from './mailBudget.ts';
-import type { RateLimitGate } from './rateLimit.ts';
+import type { AdminAlertReservation } from './rateLimit.ts';
 
 export type AdminAlertEventType = 'demo_visit' | 'new_teacher';
 export type AdminAlertStatus = 'pending' | 'sent' | 'suppressed' | 'dropped';
@@ -37,8 +37,6 @@ export interface AdminAlertRow {
     id: string;
     eventType: AdminAlertEventType;
     occurredAt: string;
-    /** Changes whenever the row is settled as a retry, so it names one reservation epoch. */
-    nextAttemptAt: string;
     attempts: number;
     claimToken: string;
     status?: AdminAlertStatus;
@@ -59,9 +57,12 @@ export interface AdminAlertDrainDeps {
     config: AdminAlertConfig | null;
     /** `mailLimit('adminActivityAlert', …)` from mailBudget.ts. */
     mailBudget: { hour: MailWindow; day: MailWindow };
-    checkRateLimit: (key: string, limit: number, windowMs: number) => Promise<RateLimitGate>;
-    /** True only when the refund is known to have committed. */
-    refundRateLimit: (key: string) => Promise<boolean>;
+    /** `rpcRateLimiter(admin).reserveAdminAlert` from rateLimit.ts. */
+    reserveBudget: (
+        row: AdminAlertRow,
+        hour: { key: string; limit: number; windowMs: number },
+        day: { key: string; limit: number; windowMs: number },
+    ) => Promise<AdminAlertReservation>;
     claim: (limit: number) => Promise<AdminAlertRow[]>;
     /** False when the lease was taken over meanwhile. */
     settle: (row: AdminAlertRow, delivery: AdminAlertDelivery, retryAfterMs: number) => Promise<boolean>;
@@ -92,16 +93,6 @@ export const ADMIN_ALERT_BUDGET_KEYS = {
     hour: 'admin-activity-alert:global',
     day: 'admin-activity-alert:global-day',
 } as const;
-
-/**
- * Taken only after the hour and day charges, so it exists only once they did, and never handed
- * back. Looked up with a 1 ms window, so a lookup that goes unanswered leaves nothing that outlives
- * it. Keyed by the reservation epoch, which only a committed retry settle moves: a row the limiter
- * could not answer for is left unsettled, so its next claim still finds the marker of the attempt
- * that may have delivered.
- */
-export const adminAlertReservationKey = (row: Pick<AdminAlertRow, 'id' | 'nextAttemptAt'>): string =>
-    `admin-activity-alert:row:${row.id}:${row.nextAttemptAt}`;
 
 export const retryDelayMs = (attempts: number): number =>
     Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 6 * 60 * 60_000);
@@ -169,101 +160,61 @@ const clampCap = (n: number): number => (Number.isFinite(n) ? Math.max(0, Math.f
 const effectiveHourlyCap = (config: AdminAlertConfig, mailBudget: AdminAlertDrainDeps['mailBudget']): number =>
     Math.min(clampCap(config.hourlyCap), clampCap(mailBudget.hour.limit));
 
-const BUDGET_WINDOWS = ['hour', 'day'] as const;
-
-const SUPPRESSED_REASON = { hour: 'hourly_cap_exceeded', day: 'daily_budget_exceeded' } as const;
-
-const MARKER_LOOKUP_WINDOW_MS = 1;
-
-/** A row the limiter could not answer for is left for its lease to run out, keeping its epoch. */
-type Attempt =
-    | { settle: true; delivery: AdminAlertDelivery; refundOnceSettled?: readonly string[] }
-    | { settle: false; reason: string };
-
-const refundAll = (deps: AdminAlertDrainDeps, keys: readonly string[]) =>
-    Promise.all(keys.map((key) => deps.refundRateLimit(key).catch(() => false)));
-
-const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<Attempt> => {
-    const settle = (delivery: AdminAlertDelivery): Attempt => ({ settle: true, delivery });
+const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<AdminAlertDelivery | null> => {
     const config = deps.config;
-    if (!isAlertConfigured(config)) return settle({ outcome: 'dropped', reason: 'alerts_disabled' });
+    if (!isAlertConfigured(config)) return { outcome: 'dropped', reason: 'alerts_disabled' };
     let email: AdminAlertEmail;
     let idempotencyKey: string;
     try {
         email = renderAdminAlertEmail(row.eventType, row.occurredAt);
         idempotencyKey = deps.idempotencyKey(ADMIN_ALERTS_OUTBOX_KEY, row.id);
     } catch (err) {
-        return settle({ outcome: 'retry', reason: message(err) });
+        return { outcome: 'retry', reason: message(err) };
     }
-    const limits = {
-        hour: effectiveHourlyCap(config, deps.mailBudget),
-        day: clampCap(deps.mailBudget.day.limit),
-    };
-    for (const window of BUDGET_WINDOWS) {
-        if (limits[window] <= 0) return settle({ outcome: 'suppressed', reason: SUPPRESSED_REASON[window] });
+    let reservation: AdminAlertReservation;
+    try {
+        reservation = await deps.reserveBudget(
+            row,
+            {
+                key: ADMIN_ALERT_BUDGET_KEYS.hour,
+                limit: effectiveHourlyCap(config, deps.mailBudget),
+                windowMs: deps.mailBudget.hour.windowMs,
+            },
+            {
+                key: ADMIN_ALERT_BUDGET_KEYS.day,
+                limit: clampCap(deps.mailBudget.day.limit),
+                windowMs: deps.mailBudget.day.windowMs,
+            },
+        );
+    } catch {
+        reservation = 'unavailable';
     }
-    type Gate = 'reserved' | 'full' | 'unavailable';
-    const check = async (key: string, limit: number, windowMs: number): Promise<Gate> => {
-        try {
-            const gate = await deps.checkRateLimit(key, limit, windowMs);
-            if (gate.ok) return 'reserved';
-            return gate.unavailable ? 'unavailable' : 'full';
-        } catch {
-            return 'unavailable';
-        }
-    };
-    const unavailable: Attempt = { settle: false, reason: 'rate_limit_unavailable' };
-    const marker = adminAlertReservationKey(row);
-    const globalKeys = BUDGET_WINDOWS.map((window) => ADMIN_ALERT_BUDGET_KEYS[window]);
-    const counted: string[] = [];
-    let fullWindow: (typeof BUDGET_WINDOWS)[number] | null = null;
-    for (const window of BUDGET_WINDOWS) {
-        const key = ADMIN_ALERT_BUDGET_KEYS[window];
-        const gate = await check(key, limits[window], deps.mailBudget[window].windowMs);
-        if (gate === 'unavailable') {
-            await refundAll(deps, counted);
-            return unavailable;
-        }
-        if (gate === 'full') {
-            fullWindow = window;
-            break;
-        }
-        counted.push(key);
-    }
-    let freshCharges = false;
-    if (fullWindow !== null) {
-        await refundAll(deps, counted);
-        // The budget may be full of this row's own charge, taken by an attempt in this epoch that sent it.
-        const earlier = await check(marker, 1, MARKER_LOOKUP_WINDOW_MS);
-        if (earlier === 'unavailable') return unavailable;
-        if (earlier === 'reserved') return settle({ outcome: 'suppressed', reason: SUPPRESSED_REASON[fullWindow] });
-    } else {
-        // An unanswered marker call may still have committed, so the charges it attests to stay.
-        const gate = await check(marker, 1, deps.mailBudget.day.windowMs);
-        if (gate === 'unavailable') return unavailable;
-        if (gate === 'full') await refundAll(deps, counted);
-        freshCharges = gate === 'reserved';
+    // An already reserved row may have been delivered by an earlier attempt, so it is never capped.
+    switch (reservation) {
+        case 'lease_lost':
+            return null;
+        case 'unavailable':
+            return { outcome: 'retry', reason: 'rate_limit_unavailable' };
+        case 'hour_full':
+            return { outcome: 'suppressed', reason: 'hourly_cap_exceeded' };
+        case 'day_full':
+            return { outcome: 'suppressed', reason: 'daily_budget_exceeded' };
     }
     let result: AdminAlertSendResult;
     try {
         result = await deps.sendEmail(config.recipientEmail.trim(), email, { idempotencyKey });
     } catch (err) {
-        return settle({ outcome: 'retry', reason: message(err), uncertain: true });
+        return { outcome: 'retry', reason: message(err), uncertain: true };
     }
-    if (result.outcome === 'sent') return settle({ outcome: 'sent' });
+    if (result.outcome === 'sent') return { outcome: 'sent' };
     if (result.outcome === 'rejected') {
         return {
-            settle: true,
-            delivery: {
-                outcome: 'retry',
-                reason: result.reason,
-                afterMs: Math.max(60_000, result.retryAfterMs ?? retryDelayMs(row.attempts)),
-            },
-            // The marker keeps attesting to these charges until a committed retry settle retires its epoch.
-            refundOnceSettled: freshCharges ? globalKeys : undefined,
+            outcome: 'retry',
+            reason: result.reason,
+            afterMs: Math.max(60_000, result.retryAfterMs ?? retryDelayMs(row.attempts)),
         };
     }
-    return settle({ outcome: 'retry', reason: result.reason, uncertain: true });
+    return { outcome: 'retry', reason: result.reason, uncertain: true };
 };
 
 const drainRounds = async (deps: AdminAlertDrainDeps, summary: AdminAlertDrainSummary): Promise<void> => {
@@ -278,15 +229,11 @@ const drainRounds = async (deps: AdminAlertDrainDeps, summary: AdminAlertDrainSu
         summary.claimed += rows.length;
         for (const row of rows) {
             if (row.status !== undefined && row.status !== 'pending') continue;
-            const attempt = await deliver(row, deps);
-            if (!attempt.settle) {
-                summary.retried += 1;
-                deps.log(
-                    `admin alert ${row.eventType} ${row.id}: attempt ${row.attempts} not sent (${attempt.reason}), left for its lease to run out`,
-                );
+            const delivery = await deliver(row, deps);
+            if (delivery === null) {
+                deps.log(`admin alert ${row.eventType} ${row.id}: lease taken over before it was sent`);
                 continue;
             }
-            const { delivery } = attempt;
             let retryAfterMs = 0;
             if (delivery.outcome === 'retry') {
                 summary.retried += 1;
@@ -298,9 +245,7 @@ const drainRounds = async (deps: AdminAlertDrainDeps, summary: AdminAlertDrainSu
                 summary[delivery.outcome] += 1;
             }
             try {
-                if (await deps.settle(row, delivery, retryAfterMs)) {
-                    if (attempt.refundOnceSettled) await refundAll(deps, attempt.refundOnceSettled);
-                } else {
+                if (!(await deps.settle(row, delivery, retryAfterMs))) {
                     deps.log(`admin alert ${row.eventType} ${row.id}: lease taken over before it was settled`);
                 }
             } catch (err) {

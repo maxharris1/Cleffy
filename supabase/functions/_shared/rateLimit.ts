@@ -85,7 +85,46 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
         }
         return false;
     },
+    /**
+     * Takes both budget charges for an admin alert and records them on its row in one transaction.
+     * `unavailable` when the RPC did not answer, which says nothing about whether it committed.
+     */
+    reserveAdminAlert: async (
+        alert: { id: string; claimToken: string },
+        hour: BudgetWindow,
+        day: BudgetWindow,
+    ): Promise<AdminAlertReservation> => {
+        try {
+            const { data, error } = await admin.rpc('reserve_admin_activity_alert', {
+                p_id: alert.id,
+                p_claim: alert.claimToken,
+                p_hour_key: hour.key,
+                p_hour_limit: hour.limit,
+                p_hour_window_ms: hour.windowMs,
+                p_day_key: day.key,
+                p_day_limit: day.limit,
+                p_day_window_ms: day.windowMs,
+            });
+            if (!error && ADMIN_ALERT_RESERVATIONS.includes(data)) return data;
+        } catch {
+            // an unanswered call may have committed; the row records it if so
+        }
+        return 'unavailable';
+    },
 });
+
+type BudgetWindow = { key: string; limit: number; windowMs: number };
+
+const ADMIN_ALERT_RESERVATIONS: readonly unknown[] = [
+    'reserved',
+    'already_reserved',
+    'hour_full',
+    'day_full',
+    'lease_lost',
+];
+
+export type AdminAlertReservation =
+    'reserved' | 'already_reserved' | 'hour_full' | 'day_full' | 'lease_lost' | 'unavailable';
 
 export const checkRateLimit = async (key: string, limit: number, windowMs: number): Promise<RateLimitGate> => {
     const admin = serviceClient();
