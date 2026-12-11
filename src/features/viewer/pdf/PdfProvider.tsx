@@ -15,6 +15,8 @@ import type { PageSize } from '@/types/models';
  */
 export interface StreamedPdfSource {
     url: string;
+    /** Optional one-shot claim for a ProgressiveDownload already started before ViewerPage mounted. */
+    claimDownload?: () => Promise<ProgressiveDownload | ArrayBuffer> | null;
 }
 
 /** Raw PDF bytes, or a score to stream. */
@@ -140,7 +142,7 @@ export const PdfProvider = ({
                     // worker, and the caller still owns `data` (export, cache).
                     loadingTask = getDocument({ data: (data as ArrayBuffer).slice(0), worker, ...pdfDocumentOptions });
                 } else {
-                    const started = await ProgressiveDownload.start(streamed.url);
+                    const started = await (streamed.claimDownload?.() ?? ProgressiveDownload.start(streamed.url));
                     if (cancelled) {
                         if (started instanceof ProgressiveDownload) {
                             started.abort();
@@ -148,28 +150,38 @@ export const PdfProvider = ({
                         return;
                     }
                     if (started instanceof ProgressiveDownload) {
-                        download = started;
-                        transport = new DownloadTransport(started);
-                        loadingTask = getDocument({
-                            range: transport,
-                            rangeChunkSize: PDF_RANGE_CHUNK,
-                            worker,
-                            ...pdfDocumentOptions,
-                        });
-                        started.complete.then(
-                            (bytes) => {
-                                if (!cancelled) {
+                        const readyBytes = started.completedBytes;
+                        if (readyBytes) {
+                            // Prefetched stream already completed before mount: feed bytes
+                            // straight into pdf.js with zero PDFDataRangeTransport overhead.
+                            settled = true;
+                            loadingTask = getDocument({ data: readyBytes.slice(0), worker, ...pdfDocumentOptions });
+                            callbacks.current.onStreamComplete?.(streamed, readyBytes);
+                        } else {
+                            download = started;
+                            transport = new DownloadTransport(started);
+                            loadingTask = getDocument({
+                                range: transport,
+                                rangeChunkSize: PDF_RANGE_CHUNK,
+                                worker,
+                                ...pdfDocumentOptions,
+                            });
+                            started.complete.then(
+                                (bytes) => {
+                                    if (!cancelled) {
+                                        settled = true;
+                                        callbacks.current.onStreamComplete?.(streamed, bytes);
+                                    }
+                                },
+                                (err: unknown) => {
                                     settled = true;
-                                    callbacks.current.onStreamComplete?.(streamed, bytes);
-                                }
-                            },
-                            (err: unknown) => {
-                                settled = true;
-                                fail(err);
-                            },
-                        );
+                                    fail(err);
+                                },
+                            );
+                        }
                     } else {
                         // No length to stream against: the whole file it is.
+                        settled = true;
                         loadingTask = getDocument({ data: started.slice(0), worker, ...pdfDocumentOptions });
                         callbacks.current.onStreamComplete?.(streamed, started);
                     }

@@ -19,6 +19,7 @@ import { AuthCallbackPage } from '@/features/auth/AuthCallbackPage';
 import { LibraryPage } from '@/features/library/LibraryPage';
 import { LibraryShell } from '@/features/library/LibraryShell';
 import { useRecordPointerKinds } from '@/features/viewer/useRecordPointerKinds';
+import { clearViewerHandoffsExcept } from '@/features/viewer/viewerHandoff';
 import { features } from '@/lib/features';
 import { trackPointerKinds } from '@/state/store';
 import { BrandLoading } from '@/ui/BrandShell';
@@ -123,7 +124,20 @@ const ViewerRoute = ({ label, children }: { label: string; children: ReactNode }
 };
 
 export const AppRoutes = () => {
+    const { pathname } = useLocation();
     useEffect(() => trackPointerKinds(document), []);
+    useEffect(() => {
+        const match = pathname.match(/^\/doc\/([^/]+)/);
+        let activeDocId: string | null = null;
+        if (match?.[1]) {
+            try {
+                activeDocId = decodeURIComponent(match[1]);
+            } catch {
+                activeDocId = match[1];
+            }
+        }
+        clearViewerHandoffsExcept(activeDocId);
+    }, [pathname]);
     return (
         <Routes>
             {/* Gate before the lazy chunk: a registered knownSession redirects

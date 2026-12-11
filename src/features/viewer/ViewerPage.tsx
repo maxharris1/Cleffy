@@ -34,7 +34,7 @@ import {
 } from '@/features/library/documentsService';
 import { getMemoryThumbnailUrl } from '@/features/library/thumbnailService';
 import { removeCachedLibraryDocument } from '@/features/library/libraryBootstrap';
-import { consumeViewerHandoff, type ViewerHandoff } from '@/features/viewer/viewerHandoff';
+import { consumeViewerHandoff, createOneShotDownloadClaim, type ViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis } from '@/features/playback/useScoreAnalysis';
 import { NotesPanel } from '@/features/notes/NotesPanel';
@@ -236,10 +236,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         }
         if (activeHandoff.signedUrl) {
             const role = activeHandoff.role ?? 'owner';
+            const claimDownload = activeHandoff.prefetchedDownload
+                ? createOneShotDownloadClaim(activeHandoff.prefetchedDownload)
+                : undefined;
             return {
                 doc: activeHandoff.doc,
                 role,
-                pdf: { url: activeHandoff.signedUrl, doc: activeHandoff.doc, role },
+                pdf: { url: activeHandoff.signedUrl, claimDownload, doc: activeHandoff.doc, role },
                 bytes: null,
                 unconfirmed: true,
             };
@@ -559,11 +562,11 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             // Start network metadata in parallel with Dexie so IDB open /
             // structured-clone latency never delays cold or warm confirmation.
             const handoffPath = activeHandoff?.doc.storage_path;
+            const handoffUrlPrefetch = confirmAttempt === 0 ? activeHandoff?.scoreUrlPrefetch : undefined;
             const prefetch = current
                 ? undefined
-                : handoffPath
-                  ? prefetchScoreUrl(docId, handoffPath)
-                  : prefetchScoreUrl(docId);
+                : (handoffUrlPrefetch ??
+                  (handoffPath ? prefetchScoreUrl(docId, handoffPath) : prefetchScoreUrl(docId)));
             if (!current) {
                 // Its script loads alongside these lookups, not after them.
                 warmPdfWorker();
@@ -766,7 +769,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return () => {
             cancelled = true;
         };
-    }, [docId, userId, confirmAttempt, activeHandoff?.doc.storage_path]);
+    }, [docId, userId, confirmAttempt, activeHandoff?.doc.storage_path, activeHandoff?.scoreUrlPrefetch]);
 
     // Back online before the server confirmed this score: ask it now. A role
     // read from the cache (or none at all) is re-verified, a provisional paint

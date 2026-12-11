@@ -197,6 +197,11 @@ export class ProgressiveDownload {
         return this.loaded;
     }
 
+    /** The complete file buffer once the stream has finished intact, or null while still downloading/aborted. */
+    get completedBytes(): ArrayBuffer | null {
+        return !this.aborted && this.loaded === this.length ? (this.buffer.buffer as ArrayBuffer) : null;
+    }
+
     /** Start delivering. What already arrived is handed over at once, as one chunk. */
     attach(sink: DownloadSink): void {
         this.sink = sink;

@@ -11,8 +11,10 @@ import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/libr
 import { useNearViewport, useScoreThumbnail } from '@/features/library/useScoreThumbnail';
 import { copiesInMenuOrder, type ScoreCopy } from '@/features/roster/copyIndex';
 import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
+import * as documentsService from '@/features/library/documentsService';
 import { stageViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { peerColor } from '@/lib/colors';
+import { prefetchNow } from '@/lib/idlePrefetch';
 import type { DocumentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { StarIcon } from '@/ui/icons';
@@ -211,7 +213,34 @@ export const ScoreCard = memo(
                         */}
                         <Link
                             to={`/doc/${doc.id}`}
-                            onClick={() => stageViewerHandoff(doc.id, { doc })}
+                            onPointerEnter={() => {
+                                prefetchNow('viewer', () => import('@/features/viewer/ViewerPage'));
+                                prefetchNow(
+                                    'pdf-worker',
+                                    () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()),
+                                    { repeat: true },
+                                );
+                            }}
+                            onFocus={() => {
+                                prefetchNow('viewer', () => import('@/features/viewer/ViewerPage'));
+                                prefetchNow(
+                                    'pdf-worker',
+                                    () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()),
+                                    { repeat: true },
+                                );
+                            }}
+                            onClick={() => {
+                                let scoreUrlPrefetch;
+                                try {
+                                    scoreUrlPrefetch =
+                                        typeof documentsService.prefetchScoreUrl === 'function'
+                                            ? documentsService.prefetchScoreUrl(doc.id, doc.storage_path)
+                                            : undefined;
+                                } catch {
+                                    scoreUrlPrefetch = undefined;
+                                }
+                                stageViewerHandoff(doc.id, { doc, scoreUrlPrefetch });
+                            }}
                             // Ungrouped, the visible title drops its "(Chopin)" because
                             // the composer has its own line — but the link still has to
                             // name the score in full for anyone reading it out of

@@ -69,31 +69,34 @@ let queue: Promise<unknown> = Promise.resolve();
  * download the PDF itself — the library must not turn a scroll into fifty
  * multi-megabyte fetches, and a metered connection must not pay for art.
  */
-/** Recent cover Blobs & object URLs kept in RAM (capped) so clicking a card hands Page 1 to ViewerPage synchronously. */
-const recentBlobs = new Map<string, Blob>();
-const recentUrls = new Map<string, string>();
+/** Recent cover Blobs & object URLs kept in RAM (capped) so clicking a card or returning to Library paints synchronously. */
+const recentBlobs = new Map<string, { blob: Blob; revKey: string }>();
+const recentUrls = new Map<string, { url: string; revKey: string }>();
 const RECENT_BLOBS_LIMIT = 32;
 
+export const thumbnailRevKey = (contentRev: number, thumbRev: number | null = null): string =>
+    `${contentRev}:${thumbRev ?? ''}`;
+
 const revokeRecentUrl = (docId: string): void => {
-    const url = recentUrls.get(docId);
-    if (url) {
+    const entry = recentUrls.get(docId);
+    if (entry) {
         recentUrls.delete(docId);
         if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-            URL.revokeObjectURL(url);
+            URL.revokeObjectURL(entry.url);
         }
     }
 };
 
-const rememberRecentBlob = (docId: string, blob: Blob | null): Blob | null => {
+const rememberRecentBlob = (docId: string, revKey: string, blob: Blob | null): Blob | null => {
     if (!blob) {
         return null;
     }
     const prev = recentBlobs.get(docId);
-    if (prev && prev !== blob) {
+    if (prev && (prev.blob !== blob || prev.revKey !== revKey)) {
         revokeRecentUrl(docId);
     }
     recentBlobs.delete(docId);
-    recentBlobs.set(docId, blob);
+    recentBlobs.set(docId, { blob, revKey });
     while (recentBlobs.size > RECENT_BLOBS_LIMIT) {
         const oldest = recentBlobs.keys().next();
         if (oldest.done) {
@@ -106,20 +109,31 @@ const rememberRecentBlob = (docId: string, blob: Blob | null): Blob | null => {
 };
 
 /** Synchronous read of a recently displayed cover Blob (for <16 ms viewer handoff). */
-export const getMemoryThumbnailBlob = (docId: string): Blob | null => recentBlobs.get(docId) ?? null;
+export const getMemoryThumbnailBlob = (docId: string): Blob | null => recentBlobs.get(docId)?.blob ?? null;
 
-/** Synchronous read of a managed object URL for a recently displayed cover (revoked only on eviction). */
-export const getMemoryThumbnailUrl = (docId: string): string | undefined => {
+/**
+ * Synchronous read of a managed object URL for a recently displayed cover
+ * (revoked only on eviction or revision change). Pass `revKey` to require an
+ * exact content/thumbnail revision match (used by Library covers); omit it for
+ * best-effort instant preview handoffs into ViewerPage.
+ */
+export const getMemoryThumbnailUrl = (docId: string, revKey?: string): string | undefined => {
     const existing = recentUrls.get(docId);
     if (existing) {
-        return existing;
-    }
-    const blob = recentBlobs.get(docId);
-    if (!blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        if (revKey === undefined || existing.revKey === revKey) {
+            return existing.url;
+        }
         return undefined;
     }
-    const url = URL.createObjectURL(blob);
-    recentUrls.set(docId, url);
+    const entry = recentBlobs.get(docId);
+    if (!entry || (revKey !== undefined && entry.revKey !== revKey)) {
+        return undefined;
+    }
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return undefined;
+    }
+    const url = URL.createObjectURL(entry.blob);
+    recentUrls.set(docId, { url, revKey: entry.revKey });
     return url;
 };
 
@@ -134,8 +148,9 @@ export const getThumbnail = (
     if (existing) {
         return existing;
     }
+    const revKey = thumbnailRevKey(contentRev, thumbRev);
     const pending = resolveThumbnail(docId, contentRev, thumbRev)
-        .then((blob) => rememberRecentBlob(docId, blob))
+        .then((blob) => rememberRecentBlob(docId, revKey, blob))
         .finally(() => {
             inFlight.delete(docId);
         });
