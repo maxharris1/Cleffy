@@ -468,7 +468,8 @@ export const PdfViewport = ({
     /**
      * Last view a move to the bottom bound wrote, mid-glide included: an inset
      * pin follows it even after an unsettled inset report moved it off the
-     * baseline's end. Any other view write replaces the object, ending it.
+     * baseline's end. Any other view write replaces the object, and a baseline
+     * settled without a pin (a dock, toolbar or size change) clears it.
      */
     const endAnchorRef = useRef<ViewState | null>(null);
     const programmaticViewWriteRef = useRef(false);
@@ -571,8 +572,9 @@ export const PdfViewport = ({
             }
             const live = measureLiveEdges(el, safeBottomProbeRef.current);
             const size = viewportSizeRef.current;
+            const prev = insetSettleRef.current;
             const { state, result } = onInsetFrame(
-                insetSettleRef.current,
+                prev,
                 live.snapshot,
                 {
                     inset: safeBottomRef.current,
@@ -584,6 +586,14 @@ export const PdfViewport = ({
                 obscuredRef.current.bottom,
             );
             insetSettleRef.current = state;
+            if (
+                result.action !== 'pin' &&
+                'baseline' in prev &&
+                'baseline' in state &&
+                prev.baseline !== state.baseline
+            ) {
+                endAnchorRef.current = null;
+            }
             if (result.action === 'retry') {
                 insetFrameRef.current = requestAnimationFrame(step);
                 return;
