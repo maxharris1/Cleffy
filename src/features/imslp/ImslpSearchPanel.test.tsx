@@ -1,6 +1,6 @@
 import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import * as api from '@/features/imslp/imslpApi';
 import type { ImslpSearchResponse } from '@/features/imslp/imslpApi';
@@ -37,7 +37,7 @@ const deferred = () => {
     return { promise, resolve };
 };
 
-const signalOf = (spy: ReturnType<typeof vi.spyOn<typeof api, 'searchImslp'>>, call: number) => {
+const signalOf = (spy: MockInstance<typeof api.searchImslp>, call: number) => {
     const opts = spy.mock.calls[call]?.[1];
     if (typeof opts !== 'object' || !opts.signal) {
         throw new Error(`searchImslp call ${call} had no signal`);
