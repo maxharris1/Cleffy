@@ -72,15 +72,18 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
         }
         return { ok: false, retryAfterSec: 5, unavailable: true };
     },
-    refundRateLimit: async (key: string): Promise<void> => {
+    /** True only when the refund RPC answered without an error, so it is known to have committed. */
+    refundRateLimit: async (key: string): Promise<boolean> => {
         try {
             const { error } = await admin.rpc('refund_edge_rate_limit', { p_key: key });
-            if (error) {
-                console.error(`refund_edge_rate_limit failed: ${error.message}`);
+            if (!error) {
+                return true;
             }
+            console.error(`refund_edge_rate_limit failed: ${error.message}`);
         } catch (err) {
             console.error('refund_edge_rate_limit failed', err);
         }
+        return false;
     },
 });
 
@@ -100,7 +103,8 @@ export const checkRateLimit = async (key: string, limit: number, windowMs: numbe
 export const refundRateLimit = async (key: string): Promise<void> => {
     const admin = serviceClient();
     if (admin) {
-        return await rpcRateLimiter(admin).refundRateLimit(key);
+        await rpcRateLimiter(admin).refundRateLimit(key);
+        return;
     }
     const bucket = rateBuckets.get(key);
     if (bucket && bucket.count > 0 && Date.now() < bucket.resetAt) {

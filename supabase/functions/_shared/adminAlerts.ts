@@ -37,6 +37,8 @@ export interface AdminAlertRow {
     id: string;
     eventType: AdminAlertEventType;
     occurredAt: string;
+    /** Changes whenever the row is settled as a retry, so it names one reservation epoch. */
+    nextAttemptAt: string;
     attempts: number;
     claimToken: string;
     status?: AdminAlertStatus;
@@ -58,7 +60,8 @@ export interface AdminAlertDrainDeps {
     /** `mailLimit('adminActivityAlert', …)` from mailBudget.ts. */
     mailBudget: { hour: MailWindow; day: MailWindow };
     checkRateLimit: (key: string, limit: number, windowMs: number) => Promise<RateLimitGate>;
-    refundRateLimit: (key: string) => Promise<void>;
+    /** True only when the refund is known to have committed. */
+    refundRateLimit: (key: string) => Promise<boolean>;
     claim: (limit: number) => Promise<AdminAlertRow[]>;
     /** False when the lease was taken over meanwhile. */
     settle: (row: AdminAlertRow, delivery: AdminAlertDelivery, retryAfterMs: number) => Promise<boolean>;
@@ -90,7 +93,13 @@ export const ADMIN_ALERT_BUDGET_KEYS = {
     day: 'admin-activity-alert:global-day',
 } as const;
 
-export const adminAlertRowBudgetKey = (rowId: string): string => `admin-activity-alert:row:${rowId}`;
+/**
+ * Taken only after the hour and day charges, so it exists only once they did. Keyed by the
+ * reservation epoch: a settle failure keeps the epoch, and so finds the marker of the attempt
+ * that may have delivered; a retry settle starts a fresh bucket instead of reusing a refunded one.
+ */
+export const adminAlertReservationKey = (row: Pick<AdminAlertRow, 'id' | 'nextAttemptAt'>): string =>
+    `admin-activity-alert:row:${row.id}:${row.nextAttemptAt}`;
 
 export const retryDelayMs = (attempts: number): number =>
     Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 6 * 60 * 60_000);
@@ -180,47 +189,51 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     for (const window of BUDGET_WINDOWS) {
         if (limits[window] <= 0) return { outcome: 'suppressed', reason: SUPPRESSED_REASON[window] };
     }
-    const counted: string[] = [];
-    const refund = () => Promise.all(counted.map((key) => deps.refundRateLimit(key).catch(() => undefined)));
-    const reserve = async (
-        key: string,
-        limit: number,
-        windowMs: number,
-    ): Promise<'reserved' | 'full' | AdminAlertDelivery> => {
-        let gate: RateLimitGate;
+    type Gate = 'reserved' | 'full' | 'unavailable';
+    const check = async (key: string, limit: number, windowMs: number): Promise<Gate> => {
         try {
-            gate = await deps.checkRateLimit(key, limit, windowMs);
-        } catch (err) {
-            await refund();
-            return { outcome: 'retry', reason: message(err) };
+            const gate = await deps.checkRateLimit(key, limit, windowMs);
+            if (gate.ok) return 'reserved';
+            return gate.unavailable ? 'unavailable' : 'full';
+        } catch {
+            return 'unavailable';
         }
-        if (gate.ok) {
-            counted.push(key);
-            return 'reserved';
-        }
-        if (gate.unavailable) {
-            await refund();
-            return { outcome: 'retry', reason: 'rate_limit_unavailable' };
-        }
-        return 'full';
     };
-    const rowGate = await reserve(adminAlertRowBudgetKey(row.id), 1, deps.mailBudget.day.windowMs);
-    if (typeof rowGate === 'object') return rowGate;
-    // A full row key means an earlier attempt already charged the budget for this email;
-    // the resend reuses its idempotency key, so Resend delivers it once.
-    if (rowGate === 'reserved') {
-        for (const window of BUDGET_WINDOWS) {
-            const gate = await reserve(
-                ADMIN_ALERT_BUDGET_KEYS[window],
-                limits[window],
-                deps.mailBudget[window].windowMs,
-            );
-            if (typeof gate === 'object') return gate;
-            if (gate === 'full') {
-                await refund();
-                return { outcome: 'suppressed', reason: SUPPRESSED_REASON[window] };
-            }
+    const refund = (keys: readonly string[]) =>
+        Promise.all(keys.map((key) => deps.refundRateLimit(key).catch(() => false)));
+    const unavailable: AdminAlertDelivery = { outcome: 'retry', reason: 'rate_limit_unavailable' };
+    const marker = adminAlertReservationKey(row);
+    const markerWindowMs = deps.mailBudget.day.windowMs;
+    const globalKeys = BUDGET_WINDOWS.map((window) => ADMIN_ALERT_BUDGET_KEYS[window]);
+    const counted: string[] = [];
+    let fullWindow: (typeof BUDGET_WINDOWS)[number] | null = null;
+    for (const window of BUDGET_WINDOWS) {
+        const key = ADMIN_ALERT_BUDGET_KEYS[window];
+        const gate = await check(key, limits[window], deps.mailBudget[window].windowMs);
+        if (gate === 'unavailable') {
+            await refund(counted);
+            return unavailable;
         }
+        if (gate === 'full') {
+            fullWindow = window;
+            break;
+        }
+        counted.push(key);
+    }
+    if (fullWindow !== null) {
+        await refund(counted);
+        // The budget may be full of this row's own charge, taken by an attempt in this epoch that sent it.
+        const earlier = await check(marker, 1, markerWindowMs);
+        if (earlier === 'unavailable') return unavailable;
+        if (earlier === 'reserved') {
+            await refund([marker]);
+            return { outcome: 'suppressed', reason: SUPPRESSED_REASON[fullWindow] };
+        }
+    } else {
+        // An unanswered marker call may still have committed, so the charges it attests to stay.
+        const gate = await check(marker, 1, markerWindowMs);
+        if (gate === 'unavailable') return unavailable;
+        if (gate === 'full') await refund(counted);
     }
     let result: AdminAlertSendResult;
     try {
@@ -230,7 +243,8 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     if (result.outcome === 'sent') return { outcome: 'sent' };
     if (result.outcome === 'rejected') {
-        await refund();
+        const [markerRefunded] = await refund([marker]);
+        if (markerRefunded) await refund(globalKeys);
         return {
             outcome: 'retry',
             reason: result.reason,
