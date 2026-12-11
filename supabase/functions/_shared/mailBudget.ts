@@ -125,7 +125,7 @@ export const AUTH_MAIL_RESERVE: Record<MailWindowName, number> = {
  * category whose sender is not on a branch yet keeps its entry anyway, which is
  * what keeps the merged total what each branch tests:
  *
- *     guestEmailCode           9/60   guest and automated: share-link codes
+ *     guestEmailCode           6/45   guest and automated: share-link codes
  *     contentReportAck         6/25   legal: report acknowledgments (#63)
  *     moderationNotice         4/20   legal: statements of reasons (#63)
  *     billingCancelLink        8/40   transactional: signed-out cancel link (#62)
@@ -134,7 +134,9 @@ export const AUTH_MAIL_RESERVE: Record<MailWindowName, number> = {
  *     retentionNotice          5/25   legal: district export notice before purge (#64)
  *     supportInbound           6/25   inbound support@/privacy@/legal@ forwards (#70)
  *     studentAccountMail       5/25   student invites and email-method reset links (#70)
- *     shareInvite             10/50   Share v2 "Specific people" invites (#104)
+ *     shareInvite              7/35   Share v2 "Specific people" invites (#104)
+ *     adminActivityAlert       6/30   admin activity alerts: demo tries and new
+ *                                     teacher accounts (#534)
  *                             ------
  *                             60/300  = budget 100/500 minus the 40/200 reserve
  *
@@ -152,6 +154,9 @@ export const AUTH_MAIL_RESERVE: Record<MailWindowName, number> = {
  * guestEmailCode, 2/10 each from contentReportAck and supportInbound, and 1/5
  * from studentAccountMail. Billing, moderation and retention mail kept theirs.
  *
+ * adminActivityAlert (#534) took 3/15 from guestEmailCode and 3/15 from
+ * shareInvite (9/60 and 10/50 before).
+ *
  * Adding a sender is the whole registration step, and no sender sends outside
  * one: if the total then exceeds budget minus reserve,
  * `tests/security/mailBudget.test.ts` fails rather than the reset budget
@@ -164,9 +169,10 @@ export const LAUNCH_MAIL_SPLIT = {
      * address with — the guest and automated mail, which anyone can trigger.
      * 60/300 until October 2026, when the legal and transactional senders
      * needed room; 28/150 until the P3 fix round gave inbound support mail and
-     * student account mail their own shares.
+     * student account mail their own shares; 9/60 until admin activity
+     * alerts took 3/15.
      */
-    guestEmailCode: { hour: 9, day: 60 },
+    guestEmailCode: { hour: 6, day: 45 },
     /**
      * `content-report`: the acknowledgment a reporter gets, blind-copied to the
      * legal mailbox. The endpoint is open to anyone, so it is the aimable one.
@@ -212,9 +218,15 @@ export const LAUNCH_MAIL_SPLIT = {
     /**
      * `share-invite`: an owner inviting someone to a score by email, and
      * Resend. Per-owner and per-recipient limits sit under this in the
-     * function.
+     * function. 10/50 until admin activity alerts took 3/15.
      */
-    shareInvite: { hour: 10, day: 50 },
+    shareInvite: { hour: 7, day: 35 },
+    /**
+     * `admin-alerts`: the operator's own notice of a demo try or a new teacher
+     * account, drained from the admin alerts outbox. Inside this share it is
+     * also held to `admin_alert_config.hourly_cap`.
+     */
+    adminActivityAlert: { hour: 6, day: 30 },
 } as const;
 
 /** The caps the budget functions below read: the launch split. */
