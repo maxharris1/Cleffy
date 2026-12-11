@@ -48,12 +48,34 @@ import {
 const REQUESTS_PER_TICK = 60;
 const REQUEST_DELAY_MS = 700;
 
+/**
+ * Minimum age before an already-`ok` category snapshot is re-walked. While
+ * every category is fresher than this window, cron ticks spend their slot
+ * pre-warming stale/missing popular works instead of re-walking fresh categories.
+ */
+const CATEGORY_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+const isCategoryFresh = (
+    row: CategorySyncRow | undefined,
+    nowMs = Date.now(),
+    refreshIntervalMs = CATEGORY_REFRESH_INTERVAL_MS,
+): boolean => {
+    if (!row || row.state !== 'ok' || !row.completed_at) {
+        return false;
+    }
+    const completedAt = Date.parse(row.completed_at);
+    return Number.isFinite(completedAt) && nowMs - completedAt < refreshIntervalMs;
+};
+
 interface SyncRequestBody {
     mode?: string;
     limit?: number;
     titles?: unknown;
+    excludeTitles?: unknown;
     force?: boolean;
     dryRun?: boolean;
+    cursor?: number;
+    budgetMs?: number;
 }
 
 // The search panel opens piano-scoped, so For piano is the first anchor.
@@ -123,14 +145,26 @@ Deno.serve(async (req) => {
         const titles = Array.isArray(body.titles)
             ? body.titles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
             : undefined;
+        const excludeTitles = Array.isArray(body.excludeTitles)
+            ? body.excludeTitles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            : undefined;
         const limit =
             typeof body.limit === 'number' && Number.isFinite(body.limit) ? Math.floor(body.limit) : undefined;
+        const cursor =
+            typeof body.cursor === 'number' && Number.isFinite(body.cursor) ? Math.floor(body.cursor) : undefined;
+        const budgetMs =
+            typeof body.budgetMs === 'number' && Number.isFinite(body.budgetMs) && body.budgetMs >= 0
+                ? Math.min(Math.floor(body.budgetMs), 90_000)
+                : undefined;
         try {
             const warm = await warmPopularWorks(
                 { admin, mwFetch, fetchWorkPageHtml, sleep },
                 {
                     titles,
+                    excludeTitles,
                     limit,
+                    cursor,
+                    budgetMs,
                     force: body.force === true,
                     dryRun: body.dryRun === true,
                 },
@@ -150,7 +184,10 @@ Deno.serve(async (req) => {
                     warmed: [],
                     missing: [],
                     failed: [{ workId: '', title: '', error: message }],
+                    deferred: [],
                     failedCount: 1,
+                    selected: [],
+                    remainingStale: 0,
                     requests: 0,
                     error: message,
                 },
@@ -165,12 +202,19 @@ Deno.serve(async (req) => {
     }
 
     const existing = (rows ?? []) as CategorySyncRow[];
-    const category = pickNextCategory(SYNC_CATEGORIES, existing);
-    if (!category) {
+    const nowMs = Date.now();
+    const category = pickNextCategory(SYNC_CATEGORIES, existing, nowMs);
+    const pickedRow = category ? existing.find((r) => r.category === category) : undefined;
+    if (!category || isCategoryFresh(pickedRow, nowMs)) {
+        // Every category is either actively leased or completed within the
+        // refresh interval — use this cron tick to pre-warm popular works.
+        // Rotate cursor by 15-minute slot so poison entries cannot starve the
+        // rest of the catalog across cold Edge isolates.
+        const tickCursor = Math.floor(nowMs / (15 * 60 * 1000)) * DEFAULT_WARM_LIMIT;
         try {
             const warm = await warmPopularWorks(
                 { admin, mwFetch, fetchWorkPageHtml, sleep },
-                { limit: DEFAULT_WARM_LIMIT },
+                { limit: DEFAULT_WARM_LIMIT, cursor: tickCursor },
             );
             return jsonResponse({
                 ok: true,
@@ -194,7 +238,7 @@ Deno.serve(async (req) => {
         }
     }
 
-    const previous = existing.find((r) => r.category === category);
+    const previous = pickedRow;
     const plan = planTick(category, previous);
     const now = new Date().toISOString();
     const buildingStartedAt = plan.cmcontinue && previous?.building_started_at ? previous.building_started_at : now;

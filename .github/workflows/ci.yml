@@ -532,6 +532,21 @@ jobs:
                   supabase/functions/share-session/handler_test.ts
                   supabase/functions/share-invite/handler_test.ts
                   supabase/functions/share-invite-accept/handler_test.ts
+            - name: imslp-work cache & rate-limit Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY
+                  supabase/functions/imslp-work/cache_rate_limit_test.ts
+            - name: imslp-work shared fetch equivalence Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY
+                  supabase/functions/imslp-work/work_equivalence_test.ts
+            - name: imslp-sync popular works warmer Deno tests
+              run: deno test --config supabase/functions/deno.json supabase/functions/imslp-sync/popular_warm_test.ts
+            - name: imslp-sync cron handler Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json
+                  --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,IMSLP_SYNC_SECRET
+                  supabase/functions/imslp-sync/handler_test.ts
             - name: score-analyze push reaches the OMR worker Deno tests
               run: >-
                   deno test --config supabase/functions/deno.json --allow-env=OMR_SERVICE_URL,OMR_SERVICE_SECRET

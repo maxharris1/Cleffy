@@ -124,10 +124,14 @@ export const purgeExpiredWorkEditionsCache = async (
     }
 };
 
+export type WorkCacheWriteResult = { ok: true } | { ok: false; error: string };
+
 /**
- * Best-effort write of parsed work-page editions and #fte:imslpfile credits.
+ * Write parsed work-page editions and #fte:imslpfile credits.
  * Stores under both the requested title key and canonical title key (when
- * redirected) so alias lookups hit on the next open.
+ * redirected) so alias lookups hit on the next open. Returns a structured
+ * result so callers like the popular-works warmer can detect failed writes
+ * while fire-and-forget callers can ignore it.
  */
 export const writeWorkEditionsCache = async (
     admin: SupabaseClient | null,
@@ -135,17 +139,17 @@ export const writeWorkEditionsCache = async (
     canonicalTitle: string,
     editions: CachedWorkEdition[],
     credits: Record<string, ImslpFileCredits>,
-): Promise<void> => {
+): Promise<WorkCacheWriteResult> => {
     if (!admin) {
-        return;
+        return { ok: false, error: 'Missing Supabase client' };
     }
     const keys = [...new Set([workCacheKey(requestedTitle), workCacheKey(canonicalTitle)].filter(Boolean))];
     if (keys.length === 0) {
-        return;
+        return { ok: false, error: 'Empty work cache key' };
     }
     const fetchedAt = new Date().toISOString();
     try {
-        await admin.from('imslp_work_editions_cache').upsert(
+        const res = await admin.from('imslp_work_editions_cache').upsert(
             keys.map((cache_key) => ({
                 cache_key,
                 canonical_title: canonicalTitle,
@@ -154,8 +158,16 @@ export const writeWorkEditionsCache = async (
                 fetched_at: fetchedAt,
             })),
         );
-    } catch {
-        // Cache write is best-effort.
+        if (res && typeof res === 'object' && 'error' in res && res.error) {
+            const msg =
+                typeof (res.error as { message?: unknown }).message === 'string'
+                    ? (res.error as { message: string }).message
+                    : 'imslp_work_editions_cache upsert failed';
+            return { ok: false, error: msg };
+        }
+        return { ok: true };
+    } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'imslp_work_editions_cache upsert failed' };
     }
 };
 

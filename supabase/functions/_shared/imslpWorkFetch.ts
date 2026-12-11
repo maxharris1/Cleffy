@@ -79,6 +79,7 @@ export type LiveWorkFetchResult =
           allCredits: Record<string, ImslpFileCredits>;
           editions: Edition[];
           licenseSource: 'cache' | 'live' | 'unavailable';
+          licenseCacheWriteOk: boolean;
           requests: number;
       };
 
@@ -162,7 +163,7 @@ export const fetchLiveWorkEditions = async (deps: LiveWorkFetchDeps, title: stri
         }),
     );
 
-    const { licenses, source: licenseSource } = await licensePromise;
+    const { licenses, source: licenseSource, cacheWriteOk: licenseCacheWriteOk } = await licensePromise;
     const licenseFields = buildLicenseFields(licenses, licenseSource);
 
     const cachedEditions: CachedWorkEdition[] = [];
@@ -204,6 +205,7 @@ export const fetchLiveWorkEditions = async (deps: LiveWorkFetchDeps, title: stri
         allCredits,
         editions,
         licenseSource,
+        licenseCacheWriteOk,
         requests,
     };
 };
