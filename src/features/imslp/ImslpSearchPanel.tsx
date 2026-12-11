@@ -255,42 +255,33 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
         },
     );
 
+    const resetSearch = (nextResults: ImslpSearchHit[] | null, mode: 'search' | null) => {
+        seqRef.current++;
+        abortRef.current?.abort();
+        setResults(nextResults);
+        setSearching(false);
+        setSearchError(null);
+        setFilterRelaxed(false);
+        setRelaxed([]);
+        setTotal(0);
+        setHasMore(false);
+        setIndexReady(true);
+        setNotReady([]);
+        setPeriod(null);
+        setSearchMode(mode);
+        setErrorKey(null);
+    };
+
     useEffect(() => {
         const delay = immediateRef.current ? 0 : 120;
         immediateRef.current = false;
         const handle = window.setTimeout(() => {
             if (punctuationOnly) {
-                seqRef.current++;
-                abortRef.current?.abort();
-                setResults([]);
-                setSearching(false);
-                setSearchError(null);
-                setFilterRelaxed(false);
-                setRelaxed([]);
-                setTotal(0);
-                setHasMore(false);
-                setIndexReady(true);
-                setNotReady([]);
-                setPeriod(null);
-                setSearchMode('search');
-                setErrorKey(null);
+                resetSearch([], 'search');
                 return;
             }
             if (!isLiveQuery) {
-                seqRef.current++;
-                abortRef.current?.abort();
-                setResults(null);
-                setSearching(false);
-                setSearchError(null);
-                setFilterRelaxed(false);
-                setRelaxed([]);
-                setTotal(0);
-                setHasMore(false);
-                setIndexReady(true);
-                setNotReady([]);
-                setPeriod(null);
-                setSearchMode(null);
-                setErrorKey(null);
+                resetSearch(null, null);
                 return;
             }
             void runSearch(q, filters, sort, { limit: DEFAULT_SEARCH_LIMIT, offset: 0 });
@@ -472,6 +463,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     };
 
     const clearQuery = () => {
+        resetSearch(null, null);
         setQuery('');
         setIgnoreQueryPeriod(false);
         searchRef.current?.focus();
@@ -573,7 +565,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                             setIgnoreQueryPeriod(false);
                         }}
                         onKeyDown={(e) => {
-                            if (e.key === 'Escape' && query !== '') {
+                            if (e.key === 'Escape' && !e.nativeEvent.isComposing && query !== '') {
                                 e.preventDefault();
                                 clearQuery();
                             }
