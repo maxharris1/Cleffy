@@ -32,7 +32,7 @@ const writeAssignmentCount = async (
     await db
         .transaction('rw', db.rosterCache, async () => {
             const cached = await db.rosterCache.get(userId);
-            if (!cached || countOf(cached.assignmentCounts, studentUserId) === count || !shouldWrite(cached)) {
+            if (!cached || !shouldWrite(cached)) {
                 return;
             }
             const assignmentCounts: Array<[string, number]> = [
@@ -58,13 +58,17 @@ export const persistAssignmentCount = async (
         userId,
         studentUserId,
         count,
-        (cached) => cached.cachedAt === basis?.cachedAt && sameStudentRev(cached, basis, studentUserId),
+        (cached) =>
+            countOf(cached.assignmentCounts, studentUserId) !== count &&
+            cached.cachedAt === basis?.cachedAt &&
+            sameStudentRev(cached, basis, studentUserId),
     );
 
 /**
- * Applies a count change made against `basis` unless the student's count changed since.
+ * Applies a count change made against `basis` unless the student's count changed since, renewing
+ * the student's revision even when the snapshot already holds `to`, so older reads cannot undo it.
  * When neither snapshot has a revision for the student (saved before revisions), it applies over
- * the unchanged basis snapshot, and over any other only when its count is `from`.
+ * the unchanged basis snapshot, and over any other only when its count is `from` or `to`.
  */
 export const persistAssignmentChange = async (
     userId: string,
@@ -72,13 +76,15 @@ export const persistAssignmentChange = async (
     change: { basis: RosterCacheBasis; from: number; to: number },
 ): Promise<void> =>
     writeAssignmentCount(userId, studentUserId, change.to, (cached) => {
-        if (!sameStudentRev(cached, change.basis, studentUserId)) {
+        if (change.from === change.to || !sameStudentRev(cached, change.basis, studentUserId)) {
             return false;
         }
+        const count = countOf(cached.assignmentCounts, studentUserId);
         return (
             revOf(cached.assignmentRevs, studentUserId) !== undefined ||
             cached.cachedAt === change.basis?.cachedAt ||
-            countOf(cached.assignmentCounts, studentUserId) === change.from
+            count === change.from ||
+            count === change.to
         );
     });
 

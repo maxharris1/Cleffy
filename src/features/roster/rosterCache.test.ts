@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     persistAssignmentChange,
     persistAssignmentCount,
+    persistAssignmentCounts,
     persistRosterSnapshot,
     readRosterCacheBasis,
 } from '@/features/roster/rosterCache';
@@ -154,6 +155,54 @@ describe('persistAssignmentChange', () => {
         await unassign(basis);
 
         expect(await cachedCount()).toBe(2);
+    });
+});
+
+describe('a delayed assignment read after an acknowledged change', () => {
+    it('keeps a change whose result the snapshot already held', async () => {
+        await snapshot(1);
+        const batchBasis = await readRosterCacheBasis('teacher-1');
+        await unassign(await readRosterCacheBasis('teacher-1'));
+        await persistAssignmentCounts('teacher-1', [['s1-user', 2]], batchBasis);
+
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('keeps a change whose result a newer snapshot saved without revisions already held', async () => {
+        await seedLegacy(2, '2026-08-29T00:00:00Z');
+        const changeBasis = await readRosterCacheBasis('teacher-1');
+        await seedLegacy(1, '2026-08-30T00:00:00Z');
+        const batchBasis = await readRosterCacheBasis('teacher-1');
+        await unassign(changeBasis);
+        await persistAssignmentCounts('teacher-1', [['s1-user', 2]], batchBasis);
+
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('still writes the read’s counts for students the change left alone', async () => {
+        await persistRosterSnapshot(
+            'teacher-1',
+            [leo],
+            [
+                ['s1-user', 1],
+                ['s2-user', 0],
+            ],
+            null,
+        );
+        const batchBasis = await readRosterCacheBasis('teacher-1');
+        await unassign(await readRosterCacheBasis('teacher-1'));
+        await persistAssignmentCounts(
+            'teacher-1',
+            [
+                ['s1-user', 2],
+                ['s2-user', 4],
+            ],
+            batchBasis,
+        );
+
+        const counts = new Map((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts);
+        expect(counts.get('s1-user')).toBe(1);
+        expect(counts.get('s2-user')).toBe(4);
     });
 });
 
