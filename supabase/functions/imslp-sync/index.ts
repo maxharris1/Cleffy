@@ -8,7 +8,9 @@ import {
     walkCategoryBatch,
     type CategorySyncRow,
 } from '../_shared/categorySync.ts';
-import { mwFetch, serviceClient } from '../_shared/imslp.ts';
+import { fetchWorkPageHtml, mwFetch, serviceClient } from '../_shared/imslp.ts';
+import { DEFAULT_WARM_LIMIT, warmPopularWorks } from '../_shared/imslpPopularWarm.ts';
+import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedText } from '../_shared/readCappedJson.ts';
 import { secretsEqual } from '../_shared/secretCompare.ts';
 import {
     ALL_TAXONOMY_CATEGORIES,
@@ -21,9 +23,10 @@ import {
 } from '../_shared/searchFacetData.ts';
 
 /**
- * Hosted refresh of the IMSLP works mirror. Deployed with verify_jwt = false
- * (see supabase/config.toml) because pg_cron / pg_net have no Supabase JWT —
- * the request is authenticated by x-imslp-sync-secret or a service-role bearer.
+ * Hosted refresh of the IMSLP works mirror and popular-works edition cache.
+ * Deployed with verify_jwt = false (see supabase/config.toml) because pg_cron /
+ * pg_net have no Supabase JWT — the request is authenticated by
+ * x-imslp-sync-secret or a service-role bearer.
  *
  * Each tick walks one category for up to REQUESTS_PER_TICK MediaWiki calls:
  * generator batches of 500 pages (about four requests each — the taxonomy is
@@ -34,11 +37,24 @@ import {
  * from pages this generation did not see. npm run imslp:seed loads the
  * committed catalog; npm run imslp:export-catalog is the IMSLP walk that
  * regenerates that file.
+ *
+ * When every taxonomy category is fresh (or when called explicitly with
+ * `{ mode: "warm-popular" }`), a tick pre-warms stale/missing curated
+ * POPULAR_WORKS entries into imslp_work_editions_cache + imslp_file_licenses
+ * so first-time opens hit the warm ~60 ms cache path.
  */
 
 // ~60 requests at ~0.5s each plus the delay stays well under the edge wall clock.
 const REQUESTS_PER_TICK = 60;
 const REQUEST_DELAY_MS = 700;
+
+interface SyncRequestBody {
+    mode?: string;
+    limit?: number;
+    titles?: unknown;
+    force?: boolean;
+    dryRun?: boolean;
+}
 
 // The search panel opens piano-scoped, so For piano is the first anchor.
 const SYNC_CATEGORIES = categoriesToSync(
@@ -84,6 +100,65 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: 'Server misconfigured' }, 500);
     }
 
+    let body: SyncRequestBody = {};
+    const read = await readCappedText(req, CONTROL_BODY_MAX_BYTES);
+    if (!read.ok) {
+        return read.status === 413
+            ? jsonResponse(PAYLOAD_TOO_LARGE, 413)
+            : jsonResponse({ error: 'Invalid JSON body' }, 400);
+    }
+    if (read.value.trim().length > 0) {
+        try {
+            const parsed: unknown = JSON.parse(read.value);
+            if (!isJsonObject(parsed)) {
+                return jsonResponse({ error: 'Invalid JSON body' }, 400);
+            }
+            body = parsed as SyncRequestBody;
+        } catch {
+            return jsonResponse({ error: 'Invalid JSON body' }, 400);
+        }
+    }
+
+    if (body.mode === 'warm-popular') {
+        const titles = Array.isArray(body.titles)
+            ? body.titles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            : undefined;
+        const limit =
+            typeof body.limit === 'number' && Number.isFinite(body.limit) ? Math.floor(body.limit) : undefined;
+        try {
+            const warm = await warmPopularWorks(
+                { admin, mwFetch, fetchWorkPageHtml, sleep },
+                {
+                    titles,
+                    limit,
+                    force: body.force === true,
+                    dryRun: body.dryRun === true,
+                },
+            );
+            return jsonResponse({
+                ok: true,
+                mode: 'warm-popular',
+                ...warm,
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Popular warm failed';
+            console.error(JSON.stringify({ event: 'imslp_popular_warm_batch_error', workId: null, error: message }));
+            return jsonResponse(
+                {
+                    ok: true,
+                    mode: 'warm-popular',
+                    warmed: [],
+                    missing: [],
+                    failed: [{ workId: '', title: '', error: message }],
+                    failedCount: 1,
+                    requests: 0,
+                    error: message,
+                },
+                200,
+            );
+        }
+    }
+
     const { data: rows, error: loadError } = await admin.from('imslp_category_sync').select('*');
     if (loadError) {
         return jsonResponse({ error: loadError.message }, 500);
@@ -92,7 +167,31 @@ Deno.serve(async (req) => {
     const existing = (rows ?? []) as CategorySyncRow[];
     const category = pickNextCategory(SYNC_CATEGORIES, existing);
     if (!category) {
-        return jsonResponse({ ok: true, category: null, requests: 0 });
+        try {
+            const warm = await warmPopularWorks(
+                { admin, mwFetch, fetchWorkPageHtml, sleep },
+                { limit: DEFAULT_WARM_LIMIT },
+            );
+            return jsonResponse({
+                ok: true,
+                category: null,
+                mode: 'warm-popular',
+                requests: warm.requests,
+                failedCount: warm.failedCount,
+                warm,
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Popular warm failed';
+            console.error(JSON.stringify({ event: 'imslp_popular_warm_tick_error', workId: null, error: message }));
+            return jsonResponse({
+                ok: true,
+                category: null,
+                mode: 'warm-popular',
+                requests: 0,
+                failedCount: 1,
+                warmError: message,
+            });
+        }
     }
 
     const previous = existing.find((r) => r.category === category);

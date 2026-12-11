@@ -185,3 +185,59 @@ Deno.test(
         });
     },
 );
+
+Deno.test(
+    'imslp-work rate-limits warm work cache hits when license rows are missing or stale (before live IMSLP parse)',
+    async () => {
+        await withTestSupabaseEnv(async () => {
+            const originalFetch = globalThis.fetch;
+            const originalLog = console.log;
+            let imslpCalls = 0;
+            let rlRpcCalls = 0;
+
+            console.log = () => {};
+            globalThis.fetch = (input: string | URL | Request) => {
+                const url = new URL(input instanceof Request ? input.url : String(input));
+                if (url.hostname === 'supabase.test') {
+                    if (url.pathname.includes('/rest/v1/rpc/')) {
+                        rlRpcCalls += 1;
+                        return Promise.resolve(
+                            new Response(JSON.stringify([{ allowed: false, retry_after_sec: 42 }]), {
+                                status: 200,
+                                headers: { 'Content-Type': 'application/json' },
+                            }),
+                        );
+                    }
+                    if (url.pathname.includes('/rest/v1/imslp_work_editions_cache')) {
+                        return Promise.resolve(
+                            new Response(JSON.stringify(CACHED_ROW), {
+                                status: 200,
+                                headers: { 'Content-Type': 'application/json' },
+                            }),
+                        );
+                    }
+                    if (url.pathname.includes('/rest/v1/imslp_file_licenses')) {
+                        return Promise.resolve(
+                            new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+                        );
+                    }
+                    return Promise.resolve(
+                        new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+                    );
+                }
+                imslpCalls += 1;
+                throw new Error(`unexpected live IMSLP call despite denied RL: ${url}`);
+            };
+
+            try {
+                const res = await serve(makeReq({ title: CACHED_TITLE }, '198.51.100.30'));
+                assertEquals(res.status, 429);
+                assertEquals(rlRpcCalls, 1);
+                assertEquals(imslpCalls, 0);
+            } finally {
+                globalThis.fetch = originalFetch;
+                console.log = originalLog;
+            }
+        });
+    },
+);
