@@ -1,4 +1,5 @@
 import type { MailWindow } from './mailBudget.ts';
+import type { RateLimitGate } from './rateLimit.ts';
 
 export type AdminAlertEventType = 'demo_visit' | 'new_teacher';
 export type AdminAlertStatus = 'pending' | 'sent' | 'suppressed' | 'dropped';
@@ -52,8 +53,6 @@ export interface AdminAlertSendResult {
     retryAfterMs?: number;
 }
 
-export type RateLimitGate = { ok: true } | { ok: false; retryAfterSec: number };
-
 export interface AdminAlertDrainDeps {
     config: AdminAlertConfig | null;
     /** `mailLimit('adminActivityAlert', …)` from mailBudget.ts. */
@@ -90,6 +89,8 @@ export const ADMIN_ALERT_BUDGET_KEYS = {
     hour: 'admin-activity-alert:global',
     day: 'admin-activity-alert:global-day',
 } as const;
+
+export const adminAlertRowBudgetKey = (rowId: string): string => `admin-activity-alert:row:${rowId}`;
 
 export const retryDelayMs = (attempts: number): number =>
     Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 6 * 60 * 60_000);
@@ -181,20 +182,41 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     const counted: string[] = [];
     const refund = () => Promise.all(counted.map((key) => deps.refundRateLimit(key).catch(() => undefined)));
-    for (const window of BUDGET_WINDOWS) {
-        const key = ADMIN_ALERT_BUDGET_KEYS[window];
+    const reserve = async (key: string, limit: number, windowMs: number): Promise<boolean | AdminAlertDelivery> => {
         let gate: RateLimitGate;
         try {
-            gate = await deps.checkRateLimit(key, limits[window], deps.mailBudget[window].windowMs);
+            gate = await deps.checkRateLimit(key, limit, windowMs);
         } catch (err) {
             await refund();
             return { outcome: 'retry', reason: message(err) };
         }
-        if (!gate.ok) {
-            await refund();
-            return { outcome: 'suppressed', reason: SUPPRESSED_REASON[window] };
+        if (gate.ok) {
+            counted.push(key);
+            return true;
         }
-        counted.push(key);
+        if (gate.unavailable) {
+            await refund();
+            return { outcome: 'retry', reason: 'rate_limit_unavailable' };
+        }
+        return false;
+    };
+    const firstReservation = await reserve(adminAlertRowBudgetKey(row.id), 1, deps.mailBudget.day.windowMs);
+    if (typeof firstReservation === 'object') return firstReservation;
+    // A held row key means an earlier attempt already charged the budget for this email;
+    // the resend reuses its idempotency key, so Resend delivers it once.
+    if (firstReservation) {
+        for (const window of BUDGET_WINDOWS) {
+            const reserved = await reserve(
+                ADMIN_ALERT_BUDGET_KEYS[window],
+                limits[window],
+                deps.mailBudget[window].windowMs,
+            );
+            if (typeof reserved === 'object') return reserved;
+            if (!reserved) {
+                await refund();
+                return { outcome: 'suppressed', reason: SUPPRESSED_REASON[window] };
+            }
+        }
     }
     let result: AdminAlertSendResult;
     try {

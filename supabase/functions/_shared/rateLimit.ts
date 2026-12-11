@@ -6,13 +6,11 @@ import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
  * without pulling MediaWiki helpers).
  */
 
+export type RateLimitGate = { ok: true } | { ok: false; retryAfterSec: number; unavailable?: true };
+
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
-const memoryRateLimit = (
-    key: string,
-    limit: number,
-    windowMs: number,
-): { ok: true } | { ok: false; retryAfterSec: number } => {
+const memoryRateLimit = (key: string, limit: number, windowMs: number): RateLimitGate => {
     const now = Date.now();
     const bucket = rateBuckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
@@ -44,42 +42,54 @@ export const serviceClient = (): SupabaseClient | null => {
 };
 
 /**
- * Cross-isolate sliding window via Postgres. When a service-role client is
- * available, RPC failure fails closed (429) so Free-plan quotas are not
- * silently bypassed by per-isolate memory. Memory fallback is only for local
- * Edge without service-role credentials.
+ * Cross-isolate sliding window via Postgres. RPC failure fails closed (429)
+ * so Free-plan quotas are not silently bypassed by per-isolate memory, and
+ * marks the denial `unavailable` so a caller can tell an outage from a full
+ * bucket.
  */
-export const checkRateLimit = async (
-    key: string,
-    limit: number,
-    windowMs: number,
-): Promise<{ ok: true } | { ok: false; retryAfterSec: number }> => {
-    const admin = serviceClient();
-    if (!admin) {
-        return memoryRateLimit(key, limit, windowMs);
-    }
-    try {
-        const { data, error } = await admin.rpc('check_edge_rate_limit', {
-            p_key: key,
-            p_limit: limit,
-            p_window_ms: windowMs,
-        });
-        if (!error && data && typeof data === 'object') {
-            const record = data as { ok?: boolean; retryAfterSec?: number };
-            if (record.ok === true) {
-                return { ok: true };
+export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
+    checkRateLimit: async (key: string, limit: number, windowMs: number): Promise<RateLimitGate> => {
+        try {
+            const { data, error } = await admin.rpc('check_edge_rate_limit', {
+                p_key: key,
+                p_limit: limit,
+                p_window_ms: windowMs,
+            });
+            if (!error && data && typeof data === 'object') {
+                const record = data as { ok?: boolean; retryAfterSec?: number };
+                if (record.ok === true) {
+                    return { ok: true };
+                }
+                if (record.ok === false) {
+                    return {
+                        ok: false,
+                        retryAfterSec: typeof record.retryAfterSec === 'number' ? record.retryAfterSec : 1,
+                    };
+                }
             }
-            if (record.ok === false) {
-                return {
-                    ok: false,
-                    retryAfterSec: typeof record.retryAfterSec === 'number' ? record.retryAfterSec : 1,
-                };
-            }
+        } catch {
+            // fall through to fail-closed
         }
-    } catch {
-        // fall through to fail-closed
-    }
-    return { ok: false, retryAfterSec: 5 };
+        return { ok: false, retryAfterSec: 5, unavailable: true };
+    },
+    refundRateLimit: async (key: string): Promise<void> => {
+        try {
+            const { error } = await admin.rpc('refund_edge_rate_limit', { p_key: key });
+            if (error) {
+                console.error(`refund_edge_rate_limit failed: ${error.message}`);
+            }
+        } catch (err) {
+            console.error('refund_edge_rate_limit failed', err);
+        }
+    },
+});
+
+/** Memory fallback is only for local Edge without service-role credentials. */
+export const checkRateLimit = async (key: string, limit: number, windowMs: number): Promise<RateLimitGate> => {
+    const admin = serviceClient();
+    return admin
+        ? await rpcRateLimiter(admin).checkRateLimit(key, limit, windowMs)
+        : memoryRateLimit(key, limit, windowMs);
 };
 
 /**
@@ -90,20 +100,12 @@ export const checkRateLimit = async (
  */
 export const refundRateLimit = async (key: string): Promise<void> => {
     const admin = serviceClient();
-    if (!admin) {
-        const bucket = rateBuckets.get(key);
-        if (bucket && bucket.count > 0 && Date.now() < bucket.resetAt) {
-            bucket.count -= 1;
-        }
-        return;
+    if (admin) {
+        return await rpcRateLimiter(admin).refundRateLimit(key);
     }
-    try {
-        const { error } = await admin.rpc('refund_edge_rate_limit', { p_key: key });
-        if (error) {
-            console.error(`refund_edge_rate_limit failed: ${error.message}`);
-        }
-    } catch (err) {
-        console.error('refund_edge_rate_limit failed', err);
+    const bucket = rateBuckets.get(key);
+    if (bucket && bucket.count > 0 && Date.now() < bucket.resetAt) {
+        bucket.count -= 1;
     }
 };
 
