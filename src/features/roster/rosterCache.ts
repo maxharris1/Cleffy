@@ -82,6 +82,43 @@ export const persistAssignmentChange = async (
         );
     });
 
+/** Keeps each student's revision while their count is unchanged and renews it when it changed. */
+const revisedRevs = (prior: CachedRoster | undefined, assignmentCounts: Array<[string, number]>): AssignmentRevs => {
+    const priorCounts = prior?.assignmentCounts ?? [];
+    const priorRevs = prior?.assignmentRevs ?? [];
+    const ids = new Set([...priorCounts, ...assignmentCounts, ...priorRevs].map(([id]) => id));
+    const assignmentRevs: AssignmentRevs = [];
+    for (const id of ids) {
+        const rev =
+            countOf(priorCounts, id) === countOf(assignmentCounts, id) ? revOf(priorRevs, id) : crypto.randomUUID();
+        if (rev) {
+            assignmentRevs.push([id, rev]);
+        }
+    }
+    return assignmentRevs;
+};
+
+/** Writes confirmed counts into an existing snapshot, keeping its roster. */
+export const persistAssignmentCounts = async (
+    userId: string,
+    assignmentCounts: Array<[string, number]>,
+): Promise<void> => {
+    const db = getDb();
+    await db
+        .transaction('rw', db.rosterCache, async () => {
+            const prior = await db.rosterCache.get(userId);
+            if (!prior) {
+                return;
+            }
+            await db.rosterCache.put({
+                ...prior,
+                assignmentCounts,
+                assignmentRevs: revisedRevs(prior, assignmentCounts),
+            });
+        })
+        .catch(() => undefined);
+};
+
 /** Best-effort snapshot for the next mount's instant paint; a refused write costs nothing. */
 export const persistRosterSnapshot = async (
     userId: string,
@@ -92,24 +129,11 @@ export const persistRosterSnapshot = async (
     await db
         .transaction('rw', db.rosterCache, async () => {
             const prior = await db.rosterCache.get(userId);
-            const priorCounts = prior?.assignmentCounts ?? [];
-            const priorRevs = prior?.assignmentRevs ?? [];
-            const ids = new Set([...priorCounts, ...assignmentCounts, ...priorRevs].map(([id]) => id));
-            const assignmentRevs: AssignmentRevs = [];
-            for (const id of ids) {
-                const rev =
-                    countOf(priorCounts, id) === countOf(assignmentCounts, id)
-                        ? revOf(priorRevs, id)
-                        : crypto.randomUUID();
-                if (rev) {
-                    assignmentRevs.push([id, rev]);
-                }
-            }
             await db.rosterCache.put({
                 userId,
                 students,
                 assignmentCounts,
-                assignmentRevs,
+                assignmentRevs: revisedRevs(prior, assignmentCounts),
                 cachedAt: new Date().toISOString(),
             });
         })

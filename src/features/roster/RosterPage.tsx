@@ -10,7 +10,7 @@ import { useEntranceDelay } from '@/features/library/scoreRow';
 import { AgeAttestationFields, UNDER_AGE_TEACHER_NOTE } from '@/features/roster/AgeAttestationFields';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
 import { formatDue, nextDueOf } from '@/features/roster/nextDue';
-import { persistRosterSnapshot } from '@/features/roster/rosterCache';
+import { persistAssignmentCounts, persistRosterSnapshot } from '@/features/roster/rosterCache';
 import {
     attestationFor,
     attestationProblem,
@@ -118,50 +118,63 @@ export const RosterPage = () => {
     const [invitedEmail, setInvitedEmail] = useState<string | null>(null);
     const rosterGen = useRef(0);
 
+    /** The newest counts known, confirmed or cached, for every snapshot this page writes. */
+    const countsRef = useRef<Array<[string, number]> | null>(null);
+
     useEffect(() => {
         let mounted = true;
         const gen = rosterGen.current;
-        let firstResolved = false;
-        const first = Promise.all([listRoster(), listAssignmentsForStudents().catch(() => null)]);
-        first.then(
+        let rosterResolved = false;
+        let assignmentsApplied = false;
+        countsRef.current = null;
+        const rosterRead = listRoster();
+        rosterRead.then(
             () => {
-                firstResolved = true;
+                rosterResolved = true;
             },
             () => undefined,
+        );
+        // A refresh after an add re-reads only the roster, so this batch is the newest whatever the roster read did.
+        listAssignmentsForStudents().then(
+            (grouped) => {
+                if (!mounted) {
+                    return;
+                }
+                assignmentsApplied = true;
+                countsRef.current = countsOf(grouped);
+                setAssignments(grouped);
+                setCachedCounts(null);
+                void persistAssignmentCounts(userId, countsRef.current);
+            },
+            () => {
+                if (mounted) {
+                    setAssignments(new Map());
+                }
+            },
         );
         void (async () => {
             const cached = await getDb()
                 .rosterCache.get(userId)
                 .catch(() => undefined);
             await Promise.resolve();
-            if (mounted && !firstResolved && gen === rosterGen.current && cached && cached.students.length > 0) {
+            if (mounted && cached) {
+                countsRef.current ??= cached.assignmentCounts;
+            }
+            if (mounted && !rosterResolved && gen === rosterGen.current && cached && cached.students.length > 0) {
                 setStudents(cached.students);
-                setCachedCounts(new Map(cached.assignmentCounts));
+                if (!assignmentsApplied) {
+                    setCachedCounts(new Map(cached.assignmentCounts));
+                }
             }
 
             try {
-                const [roster, grouped] = await first;
-                if (!mounted) {
-                    return;
-                }
-                // A refresh after an add re-reads only the roster, so these assignments are still the newest.
-                if (grouped) {
-                    setAssignments(grouped);
-                    setCachedCounts(null);
-                }
-                if (gen !== rosterGen.current) {
+                const roster = await rosterRead;
+                if (!mounted || gen !== rosterGen.current) {
                     return;
                 }
                 setStudents(roster);
-                if (!grouped) {
-                    setAssignments(new Map());
-                }
                 setLoadError(null);
-                void persistRosterSnapshot(
-                    userId,
-                    roster,
-                    grouped ? countsOf(grouped) : (cached?.assignmentCounts ?? []),
-                );
+                void persistRosterSnapshot(userId, roster, countsRef.current ?? []);
             } catch (err) {
                 if (!mounted || gen !== rosterGen.current) {
                     return;
@@ -195,7 +208,8 @@ export const RosterPage = () => {
         }
         setStudents(roster);
         setLoadError(null);
-        void persistRosterSnapshot(userId, roster, cachedCounts ? [...cachedCounts.entries()] : countsOf(assignments));
+        setActionError(null);
+        void persistRosterSnapshot(userId, roster, countsRef.current ?? []);
     };
 
     /**
