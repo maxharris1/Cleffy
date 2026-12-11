@@ -4,6 +4,7 @@ import type { RecognizedRegion } from '@/features/fingering/model';
 import type { LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
 import type {
     AssignmentRow,
+    CopyKind,
     DocumentRow,
     Entitlements,
     LibraryTagRow,
@@ -101,6 +102,7 @@ export interface CachedPdf {
     storagePath?: string;
     /** Last-known archive state — archived scores are read-only (billing, M6). */
     archivedAt?: string | null;
+    copyKind?: CopyKind | null;
     /**
      * Account that cached these bytes. Warm-open and offline load refuse a
      * row whose userId is missing (legacy) or does not match the session —
