@@ -194,14 +194,17 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         'opens the file chooser on Enter from Upload score at %i px with a %i px default font',
         async (width, defaultFont) => {
             const chose = await withToast(width, defaultFont, async (page) => {
+                // Playwright turns on file-chooser interception without awaiting it. An Enter
+                // that reaches Chrome first opens an unintercepted chooser, which Chrome
+                // suppresses below a 400 px wide window, so no filechooser event ever fires.
+                const chooser = page.waitForEvent('filechooser', { timeout: 5_000 });
                 await page.getByLabel('Upload score', { exact: true }).focus();
-                const chooser = page.waitForEvent('filechooser', { timeout: 20_000 });
                 await page.keyboard.press('Enter');
                 return (await chooser).element().getAttribute('aria-label');
             });
             expect(chose).toBe('Upload score');
         },
-        30_000,
+        20_000,
     );
 
     it.each(['/search', '/students'])(
