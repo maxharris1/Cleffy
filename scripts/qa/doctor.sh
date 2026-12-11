@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HERE="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(CDPATH= cd -- "$HERE/../.." && pwd)"
+# shellcheck source=lane-lib.sh
+source "$HERE/lane-lib.sh" || exit 1
 LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
 SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
 APP_URL="http://127.0.0.1:5173"
 failed=0
 
-# shellcheck source=lane-lib.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane-lib.sh"
 http_code() { curl -s -o /dev/null -m 10 -w '%{http_code}' "$@" || true; }
 report() {
     if [ "$2" = ok ]; then echo "OK $1"; else echo "FAIL $1: $2"; failed=1; fi
