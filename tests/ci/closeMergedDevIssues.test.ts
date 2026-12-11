@@ -93,6 +93,12 @@ describe('closing references', () => {
         ['repeated and unsorted lines', 'Fixes #12\nCloses #3\nFixes #12', 'x', [3, 12]],
         ['a line after a closed fence', '```\nFixes #1\n```\nFixes #8', 'x', [8]],
         ['a line after a comment', '<!-- hidden -->\nFixes #9', 'x', [9]],
+        ['a line after a tilde fence holding a comment opener', '~~~html\n<!--\n~~~\n\nFixes #17', 'x', [17]],
+        ['a line after a backtick fence holding a comment opener', '```html\n<!--\n```\nFixes #17', 'x', [17]],
+        ['a line after a comment opener in a code span', 'Use `<!--` to start a comment\nFixes #23', 'x', [23]],
+        ['a line after indented code holding a comment opener', 'text\n\n    <!--\n\nFixes #24', 'x', [24]],
+        ['a line after a list item fence', '- ~~~text\n Fixes #19\n ~~~\n\nFixes #20', 'x', [20]],
+        ['a line after an ordered list item fence', '1. ```\n   Fixes #19\n   ```\nFixes #20', 'x', [20]],
     ])('accepts %s', async (_name, body, ref, expected) => {
         expect((await extract(body, ref)).result).toEqual(expected);
     });
@@ -116,6 +122,14 @@ describe('closing references', () => {
         ['a one-line HTML comment', '<!-- Fixes #3 -->', 'x'],
         ['a multi-line HTML comment', '<!--\nFixes #3\n-->', 'x'],
         ['an unterminated HTML comment', 'text\n<!--\nFixes #3', 'x'],
+        ['a comment splitting a reference across lines', 'Fixes<!-- draft\n-->#18', 'unrelated'],
+        ['a comment ending mid-line before a reference', '<!--\n-->Fixes #18', 'x'],
+        ['a comment on the reference line', 'Fixes #3 <!-- note -->', 'x'],
+        ['a comment reopened on the line it closes', '<!-- a --> <!--\nFixes #3\n-->', 'x'],
+        ['a list item fence', '- ~~~text\n Fixes #19\n ~~~', 'x'],
+        ['an unclosed nested list item fence', '- - ~~~\n    Fixes #3', 'x'],
+        ['a fence whose closer is indented four spaces', '~~~\n    ~~~\nFixes #3', 'x'],
+        ['a list item fence whose closer is indented as content', '- ~~~\n      ~~~\nFixes #3', 'x'],
         ['a colon after the keyword', 'Fixes: #3', 'x'],
         ['trailing words', 'Fixes #3 extra', 'x'],
         ['a list item', '- Fixes #3', 'x'],

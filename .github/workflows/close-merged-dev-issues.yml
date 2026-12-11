@@ -21,20 +21,60 @@ jobs:
               with:
                   script: |
                       const pr = context.payload.pull_request;
-                      const body = (pr.body ?? '').replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, ' ');
+                      const columns = (text) => [...text].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
                       const numbers = new Set();
                       let fence = null;
-                      for (const line of body.split('\n')) {
+                      let comment = false;
+                      let list = false;
+                      let code = false;
+                      let blank = true;
+                      for (const line of (pr.body ?? '').split(/\r\n?|\n/)) {
+                          const afterBlank = blank;
+                          blank = /^[ \t]*$/.test(line);
                           if (fence) {
-                              const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-                              if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+                              const close = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/.exec(line);
+                              if (close && columns(close[1]) <= fence.indent && close[2][0] === fence.marker[0] && close[2].length >= fence.marker.length) fence = null;
                               continue;
                           }
-                          const open = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
-                          if (open) {
-                              fence = open[1];
-                              continue;
+                          let touched = comment;
+                          if (!comment) {
+                              if (blank) continue;
+                              const indent = columns(/^[ \t]*/.exec(line)[0]);
+                              code = indent >= 4 && !list && (afterBlank || code);
+                              if (code) continue;
+                              const item = /^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(line);
+                              if (item) list = true;
+                              else if (indent === 0 && afterBlank) list = false;
+                              const open = /^([ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
+                              if (open) {
+                                  fence = { marker: open[2], indent: Math.max(3, columns(open[1])) };
+                                  continue;
+                              }
                           }
+                          let at = 0;
+                          while (at < line.length) {
+                              if (comment) {
+                                  const end = line.indexOf('-->', at);
+                                  if (end < 0) break;
+                                  comment = false;
+                                  at = end + 3;
+                                  continue;
+                              }
+                              const token = /`+|<!--/g;
+                              token.lastIndex = at;
+                              const hit = token.exec(line);
+                              if (!hit) break;
+                              if (hit[0] === '<!--') {
+                                  comment = touched = true;
+                                  at = hit.index + 2;
+                                  continue;
+                              }
+                              const span = new RegExp('(?<!`)' + hit[0] + '(?!`)', 'g');
+                              span.lastIndex = hit.index + hit[0].length;
+                              const closed = span.exec(line);
+                              at = (closed ?? hit).index + hit[0].length;
+                          }
+                          if (touched) continue;
                           const ref = /^ {0,3}(?:closes|fixes|resolves)[ \t]+#([1-9]\d*)[ \t]*$/i.exec(line);
                           if (ref) numbers.add(Number(ref[1]));
                       }
