@@ -8,7 +8,7 @@ export type AdminAlertDelivery =
     | { outcome: 'sent' }
     | { outcome: 'dropped'; reason: string }
     | { outcome: 'suppressed'; reason: string }
-    | { outcome: 'retry'; reason: string; afterMs?: number; uncertain?: true };
+    | { outcome: 'retry'; reason: string; afterMs?: number; uncertain?: true; refused?: true };
 
 export interface AdminAlertConfig {
     enabled: boolean;
@@ -63,10 +63,12 @@ export interface AdminAlertDrainDeps {
         hour: { key: string; limit: number; windowMs: number },
         day: { key: string; limit: number; windowMs: number },
     ) => Promise<AdminAlertReservation>;
-    /** `rpcRateLimiter(admin).markAdminAlertUnsent` from rateLimit.ts. */
-    markUnsent: (row: AdminAlertRow) => Promise<boolean>;
     claim: (limit: number) => Promise<AdminAlertRow[]>;
-    /** False when the lease was taken over meanwhile. */
+    /**
+     * False when the lease was taken over meanwhile. A `refused` retry also records, in the same
+     * transaction, that nothing was delivered for this lease's reservation
+     * (settle_admin_activity_alert outcome 'refused').
+     */
     settle: (row: AdminAlertRow, delivery: AdminAlertDelivery, retryAfterMs: number) => Promise<boolean>;
     sendEmail: (
         to: string,
@@ -210,17 +212,13 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     if (result.outcome === 'sent') return { outcome: 'sent' };
     if (result.outcome === 'rejected') {
-        if (reservation === 'reserved') {
-            try {
-                await deps.markUnsent(row);
-            } catch {
-                // the row then stays reserved, as for a send whose outcome is unknown
-            }
-        }
+        // An already reserved row may have been delivered by an earlier attempt, so only a refusal
+        // of the send this lease reserved for says nothing was delivered.
         return {
             outcome: 'retry',
             reason: result.reason,
             afterMs: Math.max(60_000, result.retryAfterMs ?? retryDelayMs(row.attempts)),
+            ...(reservation === 'reserved' ? { refused: true as const } : {}),
         };
     }
     return { outcome: 'retry', reason: result.reason, uncertain: true };

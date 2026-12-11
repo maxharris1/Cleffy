@@ -32279,23 +32279,70 @@ revoke all on function public.reserve_admin_activity_alert (uuid, uuid, text, in
 grant execute on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
     to service_role;
 
--- The provider refused the send this lease's reservation was taken for, so nothing was delivered.
-create or replace function public.mark_admin_activity_alert_unsent (p_id uuid, p_claim uuid)
+-- 'refused' settles a retry whose provider refused the send this lease's reservation was taken for,
+-- and records in the same transaction that nothing was delivered for that reservation. Every other
+-- outcome is as in 20261210120000_admin_activity_alerts_schema.sql.
+create or replace function public.settle_admin_activity_alert (
+    p_id uuid,
+    p_claim uuid,
+    p_outcome text,
+    p_error text default null,
+    p_retry_after interval default null
+)
 returns boolean
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
-    update public.admin_activity_alerts
-    set budget_unsent = true
-    where id = p_id
-      and claim_token = p_claim
-      and status = 'pending'
-      and budget_reserved_at is not null;
-    return found;
+    if p_outcome is null or p_outcome not in ('sent', 'suppressed', 'dropped', 'retry', 'refused') then
+        raise exception 'unknown outcome %', p_outcome using errcode = '22023';
+    end if;
+
+    if p_outcome in ('retry', 'refused') and p_retry_after is not null and p_retry_after < interval '0' then
+        raise exception 'p_retry_after must be non-negative' using errcode = '22023';
+    end if;
+
+    perform 1
+    from public.admin_activity_alerts o
+    where o.id = p_id
+      and o.claim_token = p_claim
+      and o.status = 'pending'
+    for update;
+
+    if not found then
+        return false;
+    end if;
+
+    if p_outcome = 'sent' then
+        update public.admin_activity_alerts
+        set status = 'sent',
+            sent_at = now(),
+            claim_token = null,
+            claimed_until = null,
+            last_error = null
+        where id = p_id;
+    elsif p_outcome in ('suppressed', 'dropped') then
+        update public.admin_activity_alerts
+        set status = p_outcome,
+            sent_at = null,
+            claim_token = null,
+            claimed_until = null,
+            last_error = left(p_error, 500)
+        where id = p_id;
+    else
+        update public.admin_activity_alerts
+        set claim_token = null,
+            claimed_until = null,
+            last_error = left(p_error, 500),
+            next_attempt_at = now() + coalesce(p_retry_after, interval '1 minute'),
+            budget_unsent = budget_unsent or (p_outcome = 'refused' and budget_reserved_at is not null)
+        where id = p_id;
+    end if;
+
+    return true;
 end;
 $$;
 
-revoke all on function public.mark_admin_activity_alert_unsent (uuid, uuid) from public, anon, authenticated;
-grant execute on function public.mark_admin_activity_alert_unsent (uuid, uuid) to service_role;
+revoke all on function public.settle_admin_activity_alert (uuid, uuid, text, text, interval) from public, anon, authenticated;
+grant execute on function public.settle_admin_activity_alert (uuid, uuid, text, text, interval) to service_role;

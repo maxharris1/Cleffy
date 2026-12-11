@@ -30,9 +30,16 @@ create function pg_temp.reserve(p_id uuid, p_claim uuid, p_hour int, p_day int) 
     )
 $f$;
 
-create function pg_temp.unsent(p_id uuid, p_claim uuid) returns text language sql as $f$
-    select public.mark_admin_activity_alert_unsent(p_id, p_claim)::text
-$f$;
+-- Settles a refused send, then claims the row again under the same token, as the next attempt would.
+create function pg_temp.unsent(p_id uuid, p_claim uuid) returns text language plpgsql as $f$
+declare
+    settled boolean := public.settle_admin_activity_alert(p_id, p_claim, 'refused', 'http_429', interval '0');
+begin
+    update public.admin_activity_alerts
+    set claim_token = p_claim, claimed_until = now() + interval '2 minutes'
+    where id = p_id and status = 'pending' and claim_token is null;
+    return settled::text;
+end $f$;
 
 create function pg_temp.expire(p_key text) returns text language sql as $f$
     update public.edge_rate_buckets set reset_at = clock_timestamp() - interval '1 second' where key = p_key returning key
@@ -102,21 +109,17 @@ select pg_temp.chk('08 a settled row reserves nothing', array[
        and pg_temp.used('proof:alert-hour') = 1
        and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:d')$q$);
 
-select pg_temp.chk('09 mark_unsent is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
-    select p.prosecdef and p.proconfig @> array['search_path=""']
-       and has_function_privilege('service_role', p.oid, 'execute')
-       and not has_function_privilege('anon', p.oid, 'execute')
-       and not has_function_privilege('authenticated', p.oid, 'execute')
-    from pg_proc p
-    where p.oid = 'public.mark_admin_activity_alert_unsent(uuid, uuid)'::regprocedure$q$);
+select pg_temp.chk('09 a plain retry settle does not record a refusal, and no separate RPC can record one', '{}', $q$
+    select not (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:a')
+       and to_regprocedure('public.mark_admin_activity_alert_unsent(uuid, uuid)') is null$q$);
 
-select pg_temp.chk('10 only the lease holder of a reserved row marks it unsent', array[
+select pg_temp.chk('10 only the lease holder of a reserved row records a refusal as unsent', array[
     $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 5, 5)$s$,
     $s$select pg_temp.unsent('e0000000-0000-4000-8000-00000000000e', gen_random_uuid())$s$,
     $s$select pg_temp.unsent('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b')$s$,
     $s$select pg_temp.unsent('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e')$s$], $q$
-    select $1 = array['reserved', 'false', 'false', 'true']
-       and (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:e')
+    select $1 = array['reserved', 'false', 'true', 'true']
+       and (select budget_unsent and last_error = 'http_429' from public.admin_activity_alerts where source_key = 'proof:e')
        and not (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:b')$q$);
 
 select pg_temp.chk('11 an unsent row whose charges still count is reserved again without a new charge, even at full caps', array[
