@@ -6,9 +6,11 @@ SUPABASE_VERSION=3.2.0
 DENO_VERSION=2.7.14
 STRIPE_VERSION=1.56.0
 
+has_version_token() { tr -s '[:space:]' '\n' | grep -Fx -- "$1" >/dev/null; }
+
 install_cli() {
     local name="$1" version="$2"
-    if "$name" --version 2>/dev/null | grep -w "$version" >/dev/null; then
+    if "$name" --version 2>/dev/null | has_version_token "$version"; then
         echo "[cloud-setup] $name $version already installed"
     elif npm i -g "$name@$version"; then
         echo "[cloud-setup] $name $version installed"
@@ -43,7 +45,7 @@ install_stripe_tarball() {
 
 install_stripe() {
     local asset arch sha bindir dir status=0
-    if STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version 2>/dev/null | grep -w "$STRIPE_VERSION" >/dev/null; then
+    if STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version 2>/dev/null | has_version_token "$STRIPE_VERSION"; then
         echo "[cloud-setup] stripe $STRIPE_VERSION already installed"
         return 0
     fi
