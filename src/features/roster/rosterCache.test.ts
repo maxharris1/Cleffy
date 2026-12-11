@@ -125,6 +125,21 @@ describe('persistAssignmentChange', () => {
         expect(await cachedRev()).toBeDefined();
     });
 
+    it('applies a change read from an unchanged snapshot saved without revisions whose count was already stale', async () => {
+        await seedLegacy(5, '2026-08-29T00:00:00Z');
+        const basis = await readRosterCacheBasis('teacher-1');
+        await persistAssignmentChange('teacher-1', 's1-user', { basis, from: 4, to: 3 });
+
+        expect(await cachedCount()).toBe(3);
+    });
+
+    it('keeps a snapshot saved after a basis read without a cached roster when its count is not the change’s from count', async () => {
+        await snapshot(0);
+        await unassign(null);
+
+        expect(await cachedCount()).toBe(0);
+    });
+
     it('keeps a newer snapshot saved in the same millisecond as the basis when the student’s revision changed', async () => {
         freezeClock();
         await snapshot(2);

@@ -63,7 +63,8 @@ export const persistAssignmentCount = async (
 
 /**
  * Applies a count change made against `basis` unless the student's count changed since.
- * Only when neither snapshot has a revision for the student (saved before revisions) does it fall back to `from`.
+ * When neither snapshot has a revision for the student (saved before revisions), it applies over
+ * the unchanged basis snapshot, and over any other only when its count is `from`.
  */
 export const persistAssignmentChange = async (
     userId: string,
@@ -76,6 +77,7 @@ export const persistAssignmentChange = async (
         }
         return (
             revOf(cached.assignmentRevs, studentUserId) !== undefined ||
+            cached.cachedAt === change.basis?.cachedAt ||
             countOf(cached.assignmentCounts, studentUserId) === change.from
         );
     });
