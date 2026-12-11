@@ -1,6 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { persistAssignmentChange, persistRosterSnapshot, readRosterCacheBasis } from '@/features/roster/rosterCache';
+import {
+    persistAssignmentChange,
+    persistAssignmentCount,
+    persistRosterSnapshot,
+    readRosterCacheBasis,
+} from '@/features/roster/rosterCache';
 import { getDb } from '@/sync/db';
 import type { ManagedStudentRow } from '@/types/database';
 
@@ -35,8 +40,24 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    vi.useRealTimers();
     await getDb().rosterCache.clear();
 });
+
+const seedLegacy = (count: number, cachedAt: string) =>
+    getDb().rosterCache.put({
+        userId: 'teacher-1',
+        students: [leo],
+        assignmentCounts: [['s1-user', count]],
+        cachedAt,
+    });
+
+const cachedRev = async () => new Map((await getDb().rosterCache.get('teacher-1'))?.assignmentRevs).get('s1-user');
+
+const freezeClock = () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-11T00:00:00.000Z'));
+};
 
 describe('persistAssignmentChange', () => {
     it('applies the change when the snapshot is the one the basis was read from', async () => {
@@ -82,5 +103,61 @@ describe('persistAssignmentChange', () => {
         await unassign(basis);
 
         expect(await cachedCount()).toBe(1);
+    });
+
+    it('keeps a newer snapshot with revisions over a change read from a snapshot saved without them', async () => {
+        await seedLegacy(2, '2026-08-29T00:00:00Z');
+        const basis = await readRosterCacheBasis('teacher-1');
+        await snapshot(3);
+        await snapshot(2);
+        expect(await cachedRev()).toBeDefined();
+
+        await unassign(basis);
+
+        expect(await cachedCount()).toBe(2);
+    });
+
+    it('applies a change read from a snapshot saved without revisions and gives the student a revision', async () => {
+        await seedLegacy(2, '2026-08-29T00:00:00Z');
+        await unassign(await readRosterCacheBasis('teacher-1'));
+
+        expect(await cachedCount()).toBe(1);
+        expect(await cachedRev()).toBeDefined();
+    });
+
+    it('keeps a newer snapshot saved in the same millisecond as the basis when the student’s revision changed', async () => {
+        freezeClock();
+        await snapshot(2);
+        const basis = await readRosterCacheBasis('teacher-1');
+        await snapshot(3);
+        await snapshot(2);
+        const current = await readRosterCacheBasis('teacher-1');
+        expect(current?.cachedAt).toBe(basis?.cachedAt);
+        expect(current?.revs).not.toEqual(basis?.revs);
+
+        await unassign(basis);
+
+        expect(await cachedCount()).toBe(2);
+    });
+});
+
+describe('persistAssignmentCount', () => {
+    it('writes the count over the snapshot the basis was read from', async () => {
+        await snapshot(2);
+        await persistAssignmentCount('teacher-1', 's1-user', 1, await readRosterCacheBasis('teacher-1'));
+
+        expect(await cachedCount()).toBe(1);
+    });
+
+    it('keeps a newer snapshot saved in the same millisecond as the basis when the student’s revision changed', async () => {
+        freezeClock();
+        await snapshot(2);
+        const basis = await readRosterCacheBasis('teacher-1');
+        await snapshot(3);
+        expect((await readRosterCacheBasis('teacher-1'))?.cachedAt).toBe(basis?.cachedAt);
+
+        await persistAssignmentCount('teacher-1', 's1-user', 1, basis);
+
+        expect(await cachedCount()).toBe(3);
     });
 });

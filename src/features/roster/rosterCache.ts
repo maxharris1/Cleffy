@@ -15,7 +15,12 @@ export const readRosterCacheBasis = async (userId: string): Promise<RosterCacheB
 const countOf = (counts: Array<[string, number]>, studentUserId: string) =>
     counts.find(([id]) => id === studentUserId)?.[1] ?? 0;
 
-const revOf = (revs: AssignmentRevs, studentUserId: string) => revs.find(([id]) => id === studentUserId)?.[1];
+const revOf = (revs: AssignmentRevs | undefined, studentUserId: string) =>
+    revs?.find(([id]) => id === studentUserId)?.[1];
+
+/** True when no write has renewed the student's revision since `basis` was read. */
+const sameStudentRev = (cached: CachedRoster, basis: RosterCacheBasis, studentUserId: string) =>
+    revOf(cached.assignmentRevs, studentUserId) === revOf(basis?.revs, studentUserId);
 
 const writeAssignmentCount = async (
     userId: string,
@@ -48,22 +53,31 @@ export const persistAssignmentCount = async (
     studentUserId: string,
     count: number,
     basis: RosterCacheBasis,
-): Promise<void> => writeAssignmentCount(userId, studentUserId, count, (cached) => cached.cachedAt === basis?.cachedAt);
+): Promise<void> =>
+    writeAssignmentCount(
+        userId,
+        studentUserId,
+        count,
+        (cached) => cached.cachedAt === basis?.cachedAt && sameStudentRev(cached, basis, studentUserId),
+    );
 
-/** Applies a count change made against `basis` unless the student's count changed since. */
+/**
+ * Applies a count change made against `basis` unless the student's count changed since.
+ * Only when neither snapshot has a revision for the student (saved before revisions) does it fall back to `from`.
+ */
 export const persistAssignmentChange = async (
     userId: string,
     studentUserId: string,
     change: { basis: RosterCacheBasis; from: number; to: number },
 ): Promise<void> =>
     writeAssignmentCount(userId, studentUserId, change.to, (cached) => {
-        if (cached.cachedAt === change.basis?.cachedAt) {
-            return true;
+        if (!sameStudentRev(cached, change.basis, studentUserId)) {
+            return false;
         }
-        if (change.basis?.revs && cached.assignmentRevs) {
-            return revOf(cached.assignmentRevs, studentUserId) === revOf(change.basis.revs, studentUserId);
-        }
-        return countOf(cached.assignmentCounts, studentUserId) === change.from;
+        return (
+            revOf(cached.assignmentRevs, studentUserId) !== undefined ||
+            countOf(cached.assignmentCounts, studentUserId) === change.from
+        );
     });
 
 /** Best-effort snapshot for the next mount's instant paint; a refused write costs nothing. */
