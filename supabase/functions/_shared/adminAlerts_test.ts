@@ -8,12 +8,14 @@ import {
     type AdminAlertEmail,
     type AdminAlertRow,
     type AdminAlertSendResult,
+    type AdminAlertStatus,
     drainAdminAlerts,
     formatEasternTime,
     renderAdminAlertEmail,
     shouldAlertEvent,
 } from './adminAlerts.ts';
 import { mailLimit, type MailWindow } from './mailBudget.ts';
+import { rpcRateLimiter } from './rateLimit.ts';
 
 const assert = (condition: unknown, message = 'assertion failed'): void => {
     if (!condition) throw new Error(message);
@@ -65,6 +67,8 @@ interface Settled {
     retryAfterMs: number;
 }
 
+const START = '2026-01-15T18:05:09.000Z';
+
 const row = (id: string, eventType: AdminAlertRow['eventType'], attempts = 1): AdminAlertRow => ({
     id,
     eventType,
@@ -72,6 +76,79 @@ const row = (id: string, eventType: AdminAlertRow['eventType'], attempts = 1): A
     attempts,
     claimToken: `token-${id}`,
 });
+
+/**
+ * reserve_admin_activity_alert as the SQL runs it: fixed hour/day windows on a clock, and the
+ * reservation recorded on the alert row in the same transaction. `recordUnsent` is what a 'refused'
+ * settle_admin_activity_alert writes to the row.
+ */
+const fakeLimiterRpc = (clock: { now: number }) => {
+    const buckets = new Map<string, { count: number; resetAt: number }>();
+    const reserved = new Map<string, { hourUntil: number; dayUntil: number; unsent: boolean }>();
+    /** The alert row as the RPC locks it; rows it does not know are pending under the caller's claim. */
+    const alerts: { lookup: (id: string) => { status: AdminAlertStatus; claimToken: string } | undefined } = {
+        lookup: () => undefined,
+    };
+    const faults = { outage: false, lostResponse: 0 };
+    const used = (key: string): number => {
+        const bucket = buckets.get(key);
+        return bucket && bucket.resetAt > clock.now ? bucket.count : 0;
+    };
+    const leaseLost = (args: Record<string, string & number>): boolean => {
+        const alert = alerts.lookup(args.p_id);
+        return alert !== undefined && (alert.status !== 'pending' || alert.claimToken !== args.p_claim);
+    };
+    const reserve = (args: Record<string, string & number>): string => {
+        if (leaseLost(args)) return 'lease_lost';
+        const held = reserved.get(args.p_id);
+        if (held && !held.unsent) return 'already_reserved';
+        if (args.p_hour_limit < 1) return 'hour_full';
+        if (args.p_day_limit < 1) return 'day_full';
+        const counted = (key: string, until: number | undefined): boolean =>
+            held !== undefined && buckets.get(key)!.resetAt > clock.now && buckets.get(key)!.resetAt === until;
+        const chargeHour = !counted(args.p_hour_key, held?.hourUntil);
+        const chargeDay = !counted(args.p_day_key, held?.dayUntil);
+        if (chargeHour && used(args.p_hour_key) >= args.p_hour_limit) return 'hour_full';
+        if (chargeDay && used(args.p_day_key) >= args.p_day_limit) return 'day_full';
+        const charge = (key: string, windowMs: number): number => {
+            const bucket = buckets.get(key);
+            const next =
+                bucket && bucket.resetAt > clock.now
+                    ? { ...bucket, count: bucket.count + 1 }
+                    : { count: 1, resetAt: clock.now + windowMs };
+            buckets.set(key, next);
+            return next.resetAt;
+        };
+        reserved.set(args.p_id, {
+            hourUntil: chargeHour ? charge(args.p_hour_key, args.p_hour_window_ms) : held!.hourUntil,
+            dayUntil: chargeDay ? charge(args.p_day_key, args.p_day_window_ms) : held!.dayUntil,
+            unsent: false,
+        });
+        return 'reserved';
+    };
+    const recordUnsent = (id: string): void => {
+        const held = reserved.get(id);
+        if (held) held.unsent = true;
+    };
+    const rpc = (fn: string, args: Record<string, string & number>) => {
+        if (fn !== 'reserve_admin_activity_alert') throw new Error(`unexpected rpc ${fn}`);
+        if (faults.outage) return Promise.resolve({ data: null, error: { message: 'statement timeout' } });
+        const data = reserve(args);
+        if (faults.lostResponse > 0) {
+            faults.lostResponse -= 1;
+            return Promise.reject(new Error('connection reset'));
+        }
+        return Promise.resolve({ data, error: null });
+    };
+    const counts = { get: (key: string): number => used(key) };
+    return {
+        counts,
+        faults,
+        alerts,
+        recordUnsent,
+        rpc: rpc as unknown as Parameters<typeof rpcRateLimiter>[0]['rpc'],
+    };
+};
 
 const harness = (
     config: AdminAlertConfig | null,
@@ -82,21 +159,17 @@ const harness = (
     const settled: Settled[] = [];
     const errors: string[] = [];
     const logs: string[] = [];
-    const counts = new Map<string, number>();
-    const limiterCalls: { key: string; limit: number; windowMs: number }[] = [];
+    const clock = { now: Date.parse(START) };
+    const { counts, faults, alerts, recordUnsent, rpc } = fakeLimiterRpc(clock);
+    const limiter = rpcRateLimiter({ rpc });
+    type Window = { key: string; limit: number; windowMs: number };
+    const limiterCalls: { rowId: string; hour: Window; day: Window }[] = [];
     const deps: AdminAlertDrainDeps = {
         config,
         mailBudget: { hour: mailLimit('adminActivityAlert', 'hour'), day: mailLimit('adminActivityAlert', 'day') },
-        checkRateLimit: (key, limit, windowMs) => {
-            limiterCalls.push({ key, limit, windowMs });
-            const used = counts.get(key) ?? 0;
-            if (used >= limit) return Promise.resolve({ ok: false, retryAfterSec: 3600 });
-            counts.set(key, used + 1);
-            return Promise.resolve({ ok: true });
-        },
-        refundRateLimit: (key) => {
-            counts.set(key, Math.max(0, (counts.get(key) ?? 0) - 1));
-            return Promise.resolve();
+        reserveBudget: (r, hour, day) => {
+            limiterCalls.push({ rowId: r.id, hour, day });
+            return limiter.reserveAdminAlert(r, hour, day);
         },
         claim: () => Promise.resolve(batches.shift() ?? []),
         settle: (r, delivery, retryAfterMs) => {
@@ -115,7 +188,7 @@ const harness = (
             errors.push(code);
         },
     };
-    return { deps, sent, settled, errors, logs, counts, limiterCalls };
+    return { deps, sent, settled, errors, logs, counts, faults, alerts, recordUnsent, limiterCalls, clock };
 };
 
 Deno.test('flag ON with a recipient: a demo visit, an email sign-up and a guest upgrade each alert', () => {
@@ -210,8 +283,8 @@ Deno.test('drain retries rejected, unknown and thrown sends with backoff', async
     assertEquals(
         settled.map((s) => [s.rowId, s.delivery, s.retryAfterMs]),
         [
-            ['a', { outcome: 'retry', reason: 'http_429', afterMs: 60_000 }, 60_000],
-            ['b', { outcome: 'retry', reason: 'http_500', afterMs: 240_000 }, 240_000],
+            ['a', { outcome: 'retry', reason: 'http_429', afterMs: 60_000, refused: true }, 60_000],
+            ['b', { outcome: 'retry', reason: 'http_500', afterMs: 240_000, refused: true }, 240_000],
             ['c', { outcome: 'retry', reason: 'timeout', uncertain: true }, 120_000],
             ['d', { outcome: 'retry', reason: 'network down', uncertain: true }, 60_000],
         ],
@@ -332,8 +405,11 @@ Deno.test('a burst never sends past the adminActivityAlert mail budget, whatever
     await drainAdminAlerts(deps);
     assertEquals(sent.length, mailLimit('adminActivityAlert', 'hour').limit);
     assertEquals(sent.length, 6);
-    assertEquals(limiterCalls[0], { key: ADMIN_ALERT_BUDGET_KEYS.hour, limit: 6, windowMs: 3_600_000 });
-    assertEquals(limiterCalls[1], { key: ADMIN_ALERT_BUDGET_KEYS.day, limit: 30, windowMs: 86_400_000 });
+    assertEquals(limiterCalls[0], {
+        rowId: 'b0',
+        hour: { key: ADMIN_ALERT_BUDGET_KEYS.hour, limit: 6, windowMs: 3_600_000 },
+        day: { key: ADMIN_ALERT_BUDGET_KEYS.day, limit: 30, windowMs: 86_400_000 },
+    });
 });
 
 Deno.test('a smaller MAIL_BUDGET_PER_HOUR narrows the alert share and leaves AUTH_MAIL_RESERVE whole', async () => {
@@ -349,17 +425,18 @@ Deno.test('a smaller MAIL_BUDGET_PER_HOUR narrows the alert share and leaves AUT
     assertEquals(summary.suppressed, 4);
 });
 
-Deno.test('a zero cap suppresses everything without touching the limiter', async () => {
+Deno.test('a zero cap suppresses everything and charges nothing', async () => {
     for (const [config, budget] of [
         [{ ...ON, hourlyCap: 0 }, null],
         [ON, { hour: window(0, 3_600_000), day: window(30, 86_400_000) }],
         [ON, { hour: window(6, 3_600_000), day: window(0, 86_400_000) }],
     ] as const) {
-        const { deps, sent, settled, limiterCalls } = harness(config, [burst(2)]);
+        const { deps, sent, settled, counts } = harness(config, [burst(2)]);
         if (budget) deps.mailBudget = budget;
         await drainAdminAlerts(deps);
         assertEquals(sent.length, 0);
-        assertEquals(limiterCalls.length, 0);
+        assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 0);
+        assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 0);
         assertEquals(
             settled.map((s) => s.delivery.outcome),
             ['suppressed', 'suppressed'],
@@ -367,7 +444,7 @@ Deno.test('a zero cap suppresses everything without touching the limiter', async
     }
 });
 
-Deno.test('a spent daily budget suppresses and hands the hourly reservation back', async () => {
+Deno.test('a spent daily budget suppresses without taking an hourly charge', async () => {
     const { deps, sent, settled, counts } = harness(ON, [burst(3)]);
     deps.mailBudget = { hour: window(6, 3_600_000), day: window(2, 86_400_000) };
     await drainAdminAlerts(deps);
@@ -377,30 +454,25 @@ Deno.test('a spent daily budget suppresses and hands the hourly reservation back
     assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 2);
 });
 
-Deno.test('a rejected send refunds both reservations; an unknown or thrown send keeps them', async () => {
-    const cases: [() => Promise<AdminAlertSendResult>, number][] = [
-        [() => Promise.resolve({ outcome: 'rejected', reason: 'http_422' }), 0],
-        [() => Promise.resolve({ outcome: 'unknown', reason: 'timeout' }), 1],
-        [() => Promise.reject(new Error('network down')), 1],
-        [() => Promise.resolve({ outcome: 'sent', reason: 'ok' }), 1],
+Deno.test('a row takes one hour and one day charge however many attempts it needs', async () => {
+    const outcomes: (() => Promise<AdminAlertSendResult>)[] = [
+        () => Promise.resolve({ outcome: 'rejected', reason: 'http_422' }),
+        () => Promise.resolve({ outcome: 'unknown', reason: 'timeout' }),
+        () => Promise.reject(new Error('network down')),
+        () => Promise.resolve({ outcome: 'sent', reason: 'ok' }),
     ];
-    for (const [send, kept] of cases) {
-        const { deps, counts } = harness(ON, [[row('r1', 'demo_visit')]], send);
-        await drainAdminAlerts(deps);
-        assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), kept);
-        assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.day), kept);
-    }
-});
-
-Deno.test('a limiter failure retries the row and refunds what it had counted', async () => {
-    const { deps, sent, settled, counts } = harness(ON, [[row('r1', 'demo_visit')]]);
-    const check = deps.checkRateLimit;
-    deps.checkRateLimit = (key, limit, windowMs) =>
-        key === ADMIN_ALERT_BUDGET_KEYS.day ? Promise.reject(new Error('rpc down')) : check(key, limit, windowMs);
-    await drainAdminAlerts(deps);
-    assertEquals(sent.length, 0);
-    assertEquals(settled[0]!.delivery, { outcome: 'retry', reason: 'rpc down' });
-    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 0);
+    const { deps, counts, settled } = harness(
+        ON,
+        outcomes.map((_, i) => [row('r1', 'demo_visit', i + 1)]),
+        () => outcomes.shift()!(),
+    );
+    for (let i = 0; i < 4; i += 1) await drainAdminAlerts(deps);
+    assertEquals(
+        settled.map((s) => s.delivery.outcome),
+        ['retry', 'retry', 'retry', 'sent'],
+    );
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
 });
 
 Deno.test('re-processing a settled row sends nothing', async () => {
@@ -430,3 +502,402 @@ Deno.test('draining a stateful outbox twice sends each row once', async () => {
     assertEquals(second, { claimed: 8, sent: 0, suppressed: 0, dropped: 0, retried: 0 });
     assertEquals(sent.length, 3);
 });
+
+Deno.test('a limiter outage settles the row as a retry instead of suppressing it', async () => {
+    const batches = [[row('r1', 'demo_visit')]];
+    const { deps, sent, settled, logs, counts, faults } = harness(ON, batches);
+    faults.outage = true;
+    assertEquals(await drainAdminAlerts(deps), { claimed: 1, sent: 0, suppressed: 0, dropped: 0, retried: 1 });
+    assertEquals(sent.length, 0);
+    assertEquals(settled, [
+        { rowId: 'r1', delivery: { outcome: 'retry', reason: 'rate_limit_unavailable' }, retryAfterMs: 60_000 },
+    ]);
+    assert(!logs.some((line) => line.includes('admin_alerts_suppressed')), 'suppression logged during an outage');
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 0);
+
+    faults.outage = false;
+    batches.push([row('r1', 'demo_visit', 2)]);
+    assertEquals((await drainAdminAlerts(deps)).sent, 1);
+    assertEquals(settled[1]!.delivery, { outcome: 'sent' });
+});
+
+Deno.test('re-claiming a row delivered before its settle failed counts it sent, and the cap still holds', async () => {
+    const outbox = new Map<string, AdminAlertRow>([['r1', { ...row('r1', 'demo_visit', 0), status: 'pending' }]]);
+    const { deps, sent, errors, logs, counts } = harness({ ...ON, hourlyCap: 1 }, []);
+    const settled: Settled[] = [];
+    let settleFailures = 1;
+    deps.claim = () =>
+        Promise.resolve(
+            [...outbox.values()]
+                .filter((r) => r.status === 'pending')
+                .map((r) => {
+                    outbox.set(r.id, { ...r, attempts: r.attempts + 1 });
+                    return { ...r, attempts: r.attempts + 1 };
+                }),
+        );
+    deps.settle = (r, delivery, retryAfterMs) => {
+        settled.push({ rowId: r.id, delivery, retryAfterMs });
+        if (settleFailures-- > 0) return Promise.reject(new Error('connection reset'));
+        if (delivery.outcome !== 'retry') outbox.set(r.id, { ...r, status: delivery.outcome });
+        return Promise.resolve(true);
+    };
+
+    assertEquals(await drainAdminAlerts(deps), { claimed: 1, sent: 1, suppressed: 0, dropped: 0, retried: 0 });
+    assertEquals(errors, ['admin_alerts_settle_failed']);
+    assertEquals(outbox.get('r1')!.status, 'pending');
+
+    assertEquals(await drainAdminAlerts(deps), { claimed: 1, sent: 1, suppressed: 0, dropped: 0, retried: 0 });
+    assertEquals(settled[1], { rowId: 'r1', delivery: { outcome: 'sent' }, retryAfterMs: 0 });
+    assertEquals(outbox.get('r1')!.status, 'sent');
+    assertEquals(
+        sent.map((s) => s.idempotencyKey),
+        ['admin-alerts-r1', 'admin-alerts-r1'],
+    );
+    assert(!logs.some((line) => line.includes('admin_alerts_suppressed')), 'recovery logged as suppressed');
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+
+    outbox.set('r2', { ...row('r2', 'demo_visit', 0), status: 'pending' });
+    assertEquals(await drainAdminAlerts(deps), { claimed: 1, sent: 0, suppressed: 1, dropped: 0, retried: 0 });
+    assertEquals(settled[2]!.delivery, { outcome: 'suppressed', reason: 'hourly_cap_exceeded' });
+    assertEquals(sent.length, 2);
+});
+
+/** admin_activity_alerts as claim_admin_activity_alerts and settle_admin_activity_alert run it, on the harness clock. */
+const statefulOutbox = (h: ReturnType<typeof harness>) => {
+    type Stored = AdminAlertRow & { status: AdminAlertStatus; claimedUntil: number; dueAt: number };
+    const rows = new Map<string, Stored>();
+    const settled: Settled[] = [];
+    const failSettles = new Set<string>();
+    const add = (id: string) =>
+        rows.set(id, {
+            ...row(id, 'demo_visit', 0),
+            status: 'pending',
+            claimedUntil: 0,
+            dueAt: h.clock.now,
+        });
+    h.alerts.lookup = (id) => rows.get(id);
+    h.deps.claim = () => {
+        const due = [...rows.values()].filter(
+            (r) => r.status === 'pending' && r.dueAt <= h.clock.now && r.claimedUntil <= h.clock.now,
+        );
+        return Promise.resolve(
+            due.map((r) => {
+                const claimed = {
+                    ...r,
+                    attempts: r.attempts + 1,
+                    claimToken: crypto.randomUUID(),
+                    claimedUntil: h.clock.now + 2 * 60_000,
+                };
+                rows.set(r.id, claimed);
+                const { claimedUntil: _lease, dueAt: _due, ...returned } = claimed;
+                return returned;
+            }),
+        );
+    };
+    h.deps.settle = (r, delivery, retryAfterMs) => {
+        settled.push({ rowId: r.id, delivery, retryAfterMs });
+        if (failSettles.delete(r.id)) return Promise.reject(new Error('connection reset'));
+        const stored = rows.get(r.id)!;
+        if (stored.claimToken !== r.claimToken || stored.status !== 'pending') return Promise.resolve(false);
+        if (delivery.outcome === 'retry' && delivery.refused) h.recordUnsent(r.id);
+        rows.set(
+            r.id,
+            delivery.outcome === 'retry'
+                ? {
+                      ...stored,
+                      claimedUntil: 0,
+                      dueAt: h.clock.now + (retryAfterMs || 60_000),
+                  }
+                : { ...stored, claimedUntil: 0, status: delivery.outcome },
+        );
+        return Promise.resolve(true);
+    };
+    return { rows, settled, failSettles, add };
+};
+
+Deno.test('a reservation whose response is lost keeps its charges, and the row is not charged again', async () => {
+    const h = harness(ON, []);
+    h.deps.mailBudget = { hour: window(1, 3_600_000), day: window(1, 86_400_000) };
+    const outbox = statefulOutbox(h);
+    outbox.add('a');
+    h.faults.lostResponse = 1;
+    assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+    assertEquals(h.sent.length, 0);
+
+    h.clock.now += 60_000;
+    outbox.add('b');
+    await drainAdminAlerts(h.deps);
+    h.clock.now += 5 * 60_000;
+    await drainAdminAlerts(h.deps);
+
+    assertEquals(
+        h.sent.map((s) => s.idempotencyKey),
+        ['admin-alerts-a'],
+    );
+    assertEquals(outbox.rows.get('a')!.status, 'sent');
+    assertEquals(outbox.rows.get('b')!.status, 'suppressed');
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+});
+
+Deno.test('a row delivered a day after its reservation still recovers as sent after a settle failure', async () => {
+    const day = 86_400_000;
+    let rejectFirst = true;
+    const h = harness({ ...ON, hourlyCap: 1 }, [], () => {
+        if (!rejectFirst) return Promise.resolve({ outcome: 'sent', reason: 'ok' });
+        rejectFirst = false;
+        return Promise.resolve({ outcome: 'rejected', reason: 'http_429', retryAfterMs: day - 60_000 });
+    });
+    const outbox = statefulOutbox(h);
+    const start = h.clock.now;
+    outbox.add('a');
+
+    assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+
+    h.clock.now = start + day - 60_000;
+    outbox.failSettles.add('a');
+    assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+    assertEquals(h.errors, ['admin_alerts_settle_failed']);
+
+    h.clock.now = start + day + 60_000;
+    assertEquals(await drainAdminAlerts(h.deps), { claimed: 1, sent: 1, suppressed: 0, dropped: 0, retried: 0 });
+    assertEquals(outbox.settled.at(-1)!.delivery, { outcome: 'sent' });
+    assertEquals(outbox.rows.get('a')!.status, 'sent');
+    assert(!h.logs.some((line) => line.includes('admin_alerts_suppressed')), 'recovery logged as suppressed');
+    assertEquals(h.limiterCalls.length, 3);
+});
+
+/** Holds the next reservation call until `release` is called, as a worker stalled before the RPC. */
+const stallNextReservation = (h: ReturnType<typeof harness>) => {
+    const reserve = h.deps.reserveBudget;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let stalled = false;
+    h.deps.reserveBudget = async (r, hour, day) => {
+        if (!stalled) {
+            stalled = true;
+            await held;
+        }
+        return reserve(r, hour, day);
+    };
+    return () => release();
+};
+
+Deno.test('a worker whose lease was reclaimed cannot send past the caps', async () => {
+    const h = harness(ON, []);
+    h.deps.mailBudget = { hour: window(1, 3_600_000), day: window(1, 86_400_000) };
+    const outbox = statefulOutbox(h);
+    outbox.add('b');
+    assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+
+    h.clock.now += 60_000;
+    outbox.add('a');
+    const release = stallNextReservation(h);
+    const stale = drainAdminAlerts(h.deps);
+    await Promise.resolve();
+
+    h.clock.now += 2 * 60_000;
+    const replacement = await drainAdminAlerts(h.deps);
+    release();
+    const staleSummary = await stale;
+
+    assertEquals(
+        h.sent.map((s) => s.idempotencyKey),
+        ['admin-alerts-b'],
+    );
+    assertEquals(replacement, { claimed: 1, sent: 0, suppressed: 1, dropped: 0, retried: 0 });
+    assertEquals(staleSummary, { claimed: 1, sent: 0, suppressed: 0, dropped: 0, retried: 0 });
+    assertEquals(outbox.rows.get('a')!.status, 'suppressed');
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+});
+
+Deno.test('overlapping workers on one row take its charges once', async () => {
+    const h = harness(ON, []);
+    h.deps.mailBudget = { hour: window(2, 3_600_000), day: window(2, 86_400_000) };
+    const outbox = statefulOutbox(h);
+    outbox.add('a');
+    h.faults.lostResponse = 1;
+    const release = stallNextReservation(h);
+    const stale = drainAdminAlerts(h.deps);
+    await Promise.resolve();
+    release();
+    assertEquals((await stale).retried, 1);
+    outbox.rows.set('a', { ...outbox.rows.get('a')!, dueAt: h.clock.now });
+
+    assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+});
+
+for (const replay of [
+    { outcome: 'unknown', reason: 'timeout' },
+    { outcome: 'rejected', reason: 'http_429', retryAfterMs: 60_000 },
+] as const) {
+    Deno.test(
+        `a delivered row whose recovery send is ${replay.outcome} still recovers as sent with the caps full`,
+        async () => {
+            const replies: AdminAlertSendResult[] = [{ outcome: 'sent', reason: 'ok' }, replay];
+            const h = harness({ ...ON, hourlyCap: 1 }, [], () =>
+                Promise.resolve(replies.shift() ?? { outcome: 'sent', reason: 'ok' }),
+            );
+            h.deps.mailBudget = { hour: window(1, 3_600_000), day: window(1, 86_400_000) };
+            const outbox = statefulOutbox(h);
+            outbox.add('a');
+            outbox.failSettles.add('a');
+            assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+
+            h.clock.now += 2 * 60_000;
+            assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+            assertEquals(outbox.rows.get('a')!.status, 'pending');
+
+            h.clock.now += 2 * 60_000;
+            assertEquals(await drainAdminAlerts(h.deps), {
+                claimed: 1,
+                sent: 1,
+                suppressed: 0,
+                dropped: 0,
+                retried: 0,
+            });
+            assertEquals(outbox.rows.get('a')!.status, 'sent');
+            assert(!h.logs.some((line) => line.includes('admin_alerts_suppressed')), 'recovery logged as suppressed');
+            assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+            assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+        },
+    );
+}
+
+Deno.test('a limiter outage while recovering a delivered row keeps it recoverable as sent', async () => {
+    const h = harness({ ...ON, hourlyCap: 1 }, []);
+    h.deps.mailBudget = { hour: window(1, 3_600_000), day: window(1, 86_400_000) };
+    const outbox = statefulOutbox(h);
+    outbox.add('a');
+    outbox.failSettles.add('a');
+    assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+    assertEquals(outbox.rows.get('a')!.status, 'pending');
+
+    h.clock.now += 2 * 60_000;
+    h.faults.outage = true;
+    assertEquals(await drainAdminAlerts(h.deps), { claimed: 1, sent: 0, suppressed: 0, dropped: 0, retried: 1 });
+    h.faults.outage = false;
+
+    h.clock.now += 2 * 60_000;
+    assertEquals(await drainAdminAlerts(h.deps), { claimed: 1, sent: 1, suppressed: 0, dropped: 0, retried: 0 });
+    assertEquals(outbox.rows.get('a')!.status, 'sent');
+    assertEquals(outbox.settled.at(-1)!.delivery, { outcome: 'sent' });
+    assert(!h.logs.some((line) => line.includes('admin_alerts_suppressed')), 'recovery logged as suppressed');
+    assertEquals(
+        h.sent.map((s) => s.idempotencyKey),
+        ['admin-alerts-a', 'admin-alerts-a'],
+    );
+});
+
+for (const span of [
+    { name: 'hour', hour: window(1, 3_600_000), day: window(10, 86_400_000), waitMs: 3_600_001 },
+    { name: 'day', hour: window(1, 3_600_000), day: window(1, 86_400_000), waitMs: 86_400_001 },
+]) {
+    Deno.test(`a refused alert first delivered in a later ${span.name} counts against that ${span.name}`, async () => {
+        let refuseFirst = true;
+        const h = harness({ ...ON, hourlyCap: 1 }, [], () => {
+            if (!refuseFirst) return Promise.resolve({ outcome: 'sent', reason: 'ok' });
+            refuseFirst = false;
+            return Promise.resolve({ outcome: 'rejected', reason: 'http_429', retryAfterMs: span.waitMs - 1 });
+        });
+        h.deps.mailBudget = { hour: span.hour, day: span.day };
+        const outbox = statefulOutbox(h);
+        outbox.add('a');
+        assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+
+        h.clock.now += span.waitMs;
+        outbox.add('b');
+        assertEquals(await drainAdminAlerts(h.deps), { claimed: 2, sent: 1, suppressed: 1, dropped: 0, retried: 0 });
+
+        assertEquals(
+            h.sent.map((s) => s.idempotencyKey),
+            ['admin-alerts-a', 'admin-alerts-a'],
+        );
+        assertEquals(outbox.rows.get('a')!.status, 'sent');
+        assertEquals(outbox.rows.get('b')!.status, 'suppressed');
+        assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+        assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+    });
+}
+
+Deno.test('a refused alert retried in the window it was charged in is not charged again', async () => {
+    let refuseFirst = true;
+    const h = harness({ ...ON, hourlyCap: 1 }, [], () => {
+        if (!refuseFirst) return Promise.resolve({ outcome: 'sent', reason: 'ok' });
+        refuseFirst = false;
+        return Promise.resolve({ outcome: 'rejected', reason: 'http_429', retryAfterMs: 60_000 });
+    });
+    h.deps.mailBudget = { hour: window(1, 3_600_000), day: window(1, 86_400_000) };
+    const outbox = statefulOutbox(h);
+    outbox.add('a');
+    assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+
+    h.clock.now += 60_000;
+    outbox.add('b');
+    assertEquals(await drainAdminAlerts(h.deps), { claimed: 2, sent: 1, suppressed: 1, dropped: 0, retried: 0 });
+    assertEquals(outbox.rows.get('a')!.status, 'sent');
+    assertEquals(outbox.rows.get('b')!.status, 'suppressed');
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+});
+
+Deno.test('a refused alert past its hour but within its day takes only a new hour charge', async () => {
+    let refuseFirst = true;
+    const h = harness({ ...ON, hourlyCap: 1 }, [], () => {
+        if (!refuseFirst) return Promise.resolve({ outcome: 'sent', reason: 'ok' });
+        refuseFirst = false;
+        return Promise.resolve({ outcome: 'rejected', reason: 'http_429', retryAfterMs: 3_600_000 });
+    });
+    h.deps.mailBudget = { hour: window(1, 3_600_000), day: window(1, 86_400_000) };
+    const outbox = statefulOutbox(h);
+    outbox.add('a');
+    assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+
+    h.clock.now += 3_600_001;
+    assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+});
+
+for (const span of [
+    { name: 'hour', hour: window(1, 3_600_000), day: window(10, 86_400_000), waitMs: 3_600_001 },
+    { name: 'day', hour: window(1, 3_600_000), day: window(1, 86_400_000), waitMs: 86_400_001 },
+]) {
+    Deno.test(
+        `a refused alert counts against a later ${span.name} even when the limiter is down until its retry settles`,
+        async () => {
+            let refuseFirst = true;
+            const h = harness({ ...ON, hourlyCap: 1 }, [], () => {
+                if (!refuseFirst) return Promise.resolve({ outcome: 'sent', reason: 'ok' });
+                refuseFirst = false;
+                h.faults.outage = true;
+                return Promise.resolve({ outcome: 'rejected', reason: 'http_429', retryAfterMs: 3_600_000 });
+            });
+            h.deps.mailBudget = { hour: span.hour, day: span.day };
+            const outbox = statefulOutbox(h);
+            outbox.add('a');
+            assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+            h.faults.outage = false;
+
+            h.clock.now += span.waitMs;
+            outbox.add('b');
+            assertEquals(await drainAdminAlerts(h.deps), {
+                claimed: 2,
+                sent: 1,
+                suppressed: 1,
+                dropped: 0,
+                retried: 0,
+            });
+            assertEquals(outbox.rows.get('a')!.status, 'sent');
+            assertEquals(outbox.rows.get('b')!.status, 'suppressed');
+            assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+            assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+        },
+    );
+}
