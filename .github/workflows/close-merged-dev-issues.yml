@@ -36,10 +36,19 @@ jobs:
                       // nested in lists or quotes) is dropped exactly as GitHub parses it, then match the remaining text.
                       const html = pr.body ? (await github.rest.markdown.render({ text: pr.body, mode: 'markdown' })).data : '';
                       const entities = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
+                      // A link refers to its destination, not its text: `[#21](https://elsewhere/issues/21)` is not
+                      // issue #21 here, while a link to one of this repo's issues stands for that issue.
+                      const escape = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                      const localIssue = new RegExp(`^https://github\\.com/${escape(owner)}/${escape(repo)}/issues/(\\d+)(?![\\w-])`, 'i');
                       const prose = html
                           .replace(/<!--[\s\S]*?(?:-->|$(?![\s\S]))/g, ' ')
                           .replace(/<pre\b[^>]*>[\s\S]*?(?:<\/pre>|$(?![\s\S]))/gi, ' ')
                           .replace(/<code\b[^>]*>[\s\S]*?(?:<\/code>|$(?![\s\S]))/gi, ' ')
+                          .replace(/<a\b([^>]*)>[\s\S]*?(?:<\/a>|$(?![\s\S]))/gi, (link, attributes) => {
+                              const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attributes);
+                              const issue = href && localIssue.exec(href[1] ?? href[2]);
+                              return issue ? ` #${issue[1]} ` : ' ';
+                          })
                           .replace(/<[^>]*>/g, ' ')
                           .replace(/&(#39|\w+);/g, (entity, name) => entities[name] ?? entity);
                       const numbers = new Set();

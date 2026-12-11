@@ -289,6 +289,26 @@ describe('close-merged-dev-issues workflow', () => {
             expect(looked(await run({ body: null, headRef: 'factory/issue-42' }))).toEqual([42]);
         });
 
+        it('reads a link by its destination, so links whose text is #N close only issues in this repo', async () => {
+            const calls = await run({
+                body: [
+                    'Closes [#21](https://example.invalid/issues/21) in the external issue tracker.',
+                    '',
+                    'Fixes [#23](https://github.com/other/repo/issues/23) and Resolves [#24][tracker].',
+                    '',
+                    'Closes <a href="https://example.invalid/issues/25">#25</a>',
+                    '',
+                    '[tracker]: https://example.invalid/issues/24',
+                    '',
+                    'Closes #22',
+                    '',
+                    'Fixes [#26](https://github.com/acme/cleffy/issues/26) and Resolves [the bug](https://github.com/ACME/Cleffy/issues/27#issuecomment-1).',
+                ].join('\n'),
+                headRef: 'x',
+            });
+            expect(looked(calls)).toEqual([22, 26, 27]);
+        });
+
         it('ignores non-closing references, other repos and other branches', async () => {
             const calls = await run({
                 body: 'See #12. Related to #34\n#56\nCloses other/repo#78\nfactory/issue-9\nforeclosed #10',
