@@ -58,7 +58,9 @@ values
     ('b0000000-0000-4000-8000-00000000000b', 'demo_visit', 'proof:b', now(), 'c0000000-0000-4000-8000-00000000000b', now() + interval '2 minutes', 1),
     ('d0000000-0000-4000-8000-00000000000d', 'demo_visit', 'proof:d', now(), 'c0000000-0000-4000-8000-00000000000d', now() + interval '2 minutes', 1),
     ('e0000000-0000-4000-8000-00000000000e', 'demo_visit', 'proof:e', now(), 'c0000000-0000-4000-8000-00000000000e', now() + interval '2 minutes', 1),
-    ('f0000000-0000-4000-8000-00000000000f', 'demo_visit', 'proof:f', now(), 'c0000000-0000-4000-8000-00000000000f', now() + interval '2 minutes', 1);
+    ('f0000000-0000-4000-8000-00000000000f', 'demo_visit', 'proof:f', now(), 'c0000000-0000-4000-8000-00000000000f', now() + interval '2 minutes', 1),
+    ('10000000-0000-4000-8000-000000000001', 'demo_visit', 'proof:g', now(), 'c0000000-0000-4000-8000-000000000001', now() + interval '2 minutes', 1),
+    ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -157,6 +159,18 @@ select pg_temp.chk('14 an unsent row past its day is refused at a zero day cap, 
     select $1 = array['proof:alert-day', 'proof:alert-hour', 'day_full', 'reserved', 'true', 'reserved']
        and pg_temp.used('proof:alert-hour') = 1
        and pg_temp.used('proof:alert-day') = 1$q$);
+
+select pg_temp.chk('15 a reserved row with no refusal recorded past its hour is capped by the new hour, then takes one new hour charge', array[
+    $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 5, 5)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('20000000-0000-4000-8000-000000000002', 'c0000000-0000-4000-8000-000000000002', 1, 5)$s$,
+    $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$], $q$
+    select $1 = array['reserved', 'proof:alert-hour', 'reserved', 'hour_full', 'proof:alert-hour', 'reserved']
+       and pg_temp.used('proof:alert-hour') = 1
+       and pg_temp.used('proof:alert-day') = 3
+       and not (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:g')$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
