@@ -10,7 +10,12 @@ import { useEntranceDelay } from '@/features/library/scoreRow';
 import { AgeAttestationFields, UNDER_AGE_TEACHER_NOTE } from '@/features/roster/AgeAttestationFields';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
 import { formatDue, nextDueOf } from '@/features/roster/nextDue';
-import { persistAssignmentCounts, persistRosterSnapshot } from '@/features/roster/rosterCache';
+import {
+    persistAssignmentCounts,
+    persistRosterSnapshot,
+    readRosterCacheBasis,
+    type RosterCacheBasis,
+} from '@/features/roster/rosterCache';
 import {
     attestationFor,
     attestationProblem,
@@ -69,6 +74,14 @@ const noRosterOnThisPlan = (tier: EffectiveTier): LimitReachedError =>
 const countsOf = (grouped: Map<string, RosterAssignment[]>): Array<[string, number]> =>
     [...grouped.entries()].map(([id, rows]) => [id, rows.length]);
 
+/** The newest counts known, with the cache basis they were read against. */
+type NewestCounts = { counts: Array<[string, number]>; basis: Promise<RosterCacheBasis> };
+
+const persistSnapshot = (userId: string, roster: ManagedStudentRow[], newest: NewestCounts | null) => {
+    void (async () =>
+        persistRosterSnapshot(userId, roster, newest?.counts ?? [], newest ? await newest.basis : null))();
+};
+
 const eyebrowClassName = 'text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-muted';
 
 /**
@@ -118,7 +131,7 @@ export const RosterPage = () => {
     const [invitedEmail, setInvitedEmail] = useState<string | null>(null);
     const rosterGen = useRef(0);
 
-    const newestCountsRef = useRef<Array<[string, number]> | null>(null);
+    const newestCountsRef = useRef<NewestCounts | null>(null);
 
     useEffect(() => {
         let mounted = true;
@@ -133,6 +146,8 @@ export const RosterPage = () => {
             },
             () => undefined,
         );
+        // Read before the request, so a count change acknowledged meanwhile outranks this batch.
+        const batchBasis = readRosterCacheBasis(userId);
         // A refresh after an add re-reads only the roster, so this batch is the newest whatever the roster read did.
         listAssignmentsForStudents().then(
             (grouped) => {
@@ -140,10 +155,11 @@ export const RosterPage = () => {
                     return;
                 }
                 assignmentsApplied = true;
-                newestCountsRef.current = countsOf(grouped);
+                const counts = countsOf(grouped);
+                newestCountsRef.current = { counts, basis: batchBasis };
                 setAssignments(grouped);
                 setCachedCounts(null);
-                void persistAssignmentCounts(userId, newestCountsRef.current);
+                void batchBasis.then((basis) => persistAssignmentCounts(userId, counts, basis));
             },
             () => {
                 if (mounted) {
@@ -157,13 +173,16 @@ export const RosterPage = () => {
                 .catch(() => undefined);
             await Promise.resolve();
             if (mounted && cached) {
-                newestCountsRef.current ??= cached.assignmentCounts;
-            }
-            if (mounted && !rosterResolved && gen === rosterGen.current && cached && cached.students.length > 0) {
-                setStudents(cached.students);
+                newestCountsRef.current ??= {
+                    counts: cached.assignmentCounts,
+                    basis: Promise.resolve({ cachedAt: cached.cachedAt, revs: cached.assignmentRevs }),
+                };
                 if (!assignmentsApplied) {
                     setCachedCounts(new Map(cached.assignmentCounts));
                 }
+            }
+            if (mounted && !rosterResolved && gen === rosterGen.current && cached && cached.students.length > 0) {
+                setStudents(cached.students);
             }
 
             try {
@@ -173,7 +192,7 @@ export const RosterPage = () => {
                 }
                 setStudents(roster);
                 setLoadError(null);
-                void persistRosterSnapshot(userId, roster, newestCountsRef.current ?? []);
+                persistSnapshot(userId, roster, newestCountsRef.current);
             } catch (err) {
                 if (!mounted || gen !== rosterGen.current) {
                     return;
@@ -208,7 +227,7 @@ export const RosterPage = () => {
         setStudents(roster);
         setLoadError(null);
         setActionError(null);
-        void persistRosterSnapshot(userId, roster, newestCountsRef.current ?? []);
+        persistSnapshot(userId, roster, newestCountsRef.current);
     };
 
     /**

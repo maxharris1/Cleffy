@@ -27,7 +27,8 @@ const leo: ManagedStudentRow = {
     age_attested_min_age: null,
 };
 
-const snapshot = (count: number) => persistRosterSnapshot('teacher-1', [leo], [['s1-user', count]]);
+const snapshot = async (count: number) =>
+    persistRosterSnapshot('teacher-1', [leo], [['s1-user', count]], await readRosterCacheBasis('teacher-1'));
 
 const cachedCount = async () =>
     new Map((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).get('s1-user') ?? 0;
