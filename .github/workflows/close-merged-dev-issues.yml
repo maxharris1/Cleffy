@@ -32,10 +32,16 @@ jobs:
                       }
 
                       // GitHub ignores closing keywords inside comments and code, so documentation examples stay inert.
-                      const prose = (pr.body ?? '')
+                      // Render with GitHub's own Markdown parser so every code form (fenced, indented, inline, HTML,
+                      // nested in lists or quotes) is dropped exactly as GitHub parses it, then match the remaining text.
+                      const html = pr.body ? (await github.rest.markdown.render({ text: pr.body, mode: 'markdown' })).data : '';
+                      const entities = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
+                      const prose = html
                           .replace(/<!--[\s\S]*?(?:-->|$(?![\s\S]))/g, ' ')
-                          .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\n]*$|$(?![\s\S]))/gm, ' ')
-                          .replace(/(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])+?(?<!`)\1(?!`)/g, ' ');
+                          .replace(/<pre\b[^>]*>[\s\S]*?(?:<\/pre>|$(?![\s\S]))/gi, ' ')
+                          .replace(/<code\b[^>]*>[\s\S]*?(?:<\/code>|$(?![\s\S]))/gi, ' ')
+                          .replace(/<[^>]*>/g, ' ')
+                          .replace(/&(#39|\w+);/g, (entity, name) => entities[name] ?? entity);
                       const numbers = new Set();
                       const keyword = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi;
                       for (const match of prose.matchAll(keyword)) numbers.add(Number(match[1]));

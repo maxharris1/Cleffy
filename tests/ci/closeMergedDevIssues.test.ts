@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
 
 const WORKFLOW = readFileSync(join(__dirname, '../../.github/workflows/close-merged-dev-issues.yml'), 'utf8');
@@ -43,11 +44,12 @@ const merged = (pr: { body: string | null; headRef: string; number?: number }): 
 });
 
 let listed: Call[] = [];
+let rendered: Call[] = [];
 
 const run = async (
     pr: { body: string | null; headRef: string; number?: number } | PullRequest[],
     issues: Record<number, Issue | number> = {},
-    { removeLabelStatus }: { removeLabelStatus?: number } = {},
+    { removeLabelStatus, renderStatus }: { removeLabelStatus?: number; renderStatus?: number } = {},
 ): Promise<Call[]> => {
     const recent = Array.isArray(pr) ? pr : [merged(pr)];
     const calls: Call[] = [];
@@ -60,6 +62,12 @@ const run = async (
     const github = {
         rest: {
             pulls: { list: record('pulls.list', () => ({ data: recent })) },
+            markdown: {
+                render: record('markdown.render', (params) => {
+                    if (renderStatus) throw httpError(renderStatus);
+                    return { data: marked.parse(params.text as string, { async: false }) };
+                }),
+            },
             issues: {
                 get: record('get', (params) => {
                     const issue = issues[params.issue_number as number] ?? 404;
@@ -86,7 +94,8 @@ const run = async (
     ) => (...params: unknown[]) => Promise<void>;
     await new AsyncFunction('github', 'context', 'core', inlineScript())(github, context, core);
     listed = calls.filter(([method]) => method === 'pulls.list');
-    return calls.filter(([method]) => method !== 'pulls.list');
+    rendered = calls.filter(([method]) => method === 'markdown.render');
+    return calls.filter(([method]) => method !== 'pulls.list' && method !== 'markdown.render');
 };
 
 const looked = (calls: Call[]): number[] =>
@@ -187,6 +196,75 @@ describe('close-merged-dev-issues workflow', () => {
                 headRef: 'docs/auto-close',
             });
             expect(looked(calls)).toEqual([2]);
+        });
+
+        it('renders the body with GitHub Markdown and skips rendering when there is no body', async () => {
+            await run({ body: 'Closes #1', headRef: 'x' }, { 1: open() });
+            expect(rendered).toEqual([['markdown.render', { text: 'Closes #1', mode: 'markdown' }]]);
+            await run({ body: null, headRef: 'factory/issue-2' }, { 2: open() });
+            expect(rendered).toEqual([]);
+        });
+
+        it('ignores keywords in indented code blocks and still reads the prose after them', async () => {
+            const calls = await run({
+                body: ['Document the auto-close workflow:', '', '    Closes #1', '\tFixes #3', '', 'Closes #2'].join(
+                    '\n',
+                ),
+                headRef: 'docs/auto-close',
+            });
+            expect(looked(calls)).toEqual([2]);
+        });
+
+        it('ignores code nested in list items and block quotes, and HTML code elements', async () => {
+            const calls = await run({
+                body: [
+                    '- Example:',
+                    '',
+                    '        Closes #1',
+                    '',
+                    '> Quoted example:',
+                    '>',
+                    '>     Fixes #3',
+                    '',
+                    '<code>Resolves #4</code> and <pre>Closes #5</pre>',
+                    '',
+                    '<pre>',
+                    'Fixes #6',
+                    '</pre>',
+                    '',
+                    'Closes #2',
+                ].join('\n'),
+                headRef: 'x',
+            });
+            expect(looked(calls)).toEqual([2]);
+        });
+
+        it('ignores keywords in an unterminated comment or pre element at the end of the body', async () => {
+            expect(looked(await run({ body: 'Closes #1\n\n<!-- Fixes #2', headRef: 'x' }))).toEqual([1]);
+            expect(looked(await run({ body: 'Closes #1\n\n<pre>\nFixes #2', headRef: 'x' }))).toEqual([1]);
+        });
+
+        it('reads indented prose that is not a code block', async () => {
+            const calls = await run({
+                body: ['A paragraph that wraps', '    Closes #1', '', '- Item', '', '    Fixes #2'].join('\n'),
+                headRef: 'x',
+            });
+            expect(looked(calls)).toEqual([1, 2]);
+        });
+
+        it('reads keywords next to markup and HTML entities', async () => {
+            const calls = await run({ body: '**Closes #1**\n\nFixes&nbsp;#2 &amp; Resolves #3', headRef: 'x' });
+            expect(looked(calls)).toEqual([1, 2, 3]);
+        });
+
+        it('fails the run without closing anything when rendering fails', async () => {
+            await expect(
+                run(
+                    { body: 'Closes #1', headRef: 'factory/issue-1' },
+                    { 1: open('factory:ready') },
+                    { renderStatus: 500 },
+                ),
+            ).rejects.toMatchObject({ status: 500 });
         });
 
         it('still reads keywords after an inline code span or a closed code block', async () => {
