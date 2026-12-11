@@ -67,7 +67,7 @@ import {
     renameLibraryTag,
     setDocumentTag,
 } from '@/features/library/tagsService';
-import { fetchCopyIndex, firstNameOf, type CopyIndex, type ScoreCopy } from '@/features/roster/copyIndex';
+import { fetchCopyIndex, firstNameOf, withoutCopy, type CopyIndex, type ScoreCopy } from '@/features/roster/copyIndex';
 import { listRoster } from '@/features/roster/rosterService';
 import type { DocumentRow, LibraryTagRow, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
@@ -134,9 +134,7 @@ type CopyBook = { generation: number } & (
     { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex } | { status: 'failed'; message: string }
 );
 
-type ReadyCopyBook = Extract<CopyBook, { status: 'ready' }>;
-
-type CopyRows = { book: ReadyCopyBook; rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
+type CopyRows = { rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
 
 type LibraryMode = 'mine' | 'copies';
 
@@ -500,6 +498,7 @@ export const LibraryPage = () => {
     const offline = !online || isCachedListNotice;
 
     const currentBook = copyBook?.generation === copyBookGeneration ? copyBook : null;
+    const currentOrLastReadyBook = currentBook ?? (copyBook?.status === 'ready' ? copyBook : null);
 
     const needsCopyBook = canManageStudents && (copiesMode || (!offline && view === 'grid' && !groupComposer));
     useEffect(() => {
@@ -517,11 +516,15 @@ export const LibraryPage = () => {
             })
             .catch((err: unknown) => {
                 if (!cancelled) {
-                    setCopyBook({
-                        generation,
-                        status: 'failed',
-                        message: err instanceof Error ? err.message : 'Could not load student copies.',
-                    });
+                    setCopyBook((prev) =>
+                        prev?.status === 'ready'
+                            ? prev
+                            : {
+                                  generation,
+                                  status: 'failed',
+                                  message: err instanceof Error ? err.message : 'Could not load student copies.',
+                              },
+                    );
                 }
             });
         return () => {
@@ -531,7 +534,16 @@ export const LibraryPage = () => {
 
     const forgetCopyBook = () => setCopyBookGeneration((generation) => generation + 1);
 
-    const readyBook = currentBook?.status === 'ready' ? currentBook : null;
+    useEffect(() => {
+        if (currentBook?.status !== 'failed') {
+            return;
+        }
+        const retry = () => setCopyBookGeneration((generation) => generation + 1);
+        window.addEventListener('online', retry);
+        return () => window.removeEventListener('online', retry);
+    }, [currentBook]);
+
+    const readyBook = currentOrLastReadyBook?.status === 'ready' ? currentOrLastReadyBook : null;
     const pickerStudents =
         readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
     const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
@@ -572,16 +584,19 @@ export const LibraryPage = () => {
         fetchDocumentsByIds(ids)
             .then((rows) => {
                 if (!cancelled) {
-                    setCopyRows({ book: readyBook, rosterId: copiesStudentId, documents: rows });
+                    setCopyRows({ rosterId: copiesStudentId, documents: rows });
                 }
             })
             .catch((err: unknown) => {
                 if (!cancelled) {
-                    setCopyRows({
-                        book: readyBook,
-                        rosterId: copiesStudentId,
-                        error: err instanceof Error ? err.message : 'Could not load student copies.',
-                    });
+                    setCopyRows((prev) =>
+                        prev?.rosterId === copiesStudentId && 'documents' in prev
+                            ? prev
+                            : {
+                                  rosterId: copiesStudentId,
+                                  error: err instanceof Error ? err.message : 'Could not load student copies.',
+                              },
+                    );
                 }
             });
         return () => {
@@ -589,7 +604,7 @@ export const LibraryPage = () => {
         };
     }, [readyBook, copiesStudentId]);
 
-    const shownCopyRows = copyRows?.book === readyBook && copyRows.rosterId === copiesStudentId ? copyRows : null;
+    const shownCopyRows = copyRows?.rosterId === copiesStudentId ? copyRows : null;
     const copyDocs = shownCopyRows && 'documents' in shownCopyRows ? shownCopyRows.documents : null;
     const copiesError =
         currentBook?.status === 'failed'
@@ -600,7 +615,7 @@ export const LibraryPage = () => {
     const copiesLoading =
         copiesMode &&
         copiesError === null &&
-        (currentBook === null ||
+        (currentOrLastReadyBook === null ||
             (copiesParam === '' && pickerStudents.length > 0) ||
             (copiesStudent !== null && copyDocs === null));
     const copiesNoStudents = copiesMode && readyBook !== null && pickerStudents.length === 0;
@@ -1079,10 +1094,19 @@ export const LibraryPage = () => {
         }
     };
 
-    const dropCopyRow = (docId: string) =>
+    /** Drop a score from the copy rows and the copy index, so a failed index reload cannot bring it back. */
+    const dropCopy = (docId: string) => {
         setCopyRows((prev) =>
             prev && 'documents' in prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== docId) } : prev,
         );
+        setCopyBook((prev) => {
+            if (prev?.status !== 'ready') {
+                return prev;
+            }
+            const index = withoutCopy(prev.index, docId);
+            return index === prev.index ? prev : { ...prev, index };
+        });
+    };
 
     const confirmDelete = async () => {
         if (!deleteTarget) {
@@ -1093,7 +1117,7 @@ export const LibraryPage = () => {
         try {
             await deleteDocument(target);
             setDocuments((docs) => docs?.filter((d) => d.id !== target.id) ?? docs);
-            dropCopyRow(target.id);
+            dropCopy(target.id);
             if (target.copy_kind) {
                 forgetCopyBook();
             }
@@ -1122,7 +1146,7 @@ export const LibraryPage = () => {
     /** Drop a score from every piece of list state, after it left the library. */
     const forgetLocally = (docId: string) => {
         setDocuments((docs) => docs?.filter((d) => d.id !== docId) ?? docs);
-        dropCopyRow(docId);
+        dropCopy(docId);
         // Server search / A-Z / filter results too, or the score lingers there.
         setRemote((prev) => (prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== docId) } : prev));
         setFavorites((prev) => {

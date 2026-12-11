@@ -47,6 +47,26 @@ const push = <T>(map: Map<string, T[]>, key: string, value: T): void => {
     }
 };
 
+/** `index` without the copy `copyId`, for a copy the library has just deleted. */
+export const withoutCopy = (index: CopyIndex, copyId: string): CopyIndex => {
+    if (!index.byCopy.has(copyId)) {
+        return index;
+    }
+    const prune = (map: Map<string, ScoreCopy[]>): Map<string, ScoreCopy[]> => {
+        const next = new Map<string, ScoreCopy[]>();
+        for (const [key, copies] of map) {
+            const kept = copies.filter((copy) => copy.id !== copyId);
+            if (kept.length > 0) {
+                next.set(key, kept);
+            }
+        }
+        return next;
+    };
+    const byCopy = new Map(index.byCopy);
+    byCopy.delete(copyId);
+    return { byOriginal: prune(index.byOriginal), byStudent: prune(index.byStudent), byCopy };
+};
+
 export const buildCopyIndex = (
     assignments: Pick<AssignmentRow, 'document_id' | 'student_user_id'>[],
     copyRows: CopyRow[],
