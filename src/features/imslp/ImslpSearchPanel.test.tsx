@@ -136,6 +136,48 @@ describe('ImslpSearchPanel clear', () => {
         expect(screen.getByText(/^Piano · Popular · \d+ scores$/)).toBeInTheDocument();
     });
 
+    it.each([
+        ['the Clear search button', () => fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))],
+        ['Escape', () => fireEvent.keyDown(screen.getByPlaceholderText(PLACEHOLDER), { key: 'Escape' })],
+    ])('replaces an in-flight browse when the trimmed query is unchanged via %s', async (_, clear) => {
+        const first = deferred();
+        const second = deferred();
+        const spy = vi.spyOn(api, 'searchImslp').mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+        const input = renderPanel();
+        fireEvent.click(screen.getByRole('button', { name: 'Beethoven' }));
+        await waitFor(() => {
+            expect(spy).toHaveBeenCalledTimes(1);
+        });
+        expect(spy.mock.calls[0]?.[0]).toBe('');
+
+        fireEvent.change(input, { target: { value: ' ' } });
+        clear();
+
+        expect(signalOf(spy, 0).aborted).toBe(true);
+        await waitFor(() => {
+            expect(spy).toHaveBeenCalledTimes(2);
+        });
+        expect(spy.mock.calls[1]?.[0]).toBe('');
+        expect(signalOf(spy, 1).aborted).toBe(false);
+
+        second.resolve(
+            searchOk({
+                mode: 'browse',
+                results: [
+                    {
+                        title: 'Unique Browse Result',
+                        pageid: 9001,
+                        snippet: '',
+                        composer: null,
+                        imslpUrl: 'https://imslp.org/wiki/9001',
+                    },
+                ],
+            }),
+        );
+        expect(await screen.findByText('Unique Browse Result')).toBeInTheDocument();
+        expect(screen.queryByText(/Searching scores…/)).not.toBeInTheDocument();
+    });
+
     it('drops the stale hits and starts a fresh browse when a composer filter stays active', async () => {
         const first = deferred();
         const spy = vi

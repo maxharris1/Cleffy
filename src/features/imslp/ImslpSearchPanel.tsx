@@ -466,6 +466,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
         resetSearch(null, null);
         setQuery('');
         setIgnoreQueryPeriod(false);
+        setSearchTick((t) => t + 1);
         searchRef.current?.focus();
     };
 
