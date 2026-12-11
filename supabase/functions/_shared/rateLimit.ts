@@ -111,6 +111,21 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
         }
         return 'unavailable';
     },
+    /**
+     * Records that the provider refused the send this lease reserved for, so the next attempt is
+     * charged in whichever window its charge no longer counts in. False when nothing was recorded.
+     */
+    markAdminAlertUnsent: async (alert: { id: string; claimToken: string }): Promise<boolean> => {
+        try {
+            const { data, error } = await admin.rpc('mark_admin_activity_alert_unsent', {
+                p_id: alert.id,
+                p_claim: alert.claimToken,
+            });
+            return !error && data === true;
+        } catch {
+            return false;
+        }
+    },
 });
 
 type BudgetWindow = { key: string; limit: number; windowMs: number };

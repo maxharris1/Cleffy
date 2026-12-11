@@ -30,6 +30,14 @@ create function pg_temp.reserve(p_id uuid, p_claim uuid, p_hour int, p_day int) 
     )
 $f$;
 
+create function pg_temp.unsent(p_id uuid, p_claim uuid) returns text language sql as $f$
+    select public.mark_admin_activity_alert_unsent(p_id, p_claim)::text
+$f$;
+
+create function pg_temp.expire(p_key text) returns text language sql as $f$
+    update public.edge_rate_buckets set reset_at = clock_timestamp() - interval '1 second' where key = p_key returning key
+$f$;
+
 create function pg_temp.used(p_key text) returns int language sql as $f$
     select coalesce((select count from public.edge_rate_buckets where key = p_key and reset_at > clock_timestamp()), 0)
 $f$;
@@ -41,7 +49,9 @@ insert into public.admin_activity_alerts (id, event_type, source_key, occurred_a
 values
     ('a0000000-0000-4000-8000-00000000000a', 'demo_visit', 'proof:a', now(), 'c0000000-0000-4000-8000-00000000000a', now() + interval '2 minutes', 1),
     ('b0000000-0000-4000-8000-00000000000b', 'demo_visit', 'proof:b', now(), 'c0000000-0000-4000-8000-00000000000b', now() + interval '2 minutes', 1),
-    ('d0000000-0000-4000-8000-00000000000d', 'demo_visit', 'proof:d', now(), 'c0000000-0000-4000-8000-00000000000d', now() + interval '2 minutes', 1);
+    ('d0000000-0000-4000-8000-00000000000d', 'demo_visit', 'proof:d', now(), 'c0000000-0000-4000-8000-00000000000d', now() + interval '2 minutes', 1),
+    ('e0000000-0000-4000-8000-00000000000e', 'demo_visit', 'proof:e', now(), 'c0000000-0000-4000-8000-00000000000e', now() + interval '2 minutes', 1),
+    ('f0000000-0000-4000-8000-00000000000f', 'demo_visit', 'proof:f', now(), 'c0000000-0000-4000-8000-00000000000f', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -91,6 +101,59 @@ select pg_temp.chk('08 a settled row reserves nothing', array[
     select $1 = array['true', 'lease_lost']
        and pg_temp.used('proof:alert-hour') = 1
        and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:d')$q$);
+
+select pg_temp.chk('09 mark_unsent is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
+    select p.prosecdef and p.proconfig @> array['search_path=""']
+       and has_function_privilege('service_role', p.oid, 'execute')
+       and not has_function_privilege('anon', p.oid, 'execute')
+       and not has_function_privilege('authenticated', p.oid, 'execute')
+    from pg_proc p
+    where p.oid = 'public.mark_admin_activity_alert_unsent(uuid, uuid)'::regprocedure$q$);
+
+select pg_temp.chk('10 only the lease holder of a reserved row marks it unsent', array[
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 5, 5)$s$,
+    $s$select pg_temp.unsent('e0000000-0000-4000-8000-00000000000e', gen_random_uuid())$s$,
+    $s$select pg_temp.unsent('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b')$s$,
+    $s$select pg_temp.unsent('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e')$s$], $q$
+    select $1 = array['reserved', 'false', 'false', 'true']
+       and (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:e')
+       and not (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:b')$q$);
+
+select pg_temp.chk('11 an unsent row whose charges still count is reserved again without a new charge, even at full caps', array[
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 2, 2)$s$,
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 2, 2)$s$], $q$
+    select $1 = array['reserved', 'already_reserved']
+       and pg_temp.used('proof:alert-hour') = 2
+       and pg_temp.used('proof:alert-day') = 2
+       and not (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:e')$q$);
+
+select pg_temp.chk('12 an unsent row past its hour takes a charge in the new hour and keeps its day charge', array[
+    $s$select pg_temp.unsent('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e')$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 1, 2)$s$], $q$
+    select $1 = array['true', 'proof:alert-hour', 'reserved']
+       and pg_temp.used('proof:alert-hour') = 1
+       and pg_temp.used('proof:alert-day') = 2$q$);
+
+select pg_temp.chk('13 an unsent row past its hour is refused when the new hour is full, and charged nothing', array[
+    $s$select pg_temp.unsent('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e')$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('f0000000-0000-4000-8000-00000000000f', 'c0000000-0000-4000-8000-00000000000f', 1, 5)$s$,
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 1, 5)$s$], $q$
+    select $1 = array['true', 'proof:alert-hour', 'reserved', 'hour_full']
+       and pg_temp.used('proof:alert-hour') = 1
+       and pg_temp.used('proof:alert-day') = 3$q$);
+
+select pg_temp.chk('14 an unsent row past its day is refused at a zero day cap, then takes one new day charge', array[
+    $s$select pg_temp.expire('proof:alert-day')$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 5, 0)$s$,
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 5, 1)$s$,
+    $s$select pg_temp.unsent('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e')$s$,
+    $s$select pg_temp.reserve('e0000000-0000-4000-8000-00000000000e', 'c0000000-0000-4000-8000-00000000000e', 5, 1)$s$], $q$
+    select $1 = array['proof:alert-day', 'proof:alert-hour', 'day_full', 'reserved', 'true', 'reserved']
+       and pg_temp.used('proof:alert-hour') = 1
+       and pg_temp.used('proof:alert-day') = 1$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

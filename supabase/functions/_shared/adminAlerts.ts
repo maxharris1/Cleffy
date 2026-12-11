@@ -63,6 +63,8 @@ export interface AdminAlertDrainDeps {
         hour: { key: string; limit: number; windowMs: number },
         day: { key: string; limit: number; windowMs: number },
     ) => Promise<AdminAlertReservation>;
+    /** `rpcRateLimiter(admin).markAdminAlertUnsent` from rateLimit.ts. */
+    markUnsent: (row: AdminAlertRow) => Promise<boolean>;
     claim: (limit: number) => Promise<AdminAlertRow[]>;
     /** False when the lease was taken over meanwhile. */
     settle: (row: AdminAlertRow, delivery: AdminAlertDelivery, retryAfterMs: number) => Promise<boolean>;
@@ -208,6 +210,13 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     if (result.outcome === 'sent') return { outcome: 'sent' };
     if (result.outcome === 'rejected') {
+        if (reservation === 'reserved') {
+            try {
+                await deps.markUnsent(row);
+            } catch {
+                // the row then stays reserved, as for a send whose outcome is unknown
+            }
+        }
         return {
             outcome: 'retry',
             reason: result.reason,
