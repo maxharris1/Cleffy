@@ -3,10 +3,20 @@ begin;
 
 create temp table t_results (name text, ok boolean, detail text);
 
-create function pg_temp.chk(p_name text, p_sql text) returns void language plpgsql as $f$
-declare v boolean;
+-- Each step runs as its own statement, and the check reads their results as $1 in a later one:
+-- a statement's snapshot never sees what a function it calls writes.
+create function pg_temp.chk(p_name text, p_steps text[], p_sql text) returns void language plpgsql as $f$
+declare
+    v boolean;
+    step text;
+    r text;
+    results text[] := '{}';
 begin
-    execute p_sql into v;
+    foreach step in array p_steps loop
+        execute step into r;
+        results := results || r;
+    end loop;
+    execute p_sql using results into v;
     insert into t_results values (p_name, coalesce(v, false), null);
 exception when others then
     insert into t_results values (p_name, false, sqlstate || ' ' || sqlerrm);
@@ -33,7 +43,7 @@ values
     ('b0000000-0000-4000-8000-00000000000b', 'demo_visit', 'proof:b', now(), 'c0000000-0000-4000-8000-00000000000b', now() + interval '2 minutes', 1),
     ('d0000000-0000-4000-8000-00000000000d', 'demo_visit', 'proof:d', now(), 'c0000000-0000-4000-8000-00000000000d', now() + interval '2 minutes', 1);
 
-select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', $q$
+select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
        and has_function_privilege('service_role', p.oid, 'execute')
        and not has_function_privilege('anon', p.oid, 'execute')
@@ -41,42 +51,46 @@ select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, ex
     from pg_proc p
     where p.oid = 'public.reserve_admin_activity_alert(uuid, uuid, text, integer, integer, text, integer, integer)'::regprocedure$q$);
 
-select pg_temp.chk('02 a stale claim token reserves nothing', $q$
-    select pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', gen_random_uuid(), 1, 1) = 'lease_lost'
+select pg_temp.chk('02 a stale claim token reserves nothing', array[$s$select pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', gen_random_uuid(), 1, 1)$s$], $q$
+    select $1 = array['lease_lost']
        and pg_temp.used('proof:alert-hour') = 0
        and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:a')$q$);
 
-select pg_temp.chk('03 the lease holder takes one hour and one day charge and records them on the row', $q$
-    select pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 1, 1) = 'reserved'
+select pg_temp.chk('03 the lease holder takes one hour and one day charge and records them on the row', array[$s$select pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 1, 1)$s$], $q$
+    select $1 = array['reserved']
        and pg_temp.used('proof:alert-hour') = 1
        and pg_temp.used('proof:alert-day') = 1
        and (select budget_reserved_at is not null from public.admin_activity_alerts where source_key = 'proof:a')$q$);
 
-select pg_temp.chk('04 a reserved row is not charged again, even with both caps full or zero', $q$
-    select pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 1, 1) = 'already_reserved'
-       and pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 0, 0) = 'already_reserved'
+select pg_temp.chk('04 a reserved row is not charged again, even with both caps full or zero', array[
+    $s$select pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 1, 1)$s$,
+    $s$select pg_temp.reserve('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 0, 0)$s$], $q$
+    select $1 = array['already_reserved', 'already_reserved']
        and pg_temp.used('proof:alert-hour') = 1
        and pg_temp.used('proof:alert-day') = 1$q$);
 
-select pg_temp.chk('05 another row is refused at the hourly cap and charged nothing', $q$
-    select pg_temp.reserve('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b', 1, 5) = 'hour_full'
+select pg_temp.chk('05 another row is refused at the hourly cap and charged nothing', array[$s$select pg_temp.reserve('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b', 1, 5)$s$], $q$
+    select $1 = array['hour_full']
        and pg_temp.used('proof:alert-hour') = 1
        and pg_temp.used('proof:alert-day') = 1
        and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:b')$q$);
 
-select pg_temp.chk('06 a full day refuses without taking the hourly charge', $q$
-    select pg_temp.reserve('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b', 5, 1) = 'day_full'
+select pg_temp.chk('06 a full day refuses without taking the hourly charge', array[$s$select pg_temp.reserve('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b', 5, 1)$s$], $q$
+    select $1 = array['day_full']
        and pg_temp.used('proof:alert-hour') = 1
-       and pg_temp.used('proof:alert-day') = 1$q$);
+       and pg_temp.used('proof:alert-day') = 1
+       and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:b')$q$);
 
-select pg_temp.chk('07 a retry settle keeps the reservation on the row', $q$
-    select public.settle_admin_activity_alert('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 'retry', 'timeout')
+select pg_temp.chk('07 a retry settle keeps the reservation on the row', array[$s$select public.settle_admin_activity_alert('a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-00000000000a', 'retry', 'timeout')$s$], $q$
+    select $1 = array['true']
        and (select budget_reserved_at is not null and claim_token is null from public.admin_activity_alerts where source_key = 'proof:a')$q$);
 
-select pg_temp.chk('08 a settled row reserves nothing', $q$
-    select public.settle_admin_activity_alert('d0000000-0000-4000-8000-00000000000d', 'c0000000-0000-4000-8000-00000000000d', 'suppressed', 'hourly_cap_exceeded')
-       and pg_temp.reserve('d0000000-0000-4000-8000-00000000000d', 'c0000000-0000-4000-8000-00000000000d', 5, 5) = 'lease_lost'
-       and pg_temp.used('proof:alert-hour') = 1$q$);
+select pg_temp.chk('08 a settled row reserves nothing', array[
+    $s$select public.settle_admin_activity_alert('d0000000-0000-4000-8000-00000000000d', 'c0000000-0000-4000-8000-00000000000d', 'suppressed', 'hourly_cap_exceeded')$s$,
+    $s$select pg_temp.reserve('d0000000-0000-4000-8000-00000000000d', 'c0000000-0000-4000-8000-00000000000d', 5, 5)$s$], $q$
+    select $1 = array['true', 'lease_lost']
+       and pg_temp.used('proof:alert-hour') = 1
+       and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:d')$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
