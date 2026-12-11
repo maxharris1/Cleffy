@@ -182,7 +182,11 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     const counted: string[] = [];
     const refund = () => Promise.all(counted.map((key) => deps.refundRateLimit(key).catch(() => undefined)));
-    const reserve = async (key: string, limit: number, windowMs: number): Promise<boolean | AdminAlertDelivery> => {
+    const reserve = async (
+        key: string,
+        limit: number,
+        windowMs: number,
+    ): Promise<'reserved' | 'full' | AdminAlertDelivery> => {
         let gate: RateLimitGate;
         try {
             gate = await deps.checkRateLimit(key, limit, windowMs);
@@ -192,27 +196,27 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
         }
         if (gate.ok) {
             counted.push(key);
-            return true;
+            return 'reserved';
         }
         if (gate.unavailable) {
             await refund();
             return { outcome: 'retry', reason: 'rate_limit_unavailable' };
         }
-        return false;
+        return 'full';
     };
-    const firstReservation = await reserve(adminAlertRowBudgetKey(row.id), 1, deps.mailBudget.day.windowMs);
-    if (typeof firstReservation === 'object') return firstReservation;
-    // A held row key means an earlier attempt already charged the budget for this email;
+    const rowGate = await reserve(adminAlertRowBudgetKey(row.id), 1, deps.mailBudget.day.windowMs);
+    if (typeof rowGate === 'object') return rowGate;
+    // A full row key means an earlier attempt already charged the budget for this email;
     // the resend reuses its idempotency key, so Resend delivers it once.
-    if (firstReservation) {
+    if (rowGate === 'reserved') {
         for (const window of BUDGET_WINDOWS) {
-            const reserved = await reserve(
+            const gate = await reserve(
                 ADMIN_ALERT_BUDGET_KEYS[window],
                 limits[window],
                 deps.mailBudget[window].windowMs,
             );
-            if (typeof reserved === 'object') return reserved;
-            if (!reserved) {
+            if (typeof gate === 'object') return gate;
+            if (gate === 'full') {
                 await refund();
                 return { outcome: 'suppressed', reason: SUPPRESSED_REASON[window] };
             }

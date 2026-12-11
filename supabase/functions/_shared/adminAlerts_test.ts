@@ -75,7 +75,6 @@ const row = (id: string, eventType: AdminAlertRow['eventType'], attempts = 1): A
     claimToken: `token-${id}`,
 });
 
-/** `check_edge_rate_limit` / `refund_edge_rate_limit` within one window; a key in `outage` answers like a timed-out statement. */
 const fakeLimiterRpc = () => {
     const counts = new Map<string, number>();
     const outage = new Set<string>();

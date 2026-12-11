@@ -84,7 +84,6 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
     },
 });
 
-/** Memory fallback is only for local Edge without service-role credentials. */
 export const checkRateLimit = async (key: string, limit: number, windowMs: number): Promise<RateLimitGate> => {
     const admin = serviceClient();
     return admin
