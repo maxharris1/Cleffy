@@ -229,6 +229,63 @@ describe('readStoredSessionSync expiry and hot entitlements clearing', () => {
         expect(readHotLibraryList(USER_ID)).toBeNull();
     });
 
+    it('clears account A hot caches on cold start when expired A resolves to account B', async () => {
+        const pastS = Math.floor(Date.now() / 1000) - 60;
+        const futureS = Math.floor(Date.now() / 1000) + 3600;
+        const userB = 'user-fast-paint-b';
+        localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(pastS, USER_ID)));
+        seedHotCaches(USER_ID);
+        seedHotCaches(userB);
+
+        const sessionB = makeStoredSession(futureS, userB);
+        getSessionMock.mockResolvedValue({ data: { session: sessionB }, error: null });
+
+        const observed: Array<string | null> = [];
+        const Probe = () => {
+            const state = useSession();
+            observed.push(state.session?.user.id ?? null);
+            return null;
+        };
+
+        render(<Probe />);
+        // Frame 1 treats expired A as signed out (null) while loading.
+        expect(observed[0]).toBeNull();
+
+        await waitFor(() => {
+            expect(observed.at(-1)).toBe(userB);
+        });
+        // Account A's retained hot caches must be cleared; account B's remain intact.
+        expect(readHotEntitlements(USER_ID)).toBeNull();
+        expect(readHotLibraryList(USER_ID)).toBeNull();
+        expect(readHotEntitlements(userB)?.tier).toBe('teacher');
+    });
+
+    it('retains account A hot caches on cold start when expired A refreshes back to account A', async () => {
+        const pastS = Math.floor(Date.now() / 1000) - 60;
+        const futureS = Math.floor(Date.now() / 1000) + 3600;
+        localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(pastS, USER_ID)));
+        seedHotCaches(USER_ID);
+
+        const refreshedA = makeStoredSession(futureS, USER_ID);
+        getSessionMock.mockResolvedValue({ data: { session: refreshedA }, error: null });
+
+        const observed: Array<string | null> = [];
+        const Probe = () => {
+            const state = useSession();
+            observed.push(state.session?.user.id ?? null);
+            return null;
+        };
+
+        render(<Probe />);
+        expect(observed[0]).toBeNull();
+
+        await waitFor(() => {
+            expect(observed.at(-1)).toBe(USER_ID);
+        });
+        expect(readHotEntitlements(USER_ID)?.tier).toBe('teacher');
+        expect(readHotLibraryList(USER_ID)?.documents.length).toBe(1);
+    });
+
     it('clearAccountCachesFromDevice clears all hot entitlements caches even when userId is omitted', async () => {
         seedHotCaches(USER_ID);
         seedHotCaches('other-user');

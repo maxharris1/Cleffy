@@ -108,6 +108,38 @@ export const clearHotCaches = (userId: string): void => {
 };
 
 /**
+ * Remove hot entitlements & library snapshots belonging to any user other than
+ * `keepUserId`. Reconciles retained caches on cold start (e.g. expired account A
+ * resolving to account B) while preserving `keepUserId`'s own caches on refresh.
+ */
+export const clearOtherHotCaches = (keepUserId: string): void => {
+    try {
+        const storage = globalThis.localStorage;
+        if (!storage) {
+            return;
+        }
+        const keepEnt = `${HOT_ENTITLEMENTS_PREFIX}${keepUserId}`;
+        const keepLib = `${HOT_LIBRARY_PREFIX}${keepUserId}`;
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < storage.length; i++) {
+            const key = storage.key(i);
+            if (
+                key &&
+                ((key.startsWith(HOT_ENTITLEMENTS_PREFIX) && key !== keepEnt) ||
+                    (key.startsWith(HOT_LIBRARY_PREFIX) && key !== keepLib))
+            ) {
+                keysToRemove.push(key);
+            }
+        }
+        for (const key of keysToRemove) {
+            storage.removeItem(key);
+        }
+    } catch {
+        // Best-effort.
+    }
+};
+
+/**
  * Remove every hot entitlements & library snapshot from localStorage.
  * Used by sign-out and session-invalid/expiry paths where a specific userId
  * may no longer be known (e.g. token refresh failure or SIGNED_OUT event).
