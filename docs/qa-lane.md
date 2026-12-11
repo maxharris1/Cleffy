@@ -101,7 +101,8 @@ VITE_STRIPE_TEST_PRICE_FOUNDING_ANNUAL
 ```
 
 `write_functions_env` writes each name that does not start with `VITE_` to the
-functions `.env`. `VITE_*` names stay in the environment that starts Vite, and
+functions `.env`, except `STRIPE_MODES` and any `STRIPE_*LIVE*` name, which it
+never copies. `VITE_*` names stay in the environment that starts Vite, and
 the root re-exec keeps them. `STRIPE_WEBHOOK_SECRET_TEST` is not a setting: the
 boot makes it. Every name holds a test or dev value, never a live one.
 
@@ -115,17 +116,30 @@ Stripe step. It stops with one of these lines:
 ```text
 FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset
 FAILED stripe-key: STRIPE_SECRET_KEY_TEST does not start with sk_test_
+FAILED stripe-key: STRIPE_SECRET_KEY_TEST contains a line break
+FAILED settings: <NAME> contains a line break
 ```
 
-`doctor.sh` makes the same check and prints
+A value with a CR or LF in it would add extra lines, such as
+`STRIPE_SECRET_KEY_LIVE=...`, to the functions `.env`, so the boot refuses it
+before it writes the file. It names the setting and never prints the value.
+
+`doctor.sh` makes the same checks and prints
 `FAIL stripe key: STRIPE_SECRET_KEY_TEST does not start with sk_test_` (or
-`... unset`).
+`... unset`, or `... contains a line break`), and
+`FAIL setting <NAME>: contains a line break` (or `... unset`).
 
 The boot writes `STRIPE_MODES=test` to the functions `.env` and also sets it in
 the Deno process's environment. `servedModes` in
 `supabase/functions/_shared/stripeMode.ts` then serves only `test`, so a caller
 from a live-mode origin such as `https://cleffy.io` gets no Stripe mode and is
 refused.
+
+The doctor's `functions env` check reads the functions `.env` and fails unless
+it has exactly one `STRIPE_MODES=test` line and no `STRIPE_*LIVE*` name. The
+boot takes its fast path to `READY` only when the doctor passes, so a stale
+`.env`, such as one with `STRIPE_MODES=live`, goes through a full rewrite
+before `READY`.
 
 `drop_lane_unsafe_settings` unsets `OMR_*`, `STRIPE_*LIVE*`,
 `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET_TEST` and

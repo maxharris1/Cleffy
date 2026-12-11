@@ -12,7 +12,8 @@ const LIB = join(QA, 'lane-lib.sh');
 const FIX =
     'Source scripts/qa/lane-lib.sh. Do not copy settings(), start_json(), or the sk_test_ key check into another lane script.';
 
-const COPIED_HELPER = /^\s*(?:function\s+(?:settings|start_json)\b|(?:settings|start_json)\s*\(\s*\))/m;
+const COPIED_HELPER =
+    /^\s*(?:function\s+(?:settings|start_json|setting_problem)\b|(?:settings|start_json|setting_problem)\s*\(\s*\))/m;
 const COPIED_KEY_CHECK = /!=\s*sk_test_\*/;
 const COPIED_START_JSON = /\.env\??\.?\[process\.argv\[2\]\]/;
 
@@ -43,11 +44,18 @@ describe('QA lane helpers', () => {
             'function start_json() {',
             'settings () {',
             'start_json() {',
+            'setting_problem() {',
+            'function setting_problem {',
             '    function start_json {',
         ]) {
             expect(COPIED_HELPER.test(definition), definition).toBe(true);
         }
-        for (const call of ['for name in $(settings); do', 'api_url="$(start_json API_URL)"', 'settings_doc=x']) {
+        for (const call of [
+            'for name in $(settings); do',
+            'api_url="$(start_json API_URL)"',
+            'problem="$(setting_problem "$name")"',
+            'settings_doc=x',
+        ]) {
             expect(COPIED_HELPER.test(call), call).toBe(false);
         }
     });
@@ -132,5 +140,40 @@ describe('QA lane helpers', () => {
         expect(restricted.stdout).not.toContain('rk_test_fixture');
         const ok = run('sk_test_fixture');
         expect(ok.stdout).toBe('');
+        for (const multiline of [
+            'sk_test_x\nSTRIPE_SECRET_KEY_LIVE=sk_live_y',
+            'sk_test_x\rSTRIPE_SECRET_KEY_LIVE=sk_live_y',
+        ]) {
+            const broken = run(multiline);
+            expect(broken.stdout, JSON.stringify(multiline)).toBe('STRIPE_SECRET_KEY_TEST contains a line break\n');
+        }
+    });
+
+    it('setting_problem names an unset or multiline setting and never prints the value', () => {
+        const run = (value?: string) =>
+            spawnSync(
+                'bash',
+                [
+                    '-c',
+                    'source "$1"; if [ "$#" -ge 2 ]; then QA_FIXTURE="$2"; else unset QA_FIXTURE; fi; setting_problem QA_FIXTURE',
+                    '_',
+                    LIB,
+                    ...(value === undefined ? [] : [value]),
+                ],
+                { encoding: 'utf8' },
+            );
+        expect(run('re_fixture').stdout).toBe('');
+        expect(run().stdout).toBe('unset\n');
+        expect(run('').stdout).toBe('unset\n');
+        for (const value of [
+            're_x\nSTRIPE_SECRET_KEY_LIVE=sk_live_y',
+            're_x\rSTRIPE_SECRET_KEY_LIVE=sk_live_y',
+            're_x\n',
+        ]) {
+            const result = run(value);
+            expect(result.status, JSON.stringify(value)).toBe(0);
+            expect(result.stdout, JSON.stringify(value)).toBe('contains a line break\n');
+            expect(result.stdout + result.stderr).not.toContain('sk_live_y');
+        }
     });
 });

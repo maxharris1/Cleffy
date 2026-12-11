@@ -21,7 +21,17 @@ start_json() {
 stripe_test_key_problem() {
     if [ -z "${STRIPE_SECRET_KEY_TEST:-}" ]; then
         printf '%s\n' "STRIPE_SECRET_KEY_TEST unset"
+    elif [[ "${STRIPE_SECRET_KEY_TEST}" == *[$'\r\n']* ]]; then
+        printf '%s\n' "STRIPE_SECRET_KEY_TEST contains a line break"
     elif [[ "${STRIPE_SECRET_KEY_TEST}" != sk_test_* ]]; then
         printf '%s\n' "STRIPE_SECRET_KEY_TEST does not start with sk_test_"
+    fi
+}
+
+setting_problem() {
+    if [ -z "${!1:-}" ]; then
+        printf '%s\n' unset
+    elif [[ "${!1}" == *[$'\r\n']* ]]; then
+        printf '%s\n' "contains a line break"
     fi
 }

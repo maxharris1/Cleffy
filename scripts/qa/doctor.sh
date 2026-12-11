@@ -47,15 +47,26 @@ if [ -s "$LANE_DIR/start.json" ]; then
     else
         report "webhook secret" "STRIPE_WEBHOOK_SECRET_TEST in .env does not start with whsec_"
     fi
+    if [ ! -r "$env_file" ]; then
+        report "functions env" "no .env"
+    elif grep -Eq '^[[:space:]]*(export[[:space:]]+)?STRIPE_[A-Z0-9_]*LIVE' "$env_file"; then
+        report "functions env" "has a STRIPE_*LIVE* name"
+    elif [ "$(grep -Ec '^[[:space:]]*(export[[:space:]]+)?STRIPE_MODES=' "$env_file")" != 1 ] || ! grep -qx 'STRIPE_MODES=test' "$env_file"; then
+        report "functions env" "STRIPE_MODES is not exactly one STRIPE_MODES=test line"
+    else
+        report "functions env" ok
+    fi
 else
     report api "no $LANE_DIR/start.json"
     report function "no $LANE_DIR/start.json"
     report "stripe listener" "no $LANE_DIR/start.json"
     report "webhook secret" "no $LANE_DIR/start.json"
+    report "functions env" "no $LANE_DIR/start.json"
 fi
 
 for name in $(settings); do
-    [ -n "${!name:-}" ] && report "setting $name" ok || report "setting $name" unset
+    problem="$(setting_problem "$name")"
+    report "setting $name" "${problem:-ok}"
 done
 
 stripe_problem="$(stripe_test_key_problem)"
