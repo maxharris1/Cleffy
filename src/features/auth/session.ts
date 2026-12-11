@@ -70,7 +70,6 @@ export const readStoredSessionSync = (nowMs: number = Date.now()): Session | nul
         if (!storage) {
             return null;
         }
-        let sawExpired = false;
         for (const key of localStorageKeys()) {
             if (!isAuthSessionKey(key)) {
                 continue;
@@ -101,11 +100,11 @@ export const readStoredSessionSync = (nowMs: number = Date.now()): Session | nul
                 ) {
                     return candidate as Session;
                 }
-                sawExpired = true;
+                // Treat expired access token as signed out for Frame-1 paint
+                // without prematurely wiping hot caches — GoTrue's async
+                // getSession() will either refresh the session or trigger
+                // rememberSession(null) -> clearAllHotCaches() on failure.
             }
-        }
-        if (sawExpired) {
-            clearAllHotCaches();
         }
     } catch {
         // Private browsing or malformed JSON — fall back to async getSession().

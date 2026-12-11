@@ -19,6 +19,15 @@ interface StoredRow {
     fetched_at: string;
 }
 
+const postgrestThenable = <T>(run: () => T): PromiseLike<T> => ({
+    then<TResult1 = T, TResult2 = never>(
+        onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ): PromiseLike<TResult1 | TResult2> {
+        return Promise.resolve().then(run).then(onfulfilled, onrejected);
+    },
+});
+
 const makeFakeAdmin = () => {
     const rows = new Map<string, StoredRow>();
     const client = {
@@ -35,18 +44,23 @@ const makeFakeAdmin = () => {
                 return Promise.resolve({ error: null });
             },
             delete: () => ({
-                eq: (_col: string, key: string) => {
-                    rows.delete(key);
-                    return Promise.resolve({ error: null });
-                },
-                lt: (_col: string, cutoffIso: string) => {
-                    for (const [k, row] of rows.entries()) {
-                        if (row.fetched_at < cutoffIso) {
-                            rows.delete(k);
+                // Real PostgREST PostgrestFilterBuilder implements PromiseLike
+                // (has .then, no .catch); returning a pure thenable proves
+                // imslpWorkCache never calls .catch() on it.
+                eq: (_col: string, key: string) =>
+                    postgrestThenable(() => {
+                        rows.delete(key);
+                        return { error: null };
+                    }),
+                lt: (_col: string, cutoffIso: string) =>
+                    postgrestThenable(() => {
+                        for (const [k, row] of rows.entries()) {
+                            if (row.fetched_at < cutoffIso) {
+                                rows.delete(k);
+                            }
                         }
-                    }
-                    return Promise.resolve({ error: null });
-                },
+                        return { error: null };
+                    }),
             }),
         }),
     };

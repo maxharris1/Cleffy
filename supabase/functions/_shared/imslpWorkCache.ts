@@ -69,15 +69,14 @@ export const readWorkEditionsCache = async (
         }
         if (!isFresh(data.fetched_at, nowMs)) {
             // Best-effort delete-on-read cleanup of expired cache row.
+            // PostgREST query builders are PromiseLike (have .then, no .catch),
+            // so await inside try/catch rather than calling .catch().
             try {
                 const table = admin.from('imslp_work_editions_cache') as unknown as {
-                    delete?: () => { eq: (col: string, val: string) => Promise<unknown> };
+                    delete?: () => { eq: (col: string, val: string) => PromiseLike<unknown> };
                 };
                 if (typeof table.delete === 'function') {
-                    void table
-                        .delete()
-                        .eq('cache_key', key)
-                        .catch(() => undefined);
+                    await table.delete().eq('cache_key', key);
                 }
             } catch {
                 // Cleanup is best-effort.
@@ -114,7 +113,7 @@ export const purgeExpiredWorkEditionsCache = async (
     const cutoffIso = new Date(nowMs - WORK_CACHE_TTL_MS).toISOString();
     try {
         const table = admin.from('imslp_work_editions_cache') as unknown as {
-            delete?: () => { lt: (col: string, val: string) => Promise<unknown> };
+            delete?: () => { lt: (col: string, val: string) => PromiseLike<unknown> };
         };
         if (typeof table.delete === 'function') {
             await table.delete().lt('fetched_at', cutoffIso);

@@ -148,4 +148,22 @@ describe('AppRoutes viewerHandoff release on navigation away', () => {
         await waitFor(() => expect(stagedViewerHandoffCount()).toBe(0));
         expect(abortSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('rejects and aborts a staged handoff when navigated with a mismatched expectedStoragePath in router state', async () => {
+        const download = await makePendingDownload();
+        const abortSpy = vi.spyOn(download, 'abort');
+
+        stageViewerHandoff(DOC_1.id, {
+            doc: DOC_1,
+            role: 'owner',
+            signedUrl: 'https://storage.local/signed.pdf',
+            prefetchedDownload: Promise.resolve(download),
+        });
+
+        // Passing a different expectedStoragePath (as ViewerPage reads from location.state)
+        // must reject the stale handoff and abort its prefetched download.
+        expect(consumeViewerHandoff(DOC_1.id, 'imslp/cd/other.pdf')).toBeNull();
+        await waitFor(() => expect(abortSpy).toHaveBeenCalledTimes(1));
+        expect(stagedViewerHandoffCount()).toBe(0);
+    });
 });

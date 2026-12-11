@@ -130,28 +130,25 @@ describe('readStoredSessionSync expiry and hot entitlements clearing', () => {
         expect(valid?.user.id).toBe(USER_ID);
     });
 
-    it('treats an expired or within-skew stored session as signed out and clears hot caches', () => {
+    it('treats an expired or within-skew stored session as signed out for Frame-1 paint without prematurely wiping hot caches before refresh', () => {
         const nowMs = Date.UTC(2026, 11, 7, 12, 0, 0);
         const nowS = Math.floor(nowMs / 1000);
 
-        // Already expired
+        // Already expired (normal >1h reload with a potentially valid refresh token)
         seedHotCaches();
         localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(nowS - 10)));
         expect(readStoredSessionSync(nowMs)).toBeNull();
-        expect(readHotEntitlements(USER_ID)).toBeNull();
-        expect(readHotLibraryList(USER_ID)).toBeNull();
+        // Hot caches stay intact until GoTrue's async getSession() confirms refresh failure or sign-out.
+        expect(readHotEntitlements(USER_ID)?.tier).toBe('teacher');
+        expect(readHotLibraryList(USER_ID)?.documents.length).toBe(1);
 
         // Within skew window (expires in 15s < 30s skew)
-        seedHotCaches();
         localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(nowS + 15)));
         expect(readStoredSessionSync(nowMs)).toBeNull();
-        expect(readHotEntitlements(USER_ID)).toBeNull();
 
         // Missing expires_at
-        seedHotCaches();
         localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(undefined)));
         expect(readStoredSessionSync(nowMs)).toBeNull();
-        expect(readHotEntitlements(USER_ID)).toBeNull();
     });
 
     it('clears hot entitlements cache when getSession() fails (token refresh failure)', async () => {
