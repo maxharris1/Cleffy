@@ -17,6 +17,9 @@ const COPIED_HELPER =
 const COPIED_KEY_CHECK = /!=\s*sk_test_\*/;
 const COPIED_START_JSON = /\.env\??\.?\[process\.argv\[2\]\]/;
 
+const TURNSTILE_SECRET = '1x0000000000000000000000000000000AA';
+const TURNSTILE_SITE = '1x00000000000000000000AA';
+
 const laneScripts = (): string[] => readdirSync(QA).filter((name) => name.endsWith('.sh') && name !== 'lane-lib.sh');
 
 const copiesIn = (pattern: RegExp): string[] =>
@@ -175,5 +178,71 @@ describe('QA lane helpers', () => {
             expect(result.stdout, JSON.stringify(value)).toBe('contains a line break\n');
             expect(result.stdout + result.stderr).not.toContain('sk_live_y');
         }
+    });
+
+    it('setting_problem accepts only the always-pass Turnstile test key for each Turnstile name', () => {
+        const run = (name: string, value?: string) =>
+            spawnSync(
+                'bash',
+                [
+                    '-c',
+                    'source "$1"; if [ "$#" -ge 3 ]; then export "$2=$3"; else unset "$2"; fi; setting_problem "$2"',
+                    '_',
+                    LIB,
+                    name,
+                    ...(value === undefined ? [] : [value]),
+                ],
+                { encoding: 'utf8' },
+            );
+        const cases = [
+            { name: 'TURNSTILE_SECRET_KEY', good: TURNSTILE_SECRET, other: TURNSTILE_SITE },
+            { name: 'VITE_TURNSTILE_SITE_KEY', good: TURNSTILE_SITE, other: TURNSTILE_SECRET },
+        ];
+        for (const { name, good, other } of cases) {
+            expect(run(name, good).stdout, name).toBe('');
+            for (const bad of [
+                'qa-placeholder',
+                '2x00000000000000000000AB',
+                '2x0000000000000000000000000000000AA',
+                other,
+            ]) {
+                const result = run(name, bad);
+                expect(result.stdout, `${name}=${bad}`).toBe("is not Cloudflare's always-pass test key\n");
+                expect(result.stdout + result.stderr).not.toContain(bad);
+            }
+            expect(run(name).stdout).toBe('unset\n');
+            expect(run(name, `${good}\r`).stdout).toBe('contains a line break\n');
+            expect(run(name, `${good}\nX=y`).stdout).toBe('contains a line break\n');
+        }
+    });
+
+    it('keeps the Turnstile test keys in lane-lib.sh, docs/qa-lane.md and prove-root-boot.sh on one value', () => {
+        const constants = spawnSync(
+            'bash',
+            [
+                '-c',
+                'source "$1"; printf "%s\\n%s\\n" "$TURNSTILE_TEST_SECRET_KEY" "$TURNSTILE_TEST_SITE_KEY"',
+                '_',
+                LIB,
+            ],
+            { encoding: 'utf8' },
+        );
+        expect(constants.status, constants.stderr).toBe(0);
+        expect(constants.stdout).toBe(`${TURNSTILE_SECRET}\n${TURNSTILE_SITE}\n`);
+
+        const docs = readFileSync(join(ROOT, 'docs/qa-lane.md'), 'utf8');
+        expect(docs).toContain(`TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET}`);
+        expect(docs).toContain(`VITE_TURNSTILE_SITE_KEY=${TURNSTILE_SITE}`);
+
+        expect(
+            copiesIn(/1x0{10,}/),
+            'Use $TURNSTILE_TEST_SECRET_KEY / $TURNSTILE_TEST_SITE_KEY from lane-lib.sh',
+        ).toEqual([]);
+
+        const prove = readFileSync(join(QA, 'prove-root-boot.sh'), 'utf8');
+        expect(prove).toContain('export TURNSTILE_SECRET_KEY="${TURNSTILE_SECRET_KEY:-$TURNSTILE_TEST_SECRET_KEY}"');
+        expect(prove).toContain(
+            'export VITE_TURNSTILE_SITE_KEY="${VITE_TURNSTILE_SITE_KEY:-$TURNSTILE_TEST_SITE_KEY}"',
+        );
     });
 });

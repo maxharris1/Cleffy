@@ -127,7 +127,9 @@ before it writes the file. It names the setting and never prints the value.
 `doctor.sh` makes the same checks and prints
 `FAIL stripe key: STRIPE_SECRET_KEY_TEST does not start with sk_test_` (or
 `... unset`, or `... contains a line break`), and
-`FAIL setting <NAME>: contains a line break` (or `... unset`).
+`FAIL setting <NAME>: contains a line break` (or `... unset`), and
+`FAIL setting <NAME>: is not Cloudflare's always-pass test key` for a
+`TURNSTILE_SECRET_KEY` or `VITE_TURNSTILE_SITE_KEY` that is not the test key.
 
 The boot writes `STRIPE_MODES=test` to the functions `.env` and also sets it in
 the Deno process's environment. `servedModes` in
@@ -171,8 +173,13 @@ never reaches Resend: `supabase/config.toml` leaves `[auth.email.smtp]` off and
 `[local_smtp]` on, so sign-up and reset mail stays in the local stack's mail
 catcher.
 
-`TURNSTILE_SECRET_KEY` and `VITE_TURNSTILE_SITE_KEY` hold Cloudflare's Turnstile
-test keys.
+The lane must use Cloudflare's always-pass Turnstile test keys,
+`TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA` and
+`VITE_TURNSTILE_SITE_KEY=1x00000000000000000000AA`. A real site key fails every
+challenge on `127.0.0.1`. `scripts/qa/lane-lib.sh` holds both keys, and the
+doctor prints
+`FAIL setting <NAME>: is not Cloudflare's always-pass test key` for any other
+value. `scripts/qa/prove-root-boot.sh` defaults both settings to these keys.
 
 `bash scripts/qa/prove-test-mode.sh checkout` signs in as `qa-new@cleffy.test`,
 asks `stripe-checkout` for a Personal monthly session and prints
@@ -295,8 +302,8 @@ bash scripts/qa/cloud-setup.sh
 export ANTHROPIC_API_KEY=...
 export STRIPE_SECRET_KEY_TEST=sk_test_...
 export RESEND_API_KEY=...
-export TURNSTILE_SECRET_KEY=...
-export VITE_TURNSTILE_SITE_KEY=...
+export TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+export VITE_TURNSTILE_SITE_KEY=1x00000000000000000000AA
 npm run qa:boot
 npm run qa:doctor
 bash scripts/qa/prove-test-mode.sh checkout

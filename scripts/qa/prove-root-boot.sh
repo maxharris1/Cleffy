@@ -21,6 +21,8 @@ probe_out="$(
 grep -Fq 'v1/stripecli/sessions' <<<"$probe_out" || fail "real stripe rejected listener args (${STRIPE_LISTEN_ARGS[*]}): $probe_out"
 
 export STRIPE_SECRET_KEY_TEST="${STRIPE_SECRET_KEY_TEST:-sk_test_qa-placeholder}"
+export TURNSTILE_SECRET_KEY="${TURNSTILE_SECRET_KEY:-$TURNSTILE_TEST_SECRET_KEY}"
+export VITE_TURNSTILE_SITE_KEY="${VITE_TURNSTILE_SITE_KEY:-$TURNSTILE_TEST_SITE_KEY}"
 for name in $(settings); do export "$name=${!name:-qa-placeholder}"; done
 
 log="$(mktemp)"
