@@ -114,6 +114,20 @@ describe.skipIf(!CHROMIUM || !CSS)('Library touch targets at 390 px with a coars
         try {
             await page.goto(pathToFileURL(file).href);
             await page.evaluate(() => document.fonts.ready);
+            // A row has content-visibility: auto, so it hit-tests as the bare <li> until a rendering
+            // update marks it on screen, and its entrance animation shifts it. Settle both first.
+            await page.evaluate(async (selectors) => {
+                for (const animation of document.getAnimations()) {
+                    animation.finish();
+                }
+                const rendered = () =>
+                    selectors.every((selector) =>
+                        document.querySelector(selector)?.checkVisibility({ contentVisibilityAuto: true }),
+                    );
+                for (let frame = 0; frame < 60 && !rendered(); frame++) {
+                    await new Promise((done) => requestAnimationFrame(done));
+                }
+            }, selectors);
             return await page.evaluate(
                 ({ selectors, size }) => {
                     const describe = (node: Element | null) =>
