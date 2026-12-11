@@ -2,13 +2,25 @@ import { compareRosterStudents } from '@/features/roster/rosterOrder';
 import { getDb, type CachedRoster } from '@/sync/db';
 import type { ManagedStudentRow } from '@/types/database';
 
-export type RosterCacheBasis = string | null;
+type AssignmentRevs = Array<[string, string]>;
+
+export type RosterCacheBasis = { cachedAt: string; revs: AssignmentRevs | undefined } | null;
 
 export const readRosterCacheBasis = async (userId: string): Promise<RosterCacheBasis> =>
     getDb()
         .rosterCache.get(userId)
-        .then((cached) => cached?.cachedAt ?? null)
+        .then((cached) => (cached ? { cachedAt: cached.cachedAt, revs: cached.assignmentRevs } : null))
         .catch(() => null);
+
+const countOf = (counts: Array<[string, number]>, studentUserId: string) =>
+    counts.find(([id]) => id === studentUserId)?.[1] ?? 0;
+
+const revOf = (revs: AssignmentRevs | undefined, studentUserId: string) =>
+    revs?.find(([id]) => id === studentUserId)?.[1];
+
+/** True when no write has renewed the student's revision since `basis` was read. */
+const sameStudentRev = (cached: CachedRoster, basis: RosterCacheBasis, studentUserId: string) =>
+    revOf(cached.assignmentRevs, studentUserId) === revOf(basis?.revs, studentUserId);
 
 const writeAssignmentCount = async (
     userId: string,
@@ -20,14 +32,18 @@ const writeAssignmentCount = async (
     await db
         .transaction('rw', db.rosterCache, async () => {
             const cached = await db.rosterCache.get(userId);
-            if (!cached || !shouldWrite(cached)) {
+            if (!cached || countOf(cached.assignmentCounts, studentUserId) === count || !shouldWrite(cached)) {
                 return;
             }
             const assignmentCounts: Array<[string, number]> = [
                 ...cached.assignmentCounts.filter(([id]) => id !== studentUserId),
                 [studentUserId, count],
             ];
-            await db.rosterCache.put({ ...cached, assignmentCounts });
+            const assignmentRevs: AssignmentRevs = [
+                ...(cached.assignmentRevs ?? []).filter(([id]) => id !== studentUserId),
+                [studentUserId, crypto.randomUUID()],
+            ];
+            await db.rosterCache.put({ ...cached, assignmentCounts, assignmentRevs });
         })
         .catch(() => undefined);
 };
@@ -37,21 +53,68 @@ export const persistAssignmentCount = async (
     studentUserId: string,
     count: number,
     basis: RosterCacheBasis,
-): Promise<void> => writeAssignmentCount(userId, studentUserId, count, (cached) => cached.cachedAt === basis);
+): Promise<void> =>
+    writeAssignmentCount(
+        userId,
+        studentUserId,
+        count,
+        (cached) => cached.cachedAt === basis?.cachedAt && sameStudentRev(cached, basis, studentUserId),
+    );
 
+/**
+ * Applies a count change made against `basis` unless the student's count changed since.
+ * When neither snapshot has a revision for the student (saved before revisions), it applies over
+ * the unchanged basis snapshot, and over any other only when its count is `from`.
+ */
 export const persistAssignmentChange = async (
     userId: string,
     studentUserId: string,
     change: { basis: RosterCacheBasis; from: number; to: number },
 ): Promise<void> =>
-    writeAssignmentCount(
-        userId,
-        studentUserId,
-        change.to,
-        (cached) =>
-            cached.cachedAt === change.basis ||
-            (cached.assignmentCounts.find(([id]) => id === studentUserId)?.[1] ?? 0) === change.from,
-    );
+    writeAssignmentCount(userId, studentUserId, change.to, (cached) => {
+        if (!sameStudentRev(cached, change.basis, studentUserId)) {
+            return false;
+        }
+        return (
+            revOf(cached.assignmentRevs, studentUserId) !== undefined ||
+            cached.cachedAt === change.basis?.cachedAt ||
+            countOf(cached.assignmentCounts, studentUserId) === change.from
+        );
+    });
+
+/** Best-effort snapshot for the next mount's instant paint; a refused write costs nothing. */
+export const persistRosterSnapshot = async (
+    userId: string,
+    students: ManagedStudentRow[],
+    assignmentCounts: Array<[string, number]>,
+): Promise<void> => {
+    const db = getDb();
+    await db
+        .transaction('rw', db.rosterCache, async () => {
+            const prior = await db.rosterCache.get(userId);
+            const priorCounts = prior?.assignmentCounts ?? [];
+            const priorRevs = prior?.assignmentRevs ?? [];
+            const ids = new Set([...priorCounts, ...assignmentCounts, ...priorRevs].map(([id]) => id));
+            const assignmentRevs: AssignmentRevs = [];
+            for (const id of ids) {
+                const rev =
+                    countOf(priorCounts, id) === countOf(assignmentCounts, id)
+                        ? revOf(priorRevs, id)
+                        : crypto.randomUUID();
+                if (rev) {
+                    assignmentRevs.push([id, rev]);
+                }
+            }
+            await db.rosterCache.put({
+                userId,
+                students,
+                assignmentCounts,
+                assignmentRevs,
+                cachedAt: new Date().toISOString(),
+            });
+        })
+        .catch(() => undefined);
+};
 
 /**
  * Rewrites one student in the roster snapshot after an archive or a reset (the

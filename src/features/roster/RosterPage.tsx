@@ -10,6 +10,7 @@ import { useEntranceDelay } from '@/features/library/scoreRow';
 import { AgeAttestationFields, UNDER_AGE_TEACHER_NOTE } from '@/features/roster/AgeAttestationFields';
 import { InviteSentDialog, SetupCardDialog } from '@/features/roster/AccessIssuedDialogs';
 import { formatDue, nextDueOf } from '@/features/roster/nextDue';
+import { persistRosterSnapshot } from '@/features/roster/rosterCache';
 import {
     attestationFor,
     attestationProblem,
@@ -67,13 +68,6 @@ const noRosterOnThisPlan = (tier: EffectiveTier): LimitReachedError =>
 
 const countsOf = (grouped: Map<string, RosterAssignment[]>): Array<[string, number]> =>
     [...grouped.entries()].map(([id, rows]) => [id, rows.length]);
-
-/** Best-effort snapshot for the next mount's instant paint; a refused write costs nothing. */
-const persistRoster = (userId: string, students: ManagedStudentRow[], assignmentCounts: Array<[string, number]>) => {
-    void getDb()
-        .rosterCache.put({ userId, students, assignmentCounts, cachedAt: new Date().toISOString() })
-        .catch(() => undefined);
-};
 
 const eyebrowClassName = 'text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-muted';
 
@@ -163,7 +157,11 @@ export const RosterPage = () => {
                     setAssignments(new Map());
                 }
                 setLoadError(null);
-                persistRoster(userId, roster, grouped ? countsOf(grouped) : (cached?.assignmentCounts ?? []));
+                void persistRosterSnapshot(
+                    userId,
+                    roster,
+                    grouped ? countsOf(grouped) : (cached?.assignmentCounts ?? []),
+                );
             } catch (err) {
                 if (!mounted || gen !== rosterGen.current) {
                     return;
@@ -197,7 +195,7 @@ export const RosterPage = () => {
         }
         setStudents(roster);
         setLoadError(null);
-        persistRoster(userId, roster, cachedCounts ? [...cachedCounts.entries()] : countsOf(assignments));
+        void persistRosterSnapshot(userId, roster, cachedCounts ? [...cachedCounts.entries()] : countsOf(assignments));
     };
 
     /**
