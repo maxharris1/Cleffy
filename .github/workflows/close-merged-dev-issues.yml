@@ -21,63 +21,133 @@ jobs:
               with:
                   script: |
                       const pr = context.payload.pull_request;
-                      const columns = (text) => [...text].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+                      const keyword = /^ {0,3}(?:closes|fixes|resolves)[ \t]+#([1-9]\d*)[ \t]*$/i;
+                      const expand = (raw) => [...raw].reduce((out, ch) => out + (ch === '\t' ? ' '.repeat(4 - (out.length % 4)) : ch), '');
+                      const indentOf = (text) => /^ */.exec(text)[0].length;
+                      const isBlank = (text) => /^ *$/.test(text);
+                      const leftOpen = (text) => text.includes('<!--') && text.lastIndexOf('<!--') + 2 > text.lastIndexOf('-->');
+                      const fenceOpen = (text) => {
+                          const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+                          return open && !(open[1][0] === '`' && open[2].includes('`')) ? open[1] : null;
+                      };
+                      const listItem = (text, inParagraph) => {
+                          if (/^ {0,3}([-*_])(?: *\1){2,} *$/.test(text)) return null;
+                          const item = /^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?= |$)/.exec(text);
+                          if (!item) return null;
+                          const after = text.slice(item[0].length);
+                          if (inParagraph && (isBlank(after) || (item[1] !== undefined && Number(item[1]) !== 1))) return null;
+                          const spaces = indentOf(after);
+                          return item[0].length + (isBlank(after) || spaces > 4 ? 1 : spaces);
+                      };
+                      const interrupts = (text) =>
+                          indentOf(text) < 4 &&
+                          (/^ {0,3}(?:>|<!--|#{1,6}(?: |$)|([-*_])(?: *\1){2,} *$)/.test(text) || fenceOpen(text) !== null || listItem(text, true) !== null);
                       const numbers = new Set();
+                      let containers = [];
                       let fence = null;
                       let comment = false;
-                      let list = false;
-                      let code = false;
-                      let blank = true;
-                      for (const line of (pr.body ?? '').split(/\r\n?|\n/)) {
-                          const afterBlank = blank;
-                          blank = /^[ \t]*$/.test(line);
+                      let paragraph = null;
+                      const flush = () => {
+                          if (!paragraph) return;
+                          const text = paragraph.map((line) => line.text).join('\n');
+                          const hidden = [];
+                          for (let at = 0; at < text.length; ) {
+                              if (text[at] === '\\' && /[!-/:-@[-`{-~]/.test(text[at + 1] ?? '')) {
+                                  at += 2;
+                              } else if (text[at] === '`') {
+                                  const run = /^`+/.exec(text.slice(at))[0];
+                                  const close = new RegExp('(?<!`)' + run + '(?!`)', 'g');
+                                  close.lastIndex = at + run.length;
+                                  const end = close.exec(text);
+                                  if (end) hidden.push([at, end.index + run.length]);
+                                  at = end ? end.index + run.length : at + run.length;
+                              } else if (text.startsWith('<!--', at) && text.indexOf('-->', at + 2) >= 0) {
+                                  const end = text.indexOf('-->', at + 2) + 3;
+                                  hidden.push([at, end]);
+                                  at = end;
+                              } else {
+                                  at += 1;
+                              }
+                          }
+                          let from = 0;
+                          for (const line of paragraph) {
+                              const to = from + line.text.length;
+                              const ref = keyword.exec(line.raw);
+                              if (ref && !hidden.some(([a, b]) => a < to && b > from)) numbers.add(Number(ref[1]));
+                              from = to + 1;
+                          }
+                          paragraph = null;
+                      };
+                      for (const raw of (pr.body ?? '').split(/\r\n?|\n/)) {
+                          const line = expand(raw);
+                          let pos = 0;
+                          let matched = 0;
+                          for (const container of containers) {
+                              const rest = line.slice(pos);
+                              if (container.quote) {
+                                  const marker = /^ {0,3}> ?/.exec(rest);
+                                  if (!marker) break;
+                                  pos += marker[0].length;
+                              } else if (isBlank(rest)) {
+                                  if (container.empty) break;
+                              } else {
+                                  if (indentOf(rest) < container.indent) break;
+                                  pos += container.indent;
+                                  container.empty = false;
+                              }
+                              matched += 1;
+                          }
+                          if (matched < containers.length) {
+                              if (paragraph && !isBlank(line.slice(pos)) && !interrupts(line.slice(pos))) {
+                                  paragraph.push({ raw, text: line.slice(pos).trimStart() });
+                                  continue;
+                              }
+                              if (comment) break;
+                              flush();
+                              containers = containers.slice(0, matched);
+                              fence = null;
+                          }
                           if (fence) {
-                              const close = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/.exec(line);
-                              if (close && columns(close[1]) <= fence.indent && close[2][0] === fence.marker[0] && close[2].length >= fence.marker.length) fence = null;
+                              const close = /^ {0,3}(`{3,}|~{3,}) *$/.exec(line.slice(pos));
+                              if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
                               continue;
                           }
-                          let touched = comment;
-                          if (!comment) {
-                              if (blank) continue;
-                              const indent = columns(/^[ \t]*/.exec(line)[0]);
-                              code = indent >= 4 && !list && (afterBlank || code);
-                              if (code) continue;
-                              const item = /^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(line);
-                              if (item) list = true;
-                              else if (indent === 0 && afterBlank) list = false;
-                              const open = /^([ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
-                              if (open) {
-                                  fence = { marker: open[2], indent: Math.max(3, columns(open[1])) };
-                                  continue;
-                              }
+                          if (comment) {
+                              comment = !line.includes('-->', pos) || leftOpen(line.slice(pos));
+                              continue;
                           }
-                          let at = 0;
-                          while (at < line.length) {
-                              if (comment) {
-                                  const end = line.indexOf('-->', at);
-                                  if (end < 0) break;
-                                  comment = false;
-                                  at = end + 3;
-                                  continue;
-                              }
-                              const token = /`+|<!--/g;
-                              token.lastIndex = at;
-                              const hit = token.exec(line);
-                              if (!hit) break;
-                              if (hit[0] === '<!--') {
-                                  comment = touched = true;
-                                  at = hit.index + 2;
-                                  continue;
-                              }
-                              const span = new RegExp('(?<!`)' + hit[0] + '(?!`)', 'g');
-                              span.lastIndex = hit.index + hit[0].length;
-                              const closed = span.exec(line);
-                              at = (closed ?? hit).index + hit[0].length;
+                          if (paragraph && /^ {0,3}(?:=+|-+) *$/.test(line.slice(pos))) {
+                              flush();
+                              continue;
                           }
-                          if (touched) continue;
-                          const ref = /^ {0,3}(?:closes|fixes|resolves)[ \t]+#([1-9]\d*)[ \t]*$/i.exec(line);
-                          if (ref) numbers.add(Number(ref[1]));
+                          for (;;) {
+                              const rest = line.slice(pos);
+                              const quote = /^ {0,3}> ?/.exec(rest);
+                              const width = quote ? 0 : listItem(rest, paragraph !== null);
+                              if (!quote && width === null) break;
+                              flush();
+                              containers.push(quote ? { quote: true } : { indent: width, empty: isBlank(rest.slice(width)) });
+                              pos += quote ? quote[0].length : Math.min(width, rest.length);
+                          }
+                          const rest = line.slice(pos);
+                          if (isBlank(rest)) {
+                              flush();
+                          } else if (indentOf(rest) >= 4) {
+                              if (paragraph) paragraph.push({ raw, text: rest.trimStart() });
+                          } else if (fenceOpen(rest)) {
+                              flush();
+                              fence = fenceOpen(rest);
+                          } else if (/^ {0,3}<!--/.test(rest)) {
+                              flush();
+                              comment = leftOpen(rest);
+                          } else if (interrupts(rest)) {
+                              flush();
+                          } else {
+                              paragraph ??= [];
+                              paragraph.push({ raw, text: rest.trimStart() });
+                          }
                       }
+                      flush();
                       const head = /^factory\/issue-([1-9]\d*)$/.exec(pr.head.ref);
                       if (head) numbers.add(Number(head[1]));
                       const refs = [...numbers].sort((a, b) => a - b);
