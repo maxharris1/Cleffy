@@ -1,0 +1,45 @@
+name: Close merged dev issues
+
+on:
+    pull_request:
+        types: [closed]
+        branches: [dev]
+
+permissions:
+    issues: write
+    pull-requests: read
+
+jobs:
+    close:
+        if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
+        runs-on: ubuntu-latest
+        timeout-minutes: 2
+        steps:
+            - name: Find closing references
+              id: refs
+              uses: actions/github-script@v9
+              with:
+                  script: |
+                      const pr = context.payload.pull_request;
+                      const body = (pr.body ?? '').replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(?:-->|$)/g, ' ');
+                      const numbers = new Set();
+                      let fence = null;
+                      for (const line of body.split('\n')) {
+                          if (fence) {
+                              const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+                              if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+                              continue;
+                          }
+                          const open = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
+                          if (open) {
+                              fence = open[1];
+                              continue;
+                          }
+                          const ref = /^ {0,3}(?:closes|fixes|resolves)[ \t]+#([1-9]\d*)[ \t]*$/i.exec(line);
+                          if (ref) numbers.add(Number(ref[1]));
+                      }
+                      const head = /^factory\/issue-([1-9]\d*)$/.exec(pr.head.ref);
+                      if (head) numbers.add(Number(head[1]));
+                      const refs = [...numbers].sort((a, b) => a - b);
+                      core.info(refs.length ? `Closing references: ${refs.join(', ')}` : 'No closing references found');
+                      return refs;

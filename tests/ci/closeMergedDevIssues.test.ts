@@ -1,0 +1,141 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+const WORKFLOW = readFileSync(join(process.cwd(), '.github/workflows/close-merged-dev-issues.yml'), 'utf8');
+const LINES = WORKFLOW.split('\n');
+
+const indentOf = (line: string): number => line.length - line.trimStart().length;
+
+const refsScript = (): string => {
+    const idAt = LINES.findIndex((line) => line.trim() === 'id: refs');
+    const scriptAt = LINES.findIndex((line, index) => index > idAt && line.trim() === 'script: |');
+    const scriptIndent = indentOf(LINES[scriptAt] ?? '');
+    const block: string[] = [];
+    for (const line of LINES.slice(scriptAt + 1)) {
+        if (line.trim() !== '' && indentOf(line) <= scriptIndent) break;
+        block.push(line);
+    }
+    const dedent = Math.min(...block.filter((line) => line.trim() !== '').map(indentOf));
+    return block.map((line) => line.slice(dedent)).join('\n');
+};
+
+type RefsRun = (context: unknown, core: unknown) => Promise<unknown>;
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => RefsRun;
+const run = new AsyncFunction('context', 'core', refsScript());
+
+const extract = async (body: string | null, ref = 'some-branch'): Promise<{ result: unknown; logs: string[] }> => {
+    const logs: string[] = [];
+    const core = { info: (message: string) => logs.push(message) };
+    const result = await run({ payload: { pull_request: { body, head: { ref } } } }, core);
+    return { result, logs };
+};
+
+const blockUnder = (key: string): string[] => {
+    const at = LINES.findIndex((line) => line === `${key}:`);
+    const block: string[] = [];
+    for (const line of LINES.slice(at + 1)) {
+        if (line.trim() !== '' && indentOf(line) === 0) break;
+        if (line.trim() !== '') block.push(line.trim());
+    }
+    return block;
+};
+
+describe('workflow shape', () => {
+    it('triggers only on closed pull requests into dev', () => {
+        expect(blockUnder('on')).toEqual(['pull_request:', 'types: [closed]', 'branches: [dev]']);
+        for (const trigger of ['push', 'pull_request_target', 'workflow_run', 'schedule', 'workflow_dispatch']) {
+            expect(WORKFLOW).not.toMatch(new RegExp(`^\\s*${trigger}:`, 'm'));
+        }
+    });
+
+    it('runs the job only for merged same-repo pull requests', () => {
+        const condition = LINES.find((line) => /^\s+if:/.test(line)) ?? '';
+        expect(condition).toContain('github.event.pull_request.merged == true');
+        expect(condition).toContain('github.event.pull_request.head.repo.full_name == github.repository');
+    });
+
+    it('grants exactly issues: write and pull-requests: read', () => {
+        expect(blockUnder('permissions')).toEqual(['issues: write', 'pull-requests: read']);
+        expect(WORKFLOW.match(/^\s*permissions:/gm)).toHaveLength(1);
+    });
+
+    it('never checks out or runs pull request code', () => {
+        expect(WORKFLOW).not.toContain('actions/checkout');
+        expect(WORKFLOW).not.toMatch(/^\s*(?:- )?run:/m);
+        expect(WORKFLOW).not.toMatch(/^\s*env:/m);
+        const uses = LINES.flatMap((line) => /^\s*(?:- )?uses:\s*(\S+)/.exec(line)?.[1] ?? []);
+        expect(uses).toEqual(['actions/github-script@v9']);
+    });
+
+    it('interpolates no expression', () => {
+        expect(WORKFLOW).not.toContain('${{');
+    });
+
+    it('writes to no issue', () => {
+        for (const client of ['github.rest', 'github.request', 'github.graphql', 'octokit', 'getOctokit']) {
+            expect(WORKFLOW).not.toContain(client);
+        }
+    });
+});
+
+describe('closing references', () => {
+    it.each<[string, string | null, string, number[]]>([
+        ['closes', 'Closes #1', 'x', [1]],
+        ['lowercase fixes', 'fixes #2', 'x', [2]],
+        ['uppercase resolves', 'RESOLVES #3', 'x', [3]],
+        ['three leading spaces', '   Fixes #4', 'x', [4]],
+        ['trailing spaces and tab', 'Fixes #5  \t', 'x', [5]],
+        ['a CRLF body', 'Summary\r\n\r\nFixes #6\r\nmore', 'x', [6]],
+        ['a factory head ref with an empty body', '', 'factory/issue-7', [7]],
+        ['the same number in body and head ref', 'Fixes #7', 'factory/issue-7', [7]],
+        ['repeated and unsorted lines', 'Fixes #12\nCloses #3\nFixes #12', 'x', [3, 12]],
+        ['a line after a closed fence', '```\nFixes #1\n```\nFixes #8', 'x', [8]],
+        ['a line after a comment', '<!-- hidden -->\nFixes #9', 'x', [9]],
+    ])('accepts %s', async (_name, body, ref, expected) => {
+        expect((await extract(body, ref)).result).toEqual(expected);
+    });
+
+    it.each<[string, string | null, string]>([
+        ['an inline mention', 'see #22', 'x'],
+        ['a keyword list', 'Fixes #21 and #22', 'x'],
+        [
+            'a link then a bare reference line',
+            'Fixes [x](https://github.com/other/repo/issues/21)\n#22 is related',
+            'x',
+        ],
+        ['a cross-repo reference', 'Fixes other/repo#3', 'x'],
+        ['a backtick fence', '```\nFixes #3\n```', 'x'],
+        ['a tilde fence', '~~~md\nFixes #3\n~~~', 'x'],
+        ['four-space indented code', '    Fixes #3', 'x'],
+        ['tab-indented code', '\tFixes #3', 'x'],
+        ['a longer fence around a shorter one', '````\n```\nFixes #3\n```\n````', 'x'],
+        ['an unclosed fence', 'text\n```js\nFixes #3', 'x'],
+        ['a backtick info string with a backtick', '``` a`b\nnot a fence\n```\nFixes #3\n```', 'x'],
+        ['a one-line HTML comment', '<!-- Fixes #3 -->', 'x'],
+        ['a multi-line HTML comment', '<!--\nFixes #3\n-->', 'x'],
+        ['an unterminated HTML comment', 'text\n<!--\nFixes #3', 'x'],
+        ['a colon after the keyword', 'Fixes: #3', 'x'],
+        ['trailing words', 'Fixes #3 extra', 'x'],
+        ['a list item', '- Fixes #3', 'x'],
+        ['a quote', '> Fixes #3', 'x'],
+        ['issue zero', 'Fixes #0', 'x'],
+        ['a missing number', 'Fixes #', 'x'],
+        ['a null body', null, 'x'],
+        ['a head ref with a suffix', '', 'factory/issue-12-retry'],
+        ['a head ref with a leading zero', '', 'factory/issue-012'],
+        ['a nested head ref', '', 'feature/factory/issue-5'],
+        ['the main head ref', '', 'main'],
+    ])('rejects %s', async (_name, body, ref) => {
+        expect((await extract(body, ref)).result).toEqual([]);
+    });
+
+    it('logs the references it found', async () => {
+        expect((await extract('Fixes #3\nCloses #14')).logs).toEqual(['Closing references: 3, 14']);
+    });
+
+    it('logs when there are none', async () => {
+        expect((await extract('see #3')).logs).toEqual(['No closing references found']);
+    });
+});
