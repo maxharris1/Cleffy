@@ -28,7 +28,7 @@ import {
 } from '@/sync/pdfCache';
 import type { CachedPdfMeta } from '@/sync/db';
 import type { LibrarySort } from '@/features/library/libraryView';
-import type { DocumentRow, DocumentStorageCleanupRow, MemberRole } from '@/types/database';
+import type { CopyKind, DocumentRow, DocumentStorageCleanupRow, MemberRole } from '@/types/database';
 
 export { isCloudDocId } from '@/sync/docIds';
 
@@ -204,6 +204,7 @@ export const documentRowFromCache = (cached: {
     contentRev?: number;
     archivedAt?: string | null;
     storagePath?: string;
+    copyKind?: CopyKind | null;
 }): DocumentRow => ({
     id: cached.id,
     owner_id: '',
@@ -215,6 +216,7 @@ export const documentRowFromCache = (cached: {
     created_at: cached.cachedAt,
     updated_at: cached.cachedAt,
     archived_at: cached.archivedAt ?? null,
+    copy_kind: cached.copyKind ?? null,
 });
 
 /**
@@ -239,6 +241,7 @@ export const loadDocumentOffline = async (docId: string, userId: string): Promis
             contentRev: cached.contentRev,
             archivedAt: cached.archivedAt,
             storagePath: cached.storagePath,
+            copyKind: cached.copyKind,
         }),
         role: cachedRole ?? 'viewer',
         cachedRole,
@@ -998,6 +1001,7 @@ const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: C
         contentRev: doc.content_rev ?? 0,
         storagePath: doc.storage_path,
         archivedAt: doc.archived_at,
+        copyKind: doc.copy_kind ?? null,
         userId: stamp.userId,
     });
 };
@@ -1318,6 +1322,7 @@ export const replaceDocumentPdf = async (
         myRole: cached?.myRole ?? 'owner',
         contentRev: updated.content_rev,
         storagePath: updated.storage_path,
+        copyKind: cached?.copyKind,
         userId: cached?.userId,
     });
 

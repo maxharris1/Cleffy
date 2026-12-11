@@ -2475,4 +2475,14 @@ describe('loadDocumentOffline', () => {
         const offline = await loadDocumentOffline(id, 'user-1');
         expect(offline?.doc.storage_path).toBe(`${id}/original.pdf`);
     });
+
+    it("keeps a student copy's kind from the bytes it cached, and none for a row cached before it was stored", async () => {
+        makeStub();
+        const copy = doc({ id, copy_kind: 'student', storage_path: `${id}/original.pdf` });
+        await cacheDocumentBytes(copy, new TextEncoder().encode('copy').buffer, { userId: 'user-1', role: 'owner' });
+        expect((await loadDocumentOffline(id, 'user-1'))?.doc.copy_kind).toBe('student');
+
+        await putCache(row());
+        expect((await loadDocumentOffline(id, 'user-1'))?.doc.copy_kind).toBeNull();
+    });
 });
