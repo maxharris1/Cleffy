@@ -41,3 +41,5 @@ Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the target
 ## Gotchas
 
 The lane reaches the real IMSLP. If the network blocks search or download, report the block and identify the steps it prevented. Exclude those steps from the failure count. A full catalog sync needs a human check. The local sync probe only checks the handler’s availability.
+
+`qa-new`’s free plan holds 3 cloud scores. After three uploads on one lane, another upload is refused with **You have reached your 3 free cloud scores**. Open a score already in the library, or reboot for a fresh seed, before a later journey uploads again.
