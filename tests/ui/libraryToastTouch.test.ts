@@ -194,8 +194,12 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         'opens the file chooser on Enter from Upload score at %i px with a %i px default font',
         async (width, defaultFont) => {
             const chose = await withToast(width, defaultFont, async (page) => {
-                await page.getByLabel('Upload score', { exact: true }).focus();
+                // Playwright turns on file-chooser interception without awaiting it when the listener is
+                // added, so subscribe first and let the focus round trips land before Enter.
                 const chooser = page.waitForEvent('filechooser', { timeout: 20_000 });
+                const upload = page.getByLabel('Upload score', { exact: true });
+                await upload.focus();
+                expect(await upload.evaluate((input) => input === document.activeElement)).toBe(true);
                 await page.keyboard.press('Enter');
                 return (await chooser).element().getAttribute('aria-label');
             });
