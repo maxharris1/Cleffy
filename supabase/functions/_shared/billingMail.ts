@@ -13,6 +13,7 @@ import type { StripeMode } from './stripe.ts';
 
 /** Same verified domain as auth mail (DEPLOY.md §7); replies go to a human. */
 const mailFrom = (): string => Deno.env.get('BILLING_EMAIL_FROM') ?? 'Cleffy <noreply@cleffy.io>';
+export const defaultMailFrom = mailFrom;
 
 /**
  * One billing email through Resend (resendDelivery.ts), with the

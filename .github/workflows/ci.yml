@@ -538,6 +538,8 @@ jobs:
                   supabase/functions/score-analyze/push_test.ts
             - name: Admin activity alert Deno tests
               run: deno test --config supabase/functions/deno.json supabase/functions/_shared/adminAlerts_test.ts
+            - name: admin-alerts handler Deno tests
+              run: deno test --config supabase/functions/deno.json supabase/functions/admin-alerts/index_test.ts
             - name: Resend delivery allowlist Deno tests
               run: >-
                   deno test --config supabase/functions/deno.json --allow-env=RESEND_ALLOWED_DOMAINS
