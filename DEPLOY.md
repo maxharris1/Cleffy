@@ -1440,6 +1440,8 @@ the bundle that calls them. In particular:
 - Apply `20261010120300` before `student-provision` and its dependent bundle.
   Apply `20261010120302` after `20261010120300`. Pair the annotation payload
   constraints (`20261010120301`) with a bundle that respects them.
+- Deploy `admin-alerts` and set its Edge secrets before creating the Vault
+  pair `admin_alerts_url` / `admin_alerts_secret` (see Admin activity alerts).
 - Redeploy all Edge Functions that import changed `_shared/` modules.
 
 For the Realtime topic transition, see §10. Across the IMSLP catalog migration
@@ -1926,6 +1928,89 @@ supabase functions deploy guest-email-confirm   # link-guest age step
 **Rollback.** Unset `VITE_FEATURE_SHARE_V2` and `SHARE_V2_ENABLED`. Optionally
 rotate the signing secret; outstanding viewer tokens die within 10 minutes
 anyway. The migrations can stay: with no general links, nothing reads them.
+
+## Admin activity alerts — off until Max turns them on
+
+A demo visit or a new teacher account mails Max one short alert. Everything
+ships inert: no migration inserts the `public.admin_alert_config` row and no
+migration creates the Vault pair, so nothing is queued or mailed until the
+steps below are done.
+
+**Migrations** (applied in order by the GitHub integration on merge):
+
+1. `20261210120000_admin_activity_alerts_schema.sql`
+2. `20261210130000_admin_activity_alerts_poke.sql`
+3. `20261211120000_reserve_admin_activity_alert.sql`
+4. `20261211130000_admin_activity_alerts_web_events.sql`
+5. `20261211150000_record_admin_alert_refusal.sql`
+6. `20261212120000_admin_activity_alerts_auth_users.sql`
+
+**Function.** `admin-alerts` takes no JWT (`verify_jwt = false` in
+`supabase/config.toml`); the `x-admin-alerts-secret` header is the gate:
+
+```bash
+supabase functions deploy admin-alerts --no-verify-jwt
+```
+
+**Edge secrets** (`supabase secrets set …`, per project; secrets do not
+inherit, see §5):
+
+- `ADMIN_ALERTS_SECRET`: a new random value; the Vault `admin_alerts_secret`
+  must equal it.
+- `RESEND_API_KEY`: already set.
+- `ADMIN_ALERTS_FROM` (optional): falls back to the default sender.
+
+**Vault** (SQL editor, per project). The function URL is the project's
+functions URL plus `/admin-alerts`:
+
+```sql
+select vault.create_secret('<project functions URL>/admin-alerts', 'admin_alerts_url');
+select vault.create_secret('<same value as ADMIN_ALERTS_SECRET>', 'admin_alerts_secret');
+select name from vault.decrypted_secrets
+where name in ('admin_alerts_url', 'admin_alerts_secret');
+```
+
+While either is missing, the poke logs a notice and does nothing.
+
+**Config row.** `public.admin_alert_config` holds one row (`id` is always
+`true`). Columns: `enabled`, `recipient_email`, `excluded_emails`,
+`excluded_user_ids`, `hourly_cap` (default 6). Insert it disabled:
+
+```sql
+insert into public.admin_alert_config
+    (id, enabled, recipient_email, excluded_emails, excluded_user_ids, hourly_cap)
+values (true, false, '<recipient address>', '{<excluded address>}', '{<excluded user id>}', 6)
+on conflict (id) do update set
+    recipient_email = excluded.recipient_email,
+    excluded_emails = excluded.excluded_emails,
+    excluded_user_ids = excluded.excluded_user_ids,
+    hourly_cap = excluded.hourly_cap;
+```
+
+While the row is missing or `enabled = false`, no alert is sent: alerts
+already queued are dropped (`alerts_disabled`), not held for later.
+
+**Cron job** (scheduled by `20261210130000`, nothing to do by hand):
+`admin-activity-alerts` every 5 minutes. Check it with
+`select jobname, schedule, active from cron.job where jobname = 'admin-activity-alerts';`.
+
+**No Database Webhook.** The events come from SQL triggers on
+`public.web_events` and `auth.users`, and pg_cron and pg_net post to the
+function. Do not create a dashboard Database Webhook for this feature.
+
+**Rollout, by Max** (on the `dev` project first, then production):
+
+1. Merge. The migrations go out with the GitHub integration, inert.
+2. Set the Edge secrets above.
+3. Deploy `admin-alerts` with `--no-verify-jwt`.
+4. Create the Vault pair.
+5. Insert the config row with `enabled = false`, then
+   `update public.admin_alert_config set enabled = true;`.
+6. Smoke-test: one demo visit sends one mail.
+
+**Rollback.** `update public.admin_alert_config set enabled = false;`.
+Optionally delete the Vault pair; the poke then does nothing. The migrations
+can stay.
 
 ## Migration history — reconciled 2026-08-27
 

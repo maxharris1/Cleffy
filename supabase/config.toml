@@ -588,6 +588,13 @@ verify_jwt = false
 [functions.billing-mail-outbox]
 verify_jwt = false
 
+# Admin activity alerts, posted by pg_cron (admin-activity-alerts) through
+# pg_net, which has no user JWT: the x-admin-alerts-secret header, checked
+# against ADMIN_ALERTS_SECRET, is the gate. Deploy with the flag:
+# `supabase functions deploy admin-alerts --no-verify-jwt`
+[functions.admin-alerts]
+verify_jwt = false
+
 # Notice and action (Copyright and Content Policy). Anyone may report a score,
 # signed in or not — a rights holder need not have an account — so
 # content-report cannot require a JWT, like student-claim. It is rate-limited
