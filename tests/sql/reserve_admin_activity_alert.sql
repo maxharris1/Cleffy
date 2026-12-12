@@ -86,7 +86,10 @@ values
     ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1),
     ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1),
     ('50000000-0000-4000-8000-000000000005', 'demo_visit', 'proof:k', now(), 'c0000000-0000-4000-8000-000000000005', now() + interval '2 minutes', 1),
-    ('60000000-0000-4000-8000-000000000006', 'demo_visit', 'proof:l', now(), 'c0000000-0000-4000-8000-000000000006', now() + interval '2 minutes', 1);
+    ('60000000-0000-4000-8000-000000000006', 'demo_visit', 'proof:l', now(), 'c0000000-0000-4000-8000-000000000006', now() + interval '2 minutes', 1),
+    ('70000000-0000-4000-8000-000000000007', 'demo_visit', 'proof:m', now(), 'c0000000-0000-4000-8000-000000000007', now() + interval '2 minutes', 1),
+    ('80000000-0000-4000-8000-000000000008', 'demo_visit', 'proof:n', now(), 'c0000000-0000-4000-8000-000000000008', now() + interval '2 minutes', 1),
+    ('90000000-0000-4000-8000-000000000009', 'demo_visit', 'proof:o', now(), 'c0000000-0000-4000-8000-000000000009', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -205,7 +208,7 @@ select pg_temp.chk('16 an unconfirmed reserved row past its hour takes one uncap
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.reserve('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', 1, 5)$s$], $q$
     select $1 = array['proof:alert-hour', 'reserved', 'proof:alert-hour', 'reserved', 'already_reserved',
-                      'hour_full', '2', 'proof:alert-hour', 'reserved']$q$);
+                      'hour_pending', '2', 'proof:alert-hour', 'reserved']$q$);
 
 select pg_temp.chk('17 a refusal recorded on its own, with no retry settle, is charged again and capped past its hour', array[
     $s$select public.record_admin_activity_alert_refusal('10000000-0000-4000-8000-000000000001', gen_random_uuid())::text$s$,
@@ -302,6 +305,44 @@ select pg_temp.chk('25 a later lease''s replay in the recharged window refunds n
                       'true', 'already_reserved', 'true', '1', 'true',
                       'proof:alert-hour', 'already_reserved', 'proof:alert-hour', 'already_reserved', '1', 'true']
        and pg_temp.used('proof:alert-hour') = 1$q$);
+
+select pg_temp.chk('22 a bucket full only by a live lease''s unconfirmed recharge is pending, and a pending bucket never masks a full one', array[
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.expire('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('70000000-0000-4000-8000-000000000007', 'c0000000-0000-4000-8000-000000000007', 5, 5)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.expire('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('70000000-0000-4000-8000-000000000007', 'c0000000-0000-4000-8000-000000000007', 0, 0)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 1, 5)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 5, 1)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 1, 1)$s$,
+    $s$select pg_temp.used('proof:alert-hour') || '/' || pg_temp.used('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('90000000-0000-4000-8000-000000000009', 'c0000000-0000-4000-8000-000000000009', 2, 2)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 1, 2)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 2, 1)$s$], $q$
+    select $1 = array['proof:alert-hour', 'proof:alert-day', 'reserved', 'proof:alert-hour', 'proof:alert-day', 'already_reserved',
+                      'hour_pending', 'day_pending', 'hour_pending', '1/1',
+                      'reserved', 'hour_full', 'day_full']
+       and pg_temp.used('proof:alert-hour') = 2
+       and pg_temp.used('proof:alert-day') = 2
+       and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:n')$q$);
+
+select pg_temp.chk('24 once the recharging lease is settled or expires, the full result returns', array[
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 2, 5)$s$,
+    $s$select public.settle_admin_activity_alert('70000000-0000-4000-8000-000000000007', 'c0000000-0000-4000-8000-000000000007', 'retry', 'timeout')::text$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 2, 5)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 5, 2)$s$,
+    $s$update public.admin_activity_alerts set claim_token = 'c0000000-0000-4000-8000-000000000007', claimed_until = now() + interval '2 minutes'
+       where source_key = 'proof:m' and claim_token is null returning 'reclaimed'$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 2, 5)$s$,
+    $s$update public.admin_activity_alerts set claimed_until = clock_timestamp() - interval '1 second'
+       where source_key = 'proof:m' returning 'expired'$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 2, 5)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 5, 2)$s$], $q$
+    select $1 = array['hour_pending', 'true', 'hour_full', 'day_full', 'reclaimed', 'hour_pending', 'expired', 'hour_full', 'day_full']
+       and pg_temp.used('proof:alert-hour') = 2
+       and pg_temp.used('proof:alert-day') = 2
+       and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:n')$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
