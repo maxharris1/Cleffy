@@ -70,6 +70,12 @@ export interface AdminAlertDrainDeps {
      * (settle_admin_activity_alert outcome 'refused').
      */
     settle: (row: AdminAlertRow, delivery: AdminAlertDelivery, retryAfterMs: number) => Promise<boolean>;
+    /**
+     * `rpcRateLimiter(admin).recordAdminAlertRefusal` from rateLimit.ts: records, in its own transaction
+     * before the retry is settled, that nothing was delivered for this lease's reservation, so the
+     * refusal still counts when that settle never commits.
+     */
+    recordRefusal: (row: AdminAlertRow) => Promise<boolean>;
     sendEmail: (
         to: string,
         email: AdminAlertEmail,
@@ -214,6 +220,13 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     if (result.outcome === 'rejected') {
         // An already reserved row may have been delivered by an earlier attempt, so only a refusal
         // of the send this lease reserved for says nothing was delivered.
+        if (reservation === 'reserved') {
+            try {
+                await deps.recordRefusal(row);
+            } catch (err) {
+                deps.logError('admin_alerts_refusal_record_failed', err);
+            }
+        }
         return {
             outcome: 'retry',
             reason: result.reason,
