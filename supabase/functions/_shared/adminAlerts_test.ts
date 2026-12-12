@@ -1115,6 +1115,85 @@ Deno.test('a refusal it cannot record is logged, and the retry settle still reco
     assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
 });
 
+// Resend answers a replayed idempotency key as an ordinary send.
+const replayed: AdminAlertSendResult = { outcome: 'sent', reason: 'sent' };
+
+const refusedThroughDoubleWriteOutage = async (replies: AdminAlertSendResult[], waitMs: number) => {
+    const h = harness({ ...ON, hourlyCap: 1 }, [], () => Promise.resolve(replies.shift() ?? replayed));
+    h.deps.mailBudget = { hour: window(1, 3_600_000), day: window(10, 86_400_000) };
+    const outbox = statefulOutbox(h);
+    outbox.add('a');
+    outbox.failSettles.add('a');
+    h.faults.refusalRecord = true;
+    assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+    assertEquals(h.errors, ['admin_alerts_refusal_record_failed', 'admin_alerts_settle_failed']);
+    h.faults.refusalRecord = false;
+    h.clock.now += waitMs;
+    return { h, outbox };
+};
+
+for (const waitMs of [3_600_001, 86_400_001]) {
+    Deno.test(
+        `a refused alert whose refusal record and retry settle both fail counts its first delivery ${waitMs} ms later`,
+        async () => {
+            const { h, outbox } = await refusedThroughDoubleWriteOutage(
+                [{ outcome: 'rejected', reason: 'http_429' }, { outcome: 'unknown', reason: 'timeout' }, replayed],
+                waitMs,
+            );
+            assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+
+            h.clock.now += 120_001;
+            assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+            outbox.add('b');
+            assertEquals(await drainAdminAlerts(h.deps), {
+                claimed: 1,
+                sent: 0,
+                suppressed: 1,
+                dropped: 0,
+                retried: 0,
+            });
+
+            assertEquals(outbox.rows.get('a')!.status, 'sent');
+            assertEquals(outbox.rows.get('b')!.status, 'suppressed');
+            assertEquals(outbox.settled.at(-1)!.delivery, { outcome: 'suppressed', reason: 'hourly_cap_exceeded' });
+            assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+            assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.day), 1);
+            assertEquals(
+                h.sent.map((s) => s.idempotencyKey),
+                ['admin-alerts-a', 'admin-alerts-a', 'admin-alerts-a'],
+            );
+        },
+    );
+}
+
+Deno.test('an unconfirmed alert retried again in the hour it was recharged in keeps that charge', async () => {
+    const { h, outbox } = await refusedThroughDoubleWriteOutage(
+        [
+            { outcome: 'rejected', reason: 'http_429' },
+            { outcome: 'unknown', reason: 'timeout' },
+            { outcome: 'unknown', reason: 'timeout' },
+            replayed,
+        ],
+        3_600_001,
+    );
+    assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+
+    h.clock.now += 120_001;
+    assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+
+    h.clock.now += 240_001;
+    assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+
+    outbox.add('b');
+    assertEquals(await drainAdminAlerts(h.deps), { claimed: 1, sent: 0, suppressed: 1, dropped: 0, retried: 0 });
+    assertEquals(outbox.rows.get('b')!.status, 'suppressed');
+    assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
+    assertEquals(h.sent.length, 4);
+});
+
 Deno.test(
     'disabling drops only claimed rows: a row waiting out a retry sends if re-enabled before it is due',
     async () => {
