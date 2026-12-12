@@ -30,11 +30,9 @@ const calls: { path: string; body: Record<string, unknown> }[] = [];
 const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
-    const url = new URL(request.url);
-    const text = request.method === 'GET' ? '' : await request.text();
-    calls.push({ path: url.pathname, body: text ? JSON.parse(text) : {} });
+const route = (input: RequestInfo | URL, init?: RequestInit): Response => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    calls.push({ path: url.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : {} });
     switch (`${url.origin}${url.pathname}`) {
         case 'https://db.test/rest/v1/admin_alert_config':
             if (configRow === 'error') return json({ message: 'db down' }, 500);
@@ -51,6 +49,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     return json({ message: 'not found' }, 404);
 };
+globalThis.fetch = (input, init) => Promise.resolve(route(input, init));
 
 let handler: ((req: Request) => Promise<Response>) | undefined;
 const realServe = Deno.serve;

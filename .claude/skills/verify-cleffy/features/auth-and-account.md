@@ -10,6 +10,7 @@ Check registration and login, read the plan on a lapsed account, and verify that
 - `supabase/functions/guest-email-start` checks Turnstile and sends a guest an email verification code.
 - `supabase/functions/guest-email-confirm` verifies the code so the guest can keep their work.
 - `supabase/functions/resend-inbound` handles inbound email from Resend.
+- `supabase/functions/admin-alerts` emails the operator when a demo is tried or a teacher account is created.
 
 ## How to get to it (user POV)
 
