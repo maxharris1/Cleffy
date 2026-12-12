@@ -60,7 +60,9 @@ values
     ('e0000000-0000-4000-8000-00000000000e', 'demo_visit', 'proof:e', now(), 'c0000000-0000-4000-8000-00000000000e', now() + interval '2 minutes', 1),
     ('f0000000-0000-4000-8000-00000000000f', 'demo_visit', 'proof:f', now(), 'c0000000-0000-4000-8000-00000000000f', now() + interval '2 minutes', 1),
     ('10000000-0000-4000-8000-000000000001', 'demo_visit', 'proof:g', now(), 'c0000000-0000-4000-8000-000000000001', now() + interval '2 minutes', 1),
-    ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1);
+    ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1),
+    ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1),
+    ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -168,25 +170,42 @@ select pg_temp.chk('15 the refusal RPC is SECURITY DEFINER with search_path pinn
     from pg_proc p
     where p.oid = 'public.record_admin_activity_alert_refusal(uuid, uuid)'::regprocedure$q$);
 
-select pg_temp.chk('16 a reserved row with no refusal recorded past its hour is sent uncharged and never capped', array[
+select pg_temp.chk('16 a reserved row with no refusal recorded past its hour is never capped, and takes an uncapped charge in the new hour', array[
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 5, 5)$s$,
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.reserve('20000000-0000-4000-8000-000000000002', 'c0000000-0000-4000-8000-000000000002', 1, 5)$s$,
+    $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$,
     $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$], $q$
-    select $1 = array['proof:alert-hour', 'reserved', 'proof:alert-hour', 'reserved', 'already_reserved']
-       and pg_temp.used('proof:alert-hour') = 1$q$);
+    select $1 = array['proof:alert-hour', 'reserved', 'proof:alert-hour', 'reserved', 'already_reserved', 'already_reserved']
+       and pg_temp.used('proof:alert-hour') = 2$q$);
 
 select pg_temp.chk('17 a refusal recorded on its own, with no retry settle, is charged again and capped past its hour', array[
     $s$select public.record_admin_activity_alert_refusal('10000000-0000-4000-8000-000000000001', gen_random_uuid())::text$s$,
     $s$select public.record_admin_activity_alert_refusal('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001')::text$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('20000000-0000-4000-8000-000000000002', 'c0000000-0000-4000-8000-000000000002', 1, 5)$s$,
     $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$,
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$], $q$
-    select $1 = array['false', 'true', 'hour_full', 'proof:alert-hour', 'reserved']
+    select $1 = array['false', 'true', 'proof:alert-hour', 'already_reserved', 'hour_full', 'proof:alert-hour', 'reserved']
        and pg_temp.used('proof:alert-hour') = 1
        and (select o.status = 'pending' and o.claim_token is not null and not o.budget_unsent
             from public.admin_activity_alerts o where o.source_key = 'proof:g')$q$);
+
+select pg_temp.chk('18 a refusal whose record and retry settle were both lost still holds the new hour against the next row', array[
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', 1, 10)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', 1, 10)$s$,
+    $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 1, 10)$s$,
+    $s$select pg_temp.reserve('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', 1, 10)$s$], $q$
+    select $1 = array['proof:alert-hour', 'reserved', 'proof:alert-hour', 'already_reserved', 'hour_full', 'already_reserved']
+       and pg_temp.used('proof:alert-hour') = 1
+       and (select o.budget_hour_until = b.reset_at
+            from public.admin_activity_alerts o, public.edge_rate_buckets b
+            where o.source_key = 'proof:i' and b.key = 'proof:alert-hour')
+       and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:j')$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

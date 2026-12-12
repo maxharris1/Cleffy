@@ -199,7 +199,9 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     } catch {
         reservation = 'unavailable';
     }
-    // An already reserved row may have been delivered by an earlier attempt, so it is never capped.
+    // An already reserved row may have been delivered by an earlier attempt, so it is never capped. Its row
+    // cannot tell that from a refusal whose record was lost, so it is still charged again, uncapped, in each
+    // window its earlier charge no longer counts in (20261212130000_reserve_admin_alert_recharge_unconfirmed.sql).
     switch (reservation) {
         case 'lease_lost':
             return null;
