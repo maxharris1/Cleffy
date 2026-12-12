@@ -36,6 +36,55 @@ end $f$;
 
 grant execute on all functions in schema pg_temp to service_role;
 
+-- GoTrue's own login fires both auth.users triggers. postgres cannot SET ROLE
+-- supabase_auth_admin on the local image, so this goes over dblink as in
+-- tests/sql/age_gate_admin_backstop.sql. That session cannot see this file's
+-- uncommitted config or a guest_email_verifications proof, so it queues
+-- nothing and switches guard_guest_email off inside its own rolled-back
+-- transaction. That takes a table lock, so this runs before anything here,
+-- even parsing an INSERT into auth.users, locks the table.
+\if :{?peer_password}
+\else
+\set peer_password postgres
+\endif
+create extension if not exists dblink with schema extensions;
+select set_config('aa.peer_password', :'peer_password', true);
+select extensions.dblink_connect('gotrue', format('host=%s port=%s dbname=%s user=supabase_auth_admin password=%s',
+    coalesce(nullif(host(inet_server_addr()), '127.0.0.1'), 'supabase_db_cleffy'),
+    coalesce(inet_server_port(), 5432),
+    current_database(),
+    current_setting('aa.peer_password')));
+select extensions.dblink_exec('gotrue', 'begin');
+select extensions.dblink_exec('gotrue', 'set local lock_timeout = ''30s''');
+
+select pg_temp.chk('05a supabase_auth_admin login: a teacher sign-up succeeds', $q$
+    select extensions.dblink_exec('gotrue', $i$
+        insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
+        values ('ad000000-0000-4000-8000-000000000121', 'authenticated', 'authenticated', 'gotrue-teacher@example.invalid',
+                '{"user_type":"teacher"}', '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', false)
+    $i$) = 'INSERT 0 1'$q$);
+
+select extensions.dblink_exec('gotrue', $i$
+    insert into auth.users (id, aud, role, email, raw_user_meta_data, is_anonymous)
+    values ('ad000000-0000-4000-8000-000000000122', 'authenticated', 'authenticated', null,
+            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', true)
+$i$);
+select extensions.dblink_exec('gotrue', 'alter table auth.users disable trigger guard_guest_email');
+select pg_temp.chk('05b supabase_auth_admin login: a guest upgrade succeeds', $q$
+    select extensions.dblink_exec('gotrue', $i$
+        update auth.users set email = 'gotrue-guest@example.invalid', is_anonymous = false
+        where id = 'ad000000-0000-4000-8000-000000000122'
+    $i$) = 'UPDATE 1'$q$);
+
+select extensions.dblink_exec('gotrue', 'rollback');
+select extensions.dblink_disconnect('gotrue');
+
+create function pg_temp.signup_teacher(p_id uuid, p_email text) returns void language sql as $f$
+    insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
+    values (p_id, 'authenticated', 'authenticated', p_email, '{"user_type":"teacher"}',
+            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', false)
+$f$;
+
 delete from public.admin_activity_alerts;
 delete from vault.secrets where name in ('admin_alerts_url', 'admin_alerts_secret');
 
@@ -267,10 +316,20 @@ select pg_temp.chk('60 config row absent: demo_visit queues nothing', $q$
     select (select count(*) from public.admin_activity_alerts) = 0
        and (select count(*) from t_pokes) = 0$q$);
 
+select pg_temp.signup_teacher('ad000000-0000-4000-8000-000000000101', 'signup-01@example.invalid');
+select pg_temp.chk('60b config row absent: teacher sign-up queues nothing', $q$
+    select not exists (select 1 from public.admin_activity_alerts where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000101')
+       and (select count(*) from t_pokes) = 0$q$);
+
 insert into public.admin_alert_config (enabled, recipient_email) values (false, 'ops@example.invalid');
 insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid());
 select pg_temp.chk('61 enabled = false: demo_visit queues nothing', $q$
     select (select count(*) from public.admin_activity_alerts) = 0
+       and (select count(*) from t_pokes) = 0$q$);
+
+select pg_temp.signup_teacher('ad000000-0000-4000-8000-000000000102', 'signup-02@example.invalid');
+select pg_temp.chk('61b enabled = false: teacher sign-up queues nothing', $q$
+    select not exists (select 1 from public.admin_activity_alerts where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000102')
        and (select count(*) from t_pokes) = 0$q$);
 
 update public.admin_alert_config set enabled = true, recipient_email = '  ';
@@ -278,6 +337,18 @@ insert into public.web_events (event, path, session_key) values ('demo_visit', '
 select pg_temp.chk('62 blank recipient: demo_visit queues nothing', $q$
     select (select count(*) from public.admin_activity_alerts) = 0
        and (select count(*) from t_pokes) = 0$q$);
+
+select pg_temp.signup_teacher('ad000000-0000-4000-8000-000000000103', 'signup-03@example.invalid');
+select pg_temp.chk('62b blank recipient: teacher sign-up queues nothing', $q$
+    select not exists (select 1 from public.admin_activity_alerts where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000103')
+       and (select count(*) from t_pokes) = 0$q$);
+
+insert into auth.users (id, aud, role, email, raw_app_meta_data, is_anonymous)
+values ('ad000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'alerts-student@example.invalid', '{"user_type":"student"}', false),
+       ('ad000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', null, '{}', true),
+       ('ad000000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'alerts-excl-id@example.invalid', '{"user_type":"teacher"}', false),
+       ('ad000000-0000-4000-8000-000000000004', 'authenticated', 'authenticated', 'Alerts-Excluded@Example.Invalid', '{"user_type":"teacher"}', false),
+       ('ad000000-0000-4000-8000-000000000005', 'authenticated', 'authenticated', 'alerts-teacher@example.invalid', '{"user_type":"teacher"}', false);
 
 update public.admin_alert_config set recipient_email = 'ops@example.invalid';
 create temp table t_demo_visit (id bigint not null);
@@ -296,13 +367,6 @@ select pg_temp.chk('63 enabled config with recipient: signed-out demo_visit queu
            )
         from public.admin_activity_alerts a
     ) and (select count(*) = 1 from t_pokes)$q$);
-
-insert into auth.users (id, aud, role, email, raw_app_meta_data, is_anonymous)
-values ('ad000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'alerts-student@example.invalid', '{"user_type":"student"}', false),
-       ('ad000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', null, '{}', true),
-       ('ad000000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'alerts-excl-id@example.invalid', '{"user_type":"teacher"}', false),
-       ('ad000000-0000-4000-8000-000000000004', 'authenticated', 'authenticated', 'Alerts-Excluded@Example.Invalid', '{"user_type":"teacher"}', false),
-       ('ad000000-0000-4000-8000-000000000005', 'authenticated', 'authenticated', 'alerts-teacher@example.invalid', '{"user_type":"teacher"}', false);
 
 update public.admin_alert_config
 set excluded_user_ids = array['ad000000-0000-4000-8000-000000000003']::uuid[],
@@ -383,6 +447,64 @@ select pg_temp.chk('69 page_view queues nothing; only the signed-out and teacher
     ) and (select count(*) = 2 from public.admin_activity_alerts)
       and (select count(*) = 2 from t_pokes)$q$);
 
+select pg_temp.signup_teacher('ad000000-0000-4000-8000-000000000111', 'signup-teacher@example.invalid');
+select pg_temp.chk('69a enabled config: teacher sign-up queues exactly one pending new_teacher row keyed by its id', $q$
+    select count(*) = 1
+       and bool_and(event_type = 'new_teacher' and status = 'pending')
+    from public.admin_activity_alerts
+    where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000111'$q$);
+
+insert into auth.users (id, aud, role, email, raw_user_meta_data, is_anonymous)
+values ('ad000000-0000-4000-8000-000000000112', 'authenticated', 'authenticated', null,
+        '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', true);
+select pg_temp.chk('69b guest sign-up queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000112'
+    )$q$);
+
+insert into public.guest_email_verifications (user_id, email, verified_email, code_hash, expires_at, verified_at)
+values ('ad000000-0000-4000-8000-000000000112', 'upgraded-guest@example.invalid', 'upgraded-guest@example.invalid',
+        'h', now() + interval '15 minutes', clock_timestamp());
+update auth.users set email = 'upgraded-guest@example.invalid', is_anonymous = false
+where id = 'ad000000-0000-4000-8000-000000000112';
+select pg_temp.chk('69c guest upgrade queues exactly one pending new_teacher row keyed by its id', $q$
+    select count(*) = 1
+       and bool_and(event_type = 'new_teacher' and status = 'pending')
+    from public.admin_activity_alerts
+    where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000112'$q$);
+
+-- GoTrue's order (tests/sql/guest_email_verification.sql 80): the guest
+-- leaves is_anonymous before its proven address is attached.
+create function pg_temp.upgrade_guest_in_gotrue_order(p_id uuid, p_email text) returns void language plpgsql as $f$
+begin
+    insert into auth.users (id, aud, role, email, raw_user_meta_data, is_anonymous)
+    values (p_id, 'authenticated', 'authenticated', null,
+            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', true);
+    insert into public.guest_email_verifications (user_id, email, verified_email, code_hash, expires_at, verified_at)
+    values (p_id, p_email, p_email, 'h', now() + interval '15 minutes', clock_timestamp());
+    update auth.users set email_confirmed_at = now() where id = p_id;
+    update auth.users set is_anonymous = false where id = p_id;
+    update auth.users set email = p_email where id = p_id;
+end $f$;
+
+update public.admin_alert_config set excluded_emails = excluded_emails || array['UPGRADED-EXCLUDED@example.invalid'];
+truncate t_pokes;
+select pg_temp.upgrade_guest_in_gotrue_order('ad000000-0000-4000-8000-000000000113', 'upgraded-excluded@example.invalid');
+select pg_temp.chk('69d guest upgrading in GoTrue''s order to an address in excluded_emails queues nothing and pokes nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000113'
+    ) and (select count(*) = 0 from t_pokes)$q$);
+
+select pg_temp.upgrade_guest_in_gotrue_order('ad000000-0000-4000-8000-000000000114', 'upgraded-ordered@example.invalid');
+select pg_temp.chk('69e guest upgrading in GoTrue''s order to an address not excluded queues exactly one pending row', $q$
+    select count(*) = 1
+       and bool_and(event_type = 'new_teacher' and status = 'pending')
+       and (select count(*) = 1 from t_pokes)
+    from public.admin_activity_alerts
+    where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000114'$q$);
+
 select pg_temp.chk('70 both new functions are SECURITY DEFINER with search_path pinned empty', $q$
     select count(*) = 2
        and bool_and(p.prosecdef and p.proconfig @> array['search_path=""'])
@@ -421,6 +543,37 @@ select pg_temp.chk('72 exactly one AFTER INSERT ROW trigger admin_alert_on_web_e
       and not t.tgisinternal
       and t.tgname = 'admin_alert_on_web_event'$q$);
 
+create function pg_temp.auth_user_alert_catalog_ok() returns boolean language sql as $f$
+    select (
+        select p.prosecdef
+           and p.proconfig @> array['search_path=""']
+           and has_function_privilege('supabase_auth_admin', p.oid, 'execute')
+           and not has_function_privilege('public', p.oid, 'execute')
+           and not has_function_privilege('anon', p.oid, 'execute')
+           and not has_function_privilege('authenticated', p.oid, 'execute')
+           and not has_function_privilege('service_role', p.oid, 'execute')
+           and p.proacl is not null
+           and not exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0)
+        from pg_proc p
+        where p.oid = 'public.admin_alert_on_auth_user()'::regprocedure
+    ) and not has_function_privilege('supabase_auth_admin', 'public.enqueue_admin_activity_alert(text,text,timestamptz,uuid)', 'execute')
+      and not has_function_privilege('supabase_auth_admin', 'public.admin_alert_on_web_event()', 'execute')
+      and not has_function_privilege('supabase_auth_admin', 'public.poke_admin_alerts_worker()', 'execute')
+      and (
+        select count(*) filter (where t.tgname = 'admin_alert_on_teacher_signup' and t.tgtype = 5) = 1
+           and count(*) filter (where t.tgname = 'admin_alert_on_guest_upgrade' and t.tgtype = 17) = 1
+           and count(*) = 2
+           and bool_and(t.tgfoid = 'public.admin_alert_on_auth_user()'::regprocedure and t.tgenabled = 'O')
+        from pg_trigger t
+        where t.tgrelid = 'auth.users'::regclass
+          and not t.tgisinternal
+          and t.tgname in ('admin_alert_on_teacher_signup', 'admin_alert_on_guest_upgrade')
+    )
+$f$;
+
+select pg_temp.chk('74 admin_alert_on_auth_user: SECURITY DEFINER, empty search_path, executable by supabase_auth_admin alone; one sign-up and one upgrade trigger on auth.users', $q$
+    select pg_temp.auth_user_alert_catalog_ok()$q$);
+
 set local client_min_messages = warning;
 \ir ../../supabase/migrations/20261211130000_admin_activity_alerts_web_events.sql
 reset client_min_messages;
@@ -456,6 +609,13 @@ select pg_temp.chk('73 rerun keeps SECURITY DEFINER, empty search_path, no execu
           and not t.tgisinternal
           and t.tgname = 'admin_alert_on_web_event'
     )$q$);
+
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20261212120000_admin_activity_alerts_auth_users.sql
+reset client_min_messages;
+
+select pg_temp.chk('75 rerun keeps admin_alert_on_auth_user grants and exactly one of each auth.users trigger', $q$
+    select pg_temp.auth_user_alert_catalog_ok()$q$);
 
 delete from public.admin_activity_alerts;
 truncate t_pokes;
