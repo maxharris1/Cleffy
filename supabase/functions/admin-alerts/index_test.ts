@@ -43,6 +43,7 @@ const route = (input: RequestInfo | URL, init?: RequestInit): Response => {
         case 'https://db.test/rest/v1/rpc/reserve_admin_activity_alert':
             return json(reservation);
         case 'https://db.test/rest/v1/rpc/settle_admin_activity_alert':
+        case 'https://db.test/rest/v1/rpc/record_admin_activity_alert_delivery':
         case 'https://db.test/rest/v1/rpc/record_admin_activity_alert_refusal':
             return json(true);
         case 'https://api.resend.com/emails':
@@ -141,6 +142,25 @@ Deno.test('the recipient comes from admin_alert_config.recipient_email', async (
     assertEquals(settled(), ['sent'], 'settles');
     await poke({ config: enabled({ recipient_email: 'b@example.test' }) });
     assertEquals(sent(), [['b@example.test']]);
+});
+
+Deno.test('a sent alert records its delivery through record_admin_activity_alert_delivery', async () => {
+    await poke();
+    const path = '/rest/v1/rpc/record_admin_activity_alert_delivery';
+    assertEquals(
+        calls.filter((c) => c.path === path).map((c) => c.body),
+        [
+            {
+                p_id: '00000000-0000-4000-8000-000000000001',
+                p_claim: '00000000-0000-4000-8000-0000000000aa',
+            },
+        ],
+    );
+    const expectedOrder = ['/emails', path, '/rest/v1/rpc/settle_admin_activity_alert'];
+    assertEquals(
+        calls.map((c) => c.path).filter((p) => expectedOrder.includes(p)),
+        expectedOrder,
+    );
 });
 
 Deno.test('the hourly cap comes from admin_alert_config.hourly_cap, within the mail budget', async () => {

@@ -121,6 +121,7 @@ Deno.serve(async (req) => {
             },
             reserveBudget: limiter.reserveAdminAlert,
             recordRefusal: limiter.recordAdminAlertRefusal,
+            recordDelivery: limiter.recordAdminAlertDelivery,
             claim: async (limit) => {
                 const { data, error } = await admin.rpc('claim_admin_activity_alerts', {
                     p_limit: limit,

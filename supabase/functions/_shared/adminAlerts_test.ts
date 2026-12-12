@@ -89,7 +89,8 @@ const fakeLimiterRpc = (clock: { now: number }) => {
     const alerts: { lookup: (id: string) => { status: AdminAlertStatus; claimToken: string } | undefined } = {
         lookup: () => undefined,
     };
-    const faults = { outage: false, lostResponse: 0, refusalRecord: false };
+    const delivered = new Set<string>();
+    const faults = { outage: false, lostResponse: 0, refusalRecord: false, deliveryRecord: false };
     const used = (key: string): number => {
         const bucket = buckets.get(key);
         return bucket && bucket.resetAt > clock.now ? bucket.count : 0;
@@ -131,6 +132,12 @@ const fakeLimiterRpc = (clock: { now: number }) => {
         if (held) held.unsent = true;
     };
     const rpc = (fn: string, args: Record<string, string & number>) => {
+        if (fn === 'record_admin_activity_alert_delivery') {
+            if (faults.deliveryRecord) return Promise.resolve({ data: null, error: { message: 'statement timeout' } });
+            const recorded = !leaseLost(args) && reserved.has(args.p_id);
+            if (recorded) delivered.add(args.p_id);
+            return Promise.resolve({ data: recorded, error: null });
+        }
         if (fn === 'record_admin_activity_alert_refusal') {
             if (faults.refusalRecord) return Promise.resolve({ data: null, error: { message: 'statement timeout' } });
             const recorded = !leaseLost(args) && reserved.has(args.p_id);
@@ -151,6 +158,7 @@ const fakeLimiterRpc = (clock: { now: number }) => {
         counts,
         faults,
         alerts,
+        delivered,
         recordUnsent,
         rpc: rpc as unknown as Parameters<typeof rpcRateLimiter>[0]['rpc'],
     };
@@ -166,7 +174,8 @@ const harness = (
     const errors: string[] = [];
     const logs: string[] = [];
     const clock = { now: Date.parse(START) };
-    const { counts, faults, alerts, recordUnsent, rpc } = fakeLimiterRpc(clock);
+    const { counts, faults, alerts, delivered, recordUnsent, rpc } = fakeLimiterRpc(clock);
+    const writes: (['delivery', string, string, boolean] | ['settle', string])[] = [];
     const limiter = rpcRateLimiter({ rpc });
     type Window = { key: string; limit: number; windowMs: number };
     const limiterCalls: { rowId: string; hour: Window; day: Window }[] = [];
@@ -179,7 +188,13 @@ const harness = (
         },
         claim: () => Promise.resolve(batches.shift() ?? []),
         recordRefusal: (r) => limiter.recordAdminAlertRefusal(r),
+        recordDelivery: async (r) => {
+            const recorded = await limiter.recordAdminAlertDelivery(r);
+            writes.push(['delivery', r.id, r.claimToken, recorded]);
+            return recorded;
+        },
         settle: (r, delivery, retryAfterMs) => {
+            writes.push(['settle', r.id]);
             settled.push({ rowId: r.id, delivery, retryAfterMs });
             return Promise.resolve(true);
         },
@@ -195,7 +210,21 @@ const harness = (
             errors.push(code);
         },
     };
-    return { deps, sent, settled, errors, logs, counts, faults, alerts, recordUnsent, limiterCalls, clock };
+    return {
+        deps,
+        sent,
+        settled,
+        errors,
+        logs,
+        counts,
+        faults,
+        alerts,
+        delivered,
+        writes,
+        recordUnsent,
+        limiterCalls,
+        clock,
+    };
 };
 
 Deno.test('flag ON with a recipient: a demo visit, an email sign-up and a guest upgrade each alert', () => {
@@ -260,6 +289,57 @@ Deno.test('drain with the flag ON sends exactly one email per row to the trimmed
         ],
     );
     assertEquals(summary, { claimed: 2, sent: 2, suppressed: 0, dropped: 0, retried: 0 });
+});
+
+Deno.test('a sent alert records its delivery before it is settled', async () => {
+    const h = harness(ON, [[row('a', 'demo_visit')]]);
+    await drainAdminAlerts(h.deps);
+    assertEquals(h.writes, [
+        ['delivery', 'a', 'token-a', true],
+        ['settle', 'a'],
+    ]);
+    assert(h.delivered.has('a'));
+});
+
+Deno.test('an already reserved alert records delivery only once the provider confirms it', async () => {
+    const alert = row('a', 'demo_visit');
+    const replies: AdminAlertSendResult[] = [
+        { outcome: 'unknown', reason: 'timeout' },
+        { outcome: 'sent', reason: 'ok' },
+    ];
+    const h = harness(ON, [[alert], [{ ...alert, claimToken: 'next' }]], () => Promise.resolve(replies.shift()!));
+    await drainAdminAlerts(h.deps);
+    assert(!h.delivered.has('a'));
+    await drainAdminAlerts(h.deps);
+    assertEquals(h.writes, [
+        ['settle', 'a'],
+        ['delivery', 'a', 'next', true],
+        ['settle', 'a'],
+    ]);
+    assert(h.delivered.has('a'));
+});
+
+Deno.test('a lease taken over during the send prevents recording delivery without a write error', async () => {
+    const h = harness(ON, [[row('a', 'demo_visit')]], () => {
+        h.alerts.lookup = () => ({ status: 'pending', claimToken: 'replacement' });
+        return Promise.resolve({ outcome: 'sent', reason: 'ok' });
+    });
+    h.deps.settle = () => Promise.resolve(false);
+    await drainAdminAlerts(h.deps);
+    assertEquals(h.writes, [['delivery', 'a', 'token-a', false]]);
+    assert(!h.delivered.has('a'));
+    assertEquals(h.errors, []);
+    assert(h.logs.some((line) => line.includes('lease taken over before it was settled')));
+});
+
+Deno.test('a delivery it cannot record is logged, and the alert is still settled sent', async () => {
+    const h = harness(ON, [[row('a', 'demo_visit')]]);
+    h.faults.deliveryRecord = true;
+    const summary = await drainAdminAlerts(h.deps);
+    assertEquals(h.errors, ['admin_alerts_delivery_record_failed']);
+    assertEquals(h.settled, [{ rowId: 'a', delivery: { outcome: 'sent' }, retryAfterMs: 0 }]);
+    assertEquals(summary, { claimed: 1, sent: 1, suppressed: 0, dropped: 0, retried: 0 });
+    assert(!h.delivered.has('a'));
 });
 
 Deno.test('drain with the flag OFF or no recipient sends nothing and drops queued rows', async () => {
