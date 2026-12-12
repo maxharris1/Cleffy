@@ -60,7 +60,8 @@ values
     ('e0000000-0000-4000-8000-00000000000e', 'demo_visit', 'proof:e', now(), 'c0000000-0000-4000-8000-00000000000e', now() + interval '2 minutes', 1),
     ('f0000000-0000-4000-8000-00000000000f', 'demo_visit', 'proof:f', now(), 'c0000000-0000-4000-8000-00000000000f', now() + interval '2 minutes', 1),
     ('10000000-0000-4000-8000-000000000001', 'demo_visit', 'proof:g', now(), 'c0000000-0000-4000-8000-000000000001', now() + interval '2 minutes', 1),
-    ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1);
+    ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1),
+    ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -168,14 +169,18 @@ select pg_temp.chk('15 the refusal RPC is SECURITY DEFINER with search_path pinn
     from pg_proc p
     where p.oid = 'public.record_admin_activity_alert_refusal(uuid, uuid)'::regprocedure$q$);
 
-select pg_temp.chk('16 a reserved row with no refusal recorded past its hour is sent uncharged and never capped', array[
+select pg_temp.chk('16 an unconfirmed reserved row past its hour takes one uncapped charge, so the next row is capped', array[
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 5, 5)$s$,
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.reserve('20000000-0000-4000-8000-000000000002', 'c0000000-0000-4000-8000-000000000002', 1, 5)$s$,
-    $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$], $q$
-    select $1 = array['proof:alert-hour', 'reserved', 'proof:alert-hour', 'reserved', 'already_reserved']
-       and pg_temp.used('proof:alert-hour') = 1$q$);
+    $s$select pg_temp.reserve('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 1, 5)$s$,
+    $s$select pg_temp.reserve('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', 2, 5)$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', 1, 5)$s$], $q$
+    select $1 = array['proof:alert-hour', 'reserved', 'proof:alert-hour', 'reserved', 'already_reserved',
+                      'hour_full', '2', 'proof:alert-hour', 'reserved']$q$);
 
 select pg_temp.chk('17 a refusal recorded on its own, with no retry settle, is charged again and capped past its hour', array[
     $s$select public.record_admin_activity_alert_refusal('10000000-0000-4000-8000-000000000001', gen_random_uuid())::text$s$,
