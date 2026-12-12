@@ -36,48 +36,138 @@ end $f$;
 
 grant execute on all functions in schema pg_temp to service_role;
 
--- GoTrue's own login fires both auth.users triggers. postgres cannot SET ROLE
--- supabase_auth_admin on the local image, so this goes over dblink as in
--- tests/sql/age_gate_admin_backstop.sql. That session cannot see this file's
--- uncommitted config or a guest_email_verifications proof, so it queues
--- nothing and switches guard_guest_email off inside its own rolled-back
--- transaction. That takes a table lock, so this runs before anything here,
--- even parsing an INSERT into auth.users, locks the table.
 \if :{?peer_password}
 \else
 \set peer_password postgres
 \endif
 create extension if not exists dblink with schema extensions;
-select set_config('aa.peer_password', :'peer_password', true);
-select extensions.dblink_connect('gotrue', format('host=%s port=%s dbname=%s user=supabase_auth_admin password=%s',
+select extensions.dblink_connect(conn, format('host=%s port=%s dbname=%s user=%s password=%s',
     coalesce(nullif(host(inet_server_addr()), '127.0.0.1'), 'supabase_db_cleffy'),
-    coalesce(inet_server_port(), 5432),
-    current_database(),
-    current_setting('aa.peer_password')));
-select extensions.dblink_exec('gotrue', 'begin');
-select extensions.dblink_exec('gotrue', 'set local lock_timeout = ''30s''');
+    coalesce(inet_server_port(), 5432), current_database(), login, :'peer_password'))
+from (values ('gotrue', 'supabase_auth_admin'), ('admin', 'postgres')) as peers(conn, login);
 
-select pg_temp.chk('05a supabase_auth_admin login: a teacher sign-up succeeds', $q$
-    select extensions.dblink_exec('gotrue', $i$
-        insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
-        values ('ad000000-0000-4000-8000-000000000121', 'authenticated', 'authenticated', 'gotrue-teacher@example.invalid',
-                '{"user_type":"teacher"}', '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', false)
-    $i$) = 'INSERT 0 1'$q$);
+create function pg_temp.check_teacher_alert(p_name text, p_fixture int, p_guest boolean, p_expected int)
+returns void language sql as $f$
+    insert into t_results
+    select p_name, is_guest is not distinct from p_guest and alerts = p_expected,
+           format('anonymous=%s, alerts=%s', is_guest, alerts)
+    from extensions.dblink('admin', format($q$
+        select bool_and(u.is_anonymous), count(a.id)
+        from fixtures f
+        left join auth.users u on u.id = f.id
+        left join public.admin_activity_alerts a on a.source_key = 'new_teacher:' || f.id
+        where f.n = %s
+    $q$, p_fixture)) as result(is_guest boolean, alerts bigint)
+$f$;
 
-select extensions.dblink_exec('gotrue', $i$
-    insert into auth.users (id, aud, role, email, raw_user_meta_data, is_anonymous)
-    values ('ad000000-0000-4000-8000-000000000122', 'authenticated', 'authenticated', null,
-            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', true)
-$i$);
-select extensions.dblink_exec('gotrue', 'alter table auth.users disable trigger guard_guest_email');
-select pg_temp.chk('05b supabase_auth_admin login: a guest upgrade succeeds', $q$
-    select extensions.dblink_exec('gotrue', $i$
-        update auth.users set email = 'gotrue-guest@example.invalid', is_anonymous = false
-        where id = 'ad000000-0000-4000-8000-000000000122'
-    $i$) = 'UPDATE 1'$q$);
+do $proof$
+begin
+    perform extensions.dblink_exec('admin', $setup$
+        set lock_timeout = '30s';
+        create temp table fixtures as
+            select n, ('ad000000-0000-4000-8000-000000000' || n)::uuid as id
+            from generate_series(121, 126) as n;
+        create temp view fixtures_absent as
+            select not exists (select from auth.users where id in (select id from fixtures))
+               and not exists (select from public.guest_email_verifications where user_id in (select id from fixtures))
+               and not exists (select from public.admin_activity_alerts where source_key in (select 'new_teacher:' || id from fixtures)) as ok;
+        do $$ begin
+            if not (select ok from fixtures_absent) then
+                raise exception 'admin alert fixture already exists';
+            end if;
+        end $$;
+        create temp table saved_config as table public.admin_alert_config;
+        delete from public.admin_alert_config;
+        insert into public.admin_alert_config (enabled, recipient_email, excluded_user_ids, excluded_emails)
+        values (true, 'ops@example.invalid', array['ad000000-0000-4000-8000-000000000124']::uuid[],
+                array['EXCLUDED@example.invalid', 'EXCLUDED-GUEST@example.invalid']);
+    $setup$);
 
-select extensions.dblink_exec('gotrue', 'rollback');
+    begin
+        perform extensions.dblink_exec('gotrue', $signups$
+            set lock_timeout = '30s';
+            do $$
+            declare
+                gate jsonb := '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}';
+            begin
+                perform set_config('role', 'supabase_auth_admin', true);
+                insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
+                select ('ad000000-0000-4000-8000-000000000' || n)::uuid, 'authenticated', 'authenticated',
+                       email, metadata::jsonb, gate, guest
+                from (values
+                    (121, 'gotrue-teacher@example.invalid', '{"user_type":"teacher"}', false),
+                    (122, null, '{}', true),
+                    (123, 'gotrue-student@example.invalid', '{"user_type":"student"}', false),
+                    (124, 'excluded-id@example.invalid', '{"user_type":"teacher"}', false),
+                    (125, 'Excluded@Example.Invalid', '{"user_type":"teacher"}', false),
+                    (126, null, '{}', true)
+                ) as accounts(n, email, metadata, guest);
+            end $$;
+        $signups$);
+        perform pg_temp.check_teacher_alert('05a teacher sign-up queues one alert', 121, false, 1);
+        perform pg_temp.check_teacher_alert('05b anonymous guest queues nothing', 122, true, 0);
+        perform pg_temp.check_teacher_alert('05c roster student queues nothing', 123, false, 0);
+        perform pg_temp.check_teacher_alert('05d excluded_user_ids account queues nothing', 124, false, 0);
+        perform pg_temp.check_teacher_alert('05e excluded_emails ignores case', 125, false, 0);
+        perform pg_temp.check_teacher_alert('05f guest before excluded upgrade queues nothing', 126, true, 0);
+
+        perform extensions.dblink_exec('admin', $verify$
+            insert into public.guest_email_verifications (user_id, email, verified_email, code_hash, expires_at, verified_at)
+            select id, email, email, 'h', now() + interval '15 minutes', clock_timestamp()
+            from fixtures join (values (121, 'gotrue-teacher@example.invalid'),
+                                       (122, 'gotrue-guest@example.invalid'),
+                                       (126, 'excluded-guest@example.invalid')) as verified(n, email) using (n)
+        $verify$);
+        perform extensions.dblink_exec('gotrue', $upgrade$
+            do $$ begin
+                perform set_config('role', 'supabase_auth_admin', true);
+                update auth.users set email = 'gotrue-guest@example.invalid', is_anonymous = false
+                where id = 'ad000000-0000-4000-8000-000000000122';
+                update auth.users set email = 'excluded-guest@example.invalid', is_anonymous = false
+                where id = 'ad000000-0000-4000-8000-000000000126';
+                update auth.users set is_anonymous = false, updated_at = now()
+                where id = 'ad000000-0000-4000-8000-000000000121';
+                update auth.users set is_anonymous = false, last_sign_in_at = now()
+                where id = 'ad000000-0000-4000-8000-000000000121';
+            end $$;
+        $upgrade$);
+        perform pg_temp.check_teacher_alert('06a guest upgrade queues one alert', 122, false, 1);
+        perform pg_temp.check_teacher_alert('06b excluded guest upgrade queues nothing', 126, false, 0);
+        perform pg_temp.check_teacher_alert('06c repeated updates keep one teacher alert', 121, false, 1);
+
+        perform extensions.dblink_exec('gotrue', $repeat$
+            do $$ begin
+                perform set_config('role', 'supabase_auth_admin', true);
+                update auth.users set is_anonymous = true, email = null
+                where id = 'ad000000-0000-4000-8000-000000000121';
+                update auth.users set is_anonymous = false, email = 'gotrue-teacher@example.invalid'
+                where id = 'ad000000-0000-4000-8000-000000000121' and is_anonymous;
+                if not found then
+                    raise exception 'already alerted teacher did not upgrade from a guest';
+                end if;
+            end $$;
+        $repeat$);
+        perform pg_temp.check_teacher_alert('06d upgrading an already alerted teacher keeps one alert', 121, false, 1);
+    exception when others then
+        insert into t_results values ('06 supabase_auth_admin writes', false, sqlstate || ' ' || sqlerrm);
+    end;
+
+    perform extensions.dblink_exec('admin', $cleanup$
+        delete from public.admin_activity_alerts where source_key in (select 'new_teacher:' || id from fixtures);
+        delete from auth.users where id in (select id from fixtures);
+        delete from public.admin_alert_config;
+        insert into public.admin_alert_config table saved_config;
+    $cleanup$);
+end $proof$;
+
+select pg_temp.chk('07 committed users, verifications and alerts removed; original config restored', $q$
+    select ok from extensions.dblink('admin', $check$
+        select ok and (select to_jsonb(c) from public.admin_alert_config c)
+                      is not distinct from (select to_jsonb(c) from saved_config c)
+        from fixtures_absent
+    $check$) as result(ok boolean)$q$);
 select extensions.dblink_disconnect('gotrue');
+select extensions.dblink_disconnect('admin');
 
 create function pg_temp.signup_teacher(p_id uuid, p_email text) returns void language sql as $f$
     insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
