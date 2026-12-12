@@ -98,7 +98,7 @@ export const PRIVACY_POLICY: LegalDocument = {
                 list(
                     'We collect what we need to run Cleffy: your account, the scores you upload, the markings you and your collaborators make, and — if you subscribe — your billing status.',
                     'Your scores and markings are visible only to you and the people you share them with.',
-                    'We do not sell or share your personal information for advertising, show advertising, or use third-party analytics or advertising trackers.',
+                    'We do not sell or share your personal information for advertising, show advertising, or use advertising trackers. Cleffy counts anonymous page views with Vercel Web Analytics, using no cookies.',
                     'Card payments are handled by Stripe; your card details never reach our servers.',
                     'You can delete your account, and everything it owns, yourself from the Account page.',
                 ),
