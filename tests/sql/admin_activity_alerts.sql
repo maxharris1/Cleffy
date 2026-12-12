@@ -1,3 +1,7 @@
+-- Local Supabase only. GoTrue's dblink session needs committed fixtures
+-- and faults, including a temporarily renamed admin_alert_config.enabled.
+-- PostgreSQL 17 doesn't forward dblink warnings to psql, so 84 repeats
+-- the six auth writes in this transaction for the stderr warning count.
 \set ON_ERROR_STOP on
 \o /dev/null
 begin;
@@ -166,6 +170,120 @@ select pg_temp.chk('07 committed users, verifications and alerts removed; origin
                       is not distinct from (select to_jsonb(c) from saved_config c)
         from fixtures_absent
     $check$) as result(ok boolean)$q$);
+
+create temp table t_auth_faults as
+select ('ad000000-0000-4000-8000-000000000' || signup_n)::uuid as signup_id,
+       ('ad000000-0000-4000-8000-000000000' || upgrade_n)::uuid as upgrade_id,
+       fault, signup_case, upgrade_case, expected_status, inject, undo
+from (values
+    (131, 134, 'outbox failure', 'a', 'b', null, $inject$
+        create function public.t_fail_auth_outbox() returns trigger language plpgsql as $$
+        begin raise exception 'injected outbox failure'; end $$;
+        create trigger t_fail_auth_outbox before insert on public.admin_activity_alerts
+            for each row execute function public.t_fail_auth_outbox();
+    $inject$, $undo$
+        drop trigger t_fail_auth_outbox on public.admin_activity_alerts;
+        drop function public.t_fail_auth_outbox();
+    $undo$),
+    (132, 135, 'poke failure', 'c', 'd', 'pending', $inject$
+        create or replace function public.poke_admin_alerts_worker() returns void
+        language plpgsql security definer set search_path = '' as $$
+        begin raise exception 'injected poke failure'; end $$;
+    $inject$, pg_get_functiondef('public.poke_admin_alerts_worker()'::regprocedure)),
+    (133, 136, 'broken config', 'e', 'f', null,
+        'alter table public.admin_alert_config rename column enabled to enabled_broken',
+        'alter table public.admin_alert_config rename column enabled_broken to enabled')
+) as faults(signup_n, upgrade_n, fault, signup_case, upgrade_case, expected_status, inject, undo);
+
+create temp view t_auth_cases as
+    select signup_id as id, signup_case || ' ' || fault || ' on sign-up' as label, expected_status from t_auth_faults
+    union all
+    select upgrade_id, upgrade_case || ' ' || fault || ' on upgrade', expected_status from t_auth_faults;
+
+do $proof$
+declare
+    f t_auth_faults;
+    undo_fault text;
+begin
+    perform extensions.dblink_exec('admin', $setup$
+        truncate fixtures;
+        insert into fixtures
+            select n, ('ad000000-0000-4000-8000-000000000' || n)::uuid
+            from generate_series(131, 136) as n;
+        do $$ begin
+            if not (select ok from fixtures_absent) then
+                raise exception 'admin alert fixture already exists';
+            end if;
+        end $$;
+        delete from public.admin_alert_config;
+        insert into public.admin_alert_config (enabled, recipient_email) values (true, 'ops@example.invalid');
+    $setup$);
+
+    begin
+        perform extensions.dblink_exec('gotrue', $guests$
+            set local role supabase_auth_admin;
+            insert into auth.users (id, aud, role, raw_app_meta_data, raw_user_meta_data, is_anonymous)
+            select ('ad000000-0000-4000-8000-000000000' || n)::uuid, 'authenticated', 'authenticated', '{}',
+                   '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', true
+            from generate_series(134, 136) as n;
+        $guests$);
+        perform extensions.dblink_exec('admin', $verify$
+            insert into public.guest_email_verifications (user_id, email, verified_email, code_hash, expires_at, verified_at)
+            select id, id || '@example.invalid', id || '@example.invalid', 'h', now() + interval '15 minutes', clock_timestamp()
+            from fixtures where n >= 134;
+        $verify$);
+        for f in select * from t_auth_faults order by signup_id loop
+            perform extensions.dblink_exec('admin', f.inject);
+            undo_fault := f.undo;
+            perform extensions.dblink_exec('gotrue', format($writes$
+                set local role supabase_auth_admin;
+                insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
+                values (%1$L, 'authenticated', 'authenticated', %1$L || '@example.invalid', '{"user_type":"teacher"}',
+                        '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', false);
+                update auth.users set email = id || '@example.invalid', is_anonymous = false
+                where id = %2$L and is_anonymous;
+            $writes$, f.signup_id, f.upgrade_id));
+            perform extensions.dblink_exec('admin', undo_fault);
+            undo_fault := null;
+        end loop;
+
+        insert into t_results
+        select '08' || c.label, u.is_guest is false and u.status is not distinct from c.expected_status,
+               format('anonymous=%s, alert=%s', u.is_guest, coalesce(u.status, 'absent'))
+        from t_auth_cases c
+        left join extensions.dblink('admin', $check$
+            select u.id, u.is_anonymous, a.status
+            from fixtures f join auth.users u using (id)
+            left join public.admin_activity_alerts a on a.source_key = 'new_teacher:' || u.id
+        $check$) as u(id uuid, is_guest boolean, status text) using (id);
+    exception when others then
+        insert into t_results values ('08 supabase_auth_admin writes', false, sqlstate || ' ' || sqlerrm);
+    end;
+
+    if undo_fault is not null then
+        perform extensions.dblink_exec('admin', undo_fault);
+    end if;
+    perform extensions.dblink_exec('admin', $cleanup$
+        delete from public.admin_activity_alerts where source_key in (select 'new_teacher:' || id from fixtures);
+        delete from auth.users where id in (select id from fixtures);
+        delete from public.admin_alert_config;
+        insert into public.admin_alert_config table saved_config;
+    $cleanup$);
+end $proof$;
+
+select pg_temp.chk('08g committed fixtures removed, config and poke restored, fault trigger gone', $q$
+    select ok and poke = (select undo from t_auth_faults where fault = 'poke failure')
+    from extensions.dblink('admin', $check$
+        select ok and (select to_jsonb(c) from public.admin_alert_config c)
+                      is not distinct from (select to_jsonb(c) from saved_config c)
+               and exists (select from pg_attribute where attrelid = 'public.admin_alert_config'::regclass
+                           and attname = 'enabled' and not attisdropped)
+               and not exists (select from pg_trigger where tgrelid = 'public.admin_activity_alerts'::regclass
+                               and tgname = 't_fail_auth_outbox')
+               and to_regprocedure('public.t_fail_auth_outbox()') is null,
+               pg_get_functiondef('public.poke_admin_alerts_worker()'::regprocedure)
+        from fixtures_absent
+    $check$) as result(ok boolean, poke text)$q$);
 select extensions.dblink_disconnect('gotrue');
 select extensions.dblink_disconnect('admin');
 
@@ -799,6 +917,29 @@ select pg_temp.chk('83 config restored: a fresh demo_visit queues one pending ro
     from public.admin_activity_alerts
     where source_key = 'demo_visit:' || (select id from t_ev where label = 'restored_config')
       and status = 'pending'$q$);
+
+truncate t_pokes;
+update t_auth_faults set undo = pg_get_functiondef('public.poke_admin_alerts_worker()'::regprocedure)
+where fault = 'poke failure';
+do $proof$
+declare
+    f t_auth_faults;
+begin
+    for f in select * from t_auth_faults order by signup_id loop
+        execute f.inject;
+        perform pg_temp.signup_teacher(f.signup_id, f.signup_id || '@example.invalid');
+        perform pg_temp.upgrade_guest_in_gotrue_order(f.upgrade_id, f.upgrade_id || '@example.invalid');
+        execute f.undo;
+    end loop;
+end $proof$;
+
+insert into t_results
+select '84' || c.label, u.is_anonymous is false and a.status is not distinct from c.expected_status
+       and not exists (select from t_pokes),
+       format('anonymous=%s, alert=%s', u.is_anonymous, coalesce(a.status, 'absent'))
+from t_auth_cases c
+left join auth.users u on u.id = c.id
+left join public.admin_activity_alerts a on a.source_key = 'new_teacher:' || c.id;
 
 \o
 select name, ok, coalesce(detail, '') from t_results order by name;
