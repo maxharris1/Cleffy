@@ -188,6 +188,26 @@ select pg_temp.chk('17 a refusal recorded on its own, with no retry settle, is c
        and (select o.status = 'pending' and o.claim_token is not null and not o.budget_unsent
             from public.admin_activity_alerts o where o.source_key = 'proof:g')$q$);
 
+select pg_temp.chk('18 the delivery RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
+    select p.prosecdef and p.proconfig @> array['search_path=""']
+       and has_function_privilege('service_role', p.oid, 'execute')
+       and not has_function_privilege('anon', p.oid, 'execute')
+       and not has_function_privilege('authenticated', p.oid, 'execute')
+    from pg_proc p
+    where p.oid = 'public.record_admin_activity_alert_delivery(uuid, uuid)'::regprocedure$q$);
+
+select pg_temp.chk('19 only the lease holder of a pending, reserved row records delivery', array[
+    $s$select public.record_admin_activity_alert_delivery(id, gen_random_uuid()) from public.admin_activity_alerts where source_key = 'proof:g'$s$,
+    $s$select budget_delivered from public.admin_activity_alerts where source_key = 'proof:g'$s$,
+    $s$select public.record_admin_activity_alert_delivery(id, claim_token) from public.admin_activity_alerts where source_key = 'proof:b'$s$,
+    $s$select public.record_admin_activity_alert_delivery(id, claim_token) from public.admin_activity_alerts where source_key = 'proof:g'$s$,
+    $s$select budget_delivered from public.admin_activity_alerts where source_key = 'proof:g'$s$,
+    $s$select public.settle_admin_activity_alert(id, claim_token, 'sent') from public.admin_activity_alerts where source_key = 'proof:g'$s$,
+    $s$select public.record_admin_activity_alert_delivery('10000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001')$s$], $q$
+    select $1 = array['false', 'false', 'false', 'true', 'true', 'true', 'false']
+       and (select status = 'sent' and budget_delivered from public.admin_activity_alerts where source_key = 'proof:g')
+       and not (select budget_delivered from public.admin_activity_alerts where source_key = 'proof:b')$q$);
+
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
 rollback;
