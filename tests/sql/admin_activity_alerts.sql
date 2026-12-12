@@ -34,12 +34,6 @@ begin
     perform set_config('role', 'service_role', true);
 end $f$;
 
-create function pg_temp.signup_teacher(p_id uuid, p_email text) returns void language sql as $f$
-    insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
-    values (p_id, 'authenticated', 'authenticated', p_email, '{"user_type":"teacher"}',
-            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', false)
-$f$;
-
 grant execute on all functions in schema pg_temp to service_role;
 
 -- GoTrue's own login fires both auth.users triggers. postgres cannot SET ROLE
@@ -47,8 +41,8 @@ grant execute on all functions in schema pg_temp to service_role;
 -- tests/sql/age_gate_admin_backstop.sql. That session cannot see this file's
 -- uncommitted config or a guest_email_verifications proof, so it queues
 -- nothing and switches guard_guest_email off inside its own rolled-back
--- transaction. The table lock that takes is why this runs before this file
--- writes auth.users.
+-- transaction. That takes a table lock, so this runs before anything here,
+-- even parsing an INSERT into auth.users, locks the table.
 \if :{?peer_password}
 \else
 \set peer_password postgres
@@ -61,6 +55,7 @@ select extensions.dblink_connect('gotrue', format('host=%s port=%s dbname=%s use
     current_database(),
     current_setting('aa.peer_password')));
 select extensions.dblink_exec('gotrue', 'begin');
+select extensions.dblink_exec('gotrue', 'set local lock_timeout = ''30s''');
 
 select pg_temp.chk('05a supabase_auth_admin login: a teacher sign-up succeeds', $q$
     select extensions.dblink_exec('gotrue', $i$
@@ -83,6 +78,12 @@ select pg_temp.chk('05b supabase_auth_admin login: a guest upgrade succeeds', $q
 
 select extensions.dblink_exec('gotrue', 'rollback');
 select extensions.dblink_disconnect('gotrue');
+
+create function pg_temp.signup_teacher(p_id uuid, p_email text) returns void language sql as $f$
+    insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
+    values (p_id, 'authenticated', 'authenticated', p_email, '{"user_type":"teacher"}',
+            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', false)
+$f$;
 
 delete from public.admin_activity_alerts;
 delete from vault.secrets where name in ('admin_alerts_url', 'admin_alerts_secret');
