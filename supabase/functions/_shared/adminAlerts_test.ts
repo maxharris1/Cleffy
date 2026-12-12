@@ -1032,3 +1032,41 @@ Deno.test('a refusal it cannot record is logged, and the retry settle still reco
     assertEquals(await drainAdminAlerts(h.deps), { claimed: 2, sent: 1, suppressed: 1, dropped: 0, retried: 0 });
     assertEquals(h.counts.get(ADMIN_ALERT_BUDGET_KEYS.hour), 1);
 });
+
+Deno.test(
+    'disabling drops only claimed rows: a row waiting out a retry sends if re-enabled before it is due',
+    async () => {
+        const h = harness(ON, []);
+        const outbox = statefulOutbox(h);
+        outbox.add('r1');
+        h.faults.outage = true;
+        assertEquals((await drainAdminAlerts(h.deps)).retried, 1);
+        h.faults.outage = false;
+
+        h.deps.config = OFF;
+        assertEquals((await drainAdminAlerts(h.deps)).claimed, 0);
+        assertEquals(outbox.rows.get('r1')!.status, 'pending');
+
+        h.clock.now += 5 * 60_000;
+        h.deps.config = ON;
+        assertEquals((await drainAdminAlerts(h.deps)).sent, 1);
+    },
+);
+
+Deno.test('a disabled drain that runs once a retry is due drops it, so re-enabling sends nothing', async () => {
+    const h = harness(ON, []);
+    const outbox = statefulOutbox(h);
+    outbox.add('r1');
+    h.faults.outage = true;
+    await drainAdminAlerts(h.deps);
+    h.faults.outage = false;
+
+    h.deps.config = OFF;
+    h.clock.now += 5 * 60_000;
+    assertEquals(await drainAdminAlerts(h.deps), { claimed: 1, sent: 0, suppressed: 0, dropped: 1, retried: 0 });
+    assertEquals(outbox.rows.get('r1')!.status, 'dropped');
+
+    h.deps.config = ON;
+    assertEquals((await drainAdminAlerts(h.deps)).claimed, 0);
+    assertEquals(h.sent.length, 0);
+});
