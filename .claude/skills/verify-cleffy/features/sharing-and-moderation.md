@@ -51,4 +51,6 @@ Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the target
 
 ## Gotchas
 
+`qa-new` holds 3 cloud scores. If this journey’s upload is refused with **You have reached your 3 free cloud scores**, open one of those scores and continue from **Share**.
+
 Email invites, `/s` and `/invite` on a build with Share v2 on need a human check. The lane’s `/invite` check is the unavailable page, not a real invite. `/admin/reports` needs a human check because no seeded account is an admin. Moderator actions through `content-moderation` need a human check, because no seeded account is a moderator. The public report form is `content-report` coverage. Moderation mail needs a human check.

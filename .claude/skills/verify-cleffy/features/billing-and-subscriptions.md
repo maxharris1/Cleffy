@@ -49,4 +49,4 @@ Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the menu, 
 
 ## Gotchas
 
-Stripe checkout, the Stripe portal, cancellation through Stripe, webhook events and billing mail need a human check. The seeded plan badges, the pricing list and the cancel page are what the lane can check. Do not click **Email me a cancel link** on a lane run. That click asks the app to send mail.
+Stripe checkout, the Stripe portal, cancellation through Stripe, webhook events and billing mail need a human check. The seeded plan badges, the pricing list and the cancel page are what the lane can check. Do not click **Email me a cancel link** on a lane run. That click asks the app to send mail. The button stays disabled, and so not fully opaque, until an email is typed. Settle the heading **Cancel your subscription**, not the button.
