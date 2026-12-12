@@ -231,8 +231,9 @@ select pg_temp.chk('20 a row whose delivery is recorded is never charged again, 
                       'already_reserved', 'reserved', 'already_reserved']
        and pg_temp.used('proof:alert-hour') = 1
        and pg_temp.used('proof:alert-day') = 2
-       and (select o.budget_delivered and o.budget_hour_until < clock_timestamp()
-            from public.admin_activity_alerts o where o.source_key = 'proof:k')$q$);
+       and (select k.budget_delivered and k.budget_hour_until < b.reset_at and l.budget_hour_until = b.reset_at
+            from public.admin_activity_alerts k, public.admin_activity_alerts l, public.edge_rate_buckets b
+            where k.source_key = 'proof:k' and l.source_key = 'proof:l' and b.key = 'proof:alert-hour')$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
