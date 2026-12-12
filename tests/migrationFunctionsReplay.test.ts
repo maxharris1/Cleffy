@@ -50,10 +50,10 @@ const signature = (args: string, named: boolean): string =>
         .join(',');
 
 const functionStatements = (sql: string, pattern: RegExp, named: boolean) =>
-    [...sql.matchAll(pattern)].map((match) => ({
-        at: match.index,
-        name: match[1].toLowerCase(),
-        signature: signature(argList(sql, match.index + match[0].length - 1), named),
+    [...sql.matchAll(pattern)].map(({ 0: whole, 1: fn, index }) => ({
+        at: index,
+        name: (fn ?? '').toLowerCase(),
+        signature: signature(argList(sql, index + whole.length - 1), named),
     }));
 
 describe('functions in replayed migrations', () => {
