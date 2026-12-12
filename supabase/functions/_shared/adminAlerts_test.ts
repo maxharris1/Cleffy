@@ -80,7 +80,8 @@ const row = (id: string, eventType: AdminAlertRow['eventType'], attempts = 1): A
 /**
  * reserve_admin_activity_alert as the SQL runs it: fixed hour/day windows on a clock, and the
  * reservation recorded on the alert row in the same transaction. `recordUnsent` is what a 'refused'
- * settle_admin_activity_alert and record_admin_activity_alert_refusal write to the row.
+ * settle_admin_activity_alert and record_admin_activity_alert_refusal write to the row. A delivered
+ * row is never charged again; an unconfirmed one skips both caps and is charged once per new window.
  */
 const fakeLimiterRpc = (clock: { now: number }) => {
     const buckets = new Map<string, { count: number; resetAt: number }>();
@@ -102,15 +103,16 @@ const fakeLimiterRpc = (clock: { now: number }) => {
     const reserve = (args: Record<string, string & number>): string => {
         if (leaseLost(args)) return 'lease_lost';
         const held = reserved.get(args.p_id);
-        if (held && !held.unsent) return 'already_reserved';
-        if (args.p_hour_limit < 1) return 'hour_full';
-        if (args.p_day_limit < 1) return 'day_full';
+        if (held && delivered.has(args.p_id)) return 'already_reserved';
+        const unconfirmed = held !== undefined && !held.unsent;
+        if (!unconfirmed && args.p_hour_limit < 1) return 'hour_full';
+        if (!unconfirmed && args.p_day_limit < 1) return 'day_full';
         const counted = (key: string, until: number | undefined): boolean =>
             held !== undefined && buckets.get(key)!.resetAt > clock.now && buckets.get(key)!.resetAt === until;
         const chargeHour = !counted(args.p_hour_key, held?.hourUntil);
         const chargeDay = !counted(args.p_day_key, held?.dayUntil);
-        if (chargeHour && used(args.p_hour_key) >= args.p_hour_limit) return 'hour_full';
-        if (chargeDay && used(args.p_day_key) >= args.p_day_limit) return 'day_full';
+        if (!unconfirmed && chargeHour && used(args.p_hour_key) >= args.p_hour_limit) return 'hour_full';
+        if (!unconfirmed && chargeDay && used(args.p_day_key) >= args.p_day_limit) return 'day_full';
         const charge = (key: string, windowMs: number): number => {
             const bucket = buckets.get(key);
             const next =
@@ -125,7 +127,7 @@ const fakeLimiterRpc = (clock: { now: number }) => {
             dayUntil: chargeDay ? charge(args.p_day_key, args.p_day_window_ms) : held!.dayUntil,
             unsent: false,
         });
-        return 'reserved';
+        return unconfirmed ? 'already_reserved' : 'reserved';
     };
     const recordUnsent = (id: string): void => {
         const held = reserved.get(id);
