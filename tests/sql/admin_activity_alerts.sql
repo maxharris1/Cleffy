@@ -297,6 +297,92 @@ select pg_temp.chk('63 enabled config with recipient: signed-out demo_visit queu
         from public.admin_activity_alerts a
     ) and (select count(*) = 1 from t_pokes)$q$);
 
+insert into auth.users (id, aud, role, email, raw_app_meta_data, is_anonymous)
+values ('ad000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'alerts-student@example.invalid', '{"user_type":"student"}', false),
+       ('ad000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', null, '{}', true),
+       ('ad000000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'alerts-excl-id@example.invalid', '{"user_type":"teacher"}', false),
+       ('ad000000-0000-4000-8000-000000000004', 'authenticated', 'authenticated', 'Alerts-Excluded@Example.Invalid', '{"user_type":"teacher"}', false),
+       ('ad000000-0000-4000-8000-000000000005', 'authenticated', 'authenticated', 'alerts-teacher@example.invalid', '{"user_type":"teacher"}', false);
+
+update public.admin_alert_config
+set excluded_user_ids = array['ad000000-0000-4000-8000-000000000003']::uuid[],
+    excluded_emails = array['ALERTS-EXCLUDED@example.INVALID'];
+
+create temp table t_ev (label text primary key, id bigint not null);
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000001')
+    returning id
+)
+insert into t_ev select 'student', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000002')
+    returning id
+)
+insert into t_ev select 'guest', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000003')
+    returning id
+)
+insert into t_ev select 'excl_id', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000004')
+    returning id
+)
+insert into t_ev select 'excl_email', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000005')
+    returning id
+)
+insert into t_ev select 'teacher', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key)
+    values ('page_view', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'page_view', id from ins;
+
+select pg_temp.chk('64 signed-in student demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'student')
+    )$q$);
+
+select pg_temp.chk('65 anonymous guest demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'guest')
+    )$q$);
+
+select pg_temp.chk('66 user in excluded_user_ids: demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'excl_id')
+    )$q$);
+
+select pg_temp.chk('67 email matching excluded_emails in another case: demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'excl_email')
+    )$q$);
+
+select pg_temp.chk('68 signed-in non-excluded teacher demo_visit queues exactly one pending row keyed by its id', $q$
+    select count(*) = 1
+       and bool_and(event_type = 'demo_visit' and status = 'pending')
+    from public.admin_activity_alerts
+    where source_key = 'demo_visit:' || (select id from t_ev where label = 'teacher')$q$);
+
+select pg_temp.chk('69 page_view queues nothing; only the signed-out and teacher demo_visits queued, with one poke each', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key like '%:' || (select id from t_ev where label = 'page_view')
+    ) and (select count(*) = 2 from public.admin_activity_alerts)
+      and (select count(*) = 2 from t_pokes)$q$);
+
 select pg_temp.chk('70 both new functions are SECURITY DEFINER with search_path pinned empty', $q$
     select count(*) = 2
        and bool_and(p.prosecdef and p.proconfig @> array['search_path=""'])
