@@ -48,7 +48,7 @@ describe('verify-cleffy feature map', () => {
     it('maps every current code area to a journey, a smoke check, and a typed QA entry', () => {
         expect(rows.map(({ area }) => area).sort()).toEqual(areasOnDisk);
         expect(ALL_CONTRACT_AREAS).toEqual(areasOnDisk);
-        expect(areasOnDisk).toHaveLength(54);
+        expect(areasOnDisk).toHaveLength(55);
         expect(rows.filter(({ journey, smokeCheck }) => !journey || !smokeCheck)).toEqual([]);
 
         const links = journeyLinks();
