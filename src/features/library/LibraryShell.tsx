@@ -528,7 +528,9 @@ const LibraryFrame = ({
                             prefetchedDownload,
                         });
                         perfMark('imslp-navigate');
-                        navigate(`/doc/${result.document.id}`);
+                        navigate(`/doc/${result.document.id}`, {
+                            state: { expectedStoragePath: result.document.storage_path },
+                        });
                     }
                 } else {
                     // The sweep becomes a full bar for the same finishing beat.

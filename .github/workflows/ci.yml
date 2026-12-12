@@ -523,6 +523,8 @@ jobs:
               run: >-
                   deno test --config supabase/functions/deno.json --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY
                   supabase/functions/imslp-work/index_test.ts
+            - name: imslp-work editions cache Deno tests
+              run: deno test --config supabase/functions/deno.json supabase/functions/imslp-work/work_cache_test.ts
             - name: imslp-download Server-Timing Deno tests
               run: deno test --config supabase/functions/deno.json supabase/functions/imslp-download/timing_test.ts
             - name: Share v2 Edge Function Deno tests

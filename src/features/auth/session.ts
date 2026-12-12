@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 
 import type { Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
 import { isAuthSessionKey, localStorageKeys } from '@/features/auth/authStorage';
-import { clearAllHotCaches, clearHotCaches } from '@/features/library/libraryHotCache';
+import { clearAllHotCaches, clearOtherHotCaches } from '@/features/library/libraryHotCache';
 import { readAttribution } from '@/lib/attribution';
 import { perfMark } from '@/lib/perf';
 import { anonymousName } from '@/features/share/anonymousAnimals';
@@ -70,7 +70,6 @@ export const readStoredSessionSync = (nowMs: number = Date.now()): Session | nul
         if (!storage) {
             return null;
         }
-        let sawExpired = false;
         for (const key of localStorageKeys()) {
             if (!isAuthSessionKey(key)) {
                 continue;
@@ -101,11 +100,11 @@ export const readStoredSessionSync = (nowMs: number = Date.now()): Session | nul
                 ) {
                     return candidate as Session;
                 }
-                sawExpired = true;
+                // Treat expired access token as signed out for Frame-1 paint
+                // without prematurely wiping hot caches — GoTrue's async
+                // getSession() will either refresh the session or trigger
+                // rememberSession(null) -> clearAllHotCaches() on failure.
             }
-        }
-        if (sawExpired) {
-            clearAllHotCaches();
         }
     } catch {
         // Private browsing or malformed JSON — fall back to async getSession().
@@ -127,12 +126,13 @@ export const __resetKnownSessionForTests = (): void => {
 };
 
 const rememberSession = (session: Session | null): void => {
-    const previousUserId = knownSession?.user.id ?? null;
     knownSession = session;
     if (session) {
-        if (previousUserId && previousUserId !== session.user.id) {
-            clearHotCaches(previousUserId);
-        }
+        // Reconcile any retained hot caches from another account (including
+        // cold start where an expired stored session for A returned null on
+        // Frame 1 and GoTrue resolved to B), while preserving this account's
+        // caches on a normal token refresh.
+        clearOtherHotCaches(session.user.id);
         // A signed-out account's ink still held in this tab is its again,
         // or goes once another account signs in here (inkRecovery).
         noteAccountSignedIn(session.user.id);
