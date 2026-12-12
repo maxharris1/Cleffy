@@ -457,6 +457,99 @@ select pg_temp.chk('73 rerun keeps SECURITY DEFINER, empty search_path, no execu
           and t.tgname = 'admin_alert_on_web_event'
     )$q$);
 
+delete from public.admin_activity_alerts;
+truncate t_pokes;
+
+create function public.t_fail_outbox() returns trigger language plpgsql as $$
+begin
+    raise exception 'injected outbox failure';
+end;
+$$;
+
+create trigger t_fail_outbox before insert on public.admin_activity_alerts
+for each row execute function public.t_fail_outbox();
+
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'outbox_failure', id from ins;
+
+drop trigger t_fail_outbox on public.admin_activity_alerts;
+drop function public.t_fail_outbox();
+
+select pg_temp.chk('80 outbox insert failure: web_events row kept, no outbox row, no poke', $q$
+    select exists (
+        select 1 from public.web_events where id = (select id from t_ev where label = 'outbox_failure')
+    ) and not exists (select 1 from public.admin_activity_alerts)
+      and not exists (select 1 from t_pokes)$q$);
+
+create or replace function public.poke_admin_alerts_worker ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    raise exception 'injected poke failure';
+end;
+$$;
+
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'poke_failure', id from ins;
+
+create or replace function public.poke_admin_alerts_worker ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    insert into pg_temp.t_pokes default values;
+end;
+$$;
+
+select public.admin_activity_alerts_tick();
+select pg_temp.chk('81 poke failure: web_events row kept, alert pending and cron tick retries the poke', $q$
+    select exists (
+        select 1 from public.web_events w
+        join public.admin_activity_alerts a on a.source_key = 'demo_visit:' || w.id
+        where w.id = (select id from t_ev where label = 'poke_failure')
+          and a.status = 'pending'
+    ) and (select count(*) = 1 from t_pokes)$q$);
+
+truncate t_pokes;
+alter table public.admin_alert_config rename column enabled to enabled_broken;
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'broken_config', id from ins;
+alter table public.admin_alert_config rename column enabled_broken to enabled;
+
+select pg_temp.chk('82 broken admin_alert_config: web_events row kept without an outbox row', $q$
+    select exists (
+        select 1 from public.web_events w
+        left join public.admin_activity_alerts a on a.source_key = 'demo_visit:' || w.id
+        where w.id = (select id from t_ev where label = 'broken_config')
+          and a.id is null
+    ) and not exists (select 1 from t_pokes)$q$);
+
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'restored_config', id from ins;
+
+select pg_temp.chk('83 config restored: a fresh demo_visit queues one pending row and one poke', $q$
+    select count(*) = 1 and (select count(*) = 1 from t_pokes)
+    from public.admin_activity_alerts
+    where source_key = 'demo_visit:' || (select id from t_ev where label = 'restored_config')
+      and status = 'pending'$q$);
+
 \o
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
