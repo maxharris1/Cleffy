@@ -76,6 +76,12 @@ export interface AdminAlertDrainDeps {
      * refusal still counts when that settle never commits.
      */
     recordRefusal: (row: AdminAlertRow) => Promise<boolean>;
+    /**
+     * `rpcRateLimiter(admin).recordAdminAlertDelivery` from rateLimit.ts: records, in its own transaction
+     * before the row is settled, that the provider accepted the send, so a replay after a lost sent
+     * settle is never charged again.
+     */
+    recordDelivery: (row: AdminAlertRow) => Promise<boolean>;
     sendEmail: (
         to: string,
         email: AdminAlertEmail,
@@ -199,9 +205,10 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     } catch {
         reservation = 'unavailable';
     }
-    // An already reserved row may have been delivered by an earlier attempt, so it is never capped. Its row
-    // cannot tell that from a refusal whose record was lost, so it is still charged again, uncapped, in each
-    // window its earlier charge no longer counts in (20261212130000_reserve_admin_alert_recharge_unconfirmed.sql).
+    // An already reserved row may have been delivered by an earlier attempt, so it is never capped. Unless its
+    // delivery was recorded, its row cannot tell that from a refusal whose record was lost, so it is still charged
+    // again, uncapped, in each window its earlier charge no longer counts in
+    // (20261212130000_reserve_admin_alert_recharge_unconfirmed.sql).
     switch (reservation) {
         case 'lease_lost':
             return null;
@@ -218,7 +225,14 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     } catch (err) {
         return { outcome: 'retry', reason: message(err), uncertain: true };
     }
-    if (result.outcome === 'sent') return { outcome: 'sent' };
+    if (result.outcome === 'sent') {
+        try {
+            await deps.recordDelivery(row);
+        } catch (err) {
+            deps.logError('admin_alerts_delivery_record_failed', err);
+        }
+        return { outcome: 'sent' };
+    }
     if (result.outcome === 'rejected') {
         // An already reserved row may have been delivered by an earlier attempt, so only a refusal
         // of the send this lease reserved for says nothing was delivered.

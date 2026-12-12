@@ -1,7 +1,33 @@
--- A reserved row with no refusal recorded may have been delivered, so it is still never capped. But a
--- refusal whose record and retry settle were both lost leaves the same row, so it is charged again,
--- uncapped, in each window its earlier charge no longer counts in. Otherwise as in
--- 20261211120000_reserve_admin_activity_alert.sql.
+-- A reserved row whose delivery is recorded, in its own transaction before it is settled, is never charged
+-- again or capped. A reserved row with neither a delivery nor a refusal recorded may have been delivered,
+-- so it is still never capped. But a refusal whose record and retry settle were both lost leaves the same
+-- row, so it is charged again, uncapped, in each window its earlier charge no longer counts in. Otherwise
+-- as in 20261211120000_reserve_admin_activity_alert.sql.
+alter table public.admin_activity_alerts
+    add column if not exists budget_delivered boolean not null default false;
+
+-- Records, in its own transaction, that the provider accepted the send this lease's reservation was
+-- taken for, so a replay after a lost sent settle is never charged again.
+create or replace function public.record_admin_activity_alert_delivery (p_id uuid, p_claim uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    update public.admin_activity_alerts
+    set budget_delivered = true
+    where id = p_id
+      and claim_token = p_claim
+      and status = 'pending'
+      and budget_reserved_at is not null;
+    return found;
+end;
+$$;
+
+revoke all on function public.record_admin_activity_alert_delivery (uuid, uuid) from public, anon, authenticated;
+grant execute on function public.record_admin_activity_alert_delivery (uuid, uuid) to service_role;
+
 create or replace function public.reserve_admin_activity_alert (
     p_id uuid,
     p_claim uuid,
@@ -34,7 +60,8 @@ begin
         raise exception 'window must be positive' using errcode = '22023';
     end if;
 
-    select o.status, o.claim_token, o.budget_reserved_at, o.budget_hour_until, o.budget_day_until, o.budget_unsent
+    select o.status, o.claim_token, o.budget_reserved_at, o.budget_hour_until, o.budget_day_until, o.budget_unsent,
+           o.budget_delivered
     into alert
     from public.admin_activity_alerts o
     where o.id = p_id
@@ -42,6 +69,9 @@ begin
 
     if not found or alert.status <> 'pending' or alert.claim_token is distinct from p_claim then
         return 'lease_lost';
+    end if;
+    if alert.budget_reserved_at is not null and alert.budget_delivered then
+        return 'already_reserved';
     end if;
     may_be_delivered := alert.budget_reserved_at is not null and not alert.budget_unsent;
     if not may_be_delivered and coalesce(p_hour_limit, 0) < 1 then

@@ -62,7 +62,9 @@ values
     ('10000000-0000-4000-8000-000000000001', 'demo_visit', 'proof:g', now(), 'c0000000-0000-4000-8000-000000000001', now() + interval '2 minutes', 1),
     ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1),
     ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1),
-    ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1);
+    ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1),
+    ('50000000-0000-4000-8000-000000000005', 'demo_visit', 'proof:k', now(), 'c0000000-0000-4000-8000-000000000005', now() + interval '2 minutes', 1),
+    ('60000000-0000-4000-8000-000000000006', 'demo_visit', 'proof:l', now(), 'c0000000-0000-4000-8000-000000000006', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -206,6 +208,31 @@ select pg_temp.chk('18 a refusal whose record and retry settle were both lost st
             from public.admin_activity_alerts o, public.edge_rate_buckets b
             where o.source_key = 'proof:i' and b.key = 'proof:alert-hour')
        and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:j')$q$);
+
+select pg_temp.chk('19 the delivery RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
+    select p.prosecdef and p.proconfig @> array['search_path=""']
+       and has_function_privilege('service_role', p.oid, 'execute')
+       and not has_function_privilege('anon', p.oid, 'execute')
+       and not has_function_privilege('authenticated', p.oid, 'execute')
+    from pg_proc p
+    where p.oid = 'public.record_admin_activity_alert_delivery(uuid, uuid)'::regprocedure$q$);
+
+select pg_temp.chk('20 a row whose delivery is recorded is never charged again, so its replay leaves the new hour to the next row', array[
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.expire('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', 1, 10)$s$,
+    $s$select public.record_admin_activity_alert_delivery('50000000-0000-4000-8000-000000000005', gen_random_uuid())::text$s$,
+    $s$select public.record_admin_activity_alert_delivery('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005')::text$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', 1, 10)$s$,
+    $s$select pg_temp.reserve('60000000-0000-4000-8000-000000000006', 'c0000000-0000-4000-8000-000000000006', 1, 10)$s$,
+    $s$select pg_temp.reserve('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', 1, 10)$s$], $q$
+    select $1 = array['proof:alert-hour', 'proof:alert-day', 'reserved', 'false', 'true', 'proof:alert-hour',
+                      'already_reserved', 'reserved', 'already_reserved']
+       and pg_temp.used('proof:alert-hour') = 1
+       and pg_temp.used('proof:alert-day') = 2
+       and (select o.budget_delivered and o.budget_hour_until < clock_timestamp()
+            from public.admin_activity_alerts o where o.source_key = 'proof:k')$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
