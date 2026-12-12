@@ -41,6 +41,17 @@ begin
     return settled::text;
 end $f$;
 
+-- Settles a plain retry, then claims the row again under the same token, as the next attempt would.
+create function pg_temp.retry(p_id uuid, p_claim uuid) returns text language plpgsql as $f$
+declare
+    settled boolean := public.settle_admin_activity_alert(p_id, p_claim, 'retry', 'timeout');
+begin
+    update public.admin_activity_alerts
+    set claim_token = p_claim, claimed_until = now() + interval '2 minutes'
+    where id = p_id and status = 'pending' and claim_token is null;
+    return settled::text;
+end $f$;
+
 create function pg_temp.expire(p_key text) returns text language sql as $f$
     update public.edge_rate_buckets set reset_at = clock_timestamp() - interval '1 second' where key = p_key returning key
 $f$;
@@ -61,7 +72,8 @@ values
     ('f0000000-0000-4000-8000-00000000000f', 'demo_visit', 'proof:f', now(), 'c0000000-0000-4000-8000-00000000000f', now() + interval '2 minutes', 1),
     ('10000000-0000-4000-8000-000000000001', 'demo_visit', 'proof:g', now(), 'c0000000-0000-4000-8000-000000000001', now() + interval '2 minutes', 1),
     ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1),
-    ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1);
+    ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1),
+    ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -212,6 +224,32 @@ select pg_temp.chk('19 only the lease holder of a pending, reserved row records 
     select $1 = array['false', 'false', 'false', 'true', 'true', 'true', 'false']
        and (select status = 'sent' and budget_delivered from public.admin_activity_alerts where source_key = 'proof:g')
        and not (select budget_delivered from public.admin_activity_alerts where source_key = 'proof:b')$q$);
+
+select pg_temp.chk('20 a delivered row past its hour is not charged again, so the next row takes the hour', array[
+    $s$select public.record_admin_activity_alert_delivery('20000000-0000-4000-8000-000000000002', 'c0000000-0000-4000-8000-000000000002')::text$s$,
+    $s$select pg_temp.used('proof:alert-day')::text$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('20000000-0000-4000-8000-000000000002', 'c0000000-0000-4000-8000-000000000002', 1, 9)$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select pg_temp.used('proof:alert-day')::text$s$,
+    $s$select pg_temp.reserve('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b', 1, 9)$s$], $q$
+    select $1[1] = 'true'
+       and $1[3:5] = array['proof:alert-hour', 'already_reserved', '0']
+       and $1[6] = $1[2]
+       and $1[7] = 'reserved'
+       and pg_temp.used('proof:alert-hour') = 1$q$);
+
+select pg_temp.chk('21 a same-window retry keeps its charge, and an unconfirmed row reserved twice in a new window at zero caps is charged once', array[
+    $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 5, 9)$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select pg_temp.retry('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004')$s$,
+    $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 0, 0)$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 0, 0)$s$,
+    $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 0, 0)$s$], $q$
+    select $1 = array['reserved', '2', 'true', 'already_reserved', '2', 'proof:alert-hour', 'already_reserved', 'already_reserved']
+       and pg_temp.used('proof:alert-hour') = 1$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
