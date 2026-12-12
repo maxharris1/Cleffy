@@ -22,4 +22,9 @@ describe('App', () => {
         expect(screen.getAllByText('Cleffy').length).toBeGreaterThan(0);
         expect(screen.getByText('Open a score')).toBeInTheDocument();
     });
+
+    it('mounts Vercel Web Analytics', () => {
+        render(<App />);
+        expect(document.head.querySelector('script[data-sdkn="@vercel/analytics/react"]')).not.toBeNull();
+    });
 });

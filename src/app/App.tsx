@@ -1,3 +1,4 @@
+import { Analytics } from '@vercel/analytics/react';
 import { BrowserRouter } from 'react-router';
 
 import { BackgroundSync } from '@/app/BackgroundSync';
@@ -5,6 +6,7 @@ import { ErrorBoundary } from '@/app/ErrorBoundary';
 import { AppRoutes } from '@/app/routes';
 import { SignedOutInkGate } from '@/app/SignedOutInkGate';
 import { AuthLinkErrorNotice } from '@/features/auth/AuthLinkErrorNotice';
+import { redactPageView } from '@/lib/vercelAnalytics';
 import { useTrackPageViews } from '@/lib/webEvents';
 import { ToastHost } from '@/ui/ToastHost';
 
@@ -22,6 +24,7 @@ export const App = () => {
             <BackgroundSync />
             <BrowserRouter>
                 <PageViews />
+                <Analytics beforeSend={redactPageView} />
                 <AppRoutes />
                 <AuthLinkErrorNotice />
                 <SignedOutInkGate />
