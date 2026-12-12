@@ -22,7 +22,8 @@ type ConfigRow = {
     excluded_user_ids: string[];
     hourly_cap: number;
 };
-let configRow: ConfigRow | null | 'error' = null;
+type ConfigReply = ConfigRow | null | (() => Response);
+let configRow: ConfigReply = null;
 let reservation = 'reserved';
 let pending: unknown[] = [];
 const calls: { path: string; body: Record<string, unknown> }[] = [];
@@ -35,7 +36,7 @@ const route = (input: RequestInfo | URL, init?: RequestInit): Response => {
     calls.push({ path: url.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : {} });
     switch (`${url.origin}${url.pathname}`) {
         case 'https://db.test/rest/v1/admin_alert_config':
-            if (configRow === 'error') return json({ message: 'db down' }, 500);
+            if (typeof configRow === 'function') return configRow();
             return json(configRow ? [configRow] : []);
         case 'https://db.test/rest/v1/rpc/claim_admin_activity_alerts':
             return json(pending.splice(0));
@@ -74,7 +75,7 @@ const enabled = (overrides: Partial<ConfigRow> = {}): ConfigRow => ({
     ...overrides,
 });
 
-const poke = async (opts: { method?: string; secret?: string | null; config?: ConfigRow | null | 'error' } = {}) => {
+const poke = async (opts: { method?: string; secret?: string | null; config?: ConfigReply } = {}) => {
     calls.length = 0;
     configRow = opts.config === undefined ? enabled() : opts.config;
     pending = [
@@ -160,12 +161,26 @@ Deno.test('the hourly cap comes from admin_alert_config.hourly_cap, within the m
     }
 });
 
-Deno.test('a config read error is 503 and claims nothing', async () => {
-    const res = await poke({ config: 'error' });
-    assertEquals(res.status, 503);
-    assertEquals(
-        calls.filter((c) => c.path.includes('/rpc/')),
-        [],
-        'rpc calls',
-    );
-});
+const unreadableConfigs: [string, () => Response][] = [
+    ['a 500', () => json({ message: 'db down' }, 500)],
+    ['a 404 with an empty body', () => new Response(null, { status: 404 })],
+    ['a 200 with an empty body', () => new Response('', { status: 200 })],
+    ['a 204', () => new Response(null, { status: 204 })],
+    ['a JSON null', () => json(null)],
+    ['a non-array object', () => json({ enabled: false })],
+    ['a row missing its columns', () => json([{}])],
+    ['a row with a non-boolean enabled', () => json([{ ...enabled(), enabled: 'false' }])],
+    ['two rows', () => json([enabled(), enabled()])],
+];
+
+for (const [name, reply] of unreadableConfigs) {
+    Deno.test(`a config read answering ${name} is 503 and claims nothing`, async () => {
+        const res = await poke({ config: reply });
+        assertEquals(res.status, 503);
+        assertEquals(
+            calls.filter((c) => c.path.includes('/rpc/')),
+            [],
+            'rpc calls',
+        );
+    });
+}

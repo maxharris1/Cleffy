@@ -36,6 +36,21 @@ interface AlertRecord {
     status: AdminAlertRow['status'];
 }
 
+const isStringArray = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+const isConfigRecord = (value: unknown): value is ConfigRecord => {
+    if (typeof value !== 'object' || value === null) return false;
+    const row = value as Record<string, unknown>;
+    return (
+        typeof row.enabled === 'boolean' &&
+        (row.recipient_email === null || typeof row.recipient_email === 'string') &&
+        isStringArray(row.excluded_emails) &&
+        isStringArray(row.excluded_user_ids) &&
+        Number.isInteger(row.hourly_cap)
+    );
+};
+
 const env = (name: string): string | undefined => Deno.env.get(name);
 
 Deno.serve(async (req) => {
@@ -54,22 +69,27 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: 'Server misconfigured' }, 500);
     }
 
-    // A read error is not "disabled": treating it so would drop every pending alert.
+    // Only a well-formed answer counts: treating a failed read as "disabled" would drop every pending alert.
     const { data, error } = await admin
         .from('admin_alert_config')
-        .select('enabled, recipient_email, excluded_emails, excluded_user_ids, hourly_cap')
-        .maybeSingle<ConfigRecord>();
-    if (error) {
-        logError('admin-alerts', error, { code: 'admin_alerts_config_failed' });
+        .select('enabled, recipient_email, excluded_emails, excluded_user_ids, hourly_cap');
+    const rows: unknown = data;
+    if (error || !Array.isArray(rows) || rows.length > 1 || !rows.every(isConfigRecord)) {
+        logError('admin-alerts', error ?? new Error('admin_alert_config answered without a valid result'), {
+            code: 'admin_alerts_config_failed',
+        });
         return jsonResponse({ error: 'Config unavailable' }, 503);
     }
-    const config: AdminAlertConfig | null = data && {
-        enabled: data.enabled,
-        recipientEmail: data.recipient_email,
-        excludedEmails: data.excluded_emails,
-        excludedUserIds: data.excluded_user_ids,
-        hourlyCap: data.hourly_cap,
-    };
+    const [record] = rows;
+    const config: AdminAlertConfig | null = record
+        ? {
+              enabled: record.enabled,
+              recipientEmail: record.recipient_email,
+              excludedEmails: record.excluded_emails,
+              excludedUserIds: record.excluded_user_ids,
+              hourlyCap: record.hourly_cap,
+          }
+        : null;
 
     const limiter = rpcRateLimiter(admin);
     return jsonResponse(
