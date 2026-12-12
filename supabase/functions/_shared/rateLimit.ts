@@ -111,6 +111,15 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
         }
         return 'unavailable';
     },
+    /** False when the lease was lost or the RPC did not answer. */
+    recordAdminAlertRefusal: async (alert: { id: string; claimToken: string }): Promise<boolean> => {
+        const { data, error } = await admin.rpc('record_admin_activity_alert_refusal', {
+            p_id: alert.id,
+            p_claim: alert.claimToken,
+        });
+        if (error) throw new Error(`record_admin_activity_alert_refusal failed: ${error.message}`);
+        return data === true;
+    },
 });
 
 type BudgetWindow = { key: string; limit: number; windowMs: number };
