@@ -1981,14 +1981,19 @@ insert into public.admin_alert_config
     (id, enabled, recipient_email, excluded_emails, excluded_user_ids, hourly_cap)
 values (true, false, '<recipient address>', '{<excluded address>}', '{<excluded user id>}', 6)
 on conflict (id) do update set
+    enabled = excluded.enabled,
     recipient_email = excluded.recipient_email,
     excluded_emails = excluded.excluded_emails,
     excluded_user_ids = excluded.excluded_user_ids,
     hourly_cap = excluded.hourly_cap;
 ```
 
-While the row is missing or `enabled = false`, no alert is sent: alerts
-already queued are dropped (`alerts_disabled`), not held for later.
+Re-running this statement on an existing row disables it again.
+
+While the row is missing or `enabled = false`, nothing new is queued and no
+alert is sent. A drain drops (`alerts_disabled`) only the rows it claims, and
+it claims only rows that are due: a row waiting out a retry stays `pending`,
+and is sent if alerts are enabled again before a drain claims it.
 
 **Cron job** (scheduled by `20261210130000`, nothing to do by hand):
 `admin-activity-alerts` every 5 minutes. Check it with
@@ -2008,9 +2013,21 @@ function. Do not create a dashboard Database Webhook for this feature.
    `update public.admin_alert_config set enabled = true;`.
 6. Smoke-test: one demo visit sends one mail.
 
-**Rollback.** `update public.admin_alert_config set enabled = false;`.
-Optionally delete the Vault pair; the poke then does nothing. The migrations
-can stay.
+**Rollback.**
+
+1. `update public.admin_alert_config set enabled = false;`.
+2. Keep `admin-alerts` deployed and the Vault pair in place until this
+   returns 0. The cron drain drops each pending row once its retry is due:
+
+    ```sql
+    select count(*) from public.admin_activity_alerts where status = 'pending';
+    ```
+
+3. Optionally delete the Vault pair; the poke then does nothing. Delete it
+   earlier only if old alerts may still send when alerts are turned back on:
+   rows left pending stay pending and send on reactivation.
+
+The migrations can stay.
 
 ## Migration history — reconciled 2026-08-27
 
