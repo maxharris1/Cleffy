@@ -121,10 +121,17 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
         return data === true;
     },
     /** False when the lease was lost or the RPC did not answer. */
-    recordAdminAlertDelivery: async (alert: { id: string; claimToken: string }): Promise<boolean> => {
+    recordAdminAlertDelivery: async (
+        alert: { id: string; claimToken: string },
+        replayed: boolean,
+        keys: { hour: string; day: string },
+    ): Promise<boolean> => {
         const { data, error } = await admin.rpc('record_admin_activity_alert_delivery', {
             p_id: alert.id,
             p_claim: alert.claimToken,
+            p_replayed: replayed,
+            p_hour_key: keys.hour,
+            p_day_key: keys.day,
         });
         if (error) throw new Error(`record_admin_activity_alert_delivery failed: ${error.message}`);
         return data === true;

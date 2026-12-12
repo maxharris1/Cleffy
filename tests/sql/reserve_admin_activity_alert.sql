@@ -41,6 +41,10 @@ begin
     return settled::text;
 end $f$;
 
+create function pg_temp.delivered(p_id uuid, p_claim uuid, p_replayed boolean) returns text language sql as $f$
+    select public.record_admin_activity_alert_delivery(p_id, p_claim, p_replayed, 'proof:alert-hour', 'proof:alert-day')::text
+$f$;
+
 create function pg_temp.expire(p_key text) returns text language sql as $f$
     update public.edge_rate_buckets set reset_at = clock_timestamp() - interval '1 second' where key = p_key returning key
 $f$;
@@ -64,7 +68,11 @@ values
     ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1),
     ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1),
     ('50000000-0000-4000-8000-000000000005', 'demo_visit', 'proof:k', now(), 'c0000000-0000-4000-8000-000000000005', now() + interval '2 minutes', 1),
-    ('60000000-0000-4000-8000-000000000006', 'demo_visit', 'proof:l', now(), 'c0000000-0000-4000-8000-000000000006', now() + interval '2 minutes', 1);
+    ('60000000-0000-4000-8000-000000000006', 'demo_visit', 'proof:l', now(), 'c0000000-0000-4000-8000-000000000006', now() + interval '2 minutes', 1),
+    ('70000000-0000-4000-8000-000000000007', 'demo_visit', 'proof:m', now(), 'c0000000-0000-4000-8000-000000000007', now() + interval '2 minutes', 1),
+    ('80000000-0000-4000-8000-000000000008', 'demo_visit', 'proof:n', now(), 'c0000000-0000-4000-8000-000000000008', now() + interval '2 minutes', 1),
+    ('90000000-0000-4000-8000-000000000009', 'demo_visit', 'proof:o', now(), 'c0000000-0000-4000-8000-000000000009', now() + interval '2 minutes', 1),
+    ('a1000000-0000-4000-8000-000000000011', 'demo_visit', 'proof:p', now(), 'c0000000-0000-4000-8000-000000000011', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -215,14 +223,14 @@ select pg_temp.chk('19 the delivery RPC is SECURITY DEFINER with search_path pin
        and not has_function_privilege('anon', p.oid, 'execute')
        and not has_function_privilege('authenticated', p.oid, 'execute')
     from pg_proc p
-    where p.oid = 'public.record_admin_activity_alert_delivery(uuid, uuid)'::regprocedure$q$);
+    where p.oid = 'public.record_admin_activity_alert_delivery(uuid, uuid, boolean, text, text)'::regprocedure$q$);
 
 select pg_temp.chk('20 a row whose delivery is recorded is never charged again, so its replay leaves the new hour to the next row', array[
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.expire('proof:alert-day')$s$,
     $s$select pg_temp.reserve('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', 1, 10)$s$,
-    $s$select public.record_admin_activity_alert_delivery('50000000-0000-4000-8000-000000000005', gen_random_uuid())::text$s$,
-    $s$select public.record_admin_activity_alert_delivery('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005')::text$s$,
+    $s$select pg_temp.delivered('50000000-0000-4000-8000-000000000005', gen_random_uuid(), false)$s$,
+    $s$select pg_temp.delivered('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', false)$s$,
     $s$select pg_temp.expire('proof:alert-hour')$s$,
     $s$select pg_temp.reserve('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', 1, 10)$s$,
     $s$select pg_temp.reserve('60000000-0000-4000-8000-000000000006', 'c0000000-0000-4000-8000-000000000006', 1, 10)$s$,
@@ -234,6 +242,33 @@ select pg_temp.chk('20 a row whose delivery is recorded is never charged again, 
        and (select k.budget_delivered and k.budget_hour_until < b.reset_at and l.budget_hour_until = b.reset_at
             from public.admin_activity_alerts k, public.admin_activity_alerts l, public.edge_rate_buckets b
             where k.source_key = 'proof:k' and l.source_key = 'proof:l' and b.key = 'proof:alert-hour')$q$);
+
+select pg_temp.chk('21 a replayed delivery of a row charged again in a new hour hands that charge back to the next row', array[
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.expire('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('70000000-0000-4000-8000-000000000007', 'c0000000-0000-4000-8000-000000000007', 1, 10)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('70000000-0000-4000-8000-000000000007', 'c0000000-0000-4000-8000-000000000007', 1, 10)$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select pg_temp.delivered('70000000-0000-4000-8000-000000000007', 'c0000000-0000-4000-8000-000000000007', true)$s$,
+    $s$select pg_temp.reserve('80000000-0000-4000-8000-000000000008', 'c0000000-0000-4000-8000-000000000008', 1, 10)$s$,
+    $s$select pg_temp.reserve('70000000-0000-4000-8000-000000000007', 'c0000000-0000-4000-8000-000000000007', 1, 10)$s$], $q$
+    select $1 = array['proof:alert-hour', 'proof:alert-day', 'reserved', 'proof:alert-hour', 'already_reserved', '1',
+                      'true', 'reserved', 'already_reserved']
+       and pg_temp.used('proof:alert-hour') = 1
+       and pg_temp.used('proof:alert-day') = 2
+       and (select budget_delivered and not budget_recharged_hour and not budget_recharged_day
+            from public.admin_activity_alerts where source_key = 'proof:m')$q$);
+
+select pg_temp.chk('22 a new delivery of a row charged again in a new hour keeps that charge, so the next row is capped', array[
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('90000000-0000-4000-8000-000000000009', 'c0000000-0000-4000-8000-000000000009', 1, 10)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('90000000-0000-4000-8000-000000000009', 'c0000000-0000-4000-8000-000000000009', 1, 10)$s$,
+    $s$select pg_temp.delivered('90000000-0000-4000-8000-000000000009', 'c0000000-0000-4000-8000-000000000009', false)$s$,
+    $s$select pg_temp.reserve('a1000000-0000-4000-8000-000000000011', 'c0000000-0000-4000-8000-000000000011', 1, 10)$s$], $q$
+    select $1 = array['proof:alert-hour', 'reserved', 'proof:alert-hour', 'already_reserved', 'true', 'hour_full']
+       and pg_temp.used('proof:alert-hour') = 1$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

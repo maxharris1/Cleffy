@@ -51,6 +51,11 @@ export interface AdminAlertSendResult {
     outcome: 'sent' | 'rejected' | 'unknown';
     reason: string;
     retryAfterMs?: number;
+    /**
+     * On `sent`: the provider answered with its earlier acceptance of this idempotency key, so nothing new
+     * was delivered. Left out when the provider cannot say, and then the send is counted as a new delivery.
+     */
+    replayed?: true;
 }
 
 export interface AdminAlertDrainDeps {
@@ -79,9 +84,10 @@ export interface AdminAlertDrainDeps {
     /**
      * `rpcRateLimiter(admin).recordAdminAlertDelivery` from rateLimit.ts: records, in its own transaction
      * before the row is settled, that the provider accepted the send, so a replay after a lost sent
-     * settle is never charged again.
+     * settle is never charged again. When `replayed`, it also hands back the charges this row took again
+     * in windows its earlier charge no longer counted in.
      */
-    recordDelivery: (row: AdminAlertRow) => Promise<boolean>;
+    recordDelivery: (row: AdminAlertRow, replayed: boolean, keys: { hour: string; day: string }) => Promise<boolean>;
     sendEmail: (
         to: string,
         email: AdminAlertEmail,
@@ -207,7 +213,8 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     // An already reserved row may have been delivered by an earlier attempt, so it is never capped. Unless its
     // delivery was recorded, its row cannot tell that from a refusal whose record was lost, so it is still charged
-    // again, uncapped, in each window its earlier charge no longer counts in
+    // again, uncapped, in each window its earlier charge no longer counts in. Only the provider can tell them
+    // apart: a `replayed` send hands that charge back
     // (20261212130000_reserve_admin_alert_recharge_unconfirmed.sql).
     switch (reservation) {
         case 'lease_lost':
@@ -227,7 +234,7 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     if (result.outcome === 'sent') {
         try {
-            await deps.recordDelivery(row);
+            await deps.recordDelivery(row, result.replayed === true, ADMIN_ALERT_BUDGET_KEYS);
         } catch (err) {
             deps.logError('admin_alerts_delivery_record_failed', err);
         }
