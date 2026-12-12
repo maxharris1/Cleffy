@@ -42,6 +42,48 @@ $f$;
 
 grant execute on all functions in schema pg_temp to service_role;
 
+-- GoTrue's own login fires both auth.users triggers. postgres cannot SET ROLE
+-- supabase_auth_admin on the local image, so this goes over dblink as in
+-- tests/sql/age_gate_admin_backstop.sql. That session cannot see this file's
+-- uncommitted config or a guest_email_verifications proof, so it queues
+-- nothing and switches guard_guest_email off inside its own rolled-back
+-- transaction. The table lock that takes is why this runs before this file
+-- writes auth.users.
+\if :{?peer_password}
+\else
+\set peer_password postgres
+\endif
+create extension if not exists dblink with schema extensions;
+select set_config('aa.peer_password', :'peer_password', true);
+select extensions.dblink_connect('gotrue', format('host=%s port=%s dbname=%s user=supabase_auth_admin password=%s',
+    coalesce(nullif(host(inet_server_addr()), '127.0.0.1'), 'supabase_db_cleffy'),
+    coalesce(inet_server_port(), 5432),
+    current_database(),
+    current_setting('aa.peer_password')));
+select extensions.dblink_exec('gotrue', 'begin');
+
+select pg_temp.chk('05a supabase_auth_admin login: a teacher sign-up succeeds', $q$
+    select extensions.dblink_exec('gotrue', $i$
+        insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, is_anonymous)
+        values ('ad000000-0000-4000-8000-000000000121', 'authenticated', 'authenticated', 'gotrue-teacher@example.invalid',
+                '{"user_type":"teacher"}', '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', false)
+    $i$) = 'INSERT 0 1'$q$);
+
+select extensions.dblink_exec('gotrue', $i$
+    insert into auth.users (id, aud, role, email, raw_user_meta_data, is_anonymous)
+    values ('ad000000-0000-4000-8000-000000000122', 'authenticated', 'authenticated', null,
+            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', true)
+$i$);
+select extensions.dblink_exec('gotrue', 'alter table auth.users disable trigger guard_guest_email');
+select pg_temp.chk('05b supabase_auth_admin login: a guest upgrade succeeds', $q$
+    select extensions.dblink_exec('gotrue', $i$
+        update auth.users set email = 'gotrue-guest@example.invalid', is_anonymous = false
+        where id = 'ad000000-0000-4000-8000-000000000122'
+    $i$) = 'UPDATE 1'$q$);
+
+select extensions.dblink_exec('gotrue', 'rollback');
+select extensions.dblink_disconnect('gotrue');
+
 delete from public.admin_activity_alerts;
 delete from vault.secrets where name in ('admin_alerts_url', 'admin_alerts_secret');
 
