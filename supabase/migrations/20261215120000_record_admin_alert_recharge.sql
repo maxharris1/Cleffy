@@ -121,9 +121,9 @@ revoke all on function public.reserve_admin_activity_alert (uuid, uuid, text, in
 grant execute on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
     to service_role;
 
-drop function public.record_admin_activity_alert_delivery (uuid, uuid);
+drop function if exists public.record_admin_activity_alert_delivery (uuid, uuid);
 
-create function public.record_admin_activity_alert_delivery (
+create or replace function public.record_admin_activity_alert_delivery (
     p_id uuid,
     p_claim uuid,
     p_replayed boolean default false,
