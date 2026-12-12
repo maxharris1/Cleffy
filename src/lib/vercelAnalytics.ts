@@ -1,10 +1,17 @@
 import type { BeforeSend } from '@vercel/analytics/react';
 
-import { isLinkSessionPath } from '@/features/share/linkPaths';
+import { routePatternOf } from '@/app/routePatterns';
 
-// Share-link visits must leave nothing behind; queries and hashes can carry join codes or auth tokens.
+const SHARE_ROUTES: ReadonlySet<string> = new Set(['/join/:token', '/s']);
+
+/**
+ * Page views report the route pattern a path matches (`/doc/:documentId`), never
+ * the path, query or hash, which can carry record ids, join codes or auth tokens.
+ * Share-link visits and paths no route declares are not reported at all.
+ */
 export const redactPageView: BeforeSend = (event) => {
     const url = new URL(event.url);
-    if (isLinkSessionPath(url.pathname)) return null;
-    return { ...event, url: url.origin + url.pathname };
+    const pattern = routePatternOf(url.pathname);
+    if (pattern === '*' || SHARE_ROUTES.has(pattern)) return null;
+    return { ...event, url: url.origin + pattern };
 };
