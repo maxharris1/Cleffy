@@ -46,7 +46,7 @@ Each row is one immediate child directory of `src/`, `src/features/` or `supabas
 | `src/features/library` | [library-and-imslp](./library-and-imslp.md) | Signed in as `qa-new`, the library shows `No scores yet`; upload a score and it appears in the library. |
 | `src/features/marketing` | [landing-and-demo](./landing-and-demo.md) | Signed out, `/` shows the hero with the `Try it now` button; `/no-such-page` shows the not-found page. |
 | `src/features/moderation` | [sharing-and-moderation](./sharing-and-moderation.md) | Signed out, `/report` shows the report form. No seeded account is an admin, so `/admin/reports` needs a human check. |
-| `src/features/notes` | [viewer-and-markup](./viewer-and-markup.md) | Signed in as `qa-new`, upload a score, open the notes panel, type a note, reload; the note is still there. |
+| `src/features/notes` | [viewer-and-markup](./viewer-and-markup.md) | Signed in as `qa-new`, upload a score, open the notes panel, type a note, click **Save**, reload; the note is still there. |
 | `src/features/playback` | [score-analysis-and-playback](./score-analysis-and-playback.md) | Needs a human check: playback reads the scanned notes. In a lane, signed in as `qa-new` with an uploaded score, the viewer opens without an error. |
 | `src/features/roster` | [classroom-and-students](./classroom-and-students.md) | Signed in as `qa-subscribed`, open `/students`; the page loads or names the plan it needs. |
 | `src/features/share` | [sharing-and-moderation](./sharing-and-moderation.md) | Signed in as `qa-new`, upload a score, open the share dialog and create a link; open the link in a second, signed-out context, fill `input#name`, click **Join**, and wait for `/doc/<id>` so the score renders. |
