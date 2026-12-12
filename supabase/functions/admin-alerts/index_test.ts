@@ -50,7 +50,7 @@ const route = (input: RequestInfo | URL, init?: RequestInit): Response => {
     }
     return json({ message: 'not found' }, 404);
 };
-globalThis.fetch = (input, init) => Promise.resolve(route(input, init));
+globalThis.fetch = async (input, init) => route(input, init);
 
 let handler: ((req: Request) => Promise<Response>) | undefined;
 const realServe = Deno.serve;
@@ -164,6 +164,17 @@ Deno.test('the hourly cap comes from admin_alert_config.hourly_cap, within the m
 const unreadableConfigs: [string, () => Response][] = [
     ['a 500', () => json({ message: 'db down' }, 500)],
     ['a 404 with an empty body', () => new Response(null, { status: 404 })],
+    ['a 404 with an empty array', () => json([], 404)],
+    ['a 404 with a config row', () => json([enabled()], 404)],
+    ['a 401 with an empty array', () => json([], 401)],
+    ['a 503 with an empty array', () => json([], 503)],
+    ['a 206 with an empty array', () => json([], 206)],
+    [
+        'a network failure',
+        () => {
+            throw new TypeError('connection refused');
+        },
+    ],
     ['a 200 with an empty body', () => new Response('', { status: 200 })],
     ['a 204', () => new Response(null, { status: 204 })],
     ['a JSON null', () => json(null)],

@@ -53,6 +53,31 @@ const isConfigRecord = (value: unknown): value is ConfigRecord => {
 
 const env = (name: string): string | undefined => Deno.env.get(name);
 
+const CONFIG_COLUMNS = 'enabled,recipient_email,excluded_emails,excluded_user_ids,hourly_cap';
+
+const readConfigRows = async (): Promise<ConfigRecord[] | null> => {
+    const fail = (err: unknown): null => {
+        logError('admin-alerts', err, { code: 'admin_alerts_config_failed' });
+        return null;
+    };
+    const key = env('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+    let res: Response;
+    let rows: unknown;
+    try {
+        res = await fetch(`${env('SUPABASE_URL')}/rest/v1/admin_alert_config?select=${CONFIG_COLUMNS}`, {
+            headers: { apikey: key, Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        });
+        rows = res.status === 200 ? await res.json() : undefined;
+    } catch (err) {
+        return fail(err);
+    }
+    if (res.status !== 200) return fail(new Error(`admin_alert_config read answered ${res.status}`));
+    if (!Array.isArray(rows) || rows.length > 1 || !rows.every(isConfigRecord)) {
+        return fail(new Error('admin_alert_config answered without a valid result'));
+    }
+    return rows;
+};
+
 Deno.serve(async (req) => {
     if (req.method !== 'POST') {
         return jsonResponse({ error: 'Method not allowed' }, 405);
@@ -69,15 +94,10 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: 'Server misconfigured' }, 500);
     }
 
-    // Only a well-formed answer counts: treating a failed read as "disabled" would drop every pending alert.
-    const { data, error } = await admin
-        .from('admin_alert_config')
-        .select('enabled, recipient_email, excluded_emails, excluded_user_ids, hourly_cap');
-    const rows: unknown = data;
-    if (error || !Array.isArray(rows) || rows.length > 1 || !rows.every(isConfigRecord)) {
-        logError('admin-alerts', error ?? new Error('admin_alert_config answered without a valid result'), {
-            code: 'admin_alerts_config_failed',
-        });
+    // Only a 200 with well-formed rows counts: treating a failed read as "disabled" would drop every pending alert.
+    // The read bypasses supabase-js, which rewrites a 404 with an array body to a 200 with no rows.
+    const rows = await readConfigRows();
+    if (!rows) {
         return jsonResponse({ error: 'Config unavailable' }, 503);
     }
     const [record] = rows;
