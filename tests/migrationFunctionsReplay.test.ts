@@ -42,7 +42,12 @@ const argList = (sql: string, open: number): string => {
 const signature = (args: string, named: boolean): string =>
     args
         .split(',')
-        .map((arg) => arg.replace(/\s+default\s[\s\S]*$|\s*=[\s\S]*$/i, '').trim().toLowerCase())
+        .map((arg) =>
+            arg
+                .replace(/\s+default\s[\s\S]*$|\s*=[\s\S]*$/i, '')
+                .trim()
+                .toLowerCase(),
+        )
         .filter(Boolean)
         .map((arg) => arg.replace(/^(in|out|inout|variadic)\s+/, ''))
         .map((arg) => (named ? arg.replace(/^[a-z_][a-z0-9_]*\s+/, '') : arg))
