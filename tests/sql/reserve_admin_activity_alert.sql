@@ -111,7 +111,7 @@ select pg_temp.chk('08 a settled row reserves nothing', array[
        and pg_temp.used('proof:alert-hour') = 1
        and (select budget_reserved_at is null from public.admin_activity_alerts where source_key = 'proof:d')$q$);
 
-select pg_temp.chk('09 a plain retry settle does not record a refusal, and no separate RPC can record one', '{}', $q$
+select pg_temp.chk('09 a plain retry settle does not record a refusal, and no RPC marks a row unsent without its lease', '{}', $q$
     select not (select budget_unsent from public.admin_activity_alerts where source_key = 'proof:a')
        and to_regprocedure('public.mark_admin_activity_alert_unsent(uuid, uuid)') is null$q$);
 
