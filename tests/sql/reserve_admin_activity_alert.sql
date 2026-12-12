@@ -52,6 +52,17 @@ begin
     return settled::text;
 end $f$;
 
+-- Settles a plain retry under the old lease, then claims the row under a new token, as the next drain run would.
+create function pg_temp.reclaim(p_id uuid, p_old uuid, p_new uuid) returns text language plpgsql as $f$
+declare
+    settled boolean := public.settle_admin_activity_alert(p_id, p_old, 'retry', 'timeout');
+begin
+    update public.admin_activity_alerts
+    set claim_token = p_new, claimed_until = now() + interval '2 minutes'
+    where id = p_id and status = 'pending' and claim_token is null;
+    return settled::text;
+end $f$;
+
 create function pg_temp.expire(p_key text) returns text language sql as $f$
     update public.edge_rate_buckets set reset_at = clock_timestamp() - interval '1 second' where key = p_key returning key
 $f$;
@@ -73,7 +84,9 @@ values
     ('10000000-0000-4000-8000-000000000001', 'demo_visit', 'proof:g', now(), 'c0000000-0000-4000-8000-000000000001', now() + interval '2 minutes', 1),
     ('20000000-0000-4000-8000-000000000002', 'demo_visit', 'proof:h', now(), 'c0000000-0000-4000-8000-000000000002', now() + interval '2 minutes', 1),
     ('30000000-0000-4000-8000-000000000003', 'demo_visit', 'proof:i', now(), 'c0000000-0000-4000-8000-000000000003', now() + interval '2 minutes', 1),
-    ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1);
+    ('40000000-0000-4000-8000-000000000004', 'demo_visit', 'proof:j', now(), 'c0000000-0000-4000-8000-000000000004', now() + interval '2 minutes', 1),
+    ('50000000-0000-4000-8000-000000000005', 'demo_visit', 'proof:k', now(), 'c0000000-0000-4000-8000-000000000005', now() + interval '2 minutes', 1),
+    ('60000000-0000-4000-8000-000000000006', 'demo_visit', 'proof:l', now(), 'c0000000-0000-4000-8000-000000000006', now() + interval '2 minutes', 1);
 
 select pg_temp.chk('01 RPC is SECURITY DEFINER with search_path pinned empty, executable by service_role only', '{}', $q$
     select p.prosecdef and p.proconfig @> array['search_path=""']
@@ -211,7 +224,7 @@ select pg_temp.chk('18 the delivery RPC is SECURITY DEFINER with search_path pin
        and not has_function_privilege('anon', p.oid, 'execute')
        and not has_function_privilege('authenticated', p.oid, 'execute')
     from pg_proc p
-    where p.oid = 'public.record_admin_activity_alert_delivery(uuid, uuid)'::regprocedure$q$);
+    where p.oid = 'public.record_admin_activity_alert_delivery(uuid, uuid, boolean, text, text)'::regprocedure$q$);
 
 select pg_temp.chk('19 only the lease holder of a pending, reserved row records delivery', array[
     $s$select public.record_admin_activity_alert_delivery(id, gen_random_uuid()) from public.admin_activity_alerts where source_key = 'proof:g'$s$,
@@ -249,6 +262,45 @@ select pg_temp.chk('21 a same-window retry keeps its charge, and an unconfirmed 
     $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 0, 0)$s$,
     $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 0, 0)$s$], $q$
     select $1 = array['reserved', '2', 'true', 'already_reserved', '2', 'proof:alert-hour', 'already_reserved', 'already_reserved']
+       and pg_temp.used('proof:alert-hour') = 1$q$);
+
+select pg_temp.chk('23 the recharging lease''s replayed delivery hands back its hour and day charge, and a first charge''s replay hands back nothing', array[
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.expire('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', 0, 0)$s$,
+    $s$select pg_temp.used('proof:alert-hour') || '/' || pg_temp.used('proof:alert-day')$s$,
+    $s$select public.record_admin_activity_alert_delivery('40000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000004', true, 'proof:alert-hour', 'proof:alert-day')::text$s$,
+    $s$select pg_temp.used('proof:alert-hour') || '/' || pg_temp.used('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', 1, 1)$s$,
+    $s$select pg_temp.used('proof:alert-hour') || '/' || pg_temp.used('proof:alert-day')$s$,
+    $s$select public.record_admin_activity_alert_delivery('50000000-0000-4000-8000-000000000005', 'c0000000-0000-4000-8000-000000000005', true, 'proof:alert-hour', 'proof:alert-day')::text$s$], $q$
+    select $1 = array['proof:alert-hour', 'proof:alert-day', 'already_reserved', '1/1', 'true', '0/0', 'reserved', '1/1', 'true']
+       and pg_temp.used('proof:alert-hour') = 1
+       and pg_temp.used('proof:alert-day') = 1
+       and (select budget_delivered and budget_hour_recharge_claim is null and budget_day_recharge_claim is null
+            from public.admin_activity_alerts where source_key = 'proof:j')$q$);
+
+select pg_temp.chk('25 a later lease''s replay in the recharged window refunds nothing, nor does a replay after its window rolls over', array[
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.expire('proof:alert-day')$s$,
+    $s$select pg_temp.reserve('60000000-0000-4000-8000-000000000006', 'c0000000-0000-4000-8000-000000000006', 5, 5)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('60000000-0000-4000-8000-000000000006', 'c0000000-0000-4000-8000-000000000006', 0, 0)$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select pg_temp.reclaim('60000000-0000-4000-8000-000000000006', 'c0000000-0000-4000-8000-000000000006', 'c1000000-0000-4000-8000-000000000006')$s$,
+    $s$select pg_temp.reserve('60000000-0000-4000-8000-000000000006', 'c1000000-0000-4000-8000-000000000006', 0, 0)$s$,
+    $s$select public.record_admin_activity_alert_delivery('60000000-0000-4000-8000-000000000006', 'c1000000-0000-4000-8000-000000000006', true, 'proof:alert-hour', 'proof:alert-day')::text$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select budget_delivered::text from public.admin_activity_alerts where source_key = 'proof:l'$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', 0, 0)$s$,
+    $s$select pg_temp.expire('proof:alert-hour')$s$,
+    $s$select pg_temp.reserve('b0000000-0000-4000-8000-00000000000b', 'c0000000-0000-4000-8000-00000000000b', 5, 9)$s$,
+    $s$select pg_temp.used('proof:alert-hour')::text$s$,
+    $s$select public.record_admin_activity_alert_delivery('30000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000003', true, 'proof:alert-hour', 'proof:alert-day')::text$s$], $q$
+    select $1 = array['proof:alert-hour', 'proof:alert-day', 'reserved', 'proof:alert-hour', 'already_reserved', '1',
+                      'true', 'already_reserved', 'true', '1', 'true',
+                      'proof:alert-hour', 'already_reserved', 'proof:alert-hour', 'already_reserved', '1', 'true']
        and pg_temp.used('proof:alert-hour') = 1$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
