@@ -297,6 +297,92 @@ select pg_temp.chk('63 enabled config with recipient: signed-out demo_visit queu
         from public.admin_activity_alerts a
     ) and (select count(*) = 1 from t_pokes)$q$);
 
+insert into auth.users (id, aud, role, email, raw_app_meta_data, is_anonymous)
+values ('ad000000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'alerts-student@example.invalid', '{"user_type":"student"}', false),
+       ('ad000000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', null, '{}', true),
+       ('ad000000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'alerts-excl-id@example.invalid', '{"user_type":"teacher"}', false),
+       ('ad000000-0000-4000-8000-000000000004', 'authenticated', 'authenticated', 'Alerts-Excluded@Example.Invalid', '{"user_type":"teacher"}', false),
+       ('ad000000-0000-4000-8000-000000000005', 'authenticated', 'authenticated', 'alerts-teacher@example.invalid', '{"user_type":"teacher"}', false);
+
+update public.admin_alert_config
+set excluded_user_ids = array['ad000000-0000-4000-8000-000000000003']::uuid[],
+    excluded_emails = array['ALERTS-EXCLUDED@example.INVALID'];
+
+create temp table t_ev (label text primary key, id bigint not null);
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000001')
+    returning id
+)
+insert into t_ev select 'student', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000002')
+    returning id
+)
+insert into t_ev select 'guest', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000003')
+    returning id
+)
+insert into t_ev select 'excl_id', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000004')
+    returning id
+)
+insert into t_ev select 'excl_email', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key, user_id)
+    values ('demo_visit', '/', gen_random_uuid(), 'ad000000-0000-4000-8000-000000000005')
+    returning id
+)
+insert into t_ev select 'teacher', id from ins;
+with ins as (
+    insert into public.web_events (event, path, session_key)
+    values ('page_view', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'page_view', id from ins;
+
+select pg_temp.chk('64 signed-in student demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'student')
+    )$q$);
+
+select pg_temp.chk('65 anonymous guest demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'guest')
+    )$q$);
+
+select pg_temp.chk('66 user in excluded_user_ids: demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'excl_id')
+    )$q$);
+
+select pg_temp.chk('67 email matching excluded_emails in another case: demo_visit queues nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'demo_visit:' || (select id from t_ev where label = 'excl_email')
+    )$q$);
+
+select pg_temp.chk('68 signed-in non-excluded teacher demo_visit queues exactly one pending row keyed by its id', $q$
+    select count(*) = 1
+       and bool_and(event_type = 'demo_visit' and status = 'pending')
+    from public.admin_activity_alerts
+    where source_key = 'demo_visit:' || (select id from t_ev where label = 'teacher')$q$);
+
+select pg_temp.chk('69 page_view queues nothing; only the signed-out and teacher demo_visits queued, with one poke each', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key like '%:' || (select id from t_ev where label = 'page_view')
+    ) and (select count(*) = 2 from public.admin_activity_alerts)
+      and (select count(*) = 2 from t_pokes)$q$);
+
 select pg_temp.chk('70 both new functions are SECURITY DEFINER with search_path pinned empty', $q$
     select count(*) = 2
        and bool_and(p.prosecdef and p.proconfig @> array['search_path=""'])
@@ -370,6 +456,99 @@ select pg_temp.chk('73 rerun keeps SECURITY DEFINER, empty search_path, no execu
           and not t.tgisinternal
           and t.tgname = 'admin_alert_on_web_event'
     )$q$);
+
+delete from public.admin_activity_alerts;
+truncate t_pokes;
+
+create function public.t_fail_outbox() returns trigger language plpgsql as $$
+begin
+    raise exception 'injected outbox failure';
+end;
+$$;
+
+create trigger t_fail_outbox before insert on public.admin_activity_alerts
+for each row execute function public.t_fail_outbox();
+
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'outbox_failure', id from ins;
+
+drop trigger t_fail_outbox on public.admin_activity_alerts;
+drop function public.t_fail_outbox();
+
+select pg_temp.chk('80 outbox insert failure: web_events row kept, no outbox row, no poke', $q$
+    select exists (
+        select 1 from public.web_events where id = (select id from t_ev where label = 'outbox_failure')
+    ) and not exists (select 1 from public.admin_activity_alerts)
+      and not exists (select 1 from t_pokes)$q$);
+
+create or replace function public.poke_admin_alerts_worker ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    raise exception 'injected poke failure';
+end;
+$$;
+
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'poke_failure', id from ins;
+
+create or replace function public.poke_admin_alerts_worker ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    insert into pg_temp.t_pokes default values;
+end;
+$$;
+
+select public.admin_activity_alerts_tick();
+select pg_temp.chk('81 poke failure: web_events row kept, alert pending and cron tick retries the poke', $q$
+    select exists (
+        select 1 from public.web_events w
+        join public.admin_activity_alerts a on a.source_key = 'demo_visit:' || w.id
+        where w.id = (select id from t_ev where label = 'poke_failure')
+          and a.status = 'pending'
+    ) and (select count(*) = 1 from t_pokes)$q$);
+
+truncate t_pokes;
+alter table public.admin_alert_config rename column enabled to enabled_broken;
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'broken_config', id from ins;
+alter table public.admin_alert_config rename column enabled_broken to enabled;
+
+select pg_temp.chk('82 broken admin_alert_config: web_events row kept without an outbox row', $q$
+    select exists (
+        select 1 from public.web_events w
+        left join public.admin_activity_alerts a on a.source_key = 'demo_visit:' || w.id
+        where w.id = (select id from t_ev where label = 'broken_config')
+          and a.id is null
+    ) and not exists (select 1 from t_pokes)$q$);
+
+with ins as (
+    insert into public.web_events (event, path, session_key) values ('demo_visit', '/', gen_random_uuid())
+    returning id
+)
+insert into t_ev select 'restored_config', id from ins;
+
+select pg_temp.chk('83 config restored: a fresh demo_visit queues one pending row and one poke', $q$
+    select count(*) = 1 and (select count(*) = 1 from t_pokes)
+    from public.admin_activity_alerts
+    where source_key = 'demo_visit:' || (select id from t_ev where label = 'restored_config')
+      and status = 'pending'$q$);
 
 \o
 select name, ok, coalesce(detail, '') from t_results order by name;

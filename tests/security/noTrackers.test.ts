@@ -22,7 +22,7 @@ const FORBIDDEN_TRACKER_PACKAGES = [
     '@segment/analytics-next',
     'react-ga',
     'react-ga4',
-    '@vercel/analytics',
+    '@vercel/speed-insights',
     'plausible-tracker',
     'hotjar',
     'fullstory',

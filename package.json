@@ -37,6 +37,7 @@
         "@pdf-lib/fontkit": "^1.1.1",
         "@sentry/react": "^10.76.1",
         "@supabase/supabase-js": "^2.111.0",
+        "@vercel/analytics": "^2.0.1",
         "dexie": "^4.4.4",
         "fake-indexeddb": "^6.2.5",
         "lucide-react": "^1.28.0",
