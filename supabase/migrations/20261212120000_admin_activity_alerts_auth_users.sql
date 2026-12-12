@@ -7,6 +7,18 @@ set search_path = ''
 as $$
 begin
     begin
+        -- GoTrue clears is_anonymous before it attaches the proven address, so
+        -- the helper's excluded_emails check would see no email yet.
+        if new.email is null and exists (
+            select 1
+            from public.guest_email_verifications g
+            join public.admin_alert_config c on c.id
+            where g.user_id = new.id
+              and g.verified_at is not null
+              and lower(btrim(g.verified_email)) in (select lower(btrim(e)) from unnest(c.excluded_emails) e)
+        ) then
+            return null;
+        end if;
         perform public.enqueue_admin_activity_alert('new_teacher', 'new_teacher:' || new.id, now(), new.id);
     exception
         when others then

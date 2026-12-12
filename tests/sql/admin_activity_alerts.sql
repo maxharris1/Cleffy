@@ -474,6 +474,37 @@ select pg_temp.chk('69c guest upgrade queues exactly one pending new_teacher row
     from public.admin_activity_alerts
     where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000112'$q$);
 
+-- GoTrue's order (tests/sql/guest_email_verification.sql 80): the guest
+-- leaves is_anonymous before its proven address is attached.
+create function pg_temp.upgrade_guest_in_gotrue_order(p_id uuid, p_email text) returns void language plpgsql as $f$
+begin
+    insert into auth.users (id, aud, role, email, raw_user_meta_data, is_anonymous)
+    values (p_id, 'authenticated', 'authenticated', null,
+            '{"age_gate":{"method":"attest_16","at":"2026-12-02T17:20:00.000Z","v":1}}', true);
+    insert into public.guest_email_verifications (user_id, email, verified_email, code_hash, expires_at, verified_at)
+    values (p_id, p_email, p_email, 'h', now() + interval '15 minutes', clock_timestamp());
+    update auth.users set email_confirmed_at = now() where id = p_id;
+    update auth.users set is_anonymous = false where id = p_id;
+    update auth.users set email = p_email where id = p_id;
+end $f$;
+
+update public.admin_alert_config set excluded_emails = excluded_emails || array['UPGRADED-EXCLUDED@example.invalid'];
+truncate t_pokes;
+select pg_temp.upgrade_guest_in_gotrue_order('ad000000-0000-4000-8000-000000000113', 'upgraded-excluded@example.invalid');
+select pg_temp.chk('69d guest upgrading in GoTrue''s order to an address in excluded_emails queues nothing and pokes nothing', $q$
+    select not exists (
+        select 1 from public.admin_activity_alerts
+        where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000113'
+    ) and (select count(*) = 0 from t_pokes)$q$);
+
+select pg_temp.upgrade_guest_in_gotrue_order('ad000000-0000-4000-8000-000000000114', 'upgraded-ordered@example.invalid');
+select pg_temp.chk('69e guest upgrading in GoTrue''s order to an address not excluded queues exactly one pending row', $q$
+    select count(*) = 1
+       and bool_and(event_type = 'new_teacher' and status = 'pending')
+       and (select count(*) = 1 from t_pokes)
+    from public.admin_activity_alerts
+    where source_key = 'new_teacher:ad000000-0000-4000-8000-000000000114'$q$);
+
 select pg_temp.chk('70 both new functions are SECURITY DEFINER with search_path pinned empty', $q$
     select count(*) = 2
        and bool_and(p.prosecdef and p.proconfig @> array['search_path=""'])
