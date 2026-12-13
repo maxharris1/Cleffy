@@ -88,8 +88,14 @@ export const AuthCallbackPage = () => {
         // GoTrue inserted the user, the age-gate hook admitted provider
         // google, and the teacher-signup alert trigger already ran. Count the
         // sign-up once, then open the page a password sign-in opens.
+        //
+        // track() drops events on /auth and /assignments. This page is still
+        // /auth/callback, and the stored next may be /assignments, so a bare
+        // track('signup_completed') never reaches record_web_events. Password
+        // sign-up records the same event from /register. /library is not
+        // excluded and is where a new teacher lands.
         if (isFreshGoogleTeacher(session, Date.now()) && markGoogleSignupCounted(session.user.id)) {
-            track('signup_completed');
+            track('signup_completed', '/library');
         }
         navigate(takeGoogleAuthNext(), { replace: true });
     }, [urlError, timedOut, pendingAuth, lastEvent, session, loading, navigate]);

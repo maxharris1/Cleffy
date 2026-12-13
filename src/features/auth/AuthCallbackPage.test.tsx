@@ -83,7 +83,7 @@ describe('AuthCallbackPage', () => {
         };
         renderCallback();
         expect(await screen.findByText('library')).toBeInTheDocument();
-        expect(track).toHaveBeenCalledExactlyOnceWith('signup_completed');
+        expect(track).toHaveBeenCalledExactlyOnceWith('signup_completed', '/library');
     });
 
     it('does not count an email confirmation that lands on the same callback', async () => {
