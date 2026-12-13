@@ -43,10 +43,16 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-const otpCall = () => h.signInWithOtp.mock.calls[0]![0] as {
-    email: string;
-    options: { shouldCreateUser?: boolean; emailRedirectTo?: string; captchaToken?: string; data: Record<string, unknown> };
-};
+const otpCall = () =>
+    h.signInWithOtp.mock.calls[0]![0] as {
+        email: string;
+        options: {
+            shouldCreateUser?: boolean;
+            emailRedirectTo?: string;
+            captchaToken?: string;
+            data: Record<string, unknown>;
+        };
+    };
 
 describe('requestEmailSignUpCode', () => {
     it('mails a code with the same age gate and attribution a password sign-up sends', async () => {

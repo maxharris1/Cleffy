@@ -261,9 +261,7 @@ const signUpUserData = (ageGate: Attest16Gate) => ({
     attribution: readAttribution() ?? undefined,
 });
 
-const countNewEmailSignUp = (
-    user: { created_at?: string | null; email_confirmed_at?: string | null } | null,
-): void => {
+const countNewEmailSignUp = (user: { created_at?: string | null; email_confirmed_at?: string | null } | null): void => {
     if (user && isNewEmailCodeSignUp(user, Date.now())) {
         track('signup_completed');
     }

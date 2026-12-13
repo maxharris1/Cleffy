@@ -36,7 +36,10 @@ describe('isNewEmailCodeSignUp', () => {
     it('counts a user created for this code and confirmed when the code is accepted', () => {
         expect(
             isNewEmailCodeSignUp(
-                { created_at: new Date(NOW - 30 * 60_000).toISOString(), email_confirmed_at: new Date(NOW).toISOString() },
+                {
+                    created_at: new Date(NOW - 30 * 60_000).toISOString(),
+                    email_confirmed_at: new Date(NOW).toISOString(),
+                },
                 NOW,
             ),
         ).toBe(true);
@@ -52,15 +55,18 @@ describe('isNewEmailCodeSignUp', () => {
             isNewEmailCodeSignUp({ created_at: new Date(NOW - 10_000).toISOString(), email_confirmed_at: null }, NOW),
         ).toBe(true);
         expect(
-            isNewEmailCodeSignUp({ created_at: new Date(NOW - 2 * 60_000).toISOString(), email_confirmed_at: null }, NOW),
+            isNewEmailCodeSignUp(
+                { created_at: new Date(NOW - 2 * 60_000).toISOString(), email_confirmed_at: null },
+                NOW,
+            ),
         ).toBe(false);
     });
 
     it('does not count an older account that is only signing in with a code', () => {
         const created = new Date(NOW - 2 * EMAIL_CODE_LIFETIME_MS).toISOString();
-        expect(isNewEmailCodeSignUp({ created_at: created, email_confirmed_at: new Date(NOW).toISOString() }, NOW)).toBe(
-            false,
-        );
+        expect(
+            isNewEmailCodeSignUp({ created_at: created, email_confirmed_at: new Date(NOW).toISOString() }, NOW),
+        ).toBe(false);
         expect(
             isNewEmailCodeSignUp(
                 { created_at: created, email_confirmed_at: new Date(NOW - 24 * 60 * 60_000).toISOString() },
