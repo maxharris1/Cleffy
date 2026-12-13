@@ -24,8 +24,8 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 
 ### Playwright steps
 
-1. Set `CLEFFY_QA_EVIDENCE_DIR` to the sign-in scenario folder and run `node scripts/qa/drive-example.mjs`. It logs in as `qa-new@cleffy.test`, waits for `/library` and checks **Account menu (qa-new@cleffy.test)** and **No scores yet**.
-2. In a signed-out context visit `/register`. Check **Create account** for the email field and **Email me a code**, then the code field after a code is sent. **Use a password instead** still shows the password and confirmation fields. Read the 6-digit code from the local mail catcher (Mailpit) and enter it. The message is the magic-link template, which includes `{{ .Token }}`.
+1. Set `CLEFFY_QA_EVIDENCE_DIR` to the sign-in scenario folder and run `node scripts/qa/drive-example.mjs`. It logs in as `qa-new@cleffy.test`, waits for `/library` and checks **Account menu (qa-new@cleffy.test)** and **Für Elise**. **No scores yet** is what that library shows after the starter is deleted, including after a reload.
+2. In a signed-out context visit `/register`. Check **Create account** for the email field, **Email me a code**, and **Continue with Google**. After a code is sent, check the code field. **Use a password instead** shows the password field and a control to reveal it, and does not ask for the password a second time. Read the 6-digit code from the local mail catcher (Mailpit) and enter it. The message is the magic-link template, which includes `{{ .Token }}`.
 3. Sign in as `qa-lapsed@cleffy.test`, open the account menu and choose **Account**. At `/account`, read the displayed email and verify the current plan is **Free**.
 4. On the disposable lane only, sign in as `qa-new`, open `/account` and click **Delete account…**. In **Delete your account?**, type `DELETE` in **Type DELETE to confirm**, fill **Your password** and click **Delete my account**. Wait for `/account-deleted` and **Your account is deleted**. In a fresh signed-out context, try the same credentials at `/login`. Verify the browser stays on `/login` and the form shows **Email or password is incorrect.**
 

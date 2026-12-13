@@ -81,7 +81,7 @@ Git ignores `scripts/qa/scratch/`, so a copy there is never committed. Keep copi
 
 | Account | Starting state |
 | --- | --- |
-| `qa-new@cleffy.test` | Free plan, no scores. First-run flows and first upload. |
+| `qa-new@cleffy.test` | Free plan. The seed has no scores; the first library open adds Für Elise. First upload. |
 | `qa-one-score@cleffy.test` | Free plan, one score, "Satie — Gymnopédie No. 1 (seed)". Its row exists but its PDF does not, so a scenario that opens the PDF uploads one. |
 | `qa-subscribed@cleffy.test` | Personal plan from an active subscription. Paid-plan limits and billing. |
 | `qa-lapsed@cleffy.test` | Free plan after a lapsed subscription. Resubscribe prompts. |
@@ -95,7 +95,7 @@ await page.waitForURL(/\/library$/);
 await settle(page.getByRole('button', { name: `Account menu (${email})` }));
 ```
 
-A good sign-in lands on `/library`, the home screen. `qa-new` sees `No scores yet`. `qa-one-score` sees `1 score`. The account menu button's name is `Account menu (<email>)`. Click it and the menu shows the email and the plan (`Free` or `Personal`).
+A good sign-in lands on `/library`, the home screen. `qa-new` sees `Für Elise` (the starter score) and `1 score`. `qa-one-score` sees `1 score` and the Satie title. The account menu button's name is `Account menu (<email>)`. Click it and the menu shows the email and the plan (`Free` or `Personal`). `No scores yet` is what a library shows after the starter has been deleted.
 
 **Upload a score.** Signed in, on `/library`, set the library's file input to a fixture:
 
@@ -119,7 +119,7 @@ Save evidence under the folder your brief names, one subfolder per scenario, suc
 - `before.png`: the screen just before the action under test, settled.
 - `after.png`: the screen that shows the result, settled.
 - A video for a scenario of more than one step. Create the context with `recordVideo: { dir: '<scenario folder>/video' }`. The file is written when the context closes, so close the context before you read it.
-- `result.json`: what the pass test observed, read off the page, not what you expected. Example: `{ "scenario": "sign-in-new-user", "url": "http://127.0.0.1:5173/library", "emptyLibraryText": "No scores yet", "accountMenuLabel": "Account menu (qa-new@cleffy.test)", "pass": true }`. A failed scenario still writes it, with `"pass": false`, the error, and a `failure.png`.
+- `result.json`: what the pass test observed, read off the page, not what you expected. Example: `{ "scenario": "sign-in-new-user", "url": "http://127.0.0.1:5173/library", "libraryTitle": "Für Elise", "accountMenuLabel": "Account menu (qa-new@cleffy.test)", "pass": true }`. A failed scenario still writes it, with `"pass": false`, the error, and a `failure.png`.
 
 Proof standards:
 

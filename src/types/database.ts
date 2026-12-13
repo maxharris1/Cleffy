@@ -1028,6 +1028,20 @@ export type Database = {
              * last row the client holds: (updated_at, id) for 'recent',
              * (title, id) for 'title' — passed back exactly as received.
              */
+            /**
+             * Empty-library starter (20261217183000). `noop` means this account
+             * will not receive one. `seed` means upload the bundled PDF to
+             * `document.storage_path`, then finish_library_starter.
+             */
+            claim_library_starter: {
+                Args: Record<string, never>;
+                Returns: { action: 'noop' } | { action: 'seed'; document: DocumentRow };
+            };
+            /** Records the starter grant once its PDF is in storage. */
+            finish_library_starter: {
+                Args: { p_document_id: string };
+                Returns: boolean;
+            };
             library_documents: {
                 Args: {
                     p_sort?: 'recent' | 'title';

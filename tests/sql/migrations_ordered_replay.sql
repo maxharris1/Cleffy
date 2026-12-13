@@ -293,6 +293,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261214120000_charge_unconfirmed_admin_alert.sql
 \ir ../../supabase/migrations/20261215120000_record_admin_alert_recharge.sql
 \ir ../../supabase/migrations/20261216120000_defer_admin_alert_suppression.sql
+\ir ../../supabase/migrations/20261217183000_library_starter.sql
 
 reset client_min_messages;
 
