@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { isEmailNotConfirmed } from '@/features/auth/authErrors';
 import { parseAuthNext } from '@/features/auth/authRedirect';
+import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { ResendConfirmation } from '@/features/auth/ResendConfirmation';
 import { signInWithPassword } from '@/features/auth/session';
@@ -72,6 +73,7 @@ const LoginForm = () => {
                         {unconfirmed ? (
                             <ResendConfirmation key={unconfirmed} email={unconfirmed} className="mt-4" />
                         ) : null}
+                        <GoogleSignInButton next={next} />
                         <p className={`mt-6 ${formNoteClassName}`}>
                             No account yet?{' '}
                             <Link to="/register" className={formNoteLinkClassName}>

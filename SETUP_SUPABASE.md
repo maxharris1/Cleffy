@@ -71,7 +71,7 @@ from a migration — check it exists after the migration runs):
   production (users land on `/auth/callback` after confirming). Local
   `supabase/config.toml` keeps `enable_confirmations = false` for faster testing.
 - **Anonymous sign-ins** — ON (students joining via share link).
-- **Google** — leave OFF for now (not exposed in the app UI).
+- **Google** — leave OFF until the Google client id and secret are saved on this project (DEPLOY.md §8a). The teacher sign-in and sign-up pages show Continue with Google either way. While the provider is off, the button stays on the page and says Google sign-in isn’t available. It is not behind a feature flag.
 
 [Auth → URL Configuration](https://supabase.com/dashboard/project/jibgwgosihadbjgxdsfe/auth/url-configuration):
 
@@ -92,11 +92,12 @@ from a migration — check it exists after the migration runs):
 
 App routes that use these redirects:
 
-| Flow                      | Redirect                      |
-| ------------------------- | ----------------------------- |
-| Email signup confirmation | `/auth/callback` → `/library` |
-| Password reset            | `/update-password`            |
-| Student invite / reset    | `/student/welcome`            |
+| Flow                      | Redirect                                                                                                                    |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Email signup confirmation | `/auth/callback` → `/library`                                                                                               |
+| Google sign-in            | `/auth/callback` → the page a password sign-in opens (`/library`, or `/assignments` when sign-in was asked to return there) |
+| Password reset            | `/update-password`                                                                                                          |
+| Student invite / reset    | `/student/welcome`                                                                                                          |
 
 `/student/welcome` is where an email-method student lands from their invitation
 (§6f). `student-provision` passes the teacher's origin through as `redirectTo`

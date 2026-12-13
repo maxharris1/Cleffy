@@ -1697,6 +1697,18 @@ production's redirect list allows both www URLs, for example with
 falls back to the Site URL and the user lands with no dialog to finish in. Dev
 gets its URLs from `[remotes.dev.auth]` in `supabase/config.toml`.
 
+Teacher sign-in (`/login`) and sign-up (`/register`) show Continue with Google.
+The button calls `signInWithOAuth({ provider: 'google' })` and returns to
+`/auth/callback` with no query string, so the allow list does not need a new
+path. Before it navigates it reads `GET /auth/v1/settings`. While
+`external.google` is not true, or that call fails, the button stays on the
+page and says Google sign-in isn’t available — it does not open the authorize
+URL, which is the raw "provider is not enabled" JSON page. No feature flag
+and no new env var: the provider switch is the switch. The code reads only the
+Supabase URL and anon key it already uses (`VITE_SUPABASE_URL` /
+`VITE_SUPABASE_ANON_KEY`, or `VITE_SUPABASE_PROD_*` / `VITE_SUPABASE_DEV_*`
+chosen by hostname). The Google client id and secret stay in the dashboard.
+
 Once a provider is on, delete-account accepts a sign-in made in the last 5
 minutes as re-auth for an account whose only identities are Google or
 Microsoft (Azure). An account with an email identity still needs its password.

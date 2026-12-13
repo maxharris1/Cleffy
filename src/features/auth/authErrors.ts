@@ -51,6 +51,16 @@ const EMAIL_NOT_CONFIRMED =
  */
 const AGE_CHECK_MISSING = 'Sign-up needs the age check first. Reload the page and try again.';
 const BELOW_CONSENT_AGE = 'Sorry, you can’t create a Cleffy account.';
+/**
+ * GoTrue reports the Google provider off, or signInWithOAuth did not return
+ * an authorize URL. Shown on the page the person is already on: opening that
+ * URL is how a disabled provider turns into a raw JSON error page.
+ */
+export const GOOGLE_SIGN_IN_UNAVAILABLE = 'Google sign-in isn’t available yet. Use your email and password.';
+/** The settings request never answered. Distinct from "the provider is off". */
+export const GOOGLE_SIGN_IN_UNREACHABLE = 'Could not reach Google sign-in. Check your connection and try again.';
+/** The person closed Google's account picker, or GoTrue reported access_denied with no other reason. */
+export const GOOGLE_SIGN_IN_CANCELLED = 'Google sign-in was cancelled.';
 
 /** Closed map of Auth API `error.code` → product copy. */
 const BY_CODE: Readonly<Record<string, string>> = {
@@ -88,6 +98,15 @@ const BY_MESSAGE: readonly { pattern: RegExp; message: string }[] = [
     { pattern: /email not confirmed/i, message: EMAIL_NOT_CONFIRMED },
     { pattern: /needs the age check first/i, message: AGE_CHECK_MISSING },
     { pattern: /can[’']t create a Cleffy account/i, message: BELOW_CONSENT_AGE },
+    // These sit last. An expired email link is also `error=access_denied`, but
+    // its description matches the link-expired pattern above, and that code
+    // wins when error_code is otp_expired. A bare access_denied (the person
+    // closed Google) has nothing more specific to say.
+    {
+        pattern: /provider is not enabled|unsupported provider|missing oauth secret|missing oauth client id/i,
+        message: GOOGLE_SIGN_IN_UNAVAILABLE,
+    },
+    { pattern: /cancell?ed|access_denied/i, message: GOOGLE_SIGN_IN_CANCELLED },
 ];
 
 const readAuthFields = (err: unknown): { code: string; message: string } => {
@@ -114,10 +133,6 @@ const readAuthFields = (err: unknown): { code: string; message: string } => {
 };
 
 /**
- * Map a thrown Auth error or auth-redirect `error_description` string to
- * user-facing text. Unknown errors use `fallback` (no raw vendor passthrough).
- */
-/**
  * AuthWeakPasswordError carries WHY in `reasons` ('length', 'characters',
  * 'pwned'). A breached password meets every rule the hint states, so repeating
  * the hint at it would be a refusal nobody can act on.
@@ -127,6 +142,31 @@ const weakPasswordMessage = (err: unknown): string | null => {
     return Array.isArray(reasons) && reasons.includes('pwned') ? PWNED_PASSWORD : null;
 };
 
+const CODE_REJECTED = 'That code is wrong or has expired. Request a new one.';
+
+/**
+ * Copy for the email-code step.
+ *
+ * GoTrue reports a wrong code and an expired one as the same `otp_expired`
+ * ("Token has expired or is invalid"), which `mapAuthError` words as a dead
+ * link. On this step the thing in the email is a code, so the sentence says so.
+ * Everything else (rate limit, captcha, age gate) keeps the shared wording.
+ */
+export const mapEmailCodeError = (err: unknown): string => {
+    const { code, message } = readAuthFields(err);
+    if (
+        code === 'otp_expired' ||
+        /token has expired|one-time token not found|email link is invalid or has expired/i.test(message)
+    ) {
+        return CODE_REJECTED;
+    }
+    return mapAuthError(err, 'Could not check that code.');
+};
+
+/**
+ * Map a thrown Auth error or auth-redirect `error_description` string to
+ * user-facing text. Unknown errors use `fallback` (no raw vendor passthrough).
+ */
 export const mapAuthError = (err: unknown, fallback = 'Something went wrong.'): string => {
     const { code, message } = readAuthFields(err);
     if (code === 'weak_password') {
