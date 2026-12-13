@@ -99,9 +99,9 @@ describe('with no site key — every build today', () => {
         const user = userEvent.setup();
         renderRegister();
         expect(screen.queryByTestId('turnstile-field')).not.toBeInTheDocument();
+        await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
-        await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
         await user.click(screen.getByRole('button', { name: 'Create account' }));
 
         // No "finish the check" refusal: the form went through to signUp,
@@ -227,19 +227,21 @@ describe('with a site key set', () => {
         const { rendered } = stubTurnstile();
         const user = userEvent.setup();
         renderRegister();
-        await waitFor(() => expect(rendered).toHaveLength(1));
+        await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
+        await screen.findByLabelText('Password');
+        await waitFor(() => expect(rendered.length).toBeGreaterThan(0));
+        const widget = rendered[rendered.length - 1]!;
         expect(screen.getByTestId('turnstile-field').parentElement!.className).toBe('absolute');
 
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
-        await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
         // Submitted before Cloudflare answered: the form waits, it does not
         // tell the visitor to finish a check they cannot see.
         await user.click(screen.getByRole('button', { name: 'Create account' }));
         expect(screen.queryByText(/I’m human/)).not.toBeInTheDocument();
         expect(signUpWithPassword).not.toHaveBeenCalled();
 
-        act(() => rendered[0]!.callback('cf-token'));
+        act(() => widget.callback('cf-token'));
 
         await waitFor(() => expect(signUpWithPassword).toHaveBeenCalledOnce());
         expect(signUpWithPassword.mock.calls[0]!.slice(0, 3)).toEqual([
@@ -256,18 +258,20 @@ describe('with a site key set', () => {
         const { rendered } = stubTurnstile();
         const user = userEvent.setup();
         renderRegister();
-        await waitFor(() => expect(rendered).toHaveLength(1));
-        act(() => rendered[0]!['before-interactive-callback']!());
+        await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
+        await screen.findByLabelText('Password');
+        await waitFor(() => expect(rendered.length).toBeGreaterThan(0));
+        const widget = rendered[rendered.length - 1]!;
+        act(() => widget['before-interactive-callback']!());
 
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
-        await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
         await user.click(screen.getByRole('button', { name: 'Create account' }));
 
         expect(await screen.findByText(TURNSTILE_NEEDS_USER)).toBeInTheDocument();
         expect(signUpWithPassword).not.toHaveBeenCalled();
 
-        act(() => rendered[0]!.callback('cf-solved'));
+        act(() => widget.callback('cf-solved'));
         await user.click(screen.getByRole('button', { name: 'Create account' }));
 
         await waitFor(() => expect(signUpWithPassword).toHaveBeenCalledOnce());

@@ -5,6 +5,7 @@ import {
     GOOGLE_SIGN_IN_CANCELLED,
     GOOGLE_SIGN_IN_UNAVAILABLE,
     mapAuthError,
+    mapEmailCodeError,
     passwordResetProblem,
 } from '@/features/auth/authErrors';
 
@@ -40,6 +41,30 @@ describe('mapAuthError', () => {
         expect(mapAuthError({})).toBe('Something went wrong.');
         expect(mapAuthError({}, 'Nope')).toBe('Nope');
         expect(mapAuthError('something obscure')).toBe('Something went wrong.');
+    });
+});
+
+describe('mapEmailCodeError', () => {
+    it('names a wrong or expired code, including the codeless sentence GoTrue uses', () => {
+        expect(mapEmailCodeError({ code: 'otp_expired', message: 'Token has expired or is invalid' })).toBe(
+            'That code is wrong or has expired. Request a new one.',
+        );
+        expect(mapEmailCodeError('Token has expired or is invalid')).toBe(
+            'That code is wrong or has expired. Request a new one.',
+        );
+    });
+
+    it('keeps the shared wording for a rate limit or a captcha refusal', () => {
+        expect(mapEmailCodeError({ code: 'over_email_send_rate_limit', message: 'noise' })).toBe(
+            'Too many attempts. Try again later.',
+        );
+        expect(mapEmailCodeError({ code: 'captcha_failed', message: 'captcha protection: request disallowed' })).toBe(
+            'That “I’m human” check didn’t go through. Try it again.',
+        );
+    });
+
+    it('does not pass an unknown failure through', () => {
+        expect(mapEmailCodeError({ message: 'Custom failure' })).toBe('Could not check that code.');
     });
 });
 
