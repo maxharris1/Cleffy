@@ -106,7 +106,6 @@ const renderLogin = () =>
 const signUp = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.type(screen.getByLabelText('Email'), EMAIL);
     await user.type(screen.getByLabelText('Password'), PASSWORD);
-    await user.type(screen.getByLabelText('Confirm password'), PASSWORD);
     await user.click(screen.getByRole('button', { name: 'Create account' }));
 };
 

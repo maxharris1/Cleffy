@@ -195,18 +195,17 @@ describe('Auth pages', () => {
     it('holds a new password to the account policy before calling sign-up', async () => {
         const user = userEvent.setup();
         renderRegister();
+        expect(screen.queryByLabelText('Confirm password')).not.toBeInTheDocument();
         expect(screen.getByText('At least 8 characters, with a letter and a number.')).toBeInTheDocument();
 
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'sixsix');
-        await user.type(screen.getByLabelText('Confirm password'), 'sixsix');
         await user.click(screen.getByRole('button', { name: 'Create account' }));
         expect(await screen.findByText('Password must be at least 8 characters.')).toBeInTheDocument();
+        expect(screen.queryByText('Passwords do not match.')).not.toBeInTheDocument();
 
         await user.clear(screen.getByLabelText('Password'));
-        await user.clear(screen.getByLabelText('Confirm password'));
         await user.type(screen.getByLabelText('Password'), 'lettersonly');
-        await user.type(screen.getByLabelText('Confirm password'), 'lettersonly');
         await user.click(screen.getByRole('button', { name: 'Create account' }));
         expect(
             await screen.findByText('Password must include at least one letter and one number.'),
@@ -214,9 +213,7 @@ describe('Auth pages', () => {
         expect(signUpWithPassword).not.toHaveBeenCalled();
 
         await user.clear(screen.getByLabelText('Password'));
-        await user.clear(screen.getByLabelText('Confirm password'));
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
-        await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
         signUpWithPassword.mockResolvedValue({ needsEmailConfirmation: false });
         await user.click(screen.getByRole('button', { name: 'Create account' }));
         expect(signUpWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'letters4ever', null, {
@@ -243,6 +240,55 @@ describe('Auth pages', () => {
         await user.type(screen.getByLabelText('Password'), 'abcdef');
         await user.click(screen.getByRole('button', { name: 'Log in' }));
         expect(signInWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'abcdef', null);
+    });
+
+    it('reveals the sign-up password from the keyboard without submitting or asking to confirm it', async () => {
+        const user = userEvent.setup();
+        renderRegister();
+        const password = screen.getByLabelText('Password');
+        expect(password).toHaveAttribute('type', 'password');
+        expect(password).toHaveAttribute('autocomplete', 'new-password');
+
+        await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
+        await user.type(password, 'letters4ever');
+        const show = screen.getByRole('button', { name: 'Show password' });
+        expect(show).toHaveAttribute('type', 'button');
+        expect(show).toHaveAttribute('aria-pressed', 'false');
+        expect(show).toHaveAttribute('aria-controls', 'register-password');
+        await user.tab();
+        expect(show).toHaveFocus();
+        await user.keyboard('{Enter}');
+
+        expect(signUpWithPassword).not.toHaveBeenCalled();
+        expect(password).toHaveAttribute('type', 'text');
+        expect(password).toHaveValue('letters4ever');
+        const hide = screen.getByRole('button', { name: 'Hide password' });
+        expect(hide).toHaveAttribute('aria-pressed', 'true');
+        await user.keyboard(' ');
+        expect(password).toHaveAttribute('type', 'password');
+        expect(screen.getByRole('button', { name: 'Show password' })).toHaveAttribute('aria-pressed', 'false');
+        expect(signUpWithPassword).not.toHaveBeenCalled();
+        expect(screen.queryByText('Passwords do not match.')).not.toBeInTheDocument();
+    });
+
+    it('reveals the sign-in password with the same control and does not submit', async () => {
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/login']}>
+                <Routes>
+                    <Route path="/login" element={<LoginPage />} />
+                </Routes>
+            </MemoryRouter>,
+        );
+        const password = screen.getByLabelText('Password');
+        expect(password).toHaveAttribute('autocomplete', 'current-password');
+        expect(screen.queryByLabelText('Confirm password')).not.toBeInTheDocument();
+        await user.type(password, 'abcdef');
+        await user.click(screen.getByRole('button', { name: 'Show password' }));
+        expect(password).toHaveAttribute('type', 'text');
+        expect(password).toHaveValue('abcdef');
+        expect(screen.getByRole('button', { name: 'Hide password' })).toHaveAttribute('aria-pressed', 'true');
+        expect(signInWithPassword).not.toHaveBeenCalled();
     });
 });
 

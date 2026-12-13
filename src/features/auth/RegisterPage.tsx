@@ -54,10 +54,9 @@ const RegisterForm = () => {
             <AuthCredentialsForm
                 email
                 password
-                confirm
+                newPassword
                 emailId="register-email"
                 passwordId="register-password"
-                confirmId="register-confirm"
                 submitLabel="Create account"
                 busyLabel="Creating…"
                 fallbackError="Could not create account."
