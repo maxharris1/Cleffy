@@ -6,13 +6,17 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { GOOGLE_SIGN_IN_UNAVAILABLE } from '@/features/auth/authErrors';
 import { ForgotPasswordPage } from '@/features/auth/ForgotPasswordPage';
+import { GoogleSignInError } from '@/features/auth/googleSignIn';
+import type * as googleSignInModule from '@/features/auth/googleSignIn';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { RegisterPage } from '@/features/auth/RegisterPage';
 
 const signInWithPassword = vi.hoisted(() => vi.fn());
 const signUpWithPassword = vi.hoisted(() => vi.fn());
 const requestPasswordReset = vi.hoisted(() => vi.fn());
+const startGoogleSignIn = vi.hoisted(() => vi.fn());
 
 vi.mock('@/features/auth/session', () => ({
     useSession: () => ({ session: null, loading: false }),
@@ -22,11 +26,20 @@ vi.mock('@/features/auth/session', () => ({
     requestPasswordReset: (...args: unknown[]) => requestPasswordReset(...args),
 }));
 
+vi.mock('@/features/auth/googleSignIn', async (importOriginal) => {
+    const actual = await importOriginal<typeof googleSignInModule>();
+    return {
+        ...actual,
+        startGoogleSignIn: (...args: unknown[]) => startGoogleSignIn(...args),
+    };
+});
+
 afterEach(() => {
     cleanup();
     signInWithPassword.mockReset();
     signUpWithPassword.mockReset();
     requestPasswordReset.mockReset();
+    startGoogleSignIn.mockReset();
 });
 
 const renderRegister = () =>
@@ -53,6 +66,7 @@ describe('Auth pages', () => {
         expect(screen.getByRole('link', { name: 'Forgot password?' })).toHaveAttribute('href', '/forgot-password');
         expect(screen.getByRole('link', { name: 'Create one' })).toHaveAttribute('href', '/register');
         expect(screen.getByRole('link', { name: 'Student sign in' })).toHaveAttribute('href', '/student');
+        expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeEnabled();
         expect(screen.getByRole('main')).toHaveClass('safe-split-pane');
         const art = screen.getByText('both on this page, right now').closest('aside');
         expect(art).toHaveAttribute('aria-hidden', 'true');
@@ -170,6 +184,7 @@ describe('Auth pages', () => {
         expect(screen.getByRole('heading', { name: 'Create account' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Create account' })).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
+        expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeEnabled();
         expect(screen.getByRole('main')).toHaveClass('safe-split-pane');
         const note = screen.getByText(/16 or older/);
         expect(note).toHaveTextContent(
@@ -243,6 +258,34 @@ describe('Auth pages', () => {
         await user.type(screen.getByLabelText('Password'), 'abcdef');
         await user.click(screen.getByRole('button', { name: 'Log in' }));
         expect(signInWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'abcdef', null);
+    });
+
+    it('starts Google sign-in for the same next path a password sign-in would open', async () => {
+        startGoogleSignIn.mockReturnValue(new Promise(() => undefined));
+        const user = userEvent.setup();
+        render(
+            <MemoryRouter initialEntries={['/login?next=/assignments']}>
+                <Routes>
+                    <Route path="/login" element={<LoginPage />} />
+                    <Route path="/assignments" element={<p>assignments</p>} />
+                </Routes>
+            </MemoryRouter>,
+        );
+        await user.click(screen.getByRole('button', { name: 'Continue with Google' }));
+        expect(startGoogleSignIn).toHaveBeenCalledExactlyOnceWith('/assignments');
+        expect(screen.getByRole('button', { name: 'Continuing…' })).toBeDisabled();
+        expect(screen.queryByText('assignments')).not.toBeInTheDocument();
+    });
+
+    it('stays on the sign-up page when Google sign-in is not available', async () => {
+        startGoogleSignIn.mockRejectedValue(new GoogleSignInError(GOOGLE_SIGN_IN_UNAVAILABLE));
+        const user = userEvent.setup();
+        renderRegister();
+        await user.click(screen.getByRole('button', { name: 'Continue with Google' }));
+        expect(startGoogleSignIn).toHaveBeenCalledExactlyOnceWith('/library');
+        expect(await screen.findByText(GOOGLE_SIGN_IN_UNAVAILABLE)).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Create account' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeEnabled();
     });
 });
 

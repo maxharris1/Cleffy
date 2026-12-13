@@ -2,7 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 import { mapAuthError } from '@/features/auth/authErrors';
+import {
+    clearGoogleAuthNext,
+    isFreshGoogleTeacher,
+    markGoogleSignupCounted,
+    takeGoogleAuthNext,
+} from '@/features/auth/googleSignIn';
 import { isRegisteredSession, useSession } from '@/features/auth/session';
+import { track } from '@/lib/webEvents';
 import { BrandShell } from '@/ui/BrandShell';
 import { LoadingText } from '@/ui/Loading';
 import { linkClassName } from '@/ui/classNames';
@@ -25,16 +32,20 @@ const hasPendingAuthParams = (): boolean => {
 const readAuthErrorFromUrl = (): string | null => {
     const params = new URLSearchParams(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const code = params.get('error_code') ?? hashParams.get('error_code') ?? '';
     const description =
         params.get('error_description') ??
         hashParams.get('error_description') ??
         params.get('error') ??
         hashParams.get('error');
-    if (!description) {
+    if (!description && !code) {
         return null;
     }
-    // Redirect fragments are plain strings (no Auth API code).
-    return mapAuthError(description.replace(/\+/g, ' '));
+    // error_code wins inside mapAuthError, so an expired email link
+    // (access_denied + otp_expired) stays a link error, and a Google cancel
+    // (access_denied with no other code) does not.
+    const message = (description ?? code).replace(/\+/g, ' ');
+    return mapAuthError(code ? { code, message } : message);
 };
 
 /**
@@ -60,18 +71,27 @@ export const AuthCallbackPage = () => {
 
     useEffect(() => {
         if (urlError || timedOut) {
+            // A cancelled or unfinished Google round trip must not steer the
+            // next email link at the path that round trip stored.
+            clearGoogleAuthNext();
             return;
         }
-        if (pendingAuth) {
-            // Token exchange only — ignore INITIAL_SESSION with a pre-existing guest.
-            if (lastEvent === 'SIGNED_IN' && isRegisteredSession(session)) {
-                navigate('/library', { replace: true });
-            }
+        // Token exchange only when the URL still carries it — ignore
+        // INITIAL_SESSION, which may be a stale guest that would wipe the link.
+        if (pendingAuth ? lastEvent !== 'SIGNED_IN' : loading) {
             return;
         }
-        if (!loading && isRegisteredSession(session)) {
-            navigate('/library', { replace: true });
+        if (!isRegisteredSession(session)) {
+            return;
         }
+        // A new Google teacher is the same account a password sign-up creates:
+        // GoTrue inserted the user, the age-gate hook admitted provider
+        // google, and the teacher-signup alert trigger already ran. Count the
+        // sign-up once, then open the page a password sign-in opens.
+        if (isFreshGoogleTeacher(session, Date.now()) && markGoogleSignupCounted(session.user.id)) {
+            track('signup_completed');
+        }
+        navigate(takeGoogleAuthNext(), { replace: true });
     }, [urlError, timedOut, pendingAuth, lastEvent, session, loading, navigate]);
 
     if (urlError) {
