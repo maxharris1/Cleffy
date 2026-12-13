@@ -99,7 +99,7 @@ describe('with no site key — every build today', () => {
         const user = userEvent.setup();
         renderRegister();
         expect(screen.queryByTestId('turnstile-field')).not.toBeInTheDocument();
-        await user.click(screen.getByRole('button', { name: 'Use a password instead' }));
+        await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
         await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
