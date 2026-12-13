@@ -333,6 +333,10 @@ insert into public.documents (id, owner_id, title, storage_path) values
 (pg_temp.u(60), pg_temp.u(6), 'Etude', pg_temp.u(60)::text || '/original.pdf');
 insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind) values
 (pg_temp.u(61), pg_temp.u(6), 'Etude', 'ignored', pg_temp.u(60), 'student');
+-- A holder keeps the copy, and the shared PDF, when the original is deleted.
+-- A copy nobody holds is removed with the original (20261217120000).
+insert into public.document_members (document_id, user_id, role) values
+(pg_temp.u(61), pg_temp.u(3), 'editor');
 insert into storage.objects (bucket_id, name, owner, metadata) values
 ('scores', pg_temp.u(60)::text || '/original.pdf', pg_temp.u(6), '{"size": 5000, "mimetype": "application/pdf"}'),
 ('scores', pg_temp.u(60)::text || '/pre-import-original.pdf', pg_temp.u(6), '{"size": 8000, "mimetype": "application/pdf"}');
