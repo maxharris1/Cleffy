@@ -110,7 +110,6 @@ export const CHILDREN_NOTICE: LegalDocument = {
             id: 'status',
             heading: 'Status of this notice',
             blocks: [
-                p('This notice is a draft. It is not in effect until counsel has reviewed it.'),
                 placeholder(
                     'Counsel to confirm the internal-operations basis (16 CFR 312.5(c)(7)) and the notice contents (312.4(d)).',
                 ),

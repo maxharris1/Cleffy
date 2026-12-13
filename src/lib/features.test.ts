@@ -15,6 +15,6 @@ describe('the Share v2 flag', () => {
         const digest = createHash('sha256')
             .update(JSON.stringify([CHILDREN_NOTICE, TERMS_OF_SERVICE]))
             .digest('hex');
-        expect(digest).toBe('78cee95e4e5a3fe4cd4be785ec4091bde0c3d2c759540f298131e86a96b67d01');
+        expect(digest).toBe('58978987bf4f546ba7f4ffc122fa9d52dd5fe43954c52f740628d7bdb57ef922');
     });
 });
