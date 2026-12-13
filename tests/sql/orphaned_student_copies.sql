@@ -239,9 +239,19 @@ select pg_temp.chk('18b deleting an original drops unheld copies, and clients ca
        and not has_function_privilege('anon', p.oid, 'execute')
        and not has_function_privilege('authenticated', p.oid, 'execute')
        and not has_function_privilege('public', p.oid, 'execute')
+       and not has_function_privilege('service_role', p.oid, 'execute')
        and (
            select count(*) = 1
-              and bool_and(pg_get_triggerdef(t.oid) like '%BEFORE DELETE%')
+              and bool_and(pg_get_triggerdef(t.oid) like '%BEFORE DELETE%FOR EACH ROW%')
+           from pg_trigger t
+           where t.tgrelid = 'public.documents'::regclass
+             and not t.tgisinternal
+             and t.tgname = 'documents_note_unheld_copies'
+             and t.tgfoid = p.oid
+       )
+       and (
+           select count(*) = 1
+              and bool_and(pg_get_triggerdef(t.oid) like '%AFTER DELETE%FOR EACH STATEMENT%')
            from pg_trigger t
            where t.tgrelid = 'public.documents'::regclass
              and not t.tgisinternal
@@ -292,6 +302,58 @@ select pg_temp.chk('22 cleanup removes the withdrawn copy once its original is g
     select not exists (select 1 from public.documents where id = pg_temp.id('s4-sonata'))$q$);
 select pg_temp.chk('23 the other teacher''s copy is still there after cleanup', $q$
     select exists (select 1 from public.documents where id = pg_temp.id('other-prelude') and copy_of = pg_temp.u(40))$q$);
+
+-- Account deletion cascades every document the teacher owns in one command.
+-- A before-row delete of an unheld copy that the same command also deletes
+-- raises "tuple to be updated was already modified" and the account stays.
+select pg_temp.as_server();
+insert into auth.users (id, aud, role, email) values
+(pg_temp.u(7), 'authenticated', 'authenticated', 'orphan-bulk@copies.test'),
+(pg_temp.u(8), 'authenticated', 'authenticated', 'orphan-cascade@copies.test');
+insert into public.documents (id, owner_id, title, storage_path) values
+(pg_temp.u(95), pg_temp.u(7), 'Bulk', pg_temp.u(95)::text || '/original.pdf'),
+(pg_temp.u(96), pg_temp.u(7), 'Bulk plain', pg_temp.u(96)::text || '/original.pdf'),
+(pg_temp.u(98), pg_temp.u(8), 'Cascade', pg_temp.u(98)::text || '/original.pdf');
+insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind) values
+(pg_temp.u(97), pg_temp.u(7), 'Bulk', 'ignored', pg_temp.u(95), 'student'),
+(pg_temp.u(99), pg_temp.u(8), 'Cascade', 'ignored', pg_temp.u(98), 'student');
+-- The delete and the read have to be separate statements. One statement sees
+-- its own snapshot, so NOT EXISTS would still find the rows it just removed.
+create function pg_temp.delete_pair() returns boolean language plpgsql as $f$
+declare
+    n int;
+begin
+    delete from public.documents where id in (pg_temp.u(95), pg_temp.u(97));
+    get diagnostics n = row_count;
+    return n = 2
+       and not exists (select 1 from public.documents where id in (pg_temp.u(95), pg_temp.u(97)))
+       and exists (select 1 from public.documents where id = pg_temp.u(96) and copy_kind is null)
+       and exists (select 1 from public.documents where id = pg_temp.id('other-prelude'));
+exception when others then
+    raise exception '% %', sqlstate, sqlerrm;
+end $f$;
+create function pg_temp.delete_teacher() returns boolean language plpgsql as $f$
+declare
+    n int;
+begin
+    delete from auth.users where id = pg_temp.u(8);
+    get diagnostics n = row_count;
+    return n = 1
+       and not exists (select 1 from public.documents where owner_id = pg_temp.u(8))
+       and exists (select 1 from public.documents where id = pg_temp.u(96) and owner_id = pg_temp.u(7))
+       and exists (
+           select 1 from public.documents
+           where id = pg_temp.id('other-prelude') and copy_of = pg_temp.u(40)
+       );
+exception when others then
+    raise exception '% %', sqlstate, sqlerrm;
+end $f$;
+grant execute on function pg_temp.delete_pair() to anon, authenticated, service_role, supabase_auth_admin;
+grant execute on function pg_temp.delete_teacher() to anon, authenticated, service_role, supabase_auth_admin;
+select pg_temp.chk('24 one delete of an original and its unheld copy removes both', $q$
+    select pg_temp.delete_pair()$q$);
+select pg_temp.chk('25 deleting the teacher cascades an original and its unheld copy', $q$
+    select pg_temp.delete_teacher()$q$);
 
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

@@ -84,37 +84,73 @@ for each row execute function public.delete_copies_held_only_by_user ();
 
 -- Fires for the teacher's own delete of a score, before copy_of is nulled.
 -- Copies a student still holds are left for the foreign key to detach.
+--
+-- The child delete cannot run in this before-row trigger. Account deletion
+-- cascades every document the teacher owns in one command, and a withdrawn
+-- copy is in that same command. Deleting it here raises "tuple to be updated
+-- was already modified by an operation triggered by the current command"
+-- (27000) and the account delete aborts. The row trigger only records ids,
+-- while copy_of still points at the original. The statement trigger deletes
+-- them after the command, as a new statement.
 create or replace function public.delete_unheld_copies_of_original () returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+    v_ids uuid[];
 begin
-    if old.copy_kind is not null then
+    if tg_level = 'ROW' then
+        if old.copy_kind is not null then
+            return old;
+        end if;
+        if to_regclass('pg_temp.unheld_copies_to_drop') is null then
+            execute 'create temporary table unheld_copies_to_drop (id uuid primary key) on commit delete rows';
+        end if;
+        execute
+            'insert into pg_temp.unheld_copies_to_drop (id)
+             select d.id
+             from public.documents d
+             where d.copy_of = $1
+               and not exists (
+                   select 1 from public.assignments a where a.document_id = d.id
+               )
+               and not exists (
+                   select 1
+                   from public.document_members m
+                   where m.document_id = d.id
+                     and m.role <> ''owner''
+               )
+             on conflict (id) do nothing'
+        using old.id;
         return old;
     end if;
-    delete from public.documents d
-    where d.copy_of = old.id
-      and not exists (
-          select 1 from public.assignments a where a.document_id = d.id
-      )
-      and not exists (
-          select 1
-          from public.document_members m
-          where m.document_id = d.id
-            and m.role <> 'owner'
-      );
-    return old;
+
+    if to_regclass('pg_temp.unheld_copies_to_drop') is null then
+        return null;
+    end if;
+    execute 'select coalesce(array_agg(id), array[]::uuid[]) from pg_temp.unheld_copies_to_drop' into v_ids;
+    execute 'delete from pg_temp.unheld_copies_to_drop';
+    if v_ids is null or cardinality(v_ids) = 0 then
+        return null;
+    end if;
+    delete from public.documents d where d.id = any (v_ids);
+    return null;
 end;
 $$;
 
 revoke all on function public.delete_unheld_copies_of_original () from public, anon, authenticated, service_role;
 
 drop trigger if exists documents_delete_unheld_copies on public.documents;
+drop trigger if exists documents_note_unheld_copies on public.documents;
 
-create trigger documents_delete_unheld_copies
+create trigger documents_note_unheld_copies
 before delete on public.documents
 for each row execute function public.delete_unheld_copies_of_original ();
+
+create trigger documents_delete_unheld_copies
+after delete on public.documents
+for each statement execute function public.delete_unheld_copies_of_original ();
 
 -- Copies already stranded: original gone, and no student can open them.
 delete from public.documents d
