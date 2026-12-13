@@ -24,7 +24,7 @@ Each row is one immediate child directory of `src/`, `src/features/` or `supabas
 
 | Area | Journey | Smoke check |
 | --- | --- | --- |
-| `src/app` | [app-shell](./app-shell.md) | Signed out, `/` shows the landing page. In a browser tab, `/library` redirects to `/`. In an installed Home Screen app, `/library` redirects to `/login?next=%2Flibrary`. Signed in as `qa-new`, `/library` shows `No scores yet`. An unknown path such as `/no-such-page` shows the not-found page. |
+| `src/app` | [app-shell](./app-shell.md) | Signed out, `/` shows the landing page. In a browser tab, `/library` redirects to `/`. In an installed Home Screen app, `/library` redirects to `/login?next=%2Flibrary`. Signed in as `qa-new`, `/library` shows `Für Elise`. An unknown path such as `/no-such-page` shows the not-found page. |
 | `src/assets` | [app-shell](./app-shell.md) | `npm run build` passes. The after screenshot of any journey shows the app's fonts, not a fallback serif. |
 | `src/features` | [app-shell](./app-shell.md) | Drive the row of each changed `src/features/<name>` folder. |
 | `src/lib` | [app-shell](./app-shell.md) | Signed in as `qa-new`, upload a score; it opens at `/doc/<id>` and its page renders. |
@@ -32,7 +32,7 @@ Each row is one immediate child directory of `src/`, `src/features/` or `supabas
 | `src/sync` | [app-shell](./app-shell.md) | Signed in as `qa-new`, upload a score, draw one stroke on its page, reload; the stroke is still there. |
 | `src/test` | [app-shell](./app-shell.md) | `npm run test` passes. |
 | `src/types` | [app-shell](./app-shell.md) | `npm run typecheck` passes. |
-| `src/ui` | [app-shell](./app-shell.md) | Signed in as `qa-new`, the library's empty state shows `No scores yet`; open `Account menu (qa-new@cleffy.test)` and the menu lists the email; press Escape and it closes. |
+| `src/ui` | [app-shell](./app-shell.md) | Signed in as `qa-new`, the library shows `Für Elise`; open `Account menu (qa-new@cleffy.test)` and the menu lists the email; press Escape and it closes. |
 | `src/features/account` | [auth-and-account](./auth-and-account.md) | Signed in as `qa-lapsed`, open `/account`; it shows the email and the Free plan. Deleting the account is driven only with `qa-new` on a lane you will reboot. |
 | `src/features/auth` | [auth-and-account](./auth-and-account.md) | Log in as `qa-new` with `node scripts/qa/drive-example.mjs`. `/register` shows its form. Needs a human check for the confirmation and reset emails. |
 | `src/features/billing` | [billing-and-subscriptions](./billing-and-subscriptions.md) | Signed in as `qa-subscribed`, the account menu shows `Personal`; signed in as `qa-lapsed`, it shows `Free`. Needs a human check for Stripe checkout and the Stripe portal. |
@@ -43,7 +43,7 @@ Each row is one immediate child directory of `src/`, `src/features/` or `supabas
 | `src/features/imslp` | [library-and-imslp](./library-and-imslp.md) | Signed in as `qa-new`, open `/search` and search `Satie`; results or a clear error message appear. The lane reaches the real IMSLP, so a network block is reported, not counted as a failure. |
 | `src/features/install` | [app-shell](./app-shell.md) | Signed in as `qa-new` at a phone viewport (390x844), the library loads and any home-screen banner can be dismissed. Real installation needs a human check. |
 | `src/features/legal` | [landing-and-demo](./landing-and-demo.md) | Signed out, open `/privacy`, `/terms` and `/copyright`; each shows its heading. |
-| `src/features/library` | [library-and-imslp](./library-and-imslp.md) | Signed in as `qa-new`, the library shows `No scores yet`; upload a score and it appears in the library. |
+| `src/features/library` | [library-and-imslp](./library-and-imslp.md) | Signed in as `qa-new`, the library shows `Für Elise`; upload a score and it appears in the library beside it. |
 | `src/features/marketing` | [landing-and-demo](./landing-and-demo.md) | Signed out, `/` shows the hero with the `Try it now` button; `/no-such-page` shows the not-found page. |
 | `src/features/moderation` | [sharing-and-moderation](./sharing-and-moderation.md) | Signed out, `/report` shows the report form. No seeded account is an admin, so `/admin/reports` needs a human check. |
 | `src/features/notes` | [viewer-and-markup](./viewer-and-markup.md) | Signed in as `qa-new`, upload a score, open the notes panel, type a note, click **Save**, reload; the note is still there. |

@@ -41,6 +41,8 @@ const setDocumentTag = vi.fn();
 const fetchLibraryBootstrap = vi.fn();
 const readCachedLibraryList = vi.fn();
 const writeCachedLibraryList = vi.fn();
+const prependCachedLibraryDocument = vi.fn();
+const applyLibraryStarter = vi.fn();
 const fetchDocumentsByIds = vi.fn();
 const fetchCopyIndex = vi.fn();
 const listRoster = vi.fn();
@@ -81,6 +83,11 @@ vi.mock('@/features/library/libraryBootstrap', () => ({
     fetchLibraryBootstrap: (...args: unknown[]) => fetchLibraryBootstrap(...args),
     readCachedLibraryList: (...args: unknown[]) => readCachedLibraryList(...args),
     writeCachedLibraryList: (...args: unknown[]) => writeCachedLibraryList(...args),
+    prependCachedLibraryDocument: (...args: unknown[]) => prependCachedLibraryDocument(...args),
+}));
+
+vi.mock('@/features/library/libraryStarter', () => ({
+    applyLibraryStarter: (...args: unknown[]) => applyLibraryStarter(...args),
 }));
 
 vi.mock('@/features/library/tagsService', () => ({
@@ -269,6 +276,8 @@ beforeEach(() => {
     });
     readCachedLibraryList.mockResolvedValue(null);
     writeCachedLibraryList.mockResolvedValue(undefined);
+    prependCachedLibraryDocument.mockResolvedValue(undefined);
+    applyLibraryStarter.mockImplementation(async (_userId: string, documents: unknown[]) => documents);
     mockBootstrap();
     listFavoriteDocumentIds.mockResolvedValue(new Set());
     setDocumentFavorite.mockResolvedValue(undefined);
@@ -836,6 +845,25 @@ describe('LibraryPage', () => {
         const saving = await screen.findByRole('button', { name: 'Saving…' });
         expect(saving).toBeDisabled();
         expect(within(saving).getByText('Save changes')).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('shows the starter score in place of an empty library', async () => {
+        mockBootstrap({ documents: [] });
+        const starter = doc('starter-1', 'Für Elise (Beethoven, Ludwig van)');
+        applyLibraryStarter.mockResolvedValue([starter]);
+        renderLibrary();
+
+        expect(await screen.findByRole('link', { name: 'Für Elise (Beethoven, Ludwig van)' })).toBeInTheDocument();
+        expect(screen.queryByText('No scores yet')).not.toBeInTheDocument();
+        expect(screen.getByText('Ada Teacher · 1 score')).toBeInTheDocument();
+        expect(applyLibraryStarter).toHaveBeenCalledWith('teacher-1', [], false);
+        await waitFor(() =>
+            expect(prependCachedLibraryDocument).toHaveBeenCalledWith(
+                'teacher-1',
+                expect.objectContaining({ documents: [] }),
+                starter,
+            ),
+        );
     });
 
     it('swaps the empty library’s Upload score caption in place while a score uploads', async () => {

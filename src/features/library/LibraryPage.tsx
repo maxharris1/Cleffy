@@ -27,9 +27,11 @@ import {
 } from '@/features/library/documentsService';
 import {
     fetchLibraryBootstrap,
+    prependCachedLibraryDocument,
     readCachedLibraryList,
     writeCachedLibraryList,
 } from '@/features/library/libraryBootstrap';
+import { applyLibraryStarter } from '@/features/library/libraryStarter';
 import { libraryMutationEpoch } from '@/features/library/libraryCache';
 import { readHotLibraryList } from '@/features/library/libraryHotCache';
 import { coverDownloadsSettled } from '@/features/library/thumbnailRemote';
@@ -348,6 +350,45 @@ export const LibraryPage = () => {
             // outrun, the painted state (which already reflects the edits)
             // wins over any of the payloads; only an unpainted page takes the
             // last payload regardless, because anything beats no list at all.
+            const showLoadedLibrary = async (
+                docs: DocumentRow[],
+                more: boolean,
+                ids: Set<string>,
+                tagRows: LibraryTagRow[],
+                tagMap: Map<string, string[]>,
+            ) => {
+                const shown = await applyLibraryStarter(userId, docs, more);
+                if (cancelled) {
+                    return;
+                }
+                const added = shown.find((doc) => !docs.some((existing) => existing.id === doc.id));
+                if (added) {
+                    void prependCachedLibraryDocument(
+                        userId,
+                        {
+                            documents: docs,
+                            hasMore: more,
+                            favoriteIds: ids,
+                            tags: tagRows,
+                            documentTags: tagMap,
+                        },
+                        added,
+                    ).catch(() => undefined);
+                }
+                mainCursorRef.current = shown[shown.length - 1] ?? null;
+                setAutoLoadPaused(false);
+                setDocuments(shown);
+                setHasMore(more);
+                setFavorites(ids);
+                setTags(tagRows);
+                setAssignments(tagMap);
+                setError(null);
+                setLoadFailure(null);
+                autoRetriesRef.current = 0;
+                perfMark('library-network-paint');
+                perfLogIfDev();
+                window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
+            };
             for (let pass = 0; pass < 3; pass++) {
                 const lastPass = pass === 2;
                 try {
@@ -363,19 +404,13 @@ export const LibraryPage = () => {
                             return;
                         }
                     }
-                    mainCursorRef.current = boot.documents[boot.documents.length - 1] ?? null;
-                    setAutoLoadPaused(false);
-                    setDocuments(boot.documents);
-                    setHasMore(boot.hasMore);
-                    setFavorites(boot.favoriteIds);
-                    setTags(boot.tags);
-                    setAssignments(boot.documentTags);
-                    setError(null);
-                    setLoadFailure(null);
-                    autoRetriesRef.current = 0;
-                    perfMark('library-network-paint');
-                    perfLogIfDev();
-                    window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
+                    await showLoadedLibrary(
+                        boot.documents,
+                        boot.hasMore,
+                        boot.favoriteIds,
+                        boot.tags,
+                        boot.documentTags,
+                    );
                     return;
                 } catch (err: unknown) {
                     // Fallback: four parallel GETs if the bootstrap RPC is unavailable.
@@ -398,19 +433,7 @@ export const LibraryPage = () => {
                                 return;
                             }
                         }
-                        mainCursorRef.current = docs[docs.length - 1] ?? null;
-                        setAutoLoadPaused(false);
-                        setDocuments(docs);
-                        setHasMore(more);
-                        setFavorites(ids);
-                        setTags(tagRows);
-                        setAssignments(tagMap);
-                        setError(null);
-                        setLoadFailure(null);
-                        autoRetriesRef.current = 0;
-                        perfMark('library-network-paint');
-                        perfLogIfDev();
-                        window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
+                        await showLoadedLibrary(docs, more, ids, tagRows, tagMap);
                         return;
                     } catch (fallbackErr: unknown) {
                         if (cancelled) {

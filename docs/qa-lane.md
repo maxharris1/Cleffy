@@ -37,6 +37,13 @@ seeded rows in Stripe's `test` mode with made-up ids, and nothing calls Stripe.
 A seeded score has a database row but no PDF in Storage, because SQL cannot
 write Storage objects. A scenario that needs the PDF itself uploads one.
 
+The seed rows above are the database before anyone opens the library. The
+first time an account with no scores opens `/library`, Cleffy adds one score
+they own: Für Elise, the public-domain Wier edition already at
+`public/demo/fur-elise.pdf`. That uses one cloud-score slot. Deleting it
+leaves the library empty, and the score is not added again. `qa-one-score`
+already has a score, so its library stays that one score.
+
 Seeding is idempotent: a second run inserts and rewrites no row.
 `tests/sql/qa_seed_states.sql` proves each state and the reseed,
 `tests/qa/qaSeedStatesLocal.test.ts` signs in as each account through the API,
