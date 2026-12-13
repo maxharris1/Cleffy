@@ -99,6 +99,8 @@ describe('with no site key — every build today', () => {
         const user = userEvent.setup();
         renderRegister();
         expect(screen.queryByTestId('turnstile-field')).not.toBeInTheDocument();
+        // Session bootstrap paints Loading before the form when a project is configured.
+        await screen.findByLabelText('Email');
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
         await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');

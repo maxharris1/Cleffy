@@ -65,26 +65,32 @@ describe.skipIf(!REQUIRED && (!URL || !SERVICE_KEY))('admin createUser age gate'
         return createClient(URL, SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
     };
 
-    it('refuses a user with no age_gate', async () => {
+    it('creates an email user with no age_gate', async () => {
+        const client = admin();
         const email = `ag-missing-${randomUUID()}@example.invalid`;
-        const sdk = await admin().auth.admin.createUser({
+        const sdk = await client.auth.admin.createUser({
             email,
             password: `pw-${randomUUID()}`,
             email_confirm: true,
         });
-        expect(sdk.error).not.toBeNull();
-        expect(sdk.error?.status).toBe(500);
+        expect(sdk.error).toBeNull();
+        expect(sdk.data.user?.id).toBeTruthy();
+        expect(sdk.data.user?.user_metadata).not.toHaveProperty('age_gate');
         if (sdk.data.user) {
-            await admin().auth.admin.deleteUser(sdk.data.user.id);
+            await client.auth.admin.deleteUser(sdk.data.user.id);
         }
 
-        expectGoTrueInsertRefused(
-            await postAdminUser({
-                email: `ag-missing-raw-${randomUUID()}@example.invalid`,
-                password: `pw-${randomUUID()}`,
-                email_confirm: true,
-            }),
-        );
+        const raw = await postAdminUser({
+            email: `ag-missing-raw-${randomUUID()}@example.invalid`,
+            password: `pw-${randomUUID()}`,
+            email_confirm: true,
+        });
+        expect(raw.status).toBe(200);
+        expect(raw.json['user_metadata']).not.toHaveProperty('age_gate');
+        const id = raw.json['id'];
+        if (typeof id === 'string') {
+            await client.auth.admin.deleteUser(id);
+        }
     });
 
     it('refuses a country-only age_gate (missing min_age must not fail open)', async () => {
