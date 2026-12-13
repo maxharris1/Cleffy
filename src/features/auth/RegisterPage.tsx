@@ -1,12 +1,10 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
-import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { ResendConfirmation } from '@/features/auth/ResendConfirmation';
 import { signUpWithPassword } from '@/features/auth/session';
-import { AgreementNote } from '@/features/legal/AgreementNote';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { SplitBrandShell } from '@/ui/BrandShell';
 import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
@@ -62,14 +60,9 @@ const RegisterForm = () => {
                 busyLabel="Creating…"
                 fallbackError="Could not create account."
                 captchaAction="signup"
-                footer={
-                    <>
-                        <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
-                        <SignInInstead />
-                    </>
-                }
+                footer={<SignInInstead />}
                 onSubmit={async ({ email: nextEmail, password, captchaToken }) => {
-                    const result = await signUpWithPassword(nextEmail, password, captchaToken, attest16Gate());
+                    const result = await signUpWithPassword(nextEmail, password, captchaToken);
                     if (result.needsEmailConfirmation) {
                         setEmail(nextEmail);
                         setNeedsConfirm(true);

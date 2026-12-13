@@ -4,14 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
-import { attest16Gate } from '@/features/auth/ageCheck';
 import { signUpWithPassword } from '@/features/auth/session';
 
 /**
- * The /register submit path (signUpWithPassword with attest16Gate) against the
- * real GoTrue and before_user_created hook, then the stored auth.users row read
- * back through the admin API. The unit tests only see the request; this sees
- * what the account keeps.
+ * The /register submit path (signUpWithPassword) against the real GoTrue and
+ * before_user_created hook, then the stored auth.users row read back through
+ * the admin API. The unit tests only see the request; this sees what the
+ * account keeps.
  *
  * Needs the local stack; CI runs it with CLEFFY_REQUIRE_LOCAL_DB=1. The
  * account it makes is deleted at the end.
@@ -55,11 +54,10 @@ afterAll(async () => {
 });
 
 describe.skipIf(!CONFIGURED)('email/password sign-up against the local stack', () => {
-    it('stores user_metadata.age_gate as exactly {method: attest_16, at, v: 1}', async () => {
-        const email = `attest16-${randomUUID()}@example.invalid`;
-        const gate = attest16Gate();
+    it('creates the account without user_metadata.age_gate', async () => {
+        const email = `signup-${randomUUID()}@example.invalid`;
 
-        await signUpWithPassword(email, `pw-${randomUUID()}`, null, gate);
+        await signUpWithPassword(email, `pw-${randomUUID()}`, null);
 
         const admin = client(SERVICE_KEY);
         const { data: list, error: listError } = await admin.auth.admin.listUsers({ perPage: 1000 });
@@ -70,8 +68,7 @@ describe.skipIf(!CONFIGURED)('email/password sign-up against the local stack', (
 
         const { data, error } = await admin.auth.admin.getUserById(id!);
         expect(error).toBeNull();
-        expect(data.user!.user_metadata['age_gate']).toEqual({ method: 'attest_16', at: gate.at, v: 1 });
-        expect(Object.keys(data.user!.user_metadata['age_gate'] as object).sort()).toEqual(['at', 'method', 'v']);
-        expect(JSON.stringify(data.user!.user_metadata)).not.toMatch(/country|min_age|birth/);
+        expect(data.user!.user_metadata).not.toHaveProperty('age_gate');
+        expect(JSON.stringify(data.user!.user_metadata)).not.toMatch(/attest_16|country|min_age|birth/);
     });
 });

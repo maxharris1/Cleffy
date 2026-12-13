@@ -249,17 +249,18 @@ export const signUpWithPassword = async (
     email: string,
     password: string,
     captchaToken: string | null | undefined,
-    ageGate: Attest16Gate,
 ): Promise<{ needsEmailConfirmation: boolean }> => {
+    const attribution = readAttribution();
     const { data, error } = await getSupabase().auth.signUp({
         email,
         password,
         // attribution is the first-touch campaign tags (lib/attribution), copied into
         // signup_attribution by a trigger (20261112120000_web_events.sql);
         // undefined, and so left out of the request, when there are none.
+        // Sign-up does not write user_metadata.age_gate.
         options: {
             emailRedirectTo: authCallbackUrl(),
-            data: { age_gate: ageGate, attribution: readAttribution() ?? undefined },
+            ...(attribution ? { data: { attribution } } : {}),
             ...captchaOptions(captchaToken),
         },
     });
