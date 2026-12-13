@@ -51,6 +51,7 @@ export interface AdminAlertSendResult {
     outcome: 'sent' | 'rejected' | 'unknown';
     reason: string;
     retryAfterMs?: number;
+    replayed?: true;
 }
 
 export interface AdminAlertDrainDeps {
@@ -77,7 +78,10 @@ export interface AdminAlertDrainDeps {
      */
     recordRefusal: (row: AdminAlertRow) => Promise<boolean>;
     /** record_admin_activity_alert_delivery commits separately from settlement and returns false on lease loss. */
-    recordDelivery: (row: AdminAlertRow) => Promise<boolean>;
+    recordDelivery: (
+        row: AdminAlertRow,
+        delivery: { replayed: boolean; hourKey: string; dayKey: string },
+    ) => Promise<boolean>;
     sendEmail: (
         to: string,
         email: AdminAlertEmail,
@@ -211,6 +215,10 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
             return { outcome: 'suppressed', reason: 'hourly_cap_exceeded' };
         case 'day_full':
             return { outcome: 'suppressed', reason: 'daily_budget_exceeded' };
+        case 'hour_pending':
+            return { outcome: 'retry', reason: 'hourly_cap_pending', afterMs: 60_000 };
+        case 'day_pending':
+            return { outcome: 'retry', reason: 'daily_budget_pending', afterMs: 60_000 };
     }
     let result: AdminAlertSendResult;
     try {
@@ -220,7 +228,11 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
     }
     if (result.outcome === 'sent') {
         try {
-            await deps.recordDelivery(row);
+            await deps.recordDelivery(row, {
+                replayed: result.replayed === true,
+                hourKey: ADMIN_ALERT_BUDGET_KEYS.hour,
+                dayKey: ADMIN_ALERT_BUDGET_KEYS.day,
+            });
         } catch (err) {
             deps.logError('admin_alerts_delivery_record_failed', err);
         }

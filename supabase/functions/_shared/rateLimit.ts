@@ -120,10 +120,16 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
         if (error) throw new Error(`record_admin_activity_alert_refusal failed: ${error.message}`);
         return data === true;
     },
-    recordAdminAlertDelivery: async (alert: { id: string; claimToken: string }): Promise<boolean> => {
+    recordAdminAlertDelivery: async (
+        alert: { id: string; claimToken: string },
+        delivery: { replayed: boolean; hourKey: string; dayKey: string },
+    ): Promise<boolean> => {
         const { data, error } = await admin.rpc('record_admin_activity_alert_delivery', {
             p_id: alert.id,
             p_claim: alert.claimToken,
+            p_replayed: delivery.replayed,
+            p_hour_key: delivery.hourKey,
+            p_day_key: delivery.dayKey,
         });
         if (error) throw new Error(`record_admin_activity_alert_delivery failed: ${error.message}`);
         return data === true;
@@ -137,11 +143,20 @@ const ADMIN_ALERT_RESERVATIONS: readonly unknown[] = [
     'already_reserved',
     'hour_full',
     'day_full',
+    'hour_pending',
+    'day_pending',
     'lease_lost',
 ];
 
 export type AdminAlertReservation =
-    'reserved' | 'already_reserved' | 'hour_full' | 'day_full' | 'lease_lost' | 'unavailable';
+    | 'reserved'
+    | 'already_reserved'
+    | 'hour_full'
+    | 'day_full'
+    | 'hour_pending'
+    | 'day_pending'
+    | 'lease_lost'
+    | 'unavailable';
 
 export const checkRateLimit = async (key: string, limit: number, windowMs: number): Promise<RateLimitGate> => {
     const admin = serviceClient();

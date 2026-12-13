@@ -1,3 +1,5 @@
+import { ADMIN_ALERT_BUDGET_KEYS } from '../_shared/adminAlerts.ts';
+
 const assertEquals = (actual: unknown, expected: unknown, message = ''): void => {
     const [a, e] = [JSON.stringify(actual), JSON.stringify(expected)];
     if (a !== e) throw new Error(`${message} expected ${e}, got ${a}`);
@@ -153,6 +155,9 @@ Deno.test('a sent alert records its delivery through record_admin_activity_alert
             {
                 p_id: '00000000-0000-4000-8000-000000000001',
                 p_claim: '00000000-0000-4000-8000-0000000000aa',
+                p_replayed: false,
+                p_hour_key: ADMIN_ALERT_BUDGET_KEYS.hour,
+                p_day_key: ADMIN_ALERT_BUDGET_KEYS.day,
             },
         ],
     );
