@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -29,6 +32,19 @@ describe('emailCodeProblem', () => {
     it('accepts a 6-digit code, including one pasted with spaces', () => {
         expect(emailCodeProblem('123456')).toBeNull();
         expect(emailCodeProblem('123 456')).toBeNull();
+    });
+});
+
+describe('magic link template', () => {
+    const config = readFileSync(resolve(process.cwd(), 'supabase/config.toml'), 'utf8');
+    const template = readFileSync(resolve(process.cwd(), 'supabase/templates/magic_link.html'), 'utf8');
+
+    it('mails the 6-digit code the register form asks for, and keeps the sign-in link', () => {
+        const section = config.slice(config.indexOf('[auth.email.template.magic_link]'));
+        expect(section).toMatch(/^subject = "Your sign-in code"$/m);
+        expect(section).toMatch(/^content_path = "\.\/supabase\/templates\/magic_link\.html"$/m);
+        expect(template).toContain('{{ .Token }}');
+        expect(template).toContain('{{ .ConfirmationURL }}');
     });
 });
 
