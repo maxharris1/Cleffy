@@ -355,6 +355,28 @@ select pg_temp.chk('24 one delete of an original and its unheld copy removes bot
 select pg_temp.chk('25 deleting the teacher cascades an original and its unheld copy', $q$
     select pg_temp.delete_teacher()$q$);
 
+-- Deleting one original with no copy must succeed. The statement trigger
+-- clears its queue with a WHERE, because API sessions load safeupdate and
+-- refuse a DELETE that has none.
+create function pg_temp.delete_one_original() returns boolean language plpgsql as $f$
+declare
+    n int;
+begin
+    delete from public.documents where id = pg_temp.u(94);
+    get diagnostics n = row_count;
+    return n = 1
+       and not exists (select 1 from public.documents where id = pg_temp.u(94))
+       and exists (select 1 from public.documents where id = pg_temp.u(96) and copy_kind is null);
+exception when others then
+    raise exception '% %', sqlstate, sqlerrm;
+end $f$;
+grant execute on function pg_temp.delete_one_original() to anon, authenticated, service_role, supabase_auth_admin;
+select pg_temp.as_server();
+insert into public.documents (id, owner_id, title, storage_path) values
+(pg_temp.u(94), pg_temp.u(1), 'Alone', pg_temp.u(94)::text || '/original.pdf');
+select pg_temp.chk('26 deleting one original with no copy succeeds', $q$
+    select pg_temp.delete_one_original()$q$);
+
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
 rollback;

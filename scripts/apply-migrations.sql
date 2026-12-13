@@ -33194,7 +33194,8 @@ begin
         return null;
     end if;
     execute 'select coalesce(array_agg(id), array[]::uuid[]) from pg_temp.unheld_copies_to_drop' into v_ids;
-    execute 'delete from pg_temp.unheld_copies_to_drop';
+    -- safeupdate, loaded for API sessions, refuses a DELETE with no WHERE.
+    execute 'delete from pg_temp.unheld_copies_to_drop where id is not null';
     if v_ids is null or cardinality(v_ids) = 0 then
         return null;
     end if;
