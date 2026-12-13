@@ -12,6 +12,8 @@ import { RegisterPage } from '@/features/auth/RegisterPage';
 
 const signInWithPassword = vi.hoisted(() => vi.fn());
 const signUpWithPassword = vi.hoisted(() => vi.fn());
+const requestEmailSignUpCode = vi.hoisted(() => vi.fn());
+const verifyEmailSignUpCode = vi.hoisted(() => vi.fn());
 const requestPasswordReset = vi.hoisted(() => vi.fn());
 
 vi.mock('@/features/auth/session', () => ({
@@ -19,6 +21,8 @@ vi.mock('@/features/auth/session', () => ({
     isRegisteredSession: () => false,
     signInWithPassword: (...args: unknown[]) => signInWithPassword(...args),
     signUpWithPassword: (...args: unknown[]) => signUpWithPassword(...args),
+    requestEmailSignUpCode: (...args: unknown[]) => requestEmailSignUpCode(...args),
+    verifyEmailSignUpCode: (...args: unknown[]) => verifyEmailSignUpCode(...args),
     requestPasswordReset: (...args: unknown[]) => requestPasswordReset(...args),
 }));
 
@@ -26,6 +30,8 @@ afterEach(() => {
     cleanup();
     signInWithPassword.mockReset();
     signUpWithPassword.mockReset();
+    requestEmailSignUpCode.mockReset();
+    verifyEmailSignUpCode.mockReset();
     requestPasswordReset.mockReset();
 });
 
@@ -167,8 +173,10 @@ describe('Auth pages', () => {
             expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
         }
         expect(screen.getByLabelText('Email')).toBeInTheDocument();
+        expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Create account' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Create account' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Email me a code' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Use a password instead' })).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
         expect(screen.getByRole('main')).toHaveClass('safe-split-pane');
         const note = screen.getByText(/16 or older/);
@@ -181,7 +189,7 @@ describe('Auth pages', () => {
         const line = screen.getByRole('link', { name: 'Log in' }).closest('p');
         expect(line).toHaveClass('text-left', 'text-[15px]');
         expect(line).not.toHaveClass('text-center');
-        expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass('min-h-13');
+        expect(screen.getByRole('button', { name: 'Email me a code' })).toHaveClass('min-h-13');
         expect(note).toHaveClass('text-left', 'text-[15px]', 'text-ink-muted');
         for (const name of ['Terms of Service', 'Privacy Policy']) {
             const link = screen.getByRole('link', { name });
@@ -195,6 +203,7 @@ describe('Auth pages', () => {
     it('holds a new password to the account policy before calling sign-up', async () => {
         const user = userEvent.setup();
         renderRegister();
+        await user.click(screen.getByRole('button', { name: 'Use a password instead' }));
         expect(screen.getByText('At least 8 characters, with a letter and a number.')).toBeInTheDocument();
 
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
@@ -243,6 +252,84 @@ describe('Auth pages', () => {
         await user.type(screen.getByLabelText('Password'), 'abcdef');
         await user.click(screen.getByRole('button', { name: 'Log in' }));
         expect(signInWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'abcdef', null);
+    });
+
+    it('emails a code, then creates the account and opens the library', async () => {
+        requestEmailSignUpCode.mockResolvedValue({ sessionReady: false });
+        verifyEmailSignUpCode.mockResolvedValue(undefined);
+        const user = userEvent.setup();
+        renderRegister();
+        await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
+        await user.click(screen.getByRole('button', { name: 'Email me a code' }));
+
+        expect(requestEmailSignUpCode).toHaveBeenCalledExactlyOnceWith('teacher@example.com', null, {
+            method: 'attest_16',
+            at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+            v: 1,
+        });
+        expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeInTheDocument();
+        expect(screen.getByText(/6-digit code to teacher@example.com/)).toBeInTheDocument();
+        expect(screen.getByText(/expires after an hour/i)).toBeInTheDocument();
+
+        await user.type(screen.getByLabelText('Code'), '123 456');
+        await user.click(screen.getByRole('button', { name: 'Create account' }));
+        expect(verifyEmailSignUpCode).toHaveBeenCalledExactlyOnceWith('teacher@example.com', '123456');
+        expect(await screen.findByText('library')).toBeInTheDocument();
+    });
+
+    it('opens the library immediately when the code request already signed them in', async () => {
+        requestEmailSignUpCode.mockResolvedValue({ sessionReady: true });
+        const user = userEvent.setup();
+        renderRegister();
+        await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
+        await user.click(screen.getByRole('button', { name: 'Email me a code' }));
+        expect(await screen.findByText('library')).toBeInTheDocument();
+        expect(verifyEmailSignUpCode).not.toHaveBeenCalled();
+    });
+
+    it('keeps a short code on the page and names a wrong or expired one', async () => {
+        requestEmailSignUpCode.mockResolvedValue({ sessionReady: false });
+        verifyEmailSignUpCode.mockRejectedValue(
+            Object.assign(new Error('Token has expired or is invalid'), { code: 'otp_expired' }),
+        );
+        const user = userEvent.setup();
+        renderRegister();
+        await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
+        await user.click(screen.getByRole('button', { name: 'Email me a code' }));
+        await screen.findByLabelText('Code');
+
+        await user.type(screen.getByLabelText('Code'), '12345');
+        await user.click(screen.getByRole('button', { name: 'Create account' }));
+        expect(await screen.findByText('Enter the 6-digit code from your email.')).toBeInTheDocument();
+        expect(verifyEmailSignUpCode).not.toHaveBeenCalled();
+
+        await user.type(screen.getByLabelText('Code'), '6');
+        await user.click(screen.getByRole('button', { name: 'Create account' }));
+        expect(await screen.findByText('That code is wrong or has expired. Request a new one.')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Check your email' })).toBeInTheDocument();
+    });
+
+    it('sends another code and can start over with a different email', async () => {
+        requestEmailSignUpCode.mockResolvedValue({ sessionReady: false });
+        const user = userEvent.setup();
+        renderRegister();
+        await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
+        await user.click(screen.getByRole('button', { name: 'Email me a code' }));
+        await screen.findByRole('button', { name: 'Send a new code' });
+
+        await user.click(screen.getByRole('button', { name: 'Send a new code' }));
+        expect(requestEmailSignUpCode).toHaveBeenCalledTimes(2);
+        expect(await screen.findByText('We sent a new code to teacher@example.com.')).toBeInTheDocument();
+
+        requestEmailSignUpCode.mockRejectedValueOnce(
+            Object.assign(new Error('rate'), { code: 'over_email_send_rate_limit' }),
+        );
+        await user.click(screen.getByRole('button', { name: 'Send a new code' }));
+        expect(await screen.findByText('Too many attempts. Try again later.')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Use a different email' }));
+        expect(screen.getByRole('button', { name: 'Email me a code' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Email')).toHaveValue('');
     });
 });
 

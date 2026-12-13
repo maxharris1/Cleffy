@@ -114,10 +114,6 @@ const readAuthFields = (err: unknown): { code: string; message: string } => {
 };
 
 /**
- * Map a thrown Auth error or auth-redirect `error_description` string to
- * user-facing text. Unknown errors use `fallback` (no raw vendor passthrough).
- */
-/**
  * AuthWeakPasswordError carries WHY in `reasons` ('length', 'characters',
  * 'pwned'). A breached password meets every rule the hint states, so repeating
  * the hint at it would be a refusal nobody can act on.
@@ -127,6 +123,31 @@ const weakPasswordMessage = (err: unknown): string | null => {
     return Array.isArray(reasons) && reasons.includes('pwned') ? PWNED_PASSWORD : null;
 };
 
+const CODE_REJECTED = 'That code is wrong or has expired. Request a new one.';
+
+/**
+ * Copy for the email-code step.
+ *
+ * GoTrue reports a wrong code and an expired one as the same `otp_expired`
+ * ("Token has expired or is invalid"), which `mapAuthError` words as a dead
+ * link. On this step the thing in the email is a code, so the sentence says so.
+ * Everything else (rate limit, captcha, age gate) keeps the shared wording.
+ */
+export const mapEmailCodeError = (err: unknown): string => {
+    const { code, message } = readAuthFields(err);
+    if (
+        code === 'otp_expired' ||
+        /token has expired|one-time token not found|email link is invalid or has expired/i.test(message)
+    ) {
+        return CODE_REJECTED;
+    }
+    return mapAuthError(err, 'Could not check that code.');
+};
+
+/**
+ * Map a thrown Auth error or auth-redirect `error_description` string to
+ * user-facing text. Unknown errors use `fallback` (no raw vendor passthrough).
+ */
 export const mapAuthError = (err: unknown, fallback = 'Something went wrong.'): string => {
     const { code, message } = readAuthFields(err);
     if (code === 'weak_password') {
