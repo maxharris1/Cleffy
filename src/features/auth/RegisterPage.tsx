@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router';
 
 import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
+import { DEFAULT_AUTH_NEXT } from '@/features/auth/authRedirect';
+import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { mapAuthError, mapEmailCodeError } from '@/features/auth/authErrors';
 import { EMAIL_CODE_LENGTH, emailCodeProblem, normalizeEmailCode } from '@/features/auth/emailCode';
@@ -94,6 +96,7 @@ const RegisterForm = () => {
                     footer={
                         <>
                             <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
+                            <GoogleSignInButton next={DEFAULT_AUTH_NEXT} />
                             <p className={`mt-6 ${formNoteClassName}`}>
                                 Prefer a code?{' '}
                                 <button type="button" className={formNoteLinkClassName} onClick={() => setMode('code')}>
@@ -124,6 +127,7 @@ const RegisterForm = () => {
                     footer={
                         <>
                             <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
+                            <GoogleSignInButton next={DEFAULT_AUTH_NEXT} />
                             <p className={`mt-6 ${formNoteClassName}`}>
                                 <button
                                     type="button"
