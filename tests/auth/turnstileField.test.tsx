@@ -102,7 +102,6 @@ describe('with no site key — every build today', () => {
         await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
-        await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
         await user.click(screen.getByRole('button', { name: 'Create account' }));
 
         // No "finish the check" refusal: the form went through to signUp,
@@ -236,7 +235,6 @@ describe('with a site key set', () => {
 
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
-        await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
         // Submitted before Cloudflare answered: the form waits, it does not
         // tell the visitor to finish a check they cannot see.
         await user.click(screen.getByRole('button', { name: 'Create account' }));
@@ -268,7 +266,6 @@ describe('with a site key set', () => {
 
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
-        await user.type(screen.getByLabelText('Confirm password'), 'letters4ever');
         await user.click(screen.getByRole('button', { name: 'Create account' }));
 
         expect(await screen.findByText(TURNSTILE_NEEDS_USER)).toBeInTheDocument();

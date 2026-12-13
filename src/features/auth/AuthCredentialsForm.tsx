@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 
 import { mapAuthError } from '@/features/auth/authErrors';
 import { TurnstileField } from '@/features/auth/TurnstileField';
@@ -9,6 +9,7 @@ import {
     passwordProblemMessage,
 } from '../../../supabase/functions/_shared/passwordPolicy';
 import { Button } from '@/ui/Button';
+import { fieldClassName, fieldLabelClassName } from '@/ui/classNames';
 import { ErrorText } from '@/ui/ErrorText';
 import { SwapLabel } from '@/ui/SwapLabel';
 import { TextField } from '@/ui/TextField';
@@ -28,6 +29,12 @@ interface AuthCredentialsFormProps {
     email?: boolean;
     password?: boolean;
     confirm?: boolean;
+    /**
+     * The password is being chosen, not typed to sign in. Sign-up sets this.
+     * A confirmation field, or a password with no email, already means the same
+     * thing (recovery, welcome, invite).
+     */
+    newPassword?: boolean;
     emailId?: string;
     passwordId?: string;
     confirmId?: string;
@@ -54,11 +61,54 @@ interface AuthCredentialsFormProps {
     onSubmit: (credentials: AuthCredentials) => Promise<void>;
 }
 
+interface PasswordFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'size' | 'type' | 'id'> {
+    id: string;
+    label: string;
+    spaced?: boolean;
+    visible: boolean;
+    onToggle: () => void;
+}
+
+/**
+ * The shared password input. The reveal control is type="button" so Enter and
+ * Space change visibility and never submit the form.
+ */
+const PasswordField = ({ id, label, spaced = false, visible, onToggle, ...inputProps }: PasswordFieldProps) => (
+    <>
+        <label htmlFor={id} className={`${fieldLabelClassName}${spaced ? ' mt-4' : ''}`}>
+            {label}
+        </label>
+        <div className="relative mt-1.5">
+            <input
+                {...inputProps}
+                id={id}
+                type={visible ? 'text' : 'password'}
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                className={fieldClassName('md', '!pr-16')}
+            />
+            <button
+                type="button"
+                aria-controls={id}
+                aria-pressed={visible}
+                aria-label={visible ? 'Hide password' : 'Show password'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onToggle}
+                className="absolute top-1/2 right-1.5 flex h-9 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg px-2 text-sm font-semibold text-ink-soft hover:bg-ink/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+                {visible ? 'Hide' : 'Show'}
+            </button>
+        </div>
+    </>
+);
+
 /** Single credentials form — owns validation, busy, and error chrome. */
 export const AuthCredentialsForm = ({
     email = false,
     password = false,
     confirm = false,
+    newPassword = false,
     emailId = 'auth-email',
     passwordId = 'auth-password',
     confirmId = 'auth-confirm',
@@ -74,6 +124,7 @@ export const AuthCredentialsForm = ({
 }: AuthCredentialsFormProps) => {
     const [emailValue, setEmailValue] = useState('');
     const [passwordValue, setPasswordValue] = useState('');
+    const [passwordVisible, setPasswordVisible] = useState(false);
     const [confirmValue, setConfirmValue] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -91,8 +142,9 @@ export const AuthCredentialsForm = ({
 
     // A password is being CHOSEN (sign-up, recovery, welcome) rather than typed
     // to sign in. Only then does the policy apply: an account made under the
-    // old 6-character minimum must still be able to log in.
-    const choosingPassword = confirm || (password && !email);
+    // old 6-character minimum must still be able to log in. Sign-up used to
+    // signal this by asking for a confirmation; it now sets newPassword.
+    const choosingPassword = newPassword || confirm || (password && !email);
 
     const validationError = (): string | null => {
         if (email && !emailValue.includes('@')) {
@@ -164,14 +216,15 @@ export const AuthCredentialsForm = ({
                     />
                 ) : null}
                 {password || confirm ? (
-                    <TextField
+                    <PasswordField
                         id={passwordId}
                         label={passwordLabel}
-                        type="password"
                         autoComplete={choosingPassword ? 'new-password' : 'current-password'}
                         value={passwordValue}
                         onChange={(e) => setPasswordValue(e.target.value)}
                         spaced={email}
+                        visible={passwordVisible}
+                        onToggle={() => setPasswordVisible((visible) => !visible)}
                     />
                 ) : null}
                 {choosingPassword ? <p className="mt-1.5 text-xs text-stone-500">{PASSWORD_HINT}</p> : null}
