@@ -1,5 +1,5 @@
 import type { MailWindow } from './mailBudget.ts';
-import type { AdminAlertReservation } from './rateLimit.ts';
+import type { AdminAlertReservation } from './adminAlertReservation.ts';
 import { retryDelayMs } from './retryDelay.ts';
 
 export type AdminAlertEventType = 'demo_visit' | 'new_teacher';
@@ -217,6 +217,13 @@ const deliver = async (row: AdminAlertRow, deps: AdminAlertDrainDeps): Promise<A
             return { outcome: 'retry', reason: 'hourly_cap_pending', afterMs: 60_000 };
         case 'day_pending':
             return { outcome: 'retry', reason: 'daily_budget_pending', afterMs: 60_000 };
+        case 'reserved':
+        case 'already_reserved':
+            break;
+        default: {
+            const unhandled: never = reservation;
+            return unhandled;
+        }
     }
     let result: AdminAlertSendResult;
     try {
