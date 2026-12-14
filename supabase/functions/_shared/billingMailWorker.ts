@@ -28,6 +28,7 @@ import { type CancelLinkDeps, type CancelLinkRequest, deliverCancelLink } from '
 import { logError } from './errorReporting.ts';
 import { checkRateLimit, refundRateLimit, serviceClient } from './rateLimit.ts';
 import { resendIdempotencyKey } from './resendDelivery.ts';
+import { retryDelayMs } from './retryDelay.ts';
 import { slotForPrice } from './stripe.ts';
 
 /**
@@ -125,6 +126,7 @@ const deliver = async (row: OutboxRow): Promise<Delivery> => {
 
 export const drainBillingMailNow = (): Promise<DrainSummary> =>
     drainBillingMail({
+        retryDelayMs,
         claim: async (limit) => {
             const { data, error } = await admin().rpc('claim_billing_mail', {
                 p_limit: limit,

@@ -1,5 +1,6 @@
 import type { MailWindow } from './mailBudget.ts';
 import type { AdminAlertReservation } from './rateLimit.ts';
+import { retryDelayMs } from './retryDelay.ts';
 
 export type AdminAlertEventType = 'demo_visit' | 'new_teacher';
 export type AdminAlertStatus = 'pending' | 'sent' | 'suppressed' | 'dropped';
@@ -109,9 +110,6 @@ export const ADMIN_ALERT_BUDGET_KEYS = {
     hour: 'admin-activity-alert:global',
     day: 'admin-activity-alert:global-day',
 } as const;
-
-export const retryDelayMs = (attempts: number): number =>
-    Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 6 * 60 * 60_000);
 
 export const isAlertConfigured = (
     config: AdminAlertConfig | null,
