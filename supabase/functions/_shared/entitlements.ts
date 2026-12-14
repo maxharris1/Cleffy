@@ -54,6 +54,10 @@ export interface Entitlements {
      * Optional only because entitlements cached before it existed lack it.
      */
     seat_read_only?: boolean;
+    /** Whether Checkout may offer this account a free trial. Added by entitlements_with_trial(); absent from resolveEntitlements() and older cached payloads. */
+    trial_eligible?: boolean;
+    /** When the trial ends, set only while status is 'trialing', else null. Optional for the same reason. */
+    trial_end?: string | null;
     limits: EntitlementLimits;
 }
 

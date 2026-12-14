@@ -100,4 +100,37 @@ describe('useEntitlements', () => {
         expect(result.current.entitlements?.tier).toBe('free');
         expect(loadEntitlements).toHaveBeenCalledWith('teacher-1');
     });
+
+    it('carries trial_eligible and trial_end from the lean RPC', async () => {
+        loadEntitlements.mockResolvedValue({
+            ...entitlements('teacher'),
+            status: 'trialing',
+            source: 'subscription',
+            current_period_end: '2027-01-01T00:00:00Z',
+            trial_eligible: false,
+            trial_end: '2027-01-01T00:00:00Z',
+        });
+        const { result } = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(result.current.entitlements?.trial_eligible).toBe(false);
+        expect(result.current.entitlements?.trial_end).toBe('2027-01-01T00:00:00Z');
+    });
+
+    it('carries trial_eligible and trial_end from the library bootstrap', async () => {
+        fetchLibraryBootstrap.mockResolvedValue({
+            entitlements: {
+                ...entitlements('teacher'),
+                status: 'trialing',
+                source: 'subscription',
+                current_period_end: '2027-01-01T00:00:00Z',
+                trial_eligible: false,
+                trial_end: '2027-01-01T00:00:00Z',
+            },
+        });
+        const { result } = renderHook(() => useEntitlements('teacher-1', { viaLibraryBootstrap: true }));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(result.current.entitlements?.trial_eligible).toBe(false);
+        expect(result.current.entitlements?.trial_end).toBe('2027-01-01T00:00:00Z');
+        expect(loadEntitlements).not.toHaveBeenCalled();
+    });
 });

@@ -409,6 +409,10 @@ export type Entitlements = {
      * 20261020180500, and entitlements cached from them, do not carry it.
      */
     seat_read_only?: boolean;
+    /** Whether Checkout may offer this account a free trial. Optional: servers before 20261218120100, and entitlements cached from them, lack it. */
+    trial_eligible?: boolean;
+    /** When the trial ends, set only while status is 'trialing', else null. Optional for the same reason. */
+    trial_end?: string | null;
     limits: EntitlementLimits;
 };
 
