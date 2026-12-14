@@ -1,5 +1,7 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
+import { isAdminAlertReservationResult, type AdminAlertReservation } from './adminAlertReservation.ts';
+
 /**
  * Cross-isolate rate limiting shared by all Edge Functions (extracted from
  * imslp.ts, matching the deployed split, so non-IMSLP functions can use it
@@ -105,7 +107,7 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
                 p_day_limit: day.limit,
                 p_day_window_ms: day.windowMs,
             });
-            if (!error && ADMIN_ALERT_RESERVATIONS.includes(data)) return data;
+            if (!error && isAdminAlertReservationResult(data)) return data;
         } catch {
             // an unanswered call may have committed; the row records it if so
         }
@@ -137,26 +139,6 @@ export const rpcRateLimiter = (admin: Pick<SupabaseClient, 'rpc'>) => ({
 });
 
 type BudgetWindow = { key: string; limit: number; windowMs: number };
-
-const ADMIN_ALERT_RESERVATIONS: readonly unknown[] = [
-    'reserved',
-    'already_reserved',
-    'hour_full',
-    'day_full',
-    'hour_pending',
-    'day_pending',
-    'lease_lost',
-];
-
-export type AdminAlertReservation =
-    | 'reserved'
-    | 'already_reserved'
-    | 'hour_full'
-    | 'day_full'
-    | 'hour_pending'
-    | 'day_pending'
-    | 'lease_lost'
-    | 'unavailable';
 
 export const checkRateLimit = async (key: string, limit: number, windowMs: number): Promise<RateLimitGate> => {
     const admin = serviceClient();
