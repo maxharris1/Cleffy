@@ -86,11 +86,9 @@ export const OUTBOX_MAX_ROUNDS = 5;
 /** Past this many attempts, every further retry of a row is an ALERT. */
 export const ALERT_AFTER_ATTEMPTS = 5;
 
-/** One minute, doubling per attempt, at most six hours: Resend down for a day still gets there. */
-export const retryDelayMs = (attempts: number): number =>
-    Math.min(60_000 * 2 ** Math.max(0, attempts - 1), 6 * 60 * 60_000);
-
 export interface OutboxDeps {
+    /** `retryDelayMs` from retryDelay.ts. This file cannot import it: Deno wants `.ts` and vitest does not. */
+    retryDelayMs: (attempts: number) => number;
     claim: (limit: number) => Promise<OutboxRow[]>;
     /** False when the lease was taken over meanwhile; the row is then the new holder's. */
     settle: (row: OutboxRow, delivery: Delivery, retryAfterMs: number) => Promise<boolean>;
@@ -125,7 +123,8 @@ export const drainBillingMail = async (deps: OutboxDeps): Promise<DrainSummary> 
             } catch (err) {
                 delivery = { outcome: 'retry', reason: err instanceof Error ? err.message : String(err) };
             }
-            const retryAfterMs = delivery.outcome === 'retry' ? (delivery.afterMs ?? retryDelayMs(row.attempts)) : 0;
+            const retryAfterMs =
+                delivery.outcome === 'retry' ? (delivery.afterMs ?? deps.retryDelayMs(row.attempts)) : 0;
             if (delivery.outcome === 'retry') {
                 summary.retried += 1;
                 const line = `billing mail ${row.kind} ${row.id}: attempt ${row.attempts} ${delivery.uncertain ? 'outcome unknown' : 'not sent'} (${delivery.reason})`;

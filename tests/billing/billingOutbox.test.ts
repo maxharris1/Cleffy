@@ -18,7 +18,6 @@ import {
     type OutboxDeps,
     type OutboxRow,
     type PurchaseMail,
-    retryDelayMs,
     type SendResult,
     sendRequestMailWithinBudget,
 } from '../../supabase/functions/_shared/billingOutbox';
@@ -26,6 +25,7 @@ import * as billingTerms from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
 import { LAUNCH_MAIL_SPLIT, mailLimit } from '../../supabase/functions/_shared/mailBudget';
 import { resendIdempotencyKey, sendViaResend } from '../../supabase/functions/_shared/resendDelivery';
+import { retryDelayMs } from '../../supabase/functions/_shared/retryDelay';
 import { FakeResend } from './fakeResend';
 
 /**
@@ -112,6 +112,7 @@ const harness = (deliver: (row: OutboxRow) => Promise<Delivery>) => {
     const logs: string[] = [];
     const errors: string[] = [];
     const deps: OutboxDeps = {
+        retryDelayMs,
         claim: async (limit) => outbox.claim(limit),
         settle: async (row, delivery, retryAfterMs) => outbox.settle(row, delivery, retryAfterMs),
         deliver: vi.fn(deliver),
