@@ -23,7 +23,7 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 
 ### Playwright steps
 
-1. At `/library`, check for **Für Elise**, the starter score. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>` and the rendered page. Return to the library, reload and find the uploaded score by title. Für Elise is still listed.
+1. At `/library`, the starter link's accessible name is **Für Elise (Beethoven, Ludwig van)**. The cover also shows **Für Elise**, so an unscoped text query matches both. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>` and the rendered page. Return to the library, reload and find the uploaded score by title. The Für Elise link is still listed.
 2. As `qa-new`, choose **Find a score**. At `/search`, fill **Search scores by composer or piece** with `Satie`. Wait for matching works or a clear search error. Record a result title or the exact error message.
 3. When results are available, open a matching work with a downloadable PDF. Read the selected edition. If the work offers **Choose a different edition (N)** — the button’s accessible name includes the count of other editions — expand it to inspect the file list. With a downloadable edition selected, click **Add to my library**. Wait for the imported score to open, then return to `/library`, reload and check that the imported title is listed.
 
