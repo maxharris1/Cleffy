@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ADMIN_ALERT_RESERVATIONS } from '../../supabase/functions/_shared/adminAlertReservation';
 
-const QUOTED = /(?:return|then|else|\?|:)\s+'([a-z][a-z0-9_]*)'/g;
+const QUOTED = /(?:return|then|else|\?|:)\s+'([^']+)'/g;
+const FUNCTION_HEADER = /create\s+or\s+replace\s+function\s+public\.reserve_admin_activity_alert\b/i;
 
 const FIX =
     'Make ADMIN_ALERT_RESERVATIONS in supabase/functions/_shared/adminAlertReservation.ts, ' +
@@ -15,22 +16,32 @@ const FIX =
     'and one missing from the list is treated as unavailable.';
 
 const outcomesIn = (source: string): string[] =>
-    [...new Set([...source.matchAll(QUOTED)].map((match) => match[1]!))].sort();
+    [...new Set([...source.replace(/--[^\n]*/g, '').matchAll(QUOTED)].map((match) => match[1]!))].sort();
+
+const functionBody = (text: string): string | null => {
+    const at = text.search(FUNCTION_HEADER);
+    if (at < 0) return null;
+    const open = text.indexOf('$$', at);
+    const close = open < 0 ? -1 : text.indexOf('$$', open + 2);
+    if (close < 0) return null;
+    return text.slice(open + 2, close);
+};
+
+const latestReserveBodyFrom = (files: { name: string; text: string }[]): string => {
+    let body = '';
+    for (const file of [...files].sort((a, b) => a.name.localeCompare(b.name))) {
+        body = functionBody(file.text) ?? body;
+    }
+    return body;
+};
 
 const latestReserveBody = (): string => {
     const dir = join(process.cwd(), 'supabase/migrations');
-    let body = '';
-    for (const name of readdirSync(dir)
-        .filter((entry) => entry.endsWith('.sql'))
-        .sort()) {
-        const text = readFileSync(join(dir, name), 'utf8');
-        const at = text.search(/create or replace function public\.reserve_admin_activity_alert\b/);
-        if (at < 0) continue;
-        const open = text.indexOf('$$', at);
-        const close = text.indexOf('$$', open + 2);
-        body = text.slice(open + 2, close);
-    }
-    return body;
+    return latestReserveBodyFrom(
+        readdirSync(dir)
+            .filter((entry) => entry.endsWith('.sql'))
+            .map((name) => ({ name, text: readFileSync(join(dir, name), 'utf8') })),
+    );
 };
 
 const fakeReserveBody = (): string => {
@@ -56,5 +67,36 @@ describe('admin alert reservation outcomes', () => {
         expect(
             [drift('reserve_admin_activity_alert', sql, listed), drift('fakeLimiterRpc', fake, listed)].filter(Boolean),
         ).toEqual([]);
+    });
+
+    it('counts a hyphenated return that replaced only one copy of hour_full', () => {
+        const real = readFileSync(
+            join(process.cwd(), 'supabase/migrations/20261216120000_defer_admin_alert_suppression.sql'),
+            'utf8',
+        );
+        const body = functionBody(real)?.replace("return 'hour_full';", "return 'hour-full';") ?? '';
+        const outcomes = outcomesIn(body);
+        expect(outcomes).toContain('hour-full');
+        expect(outcomes).toContain('hour_full');
+        expect(drift('reserve_admin_activity_alert', outcomes, listed)).not.toBeNull();
+    });
+
+    it('reads a later definition whose header is uppercase and whose outcome was renamed', () => {
+        const real = readFileSync(
+            join(process.cwd(), 'supabase/migrations/20261216120000_defer_admin_alert_suppression.sql'),
+            'utf8',
+        );
+        const newer = real
+            .replace(/create or replace function/i, 'CREATE OR REPLACE FUNCTION')
+            .replaceAll("'hour_pending'", "'hour_hold'");
+        const outcomes = outcomesIn(
+            latestReserveBodyFrom([
+                { name: '20261216120000_defer_admin_alert_suppression.sql', text: real },
+                { name: '20261217120000_next.sql', text: newer },
+            ]),
+        );
+        expect(outcomes).toContain('hour_hold');
+        expect(outcomes).not.toContain('hour_pending');
+        expect(drift('reserve_admin_activity_alert', outcomes, listed)).not.toBeNull();
     });
 });
