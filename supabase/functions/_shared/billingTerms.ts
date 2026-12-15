@@ -85,6 +85,15 @@ export const traderAddress = (): string => TRADER.addressLines.join(', ');
 /** Bumped whenever autoRenewalConsentText changes shape, so old records stay interpretable. */
 export const CONSENT_WORDING_VERSION = 'auto-renewal-v1';
 
+/** Bumped whenever trialConsentText changes shape, independent of paid CONSENT_WORDING_VERSION. */
+export const TRIAL_CONSENT_WORDING_VERSION = 'auto-renewal-trial-v1';
+
+export const TRIAL_DAYS = 14;
+
+export const TRIAL_SLOTS: readonly PlanSlot[] = ['teacherMonthly', 'teacherAnnual'];
+
+export const isTrialSlot = (slot: PlanSlot): boolean => TRIAL_SLOTS.includes(slot);
+
 /** Public paths on the storefront, named once so the dialog, emails and tests agree. */
 export const BILLING_PATHS = {
     cancel: '/cancel',
@@ -326,6 +335,58 @@ export const checkoutSubmitMessage = (terms: PurchaseTerms): string =>
     `Renews automatically every ${terms.interval} at ${terms.price} (${taxPhrase(terms.currency)}) until you ` +
     `cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your Account page. Full refund within ` +
     `${REFUND_WINDOW_DAYS} days of your first purchase.`;
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+const parseIsoDateUtc = (iso: string): number => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (!match) {
+        throw new RangeError(`Invalid ISO date: ${iso}`);
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const ms = Date.UTC(year, month - 1, day);
+    const date = new Date(ms);
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+        throw new RangeError(`Invalid calendar date: ${iso}`);
+    }
+    return ms;
+};
+
+const formatIsoDateUtc = (epochMs: number): string => {
+    const date = new Date(epochMs);
+    const year = String(date.getUTCFullYear()).padStart(4, '0');
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(date.getUTCDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+/** UTC calendar dates spanning UTC-12..UTC+14 at `nowMs + TRIAL_DAYS`, covering every civil timezone. */
+export const acceptedTrialEndDates = (nowMs: number): string[] => {
+    const target = nowMs + TRIAL_DAYS * DAY_MS;
+    return [...new Set([target - 12 * HOUR_MS, target, target + 14 * HOUR_MS].map(formatIsoDateUtc))];
+};
+
+export const trialRemindOn = (endsOn: string): string => formatIsoDateUtc(parseIsoDateUtc(endsOn) - 3 * DAY_MS);
+
+export const formatTrialDate = (iso: string): string => {
+    const date = new Date(parseIsoDateUtc(iso));
+    return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
+};
+
+const trialTaxPhrase = (terms: PurchaseTerms): string => (terms.taxInclusive ? '(VAT included)' : '+ tax');
+
+export const trialConsentText = (terms: PurchaseTerms, endsOn: string): string =>
+    `I agree that my ${terms.planName} plan starts free today and renews at ${terms.price} a ${terms.interval} ` +
+    `${trialTaxPhrase(terms)} from ${formatTrialDate(endsOn)} until I cancel.`;
+
+export const trialCheckoutSubmitMessage = (terms: PurchaseTerms, endsOn: string): string =>
+    `Free for ${TRIAL_DAYS} days, then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)} from ` +
+    `${formatTrialDate(endsOn)} until you cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your ` +
+    `Account page. Full refund within ${REFUND_WINDOW_DAYS} days of your first charge.`;
 
 // ---------------------------------------------------------------------------
 // Emails
