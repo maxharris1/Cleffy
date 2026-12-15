@@ -119,6 +119,12 @@ const renderPricing = async (ui: ReactElement) => {
     await screen.findByRole('dialog', { name: 'Plans' });
 };
 
+const cardOf = (name: RegExp) => {
+    const card = screen.getByRole('heading', { name, level: 3 }).closest('section');
+    expect(card).not.toBeNull();
+    return card as HTMLElement;
+};
+
 /** The review step: tick the auto-renewal box, then continue to Stripe. */
 const agreeAndContinue = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.click(await screen.findByRole('checkbox'));
@@ -260,6 +266,62 @@ describe('PricingDialog', () => {
             text: autoRenewalConsentText(purchaseTermsFor(slot, 'usd')),
         });
 
+        const expectNoTrialOffer = () => {
+            expect(screen.queryByText('14 days free')).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Start 14-day free trial' })).not.toBeInTheDocument();
+            expect(screen.queryByText(/^Free (until|for) /)).not.toBeInTheDocument();
+        };
+
+        describe('Teacher trial card', () => {
+            it.each([
+                ['US', '$19', '$190', '+ tax'],
+                ['DE', '€21', '€210', '(VAT included)'],
+                ['GB', '£18', '£180', '(VAT included)'],
+            ])('shows the exact monthly and annual terms for %s', async (country, monthly, annual, tax) => {
+                const user = userEvent.setup();
+                await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+                await user.selectOptions(screen.getByLabelText('Prices for'), country);
+
+                for (const [interval, line] of [
+                    [
+                        'Monthly',
+                        `Free until Dec 29, then ${monthly} a month ${tax}. Cancel before then and you pay nothing.`,
+                    ],
+                    ['Annual', `Free for 14 days, then ${annual} a year ${tax}.`],
+                ] as const) {
+                    await user.click(screen.getByRole('button', { name: interval }));
+                    const teacher = within(cardOf(/^Teacher/));
+                    expect(teacher.getByText('14 days free')).toBeInTheDocument();
+                    const start = teacher.getByRole('button', { name: 'Start 14-day free trial' });
+                    expect(start).toAppearBefore(teacher.getByText(line));
+                }
+            });
+
+            it.each([false, null])('keeps both paid choices when eligibility is %s', async (eligible) => {
+                const user = userEvent.setup();
+                await renderPricing(<PricingDialog currentTier="free" trialEligible={eligible} onClose={vi.fn()} />);
+
+                for (const interval of ['Monthly', 'Annual']) {
+                    await user.click(screen.getByRole('button', { name: interval }));
+                    expect(within(cardOf(/^Teacher/)).getByRole('button', { name: 'Choose Teacher' })).toBeEnabled();
+                    expectNoTrialOffer();
+                }
+            });
+
+            it('keeps the trial exclusive to Teacher when Founding is available', async () => {
+                vi.stubEnv('VITE_STRIPE_FOUNDING_OFFER', 'true');
+                await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+
+                const teacher = cardOf(/^Teacher/);
+                expect(teacher).toContainElement(screen.getByText('14 days free'));
+                expect(teacher).toContainElement(screen.getByText(/^Free (until|for) /));
+                expect(teacher).toContainElement(screen.getByRole('button', { name: 'Start 14-day free trial' }));
+                for (const name of ['Choose Personal', 'Choose Academy', 'Become a Founding Teacher']) {
+                    expect(screen.getByRole('button', { name })).toBeEnabled();
+                }
+            });
+        });
+
         it.each([
             ['Monthly', 'teacherMonthly', 'price_teacher_monthly'],
             ['Annual', 'teacherAnnual', 'price_teacher_annual'],
@@ -268,7 +330,7 @@ describe('PricingDialog', () => {
             await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
 
             await user.click(screen.getByRole('button', { name: interval }));
-            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            await user.click(screen.getByRole('button', { name: 'Start 14-day free trial' }));
             expect(screen.getByRole('heading', { name: 'Start your Teacher trial' })).toBeInTheDocument();
             await user.click(screen.getByRole('checkbox'));
             await user.click(screen.getByRole('button', { name: 'Continue to card details' }));
@@ -287,7 +349,7 @@ describe('PricingDialog', () => {
             await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
 
             await user.click(screen.getByRole('button', { name: interval }));
-            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            await user.click(screen.getByRole('button', { name: 'Start 14-day free trial' }));
 
             expect(screen.queryByText(/Payment is taken by Stripe on the next page/)).not.toBeInTheDocument();
             expect(
@@ -373,31 +435,36 @@ describe('PricingDialog', () => {
             expect(createCheckoutSession).toHaveBeenCalledWith('price_teacher_annual', paidPayload('teacherAnnual'));
         });
 
-        it('offers no trial beside an existing subscription', async () => {
+        it.each([
+            ['personal', 'Switch to Teacher'],
+            ['teacher', 'Resume subscription'],
+        ] as const)('keeps the Teacher portal action for a cancelling %s subscriber', async (tier, action) => {
             const user = userEvent.setup();
             createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
             await renderPricing(
                 <PricingDialog
-                    currentTier="personal"
+                    currentTier={tier}
                     subscription={{ endsAt: null, cancelling: true }}
                     trialEligible
                     onClose={vi.fn()}
                 />,
             );
 
+            expectNoTrialOffer();
             expect(screen.queryByRole('button', { name: 'Choose Teacher' })).not.toBeInTheDocument();
-            await user.click(screen.getByRole('button', { name: 'Switch to Teacher' }));
+            await user.click(within(cardOf(/^Teacher/)).getByRole('button', { name: action }));
+            expect(createPortalSession).toHaveBeenCalledTimes(1);
             expect(createCheckoutSession).not.toHaveBeenCalled();
         });
 
-        it('falls back to the paid review when the server refuses the trial', async () => {
+        it.each([false, true])('keeps paid terms after trial refusal (back to plans %s)', async (back) => {
             const user = userEvent.setup();
             createCheckoutSession.mockRejectedValueOnce(
                 new CheckoutError('This account is not eligible for a free trial.', 'trial_unavailable'),
             );
             await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
 
-            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            await user.click(screen.getByRole('button', { name: 'Start 14-day free trial' }));
             await user.click(screen.getByRole('checkbox'));
             await user.click(screen.getByRole('button', { name: 'Continue to card details' }));
 
@@ -406,6 +473,11 @@ describe('PricingDialog', () => {
             expect(screen.getByRole('checkbox')).not.toBeChecked();
             expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
 
+            if (back) {
+                await user.click(screen.getByRole('button', { name: 'Back to plans' }));
+                expectNoTrialOffer();
+                await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            }
             await agreeAndContinue(user);
             expect(createCheckoutSession).toHaveBeenLastCalledWith(
                 'price_teacher_annual',
@@ -645,13 +717,6 @@ describe('PricingDialog for an existing subscriber', () => {
     });
 
     describe('plan cards', () => {
-        /** The card a plan heading sits in. */
-        const cardOf = (name: RegExp) => {
-            const card = screen.getByRole('heading', { name, level: 3 }).closest('section');
-            expect(card).not.toBeNull();
-            return card as HTMLElement;
-        };
-
         it('sets the current plan as the one dark card, labelled and with nothing to buy', async () => {
             await renderPricing(
                 <PricingDialog

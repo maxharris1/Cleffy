@@ -392,7 +392,10 @@ export const formatTrialWeekdayDate = (epochMs: number): string => {
     return `${WEEKDAYS[day]}, ${formatTrialDate(iso)}`;
 };
 
-const trialTaxPhrase = (currency: Currency): string => (TAX_INCLUSIVE[currency] ? '(VAT included)' : '+ tax');
+export const trialTaxPhrase = (input: Currency | PurchaseTerms): string => {
+    const taxInclusive = typeof input === 'string' ? TAX_INCLUSIVE[input] : input.taxInclusive;
+    return taxInclusive ? '(VAT included)' : '+ tax';
+};
 
 export const trialConsentText = (terms: PurchaseTerms, endsOn: string): string =>
     `I agree that my ${terms.planName} plan starts free today and renews at ${terms.price} a ${terms.interval} ` +
