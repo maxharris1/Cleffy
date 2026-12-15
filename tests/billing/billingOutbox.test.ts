@@ -13,6 +13,7 @@ import {
     deliverCancellationConfirmation,
     CONFIRMATION_BUDGET_KEYS,
     deliverPurchaseConfirmation,
+    deliverTrialReminder,
     deliverTrialStarted,
     drainBillingMail,
     OUTBOX_BATCH,
@@ -22,6 +23,10 @@ import {
     type PurchaseMail,
     type SendResult,
     sendRequestMailWithinBudget,
+    type TrialReminderDeps,
+    type TrialReminderMail,
+    trialReminderKey,
+    trialReminderSendAt,
     type TrialStartedMail,
     type TrialSubscriptionSnapshot,
 } from '../../supabase/functions/_shared/billingOutbox';
@@ -46,6 +51,7 @@ const MINUTE = 60_000;
 
 interface StoredRow extends OutboxRow {
     status: 'pending' | 'sent';
+    dedupeKey?: string;
     dueAt: number;
     claimedUntil: number | null;
     lastError: string | null;
@@ -867,7 +873,7 @@ describe('cardLast4Of', () => {
     });
 });
 
-describe('trial-started mail delivery', () => {
+describe('trial mail delivery', () => {
     const trialRun = (overrides: Partial<ConfirmationDeps> = {}) => {
         const resend = new FakeResend();
         const counts = new Map<string, number>();
@@ -1203,6 +1209,187 @@ describe('trial-started mail delivery', () => {
         expect(h.readTrialSubscription).not.toHaveBeenCalled();
         expect(h.counts.size).toBe(0);
         expect(h.resend.requests).toEqual([]);
+    });
+
+    describe('trial-ending reminder delivery', () => {
+        const reminder: TrialReminderMail = {
+            userId: 'teacher-11',
+            subscriptionId: 'sub_trial_11',
+            priceId: 'price_teacher_monthly',
+            currency: 'usd',
+            recurringAmountMinor: 2100,
+            trialEnd: TRIAL_STARTED.trialEnd,
+        };
+        const newEnd = '2027-01-10T15:00:00.000Z';
+        const reminderRun = () => {
+            const h = trialRun();
+            h.outbox.clock = Date.parse('2026-12-30T15:00:00.000Z');
+            const recipientOfUser = vi.fn<TrialReminderDeps['recipientOfUser']>(async () => ({
+                email: 'ada@example.com',
+                firstName: 'Ada',
+            }));
+            const scheduleMail = vi.fn<TrialReminderDeps['scheduleMail']>(async (kind, key, mode, payload, sendAt) => {
+                const prior = h.outbox.rows.find((row) => row.kind === kind && row.dedupeKey === key);
+                if (prior) {
+                    return prior.id;
+                }
+                const row = h.outbox.add(kind, payload);
+                row.dedupeKey = key;
+                row.mode = mode;
+                row.dueAt = Math.max(h.outbox.clock, Date.parse(sendAt));
+                return row.id;
+            });
+            const deps = { ...h.confirmationDeps, recipientOfUser, scheduleMail };
+            h.deps.deliver = (row) => deliverTrialReminder(deps, row);
+            return { ...h, recipientOfUser, scheduleMail, drain: () => drainBillingMail(h.deps) };
+        };
+
+        it.each([
+            ['missing', 'missing'],
+            ['active', { ...TRIAL_SUBSCRIPTION, status: 'active' }],
+            ['canceled', { ...TRIAL_SUBSCRIPTION, status: 'canceled' }],
+            ['incomplete_expired', { ...TRIAL_SUBSCRIPTION, status: 'incomplete_expired' }],
+            ['cancelling', { ...TRIAL_SUBSCRIPTION, cancelling: true, trialEnd: newEnd }],
+            ['no trial end', { ...TRIAL_SUBSCRIPTION, trialEnd: null }],
+        ] as const)('skips %s without spending budget', async (_, snapshot) => {
+            const h = reminderRun();
+            h.readTrialSubscription.mockResolvedValue(snapshot);
+            h.outbox.add('trial_ending_reminder', reminder);
+            expect(await h.drain()).toEqual({ claimed: 1, sent: 0, done: 1, retried: 0 });
+            expect(h.outbox.rows).toHaveLength(0);
+            expect(h.recipientOfUser).not.toHaveBeenCalled();
+            expect(h.scheduleMail).not.toHaveBeenCalled();
+            expect(h.counts.size).toBe(0);
+            expect(h.resend.requests).toEqual([]);
+        });
+
+        it('replaces a stale message with one due 72 hours before the new end', async () => {
+            const h = reminderRun();
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, trialEnd: newEnd });
+            h.outbox.add('trial_ending_reminder', {
+                ...reminder,
+                renderedMessage: { subject: 'old', text: 'old', html: 'old' },
+            }).mode = 'test';
+            expect(await h.drain()).toMatchObject({ done: 1, sent: 0 });
+            expect(h.scheduleMail).toHaveBeenCalledExactlyOnceWith(
+                'trial_ending_reminder',
+                'sub_trial_11:' + newEnd,
+                'test',
+                { ...reminder, trialEnd: newEnd },
+                '2027-01-07T15:00:00.000Z',
+            );
+            expect(h.outbox.rows).toHaveLength(1);
+            expect(h.counts.size).toBe(0);
+            h.outbox.clock = Date.parse('2027-01-07T14:59:59.999Z');
+            expect((await h.drain()).claimed).toBe(0);
+            h.outbox.clock += 1;
+            expect((await h.drain()).sent).toBe(1);
+            expect(h.resend.delivered).toHaveLength(1);
+            expect(h.resend.delivered[0]?.body).toContain('Your Cleffy trial ends on Jan 10');
+        });
+
+        it('schedules only one replacement if the worker loses the settlement', async () => {
+            const h = reminderRun();
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, trialEnd: newEnd });
+            h.outbox.add('trial_ending_reminder', reminder);
+            h.deps.settle = vi.fn(h.deps.settle).mockRejectedValueOnce(new Error('lost settlement'));
+            await h.drain();
+            h.outbox.clock += 3 * MINUTE;
+            expect((await h.drain()).done).toBe(1);
+            expect(h.scheduleMail).toHaveBeenCalledTimes(2);
+            expect(h.outbox.rows).toHaveLength(1);
+            expect(h.outbox.rows[0]?.payload.trialEnd).toBe(newEnd);
+        });
+
+        it('sends once for webhook replays before and after delivery', async () => {
+            const h = reminderRun();
+            const enqueue = () =>
+                h.scheduleMail(
+                    'trial_ending_reminder',
+                    trialReminderKey(reminder.subscriptionId, reminder.trialEnd),
+                    'live',
+                    reminder,
+                    trialReminderSendAt(reminder.trialEnd),
+                );
+            const id = await enqueue();
+            expect(await enqueue()).toBe(id);
+            expect((await h.drain()).sent).toBe(1);
+            expect(await enqueue()).toBe(id);
+            expect((await h.drain()).claimed).toBe(0);
+            expect(h.readTrialSubscription).toHaveBeenCalledExactlyOnceWith('live', reminder.subscriptionId);
+            expect(h.recipientOfUser).toHaveBeenCalledExactlyOnceWith(reminder.userId);
+            expect(h.resend.delivered).toHaveLength(1);
+            expect(JSON.parse(h.resend.delivered[0]?.body ?? '{}')).toMatchObject({
+                to: ['ada@example.com'],
+                subject: 'Your Cleffy trial ends on Jan 2',
+                text: expect.stringMatching(/^Hi Ada,[\s\S]*\$21 \+ tax to your card ending 4242/),
+            });
+        });
+
+        it('rechecks Stripe but retries identical mail after a dropped Resend answer', async () => {
+            const h = reminderRun();
+            const row = h.outbox.add('trial_ending_reminder', { ...reminder, recurringAmountMinor: null });
+            h.recipientOfUser.mockResolvedValueOnce({ email: 'ada@example.com', firstName: null });
+            h.resend.dropNextAnswer = true;
+            expect((await h.drain()).retried).toBe(1);
+            h.outbox.clock = row.dueAt;
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: '9999' });
+            expect((await h.drain()).sent).toBe(1);
+            expect(h.readTrialSubscription).toHaveBeenCalledTimes(2);
+            expect(h.resend.delivered).toHaveLength(1);
+            expect(h.resend.requests).toHaveLength(2);
+            expect(h.resend.requests[1]).toEqual(h.resend.requests[0]);
+            expect(h.resend.delivered[0]?.key).toBe('billing-outbox-' + row.id);
+            expect(JSON.parse(h.resend.delivered[0]?.body ?? '{}').text).toMatch(/^Hi,[\s\S]*\$19/);
+        });
+
+        it('stops retrying a persisted message on cancellation', async () => {
+            const h = reminderRun();
+            const row = h.outbox.add('trial_ending_reminder', reminder);
+            h.resend.dropNextAnswer = true;
+            expect((await h.drain()).retried).toBe(1);
+            h.outbox.clock = row.dueAt;
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cancelling: true });
+            expect((await h.drain()).done).toBe(1);
+            expect(h.resend.requests).toHaveLength(1);
+            expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(1);
+        });
+
+        it('retries read and scheduling failures before settling the old row', async () => {
+            const h = reminderRun();
+            const row = h.outbox.add('trial_ending_reminder', reminder);
+            h.readTrialSubscription
+                .mockRejectedValueOnce(new Error('timeout'))
+                .mockResolvedValue({ ...TRIAL_SUBSCRIPTION, trialEnd: newEnd });
+            h.scheduleMail.mockRejectedValueOnce(new Error('schedule failed'));
+            for (const error of ['timeout', 'schedule failed']) {
+                expect((await h.drain()).retried).toBe(1);
+                expect(row.lastError).toBe(error);
+                h.outbox.clock = row.dueAt;
+            }
+            expect((await h.drain()).done).toBe(1);
+            expect(h.counts.size).toBe(0);
+        });
+
+        it('alerts and skips a missing address', async () => {
+            const h = reminderRun();
+            h.recipientOfUser.mockResolvedValue(null);
+            h.outbox.add('trial_ending_reminder', reminder);
+            expect((await h.drain()).done).toBe(1);
+            expect(h.confirmationLogs[0]).toMatch(/^ALERT/);
+            expect(h.counts.size).toBe(0);
+        });
+
+        it.each([{ subscriptionId: '' }, { trialEnd: 'invalid' }, { priceId: 'unknown' }, { currency: 'unknown' }])(
+            'retries invalid payload %o',
+            async (bad) => {
+                const h = reminderRun();
+                const row = h.outbox.add('trial_ending_reminder', { ...reminder, ...bad });
+                expect((await h.drain()).retried).toBe(1);
+                expect(row.lastError).toMatch(/^lacks /);
+                expect(h.counts.size).toBe(0);
+            },
+        );
     });
 });
 
