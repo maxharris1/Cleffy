@@ -209,7 +209,6 @@ describe('PricingDialog', () => {
     });
 
     describe('free trial', () => {
-        // 2026-12-15 noon local: 14 days on is 2026-12-29 in every timezone.
         const NOW = new Date(2026, 11, 15, 12);
         const TRIAL_ENDS_ON = '2026-12-29';
 

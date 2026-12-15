@@ -85,7 +85,6 @@ export const PricingDialog = ({
             return;
         }
         setError(null);
-        // Fixed when the review opens, so the date the buyer reads is the date sent.
         setReview({ slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null });
     };
 
