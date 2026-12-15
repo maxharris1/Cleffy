@@ -30,7 +30,7 @@ import { toast } from '@/ui/toast';
 // Lazy for the same reason as the library shell's copy: pricing is a rare
 // destination, and the viewer should not carry it in its first paint.
 const PricingDialog = lazy(() =>
-    import('@/features/billing/PricingDialog').then((m) => ({ default: m.PricingDialog })),
+    import('@/features/billing/PricingDialog').then((m) => ({ default: m.SignedInPricingDialog })),
 );
 
 interface ShareExportMenuProps {

@@ -686,6 +686,7 @@ const LibraryFrame = ({
                     <PricingDialog
                         currentTier={tier}
                         subscription={ownSubscriptionOf(entitlements)}
+                        trialEligible={entitlements?.trial_eligible === true}
                         onClose={() => setPricingOpen(false)}
                     />
                 </Suspense>

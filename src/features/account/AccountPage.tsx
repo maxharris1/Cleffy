@@ -671,6 +671,7 @@ export const AccountPage = () => {
                     <PricingDialog
                         currentTier={tier}
                         subscription={subscription}
+                        trialEligible={entitlements?.trial_eligible === true}
                         onClose={() => setPricingOpen(false)}
                     />
                 ) : null}
