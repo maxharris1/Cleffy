@@ -270,6 +270,25 @@ Deno.serve(async (req) => {
                 throw new Error(`could not link customer ${customerId}: ${error.message}`);
             }
         },
+        recordTrialUse: async (userId, subscriptionId, trialStartIso, trialEndIso) => {
+            const { error } = await admin.from('billing_trials').upsert(
+                {
+                    user_id: userId,
+                    mode,
+                    stripe_subscription_id: subscriptionId,
+                    trial_start: trialStartIso,
+                    trial_end: trialEndIso,
+                },
+                { onConflict: 'user_id,mode', ignoreDuplicates: true },
+            );
+            if (error) {
+                if (error.code === FOREIGN_KEY_VIOLATION) {
+                    console.log(`trial subscription ${subscriptionId} belongs to a deleted account; not recorded`);
+                    return;
+                }
+                throw new Error(`could not record trial use for ${subscriptionId}: ${error.message}`);
+            }
+        },
         // The row is written by an RPC rather than by PostgREST's upsert because
         // the write has to be CONDITIONAL on this delivery still holding the
         // subscription's write lease, in the same statement (QA round 4 review of
