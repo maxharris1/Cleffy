@@ -370,6 +370,14 @@ export const acceptedTrialEndDates = (nowMs: number): string[] => {
     return [...new Set([target - 12 * HOUR_MS, target, target + 14 * HOUR_MS].map(formatIsoDateUtc))];
 };
 
+export const trialEndsOnFor = (now: Date = new Date()): string => {
+    const end = new Date(now.getTime() + TRIAL_DAYS * DAY_MS);
+    const year = String(end.getFullYear()).padStart(4, '0');
+    const month = String(end.getMonth() + 1).padStart(2, '0');
+    const day = String(end.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
 export const trialRemindOn = (endsOn: string): string => formatIsoDateUtc(parseIsoDateUtc(endsOn) - 3 * DAY_MS);
 
 export const formatTrialDate = (iso: string): string => {
@@ -387,6 +395,18 @@ export const trialCheckoutSubmitMessage = (terms: PurchaseTerms, endsOn: string)
     `Free for ${TRIAL_DAYS} days, then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)} from ` +
     `${formatTrialDate(endsOn)} until you cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your ` +
     `Account page. Full refund within ${REFUND_WINDOW_DAYS} days of your first charge.`;
+
+export const trialPreCheckoutFacts = (terms: PurchaseTerms, endsOn: string): string[] => {
+    const end = formatTrialDate(endsOn);
+    return [
+        `Free for ${TRIAL_DAYS} days, today until ${end}.`,
+        `Then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}, charged on ${end} and every ${terms.interval} after until you cancel.`,
+        `We email you on ${formatTrialDate(trialRemindOn(endsOn))}, 3 days before the first charge.`,
+        `Cancel any time before ${end} from your Account page or ${TRADER.website}${BILLING_PATHS.cancel}, and you pay nothing.`,
+        `Full refund if you ask within ${REFUND_WINDOW_DAYS} days of your first charge.`,
+        `Sold by ${TRADER.name}. Card details are collected by Stripe.`,
+    ];
+};
 
 // ---------------------------------------------------------------------------
 // Emails
