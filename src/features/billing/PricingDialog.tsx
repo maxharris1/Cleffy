@@ -290,7 +290,7 @@ export const PricingDialog = ({
 
                 <p className="mt-6 text-sm text-ink-muted">
                     Plans renew automatically until you cancel, which you can do at any time from your Account page or
-                    at cleffy.io/cancel. Full refund within 14 days of your first purchase.
+                    at cleffy.io/cancel. Full refund within 14 days of your first charge.
                 </p>
                 <AgreementNote action="subscribing" className="mt-1" />
 

@@ -102,7 +102,7 @@ export const BILLING_PATHS = {
     account: '/account',
 } as const;
 
-/** The full-refund window every buyer gets, worldwide, on their first purchase. */
+/** The full-refund window every buyer gets, worldwide, on their first charge. */
 export const REFUND_WINDOW_DAYS = 14;
 
 /**
@@ -286,7 +286,7 @@ export const autoRenewalConsentText = (terms: PurchaseTerms): string => {
 /** The refund promise, as one sentence for the dialog, Checkout and the emails. */
 export const REFUND_SUMMARY =
     `Changed your mind? You get a full refund if you ask within ${REFUND_WINDOW_DAYS} days of your first ` +
-    `purchase — just email ${TRADER.supportEmail} or tick the refund box when you cancel.`;
+    `charge — just email ${TRADER.supportEmail} or tick the refund box when you cancel.`;
 
 /**
  * The statutory withdrawal right, for buyers in the EU and UK. Placeholder text:
@@ -334,7 +334,7 @@ export const preCheckoutFacts = (terms: PurchaseTerms): string[] => [
 export const checkoutSubmitMessage = (terms: PurchaseTerms): string =>
     `Renews automatically every ${terms.interval} at ${terms.price} (${taxPhrase(terms.currency)}) until you ` +
     `cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your Account page. Full refund within ` +
-    `${REFUND_WINDOW_DAYS} days of your first purchase.`;
+    `${REFUND_WINDOW_DAYS} days of your first charge.`;
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -631,7 +631,7 @@ export interface RefundRequestInput {
     subscriptionId: string;
     planName: string | null;
     mode: string;
-    firstPurchaseAtMs: number | null;
+    firstChargeAtMs: number | null;
 }
 
 /**
@@ -654,7 +654,7 @@ export const refundRequestEmail = (input: RefundRequestInput): BillingEmail => {
             `User id: ${input.userId}`,
             `Subscription: ${input.subscriptionId} (${input.mode})`,
             `Plan: ${input.planName ?? 'unknown'}`,
-            `First purchase: ${input.firstPurchaseAtMs !== null ? formatUtc(input.firstPurchaseAtMs) : 'unknown'}`,
+            `First charge: ${input.firstChargeAtMs !== null ? formatUtc(input.firstChargeAtMs) : 'unknown'}`,
             'Requested: when this email was sent (asking again with the same link never sends a second one).',
         ].join('\n'),
         'The subscription may be set to end at its period end, or already cancelled -- for example by the account being deleted, which cancels it at once. Check it in Stripe before refunding.',
@@ -667,6 +667,6 @@ export const refundRequestEmail = (input: RefundRequestInput): BillingEmail => {
     };
 };
 
-/** Whether a first purchase at `firstPurchaseAtMs` is still inside the refund window at `nowMs`. */
-export const withinRefundWindow = (firstPurchaseAtMs: number | null, nowMs: number): boolean =>
-    firstPurchaseAtMs !== null && nowMs - firstPurchaseAtMs <= REFUND_WINDOW_DAYS * 24 * 60 * 60_000;
+/** Whether a first charge at `firstChargeAtMs` is still inside the refund window at `nowMs`. */
+export const withinRefundWindow = (firstChargeAtMs: number | null, nowMs: number): boolean =>
+    firstChargeAtMs !== null && nowMs - firstChargeAtMs <= REFUND_WINDOW_DAYS * 24 * 60 * 60_000;
