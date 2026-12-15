@@ -1,15 +1,22 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PricingDialog } from '@/features/billing/PricingDialog';
+import { CheckoutError } from '@/features/billing/billingApi';
+import { PricingDialog, SignedInPricingDialog } from '@/features/billing/PricingDialog';
+import type { Entitlements } from '@/types/database';
 import { utilityStyleAt } from '@/test/tailwindStyle';
 
-import { autoRenewalConsentText, purchaseTermsFor } from '../../../supabase/functions/_shared/billingTerms';
+import {
+    autoRenewalConsentText,
+    purchaseTermsFor,
+    trialConsentText,
+    type PlanSlot,
+} from '../../../supabase/functions/_shared/billingTerms';
 
 const INDEX_CSS = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
 
@@ -57,11 +64,43 @@ const createCheckoutSession = vi.fn();
 const createPortalSession = vi.fn();
 const redirectTo = vi.fn();
 
-vi.mock('@/features/billing/billingApi', () => ({
+vi.mock('@/features/billing/billingApi', async (importActual) => ({
+    ...(await importActual<object>()),
     createCheckoutSession: (...args: unknown[]) => createCheckoutSession(...args),
     createPortalSession: (...args: unknown[]) => createPortalSession(...args),
     redirectTo: (...args: unknown[]) => redirectTo(...args),
 }));
+
+const loadEntitlements = vi.fn();
+
+vi.mock('@/features/auth/session', () => ({
+    useSession: () => ({ session: { user: { id: 'teacher-1' } }, loading: false, lastEvent: null }),
+}));
+
+vi.mock('@/features/billing/entitlementsService', async (importActual) => ({
+    ...(await importActual<object>()),
+    readCachedEntitlements: async () => null,
+    loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
+}));
+
+const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+        resolve = res;
+    });
+    return { promise, resolve };
+};
+
+const freeEntitlements = (trialEligible: boolean) =>
+    ({
+        user_id: 'teacher-1',
+        tier: 'free',
+        status: null,
+        source: 'none',
+        current_period_end: null,
+        trial_eligible: trialEligible,
+        limits: { cloud_scores: 3, omr_runs: 3, vision_reads: 5, smart_imports: 2, pdf_exports: 1, students: 0 },
+    }) as Entitlements;
 
 /** The seven published prices: both intervals of all three plans, plus Founding. */
 const configurePrices = () => {
@@ -199,6 +238,181 @@ describe('PricingDialog', () => {
 
         expect(await screen.findByText('Stripe is down')).toBeInTheDocument();
         expect(redirectTo).not.toHaveBeenCalled();
+    });
+
+    describe('free trial', () => {
+        const NOW = new Date(2026, 11, 15, 12);
+        const TRIAL_ENDS_ON = '2026-12-29';
+
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(NOW);
+            createCheckoutSession.mockResolvedValue('https://checkout.stripe.com/session');
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        const paidPayload = (slot: PlanSlot) => ({
+            accepted: true,
+            country: 'US',
+            text: autoRenewalConsentText(purchaseTermsFor(slot, 'usd')),
+        });
+
+        it.each([
+            ['Monthly', 'teacherMonthly', 'price_teacher_monthly'],
+            ['Annual', 'teacherAnnual', 'price_teacher_annual'],
+        ] as const)('starts a trial of Teacher %s for an eligible account', async (interval, slot, priceId) => {
+            const user = userEvent.setup();
+            await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: interval }));
+            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            expect(screen.getByRole('heading', { name: 'Start your Teacher trial' })).toBeInTheDocument();
+            await user.click(screen.getByRole('checkbox'));
+            await user.click(screen.getByRole('button', { name: 'Continue to card details' }));
+
+            expect(createCheckoutSession).toHaveBeenCalledWith(priceId, {
+                accepted: true,
+                country: 'US',
+                text: trialConsentText(purchaseTermsFor(slot, 'usd'), TRIAL_ENDS_ON),
+                trial: true,
+                trialEndsOn: TRIAL_ENDS_ON,
+            });
+        });
+
+        it.each(['Monthly', 'Annual'])('says no payment is taken today on the Teacher %s trial', async (interval) => {
+            const user = userEvent.setup();
+            await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: interval }));
+            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+
+            expect(screen.queryByText(/Payment is taken by Stripe on the next page/)).not.toBeInTheDocument();
+            expect(
+                screen.getByText('Stripe collects your card on the next page. Nothing is charged today.'),
+            ).toBeInTheDocument();
+        });
+
+        it('holds Teacher Continue until eligibility is known, then sells what it shows', async () => {
+            const eligibility = deferred<Entitlements>();
+            loadEntitlements.mockReturnValueOnce(eligibility.promise);
+            const checkout = deferred<string>();
+            createCheckoutSession.mockReturnValueOnce(checkout.promise);
+            const user = userEvent.setup();
+            await renderPricing(<SignedInPricingDialog currentTier="free" onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            await user.click(screen.getByRole('checkbox'));
+            expect(screen.getByRole('button', { name: 'Checking for a free trial…' })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+
+            await act(async () => eligibility.resolve(freeEntitlements(true)));
+            expect(screen.getByRole('heading', { name: 'Start your Teacher trial' })).toBeInTheDocument();
+            await user.click(screen.getByRole('checkbox'));
+            await user.click(screen.getByRole('button', { name: 'Continue to card details' }));
+            await act(async () => checkout.resolve('https://checkout.stripe.com/session'));
+
+            expect(createCheckoutSession).toHaveBeenCalledTimes(1);
+            expect(createCheckoutSession).toHaveBeenCalledWith(
+                'price_teacher_annual',
+                expect.objectContaining({ trial: true, trialEndsOn: TRIAL_ENDS_ON }),
+            );
+        });
+
+        it('keeps showing the terms of the request in flight when eligibility changes', async () => {
+            const checkout = deferred<string>();
+            createCheckoutSession.mockReturnValueOnce(checkout.promise);
+            const user = userEvent.setup();
+            const { rerender } = render(<PricingDialog currentTier="free" trialEligible={false} onClose={vi.fn()} />);
+
+            await user.click(await screen.findByRole('button', { name: 'Choose Teacher' }));
+            await agreeAndContinue(user);
+            rerender(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+
+            expect(screen.getByRole('heading', { name: 'Review your Teacher subscription' })).toBeInTheDocument();
+            expect(screen.getByRole('checkbox')).toBeChecked();
+            expect(screen.getByRole('combobox')).toBeDisabled();
+            expect(createCheckoutSession).toHaveBeenCalledWith('price_teacher_annual', paidPayload('teacherAnnual'));
+            await act(async () => checkout.resolve('https://checkout.stripe.com/session'));
+        });
+
+        it.each([
+            ['Personal', 'personalAnnual', 'price_personal_annual'],
+            ['Academy', 'academyAnnual', 'price_academy_annual'],
+        ] as const)('sells %s paid even to a trial-eligible account', async (plan, slot, priceId) => {
+            const user = userEvent.setup();
+            await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: `Choose ${plan}` }));
+            await agreeAndContinue(user);
+
+            expect(createCheckoutSession).toHaveBeenCalledWith(priceId, paidPayload(slot));
+        });
+
+        it('sells Founding paid even to a trial-eligible account', async () => {
+            vi.stubEnv('VITE_STRIPE_FOUNDING_OFFER', 'true');
+            const user = userEvent.setup();
+            await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: 'Become a Founding Teacher' }));
+            await agreeAndContinue(user);
+
+            expect(createCheckoutSession).toHaveBeenCalledWith('price_founding_annual', paidPayload('foundingAnnual'));
+        });
+
+        it('sells Teacher paid to an account that is not eligible', async () => {
+            const user = userEvent.setup();
+            await renderPricing(<PricingDialog currentTier="free" onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            expect(screen.getByRole('heading', { name: 'Review your Teacher subscription' })).toBeInTheDocument();
+            await agreeAndContinue(user);
+
+            expect(createCheckoutSession).toHaveBeenCalledWith('price_teacher_annual', paidPayload('teacherAnnual'));
+        });
+
+        it('offers no trial beside an existing subscription', async () => {
+            const user = userEvent.setup();
+            createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
+            await renderPricing(
+                <PricingDialog
+                    currentTier="personal"
+                    subscription={{ endsAt: null, cancelling: true }}
+                    trialEligible
+                    onClose={vi.fn()}
+                />,
+            );
+
+            expect(screen.queryByRole('button', { name: 'Choose Teacher' })).not.toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: 'Switch to Teacher' }));
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        });
+
+        it('falls back to the paid review when the server refuses the trial', async () => {
+            const user = userEvent.setup();
+            createCheckoutSession.mockRejectedValueOnce(
+                new CheckoutError('This account is not eligible for a free trial.', 'trial_unavailable'),
+            );
+            await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            await user.click(screen.getByRole('checkbox'));
+            await user.click(screen.getByRole('button', { name: 'Continue to card details' }));
+
+            expect(await screen.findByText('This account is not eligible for a free trial.')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: 'Review your Teacher subscription' })).toBeInTheDocument();
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+
+            await agreeAndContinue(user);
+            expect(createCheckoutSession).toHaveBeenLastCalledWith(
+                'price_teacher_annual',
+                paidPayload('teacherAnnual'),
+            );
+            expect(redirectTo).toHaveBeenCalledWith('https://checkout.stripe.com/session');
+        });
     });
 
     describe('before payment (launch items 13, 15, 17)', () => {

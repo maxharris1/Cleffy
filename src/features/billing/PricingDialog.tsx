@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
-import { createCheckoutSession, createPortalSession, redirectTo } from '@/features/billing/billingApi';
+import { useSession } from '@/features/auth/session';
+import { CheckoutError, createCheckoutSession, createPortalSession, redirectTo } from '@/features/billing/billingApi';
 import { useBillingCountry } from '@/features/billing/billingRegion';
 import { CheckoutReview } from '@/features/billing/CheckoutReview';
 import { CountryPicker } from '@/features/billing/CountryPicker';
@@ -14,6 +15,7 @@ import {
     type BillingInterval,
     type PlanSlot,
 } from '@/features/billing/pricing';
+import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { AgreementNote } from '@/features/legal/AgreementNote';
 import type { EffectiveTier } from '@/types/database';
 import { Badge } from '@/ui/Badge';
@@ -23,7 +25,7 @@ import { Dialog } from '@/ui/Dialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 
-import { currencyForCountry } from '../../../supabase/functions/_shared/billingTerms';
+import { currencyForCountry, isTrialSlot, trialEndsOnFor } from '../../../supabase/functions/_shared/billingTerms';
 
 const INTERVAL_OPTIONS = [
     { value: 'monthly', label: 'Monthly' },
@@ -47,6 +49,11 @@ export interface PricingDialogProps {
      * it and bill both.
      */
     subscription?: OwnSubscription | null;
+    /**
+     * get_entitlements().trial_eligible, or null while it is still loading; the
+     * server still decides, so a stale true only costs a 409.
+     */
+    trialEligible?: boolean | null;
 }
 
 /**
@@ -55,14 +62,27 @@ export interface PricingDialogProps {
  * of teachers — plus a monthly/annual toggle and the Founding Teacher price
  * when that launch offer is switched on.
  */
-export const PricingDialog = ({ onClose, currentTier, reason, subscription = null }: PricingDialogProps) => {
+export const PricingDialog = ({
+    onClose,
+    currentTier,
+    reason,
+    subscription = null,
+    trialEligible = false,
+}: PricingDialogProps) => {
     const [interval, setInterval] = useState<BillingInterval>('annual');
     const [busyPrice, setBusyPrice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [country, setCountry] = useBillingCountry();
     const currency = currencyForCountry(country);
     /** The plan being reviewed before Checkout; null while the cards are shown. */
-    const [review, setReview] = useState<{ slot: PlanSlot; priceId: string } | null>(null);
+    const [review, setReview] = useState<{ slot: PlanSlot; priceId: string; trialEndsOn: string | null } | null>(null);
+    const [trialRefused, setTrialRefused] = useState(false);
+    /** The trial end the in-flight request was sent with, so the screen cannot change under it. */
+    const [sentTrialEndsOn, setSentTrialEndsOn] = useState<string | null | undefined>(undefined);
+    const offeredTrialEndsOn = !trialRefused && !subscription ? (review?.trialEndsOn ?? null) : null;
+    const reviewTrialEndsOn =
+        sentTrialEndsOn !== undefined ? sentTrialEndsOn : trialEligible ? offeredTrialEndsOn : null;
+    const checkingTrial = offeredTrialEndsOn !== null && trialEligible === null;
     // The portal cannot switch anyone onto the Founding price (DEPLOY.md §1), so
     // for a subscriber it would only be reachable as a second subscription.
     const founding = subscription ? null : foundingPrice(currency);
@@ -73,17 +93,28 @@ export const PricingDialog = ({ onClose, currentTier, reason, subscription = nul
             return;
         }
         setError(null);
-        setReview({ slot, priceId });
+        setReview({ slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null });
     };
 
     const startCheckout = async (priceId: string, consentText: string) => {
         setError(null);
         setBusyPrice(priceId);
+        setSentTrialEndsOn(reviewTrialEndsOn);
         try {
-            redirectTo(await createCheckoutSession(priceId, { accepted: true, country, text: consentText }));
+            const consent = { accepted: true, country, text: consentText } as const;
+            redirectTo(
+                await createCheckoutSession(
+                    priceId,
+                    reviewTrialEndsOn ? { ...consent, trial: true, trialEndsOn: reviewTrialEndsOn } : consent,
+                ),
+            );
         } catch (err) {
+            if (err instanceof CheckoutError && err.code === 'trial_unavailable') {
+                setTrialRefused(true);
+            }
             setError(err instanceof Error ? err.message : 'Could not start checkout.');
             setBusyPrice(null);
+            setSentTrialEndsOn(undefined);
         }
     };
 
@@ -117,9 +148,11 @@ export const PricingDialog = ({ onClose, currentTier, reason, subscription = nul
             <Dialog key="review" label="Plans" onClose={onClose} sheet>
                 <CheckoutReview
                     slot={review.slot}
+                    trialEndsOn={reviewTrialEndsOn}
                     country={country}
                     onCountryChange={setCountry}
                     busy={busyPrice !== null}
+                    checkingTrial={checkingTrial}
                     error={error}
                     onBack={() => {
                         setError(null);
@@ -267,4 +300,10 @@ export const PricingDialog = ({ onClose, currentTier, reason, subscription = nul
             </div>
         </Dialog>
     );
+};
+
+/** For callers without entitlements in hand: reads them only while the dialog is mounted. */
+export const SignedInPricingDialog = (props: Omit<PricingDialogProps, 'trialEligible'>) => {
+    const { session } = useSession();
+    return <PricingDialog {...props} trialEligible={trialEligibilityOf(useEntitlements(session?.user.id ?? null))} />;
 };

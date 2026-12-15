@@ -29,6 +29,8 @@ export interface CheckoutReviewProps {
     onConfirm: (consentText: string) => void;
     onBack: () => void;
     busy: boolean;
+    /** Trial eligibility is still loading, so neither set of terms can be sold yet. */
+    checkingTrial?: boolean;
     error: string | null;
 }
 
@@ -49,6 +51,7 @@ export const CheckoutReview = ({
     onConfirm,
     onBack,
     busy,
+    checkingTrial = false,
     error,
 }: CheckoutReviewProps) => {
     const [agreedText, setAgreedText] = useState<string | null>(null);
@@ -70,6 +73,7 @@ export const CheckoutReview = ({
             <CountryPicker
                 className="mt-3"
                 value={country}
+                disabled={busy}
                 onChange={(next) => {
                     onCountryChange(next);
                     // A new country is a new price: the old tick was not for it.
@@ -121,12 +125,20 @@ export const CheckoutReview = ({
                 <Button variant="ghost" size="md" onClick={onBack} disabled={busy}>
                     Back to plans
                 </Button>
-                <Button size="md" disabled={!agreed || busy} onClick={() => onConfirm(consentText)}>
-                    {busy ? 'Opening secure checkout…' : trialEnd ? 'Continue to card details' : 'Continue to payment'}
+                <Button size="md" disabled={!agreed || busy || checkingTrial} onClick={() => onConfirm(consentText)}>
+                    {busy
+                        ? 'Opening secure checkout…'
+                        : checkingTrial
+                          ? 'Checking for a free trial…'
+                          : trialEnd
+                            ? 'Continue to card details'
+                            : 'Continue to payment'}
                 </Button>
             </div>
             <p className="mt-2 text-xs text-ink-muted">
-                Payment is taken by Stripe on the next page, which shows the total including any tax before you pay.
+                {trialEnd
+                    ? 'Stripe collects your card on the next page. Nothing is charged today.'
+                    : 'Payment is taken by Stripe on the next page, which shows the total including any tax before you pay.'}
             </p>
         </section>
     );

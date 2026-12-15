@@ -20,6 +20,10 @@ export interface UseEntitlementsOptions {
     viaLibraryBootstrap?: boolean;
 }
 
+/** get_entitlements().trial_eligible, or null until the server has answered. */
+export const trialEligibilityOf = ({ entitlements, loading }: Pick<EntitlementsState, 'entitlements' | 'loading'>) =>
+    loading ? null : entitlements?.trial_eligible === true;
+
 /**
  * Loads entitlements alongside the session.
  *

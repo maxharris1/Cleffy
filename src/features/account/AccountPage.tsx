@@ -31,7 +31,7 @@ import { StudioSeats } from '@/features/billing/StudioSeats';
 import { clearCachedEntitlements, loadUsage } from '@/features/billing/entitlementsService';
 import { formatPlanDate, ownSubscriptionOf, planPeriodOf } from '@/features/billing/planStatus';
 import { PLAN_LABELS, TIER_LABELS } from '@/features/billing/pricing';
-import { useEntitlements } from '@/features/billing/useEntitlements';
+import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { CancelSubscriptionLink } from '@/features/billing/CancelSubscriptionLink';
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
@@ -671,6 +671,7 @@ export const AccountPage = () => {
                     <PricingDialog
                         currentTier={tier}
                         subscription={subscription}
+                        trialEligible={trialEligibilityOf({ entitlements, loading })}
                         onClose={() => setPricingOpen(false)}
                     />
                 ) : null}
