@@ -29,4 +29,5 @@ mockup's own buttons (for example New page opens `new-lesson-page.html`).
   public-domain repertoire only.
 - Handwriting on the pages is sample ink to show where strokes go. It is not UI.
 - Match layout and hierarchy using the app's existing components and tokens.
-- Desktop screens are 1280 x 820; phone screens are 390 x 844.
+- Desktop screens are designed at 1280 x 820 and phone screens at 390 x 844. Some PNGs are a
+  little taller or narrower because they capture the whole page, scroll area included.
