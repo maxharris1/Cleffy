@@ -1675,6 +1675,7 @@ describe('14-day Teacher trial', () => {
             endsOn,
         ),
     });
+    const postTrial = () => post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual') });
 
     it.each(['teacherMonthly', 'teacherAnnual'] as const)(
         'opens a trial session with trial_period_days=14 and payment_method_collection=always for %s',
@@ -1739,12 +1740,81 @@ describe('14-day Teacher trial', () => {
         },
     );
 
+    it.each(['canceled', 'unpaid', 'paused', 'unknown'])(
+        'refuses a trial but allows paid checkout when Stripe reports subscription status %s',
+        async (status) => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            h.stripe.subscriptions.set('sub_abandoned', 'incomplete_expired');
+            h.stripe.subscriptions.set('sub_previous', status);
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+            expect(h.consents).toEqual([]);
+            expect(h.deps.createSession).not.toHaveBeenCalled();
+            expect(h.deps.expireOpenSessions).not.toHaveBeenCalled();
+            expect(h.attempts.holder).toBeNull();
+            expect((await handleCheckout(post(), h.deps)).status).toBe(200);
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+        },
+    );
+
+    it('checks the buyer and mode for a trial when Stripe only lists abandoned subscriptions', async () => {
+        const h = harness({ customerId: 'cus_1', trialEligible: true });
+        h.stripe.subscriptions.set('sub_pending', 'incomplete');
+        h.stripe.subscriptions.set('sub_expired', 'incomplete_expired');
+
+        expect((await handleCheckout(postTrial(), h.deps)).status).toBe(200);
+        expect(h.deps.trialEligible).toHaveBeenCalledWith(USER, 'live');
+        expect(h.params[0]?.subscription_data.trial_period_days).toBe(14);
+    });
+
+    it.each(['active', 'trialing', 'past_due'])(
+        'returns already_subscribed before checking trial history for subscription status %s',
+        async (status) => {
+            const h = harness({ customerId: 'cus_1' });
+            h.stripe.subscriptions.set('sub_previous', 'canceled');
+            h.stripe.subscriptions.set('sub_current', status);
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expect(h.consents).toEqual([]);
+            expect(h.attempts.holder).toBeNull();
+        },
+    );
+
+    it.each(['ledger', 'Stripe'])(
+        'refuses a second trial after cancellation before day 14 with only %s history',
+        async (history) => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            expect((await handleCheckout(postTrial(), h.deps)).status).toBe(200);
+            const subscription = h.stripe.pay('cs_1', 'trialing');
+            h.stripe.subscriptions.set(subscription, 'canceled');
+            if (history === 'ledger') {
+                h.stripe.subscriptions.clear();
+                vi.mocked(h.deps.trialEligible).mockResolvedValue({ ok: true, eligible: false });
+            }
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+            expect(h.consents).toHaveLength(1);
+            expect(h.deps.fetchSession).not.toHaveBeenCalled();
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.attempts.holder).toBeNull();
+            expect((await handleCheckout(post(), h.deps)).status).toBe(200);
+            expect(h.params[1]?.subscription_data).not.toHaveProperty('trial_period_days');
+        },
+    );
+
     it('refuses with 409 trial_unavailable and records nothing when trialEligible is false, and fails closed with 502 on read failure', async () => {
         const ineligible = harness({ customerId: 'cus_1', trialEligible: false });
-        const response = await handleCheckout(
-            post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual') }),
-            ineligible.deps,
-        );
+        const response = await handleCheckout(postTrial(), ineligible.deps);
 
         expect(response.status).toBe(409);
         expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
@@ -1754,10 +1824,7 @@ describe('14-day Teacher trial', () => {
         expect(ineligible.attempts.holder).toBeNull();
 
         const failed = harness({ customerId: 'cus_1', trialEligibleFails: true });
-        const failureResponse = await handleCheckout(
-            post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual') }),
-            failed.deps,
-        );
+        const failureResponse = await handleCheckout(postTrial(), failed.deps);
 
         expect(failureResponse.status).toBe(502);
         expect(await body(failureResponse)).toMatchObject({ code: 'checkout_unavailable' });
@@ -1904,8 +1971,14 @@ describe('stripe-checkout/index.ts is wiring only', () => {
         expect(source).toMatch(/p_attempt_id: null,\s*\n\s*p_price_id: null,\s*\n\s*p_session_id: null,/);
     });
 
-    it('wires trialEligible fail-closed until eligibility lands', () => {
-        expect(source).toMatch(/trialEligible:\s*async\s*\(\)\s*=>\s*\(\{\s*ok:\s*true,\s*eligible:\s*false\s*\}\)/);
+    it('checks trial eligibility in the checkout mode and fails closed on RPC errors and malformed answers', () => {
+        const lookup = source.slice(source.indexOf('trialEligible:'), source.indexOf('fetchSession:'));
+        expect(lookup).toContain("billing(mode).admin.rpc('trial_eligible',");
+        expect(lookup).toContain('p_user: userId');
+        expect(lookup).toContain('p_modes: [mode]');
+        expect(lookup).toMatch(/if \(error \|\| typeof data !== 'boolean'\) \{\s*return \{ ok: false,/);
+        expect(lookup).toContain('return { ok: true, eligible: data }');
+        expect(lookup).toMatch(/catch \(error\) \{\s*return \{ ok: false, error \}/);
     });
 });
 
