@@ -9,6 +9,8 @@ import type * as DocumentsService from '@/features/library/documentsService';
 import type * as CopyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
+import { ProgressiveDownload } from '@/features/viewer/pdf/progressiveDownload';
+import { resetViewerHandoff, stagedViewerHandoffCount, stageViewerHandoff } from '@/features/viewer/viewerHandoff';
 import type * as Supabase from '@/lib/supabase';
 import { perfReport } from '@/lib/perf';
 import { AnnotationStore } from '@/sync/annotationStore';
@@ -341,7 +343,7 @@ const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
 
 const RouterPath = () => <span data-testid="pathname">{useLocation().pathname}</span>;
 
-const renderViewer = (entry = `/doc/${DOC_ID}`) =>
+const renderViewer = (entry: string | { pathname: string; state?: unknown } = `/doc/${DOC_ID}`) =>
     render(
         <MemoryRouter initialEntries={[entry]}>
             <RouterPath />
@@ -2197,5 +2199,70 @@ describe('CloudViewer switching between copies of a score', () => {
         expect(onScreen().pill).toBe('Whose copy: Leo’s copy. Switch copy');
         await userEvent.click(screen.getByRole('link', { name: 'Back to Leo Park' }));
         expect(screen.getByTestId('pathname').textContent).toBe('/students/r-leo');
+    });
+});
+
+describe('ViewerPage expectedStoragePath router-state handoff guard', () => {
+    const makePendingDownload = async (): Promise<ProgressiveDownload> => {
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(new Uint8Array(64));
+            },
+        });
+        const fetchMock: typeof fetch = async () =>
+            new Response(body, { status: 200, headers: { 'Content-Length': '4096' } });
+        const started = await ProgressiveDownload.start('https://storage.local/staged.pdf', fetchMock);
+        if (!(started instanceof ProgressiveDownload)) {
+            throw new Error('Expected ProgressiveDownload');
+        }
+        return started;
+    };
+
+    afterEach(() => {
+        resetViewerHandoff();
+    });
+
+    it('consumes a staged handoff on Frame 1 when router location.state.expectedStoragePath matches', async () => {
+        const doc = serverDoc();
+        const download = await makePendingDownload();
+        const abortSpy = vi.spyOn(download, 'abort');
+        fetchDocument.mockImplementation(() => new Promise(() => undefined));
+        fetchMyRole.mockImplementation(() => new Promise(() => undefined));
+
+        stageViewerHandoff(doc.id, {
+            doc,
+            role: 'owner',
+            signedUrl: 'https://storage.local/staged.pdf',
+            prefetchedDownload: Promise.resolve(download),
+        });
+
+        renderViewer({ pathname: `/doc/${doc.id}`, state: { expectedStoragePath: doc.storage_path } });
+
+        await waitFor(() => {
+            expect(pdfProps.current?.data).toMatchObject({ url: 'https://storage.local/staged.pdf' });
+        });
+        expect(abortSpy).not.toHaveBeenCalled();
+        expect(stagedViewerHandoffCount()).toBe(0);
+    });
+
+    it('rejects and aborts a staged handoff when router location.state.expectedStoragePath mismatches', async () => {
+        const doc = serverDoc();
+        const download = await makePendingDownload();
+        const abortSpy = vi.spyOn(download, 'abort');
+        fetchDocument.mockImplementation(() => new Promise(() => undefined));
+        fetchMyRole.mockImplementation(() => new Promise(() => undefined));
+
+        stageViewerHandoff(doc.id, {
+            doc,
+            role: 'owner',
+            signedUrl: 'https://storage.local/staged.pdf',
+            prefetchedDownload: Promise.resolve(download),
+        });
+
+        renderViewer({ pathname: `/doc/${doc.id}`, state: { expectedStoragePath: `${doc.id}/replaced.pdf` } });
+
+        await waitFor(() => expect(abortSpy).toHaveBeenCalledTimes(1));
+        expect(pdfProps.current).toBeNull();
+        expect(stagedViewerHandoffCount()).toBe(0);
     });
 });

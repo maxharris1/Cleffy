@@ -9,7 +9,7 @@ import {
     useRef,
     useState,
 } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 
 import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/features/auth/session';
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
@@ -218,10 +218,16 @@ type AccessLoss = 'removed' | 'denied' | 'ended' | 'left';
 const CloudViewer = ({ docId }: { docId: string }) => {
     const { session, loading } = useSession();
     const navigate = useNavigate();
+    const location = useLocation();
     useEffect(() => {
         perfMark('viewer-mount');
     }, []);
-    const [handoff] = useState<ViewerHandoff | null>(() => consumeViewerHandoff(docId));
+    const [handoff] = useState<ViewerHandoff | null>(() => {
+        const navState = location.state as { expectedStoragePath?: unknown } | null;
+        const expectedStoragePath =
+            typeof navState?.expectedStoragePath === 'string' ? navState.expectedStoragePath : undefined;
+        return consumeViewerHandoff(docId, expectedStoragePath);
+    });
     const activeHandoff = handoff?.doc.id === docId ? handoff : null;
     const knownPageCountRef = useRef<{ docId: string; count: number } | null>(null);
     const previewSrc = getMemoryThumbnailUrl(docId);
@@ -665,6 +671,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     const streaming =
                         held !== null &&
                         held.bytes === null &&
+                        held.doc.storage_path === confirmedDoc.storage_path &&
                         (held.doc.content_rev ?? 0) >= (confirmedDoc.content_rev ?? 0);
                     const source = streaming
                         ? null

@@ -213,6 +213,7 @@ export const ScoreCard = memo(
                         */}
                         <Link
                             to={`/doc/${doc.id}`}
+                            state={{ expectedStoragePath: doc.storage_path }}
                             onPointerEnter={() => {
                                 prefetchNow('viewer', () => import('@/features/viewer/ViewerPage'));
                                 prefetchNow(
