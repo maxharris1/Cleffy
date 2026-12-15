@@ -19,6 +19,7 @@ mockup's own buttons (for example New page opens `new-lesson-page.html`).
 | 8 | Solo player: notes on your own score (any plan) | `solo-notes.png`, `solo-notes.html` | Practice notes and notebook |
 | 9 | Solo player: new page | `solo-new-page.png`, `solo-new-page.html` | Page creation and viewer |
 | 10 | Export notes as PDF | `export-pdf.png`, `export-pdf.html` | Notebook PDF export |
+| 11 | Export notes as PDF, score at the front (solo, Free plan) | `export-pdf-solo.png`, `export-pdf-solo.html` | Score at the front counts as a PDF export |
 
 ## How to read them
 
