@@ -15,7 +15,9 @@ import { InkSaveFailedNotice } from '@/features/viewer/InkSaveFailedNotice';
 import { LocalViewerFrame } from '@/features/viewer/LocalViewerFrame';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
 import { ViewerNotice } from '@/features/viewer/ViewerNotice';
+import { showFingerSwitch } from '@/features/viewer/ink/inputPolicy';
 import { useToolbarPopupOpen } from '@/features/viewer/toolbar/toolbarPopup';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { track } from '@/lib/webEvents';
 import { useViewerStore } from '@/state/store';
 import type { AnnotationStore } from '@/sync/annotationStore';
@@ -27,7 +29,7 @@ import { EmptyState } from '@/ui/EmptyState';
 import { LoadingText } from '@/ui/Loading';
 import { Menu, MenuItem } from '@/ui/Menu';
 import { buttonClassName } from '@/ui/classNames';
-import { CheckIcon, CloseIcon, MoreVerticalIcon } from '@/ui/icons';
+import { CheckIcon, CloseIcon, MoreVerticalIcon, ScrollIcon } from '@/ui/icons';
 
 /**
  * After a wipe that failed: is any of the old ink still there for a store to
@@ -552,21 +554,41 @@ const ConfirmClear = ({ id, onClear, onCancel }: { id: string; onClear: () => vo
  * invitation, not a problem. Enters with a short rise (demo-hint, index.css;
  * a plain fade under reduced motion) and simply goes.
  */
-const DrawHint = ({ onDismiss }: { onDismiss: () => void }) => (
-    <div
-        role="status"
-        data-ui-overlay
-        className="demo-hint pointer-events-auto mx-auto flex w-fit max-w-full items-center gap-1 rounded-xl border border-stone-200 bg-white/95 py-1 pl-3 pr-1 text-sm text-stone-700 shadow-lg"
-    >
-        <p className="min-w-0">Draw anywhere — Pencil, finger or mouse.</p>
-        <button
-            type="button"
-            aria-label="Dismiss"
-            title="Dismiss"
-            onClick={onDismiss}
-            className="relative grid shrink-0 place-items-center rounded-lg p-1.5 text-stone-500 hover:bg-ink/5 hover:text-stone-700 pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5"
+const DrawHint = ({ onDismiss }: { onDismiss: () => void }) => {
+    const touchScreen = useMediaQuery('(pointer: coarse)');
+    const touchSeen = useViewerStore((s) => s.touchSeen);
+    const penSeen = useViewerStore((s) => s.penSeen);
+    const fingerSwitch = showFingerSwitch({ touchScreen, touchSeen, penSeen });
+
+    return (
+        <div
+            role="status"
+            data-ui-overlay
+            className="demo-hint pointer-events-auto mx-auto flex w-fit max-w-full items-center gap-1 rounded-xl border border-stone-200 bg-white/95 py-1 pl-3 pr-1 text-sm text-stone-700 shadow-lg"
         >
-            <CloseIcon size={14} />
-        </button>
-    </div>
-);
+            <p className="min-w-0">
+                {fingerSwitch ? (
+                    <>
+                        Draw anywhere with your finger. To scroll the page, tap{' '}
+                        <span className="whitespace-nowrap">
+                            <ScrollIcon size={14} className="mr-0.5 inline-block align-[-0.15em]" />
+                            Scroll
+                        </span>{' '}
+                        in the toolbar.
+                    </>
+                ) : (
+                    'Draw anywhere — Pencil, finger or mouse.'
+                )}
+            </p>
+            <button
+                type="button"
+                aria-label="Dismiss"
+                title="Dismiss"
+                onClick={onDismiss}
+                className="relative grid shrink-0 place-items-center rounded-lg p-1.5 text-stone-500 hover:bg-ink/5 hover:text-stone-700 pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5"
+            >
+                <CloseIcon size={14} />
+            </button>
+        </div>
+    );
+};

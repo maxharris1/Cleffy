@@ -138,7 +138,11 @@ const renderDemo = () =>
 
 const latestStore = () => h.stores[h.stores.length - 1]!;
 
-const hint = () => screen.queryByText('Draw anywhere — Pencil, finger or mouse.');
+const MOUSE_HINT = 'Draw anywhere — Pencil, finger or mouse.';
+const TOUCH_HINT = 'Draw anywhere with your finger. To scroll the page, tap Scroll in the toolbar.';
+
+const hint = () => screen.queryByText(/^Draw anywhere/);
+const findHint = () => screen.findByText(/^Draw anywhere/);
 
 /** The failed-wipe body that claims old ink is still there: only a check that found some may show it. */
 const stillSaved = () => screen.queryByText(/still saved/);
@@ -271,14 +275,94 @@ describe('DemoViewer, opening a session', () => {
 });
 
 describe('DemoViewer, the first-run hint', () => {
-    it('shows on a blank score and goes with the first committed stroke', async () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('shows the mouse hint on a fine pointer and goes with the first committed stroke', async () => {
+        useViewport({ width: 1280, coarse: false });
+        h.withToolbar = true;
         renderDemo();
 
-        expect(await screen.findByText('Draw anywhere — Pencil, finger or mouse.')).toBeInTheDocument();
+        const copy = await findHint();
+        expect(copy.textContent).toBe(MOUSE_HINT);
+        expect(screen.queryByRole('group', { name: 'What a finger does' })).not.toBeInTheDocument();
 
         await act(() => latestStore().create(stroke('first')));
 
         await waitFor(() => expect(hint()).not.toBeInTheDocument());
+    });
+
+    it('shows the touch hint with the toolbar’s Scroll icon on a coarse pointer, and Dismiss hides it', async () => {
+        useViewport({ width: 390, coarse: true });
+        h.withToolbar = true;
+        renderDemo();
+
+        const copy = await findHint();
+        expect(copy.textContent).toBe(TOUCH_HINT);
+
+        const group = screen.getByRole('group', { name: 'What a finger does' });
+        const scrollButton = within(group).getByRole('button', { name: 'Finger scrolls' });
+        const hintIcon = copy.querySelector('svg');
+        const toolbarIcon = scrollButton.querySelector('svg');
+        expect(hintIcon).not.toBeNull();
+        expect(hintIcon).toHaveAttribute('aria-hidden', 'true');
+        const paths = (svg: Element | null) =>
+            Array.from(svg?.querySelectorAll('path') ?? []).map((p) => p.getAttribute('d'));
+        expect(paths(hintIcon)).toEqual(paths(toolbarIcon));
+        expect(paths(hintIcon).length).toBeGreaterThan(0);
+
+        fireEvent.click(within(copy.parentElement!).getByRole('button', { name: 'Dismiss' }));
+        expect(hint()).not.toBeInTheDocument();
+    });
+
+    it('follows showFingerSwitch as input state changes while the hint is visible', async () => {
+        useViewport({ width: 1024, coarse: true });
+        h.withToolbar = true;
+        renderDemo();
+
+        const copy = await findHint();
+        expect(copy.textContent).toBe(TOUCH_HINT);
+        expect(screen.getByRole('group', { name: 'What a finger does' })).toBeInTheDocument();
+
+        act(() => useViewerStore.setState({ penSeen: true }));
+
+        expect(copy.textContent).toBe(MOUSE_HINT);
+        expect(screen.queryByRole('group', { name: 'What a finger does' })).not.toBeInTheDocument();
+
+        fireEvent.click(within(copy.parentElement!).getByRole('button', { name: 'Dismiss' }));
+        expect(hint()).not.toBeInTheDocument();
+    });
+
+    it('swaps to the touch hint when touch is seen on a fine-pointer device, and back once a stylus is seen', async () => {
+        useViewport({ width: 1280, coarse: false });
+        h.withToolbar = true;
+        renderDemo();
+
+        const copy = await findHint();
+        expect(copy.textContent).toBe(MOUSE_HINT);
+        expect(screen.queryByRole('group', { name: 'What a finger does' })).not.toBeInTheDocument();
+
+        act(() => useViewerStore.setState({ touchSeen: true }));
+
+        expect(copy.textContent).toBe(TOUCH_HINT);
+        expect(screen.getByRole('group', { name: 'What a finger does' })).toBeInTheDocument();
+
+        act(() => useViewerStore.setState({ penSeen: true }));
+
+        expect(copy.textContent).toBe(MOUSE_HINT);
+        expect(screen.queryByRole('group', { name: 'What a finger does' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the mouse hint on a coarse pointer when a stylus was already seen', async () => {
+        useViewport({ width: 1024, coarse: true });
+        useViewerStore.setState({ penSeen: true });
+        h.withToolbar = true;
+        renderDemo();
+
+        const copy = await findHint();
+        expect(copy.textContent).toBe(MOUSE_HINT);
+        expect(screen.queryByRole('group', { name: 'What a finger does' })).not.toBeInTheDocument();
     });
 });
 
@@ -569,27 +653,33 @@ describe('DemoViewer, touch targets', () => {
     const COARSE_HIT_AREA = /pointer-coarse:(hit-44|before:-inset-|min-h-11)/;
 
     it('gives every control the demo adds a 44px hit area on a coarse pointer', async () => {
-        renderDemo();
-        // The hint hides while Start over asks, so its ✕ is taken first.
-        const hintText = await screen.findByText('Draw anywhere — Pencil, finger or mouse.');
-        const hintDismiss = within(hintText.parentElement!).getByRole('button', { name: 'Dismiss' });
-        fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
+        useViewport({ width: 390, coarse: true });
+        try {
+            renderDemo();
+            // The hint hides while Start over asks, so its ✕ is taken first.
+            const hintText = await findHint();
+            expect(hintText.textContent).toBe(TOUCH_HINT);
+            const hintDismiss = within(hintText.parentElement!).getByRole('button', { name: 'Dismiss' });
+            fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
 
-        const nav = screen.getByRole('navigation', { name: 'Score' });
-        const confirm = screen.getByText('Clear all your markings?').parentElement!;
-        const controls = [
-            ...within(nav).getAllByRole('button'),
-            ...within(nav).getAllByRole('link'),
-            ...within(confirm).getAllByRole('button'),
-            hintDismiss,
-        ];
+            const nav = screen.getByRole('navigation', { name: 'Score' });
+            const confirm = screen.getByText('Clear all your markings?').parentElement!;
+            const controls = [
+                ...within(nav).getAllByRole('button'),
+                ...within(nav).getAllByRole('link'),
+                ...within(confirm).getAllByRole('button'),
+                hintDismiss,
+            ];
 
-        // Start over, Keep, the phone menu, Start free, Clear, Cancel, the hint's ✕.
-        expect(controls).toHaveLength(7);
-        for (const control of controls) {
-            expect(control.className, control.textContent || control.getAttribute('aria-label') || '').toMatch(
-                COARSE_HIT_AREA,
-            );
+            // Start over, Keep, the phone menu, Start free, Clear, Cancel, the hint's ✕.
+            expect(controls).toHaveLength(7);
+            for (const control of controls) {
+                expect(control.className, control.textContent || control.getAttribute('aria-label') || '').toMatch(
+                    COARSE_HIT_AREA,
+                );
+            }
+        } finally {
+            vi.unstubAllGlobals();
         }
     });
 });
