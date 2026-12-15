@@ -14,6 +14,8 @@ import {
     purchaseTermsFor,
     TRADER,
     traderAddress,
+    trialConsentText,
+    trialPreCheckoutFacts,
     WITHDRAWAL_SUMMARY,
     type PlanSlot,
 } from '../../../supabase/functions/_shared/billingTerms';
@@ -22,6 +24,7 @@ export interface CheckoutReviewProps {
     slot: PlanSlot;
     country: string;
     onCountryChange: (country: string) => void;
+    trialEndsOn?: string | null;
     /** Called with the exact sentence the buyer ticked. */
     onConfirm: (consentText: string) => void;
     onBack: () => void;
@@ -42,22 +45,26 @@ export const CheckoutReview = ({
     slot,
     country,
     onCountryChange,
+    trialEndsOn = null,
     onConfirm,
     onBack,
     busy,
     error,
 }: CheckoutReviewProps) => {
-    const [agreed, setAgreed] = useState(false);
+    const [agreedText, setAgreedText] = useState<string | null>(null);
     const consentId = useId();
     const terms = purchaseTermsFor(slot, currencyForCountry(country));
-    const consentText = autoRenewalConsentText(terms);
+    const trialEnd = trialEndsOn || null;
+    const consentText = trialEnd ? trialConsentText(terms, trialEnd) : autoRenewalConsentText(terms);
+    const facts = trialEnd ? trialPreCheckoutFacts(terms, trialEnd) : preCheckoutFacts(terms);
+    const agreed = agreedText === consentText;
     // No wrap: a link split across two lines cannot carry linkClassName's enlarged hit area.
     const link = `${linkClassName} text-xs whitespace-nowrap`;
 
     return (
         <section aria-labelledby={`${consentId}-title`} className="w-full">
             <h3 id={`${consentId}-title`} className={dialogTitleClassName}>
-                Review your {terms.planName} subscription
+                {trialEnd ? `Start your ${terms.planName} trial` : `Review your ${terms.planName} subscription`}
             </h3>
 
             <CountryPicker
@@ -66,12 +73,12 @@ export const CheckoutReview = ({
                 onChange={(next) => {
                     onCountryChange(next);
                     // A new country is a new price: the old tick was not for it.
-                    setAgreed(false);
+                    setAgreedText(null);
                 }}
             />
 
             <ul className="mt-4 flex list-disc flex-col gap-1.5 pl-5 text-sm text-ink-soft">
-                {preCheckoutFacts(terms).map((fact) => (
+                {facts.map((fact) => (
                     <li key={fact}>{fact}</li>
                 ))}
             </ul>
@@ -102,7 +109,7 @@ export const CheckoutReview = ({
                     id={consentId}
                     type="checkbox"
                     checked={agreed}
-                    onChange={(event) => setAgreed(event.target.checked)}
+                    onChange={(event) => setAgreedText(event.target.checked ? consentText : null)}
                     className="mt-0.5 size-4 shrink-0 accent-accent"
                 />
                 <span>{consentText}</span>
@@ -115,7 +122,7 @@ export const CheckoutReview = ({
                     Back to plans
                 </Button>
                 <Button size="md" disabled={!agreed || busy} onClick={() => onConfirm(consentText)}>
-                    {busy ? 'Opening secure checkout…' : 'Continue to payment'}
+                    {busy ? 'Opening secure checkout…' : trialEnd ? 'Continue to card details' : 'Continue to payment'}
                 </Button>
             </div>
             <p className="mt-2 text-xs text-ink-muted">

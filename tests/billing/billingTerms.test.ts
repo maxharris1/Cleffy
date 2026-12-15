@@ -27,6 +27,8 @@ import {
     TRIAL_SLOTS,
     trialCheckoutSubmitMessage,
     trialConsentText,
+    trialEndsOnFor,
+    trialPreCheckoutFacts,
     trialRemindOn,
     withinRefundWindow,
 } from '../../supabase/functions/_shared/billingTerms';
@@ -212,6 +214,68 @@ describe('14-day Teacher trial terms', () => {
         expect(() => trialRemindOn('2027-02-30')).toThrow(RangeError);
         expect(() => formatTrialDate('2027-1-2')).toThrow(RangeError);
         expect(() => formatTrialDate('not-a-date')).toThrow(RangeError);
+    });
+
+    it('builds the six exact trial review bullets in USD, EUR and GBP', () => {
+        const endsOn = '2027-01-02';
+        expect(trialPreCheckoutFacts(purchaseTermsFor('teacherMonthly', 'usd'), endsOn)).toEqual([
+            'Free for 14 days, today until Jan 2.',
+            'Then $19 a month + tax, charged on Jan 2 and every month after until you cancel.',
+            'We email you on Dec 30, 3 days before the first charge.',
+            'Cancel any time before Jan 2 from your Account page or cleffy.io/cancel, and you pay nothing.',
+            'Full refund if you ask within 14 days of your first charge.',
+            'Sold by Cleffy LLC. Card details are collected by Stripe.',
+        ]);
+
+        expect(trialPreCheckoutFacts(purchaseTermsFor('teacherAnnual', 'usd'), endsOn)).toEqual([
+            'Free for 14 days, today until Jan 2.',
+            'Then $190 a year + tax, charged on Jan 2 and every year after until you cancel.',
+            'We email you on Dec 30, 3 days before the first charge.',
+            'Cancel any time before Jan 2 from your Account page or cleffy.io/cancel, and you pay nothing.',
+            'Full refund if you ask within 14 days of your first charge.',
+            'Sold by Cleffy LLC. Card details are collected by Stripe.',
+        ]);
+
+        expect(trialPreCheckoutFacts(purchaseTermsFor('teacherMonthly', 'eur'), endsOn)).toEqual([
+            'Free for 14 days, today until Jan 2.',
+            'Then €21 a month (VAT included), charged on Jan 2 and every month after until you cancel.',
+            'We email you on Dec 30, 3 days before the first charge.',
+            'Cancel any time before Jan 2 from your Account page or cleffy.io/cancel, and you pay nothing.',
+            'Full refund if you ask within 14 days of your first charge.',
+            'Sold by Cleffy LLC. Card details are collected by Stripe.',
+        ]);
+
+        expect(trialPreCheckoutFacts(purchaseTermsFor('teacherAnnual', 'gbp'), endsOn)).toEqual([
+            'Free for 14 days, today until Jan 2.',
+            'Then £180 a year (VAT included), charged on Jan 2 and every year after until you cancel.',
+            'We email you on Dec 30, 3 days before the first charge.',
+            'Cancel any time before Jan 2 from your Account page or cleffy.io/cancel, and you pay nothing.',
+            'Full refund if you ask within 14 days of your first charge.',
+            'Sold by Cleffy LLC. Card details are collected by Stripe.',
+        ]);
+
+        expect(() => trialPreCheckoutFacts(purchaseTermsFor('teacherMonthly', 'usd'), '2027-02-30')).toThrow(
+            RangeError,
+        );
+    });
+
+    it('computes local trialEndsOnFor across month and year ends inside acceptedTrialEndDates', () => {
+        const cases = [
+            { now: new Date(2026, 11, 19, 12, 0, 0), expected: '2027-01-02' },
+            { now: new Date(2027, 0, 20, 12, 0, 0), expected: '2027-02-03' },
+            { now: new Date(2027, 1, 18, 12, 0, 0), expected: '2027-03-04' },
+            { now: new Date(2028, 1, 18, 12, 0, 0), expected: '2028-03-03' },
+        ];
+        for (const { now, expected } of cases) {
+            const endsOn = trialEndsOnFor(now);
+            expect(endsOn).toBe(expected);
+            expect(acceptedTrialEndDates(now.getTime())).toContain(endsOn);
+        }
+
+        for (const iso of ['2026-12-18T00:00:00Z', '2026-12-18T12:00:00Z', '2026-12-18T23:59:59Z']) {
+            const now = new Date(iso);
+            expect(acceptedTrialEndDates(now.getTime())).toContain(trialEndsOnFor(now));
+        }
     });
 });
 
