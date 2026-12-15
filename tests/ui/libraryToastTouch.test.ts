@@ -27,7 +27,8 @@ vi.mock('@/features/auth/session', async (importOriginal) => ({
     storedDisplayNameOf: () => 'Ada Teacher',
 }));
 
-vi.mock('@/features/billing/useEntitlements', () => ({
+vi.mock('@/features/billing/useEntitlements', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     useEntitlements: () => ({
         entitlements: {
             user_id: 'teacher-1',

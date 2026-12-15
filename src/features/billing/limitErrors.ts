@@ -272,4 +272,13 @@ export const limitAction = (payload: LimitReachedPayload): string => {
     return METRIC_COPY[payload.metric].upgrade;
 };
 
+export const TEACHER_TRIAL_CTA = 'Try Teacher free for 14 days';
+
+export const trialOfferFor = ({ code, metric, tier }: LimitReachedPayload): { line: string } | null => {
+    if (code !== 'limit_reached' || metric !== 'students' || (tier !== 'free' && tier !== 'personal')) {
+        return null;
+    }
+    return { line: 'Teacher adds a roster, assignments and practice notes. Share links keep working on every plan.' };
+};
+
 const limitMessage = (payload: LimitReachedPayload): string => `${limitHeadline(payload)}. ${limitAction(payload)}`;
