@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Export notes as PDF, score at the front (solo, Free plan)</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,500..700&amp;family=Instrument+Sans:wght@400..700&amp;display=swap">
+<style>
+body{margin:0;font-family:'Instrument Sans',system-ui,sans-serif;color:#1c1917}
+button{font:inherit;cursor:pointer}
+a{color:#4338ca}a:hover{color:#3730a3}
+</style>
+</head>
+<body>
+<div style="min-height:820px;position:relative;background:#ebe8df;display:flex;flex-direction:column">
+<div aria-hidden="true" style="height:60px;background:#1c1917"></div>
+<div aria-hidden="true" style="flex:1;display:flex;justify-content:center;padding-top:28px">
+<div style="width:520px;max-width:90%;height:660px;background:#fff;box-shadow:0 0 0 1px rgba(28,25,23,0.08)"></div>
+</div>
+<div style="position:absolute;inset:0;background:rgba(28,25,23,0.45);display:flex;align-items:center;justify-content:center;padding:24px">
+<section role="dialog" aria-labelledby="np-title" style="width:100%;max-width:560px;background:#f7f5ef;border-radius:22px;padding:26px 28px 24px;box-sizing:border-box;display:flex;flex-direction:column;gap:20px;box-shadow:0 30px 60px -30px rgba(28,25,23,0.6)">
+<div style="display:flex;align-items:flex-start;gap:12px">
+<div style="flex:1">
+<h2 id="np-title" style="margin:0;font-family:'Bodoni Moda',Georgia,serif;font-size:26px;font-weight:600">Export notes as PDF</h2>
+<p style="margin:6px 0 0;font-size:15px;color:#57534e">Notebook for your copy of Minuet in G</p>
+</div>
+<button aria-label="Close" style="border:0;background:none;width:40px;height:40px;border-radius:10px;font-size:22px;color:#57534e">×</button>
+</div>
+<fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:10px">
+<legend style="font-size:13px;font-weight:600;color:#57534e;margin-bottom:10px">What to export</legend>
+<label style="border:1.5px solid #4338ca;background:#f6f5fe;border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:10px;cursor:pointer"><input type="radio" name="scope" checked style="width:18px;height:18px;accent-color:#4338ca;margin:0"><span style="display:flex;flex-direction:column;gap:2px"><span style="font-size:15px;font-weight:700">Whole notebook</span><span style="font-size:13px;color:#57534e">5 days, Dec 3 to Dec 15</span></span></label>
+<label style="border:1.5px solid #cfc9bb;background:#fff;border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:10px;cursor:pointer"><input type="radio" name="scope" style="width:18px;height:18px;accent-color:#4338ca;margin:0"><span style="display:flex;flex-direction:column;gap:2px"><span style="font-size:15px;font-weight:700">Today only</span><span style="font-size:13px;color:#57534e">Tue Dec 15 · 1 typed note</span></span></label>
+</fieldset>
+<div style="display:flex;flex-direction:column;gap:6px">
+<label style="display:flex;align-items:flex-start;gap:10px;font-size:15px;cursor:pointer"><input type="checkbox" checked style="width:18px;height:18px;accent-color:#4338ca;margin:2px 0 0"><span style="display:flex;flex-direction:column;gap:2px"><span>Put the marked-up score at the front</span><span style="font-size:13px;color:#57534e">Counts as 1 PDF export · 9 of 10 left this month</span></span></label>
+</div>
+<p style="margin:0;font-size:13px;color:#57534e;line-height:1.45">Each lesson starts on a new sheet under its date. Typed notes print as text, and pages print as they look.</p>
+<div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
+<a href="notebook.html" style="border:1.5px solid #bdb6a6;border-radius:12px;padding:10px 18px;font-size:15px;font-weight:600;color:#1c1917;text-decoration:none">Cancel</a>
+<a href="notebook.html" style="border:1.5px solid #4338ca;background:#4338ca;border-radius:12px;padding:10px 18px;font-size:15px;font-weight:600;color:#fff;text-decoration:none">Export PDF</a>
+</div>
+</section>
+</div>
+</div>
+</body>
+</html>
