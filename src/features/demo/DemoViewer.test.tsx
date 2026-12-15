@@ -66,7 +66,15 @@ vi.mock('@/features/viewer/PdfViewport', async () => {
     const { AnnotationStore: Store } = await import('@/sync/annotationStore');
     const { Toolbar } = await import('@/features/viewer/toolbar/Toolbar');
     return {
-        PdfViewport: ({ docId, onStoreReady }: { docId: string; onStoreReady: (store: AnnotationStore) => void }) => {
+        PdfViewport: ({
+            docId,
+            onStoreReady,
+            onToolbarVisibleChange,
+        }: {
+            docId: string;
+            onStoreReady: (store: AnnotationStore) => void;
+            onToolbarVisibleChange?: (visible: boolean) => void;
+        }) => {
             // As the real viewport does: a store per mount, hydrating from the mirror.
             // Registered once committed, in a layout effect: before the viewport is
             // in the DOM for a test to find, and never a store StrictMode made and
@@ -77,6 +85,10 @@ vi.mock('@/features/viewer/PdfViewport', async () => {
                     h.stores.push(store);
                 }
             }, [store]);
+            useLayoutEffect(() => {
+                onToolbarVisibleChange?.(true);
+                return () => onToolbarVisibleChange?.(false);
+            }, [onToolbarVisibleChange]);
             useEffect(() => {
                 h.events.push('mount');
                 onStoreReady(store);

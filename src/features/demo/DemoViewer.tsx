@@ -156,6 +156,7 @@ export const DemoViewer = ({ bytes }: { bytes: ArrayBuffer }) => {
     const [hintHidden, setHintHidden] = useState(false);
     /** The current store has hydrated: the hint waits for it, so kept ink never flashes it up. */
     const [hydratedStore, setHydratedStore] = useState<AnnotationStore | null>(null);
+    const [toolbarVisible, setToolbarVisible] = useState(false);
     const confirmId = useId();
     /** The value card has earned its moment (marks made, or time spent); it shows once nothing else needs the screen. */
     const [valueCardDue, setValueCardDue] = useState(false);
@@ -319,6 +320,7 @@ export const DemoViewer = ({ bytes }: { bytes: ArrayBuffer }) => {
         setConfirmingClear(false);
         setAnnotationStore(null);
         setHydratedStore(null);
+        setToolbarVisible(false);
         setPhase('clearing');
     };
 
@@ -350,6 +352,7 @@ export const DemoViewer = ({ bytes }: { bytes: ArrayBuffer }) => {
         !hintHidden &&
         !confirmingClear &&
         phase === 'ready' &&
+        toolbarVisible &&
         annotationStore !== null &&
         hydratedStore === annotationStore;
 
@@ -371,6 +374,7 @@ export const DemoViewer = ({ bytes }: { bytes: ArrayBuffer }) => {
                 docId={DEMO_DOC_ID}
                 bytes={bytes}
                 onStoreReady={onStoreReady}
+                onToolbarVisibleChange={setToolbarVisible}
                 viewportKey={viewportKey}
                 showViewport={phase === 'ready'}
                 placeholder={
