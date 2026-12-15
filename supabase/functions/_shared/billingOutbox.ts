@@ -32,7 +32,8 @@ import type { StripeMode } from './stripeMode.ts';
  * arrives in `deps`, and billingMailWorker.ts is the Deno wiring.
  */
 
-export type OutboxKind = 'purchase_confirmation' | 'cancellation_confirmation' | 'cancel_link';
+export type OutboxKind =
+    'purchase_confirmation' | 'cancellation_confirmation' | 'cancel_link' | 'trial_started' | 'trial_ending_reminder';
 
 export interface OutboxRow {
     id: string;
@@ -163,6 +164,102 @@ export interface PurchaseMail extends PurchaseNotice {
     recurringAmountMinor: number | null;
 }
 
+export interface TrialStartedMail extends PurchaseMail {
+    trialEnd: string;
+}
+
+export interface TrialSubscriptionSnapshot {
+    status: string;
+    cancelling: boolean;
+    trialEnd: string | null;
+    cardLast4: string | null;
+}
+
+export interface ExpandedPaymentMethodLike {
+    type?: string | null;
+    card?: { last4?: string | null } | null;
+}
+
+export interface ExpandedSourceLike {
+    object?: string | null;
+    type?: string | null;
+    last4?: string | null;
+    card?: { last4?: string | null } | null;
+}
+
+export interface ExpandedCustomerLike {
+    deleted?: unknown;
+    invoice_settings?: {
+        default_payment_method?: string | ExpandedPaymentMethodLike | null;
+    } | null;
+    default_source?: string | ExpandedSourceLike | null;
+}
+
+export interface ExpandedSubscriptionCardSource {
+    default_payment_method?: string | ExpandedPaymentMethodLike | null;
+    default_source?: string | ExpandedSourceLike | null;
+    customer?: string | ExpandedCustomerLike | null;
+}
+
+const hasPaymentRef = (value: unknown): boolean => {
+    if (typeof value === 'string') {
+        return value.trim().length > 0;
+    }
+    return value !== null && typeof value === 'object';
+};
+
+const validLast4 = (value: unknown): string | null => {
+    const last4 = typeof value === 'string' ? value.trim() : '';
+    return /^\d{4}$/.test(last4) ? last4 : null;
+};
+
+const last4FromPaymentMethod = (pm: string | ExpandedPaymentMethodLike | null | undefined): string | null => {
+    if (!pm || typeof pm !== 'object') {
+        return null;
+    }
+    if (pm.type != null && pm.type !== 'card') {
+        return null;
+    }
+    return validLast4(pm.card?.last4);
+};
+
+const last4FromSource = (source: string | ExpandedSourceLike | null | undefined): string | null => {
+    if (!source || typeof source !== 'object') {
+        return null;
+    }
+    if (source.object === 'card') {
+        return validLast4(source.last4);
+    }
+    if (source.object === 'source' && source.type === 'card') {
+        return validLast4(source.card?.last4);
+    }
+    return null;
+};
+
+export const cardLast4Of = (sub: ExpandedSubscriptionCardSource | null | undefined): string | null => {
+    if (!sub) {
+        return null;
+    }
+    if (hasPaymentRef(sub.default_payment_method)) {
+        return last4FromPaymentMethod(sub.default_payment_method);
+    }
+    if (hasPaymentRef(sub.default_source)) {
+        return last4FromSource(sub.default_source);
+    }
+    const customer = sub.customer;
+    if (!customer || typeof customer !== 'object' || customer.deleted === true) {
+        return null;
+    }
+    const customerPm = customer.invoice_settings?.default_payment_method;
+    if (hasPaymentRef(customerPm)) {
+        return last4FromPaymentMethod(customerPm);
+    }
+    if (hasPaymentRef(customer.default_source)) {
+        return last4FromSource(customer.default_source);
+    }
+    return null;
+};
+
 export type CancellationMail = CancellationNotice;
 
 /** What sending inside a share of the mail budget needs (sendWithinBudget). */
@@ -192,9 +289,13 @@ export interface ConfirmationDeps extends BudgetedSendDeps {
     emailOfUser: (userId: string) => Promise<string | null>;
     slotForPrice: (priceId: string) => BillingTerms.PlanSlot | null;
     storefrontOrigin: (mode: StripeMode) => string;
+    readTrialSubscription: (mode: StripeMode, subscriptionId: string) => Promise<TrialSubscriptionSnapshot | 'missing'>;
+    /** Saves the row's payload under its active lease before the first send; false if the lease was lost. */
+    savePayload: (row: OutboxRow, payload: Record<string, unknown>) => Promise<boolean>;
     terms: Pick<
         typeof BillingTerms,
         | 'purchaseConfirmationEmail'
+        | 'trialStartedEmail'
         | 'cancellationConfirmationEmail'
         | 'PLAN_NAMES'
         | 'PLAN_INTERVALS'
@@ -211,6 +312,13 @@ export const CONFIRMATION_BUDGET_KEYS = {
     hour: 'billing-confirmation:global',
     day: 'billing-confirmation:global-day',
 } as const;
+
+export interface BudgetedSendHooks {
+    /** Runs after both budget checks pass and before sendEmail; false aborts without sending (lease lost). */
+    beforeSend?: () => Promise<boolean>;
+    /** Runs after a definite rejection and budget refund (e.g. to clear a newly persisted message). */
+    onRejected?: () => Promise<void>;
+}
 
 /**
  * Sends billing mail inside the confirmations' share of the mail budget
@@ -237,6 +345,7 @@ export const sendWithinBudget = async (
     to: string,
     message: BillingTerms.BillingEmail,
     options: BillingSendOptions,
+    hooks?: BudgetedSendHooks,
 ): Promise<Delivery> => {
     const counted: string[] = [];
     const handBack = async () => {
@@ -244,7 +353,13 @@ export const sendWithinBudget = async (
     };
     for (const window of ['hour', 'day'] as const) {
         const key = CONFIRMATION_BUDGET_KEYS[window];
-        const gate = await deps.checkRateLimit(key, deps.mailBudget[window].limit, deps.mailBudget[window].windowMs);
+        let gate: { ok: true } | { ok: false; retryAfterSec: number };
+        try {
+            gate = await deps.checkRateLimit(key, deps.mailBudget[window].limit, deps.mailBudget[window].windowMs);
+        } catch (err) {
+            await handBack();
+            throw err;
+        }
         if (!gate.ok) {
             await handBack();
             return {
@@ -255,12 +370,28 @@ export const sendWithinBudget = async (
         }
         counted.push(key);
     }
+    if (hooks?.beforeSend) {
+        let ready: boolean;
+        try {
+            ready = await hooks.beforeSend();
+        } catch (err) {
+            await handBack();
+            throw err;
+        }
+        if (!ready) {
+            await handBack();
+            return { outcome: 'retry', reason: 'lease lost before send' };
+        }
+    }
     const sent = await deps.sendEmail(to, message, options);
     if (sent.outcome === 'sent') {
         return { outcome: 'sent' };
     }
     if (sent.outcome === 'rejected') {
         await handBack();
+        if (hooks?.onRejected) {
+            await hooks.onRejected().catch(() => undefined);
+        }
         return {
             outcome: 'retry',
             reason: `resend rejected: ${sent.reason}`,
@@ -305,47 +436,149 @@ const recipient = async (deps: ConfirmationDeps, row: OutboxRow, userId: string)
     return { outcome: 'done', reason: 'no_address' };
 };
 
+const persistedMessageOf = (payload: Record<string, unknown>): BillingTerms.BillingEmail | null => {
+    const raw = payload.renderedMessage as Record<string, unknown> | null | undefined;
+    if (
+        !raw ||
+        typeof raw !== 'object' ||
+        typeof raw.subject !== 'string' ||
+        !raw.subject ||
+        typeof raw.text !== 'string' ||
+        !raw.text ||
+        typeof raw.html !== 'string' ||
+        !raw.html
+    ) {
+        return null;
+    }
+    return { subject: raw.subject, text: raw.text, html: raw.html };
+};
+
+const withoutRenderedMessage = (payload: Record<string, unknown>): Record<string, unknown> => {
+    const rest = { ...payload };
+    delete rest.renderedMessage;
+    return rest;
+};
+
+const deliverConfirmation = async (
+    deps: ConfirmationDeps,
+    row: OutboxRow,
+    to: string,
+    tag: string,
+    build: () => Promise<BillingTerms.BillingEmail | Delivery> | BillingTerms.BillingEmail | Delivery,
+): Promise<Delivery> => {
+    const persisted = persistedMessageOf(row.payload);
+    let message: BillingTerms.BillingEmail;
+    if (persisted) {
+        message = persisted;
+    } else {
+        const built = await build();
+        if ('outcome' in built) {
+            return built;
+        }
+        message = built;
+    }
+    const basePayload = withoutRenderedMessage(row.payload);
+    return sendWithinBudget(
+        deps,
+        to,
+        message,
+        {
+            tag,
+            idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
+        },
+        persisted
+            ? undefined
+            : {
+                  beforeSend: () => deps.savePayload(row, { ...basePayload, renderedMessage: message }),
+                  onRejected: async () => {
+                      await deps.savePayload(row, basePayload);
+                  },
+              },
+    );
+};
+
 export const deliverPurchaseConfirmation = async (deps: ConfirmationDeps, row: OutboxRow): Promise<Delivery> => {
     const mail = row.payload as unknown as PurchaseMail;
     const to = await recipient(deps, row, mail.userId);
     if (typeof to !== 'string') {
         return to;
     }
-    const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
-    const currency = (deps.terms.CURRENCIES as readonly string[]).includes(mail.currency ?? '')
-        ? (mail.currency as BillingTerms.Currency)
-        : null;
-    if (!slot || !currency || mail.amountTotalMinor === null) {
-        // A price or currency this deployment does not know is configuration a
-        // human can fix, so the mail waits for it rather than going unsent.
-        return {
-            outcome: 'retry',
-            reason: `lacks ${[!slot && 'a known price', !currency && 'a known currency', mail.amountTotalMinor === null && 'an amount'].filter(Boolean).join(', ')}`,
-        };
-    }
-    const message = deps.terms.purchaseConfirmationEmail({
-        planName: deps.terms.PLAN_NAMES[slot],
-        interval: deps.terms.PLAN_INTERVALS[slot],
-        currency,
-        amountTotalMinor: mail.amountTotalMinor,
-        amountTaxMinor: mail.amountTaxMinor,
-        // What the buyer consented to renew at, else this deployment's price
-        // for the plan; distinct from today's charge, which a promotion code
-        // may have discounted.
-        recurringAmountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
-        amountDiscountMinor: mail.amountDiscountMinor ?? null,
-        renewsAtMs: mail.renewsAt ? Date.parse(mail.renewsAt) : null,
-        purchasedAtMs: Date.parse(mail.purchasedAt),
-        origin: deps.storefrontOrigin(row.mode),
-        // What the buyer agreed to, not what this deployment publishes now
-        // (Codex minor 2 on #62): a policy updated between Checkout and
-        // completion must not rewrite the version their email names.
-        termsVersion: mail.termsVersion ?? deps.legalVersions.terms,
-        refundsVersion: mail.refundsVersion ?? deps.legalVersions.refunds,
+    return deliverConfirmation(deps, row, to, 'purchase_confirmation', () => {
+        const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
+        const currency = (deps.terms.CURRENCIES as readonly string[]).includes(mail.currency ?? '')
+            ? (mail.currency as BillingTerms.Currency)
+            : null;
+        if (!slot || !currency || mail.amountTotalMinor === null) {
+            // A price or currency this deployment does not know is configuration a
+            // human can fix, so the mail waits for it rather than going unsent.
+            return {
+                outcome: 'retry',
+                reason: `lacks ${[!slot && 'a known price', !currency && 'a known currency', mail.amountTotalMinor === null && 'an amount'].filter(Boolean).join(', ')}`,
+            };
+        }
+        return deps.terms.purchaseConfirmationEmail({
+            planName: deps.terms.PLAN_NAMES[slot],
+            interval: deps.terms.PLAN_INTERVALS[slot],
+            currency,
+            amountTotalMinor: mail.amountTotalMinor,
+            amountTaxMinor: mail.amountTaxMinor,
+            // What the buyer consented to renew at, else this deployment's price
+            // for the plan; distinct from today's charge, which a promotion code
+            // may have discounted.
+            recurringAmountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
+            amountDiscountMinor: mail.amountDiscountMinor ?? null,
+            renewsAtMs: mail.renewsAt ? Date.parse(mail.renewsAt) : null,
+            purchasedAtMs: Date.parse(mail.purchasedAt),
+            origin: deps.storefrontOrigin(row.mode),
+            // What the buyer agreed to, not what this deployment publishes now
+            // (Codex minor 2 on #62): a policy updated between Checkout and
+            // completion must not rewrite the version their email names.
+            termsVersion: mail.termsVersion ?? deps.legalVersions.terms,
+            refundsVersion: mail.refundsVersion ?? deps.legalVersions.refunds,
+        });
     });
-    return sendWithinBudget(deps, to, message, {
-        tag: 'purchase_confirmation',
-        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
+};
+
+export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow): Promise<Delivery> => {
+    const mail = row.payload as unknown as TrialStartedMail;
+    const to = await recipient(deps, row, mail.userId);
+    if (typeof to !== 'string') {
+        return to;
+    }
+    return deliverConfirmation(deps, row, to, 'trial_started', async () => {
+        const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
+        const currency = (deps.terms.CURRENCIES as readonly string[]).includes(mail.currency ?? '')
+            ? (mail.currency as BillingTerms.Currency)
+            : null;
+        const trialEndMs = typeof mail.trialEnd === 'string' ? Date.parse(mail.trialEnd) : Number.NaN;
+        const startedAtMs = typeof mail.purchasedAt === 'string' ? Date.parse(mail.purchasedAt) : Number.NaN;
+        if (!slot || !currency || !Number.isFinite(trialEndMs) || !Number.isFinite(startedAtMs)) {
+            return {
+                outcome: 'retry',
+                reason: `lacks ${[
+                    !slot && 'a known price',
+                    !currency && 'a known currency',
+                    !Number.isFinite(trialEndMs) && 'a trial end date',
+                    !Number.isFinite(startedAtMs) && 'a start date',
+                ]
+                    .filter(Boolean)
+                    .join(', ')}`,
+            };
+        }
+        const sub = mail.subscriptionId ? await deps.readTrialSubscription(row.mode, mail.subscriptionId) : 'missing';
+        const cardLast4 = sub === 'missing' ? null : sub.cardLast4;
+        return deps.terms.trialStartedEmail({
+            planName: deps.terms.PLAN_NAMES[slot],
+            interval: deps.terms.PLAN_INTERVALS[slot],
+            currency,
+            recurringAmountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
+            trialEndMs,
+            startedAtMs,
+            cardLast4,
+            origin: deps.storefrontOrigin(row.mode),
+            termsVersion: mail.termsVersion ?? deps.legalVersions.terms,
+            refundsVersion: mail.refundsVersion ?? deps.legalVersions.refunds,
+        });
     });
 };
 
@@ -355,16 +588,14 @@ export const deliverCancellationConfirmation = async (deps: ConfirmationDeps, ro
     if (typeof to !== 'string') {
         return to;
     }
-    const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
-    const message = deps.terms.cancellationConfirmationEmail({
-        planName: slot ? deps.terms.PLAN_NAMES[slot] : null,
-        cancelledAtMs: Date.parse(mail.cancelledAt),
-        endsAtMs: mail.endsAt ? Date.parse(mail.endsAt) : null,
-        origin: deps.storefrontOrigin(row.mode),
-    });
-    return sendWithinBudget(deps, to, message, {
-        tag: 'cancellation_confirmation',
-        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
+    return deliverConfirmation(deps, row, to, 'cancellation_confirmation', () => {
+        const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
+        return deps.terms.cancellationConfirmationEmail({
+            planName: slot ? deps.terms.PLAN_NAMES[slot] : null,
+            cancelledAtMs: Date.parse(mail.cancelledAt),
+            endsAtMs: mail.endsAt ? Date.parse(mail.endsAt) : null,
+            origin: deps.storefrontOrigin(row.mode),
+        });
     });
 };
 

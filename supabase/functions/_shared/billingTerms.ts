@@ -546,6 +546,58 @@ export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEma
     };
 };
 
+const cardEndingPhrase = (cardLast4: string | null): string => {
+    const last4 = cardLast4?.trim() ?? '';
+    return /^\d{4}$/.test(last4) ? ` to your card ending ${last4}` : '';
+};
+
+export interface TrialStartedEmailInput {
+    planName: string;
+    interval: RenewalInterval;
+    currency: Currency;
+    recurringAmountMinor: number;
+    trialEndMs: number;
+    startedAtMs: number;
+    cardLast4: string | null;
+    origin: string;
+    termsVersion: string;
+    refundsVersion: string;
+}
+
+export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail => {
+    const endIso = formatIsoDateUtc(input.trialEndMs);
+    const endDate = formatTrialDate(endIso);
+    const remindDate = formatTrialDate(trialRemindOn(endIso));
+    const price = formatMoney(input.recurringAmountMinor, input.currency);
+    const tax = trialTaxPhrase(input.currency);
+    const cardPhrase = cardEndingPhrase(input.cardLast4);
+    const cancelUrl = `${input.origin}${BILLING_PATHS.cancel}`;
+    const paragraphs = [
+        `Your Cleffy ${input.planName} trial is free for ${TRIAL_DAYS} days and ends on ${endDate}.`,
+        [
+            `Plan: ${input.planName}, billed ${input.interval === 'month' ? 'monthly' : 'yearly'}`,
+            `Started: ${formatUtc(input.startedAtMs)}`,
+            `Trial ends: ${formatUtcDate(input.trialEndMs)}`,
+        ].join('\n'),
+        `On ${endDate}, ${TRADER.name} will charge ${price} ${tax} a ${input.interval}${cardPhrase}, ` +
+            `and then the same every ${input.interval} until you cancel. There is no minimum term.`,
+        `Cancel any time before ${endDate} from your Account page or at ${cancelUrl} (no sign-in needed), ` +
+            'and you pay nothing.',
+        `We will email you a reminder on ${remindDate}, 3 days before the first charge. ` +
+            `Full refund if you ask within ${REFUND_WINDOW_DAYS} days of your first charge.`,
+        WITHDRAWAL_SUMMARY,
+        MODEL_WITHDRAWAL_FORM,
+        `You agreed to our Terms of Service (version ${input.termsVersion}) and Refund Policy (version ` +
+            `${input.refundsVersion}): ${input.origin}${BILLING_PATHS.terms} and ${input.origin}${BILLING_PATHS.refunds}.`,
+        traderBlock(),
+    ];
+    return {
+        subject: `Your Cleffy ${input.planName} trial has started`,
+        text: paragraphs.join('\n\n'),
+        html: htmlFrom(paragraphs),
+    };
+};
+
 export interface TrialReminderEmailInput {
     firstName: string | null;
     trialEndMs: number;
@@ -559,8 +611,7 @@ export const trialReminderEmail = (input: TrialReminderEmailInput): BillingEmail
     const shortDate = formatTrialDate(formatIsoDateUtc(input.trialEndMs));
     const weekday = formatTrialWeekdayDate(input.trialEndMs);
     const firstName = input.firstName?.trim() ?? '';
-    const last4 = input.cardLast4?.trim() ?? '';
-    const cardPhrase = /^\d{4}$/.test(last4) ? ` to your card ending ${last4}` : '';
+    const cardPhrase = cardEndingPhrase(input.cardLast4);
     const price = formatMoney(input.amountMinor, input.currency);
     const tax = trialTaxPhrase(input.currency);
     const paragraphs = [

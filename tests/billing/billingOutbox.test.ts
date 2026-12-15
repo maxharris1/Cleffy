@@ -7,11 +7,13 @@ import {
     ALERT_AFTER_ATTEMPTS,
     BILLING_OUTBOX_KEY,
     cancellationMailKey,
+    cardLast4Of,
     type ConfirmationDeps,
     type Delivery,
     deliverCancellationConfirmation,
     CONFIRMATION_BUDGET_KEYS,
     deliverPurchaseConfirmation,
+    deliverTrialStarted,
     drainBillingMail,
     OUTBOX_BATCH,
     OUTBOX_MAX_ROUNDS,
@@ -20,6 +22,8 @@ import {
     type PurchaseMail,
     type SendResult,
     sendRequestMailWithinBudget,
+    type TrialStartedMail,
+    type TrialSubscriptionSnapshot,
 } from '../../supabase/functions/_shared/billingOutbox';
 import * as billingTerms from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
@@ -84,8 +88,17 @@ class FakeOutbox {
             row.claimToken = `claim-${++this.tokens}`;
             row.claimedUntil = this.clock + leaseMs;
             row.attempts += 1;
-            return { ...row, payload: row.payload };
+            return { ...row, payload: { ...row.payload } };
         });
+    };
+
+    savePayload = (claimed: OutboxRow, payload: Record<string, unknown>): boolean => {
+        const row = this.rows.find((candidate) => candidate.id === claimed.id);
+        if (!row || row.status !== 'pending' || row.claimToken !== claimed.claimToken) {
+            return false;
+        }
+        row.payload = { ...payload };
+        return true;
     };
 
     settle = (claimed: OutboxRow, delivery: Delivery, retryAfterMs: number): boolean => {
@@ -140,6 +153,32 @@ const PURCHASE: PurchaseMail = {
     termsVersion: '2026-10-01-consented',
     refundsVersion: '2026-10-01-refunds-consented',
     recurringAmountMinor: 55000,
+};
+
+const TRIAL_STARTED: TrialStartedMail = {
+    userId: 'teacher-11',
+    sessionId: 'cs_trial_11',
+    subscriptionId: 'sub_trial_11',
+    consentId: 'consent-trial-11',
+    priceId: 'price_teacher_monthly',
+    billingCountry: 'US',
+    currency: 'usd',
+    amountTotalMinor: 0,
+    amountTaxMinor: 0,
+    renewsAt: '2027-01-02T15:00:00.000Z',
+    purchasedAt: '2026-12-19T15:00:00.000Z',
+    amountDiscountMinor: null,
+    termsVersion: '2026-12-01-consented',
+    refundsVersion: '2026-12-01-refunds-consented',
+    recurringAmountMinor: 1900,
+    trialEnd: '2027-01-02T15:00:00.000Z',
+};
+
+const TRIAL_SUBSCRIPTION: TrialSubscriptionSnapshot = {
+    status: 'trialing',
+    cancelling: false,
+    trialEnd: '2027-01-02T15:00:00.000Z',
+    cardLast4: '4242',
 };
 
 describe('draining the billing mail outbox', () => {
@@ -265,8 +304,17 @@ describe('the confirmations the outbox sends', () => {
                 return SENT;
             },
             idempotencyKey: resendIdempotencyKey,
-            slotForPrice: (priceId) => (priceId === 'price_academy_annual' ? 'academyAnnual' : null),
+            slotForPrice: (priceId) =>
+                priceId === 'price_academy_annual'
+                    ? 'academyAnnual'
+                    : priceId === 'price_teacher_monthly'
+                      ? 'teacherMonthly'
+                      : priceId === 'price_teacher_annual'
+                        ? 'teacherAnnual'
+                        : null,
             storefrontOrigin: () => 'https://cleffy.io',
+            readTrialSubscription: async () => TRIAL_SUBSCRIPTION,
+            savePayload: async () => true,
             terms: billingTerms,
             legalVersions: LEGAL_VERSIONS,
             log: (message) => logs.push(message),
@@ -505,10 +553,15 @@ describe('a confirmation Resend accepted but whose answer was lost (Codex round 
      * Resend's idempotency rules, and the connection drops after Resend has
      * accepted the email.
      */
-    const run = () => {
+    const run = (overrides: Partial<ConfirmationDeps> = {}) => {
         const resend = new FakeResend();
         const counts = new Map<string, number>();
         const refunds: string[] = [];
+        const h = harness((row) =>
+            row.kind === 'cancellation_confirmation'
+                ? deliverCancellationConfirmation(confirmationDeps, row)
+                : deliverPurchaseConfirmation(confirmationDeps, row),
+        );
         const confirmationDeps: ConfirmationDeps = {
             checkRateLimit: async (key, limit) => {
                 const used = counts.get(key) ?? 0;
@@ -542,13 +595,22 @@ describe('a confirmation Resend accepted but whose answer was lost (Codex round 
                     fetch: resend.fetch,
                 }),
             idempotencyKey: resendIdempotencyKey,
-            slotForPrice: (priceId) => (priceId === 'price_academy_annual' ? 'academyAnnual' : null),
+            slotForPrice: (priceId) =>
+                priceId === 'price_academy_annual'
+                    ? 'academyAnnual'
+                    : priceId === 'price_teacher_monthly'
+                      ? 'teacherMonthly'
+                      : priceId === 'price_teacher_annual'
+                        ? 'teacherAnnual'
+                        : null,
             storefrontOrigin: () => 'https://cleffy.io',
+            readTrialSubscription: async () => TRIAL_SUBSCRIPTION,
+            savePayload: async (row, payload) => h.outbox.savePayload(row, payload),
             terms: billingTerms,
             legalVersions: LEGAL_VERSIONS,
             log: () => undefined,
+            ...overrides,
         };
-        const h = harness((row) => deliverPurchaseConfirmation(confirmationDeps, row));
         return { ...h, resend, counts, refunds };
     };
 
@@ -623,6 +685,525 @@ describe('a confirmation Resend accepted but whose answer was lost (Codex round 
         expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(1);
         expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(1);
     });
+
+    it('reuses the persisted message on purchase and cancellation retries even when fallback values change', async () => {
+        let origin = 'https://a.cleffy.io';
+        const h = run({ storefrontOrigin: () => origin });
+        const purchase = h.outbox.add('purchase_confirmation', { ...PURCHASE, termsVersion: null });
+        const cancel = h.outbox.add('cancellation_confirmation', {
+            userId: 'teacher-1',
+            subscriptionId: 'sub_1',
+            priceId: 'price_academy_annual',
+            endsAt: '2027-01-15T08:00:00.000Z',
+            cancelledAt: '2026-10-21T08:00:00.000Z',
+        });
+
+        h.resend.dropNextAnswer = true;
+        await drainBillingMail(h.deps);
+        expect(purchase.status).toBe('pending');
+        expect(cancel.status).toBe('sent');
+
+        origin = 'https://b.cleffy.io';
+        h.outbox.clock = purchase.dueAt;
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(purchase.status).toBe('sent');
+        expect(h.resend.delivered).toHaveLength(2);
+
+        const cancelOnly = run({ storefrontOrigin: () => origin });
+        const cancelRetry = cancelOnly.outbox.add('cancellation_confirmation', {
+            userId: 'teacher-1',
+            subscriptionId: 'sub_2',
+            priceId: 'price_academy_annual',
+            endsAt: '2027-01-15T08:00:00.000Z',
+            cancelledAt: '2026-10-21T08:00:00.000Z',
+        });
+        cancelOnly.resend.dropNextAnswer = true;
+        await drainBillingMail(cancelOnly.deps);
+        expect(cancelRetry.status).toBe('pending');
+
+        origin = 'https://c.cleffy.io';
+        cancelOnly.outbox.clock = cancelRetry.dueAt;
+        expect(await drainBillingMail(cancelOnly.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(cancelRetry.status).toBe('sent');
+        expect(cancelOnly.resend.delivered).toHaveLength(1);
+    });
+
+    it('does not persist renderedMessage when the mail budget delays a purchase confirmation', async () => {
+        let origin = 'https://a.cleffy.io';
+        const h = run({ storefrontOrigin: () => origin });
+        h.counts.set(CONFIRMATION_BUDGET_KEYS.hour, mailLimit('billingConfirmation', 'hour').limit);
+        const purchase = h.outbox.add('purchase_confirmation', { ...PURCHASE });
+
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(purchase.lastError).toBe('mail budget spent');
+        expect(purchase.payload.renderedMessage).toBeUndefined();
+        expect(h.resend.requests).toEqual([]);
+
+        h.counts.clear();
+        origin = 'https://b.cleffy.io';
+        h.outbox.clock = purchase.dueAt;
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sent.text).toContain('https://b.cleffy.io/cancel');
+    });
+});
+
+describe('cardLast4Of', () => {
+    it('prefers subscription.default_payment_method over subscription.default_source and customer defaults', () => {
+        expect(
+            cardLast4Of({
+                default_payment_method: { type: 'card', card: { last4: '4242' } },
+                default_source: { object: 'card', last4: '3333' },
+                customer: {
+                    invoice_settings: { default_payment_method: { type: 'card', card: { last4: '1111' } } },
+                    default_source: { object: 'card', last4: '2222' },
+                },
+            }),
+        ).toBe('4242');
+    });
+
+    it('falls back to subscription.default_source or customer defaults only when higher-priority fields are absent', () => {
+        const customer = {
+            invoice_settings: { default_payment_method: { type: 'card', card: { last4: ' 1111 ' } } },
+            default_source: { object: 'card', last4: '2222' },
+        };
+        expect(
+            cardLast4Of({ default_payment_method: null, default_source: { object: 'card', last4: '3333' }, customer }),
+        ).toBe('3333');
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: { object: 'source', type: 'card', card: { last4: '4444' } },
+                customer,
+            }),
+        ).toBe('4444');
+        expect(cardLast4Of({ default_payment_method: null, default_source: null, customer })).toBe('1111');
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: null,
+                customer: {
+                    invoice_settings: { default_payment_method: null },
+                    default_source: { object: 'card', last4: '2222' },
+                },
+            }),
+        ).toBe('2222');
+    });
+
+    it('never falls back past a selected payment method or source without known card digits', () => {
+        const customerWithCard = {
+            invoice_settings: { default_payment_method: { type: 'card', card: { last4: '1111' } } },
+            default_source: { object: 'card', last4: '2222' },
+        };
+        expect(
+            cardLast4Of({
+                default_payment_method: { type: 'sepa_debit', card: null },
+                default_source: { object: 'card', last4: '3333' },
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: { type: 'sepa_debit', card: { last4: '1234' } },
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(cardLast4Of({ default_payment_method: 'pm_unexpanded', customer: customerWithCard })).toBeNull();
+        expect(cardLast4Of({ default_payment_method: { card: null }, customer: customerWithCard })).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: 'src_unexpanded',
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: { object: 'bank_account', last4: '6789' },
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: null,
+                customer: {
+                    invoice_settings: { default_payment_method: { type: 'sepa_debit' } },
+                    default_source: { object: 'card', last4: '2222' },
+                },
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: null,
+                customer: {
+                    invoice_settings: { default_payment_method: 'pm_unexpanded' },
+                    default_source: { object: 'card', last4: '2222' },
+                },
+            }),
+        ).toBeNull();
+    });
+
+    it('ignores unexpanded customers, deleted customers, non-card methods, and invalid last4 values', () => {
+        expect(cardLast4Of(null)).toBeNull();
+        expect(cardLast4Of({ default_payment_method: 'pm_123', customer: 'cus_123' })).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                customer: { deleted: true, invoice_settings: { default_payment_method: { card: { last4: '4242' } } } },
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                customer: { invoice_settings: { default_payment_method: 'pm_unexpanded' } },
+            }),
+        ).toBeNull();
+        for (const bad of ['', '42', '42424', 'abcd', null]) {
+            expect(cardLast4Of({ default_payment_method: { card: { last4: bad } } })).toBeNull();
+        }
+    });
+});
+
+describe('trial-started mail delivery', () => {
+    const trialRun = (overrides: Partial<ConfirmationDeps> = {}) => {
+        const resend = new FakeResend();
+        const counts = new Map<string, number>();
+        const refunds: string[] = [];
+        const logs: string[] = [];
+        const readTrialSubscription = vi.fn<ConfirmationDeps['readTrialSubscription']>(async () => TRIAL_SUBSCRIPTION);
+        const h = harness((row) => deliverTrialStarted(confirmationDeps, row));
+        const confirmationDeps: ConfirmationDeps = {
+            checkRateLimit: async (key, limit) => {
+                const used = counts.get(key) ?? 0;
+                if (used >= limit) {
+                    return { ok: false, retryAfterSec: 120 };
+                }
+                counts.set(key, used + 1);
+                return { ok: true };
+            },
+            refundRateLimit: async (key) => {
+                refunds.push(key);
+                counts.set(key, Math.max(0, (counts.get(key) ?? 0) - 1));
+            },
+            mailBudget: {
+                hour: mailLimit('billingConfirmation', 'hour'),
+                day: mailLimit('billingConfirmation', 'day'),
+            },
+            emailOfUser: async () => 'ada@example.com',
+            sendEmail: (to, message, options) =>
+                sendViaResend({
+                    apiKey: 're_test_key',
+                    idempotencyKey: options.idempotencyKey,
+                    email: {
+                        from: 'Cleffy <noreply@cleffy.io>',
+                        to: [to],
+                        subject: message.subject,
+                        text: message.text,
+                        html: message.html,
+                    },
+                    fetch: resend.fetch,
+                }),
+            idempotencyKey: resendIdempotencyKey,
+            slotForPrice: (priceId) =>
+                priceId === 'price_teacher_monthly'
+                    ? 'teacherMonthly'
+                    : priceId === 'price_teacher_annual'
+                      ? 'teacherAnnual'
+                      : null,
+            storefrontOrigin: () => 'https://cleffy.io',
+            readTrialSubscription,
+            savePayload: async (row, payload) => h.outbox.savePayload(row, payload),
+            terms: billingTerms,
+            legalVersions: LEGAL_VERSIONS,
+            log: (message) => logs.push(message),
+            ...overrides,
+        };
+        return { ...h, resend, counts, refunds, confirmationLogs: logs, readTrialSubscription, confirmationDeps };
+    };
+
+    it('sends trial-started email with card last4 through FakeResend and accepts 0 or null amountTotalMinor', async () => {
+        for (const amountTotalMinor of [0, null]) {
+            const h = trialRun();
+            const row = h.outbox.add('trial_started', {
+                ...TRIAL_STARTED,
+                amountTotalMinor,
+                recurringAmountMinor: null,
+                termsVersion: null,
+                refundsVersion: null,
+            });
+
+            expect(await drainBillingMail(h.deps)).toEqual({ claimed: 1, sent: 1, done: 0, retried: 0 });
+            expect(row.status).toBe('sent');
+            expect(h.readTrialSubscription).toHaveBeenCalledWith('live', 'sub_trial_11');
+            expect(h.resend.delivered).toHaveLength(1);
+            const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as {
+                to: string[];
+                subject: string;
+                text: string;
+                html: string;
+            };
+            expect(sent.to).toEqual(['ada@example.com']);
+            expect(sent.subject).toBe('Your Cleffy Teacher trial has started');
+            expect(sent.text).toContain('$19 + tax a month to your card ending 4242');
+            expect(sent.text).toContain('https://cleffy.io/cancel');
+            expect(sent.text).toContain('Full refund if you ask within 14 days of your first charge.');
+            expect(sent.text).toContain(`version ${LEGAL_VERSIONS.terms}`);
+            expect(sent.text).not.toContain('Charged today');
+            expect(sent.html).not.toContain('Charged today');
+            expect(h.resend.delivered[0]?.key).toBe(`billing-outbox-${row.id}`);
+        }
+    });
+
+    it('retries idempotently after a dropped Resend answer without sending a second email', async () => {
+        const h = trialRun();
+        const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        h.resend.dropNextAnswer = true;
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(h.resend.delivered).toHaveLength(1);
+        expect(row.status).toBe('pending');
+        expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(1);
+
+        h.outbox.clock = row.dueAt;
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(row.status).toBe('sent');
+        expect(h.resend.delivered).toHaveLength(1);
+        expect(h.resend.requests.map((request) => request.key)).toEqual([
+            `billing-outbox-${row.id}`,
+            `billing-outbox-${row.id}`,
+        ]);
+    });
+
+    it('reuses the persisted trial-started message across retries even when Stripe payment details change', async () => {
+        for (const [firstCard, secondCard, expectedPhrase] of [
+            ['4242', '9000', 'to your card ending 4242'],
+            [null, '9000', 'will charge $19 + tax a month, and then'],
+        ] as const) {
+            const h = trialRun();
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: firstCard });
+            const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+            h.resend.dropNextAnswer = true;
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+            expect(h.resend.delivered).toHaveLength(1);
+            expect(row.status).toBe('pending');
+
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: secondCard });
+            h.outbox.clock = row.dueAt;
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+            expect(row.status).toBe('sent');
+            expect(h.readTrialSubscription).toHaveBeenCalledTimes(1);
+            expect(h.resend.delivered).toHaveLength(1);
+            expect(h.resend.requests[0]?.body).toBe(h.resend.requests[1]?.body);
+            const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+            expect(sent.text).toContain(expectedPhrase);
+            expect(sent.text).not.toContain('9000');
+        }
+    });
+
+    it('omits the card phrase when the subscription uses a non-card default even if customer has a default card', async () => {
+        const cardLast4 = cardLast4Of({
+            default_payment_method: { type: 'sepa_debit' },
+            customer: { invoice_settings: { default_payment_method: { type: 'card', card: { last4: '1111' } } } },
+        });
+        const h = trialRun({
+            readTrialSubscription: async () => ({ ...TRIAL_SUBSCRIPTION, cardLast4 }),
+        });
+        h.outbox.add('trial_started', {
+            ...TRIAL_STARTED,
+            currency: 'eur',
+            billingCountry: 'DE',
+            recurringAmountMinor: 2100,
+        });
+
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sent.text).toContain('will charge €21 (VAT included) a month, and then');
+        expect(sent.text).not.toContain('card ending');
+        expect(sent.text).not.toContain('1111');
+    });
+
+    it('re-reads Stripe payment details when the mail budget delays the first send', async () => {
+        for (const [window, nextCard, expectedPhrase, forbiddenPhrase] of [
+            ['hour', '9000', 'to your card ending 9000', '4242'],
+            ['day', '9000', 'to your card ending 9000', '4242'],
+            ['hour', null, 'will charge $19 + tax a month, and then', 'card ending'],
+        ] as const) {
+            const h = trialRun();
+            h.counts.set(CONFIRMATION_BUDGET_KEYS[window], h.confirmationDeps.mailBudget[window].limit);
+            const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+            expect(row.status).toBe('pending');
+            expect(row.lastError).toBe('mail budget spent');
+            expect(row.payload.renderedMessage).toBeUndefined();
+            expect(h.resend.requests).toEqual([]);
+
+            h.counts.clear();
+            h.outbox.clock = row.dueAt;
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: nextCard });
+
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+            expect(row.status).toBe('sent');
+            expect(h.readTrialSubscription).toHaveBeenCalledTimes(2);
+            expect(h.resend.delivered).toHaveLength(1);
+            const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+            expect(sent.text).toContain(expectedPhrase);
+            expect(sent.text).not.toContain(forbiddenPhrase);
+        }
+    });
+
+    it('re-reads Stripe after a first-attempt definite Resend rejection, while keeping persisted copy after an unknown outcome', async () => {
+        // First attempt definitely rejected (429): Resend never accepted it, so a retry must name the new card.
+        const rejectedFirst = trialRun();
+        const rejectedRow = rejectedFirst.outbox.add('trial_started', { ...TRIAL_STARTED });
+        rejectedFirst.resend.failNext = [429];
+
+        expect(await drainBillingMail(rejectedFirst.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(rejectedRow.lastError).toBe('resend rejected: http_429');
+        expect(rejectedRow.payload.renderedMessage).toBeUndefined();
+        expect(rejectedFirst.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour, CONFIRMATION_BUDGET_KEYS.day]);
+
+        rejectedFirst.outbox.clock = rejectedRow.dueAt;
+        rejectedFirst.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: '9000' });
+        expect(await drainBillingMail(rejectedFirst.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(rejectedFirst.resend.delivered).toHaveLength(1);
+        const sentRejected = JSON.parse(rejectedFirst.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sentRejected.text).toContain('to your card ending 9000');
+        expect(sentRejected.text).not.toContain('4242');
+
+        // First attempt unknown (Resend may have accepted 4242), second attempt gets 429: third attempt must still send 4242.
+        const unknownThenRejected = trialRun();
+        const unknownRow = unknownThenRejected.outbox.add('trial_started', { ...TRIAL_STARTED });
+        unknownThenRejected.resend.dropNextAnswer = true;
+        expect(await drainBillingMail(unknownThenRejected.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+
+        unknownThenRejected.outbox.clock = unknownRow.dueAt;
+        unknownThenRejected.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: '9000' });
+        unknownThenRejected.resend.failNext = [429];
+        expect(await drainBillingMail(unknownThenRejected.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(unknownRow.payload.renderedMessage).toBeDefined();
+
+        unknownThenRejected.outbox.clock = unknownRow.dueAt;
+        expect(await drainBillingMail(unknownThenRejected.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(unknownThenRejected.readTrialSubscription).toHaveBeenCalledTimes(1);
+        expect(unknownThenRejected.resend.delivered).toHaveLength(1);
+        const sentUnknown = JSON.parse(unknownThenRejected.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sentUnknown.text).toContain('to your card ending 4242');
+    });
+
+    it('returns budget reservations and does not send if the lease is lost or persistence fails', async () => {
+        const lost = trialRun({ savePayload: async () => false });
+        const lostRow = lost.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(lost.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(lostRow.status).toBe('pending');
+        expect(lostRow.lastError).toBe('lease lost before send');
+        expect(lost.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour, CONFIRMATION_BUDGET_KEYS.day]);
+        expect(lost.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(0);
+        expect(lost.counts.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(0);
+        expect(lost.resend.requests).toEqual([]);
+
+        const failed = trialRun({
+            savePayload: async () => {
+                throw new Error('db write failed');
+            },
+        });
+        const failedRow = failed.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(failed.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(failedRow.status).toBe('pending');
+        expect(failedRow.lastError).toBe('db write failed');
+        expect(failed.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour, CONFIRMATION_BUDGET_KEYS.day]);
+        expect(failed.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(0);
+        expect(failed.counts.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(0);
+        expect(failed.resend.requests).toEqual([]);
+    });
+
+    it('refunds the hourly reservation without persisting or sending if the daily budget check throws', async () => {
+        const savePayload = vi.fn<ConfirmationDeps['savePayload']>(async () => true);
+        const h = trialRun({
+            savePayload,
+            checkRateLimit: async (key) => {
+                if (key === CONFIRMATION_BUDGET_KEYS.day) {
+                    throw new Error('rate limit db timeout');
+                }
+                h.counts.set(key, (h.counts.get(key) ?? 0) + 1);
+                return { ok: true };
+            },
+        });
+        const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(row.lastError).toBe('rate limit db timeout');
+        expect(h.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour]);
+        expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(0);
+        expect(savePayload).not.toHaveBeenCalled();
+        expect(h.resend.requests).toEqual([]);
+    });
+
+    it('still sends without the card phrase when the subscription is missing or subscriptionId is empty', async () => {
+        const missing = trialRun({ readTrialSubscription: async () => 'missing' });
+        missing.outbox.add('trial_started', { ...TRIAL_STARTED });
+        expect(await drainBillingMail(missing.deps)).toMatchObject({ sent: 1 });
+        const sentMissing = JSON.parse(missing.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sentMissing.text).toContain('On Jan 2, Cleffy LLC will charge $19 + tax a month, and then');
+        expect(sentMissing.text).not.toContain('card ending');
+
+        const emptySub = trialRun();
+        emptySub.outbox.add('trial_started', { ...TRIAL_STARTED, subscriptionId: '' });
+        expect(await drainBillingMail(emptySub.deps)).toMatchObject({ sent: 1 });
+        expect(emptySub.readTrialSubscription).not.toHaveBeenCalled();
+        const sentEmpty = JSON.parse(emptySub.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sentEmpty.text).not.toContain('card ending');
+    });
+
+    it('turns a transient Stripe read failure into a retry without spending mail budget', async () => {
+        const h = trialRun({
+            readTrialSubscription: async () => {
+                throw new Error('stripe timeout');
+            },
+        });
+        const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(row.status).toBe('pending');
+        expect(row.lastError).toBe('stripe timeout');
+        expect(h.counts.size).toBe(0);
+        expect(h.resend.requests).toEqual([]);
+    });
+
+    it('retries without reading Stripe or spending budget when price, currency, trialEnd, or purchasedAt is missing/invalid', async () => {
+        for (const bad of [
+            { priceId: 'price_unknown' },
+            { currency: 'jpy' },
+            { trialEnd: '' },
+            { trialEnd: 'not-a-date' },
+            { purchasedAt: 'not-a-date' },
+        ]) {
+            const h = trialRun();
+            const row = h.outbox.add('trial_started', { ...TRIAL_STARTED, ...bad });
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+            expect(row.lastError).toMatch(/^lacks /);
+            expect(h.readTrialSubscription).not.toHaveBeenCalled();
+            expect(h.counts.size).toBe(0);
+            expect(h.resend.requests).toEqual([]);
+        }
+    });
+
+    it('settles no_address as done with an ALERT without reading Stripe or spending budget', async () => {
+        const h = trialRun({ emailOfUser: async () => null });
+        h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(h.deps)).toEqual({ claimed: 1, sent: 0, done: 1, retried: 0 });
+        expect(h.confirmationLogs.some((line) => line.startsWith('ALERT'))).toBe(true);
+        expect(h.readTrialSubscription).not.toHaveBeenCalled();
+        expect(h.counts.size).toBe(0);
+        expect(h.resend.requests).toEqual([]);
+    });
 });
 
 describe('the outbox wiring', () => {
@@ -648,6 +1229,18 @@ describe('the outbox wiring', () => {
         // Every send carries a row-derived Resend Idempotency-Key, through the
         // one shared helper (Codex round 3, new major on #62).
         expect(worker.match(/idempotencyKey: resendIdempotencyKey/g)).toHaveLength(2);
+        expect(worker).toContain("case 'trial_started':");
+        expect(worker).toContain('deliverTrialStarted(confirmationDeps(), row)');
+        expect(worker).toContain(
+            "expand: ['default_payment_method', 'customer.invoice_settings.default_payment_method']",
+        );
+        expect(worker).toContain('liveSubscriptionOf(');
+        expect(worker).toContain('trialPeriodOf(');
+        expect(worker).toContain('cardLast4Of(');
+        expect(worker).toContain("'resource_missing'");
+        expect(worker).toContain('savePayload: saveOutboxPayload');
+        expect(worker).toContain(".from('billing_mail_outbox')");
+        expect(worker).toContain(".eq('claim_token', row.claimToken)");
         const mail = read('supabase/functions/_shared/billingMail.ts');
         expect(mail).toContain('sendViaResend({');
         expect(mail).toContain('idempotencyKey: options.idempotencyKey');
