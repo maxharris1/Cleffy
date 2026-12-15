@@ -21,6 +21,7 @@ for (const [vpName, vp] of Object.entries(viewports)) {
             await page.getByRole('heading', { level: 3 }).first().waitFor();
             const heading = await page.getByRole('heading', { level: 3 }).first().textContent();
             const button = await page.getByRole('button', { name: /^Continue/ }).textContent();
+            await page.waitForTimeout(800);
             const file = `${outDir}/${label}-${mode}-${interval.toLowerCase()}-${vpName}.png`;
             await page.screenshot({ path: file, fullPage: true });
             console.log(`${file}\t${heading}\t${button}`);
