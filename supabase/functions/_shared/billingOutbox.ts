@@ -32,7 +32,8 @@ import type { StripeMode } from './stripeMode.ts';
  * arrives in `deps`, and billingMailWorker.ts is the Deno wiring.
  */
 
-export type OutboxKind = 'purchase_confirmation' | 'cancellation_confirmation' | 'cancel_link';
+export type OutboxKind =
+    'purchase_confirmation' | 'cancellation_confirmation' | 'cancel_link' | 'trial_started' | 'trial_ending_reminder';
 
 export interface OutboxRow {
     id: string;
@@ -163,6 +164,56 @@ export interface PurchaseMail extends PurchaseNotice {
     recurringAmountMinor: number | null;
 }
 
+export interface TrialStartedMail extends PurchaseMail {
+    trialEnd: string;
+}
+
+export interface TrialSubscriptionSnapshot {
+    status: string;
+    cancelling: boolean;
+    trialEnd: string | null;
+    cardLast4: string | null;
+}
+
+export interface ExpandedPaymentMethodLike {
+    card?: { last4?: string | null } | null;
+}
+
+export interface ExpandedCustomerLike {
+    deleted?: unknown;
+    invoice_settings?: {
+        default_payment_method?: string | ExpandedPaymentMethodLike | null;
+    } | null;
+}
+
+export interface ExpandedSubscriptionCardSource {
+    default_payment_method?: string | ExpandedPaymentMethodLike | null;
+    customer?: string | ExpandedCustomerLike | null;
+}
+
+const last4FromPaymentMethod = (pm: string | ExpandedPaymentMethodLike | null | undefined): string | null => {
+    if (!pm || typeof pm !== 'object') {
+        return null;
+    }
+    const last4 = typeof pm.card?.last4 === 'string' ? pm.card.last4.trim() : '';
+    return /^\d{4}$/.test(last4) ? last4 : null;
+};
+
+export const cardLast4Of = (sub: ExpandedSubscriptionCardSource | null | undefined): string | null => {
+    if (!sub) {
+        return null;
+    }
+    const fromSub = last4FromPaymentMethod(sub.default_payment_method);
+    if (fromSub) {
+        return fromSub;
+    }
+    const customer = sub.customer;
+    if (!customer || typeof customer !== 'object' || customer.deleted === true) {
+        return null;
+    }
+    return last4FromPaymentMethod(customer.invoice_settings?.default_payment_method);
+};
+
 export type CancellationMail = CancellationNotice;
 
 /** What sending inside a share of the mail budget needs (sendWithinBudget). */
@@ -192,9 +243,11 @@ export interface ConfirmationDeps extends BudgetedSendDeps {
     emailOfUser: (userId: string) => Promise<string | null>;
     slotForPrice: (priceId: string) => BillingTerms.PlanSlot | null;
     storefrontOrigin: (mode: StripeMode) => string;
+    readTrialSubscription: (mode: StripeMode, subscriptionId: string) => Promise<TrialSubscriptionSnapshot | 'missing'>;
     terms: Pick<
         typeof BillingTerms,
         | 'purchaseConfirmationEmail'
+        | 'trialStartedEmail'
         | 'cancellationConfirmationEmail'
         | 'PLAN_NAMES'
         | 'PLAN_INTERVALS'
@@ -345,6 +398,51 @@ export const deliverPurchaseConfirmation = async (deps: ConfirmationDeps, row: O
     });
     return sendWithinBudget(deps, to, message, {
         tag: 'purchase_confirmation',
+        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
+    });
+};
+
+export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow): Promise<Delivery> => {
+    const mail = row.payload as unknown as TrialStartedMail;
+    const to = await recipient(deps, row, mail.userId);
+    if (typeof to !== 'string') {
+        return to;
+    }
+    const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
+    const currency = (deps.terms.CURRENCIES as readonly string[]).includes(mail.currency ?? '')
+        ? (mail.currency as BillingTerms.Currency)
+        : null;
+    const trialEndMs = typeof mail.trialEnd === 'string' ? Date.parse(mail.trialEnd) : Number.NaN;
+    const startedAtMs = typeof mail.purchasedAt === 'string' ? Date.parse(mail.purchasedAt) : Number.NaN;
+    if (!slot || !currency || !Number.isFinite(trialEndMs) || !Number.isFinite(startedAtMs)) {
+        return {
+            outcome: 'retry',
+            reason: `lacks ${[
+                !slot && 'a known price',
+                !currency && 'a known currency',
+                !Number.isFinite(trialEndMs) && 'a trial end date',
+                !Number.isFinite(startedAtMs) && 'a start date',
+            ]
+                .filter(Boolean)
+                .join(', ')}`,
+        };
+    }
+    const sub = mail.subscriptionId ? await deps.readTrialSubscription(row.mode, mail.subscriptionId) : 'missing';
+    const cardLast4 = sub === 'missing' ? null : sub.cardLast4;
+    const message = deps.terms.trialStartedEmail({
+        planName: deps.terms.PLAN_NAMES[slot],
+        interval: deps.terms.PLAN_INTERVALS[slot],
+        currency,
+        recurringAmountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
+        trialEndMs,
+        startedAtMs,
+        cardLast4,
+        origin: deps.storefrontOrigin(row.mode),
+        termsVersion: mail.termsVersion ?? deps.legalVersions.terms,
+        refundsVersion: mail.refundsVersion ?? deps.legalVersions.refunds,
+    });
+    return sendWithinBudget(deps, to, message, {
+        tag: 'trial_started',
         idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
     });
 };

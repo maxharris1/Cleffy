@@ -11,8 +11,10 @@ import {
 import { emailOfUser, sendBillingEmail, storefrontOrigin } from './billingMail.ts';
 import {
     type BudgetedSendDeps,
+    cardLast4Of,
     deliverCancellationConfirmation,
     deliverPurchaseConfirmation,
+    deliverTrialStarted,
     type ConfirmationDeps,
     type Delivery,
     drainBillingMail,
@@ -21,6 +23,7 @@ import {
     type OutboxRow,
     sendRequestMailWithinBudget,
     type SendResult,
+    type TrialSubscriptionSnapshot,
 } from './billingOutbox.ts';
 import * as billingTerms from './billingTerms.ts';
 import { LEGAL_VERSIONS } from './legalVersions.ts';
@@ -29,7 +32,8 @@ import { logError } from './errorReporting.ts';
 import { checkRateLimit, refundRateLimit, serviceClient } from './rateLimit.ts';
 import { resendIdempotencyKey } from './resendDelivery.ts';
 import { retryDelayMs } from './retryDelay.ts';
-import { slotForPrice } from './stripe.ts';
+import { slotForPrice, stripeClient, type StripeMode } from './stripe.ts';
+import { liveSubscriptionOf, trialPeriodOf } from './stripeEvents.ts';
 
 /**
  * The Deno wiring of the billing mail outbox (billingOutbox.ts holds the
@@ -82,11 +86,39 @@ export const sendBillingEmailWithinBudget = (
     options: { replyTo?: string; tag: string; idempotencyKey: string },
 ): Promise<SendResult> => sendRequestMailWithinBudget(budgetedSendDeps(), to, message, options);
 
+const readTrialSubscription = async (
+    mode: StripeMode,
+    subscriptionId: string,
+): Promise<TrialSubscriptionSnapshot | 'missing'> => {
+    const stripe = stripeClient(mode);
+    if (!stripe) {
+        throw new Error(`Stripe is not configured for ${mode}`);
+    }
+    try {
+        const sub = await stripe.subscriptions.retrieve(subscriptionId, {
+            expand: ['default_payment_method', 'customer.invoice_settings.default_payment_method'],
+        });
+        const live = liveSubscriptionOf(sub);
+        return {
+            status: live.status,
+            cancelling: live.cancelling,
+            trialEnd: trialPeriodOf(sub)?.endIso ?? null,
+            cardLast4: cardLast4Of(sub),
+        };
+    } catch (err) {
+        if ((err as { code?: unknown } | null)?.code === 'resource_missing') {
+            return 'missing';
+        }
+        throw err;
+    }
+};
+
 const confirmationDeps = (): ConfirmationDeps => ({
     ...budgetedSendDeps(),
     emailOfUser,
     slotForPrice,
     storefrontOrigin,
+    readTrialSubscription,
     terms: billingTerms,
     legalVersions: LEGAL_VERSIONS,
     log: (message) => console.log(message),
@@ -112,6 +144,8 @@ const deliver = async (row: OutboxRow): Promise<Delivery> => {
     switch (row.kind) {
         case 'purchase_confirmation':
             return deliverPurchaseConfirmation(confirmationDeps(), row);
+        case 'trial_started':
+            return deliverTrialStarted(confirmationDeps(), row);
         case 'cancellation_confirmation':
             return deliverCancellationConfirmation(confirmationDeps(), row);
         case 'cancel_link':

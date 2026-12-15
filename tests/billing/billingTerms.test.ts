@@ -32,6 +32,8 @@ import {
     trialPreCheckoutFacts,
     trialReminderEmail,
     trialRemindOn,
+    trialStartedEmail,
+    trialTaxPhrase,
     withinRefundWindow,
 } from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_OPERATOR, LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
@@ -405,6 +407,160 @@ describe('the trial reminder email', () => {
         expect(formatTrialWeekdayDate(Date.UTC(2027, 0, 2, 23, 59))).toBe('Saturday, Jan 2');
         expect(formatTrialWeekdayDate(Date.UTC(2027, 0, 2, 15)).split(', ')[1]).toBe(formatTrialDate('2027-01-02'));
         expect(formatTrialWeekdayDate(Date.UTC(2027, 11, 31, 0)).split(', ')[1]).toBe(formatTrialDate('2027-12-31'));
+    });
+});
+
+describe('the trial-started email', () => {
+    const startedAtMs = Date.UTC(2026, 11, 19, 15, 0);
+    const trialEndMs = Date.UTC(2027, 0, 2, 15, 0);
+
+    it('exports trialTaxPhrase for USD, EUR and GBP', () => {
+        expect(trialTaxPhrase('usd')).toBe('+ tax');
+        expect(trialTaxPhrase('eur')).toBe('(VAT included)');
+        expect(trialTaxPhrase('gbp')).toBe('(VAT included)');
+    });
+
+    it('includes trial end date, first charge, cancel routes, reminder promise, refund line and legal footer without Charged today', () => {
+        const email = trialStartedEmail({
+            planName: 'Teacher',
+            interval: 'month',
+            currency: 'usd',
+            recurringAmountMinor: PLAN_PRICES.teacherMonthly.usd,
+            trialEndMs,
+            startedAtMs,
+            cardLast4: '4242',
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+
+        expect(email.subject).toBe('Your Cleffy Teacher trial has started');
+        expect(email.text).toContain('14 days');
+        expect(email.text).toContain('Jan 2');
+        expect(email.text).toContain('Plan: Teacher, billed monthly');
+        expect(email.text).toContain('Started: 19 December 2026, 15:00 UTC');
+        expect(email.text).toContain('Trial ends: 2 January 2027');
+        expect(email.text).toContain(
+            'On Jan 2, Cleffy LLC will charge $19 + tax a month to your card ending 4242, and then the same every month until you cancel. There is no minimum term.',
+        );
+        expect(email.text).toContain('Account page');
+        expect(email.text).toContain('https://cleffy.io/cancel');
+        expect(email.text).toContain('pay nothing');
+        expect(email.text).toContain('Dec 30');
+        expect(email.text).toContain('3 days before the first charge');
+        expect(email.text).toContain('Full refund if you ask within 14 days of your first charge.');
+        expect(email.text).not.toContain('first purchase');
+        expect(email.text).toContain('right to withdraw');
+        expect(email.text).toContain(MODEL_WITHDRAWAL_FORM);
+        expect(email.text).toContain(`version ${LEGAL_VERSIONS.terms}`);
+        expect(email.text).toContain(`version ${LEGAL_VERSIONS.refunds}`);
+        expect(email.text).toContain('https://cleffy.io/terms');
+        expect(email.text).toContain('https://cleffy.io/refunds');
+        expect(email.text).toContain('245 East 37th Street');
+        expect(email.subject).not.toContain('Charged today');
+        expect(email.text).not.toContain('Charged today');
+        expect(email.html).not.toContain('Charged today');
+    });
+
+    it('renders annual USD and VAT-inclusive EUR and GBP prices', () => {
+        const annualUsd = trialStartedEmail({
+            planName: 'Teacher',
+            interval: 'year',
+            currency: 'usd',
+            recurringAmountMinor: PLAN_PRICES.teacherAnnual.usd,
+            trialEndMs,
+            startedAtMs,
+            cardLast4: '4242',
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+        expect(annualUsd.text).toContain('Plan: Teacher, billed yearly');
+        expect(annualUsd.text).toContain('$190 + tax a year to your card ending 4242');
+        expect(annualUsd.text).toContain('every year until you cancel');
+
+        const monthlyEur = trialStartedEmail({
+            planName: 'Teacher',
+            interval: 'month',
+            currency: 'eur',
+            recurringAmountMinor: PLAN_PRICES.teacherMonthly.eur,
+            trialEndMs,
+            startedAtMs,
+            cardLast4: '4242',
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+        expect(monthlyEur.text).toContain('€21 (VAT included) a month to your card ending 4242');
+
+        const annualGbp = trialStartedEmail({
+            planName: 'Teacher',
+            interval: 'year',
+            currency: 'gbp',
+            recurringAmountMinor: PLAN_PRICES.teacherAnnual.gbp,
+            trialEndMs,
+            startedAtMs,
+            cardLast4: '4242',
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+        expect(annualGbp.text).toContain('£180 (VAT included) a year to your card ending 4242');
+    });
+
+    it('omits the card phrase unless a 4-digit last4 is given', () => {
+        for (const cardLast4 of [null, '', '  ', '42', '42424', 'abcd']) {
+            const email = trialStartedEmail({
+                planName: 'Teacher',
+                interval: 'month',
+                currency: 'usd',
+                recurringAmountMinor: PLAN_PRICES.teacherMonthly.usd,
+                trialEndMs,
+                startedAtMs,
+                cardLast4,
+                origin: 'https://cleffy.io',
+                termsVersion: LEGAL_VERSIONS.terms,
+                refundsVersion: LEGAL_VERSIONS.refunds,
+            });
+            expect(email.text).toContain(
+                'On Jan 2, Cleffy LLC will charge $19 + tax a month, and then the same every month until you cancel.',
+            );
+            expect(email.text).not.toContain('card ending');
+        }
+
+        const trimmed = trialStartedEmail({
+            planName: 'Teacher',
+            interval: 'month',
+            currency: 'usd',
+            recurringAmountMinor: PLAN_PRICES.teacherMonthly.usd,
+            trialEndMs,
+            startedAtMs,
+            cardLast4: ' 4242 ',
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+        expect(trimmed.text).toContain('to your card ending 4242');
+    });
+
+    it('escapes interpolated values in HTML', () => {
+        const hostile = trialStartedEmail({
+            planName: '<script>x</script>',
+            interval: 'month',
+            currency: 'usd',
+            recurringAmountMinor: PLAN_PRICES.teacherMonthly.usd,
+            trialEndMs,
+            startedAtMs,
+            cardLast4: '4242',
+            origin: 'https://cleffy.io?a=1&b=2',
+            termsVersion: '<v1>',
+            refundsVersion: '"v2"',
+        });
+        expect(hostile.html).not.toContain('<script>');
+        expect(hostile.html).toContain('&lt;script&gt;x&lt;/script&gt;');
+        expect(hostile.html).toContain('&amp;b=2');
+        expect(hostile.html).toContain('&lt;v1&gt;');
+        expect(hostile.html).toContain('&quot;v2&quot;');
     });
 });
 
