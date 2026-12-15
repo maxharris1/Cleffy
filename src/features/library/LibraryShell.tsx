@@ -34,7 +34,7 @@ import {
     type LimitReachedError,
 } from '@/features/billing/limitErrors';
 import { ownSubscriptionOf } from '@/features/billing/planStatus';
-import { useEntitlements } from '@/features/billing/useEntitlements';
+import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { buttonClassName, menuLinkChipClassName } from '@/ui/classNames';
 import { ChevronDownIcon, LibraryIcon, SearchIcon, StudentsIcon, UploadIcon } from '@/ui/icons';
 import { Menu, MenuItem, MenuSeparator } from '@/ui/Menu';
@@ -201,7 +201,8 @@ const LibraryFrame = ({
     const [pricingOpen, setPricingOpen] = useState(false);
     const { pathname } = useLocation();
     const libraryMatch = useMatch('/library');
-    const { entitlements } = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
+    const entitlementsState = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
+    const { entitlements } = entitlementsState;
     const headerRef = useRef<HTMLElement | null>(null);
     const [barHeight, setBarHeight] = useState<number | null>(null);
 
@@ -686,7 +687,7 @@ const LibraryFrame = ({
                     <PricingDialog
                         currentTier={tier}
                         subscription={ownSubscriptionOf(entitlements)}
-                        trialEligible={entitlements?.trial_eligible === true}
+                        trialEligible={trialEligibilityOf(entitlementsState)}
                         onClose={() => setPricingOpen(false)}
                     />
                 </Suspense>
