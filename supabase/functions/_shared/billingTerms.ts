@@ -385,7 +385,7 @@ export const formatTrialDate = (iso: string): string => {
     return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
 };
 
-const trialTaxPhrase = (terms: PurchaseTerms): string => (terms.taxInclusive ? '(VAT included)' : '+ tax');
+export const trialTaxPhrase = (terms: PurchaseTerms): string => (terms.taxInclusive ? '(VAT included)' : '+ tax');
 
 export const trialConsentText = (terms: PurchaseTerms, endsOn: string): string =>
     `I agree that my ${terms.planName} plan starts free today and renews at ${terms.price} a ${terms.interval} ` +
