@@ -37,10 +37,10 @@ export const resolveLicenses = async (
     workTitle: string,
     pdfTitles: string[],
     options: { cacheOnly?: boolean } = {},
-): Promise<{ licenses: Map<string, FileLicense>; source: 'cache' | 'live' | 'unavailable' }> => {
+): Promise<{ licenses: Map<string, FileLicense>; source: 'cache' | 'live' | 'unavailable'; cacheWriteOk: boolean }> => {
     const licenses = new Map<string, FileLicense>();
     if (pdfTitles.length === 0) {
-        return { licenses, source: 'cache' };
+        return { licenses, source: 'cache', cacheWriteOk: true };
     }
 
     const admin = io.admin;
@@ -65,7 +65,7 @@ export const resolveLicenses = async (
                 });
             }
             if (fresh.length === pdfTitles.length) {
-                return { licenses, source: 'cache' };
+                return { licenses, source: 'cache', cacheWriteOk: true };
             }
         } catch {
             // fall through to a live parse
@@ -73,7 +73,7 @@ export const resolveLicenses = async (
     }
 
     if (options.cacheOnly) {
-        return { licenses, source: 'unavailable' };
+        return { licenses, source: 'unavailable', cacheWriteOk: false };
     }
 
     const parsed = await io.timing.time('lic_parse', async () => {
@@ -81,7 +81,7 @@ export const resolveLicenses = async (
         return html ? parseWorkPageLicenses(html) : null;
     });
     if (!parsed) {
-        return { licenses, source: 'unavailable' };
+        return { licenses, source: 'unavailable', cacheWriteOk: false };
     }
     // Only what this parse actually re-verified is written back — upserting the
     // seeded cache rows too would keep renewing their TTL without rechecking.
@@ -94,6 +94,7 @@ export const resolveLicenses = async (
         }
     }
 
+    let cacheWriteOk = true;
     if (admin && freshlyParsed.size > 0) {
         const fetchedAt = new Date().toISOString();
         const upserts = [...freshlyParsed.entries()].map(([filename, license]) => ({
@@ -107,11 +108,17 @@ export const resolveLicenses = async (
             fetched_at: fetchedAt,
         }));
         try {
-            await io.timing.time('lic_upsert', async () => admin.from('imslp_file_licenses').upsert(upserts));
+            const res = await io.timing.time('lic_upsert', async () =>
+                admin.from('imslp_file_licenses').upsert(upserts),
+            );
+            if (res && typeof res === 'object' && 'error' in res && res.error) {
+                cacheWriteOk = false;
+            }
         } catch {
             // cache write is best-effort — the response already has the data
+            cacheWriteOk = false;
         }
     }
 
-    return { licenses, source: 'live' };
+    return { licenses, source: 'live', cacheWriteOk };
 };

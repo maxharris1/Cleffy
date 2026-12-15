@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const source = readFileSync('supabase/functions/imslp-work/index.ts', 'utf8');
+const workFetch = readFileSync('supabase/functions/_shared/imslpWorkFetch.ts', 'utf8');
 const licenses = readFileSync('supabase/functions/_shared/imslpWorkLicenses.ts', 'utf8');
 
 describe('imslp-work Server-Timing wiring', () => {
@@ -11,10 +12,10 @@ describe('imslp-work Server-Timing wiring', () => {
         );
     });
 
-    it('reads capped JSON and serves warm cache hits before rate-limiting live misses', () => {
+    it('reads capped JSON and serves full warm cache hits before rate-limiting live misses', () => {
         const readBody = source.indexOf('readCappedJson(req');
         const cacheRead = source.indexOf("timing.time('work_cache'");
-        const liveFetch = source.indexOf("timing.time('mw_page'");
+        const liveFetch = source.indexOf('fetchLiveWorkEditions(');
         const liveRl = source.lastIndexOf("timing.time('rl', () => checkRateLimit(");
         expect(readBody).toBeGreaterThan(0);
         expect(cacheRead).toBeGreaterThan(readBody);
@@ -22,22 +23,26 @@ describe('imslp-work Server-Timing wiring', () => {
         expect(liveRl).toBeLessThan(liveFetch);
     });
 
-    it('times the work page fetch and every imageinfo batch', () => {
-        expect(source).toContain("timing.time('mw_page', () => fetchWorkPageOrImages(title, mwFetch))");
-        expect(source).toMatch(/timing\.time\('mw_imageinfo', \(\) =>\s+mwFetch\(\{\s+action: 'query',/);
+    it('delegates live work fetching and license building to _shared/imslpWorkFetch.ts', () => {
+        expect(source).toContain("from '../_shared/imslpWorkFetch.ts'");
+        expect(source).toContain('fetchLiveWorkEditions(');
+        expect(source).toContain('buildLicenseFields(');
+        expect(workFetch).toContain("timing.time('mw_page', () => fetchWorkPageOrImages(title, deps.mwFetch))");
+        expect(workFetch).toMatch(/timing\.time\('mw_imageinfo', \(\) =>\s+deps\.mwFetch\(\{\s+action: 'query',/);
     });
 
     it('hands timing to the shared resolveLicenses and no longer defines its own', () => {
-        expect(source).toContain('{ admin: serviceClient(), fetchWorkPageHtml, timing }');
         expect(source).toContain("from '../_shared/imslpWorkLicenses.ts'");
+        expect(workFetch).toContain("from './imslpWorkLicenses.ts'");
         expect(source).not.toMatch(/const resolveLicenses\s*=/);
         expect(source).not.toContain('interface LicenseRow');
     });
 
     it('logs counts and the license source, never the titles', () => {
-        expect(source).toContain('fields.pdfTitles = pdfTitles.length;');
+        expect(source).toContain('fields.pdfTitles = count;');
         expect(source).toContain('fields.licenseSource = licenseSource;');
-        expect(source).toContain('fields.imageinfoBatches = ++imageinfoBatches;');
+        expect(source).toContain('fields.licenseSource = fetched.licenseSource;');
+        expect(source).toContain('fields.imageinfoBatches = count;');
         expect(source).not.toMatch(/fields\.\w+ = (pdfTitles|title|page|editions|body)\b(?!\.length)/);
     });
 

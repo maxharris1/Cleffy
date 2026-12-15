@@ -8,7 +8,9 @@ import {
     walkCategoryBatch,
     type CategorySyncRow,
 } from '../_shared/categorySync.ts';
-import { mwFetch, serviceClient } from '../_shared/imslp.ts';
+import { fetchWorkPageHtml, mwFetch, serviceClient } from '../_shared/imslp.ts';
+import { DEFAULT_WARM_LIMIT, warmPopularWorks } from '../_shared/imslpPopularWarm.ts';
+import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedText } from '../_shared/readCappedJson.ts';
 import { secretsEqual } from '../_shared/secretCompare.ts';
 import {
     ALL_TAXONOMY_CATEGORIES,
@@ -21,9 +23,10 @@ import {
 } from '../_shared/searchFacetData.ts';
 
 /**
- * Hosted refresh of the IMSLP works mirror. Deployed with verify_jwt = false
- * (see supabase/config.toml) because pg_cron / pg_net have no Supabase JWT —
- * the request is authenticated by x-imslp-sync-secret or a service-role bearer.
+ * Hosted refresh of the IMSLP works mirror and popular-works edition cache.
+ * Deployed with verify_jwt = false (see supabase/config.toml) because pg_cron /
+ * pg_net have no Supabase JWT — the request is authenticated by
+ * x-imslp-sync-secret or a service-role bearer.
  *
  * Each tick walks one category for up to REQUESTS_PER_TICK MediaWiki calls:
  * generator batches of 500 pages (about four requests each — the taxonomy is
@@ -34,11 +37,46 @@ import {
  * from pages this generation did not see. npm run imslp:seed loads the
  * committed catalog; npm run imslp:export-catalog is the IMSLP walk that
  * regenerates that file.
+ *
+ * When every taxonomy category is fresh (or when called explicitly with
+ * `{ mode: "warm-popular" }`), a tick pre-warms stale/missing curated
+ * POPULAR_WORKS entries into imslp_work_editions_cache + imslp_file_licenses
+ * so first-time opens hit the warm ~60 ms cache path.
  */
 
 // ~60 requests at ~0.5s each plus the delay stays well under the edge wall clock.
 const REQUESTS_PER_TICK = 60;
 const REQUEST_DELAY_MS = 700;
+
+/**
+ * Minimum age before an already-`ok` category snapshot is re-walked. While
+ * every category is fresher than this window, cron ticks spend their slot
+ * pre-warming stale/missing popular works instead of re-walking fresh categories.
+ */
+const CATEGORY_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+const isCategoryFresh = (
+    row: CategorySyncRow | undefined,
+    nowMs = Date.now(),
+    refreshIntervalMs = CATEGORY_REFRESH_INTERVAL_MS,
+): boolean => {
+    if (!row || row.state !== 'ok' || !row.completed_at) {
+        return false;
+    }
+    const completedAt = Date.parse(row.completed_at);
+    return Number.isFinite(completedAt) && nowMs - completedAt < refreshIntervalMs;
+};
+
+interface SyncRequestBody {
+    mode?: string;
+    limit?: number;
+    titles?: unknown;
+    excludeTitles?: unknown;
+    force?: boolean;
+    dryRun?: boolean;
+    cursor?: number;
+    budgetMs?: number;
+}
 
 // The search panel opens piano-scoped, so For piano is the first anchor.
 const SYNC_CATEGORIES = categoriesToSync(
@@ -84,18 +122,123 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: 'Server misconfigured' }, 500);
     }
 
+    let body: SyncRequestBody = {};
+    const read = await readCappedText(req, CONTROL_BODY_MAX_BYTES);
+    if (!read.ok) {
+        return read.status === 413
+            ? jsonResponse(PAYLOAD_TOO_LARGE, 413)
+            : jsonResponse({ error: 'Invalid JSON body' }, 400);
+    }
+    if (read.value.trim().length > 0) {
+        try {
+            const parsed: unknown = JSON.parse(read.value);
+            if (!isJsonObject(parsed)) {
+                return jsonResponse({ error: 'Invalid JSON body' }, 400);
+            }
+            body = parsed as SyncRequestBody;
+        } catch {
+            return jsonResponse({ error: 'Invalid JSON body' }, 400);
+        }
+    }
+
+    if (body.mode === 'warm-popular') {
+        const titles = Array.isArray(body.titles)
+            ? body.titles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            : undefined;
+        const excludeTitles = Array.isArray(body.excludeTitles)
+            ? body.excludeTitles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            : undefined;
+        const limit =
+            typeof body.limit === 'number' && Number.isFinite(body.limit) ? Math.floor(body.limit) : undefined;
+        const cursor =
+            typeof body.cursor === 'number' && Number.isFinite(body.cursor) ? Math.floor(body.cursor) : undefined;
+        const budgetMs =
+            typeof body.budgetMs === 'number' && Number.isFinite(body.budgetMs) && body.budgetMs >= 0
+                ? Math.min(Math.floor(body.budgetMs), 90_000)
+                : undefined;
+        try {
+            const warm = await warmPopularWorks(
+                { admin, mwFetch, fetchWorkPageHtml, sleep },
+                {
+                    titles,
+                    excludeTitles,
+                    limit,
+                    cursor,
+                    budgetMs,
+                    force: body.force === true,
+                    dryRun: body.dryRun === true,
+                },
+            );
+            return jsonResponse({
+                ok: true,
+                mode: 'warm-popular',
+                ...warm,
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Popular warm failed';
+            console.error(JSON.stringify({ event: 'imslp_popular_warm_batch_error', workId: null, error: message }));
+            return jsonResponse(
+                {
+                    ok: true,
+                    mode: 'warm-popular',
+                    warmed: [],
+                    missing: [],
+                    failed: [{ workId: '', title: '', error: message }],
+                    deferred: [],
+                    failedCount: 1,
+                    selected: [],
+                    remainingStale: 0,
+                    requests: 0,
+                    error: message,
+                },
+                200,
+            );
+        }
+    }
+
     const { data: rows, error: loadError } = await admin.from('imslp_category_sync').select('*');
     if (loadError) {
         return jsonResponse({ error: loadError.message }, 500);
     }
 
     const existing = (rows ?? []) as CategorySyncRow[];
-    const category = pickNextCategory(SYNC_CATEGORIES, existing);
-    if (!category) {
-        return jsonResponse({ ok: true, category: null, requests: 0 });
+    const nowMs = Date.now();
+    const category = pickNextCategory(SYNC_CATEGORIES, existing, nowMs);
+    const pickedRow = category ? existing.find((r) => r.category === category) : undefined;
+    if (!category || isCategoryFresh(pickedRow, nowMs)) {
+        // Every category is either actively leased or completed within the
+        // refresh interval — use this cron tick to pre-warm popular works.
+        // Rotate cursor by 15-minute slot so poison entries cannot starve the
+        // rest of the catalog across cold Edge isolates.
+        const tickCursor = Math.floor(nowMs / (15 * 60 * 1000)) * DEFAULT_WARM_LIMIT;
+        try {
+            const warm = await warmPopularWorks(
+                { admin, mwFetch, fetchWorkPageHtml, sleep },
+                { limit: DEFAULT_WARM_LIMIT, cursor: tickCursor },
+            );
+            return jsonResponse({
+                ok: true,
+                category: null,
+                mode: 'warm-popular',
+                requests: warm.requests,
+                failedCount: warm.failedCount,
+                warm,
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Popular warm failed';
+            console.error(JSON.stringify({ event: 'imslp_popular_warm_tick_error', workId: null, error: message }));
+            return jsonResponse({
+                ok: true,
+                category: null,
+                mode: 'warm-popular',
+                requests: 0,
+                failedCount: 1,
+                warmError: message,
+            });
+        }
     }
 
-    const previous = existing.find((r) => r.category === category);
+    const previous = pickedRow;
     const plan = planTick(category, previous);
     const now = new Date().toISOString();
     const buildingStartedAt = plan.cmcontinue && previous?.building_started_at ? previous.building_started_at : now;
