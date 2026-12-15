@@ -14,6 +14,7 @@ import {
     cardLast4Of,
     deliverCancellationConfirmation,
     deliverPurchaseConfirmation,
+    deliverTrialReminder,
     deliverTrialStarted,
     type ConfirmationDeps,
     type Delivery,
@@ -23,6 +24,7 @@ import {
     type OutboxRow,
     sendRequestMailWithinBudget,
     type SendResult,
+    type TrialReminderDeps,
     type TrialSubscriptionSnapshot,
 } from './billingOutbox.ts';
 import * as billingTerms from './billingTerms.ts';
@@ -140,6 +142,41 @@ const confirmationDeps = (): ConfirmationDeps => ({
     log: (message) => console.log(message),
 });
 
+const trialReminderDeps = (): TrialReminderDeps => ({
+    ...confirmationDeps(),
+    recipientOfUser: async (userId) => {
+        const { data, error } = await admin().auth.admin.getUserById(userId);
+        if (error) {
+            if (error.code === 'user_not_found') {
+                return null;
+            }
+            throw new Error(`could not read the reminder recipient: ${error.message}`);
+        }
+        if (!data.user) {
+            return null;
+        }
+        const metadata = data.user.user_metadata ?? {};
+        const name = metadata.display_name ?? metadata.full_name ?? metadata.name;
+        return {
+            email: data.user.email ?? null,
+            firstName: typeof name === 'string' ? (name.match(/\S+/)?.[0] ?? null) : null,
+        };
+    },
+    scheduleMail: async (kind, dedupeKey, mode, payload, sendAt) => {
+        const { data, error } = await admin().rpc('schedule_billing_mail', {
+            p_kind: kind,
+            p_dedupe_key: dedupeKey,
+            p_mode: mode,
+            p_payload: payload,
+            p_send_at: sendAt,
+        });
+        if (error || !data) {
+            throw new Error(`could not schedule the ${kind} mail: ${error?.message ?? 'no row id'}`);
+        }
+        return data;
+    },
+});
+
 const cancelLinkDeps = (): CancelLinkDeps => ({
     checkRateLimit,
     refundRateLimit,
@@ -162,6 +199,8 @@ const deliver = async (row: OutboxRow): Promise<Delivery> => {
             return deliverPurchaseConfirmation(confirmationDeps(), row);
         case 'trial_started':
             return deliverTrialStarted(confirmationDeps(), row);
+        case 'trial_ending_reminder':
+            return deliverTrialReminder(trialReminderDeps(), row);
         case 'cancellation_confirmation':
             return deliverCancellationConfirmation(confirmationDeps(), row);
         case 'cancel_link':

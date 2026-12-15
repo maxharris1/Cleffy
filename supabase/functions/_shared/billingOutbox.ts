@@ -168,6 +168,11 @@ export interface TrialStartedMail extends PurchaseMail {
     trialEnd: string;
 }
 
+export type TrialReminderMail = Pick<
+    TrialStartedMail,
+    'userId' | 'subscriptionId' | 'priceId' | 'currency' | 'recurringAmountMinor' | 'trialEnd'
+>;
+
 export interface TrialSubscriptionSnapshot {
     status: string;
     cancelling: boolean;
@@ -296,6 +301,7 @@ export interface ConfirmationDeps extends BudgetedSendDeps {
         typeof BillingTerms,
         | 'purchaseConfirmationEmail'
         | 'trialStartedEmail'
+        | 'trialReminderEmail'
         | 'cancellationConfirmationEmail'
         | 'PLAN_NAMES'
         | 'PLAN_INTERVALS'
@@ -305,6 +311,17 @@ export interface ConfirmationDeps extends BudgetedSendDeps {
     /** _shared/legalVersions.ts: what an email names when no consent recorded the versions. */
     legalVersions: Pick<typeof LEGAL_VERSIONS, 'terms' | 'refunds'>;
     log: (message: string) => void;
+}
+
+export interface TrialReminderDeps extends ConfirmationDeps {
+    recipientOfUser: (userId: string) => Promise<{ email: string | null; firstName: string | null } | null>;
+    scheduleMail: (
+        kind: OutboxKind,
+        dedupeKey: string,
+        mode: StripeMode,
+        payload: Record<string, unknown>,
+        sendAt: string,
+    ) => Promise<string>;
 }
 
 /** The limiter keys the confirmations' share of the mail budget is counted under. */
@@ -422,6 +439,11 @@ export const sendRequestMailWithinBudget = async (
     return { outcome: delivery.outcome === 'retry' && delivery.uncertain ? 'unknown' : 'rejected', reason };
 };
 
+const noAddress = (deps: ConfirmationDeps, row: OutboxRow, userId: string): Delivery => {
+    deps.log(`ALERT billing mail ${row.kind} ${row.id}: account ${userId} has no address; not sent`);
+    return { outcome: 'done', reason: 'no_address' };
+};
+
 /**
  * The address, or the answer for a confirmation that has nobody to go to. Read
  * at send time so a changed address gets the mail; a read that FAILS throws,
@@ -429,11 +451,7 @@ export const sendRequestMailWithinBudget = async (
  */
 const recipient = async (deps: ConfirmationDeps, row: OutboxRow, userId: string): Promise<string | Delivery> => {
     const email = await deps.emailOfUser(userId);
-    if (email) {
-        return email;
-    }
-    deps.log(`ALERT billing mail ${row.kind} ${row.id}: account ${userId} has no address; not sent`);
-    return { outcome: 'done', reason: 'no_address' };
+    return email || noAddress(deps, row, userId);
 };
 
 const persistedMessageOf = (payload: Record<string, unknown>): BillingTerms.BillingEmail | null => {
@@ -578,6 +596,63 @@ export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow
             origin: deps.storefrontOrigin(row.mode),
             termsVersion: mail.termsVersion ?? deps.legalVersions.terms,
             refundsVersion: mail.refundsVersion ?? deps.legalVersions.refunds,
+        });
+    });
+};
+
+export const trialReminderKey = (subscriptionId: string, trialEnd: string): string => `${subscriptionId}:${trialEnd}`;
+
+export const trialReminderSendAt = (trialEnd: string): string =>
+    new Date(Date.parse(trialEnd) - 72 * 60 * 60 * 1000).toISOString();
+
+export const deliverTrialReminder = async (deps: TrialReminderDeps, row: OutboxRow): Promise<Delivery> => {
+    const mail = row.payload as TrialReminderMail;
+    if (typeof mail.subscriptionId !== 'string' || !mail.subscriptionId.trim()) {
+        return { outcome: 'retry', reason: 'lacks a subscription id' };
+    }
+    const trialEndMs = typeof mail.trialEnd === 'string' ? Date.parse(mail.trialEnd) : Number.NaN;
+    if (!Number.isFinite(trialEndMs)) {
+        return { outcome: 'retry', reason: 'lacks a trial end date' };
+    }
+
+    const sub = await deps.readTrialSubscription(row.mode, mail.subscriptionId);
+    if (sub === 'missing' || sub.status !== 'trialing') {
+        return { outcome: 'done', reason: 'not_trialing' };
+    }
+    if (sub.cancelling) {
+        return { outcome: 'done', reason: 'cancelling' };
+    }
+    if (!sub.trialEnd) {
+        return { outcome: 'done', reason: 'no_trial_end' };
+    }
+    if (Date.parse(sub.trialEnd) !== trialEndMs) {
+        await deps.scheduleMail(
+            'trial_ending_reminder',
+            trialReminderKey(mail.subscriptionId, sub.trialEnd),
+            row.mode,
+            { ...withoutRenderedMessage(row.payload), trialEnd: sub.trialEnd },
+            trialReminderSendAt(sub.trialEnd),
+        );
+        return { outcome: 'done', reason: 'rescheduled' };
+    }
+
+    const user = await deps.recipientOfUser(mail.userId);
+    if (!user?.email) {
+        return noAddress(deps, row, mail.userId);
+    }
+    return deliverConfirmation(deps, row, user.email, 'trial_ending_reminder', () => {
+        const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
+        const currency = deps.terms.CURRENCIES.find((code) => code === mail.currency);
+        if (!slot || !currency) {
+            return { outcome: 'retry', reason: !slot ? 'lacks a known price' : 'lacks a known currency' };
+        }
+        return deps.terms.trialReminderEmail({
+            firstName: user.firstName,
+            trialEndMs,
+            interval: deps.terms.PLAN_INTERVALS[slot],
+            currency,
+            amountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
+            cardLast4: sub.cardLast4,
         });
     });
 };
