@@ -233,6 +233,11 @@ export const CONSENT_OUTDATED = {
     code: 'consent_outdated',
 } as const;
 
+export const TRIAL_UNAVAILABLE = {
+    error: 'This account is not eligible for a free trial.',
+    code: 'trial_unavailable',
+} as const;
+
 export const CHECKOUT_PENDING = {
     error: 'Your payment is being confirmed. Refresh your Account page in a moment.',
     code: 'checkout_pending',
@@ -267,6 +272,8 @@ export type StripeSubscriptionsLookup = { ok: true; statuses: string[] } | { ok:
 
 /** One subscription's status as Stripe holds it; null when Stripe has no such id. */
 export type StripeStatusLookup = { ok: true; status: string | null } | { ok: false; error: unknown };
+
+export type TrialEligibilityLookup = { ok: true; eligible: boolean } | { ok: false; error: unknown };
 
 /**
  * A Checkout Session as this flow reads it back. `url` is only present while the
@@ -342,7 +349,8 @@ export interface CheckoutSessionParams {
     /** The renewal terms again, directly above Stripe's Pay button. */
     custom_text: { submit: { message: string } };
     client_reference_id: string;
-    subscription_data: { metadata: Record<string, string> };
+    subscription_data: { metadata: Record<string, string>; trial_period_days?: number };
+    payment_method_collection?: 'always';
     metadata: Record<string, string>;
     success_url: string;
     cancel_url: string;
@@ -361,6 +369,7 @@ export interface Purchase {
     terms: BillingTerms.PurchaseTerms;
     consentText: string;
     country: string;
+    trial: { endsOn: string } | null;
 }
 
 /** One row of `checkout_consents`, as the flow hands it to be stored. */
@@ -392,10 +401,17 @@ export type CheckoutTermsDeps = Pick<
     | 'autoRenewalConsentText'
     | 'checkoutSubmitMessage'
     | 'CONSENT_WORDING_VERSION'
+    | 'TRIAL_DAYS'
+    | 'TRIAL_CONSENT_WORDING_VERSION'
+    | 'isTrialSlot'
+    | 'acceptedTrialEndDates'
+    | 'trialConsentText'
+    | 'trialCheckoutSubmitMessage'
 >;
 
-/** `price_…|eur` -- see Purchase.key. */
-export const purchaseKey = (priceId: string, currency: BillingTerms.Currency): string => `${priceId}|${currency}`;
+/** `price_…|eur` or `price_…|eur|trial:YYYY-MM-DD` -- see Purchase.key. */
+export const purchaseKey = (priceId: string, currency: BillingTerms.Currency, trialEndsOn?: string): string =>
+    trialEndsOn ? `${priceId}|${currency}|trial:${trialEndsOn}` : `${priceId}|${currency}`;
 
 export interface CheckoutDeps {
     /** _shared/legalVersions.ts: the policy versions a consent records. */
@@ -494,6 +510,7 @@ export interface CheckoutDeps {
     createCustomer: (userId: string, email: string | null, mode: StripeMode) => Promise<string>;
     /** Layer 3: the customer's subscriptions as Stripe holds them right now. */
     stripeSubscriptionStatuses: (customerId: string, mode: StripeMode) => Promise<StripeSubscriptionsLookup>;
+    trialEligible: (userId: string, mode: StripeMode) => Promise<TrialEligibilityLookup>;
     /** Layer 4: the stored session, read back from Stripe. */
     fetchSession: (sessionId: string, mode: StripeMode) => Promise<SessionLookup>;
     /** The status of the subscription a paid session created. */
@@ -584,7 +601,9 @@ const openSessionUnderLock = async (
                 renewalInterval: purchase.terms.interval,
                 taxInclusive: purchase.terms.taxInclusive,
                 wording: purchase.consentText,
-                wordingVersion: deps.terms.CONSENT_WORDING_VERSION,
+                wordingVersion: purchase.trial
+                    ? deps.terms.TRIAL_CONSENT_WORDING_VERSION
+                    : deps.terms.CONSENT_WORDING_VERSION,
                 termsVersion: deps.legalVersions.terms,
                 refundPolicyVersion: deps.legalVersions.refunds,
                 declaredCountry: purchase.country,
@@ -624,6 +643,17 @@ const openSessionUnderLock = async (
     if (subscribed) {
         deps.log(`checkout: ${caller.userId} already holds a ${subscribed} subscription in Stripe (${mode})`);
         return unrecorded(deps.json(ALREADY_SUBSCRIBED, 409));
+    }
+
+    if (purchase.trial !== null) {
+        const eligibility = await deps.trialEligible(caller.userId, mode);
+        if (!eligibility.ok) {
+            return unrecorded(unavailable(deps, 'trial_eligibility_check_failed', eligibility.error));
+        }
+        if (!eligibility.eligible) {
+            deps.log(`checkout: ${caller.userId} is not eligible for a free trial (${mode})`);
+            return unrecorded(deps.json(TRIAL_UNAVAILABLE, 409));
+        }
     }
 
     // Layer 4. The session the last attempt opened is the one thing a
@@ -700,6 +730,7 @@ const openSessionUnderLock = async (
     const origin = deps.appOrigin(req);
     const paramsFor = (consentId: string, attemptId: string): CheckoutSessionParams => {
         const idempotencyKey = checkoutIdempotencyKey(caller.userId, mode, priceId, attemptId);
+        const trial = purchase.trial;
         return {
             mode: 'subscription',
             customer: customerId,
@@ -712,12 +743,24 @@ const openSessionUnderLock = async (
             automatic_tax: { enabled: true },
             billing_address_collection: 'required',
             customer_update: { address: 'auto', name: 'auto' },
-            custom_text: { submit: { message: deps.terms.checkoutSubmitMessage(purchase.terms) } },
+            custom_text: {
+                submit: {
+                    message: trial
+                        ? deps.terms.trialCheckoutSubmitMessage(purchase.terms, trial.endsOn)
+                        : deps.terms.checkoutSubmitMessage(purchase.terms),
+                },
+            },
             // Both are belt-and-braces for the webhook's user resolution:
             // either survives even if the billing_customers row is somehow
             // missing.
             client_reference_id: caller.userId,
-            subscription_data: { metadata: { user_id: caller.userId, consent_id: consentId } },
+            subscription_data: trial
+                ? {
+                      metadata: { user_id: caller.userId, consent_id: consentId },
+                      trial_period_days: deps.terms.TRIAL_DAYS,
+                  }
+                : { metadata: { user_id: caller.userId, consent_id: consentId } },
+            ...(trial ? { payment_method_collection: 'always' as const } : {}),
             // `checkout_key` is provenance only now: nothing reads it back
             // (the expire step no longer spares a session by it), but a
             // session in the Stripe dashboard saying which attempt opened it
@@ -938,7 +981,7 @@ const openSessionUnderLock = async (
 /** What the pricing dialog posts. */
 interface CheckoutRequestBody {
     priceId?: string;
-    consent?: { accepted?: boolean; country?: string; text?: string };
+    consent?: { accepted?: boolean; country?: string; text?: string; trial?: boolean; trialEndsOn?: string };
 }
 
 /**
@@ -1019,11 +1062,33 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
     }
     const currency = deps.terms.currencyForCountry(country);
     const terms = deps.terms.purchaseTermsFor(slot, currency);
-    const consentText = deps.terms.autoRenewalConsentText(terms);
+    let trial: { endsOn: string } | null = null;
+    let consentText: string;
+    if (body.consent.trial === true) {
+        const endsOn = body.consent.trialEndsOn;
+        if (
+            !deps.terms.isTrialSlot(slot) ||
+            typeof endsOn !== 'string' ||
+            !deps.terms.acceptedTrialEndDates(deps.now()).includes(endsOn)
+        ) {
+            return deps.json(CONSENT_OUTDATED, 409);
+        }
+        consentText = deps.terms.trialConsentText(terms, endsOn);
+        trial = { endsOn };
+    } else {
+        consentText = deps.terms.autoRenewalConsentText(terms);
+    }
     if (body.consent.text !== consentText) {
         return deps.json(CONSENT_OUTDATED, 409);
     }
-    const purchase: Purchase = { priceId, key: purchaseKey(priceId, currency), terms, consentText, country };
+    const purchase: Purchase = {
+        priceId,
+        key: purchaseKey(priceId, currency, trial?.endsOn),
+        terms,
+        consentText,
+        country,
+        trial,
+    };
 
     if (!deps.billingConfigured(mode)) {
         return deps.json({ error: 'Billing is not configured' }, 500);

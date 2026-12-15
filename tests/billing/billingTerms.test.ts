@@ -4,13 +4,17 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+    acceptedTrialEndDates,
     autoRenewalConsentText,
     cancellationConfirmationEmail,
     checkoutSubmitMessage,
+    CONSENT_WORDING_VERSION,
     currencyForCountry,
     EUR_COUNTRIES,
     formatMoney,
+    formatTrialDate,
     hasStatutoryWithdrawalRight,
+    isTrialSlot,
     MODEL_WITHDRAWAL_FORM,
     PLAN_PRICES,
     PLAN_SLOTS,
@@ -18,6 +22,12 @@ import {
     purchaseTermsFor,
     TAX_INCLUSIVE,
     TRADER,
+    TRIAL_CONSENT_WORDING_VERSION,
+    TRIAL_DAYS,
+    TRIAL_SLOTS,
+    trialCheckoutSubmitMessage,
+    trialConsentText,
+    trialRemindOn,
     withinRefundWindow,
 } from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_OPERATOR, LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
@@ -113,6 +123,95 @@ describe('the auto-renewal consent wording (CA BPC §17602 / NY GBL §527-a)', (
                 expect(checkoutSubmitMessage(purchaseTermsFor(slot, currency)).length).toBeLessThanOrEqual(1200);
             }
         }
+    });
+
+    it('keeps paid CONSENT_WORDING_VERSION and autoRenewalConsentText unchanged', () => {
+        expect(CONSENT_WORDING_VERSION).toBe('auto-renewal-v1');
+        expect(TRIAL_CONSENT_WORDING_VERSION).toBe('auto-renewal-trial-v1');
+        expect(usd).toBe(
+            'I agree that my Cleffy Teacher subscription renews automatically every month and that Cleffy LLC will ' +
+                'charge $19 (plus any applicable sales tax, shown before you pay) to my payment method every month ' +
+                'until I cancel. There is no minimum term. I can cancel at any time from my Account page or at ' +
+                'cleffy.io/cancel; cancelling stops the next renewal and I keep access until the end of the period I ' +
+                'have paid for.',
+        );
+        expect(eur).toBe(
+            'I agree that my Cleffy Academy subscription renews automatically every year and that Cleffy LLC will ' +
+                'charge €550 (VAT included) to my payment method every year until I cancel. There is no minimum ' +
+                'term. I can cancel at any time from my Account page or at cleffy.io/cancel; cancelling stops the ' +
+                'next renewal and I keep access until the end of the period I have paid for.',
+        );
+    });
+});
+
+describe('14-day Teacher trial terms', () => {
+    it('isTrialSlot is true only for teacherMonthly and teacherAnnual, false for the other 5 slots including foundingAnnual', () => {
+        expect(TRIAL_DAYS).toBe(14);
+        expect(TRIAL_SLOTS).toEqual(['teacherMonthly', 'teacherAnnual']);
+        expect(isTrialSlot('teacherMonthly')).toBe(true);
+        expect(isTrialSlot('teacherAnnual')).toBe(true);
+        expect(isTrialSlot('personalMonthly')).toBe(false);
+        expect(isTrialSlot('personalAnnual')).toBe(false);
+        expect(isTrialSlot('academyMonthly')).toBe(false);
+        expect(isTrialSlot('academyAnnual')).toBe(false);
+        expect(isTrialSlot('foundingAnnual')).toBe(false);
+        expect(PLAN_SLOTS.filter(isTrialSlot)).toEqual(['teacherMonthly', 'teacherAnnual']);
+    });
+
+    it('builds trial consent and Pay-button wording in USD, EUR and GBP', () => {
+        const endsOn = '2027-01-02';
+        expect(trialConsentText(purchaseTermsFor('teacherMonthly', 'usd'), endsOn)).toBe(
+            'I agree that my Teacher plan starts free today and renews at $19 a month + tax from Jan 2 until I cancel.',
+        );
+        expect(trialConsentText(purchaseTermsFor('teacherMonthly', 'eur'), endsOn)).toBe(
+            'I agree that my Teacher plan starts free today and renews at €21 a month (VAT included) from Jan 2 until I cancel.',
+        );
+        expect(trialConsentText(purchaseTermsFor('teacherAnnual', 'gbp'), endsOn)).toBe(
+            'I agree that my Teacher plan starts free today and renews at £180 a year (VAT included) from Jan 2 until I cancel.',
+        );
+
+        expect(trialCheckoutSubmitMessage(purchaseTermsFor('teacherMonthly', 'usd'), endsOn)).toBe(
+            'Free for 14 days, then $19 a month + tax from Jan 2 until you cancel at cleffy.io/cancel or from your ' +
+                'Account page. Full refund within 14 days of your first charge.',
+        );
+        expect(trialCheckoutSubmitMessage(purchaseTermsFor('teacherMonthly', 'eur'), endsOn)).toBe(
+            'Free for 14 days, then €21 a month (VAT included) from Jan 2 until you cancel at cleffy.io/cancel or ' +
+                'from your Account page. Full refund within 14 days of your first charge.',
+        );
+        expect(trialCheckoutSubmitMessage(purchaseTermsFor('teacherAnnual', 'gbp'), endsOn)).toBe(
+            'Free for 14 days, then £180 a year (VAT included) from Jan 2 until you cancel at cleffy.io/cancel or ' +
+                'from your Account page. Full refund within 14 days of your first charge.',
+        );
+
+        for (const slot of TRIAL_SLOTS) {
+            for (const currency of ['usd', 'eur', 'gbp'] as const) {
+                expect(trialCheckoutSubmitMessage(purchaseTermsFor(slot, currency), endsOn).length).toBeLessThanOrEqual(
+                    1200,
+                );
+            }
+        }
+    });
+
+    it('computes UTC-12..+14 trial end dates, Mon D format, and 3-day reminder across month/year end', () => {
+        expect(acceptedTrialEndDates(Date.parse('2026-12-18T10:00:00Z'))).toEqual([
+            '2026-12-31',
+            '2027-01-01',
+            '2027-01-02',
+        ]);
+        expect(acceptedTrialEndDates(Date.parse('2026-12-18T05:00:00Z'))).toEqual(['2026-12-31', '2027-01-01']);
+        expect(acceptedTrialEndDates(Date.parse('2026-12-18T15:00:00Z'))).toEqual(['2027-01-01', '2027-01-02']);
+
+        expect(formatTrialDate('2027-01-02')).toBe('Jan 2');
+        expect(formatTrialDate('2026-12-31')).toBe('Dec 31');
+
+        expect(trialRemindOn('2027-01-02')).toBe('2026-12-30');
+        expect(trialRemindOn('2027-03-01')).toBe('2027-02-26');
+        expect(trialRemindOn('2028-03-01')).toBe('2028-02-27');
+
+        expect(() => formatTrialDate('2027-02-30')).toThrow(RangeError);
+        expect(() => trialRemindOn('2027-02-30')).toThrow(RangeError);
+        expect(() => formatTrialDate('2027-1-2')).toThrow(RangeError);
+        expect(() => formatTrialDate('not-a-date')).toThrow(RangeError);
     });
 });
 

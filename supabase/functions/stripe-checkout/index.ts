@@ -288,6 +288,8 @@ Deno.serve((req) =>
                 return { ok: false, error };
             }
         },
+        // Fail-closed until #692 part 2 wires public.trial_eligible and Stripe trial history.
+        trialEligible: async () => ({ ok: true, eligible: false }),
         fetchSession: async (sessionId, mode) => {
             try {
                 return { ok: true, session: await readCheckoutSession(billing(mode).stripe, sessionId) };
