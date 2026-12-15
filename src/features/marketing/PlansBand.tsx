@@ -13,7 +13,9 @@ import { currencyForCountry } from '../../../supabase/functions/_shared/billingT
  * priceFor in the visitor's currency. Nothing here is typed in, so the page
  * cannot name a different price. The cards' feature lists stay in the dialog.
  */
-export const PlansBand = () => {
+export const PlansBand = ({ headingLevel = 2 }: { headingLevel?: 1 | 2 }) => {
+    const Heading = headingLevel === 1 ? 'h1' : 'h2';
+    const CardHeading = headingLevel === 1 ? 'h2' : 'h3';
     const { ref, inView } = useInViewOnce<HTMLElement>(0.15);
     const currency = currencyForCountry(initialBillingCountry());
     const cards = tierCards(features).flatMap((card) => {
@@ -30,12 +32,12 @@ export const PlansBand = () => {
                 inView ? ' is-revealed' : ''
             }`}
         >
-            <h2
+            <Heading
                 id="plans-title"
                 className="ink-rise font-display text-[34px] leading-[1.05] font-semibold tracking-[-0.02em] lg:text-[clamp(34px,3.6vw,48px)]"
             >
                 Free to start. <em>Students never pay.</em>
-            </h2>
+            </Heading>
             <ul className="mt-[26px] grid gap-3 sm:grid-cols-2 sm:gap-5 lg:mt-9 lg:grid-cols-4">
                 {cards.map((card, i) => {
                     const featured = card.tier === 'teacher';
@@ -51,7 +53,7 @@ export const PlansBand = () => {
                             style={{ '--i': i + 1 } as CSSProperties}
                         >
                             <div className="flex flex-wrap items-baseline justify-between gap-x-3 sm:block">
-                                <h3 className="text-[17px] font-semibold">{card.name}</h3>
+                                <CardHeading className="text-[17px] font-semibold">{card.name}</CardHeading>
                                 <p
                                     className={`text-[15px] tabular-nums sm:mt-3.5 sm:text-sm ${
                                         featured ? 'text-stone-300' : 'text-stone-600'

@@ -8,6 +8,7 @@ import {
     loadLandingPage,
     loadLoginPage,
     loadNotFoundPage,
+    loadPricingPage,
     loadRosterPage,
     loadSearchPage,
     loadShareLinkPage,
@@ -32,6 +33,7 @@ const ViewerPage = lazy(() => loadViewerPage().then((m) => ({ default: m.ViewerP
 // or the sign-in forms again — the hero demo and product showcase alone are
 // a good slice of the shell bundle that every session used to download.
 const LandingPage = lazy(() => loadLandingPage().then((m) => ({ default: m.LandingPage })));
+const PricingPage = lazy(() => loadPricingPage().then((m) => ({ default: m.PricingPage })));
 const NotFoundPage = lazy(() => loadNotFoundPage().then((m) => ({ default: m.NotFoundPage })));
 const LoginPage = lazy(() => loadLoginPage().then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('@/features/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
@@ -152,6 +154,14 @@ export const AppRoutes = () => {
                             <LandingPage />
                         </Suspense>
                     </RequireGuest>
+                }
+            />
+            <Route
+                path="/pricing"
+                element={
+                    <Suspense fallback={<PageFallback label="Loading plans…" />}>
+                        <PricingPage />
+                    </Suspense>
                 }
             />
             <Route

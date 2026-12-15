@@ -9,17 +9,17 @@ const SESSION = {
 };
 
 /** The session the mocked useSession returns: registered unless a test says otherwise. */
-const auth = vi.hoisted(() => ({ signedOut: false }));
+const auth = vi.hoisted(() => ({ signedOut: false, student: false, configured: true }));
 
 vi.mock('@/lib/supabase', () => ({
-    isSupabaseConfigured: () => true,
+    isSupabaseConfigured: () => auth.configured,
 }));
 
 vi.mock('@/features/auth/session', () => ({
     useSession: () => ({ session: auth.signedOut ? null : SESSION, loading: false, lastEvent: null }),
     isRegisteredSession: (session: { user?: { is_anonymous?: boolean } } | null) =>
         Boolean(session && !session.user?.is_anonymous),
-    userTypeOf: () => null,
+    userTypeOf: () => (auth.student ? 'student' : null),
     displayNameOf: () => 'Teacher',
 }));
 
@@ -97,6 +97,61 @@ describe('AppRoutes public pages', () => {
         );
         expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeInTheDocument();
         expect(screen.queryByText('library-shell')).not.toBeInTheDocument();
+    });
+});
+
+describe('AppRoutes /pricing', () => {
+    afterEach(() => {
+        cleanup();
+        auth.signedOut = false;
+        auth.student = false;
+        auth.configured = true;
+    });
+
+    const openPricing = async () => {
+        const path = '/pricing?utm_source=newsletter';
+        render(
+            <MemoryRouter initialEntries={[path]}>
+                <AppRoutes />
+                <LocationProbe />
+            </MemoryRouter>,
+        );
+        const heading = await screen.findByRole('heading', { level: 1 });
+        expect(heading).toHaveTextContent('Free to start. Students never pay.');
+        expect(screen.getAllByRole('listitem')).toHaveLength(4);
+        expect(screen.queryByText('Tacet.')).not.toBeInTheDocument();
+        expect(screen.queryByText('library-shell')).not.toBeInTheDocument();
+        expect(screen.getByTestId('location')).toHaveTextContent(path);
+    };
+
+    it('offers login and carries campaign tags to registration when signed out', async () => {
+        auth.signedOut = true;
+        await openPricing();
+        expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
+        expect(screen.getByRole('link', { name: 'Start free' })).toHaveAttribute(
+            'href',
+            '/register?utm_source=newsletter',
+        );
+    });
+
+    it.each([
+        ['teacher', 'Open library', '/library'],
+        ['student', 'Your assignments', '/assignments'],
+    ])('keeps a signed-in %s on the page with a link back to their work', async (role, label, href) => {
+        auth.student = role === 'student';
+        await openPricing();
+        expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', href);
+        expect(screen.queryByRole('link', { name: 'Start free' })).not.toBeInTheDocument();
+    });
+
+    it('shows the plans without account links in a local-only build', async () => {
+        auth.configured = false;
+        await openPricing();
+        expect(screen.getByRole('link', { name: 'Cleffy' })).toHaveAttribute('href', '/');
+        expect(screen.getByRole('link', { name: 'Plans' })).toHaveAttribute('href', '/pricing');
+        expect(
+            screen.queryByRole('link', { name: /Log in|Start free|Open library|Your assignments/ }),
+        ).not.toBeInTheDocument();
     });
 });
 

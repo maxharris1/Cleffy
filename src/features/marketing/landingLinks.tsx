@@ -61,3 +61,18 @@ export const StartFreeLink = ({ className }: { className: string }) => {
         </Link>
     );
 };
+
+const NAV_START_BUTTON =
+    'ink-button ink-button-line ink-button-nav inline-flex min-h-11 items-center whitespace-nowrap rounded-[10px] px-4 text-[15px] font-semibold text-paper sm:px-[18px]';
+
+export const SignedOutLinks = () => (
+    <>
+        <Link
+            to="/login"
+            className="inline-flex min-h-11 items-center whitespace-nowrap text-[15px] font-medium text-paper hover:underline"
+        >
+            Log in
+        </Link>
+        <StartFreeLink className={NAV_START_BUTTON} />
+    </>
+);
