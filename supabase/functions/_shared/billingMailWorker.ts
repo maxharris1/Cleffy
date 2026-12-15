@@ -113,12 +113,28 @@ const readTrialSubscription = async (
     }
 };
 
+const saveOutboxPayload = async (row: OutboxRow, payload: Record<string, unknown>): Promise<boolean> => {
+    const { data, error } = await admin()
+        .from('billing_mail_outbox')
+        .update({ payload })
+        .eq('id', row.id)
+        .eq('claim_token', row.claimToken)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle();
+    if (error) {
+        throw new Error(`could not save billing mail payload ${row.id}: ${error.message}`);
+    }
+    return data !== null;
+};
+
 const confirmationDeps = (): ConfirmationDeps => ({
     ...budgetedSendDeps(),
     emailOfUser,
     slotForPrice,
     storefrontOrigin,
     readTrialSubscription,
+    savePayload: saveOutboxPayload,
     terms: billingTerms,
     legalVersions: LEGAL_VERSIONS,
     log: (message) => console.log(message),

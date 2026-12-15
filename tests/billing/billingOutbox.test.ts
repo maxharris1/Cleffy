@@ -88,8 +88,17 @@ class FakeOutbox {
             row.claimToken = `claim-${++this.tokens}`;
             row.claimedUntil = this.clock + leaseMs;
             row.attempts += 1;
-            return { ...row, payload: row.payload };
+            return { ...row, payload: { ...row.payload } };
         });
+    };
+
+    savePayload = (claimed: OutboxRow, payload: Record<string, unknown>): boolean => {
+        const row = this.rows.find((candidate) => candidate.id === claimed.id);
+        if (!row || row.status !== 'pending' || row.claimToken !== claimed.claimToken) {
+            return false;
+        }
+        row.payload = { ...payload };
+        return true;
     };
 
     settle = (claimed: OutboxRow, delivery: Delivery, retryAfterMs: number): boolean => {
@@ -305,6 +314,7 @@ describe('the confirmations the outbox sends', () => {
                         : null,
             storefrontOrigin: () => 'https://cleffy.io',
             readTrialSubscription: async () => TRIAL_SUBSCRIPTION,
+            savePayload: async () => true,
             terms: billingTerms,
             legalVersions: LEGAL_VERSIONS,
             log: (message) => logs.push(message),
@@ -543,10 +553,15 @@ describe('a confirmation Resend accepted but whose answer was lost (Codex round 
      * Resend's idempotency rules, and the connection drops after Resend has
      * accepted the email.
      */
-    const run = () => {
+    const run = (overrides: Partial<ConfirmationDeps> = {}) => {
         const resend = new FakeResend();
         const counts = new Map<string, number>();
         const refunds: string[] = [];
+        const h = harness((row) =>
+            row.kind === 'cancellation_confirmation'
+                ? deliverCancellationConfirmation(confirmationDeps, row)
+                : deliverPurchaseConfirmation(confirmationDeps, row),
+        );
         const confirmationDeps: ConfirmationDeps = {
             checkRateLimit: async (key, limit) => {
                 const used = counts.get(key) ?? 0;
@@ -590,11 +605,12 @@ describe('a confirmation Resend accepted but whose answer was lost (Codex round 
                         : null,
             storefrontOrigin: () => 'https://cleffy.io',
             readTrialSubscription: async () => TRIAL_SUBSCRIPTION,
+            savePayload: async (row, payload) => h.outbox.savePayload(row, payload),
             terms: billingTerms,
             legalVersions: LEGAL_VERSIONS,
             log: () => undefined,
+            ...overrides,
         };
-        const h = harness((row) => deliverPurchaseConfirmation(confirmationDeps, row));
         return { ...h, resend, counts, refunds };
     };
 
@@ -669,23 +685,146 @@ describe('a confirmation Resend accepted but whose answer was lost (Codex round 
         expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(1);
         expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(1);
     });
+
+    it('reuses the persisted message on purchase and cancellation retries even when fallback values change', async () => {
+        let origin = 'https://a.cleffy.io';
+        const h = run({ storefrontOrigin: () => origin });
+        const purchase = h.outbox.add('purchase_confirmation', { ...PURCHASE, termsVersion: null });
+        const cancel = h.outbox.add('cancellation_confirmation', {
+            userId: 'teacher-1',
+            subscriptionId: 'sub_1',
+            priceId: 'price_academy_annual',
+            endsAt: '2027-01-15T08:00:00.000Z',
+            cancelledAt: '2026-10-21T08:00:00.000Z',
+        });
+
+        h.resend.dropNextAnswer = true;
+        await drainBillingMail(h.deps);
+        expect(purchase.status).toBe('pending');
+        expect(cancel.status).toBe('sent');
+
+        origin = 'https://b.cleffy.io';
+        h.outbox.clock = purchase.dueAt;
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(purchase.status).toBe('sent');
+        expect(h.resend.delivered).toHaveLength(2);
+
+        const cancelOnly = run({ storefrontOrigin: () => origin });
+        const cancelRetry = cancelOnly.outbox.add('cancellation_confirmation', {
+            userId: 'teacher-1',
+            subscriptionId: 'sub_2',
+            priceId: 'price_academy_annual',
+            endsAt: '2027-01-15T08:00:00.000Z',
+            cancelledAt: '2026-10-21T08:00:00.000Z',
+        });
+        cancelOnly.resend.dropNextAnswer = true;
+        await drainBillingMail(cancelOnly.deps);
+        expect(cancelRetry.status).toBe('pending');
+
+        origin = 'https://c.cleffy.io';
+        cancelOnly.outbox.clock = cancelRetry.dueAt;
+        expect(await drainBillingMail(cancelOnly.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(cancelRetry.status).toBe('sent');
+        expect(cancelOnly.resend.delivered).toHaveLength(1);
+    });
 });
 
 describe('cardLast4Of', () => {
-    it('prefers subscription.default_payment_method over customer.invoice_settings', () => {
+    it('prefers subscription.default_payment_method over subscription.default_source and customer defaults', () => {
         expect(
             cardLast4Of({
-                default_payment_method: { card: { last4: '4242' } },
-                customer: { invoice_settings: { default_payment_method: { card: { last4: '1111' } } } },
+                default_payment_method: { type: 'card', card: { last4: '4242' } },
+                default_source: { object: 'card', last4: '3333' },
+                customer: {
+                    invoice_settings: { default_payment_method: { type: 'card', card: { last4: '1111' } } },
+                    default_source: { object: 'card', last4: '2222' },
+                },
             }),
         ).toBe('4242');
     });
 
-    it('falls back to customer.invoice_settings when subscription payment method is unexpanded, null, or non-card', () => {
-        const customer = { invoice_settings: { default_payment_method: { card: { last4: ' 1111 ' } } } };
-        expect(cardLast4Of({ default_payment_method: null, customer })).toBe('1111');
-        expect(cardLast4Of({ default_payment_method: 'pm_unexpanded', customer })).toBe('1111');
-        expect(cardLast4Of({ default_payment_method: { card: null }, customer })).toBe('1111');
+    it('falls back to subscription.default_source or customer defaults only when higher-priority fields are absent', () => {
+        const customer = {
+            invoice_settings: { default_payment_method: { type: 'card', card: { last4: ' 1111 ' } } },
+            default_source: { object: 'card', last4: '2222' },
+        };
+        expect(
+            cardLast4Of({ default_payment_method: null, default_source: { object: 'card', last4: '3333' }, customer }),
+        ).toBe('3333');
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: { object: 'source', type: 'card', card: { last4: '4444' } },
+                customer,
+            }),
+        ).toBe('4444');
+        expect(cardLast4Of({ default_payment_method: null, default_source: null, customer })).toBe('1111');
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: null,
+                customer: {
+                    invoice_settings: { default_payment_method: null },
+                    default_source: { object: 'card', last4: '2222' },
+                },
+            }),
+        ).toBe('2222');
+    });
+
+    it('never falls back past a selected payment method or source without known card digits', () => {
+        const customerWithCard = {
+            invoice_settings: { default_payment_method: { type: 'card', card: { last4: '1111' } } },
+            default_source: { object: 'card', last4: '2222' },
+        };
+        expect(
+            cardLast4Of({
+                default_payment_method: { type: 'sepa_debit', card: null },
+                default_source: { object: 'card', last4: '3333' },
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: { type: 'sepa_debit', card: { last4: '1234' } },
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(cardLast4Of({ default_payment_method: 'pm_unexpanded', customer: customerWithCard })).toBeNull();
+        expect(cardLast4Of({ default_payment_method: { card: null }, customer: customerWithCard })).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: 'src_unexpanded',
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: { object: 'bank_account', last4: '6789' },
+                customer: customerWithCard,
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: null,
+                customer: {
+                    invoice_settings: { default_payment_method: { type: 'sepa_debit' } },
+                    default_source: { object: 'card', last4: '2222' },
+                },
+            }),
+        ).toBeNull();
+        expect(
+            cardLast4Of({
+                default_payment_method: null,
+                default_source: null,
+                customer: {
+                    invoice_settings: { default_payment_method: 'pm_unexpanded' },
+                    default_source: { object: 'card', last4: '2222' },
+                },
+            }),
+        ).toBeNull();
     });
 
     it('ignores unexpanded customers, deleted customers, non-card methods, and invalid last4 values', () => {
@@ -715,6 +854,7 @@ describe('trial-started mail delivery', () => {
         const counts = new Map<string, number>();
         const logs: string[] = [];
         const readTrialSubscription = vi.fn<ConfirmationDeps['readTrialSubscription']>(async () => TRIAL_SUBSCRIPTION);
+        const h = harness((row) => deliverTrialStarted(confirmationDeps, row));
         const confirmationDeps: ConfirmationDeps = {
             checkRateLimit: async (key, limit) => {
                 const used = counts.get(key) ?? 0;
@@ -754,12 +894,12 @@ describe('trial-started mail delivery', () => {
                       : null,
             storefrontOrigin: () => 'https://cleffy.io',
             readTrialSubscription,
+            savePayload: async (row, payload) => h.outbox.savePayload(row, payload),
             terms: billingTerms,
             legalVersions: LEGAL_VERSIONS,
             log: (message) => logs.push(message),
             ...overrides,
         };
-        const h = harness((row) => deliverTrialStarted(confirmationDeps, row));
         return { ...h, resend, counts, confirmationLogs: logs, readTrialSubscription, confirmationDeps };
     };
 
@@ -814,6 +954,66 @@ describe('trial-started mail delivery', () => {
             `billing-outbox-${row.id}`,
             `billing-outbox-${row.id}`,
         ]);
+    });
+
+    it('reuses the persisted trial-started message across retries even when Stripe payment details change', async () => {
+        for (const [firstCard, secondCard, expectedPhrase] of [
+            ['4242', '9000', 'to your card ending 4242'],
+            [null, '9000', 'will charge $19 + tax a month, and then'],
+        ] as const) {
+            const h = trialRun();
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: firstCard });
+            const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+            h.resend.dropNextAnswer = true;
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+            expect(h.resend.delivered).toHaveLength(1);
+            expect(row.status).toBe('pending');
+
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: secondCard });
+            h.outbox.clock = row.dueAt;
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+            expect(row.status).toBe('sent');
+            expect(h.readTrialSubscription).toHaveBeenCalledTimes(1);
+            expect(h.resend.delivered).toHaveLength(1);
+            expect(h.resend.requests[0]?.body).toBe(h.resend.requests[1]?.body);
+            const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+            expect(sent.text).toContain(expectedPhrase);
+            expect(sent.text).not.toContain('9000');
+        }
+    });
+
+    it('omits the card phrase when the subscription uses a non-card default even if customer has a default card', async () => {
+        const cardLast4 = cardLast4Of({
+            default_payment_method: { type: 'sepa_debit' },
+            customer: { invoice_settings: { default_payment_method: { type: 'card', card: { last4: '1111' } } } },
+        });
+        const h = trialRun({
+            readTrialSubscription: async () => ({ ...TRIAL_SUBSCRIPTION, cardLast4 }),
+        });
+        h.outbox.add('trial_started', {
+            ...TRIAL_STARTED,
+            currency: 'eur',
+            billingCountry: 'DE',
+            recurringAmountMinor: 2100,
+        });
+
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sent.text).toContain('will charge €21 (VAT included) a month, and then');
+        expect(sent.text).not.toContain('card ending');
+        expect(sent.text).not.toContain('1111');
+    });
+
+    it('does not send or spend budget if the lease is lost while persisting the rendered message', async () => {
+        const h = trialRun({ savePayload: async () => false });
+        const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(row.status).toBe('pending');
+        expect(row.lastError).toBe('lease lost before send');
+        expect(h.counts.size).toBe(0);
+        expect(h.resend.requests).toEqual([]);
     });
 
     it('still sends without the card phrase when the subscription is missing or subscriptionId is empty', async () => {
@@ -909,6 +1109,9 @@ describe('the outbox wiring', () => {
         expect(worker).toContain('trialPeriodOf(');
         expect(worker).toContain('cardLast4Of(');
         expect(worker).toContain("'resource_missing'");
+        expect(worker).toContain('savePayload: saveOutboxPayload');
+        expect(worker).toContain(".from('billing_mail_outbox')");
+        expect(worker).toContain(".eq('claim_token', row.claimToken)");
         const mail = read('supabase/functions/_shared/billingMail.ts');
         expect(mail).toContain('sendViaResend({');
         expect(mail).toContain('idempotencyKey: options.idempotencyKey');
