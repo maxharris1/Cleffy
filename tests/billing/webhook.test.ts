@@ -8,6 +8,7 @@ import {
     type DeletedAccountStripe,
     stopDeletedAccountSubscription,
 } from '../../supabase/functions/_shared/deletedAccountBilling';
+import { resolveEntitlements, TIER_LIMITS, UNLIMITED } from '../../supabase/functions/_shared/entitlements';
 import {
     DISTRICT_PLAN_METADATA,
     duplicateUndoStateOf,
@@ -364,6 +365,19 @@ class FakeStore implements WebhookStore {
     };
     log = (message: string) => {
         this.logs.push(message);
+    };
+    trials = new Map<string, { subscriptionId: string; trialStart: string; trialEnd: string }>();
+    trialRecordFails = false;
+    recordTrialUse = async (userId: string, subscriptionId: string, trialStart: string, trialEnd: string) => {
+        if (this.trialRecordFails) {
+            throw new Error('could not record trial use: connection reset');
+        }
+        if (this.deletedUsers.has(userId)) {
+            return;
+        }
+        if (!this.trials.has(userId)) {
+            this.trials.set(userId, { subscriptionId, trialStart, trialEnd });
+        }
     };
 }
 
@@ -2837,5 +2851,351 @@ describe('charge.refunded', () => {
         expect(ledger.slice(0, ledger.indexOf('},'))).toMatch(
             /from\('duplicate_refunds'\)[\s\S]*\.eq\('stripe_subscription_id', subscriptionId\)[\s\S]*\.eq\('mode', mode\)/,
         );
+    });
+});
+
+describe('14-day Teacher trial', () => {
+    const TRIAL_START = 1_790_000_000;
+    const TRIAL_END = TRIAL_START + 14 * 24 * 60 * 60;
+    const TRIAL_START_ISO = new Date(TRIAL_START * 1000).toISOString();
+    const TRIAL_END_ISO = new Date(TRIAL_END * 1000).toISOString();
+    const DURING_TRIAL_MS = (TRIAL_START + 24 * 60 * 60) * 1000;
+
+    const trialSub = (overrides: Partial<StripeSubscriptionLike> = {}): StripeSubscriptionLike => ({
+        id: 'sub_trial_1',
+        status: 'trialing',
+        customer: 'cus_trial_1',
+        collection_method: 'charge_automatically',
+        current_period_end: TRIAL_END,
+        trial_start: TRIAL_START,
+        trial_end: TRIAL_END,
+        items: { data: [{ price: { id: 'price_teacher_monthly' } }] },
+        metadata: { user_id: 'teacher-1' },
+        ...overrides,
+    });
+
+    const resolveFromStore = (store: FakeStore, userId: string, nowMs: number) =>
+        resolveEntitlements(
+            {
+                userId,
+                subscriptions: [...store.subscriptions.values()].map((row) => ({
+                    user_id: row.user_id,
+                    tier: row.tier,
+                    status: row.status,
+                    current_period_end: row.current_period_end,
+                    cancel_at_period_end: row.cancel_at_period_end,
+                    collection_method: row.collection_method,
+                })),
+                studioOwnerIds: [],
+                ownerSubscriptions: [],
+            },
+            nowMs,
+        );
+
+    let store: FakeStore;
+
+    beforeEach(() => {
+        store = new FakeStore();
+    });
+
+    it('records trial use and writes tier teacher when a trialing Teacher subscription lands (resolving to Teacher limits)', async () => {
+        const sub = trialSub();
+        store.remote.set(sub.id, sub);
+
+        const checkoutResult = await handleStripeEvent(
+            {
+                id: 'evt_trial_checkout',
+                type: 'checkout.session.completed',
+                created: EVENT_CREATED,
+                data: {
+                    object: {
+                        id: 'cs_trial_1',
+                        customer: 'cus_trial_1',
+                        subscription: sub.id,
+                        client_reference_id: 'teacher-1',
+                        metadata: { user_id: 'teacher-1', consent_id: 'consent-trial-1' },
+                        amount_total: 0,
+                        currency: 'usd',
+                    },
+                },
+            },
+            store,
+            PRICE_TIERS,
+        );
+        expect(checkoutResult.status).toBe(200);
+
+        const createdResult = await deliver(
+            store,
+            subscriptionEvent('evt_trial_created', 'customer.subscription.created', sub, EVENT_CREATED + 1),
+        );
+        expect(createdResult.status).toBe(200);
+
+        const row = store.subscriptions.get(sub.id);
+        expect(row).toMatchObject({
+            stripe_subscription_id: sub.id,
+            user_id: 'teacher-1',
+            tier: 'teacher',
+            status: 'trialing',
+            price_id: 'price_teacher_monthly',
+            current_period_end: TRIAL_END_ISO,
+        });
+        expect(store.trials.size).toBe(1);
+        expect(store.trials.get('teacher-1')).toEqual({
+            subscriptionId: sub.id,
+            trialStart: TRIAL_START_ISO,
+            trialEnd: TRIAL_END_ISO,
+        });
+        expect(store.restored).toEqual(['teacher-1', 'teacher-1']);
+
+        const entitlements = resolveFromStore(store, 'teacher-1', DURING_TRIAL_MS);
+        expect(entitlements.tier).toBe('teacher');
+        expect(entitlements.status).toBe('trialing');
+        expect(entitlements.source).toBe('subscription');
+        expect(entitlements.limits).toEqual(TIER_LIMITS.teacher);
+        expect(entitlements.limits.students).toBe(UNLIMITED);
+    });
+
+    it('records trial use once even when live read-back is already canceled or on customer.subscription.deleted, and stays idempotent on repeat events', async () => {
+        const canceledReadBack = trialSub({ status: 'canceled', ended_at: TRIAL_START + 3600 });
+        store.remote.set(canceledReadBack.id, canceledReadBack);
+
+        const createdResult = await handleStripeEvent(
+            subscriptionEvent(
+                'evt_trial_created_canceled',
+                'customer.subscription.created',
+                trialSub({ status: 'trialing' }),
+                EVENT_CREATED,
+            ),
+            store,
+            PRICE_TIERS,
+        );
+        expect(createdResult.status).toBe(200);
+        expect(store.trials.get('teacher-1')).toEqual({
+            subscriptionId: canceledReadBack.id,
+            trialStart: TRIAL_START_ISO,
+            trialEnd: TRIAL_END_ISO,
+        });
+
+        const secondSub = trialSub({
+            id: 'sub_trial_2',
+            trial_start: TRIAL_START + 100,
+            trial_end: TRIAL_END + 100,
+        });
+        store.remote.set(secondSub.id, secondSub);
+        const repeatResult = await handleStripeEvent(
+            subscriptionEvent('evt_trial_repeat', 'customer.subscription.updated', secondSub, EVENT_CREATED + 10),
+            store,
+            PRICE_TIERS,
+        );
+        expect(repeatResult.status).toBe(200);
+        expect(store.trials.size).toBe(1);
+        expect(store.trials.get('teacher-1')?.subscriptionId).toBe(canceledReadBack.id);
+
+        const deletedSub = trialSub({
+            id: 'sub_trial_deleted',
+            metadata: { user_id: 'teacher-2' },
+            customer: 'cus_trial_2',
+            trial_end: null,
+        });
+        const deletedResult = await handleStripeEvent(
+            subscriptionEvent('evt_trial_deleted_first', 'customer.subscription.deleted', deletedSub, EVENT_CREATED),
+            store,
+            PRICE_TIERS,
+        );
+        expect(deletedResult.status).toBe(200);
+        expect(store.trials.get('teacher-2')).toEqual({
+            subscriptionId: deletedSub.id,
+            trialStart: TRIAL_START_ISO,
+            trialEnd: TRIAL_END_ISO,
+        });
+    });
+
+    it('does not record trial use for non-trial or incomplete / incomplete_expired subscriptions', async () => {
+        const paidResult = await deliver(
+            store,
+            subscriptionEvent('evt_no_trial', 'customer.subscription.created', {
+                id: 'sub_paid',
+                status: 'active',
+                metadata: { user_id: 'teacher-paid' },
+            }),
+        );
+        expect(paidResult.status).toBe(200);
+        expect(store.trials.size).toBe(0);
+
+        for (const status of ['incomplete', 'incomplete_expired'] as const) {
+            const sub = trialSub({
+                id: `sub_${status}`,
+                status,
+                metadata: { user_id: `teacher-${status}` },
+            });
+            const result = await deliver(
+                store,
+                subscriptionEvent(`evt_${status}`, 'customer.subscription.created', sub),
+            );
+            expect(result.status).toBe(200);
+        }
+        expect(store.trials.size).toBe(0);
+    });
+
+    it.each(['price_teacher_monthly', 'price_teacher_annual'] as const)(
+        'failed first charge after a Teacher trial (%s: invoice.payment_failed -> past_due) writes tier free, does not archive, drops entitlements to Free limits, and keeps the trial ledger row',
+        async (priceId) => {
+            const sub = trialSub({ items: { data: [{ price: { id: priceId } }] } });
+            await deliver(store, subscriptionEvent('evt_trial_start', 'customer.subscription.created', sub));
+            expect(store.subscriptions.get(sub.id)?.tier).toBe('teacher');
+            expect(store.trials.get('teacher-1')?.subscriptionId).toBe(sub.id);
+
+            const nextPeriodEnd = TRIAL_END + 30 * 24 * 60 * 60;
+            store.remote.set(sub.id, {
+                ...sub,
+                status: 'past_due',
+                current_period_end: nextPeriodEnd,
+            });
+            const failed = await handleStripeEvent(
+                {
+                    id: 'evt_first_charge_failed',
+                    type: 'invoice.payment_failed',
+                    created: EVENT_CREATED + 10,
+                    data: { object: { customer: 'cus_trial_1', subscription: sub.id } },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(failed.status).toBe(200);
+
+            expect(store.subscriptions.get(sub.id)).toMatchObject({
+                tier: 'free',
+                status: 'past_due',
+                price_id: priceId,
+            });
+            expect(store.archived).toEqual([]);
+            expect(store.trials.get('teacher-1')).toEqual({
+                subscriptionId: sub.id,
+                trialStart: TRIAL_START_ISO,
+                trialEnd: TRIAL_END_ISO,
+            });
+
+            const duringPastDue = resolveFromStore(store, 'teacher-1', (TRIAL_END + 60) * 1000);
+            expect(duringPastDue.tier).toBe('free');
+            expect(duringPastDue.source).toBe('none');
+            expect(duringPastDue.limits).toEqual(TIER_LIMITS.free);
+
+            store.remote.set(sub.id, {
+                ...sub,
+                status: 'active',
+                current_period_end: nextPeriodEnd,
+            });
+            const paid = await handleStripeEvent(
+                {
+                    id: 'evt_retry_paid',
+                    type: 'invoice.paid',
+                    created: EVENT_CREATED + 20,
+                    data: { object: { customer: 'cus_trial_1', subscription: sub.id } },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(paid.status).toBe(200);
+            expect(store.subscriptions.get(sub.id)).toMatchObject({ tier: 'teacher', status: 'active' });
+            expect(resolveFromStore(store, 'teacher-1', (TRIAL_END + 120) * 1000).limits).toEqual(TIER_LIMITS.teacher);
+            expect(store.restored).toEqual(['teacher-1', 'teacher-1']);
+
+            store.remote.set(sub.id, {
+                ...sub,
+                status: 'unpaid',
+                current_period_end: nextPeriodEnd,
+            });
+            const unpaid = await handleStripeEvent(
+                {
+                    id: 'evt_unpaid',
+                    type: 'customer.subscription.updated',
+                    created: EVENT_CREATED + 30,
+                    data: { object: { ...sub, status: 'unpaid', current_period_end: nextPeriodEnd } },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(unpaid.status).toBe(200);
+            expect(store.subscriptions.get(sub.id)).toMatchObject({ tier: 'free', status: 'unpaid' });
+            expect(store.archived).toEqual(['teacher-1']);
+            expect(store.trials.get('teacher-1')?.subscriptionId).toBe(sub.id);
+        },
+    );
+
+    it('retries on recordTrialUse failure (500 trial_not_recorded, releases claim and lock), refuses 503 on pending deletion without recording, and acknowledges 200 for a deleted account', async () => {
+        const sub = trialSub();
+        store.remote.set(sub.id, sub);
+        store.trialRecordFails = true;
+
+        const event = subscriptionEvent('evt_trial_fail', 'customer.subscription.created', sub);
+        const failed = await handleStripeEvent(event, store, PRICE_TIERS);
+        expect(failed).toEqual({ status: 500, body: { error: 'trial_not_recorded', retry: true } });
+        expect(store.events.has(event.id)).toBe(false);
+        expect(store.released).toContain(event.id);
+        expect(store.locks.size).toBe(0);
+        expect(store.trials.size).toBe(0);
+        expect(
+            store.logs.some(
+                (line) =>
+                    line.includes('ALERT') &&
+                    line.includes(event.type) &&
+                    line.includes(event.id) &&
+                    line.includes(sub.id),
+            ),
+        ).toBe(true);
+
+        store.trialRecordFails = false;
+        const retried = await handleStripeEvent(event, store, PRICE_TIERS);
+        expect(retried.status).toBe(200);
+        expect(store.events.get(event.id)?.status).toBe('done');
+        expect(store.trials.get('teacher-1')?.subscriptionId).toBe(sub.id);
+
+        const racingStore = new FakeStore();
+        const racingSub = trialSub({ id: 'sub_trial_race', metadata: { user_id: 'teacher-race' } });
+        racingStore.remote.set(racingSub.id, racingSub);
+        const origUpsert = racingStore.upsertSubscription;
+        racingStore.upsertSubscription = async (row, holder) => {
+            const outcome = await origUpsert(row, holder);
+            racingStore.deletion.set('teacher-race', 'pending');
+            return outcome;
+        };
+        const raceEvent = subscriptionEvent('evt_trial_race', 'customer.subscription.created', racingSub);
+        const refused = await handleStripeEvent(raceEvent, racingStore, PRICE_TIERS);
+        expect(refused).toEqual({ status: 503, body: { error: 'account_deletion_pending', retry: true } });
+        expect(racingStore.events.has(raceEvent.id)).toBe(false);
+        expect(racingStore.released).toContain(raceEvent.id);
+        expect(racingStore.locks.size).toBe(0);
+        expect(racingStore.trials.size).toBe(0);
+
+        const deletedStore = new FakeStore();
+        const deletedSub = trialSub({ id: 'sub_trial_gone', metadata: { user_id: 'teacher-gone' } });
+        deletedStore.remote.set(deletedSub.id, deletedSub);
+        deletedStore.deletedUsers.add('teacher-gone');
+        const deletedResult = await handleStripeEvent(
+            subscriptionEvent('evt_trial_gone', 'customer.subscription.created', deletedSub),
+            deletedStore,
+            PRICE_TIERS,
+        );
+        expect(deletedResult.status).toBe(200);
+        expect(deletedStore.stripeCancelledForDeletedAccount).toEqual([deletedSub.id]);
+        expect(deletedStore.subscriptions.size).toBe(0);
+        expect(deletedStore.trials.size).toBe(0);
+    });
+
+    it('stripe-webhook/index.ts wires recordTrialUse to billing_trials with verified mode, ignoreDuplicates, and FOREIGN_KEY_VIOLATION handling', () => {
+        const source = readFileSync(resolve(process.cwd(), 'supabase/functions/stripe-webhook/index.ts'), 'utf8');
+        const start = source.indexOf('recordTrialUse:');
+        expect(start).toBeGreaterThan(-1);
+        const block = source.slice(start, start + 900);
+        expect(block).toContain(".from('billing_trials')");
+        expect(block).toContain('.upsert(');
+        expect(block).toContain('user_id: userId');
+        expect(block).toMatch(/\bmode\b/);
+        expect(block).toContain('stripe_subscription_id: subscriptionId');
+        expect(block).toContain('trial_start: trialStartIso');
+        expect(block).toContain('trial_end: trialEndIso');
+        expect(block).toContain("onConflict: 'user_id,mode'");
+        expect(block).toContain('ignoreDuplicates: true');
+        expect(block).toContain('error.code === FOREIGN_KEY_VIOLATION');
     });
 });

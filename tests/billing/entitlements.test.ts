@@ -136,6 +136,51 @@ describe('entitlement resolution', () => {
             expect(resolve('teacher', [sub({ user_id: 'teacher', status: 'trialing' })]).tier).toBe('teacher');
         });
 
+        it('grants full Teacher limits (including unlimited students) while trialing, and drops a card Teacher subscription to Free limits on past_due even before current_period_end', async () => {
+            const trialing = resolve('teacher', [
+                sub({
+                    user_id: 'teacher',
+                    tier: 'teacher',
+                    status: 'trialing',
+                    collection_method: 'charge_automatically',
+                }),
+            ]);
+            expect(trialing.tier).toBe('teacher');
+            expect(trialing.status).toBe('trialing');
+            expect(trialing.source).toBe('subscription');
+            expect(trialing.limits).toEqual(TIER_LIMITS.teacher);
+            expect(trialing.limits.students).toBe(UNLIMITED);
+
+            const billing = new FakeBilling({ now: new Date(NOW) });
+            billing.subscribe('teacher', 'teacher', {
+                status: 'trialing',
+                collection_method: 'charge_automatically',
+                current_period_end: '2026-09-11T12:00:00Z',
+            });
+            await expect(billing.provisionStudent('teacher')).resolves.toMatchObject({ archived: false });
+
+            const pastDue = resolve('teacher', [
+                sub({
+                    user_id: 'teacher',
+                    tier: 'teacher',
+                    status: 'past_due',
+                    collection_method: 'charge_automatically',
+                    past_due_since: '2026-08-11T11:00:00Z',
+                    current_period_end: '2026-09-11T12:00:00Z',
+                }),
+            ]);
+            expect(pastDue.tier).toBe('free');
+            expect(pastDue.source).toBe('none');
+            expect(pastDue.limits).toEqual(TIER_LIMITS.free);
+            expect(pastDue.limits.students).toBe(0);
+
+            billing.lapse('teacher', 'past_due');
+            await expect(billing.provisionStudent('teacher')).rejects.toMatchObject({
+                status: 402,
+                body: { code: 'limit_reached', metric: 'students', limit: 0, tier: 'free' },
+            });
+        });
+
         it('honours a subscription with no period end', () => {
             expect(resolve('teacher', [sub({ user_id: 'teacher', current_period_end: null })]).tier).toBe('teacher');
         });
