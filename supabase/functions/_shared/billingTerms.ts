@@ -339,6 +339,7 @@ export const checkoutSubmitMessage = (terms: PurchaseTerms): string =>
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 
 const parseIsoDateUtc = (iso: string): number => {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
@@ -385,14 +386,20 @@ export const formatTrialDate = (iso: string): string => {
     return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
 };
 
-const trialTaxPhrase = (terms: PurchaseTerms): string => (terms.taxInclusive ? '(VAT included)' : '+ tax');
+export const formatTrialWeekdayDate = (epochMs: number): string => {
+    const iso = formatIsoDateUtc(epochMs);
+    const day = new Date(epochMs).getUTCDay();
+    return `${WEEKDAYS[day]}, ${formatTrialDate(iso)}`;
+};
+
+const trialTaxPhrase = (currency: Currency): string => (TAX_INCLUSIVE[currency] ? '(VAT included)' : '+ tax');
 
 export const trialConsentText = (terms: PurchaseTerms, endsOn: string): string =>
     `I agree that my ${terms.planName} plan starts free today and renews at ${terms.price} a ${terms.interval} ` +
-    `${trialTaxPhrase(terms)} from ${formatTrialDate(endsOn)} until I cancel.`;
+    `${trialTaxPhrase(terms.currency)} from ${formatTrialDate(endsOn)} until I cancel.`;
 
 export const trialCheckoutSubmitMessage = (terms: PurchaseTerms, endsOn: string): string =>
-    `Free for ${TRIAL_DAYS} days, then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)} from ` +
+    `Free for ${TRIAL_DAYS} days, then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms.currency)} from ` +
     `${formatTrialDate(endsOn)} until you cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your ` +
     `Account page. Full refund within ${REFUND_WINDOW_DAYS} days of your first charge.`;
 
@@ -400,7 +407,7 @@ export const trialPreCheckoutFacts = (terms: PurchaseTerms, endsOn: string): str
     const end = formatTrialDate(endsOn);
     return [
         `Free for ${TRIAL_DAYS} days, today until ${end}.`,
-        `Then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}, charged on ${end} and every ${terms.interval} after until you cancel.`,
+        `Then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms.currency)}, charged on ${end} and every ${terms.interval} after until you cancel.`,
         `We email you on ${formatTrialDate(trialRemindOn(endsOn))}, 3 days before the first charge.`,
         `Cancel any time before ${end} from your Account page or ${TRADER.website}${BILLING_PATHS.cancel}, and you pay nothing.`,
         `Full refund if you ask within ${REFUND_WINDOW_DAYS} days of your first charge.`,
@@ -531,6 +538,40 @@ export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEma
     ];
     return {
         subject: `Your Cleffy ${input.planName} subscription`,
+        text: paragraphs.join('\n\n'),
+        html: htmlFrom(paragraphs),
+    };
+};
+
+export interface TrialReminderEmailInput {
+    firstName: string | null;
+    trialEndMs: number;
+    interval: RenewalInterval;
+    currency: Currency;
+    amountMinor: number;
+    cardLast4: string | null;
+}
+
+export const trialReminderEmail = (input: TrialReminderEmailInput): BillingEmail => {
+    const shortDate = formatTrialDate(formatIsoDateUtc(input.trialEndMs));
+    const weekday = formatTrialWeekdayDate(input.trialEndMs);
+    const firstName = input.firstName?.trim() ?? '';
+    const last4 = input.cardLast4?.trim() ?? '';
+    const cardPhrase = /^\d{4}$/.test(last4) ? ` to your card ending ${last4}` : '';
+    const price = formatMoney(input.amountMinor, input.currency);
+    const tax = trialTaxPhrase(input.currency);
+    const paragraphs = [
+        firstName ? `Hi ${firstName},` : 'Hi,',
+        `Your free Teacher trial ends on ${weekday}. On that day we'll charge ${price} ${tax}${cardPhrase}, ` +
+            `then the same each ${input.interval} until you cancel.`,
+        "If you'd like to keep your roster, there's nothing to do.",
+        `If not, cancel before ${shortDate} at ${TRADER.website}${BILLING_PATHS.cancel} or from your Account page ` +
+            "and you won't be charged. Your scores stay in your library either way.",
+        'Questions? Just reply to this email.',
+        'Cleffy',
+    ];
+    return {
+        subject: `Your Cleffy trial ends on ${shortDate}`,
         text: paragraphs.join('\n\n'),
         html: htmlFrom(paragraphs),
     };

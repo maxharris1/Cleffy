@@ -13,6 +13,7 @@ import {
     EUR_COUNTRIES,
     formatMoney,
     formatTrialDate,
+    formatTrialWeekdayDate,
     hasStatutoryWithdrawalRight,
     isTrialSlot,
     MODEL_WITHDRAWAL_FORM,
@@ -29,6 +30,7 @@ import {
     trialConsentText,
     trialEndsOnFor,
     trialPreCheckoutFacts,
+    trialReminderEmail,
     trialRemindOn,
     withinRefundWindow,
 } from '../../supabase/functions/_shared/billingTerms';
@@ -276,6 +278,133 @@ describe('14-day Teacher trial terms', () => {
             const now = new Date(iso);
             expect(acceptedTrialEndDates(now.getTime())).toContain(trialEndsOnFor(now));
         }
+    });
+});
+
+describe('the trial reminder email', () => {
+    const jan2 = Date.UTC(2027, 0, 2, 15);
+
+    it('renders the exact mockup subject and six-paragraph body for monthly USD', () => {
+        const email = trialReminderEmail({
+            firstName: 'Ana',
+            trialEndMs: jan2,
+            interval: 'month',
+            currency: 'usd',
+            amountMinor: PLAN_PRICES.teacherMonthly.usd,
+            cardLast4: '4242',
+        });
+
+        expect(email.subject).toBe('Your Cleffy trial ends on Jan 2');
+        expect(email.text).toBe(
+            [
+                'Hi Ana,',
+                "Your free Teacher trial ends on Saturday, Jan 2. On that day we'll charge $19 + tax to your card ending 4242, then the same each month until you cancel.",
+                "If you'd like to keep your roster, there's nothing to do.",
+                "If not, cancel before Jan 2 at cleffy.io/cancel or from your Account page and you won't be charged. Your scores stay in your library either way.",
+                'Questions? Just reply to this email.',
+                'Cleffy',
+            ].join('\n\n'),
+        );
+        expect(email.text).not.toContain('Charged today');
+        expect(email.html).not.toContain('Charged today');
+    });
+
+    it('renders annual USD and VAT-inclusive EUR and GBP prices', () => {
+        const annualUsd = trialReminderEmail({
+            firstName: 'Ana',
+            trialEndMs: jan2,
+            interval: 'year',
+            currency: 'usd',
+            amountMinor: PLAN_PRICES.teacherAnnual.usd,
+            cardLast4: '4242',
+        });
+        expect(annualUsd.text).toContain(
+            "On that day we'll charge $190 + tax to your card ending 4242, then the same each year until you cancel.",
+        );
+
+        const monthlyEur = trialReminderEmail({
+            firstName: 'Ana',
+            trialEndMs: jan2,
+            interval: 'month',
+            currency: 'eur',
+            amountMinor: PLAN_PRICES.teacherMonthly.eur,
+            cardLast4: '4242',
+        });
+        expect(monthlyEur.text).toContain(
+            "On that day we'll charge €21 (VAT included) to your card ending 4242, then the same each month until you cancel.",
+        );
+
+        const annualGbp = trialReminderEmail({
+            firstName: 'Ana',
+            trialEndMs: jan2,
+            interval: 'year',
+            currency: 'gbp',
+            amountMinor: PLAN_PRICES.teacherAnnual.gbp,
+            cardLast4: '4242',
+        });
+        expect(annualGbp.text).toContain(
+            "On that day we'll charge £180 (VAT included) to your card ending 4242, then the same each year until you cancel.",
+        );
+    });
+
+    it('omits the card phrase unless a 4-digit last4 is given', () => {
+        for (const cardLast4 of [null, '', '  ', '42', '42424', 'abcd']) {
+            const email = trialReminderEmail({
+                firstName: 'Ana',
+                trialEndMs: jan2,
+                interval: 'month',
+                currency: 'usd',
+                amountMinor: PLAN_PRICES.teacherMonthly.usd,
+                cardLast4,
+            });
+            expect(email.text).toContain(
+                "On that day we'll charge $19 + tax, then the same each month until you cancel.",
+            );
+            expect(email.text).not.toContain('card ending');
+        }
+    });
+
+    it('falls back to "Hi," for missing or blank names and escapes HTML in firstName', () => {
+        for (const firstName of [null, '', '  ']) {
+            const email = trialReminderEmail({
+                firstName,
+                trialEndMs: jan2,
+                interval: 'month',
+                currency: 'usd',
+                amountMinor: PLAN_PRICES.teacherMonthly.usd,
+                cardLast4: '4242',
+            });
+            expect(email.text.startsWith('Hi,\n\n')).toBe(true);
+        }
+
+        const trimmed = trialReminderEmail({
+            firstName: '  Ana  ',
+            trialEndMs: jan2,
+            interval: 'month',
+            currency: 'usd',
+            amountMinor: PLAN_PRICES.teacherMonthly.usd,
+            cardLast4: '4242',
+        });
+        expect(trimmed.text.startsWith('Hi Ana,\n\n')).toBe(true);
+
+        const hostile = trialReminderEmail({
+            firstName: '<b>',
+            trialEndMs: jan2,
+            interval: 'month',
+            currency: 'usd',
+            amountMinor: PLAN_PRICES.teacherMonthly.usd,
+            cardLast4: '4242',
+        });
+        expect(hostile.html).toContain('Hi &lt;b&gt;,');
+        expect(hostile.html).not.toContain('<b>');
+    });
+
+    it('formats trial weekday dates in UTC and agrees with formatTrialDate', () => {
+        expect(formatTrialWeekdayDate(Date.UTC(2027, 0, 2, 15))).toBe('Saturday, Jan 2');
+        expect(formatTrialWeekdayDate(Date.UTC(2027, 11, 31, 0))).toBe('Friday, Dec 31');
+        expect(formatTrialWeekdayDate(Date.UTC(2027, 0, 2, 23, 59))).toBe('Saturday, Jan 2');
+        expect(formatTrialWeekdayDate(Date.UTC(2027, 0, 2, 15)).split(', ')[1]).toBe(formatTrialDate('2027-01-02'));
+        expect(formatTrialWeekdayDate(Date.UTC(2027, 11, 31, 0)).split(', ')[1]).toBe(formatTrialDate('2027-12-31'));
     });
 });
 
