@@ -168,6 +168,7 @@ export const checkoutParamsFingerprint = async (
  * retried -- so the two layers cannot disagree about who may buy.
  */
 const SUBSCRIBED_STRIPE_STATUSES = ['active', 'trialing', 'past_due'];
+const ABANDONED_STRIPE_STATUSES = ['incomplete', 'incomplete_expired'];
 
 /**
  * Statuses that mean a PAID session's subscription has not settled into an
@@ -646,6 +647,10 @@ const openSessionUnderLock = async (
     }
 
     if (purchase.trial !== null) {
+        if (remote.statuses.some((status) => !ABANDONED_STRIPE_STATUSES.includes(status))) {
+            deps.log(`checkout: Stripe history rules out a free trial for ${caller.userId} (${mode})`);
+            return unrecorded(deps.json(TRIAL_UNAVAILABLE, 409));
+        }
         const eligibility = await deps.trialEligible(caller.userId, mode);
         if (!eligibility.ok) {
             return unrecorded(unavailable(deps, 'trial_eligibility_check_failed', eligibility.error));

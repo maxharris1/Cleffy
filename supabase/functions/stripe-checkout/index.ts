@@ -288,8 +288,20 @@ Deno.serve((req) =>
                 return { ok: false, error };
             }
         },
-        // Fail-closed until #692 part 2 wires public.trial_eligible and Stripe trial history.
-        trialEligible: async () => ({ ok: true, eligible: false }),
+        trialEligible: async (userId, mode) => {
+            try {
+                const { data, error } = await billing(mode).admin.rpc('trial_eligible', {
+                    p_user: userId,
+                    p_modes: [mode],
+                });
+                if (error || typeof data !== 'boolean') {
+                    return { ok: false, error: error ?? new Error('Expected a boolean from trial_eligible') };
+                }
+                return { ok: true, eligible: data };
+            } catch (error) {
+                return { ok: false, error };
+            }
+        },
         fetchSession: async (sessionId, mode) => {
             try {
                 return { ok: true, session: await readCheckoutSession(billing(mode).stripe, sessionId) };
