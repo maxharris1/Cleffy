@@ -272,6 +272,45 @@ describe('PricingDialog', () => {
             expect(screen.queryByText(/^Free (until|for) /)).not.toBeInTheDocument();
         };
 
+        describe('roster trial entry', () => {
+            const scroll = vi.fn();
+            const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+
+            beforeEach(() => {
+                Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+            });
+
+            afterEach(() => {
+                if (original) {
+                    Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+                } else {
+                    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+                }
+            });
+
+            it.each([true, false])('scrolls only to an available trial when eligibility is %s', async (eligible) => {
+                await renderPricing(
+                    <PricingDialog currentTier="free" trialEligible={eligible} focusTeacherTrial onClose={vi.fn()} />,
+                );
+                for (const interval of ['Monthly', 'Annual']) {
+                    await userEvent.click(screen.getByRole('button', { name: interval }));
+                    if (eligible) {
+                        const trial = screen.getByRole('button', { name: 'Start 14-day free trial' });
+                        expect(scroll.mock.contexts).toEqual([trial]);
+                        expect(screen.getByText(/^Free (until|for) /)).toBeInTheDocument();
+                    } else {
+                        expect(scroll).not.toHaveBeenCalled();
+                        expect(screen.getByRole('button', { name: 'Choose Teacher' })).toBeEnabled();
+                    }
+                }
+            });
+
+            it('leaves an ordinary plans dialog at the top', async () => {
+                await renderPricing(<PricingDialog currentTier="free" trialEligible onClose={vi.fn()} />);
+                expect(scroll).not.toHaveBeenCalled();
+            });
+        });
+
         describe('Teacher trial card', () => {
             it.each([
                 ['US', '$19', '$190', '+ tax'],

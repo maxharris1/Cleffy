@@ -17,6 +17,7 @@ import {
 } from '@/features/billing/pricing';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { AgreementNote } from '@/features/legal/AgreementNote';
+import { scrollBehavior } from '@/lib/motion';
 import type { EffectiveTier } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
@@ -48,6 +49,10 @@ const trialSummary = (terms: PurchaseTerms) => {
         : `Free for ${TRIAL_DAYS} days, then ${renewal}.`;
 };
 
+const scrollToTrial = (button: HTMLButtonElement | null) => {
+    button?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+};
+
 export interface PricingDialogProps {
     onClose: () => void;
     /**
@@ -70,6 +75,7 @@ export interface PricingDialogProps {
      * server still decides, so a stale true only costs a 409.
      */
     trialEligible?: boolean | null;
+    focusTeacherTrial?: boolean;
 }
 
 /**
@@ -84,6 +90,7 @@ export const PricingDialog = ({
     reason,
     subscription = null,
     trialEligible = false,
+    focusTeacherTrial = false,
 }: PricingDialogProps) => {
     const [interval, setInterval] = useState<BillingInterval>('annual');
     const [busyPrice, setBusyPrice] = useState<string | null>(null);
@@ -279,6 +286,7 @@ export const PricingDialog = ({
                                     ) : selectable ? (
                                         <>
                                             <Button
+                                                ref={trial && focusTeacherTrial ? scrollToTrial : undefined}
                                                 variant="secondary"
                                                 className="w-full"
                                                 disabled={busyPrice !== null}

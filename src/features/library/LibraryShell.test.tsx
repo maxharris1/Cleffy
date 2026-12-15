@@ -75,7 +75,8 @@ const studentEntitlements = (): Entitlements => ({
     limits: { cloud_scores: 0, omr_runs: 0, vision_reads: 0, smart_imports: 0, pdf_exports: 0, students: 0 },
 });
 
-vi.mock('@/features/billing/useEntitlements', () => ({
+vi.mock('@/features/billing/useEntitlements', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     useEntitlements: () => ({ entitlements: entitlementsState.current, loading: false, refresh: vi.fn() }),
 }));
 

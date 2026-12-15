@@ -112,6 +112,8 @@ export type LibraryOutletContext = {
      */
     canManageStudents: boolean;
     openPricing: () => void;
+    trialEligible?: boolean | null;
+    openTeacherTrial?: () => void;
 };
 
 /**
@@ -198,11 +200,12 @@ const LibraryFrame = ({
     const [importOffer, setImportOffer] = useState<DocumentRow | null>(null);
     const [uploadLimit, setUploadLimit] = useState<LimitReachedError | null>(null);
     const [capReached, setCapReached] = useState(false);
-    const [pricingOpen, setPricingOpen] = useState(false);
+    const [pricingTarget, setPricingTarget] = useState<'plans' | 'teacherTrial' | null>(null);
     const { pathname } = useLocation();
     const libraryMatch = useMatch('/library');
     const entitlementsState = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
     const { entitlements } = entitlementsState;
+    const trialEligible = trialEligibilityOf(entitlementsState);
     const headerRef = useRef<HTMLElement | null>(null);
     const [barHeight, setBarHeight] = useState<number | null>(null);
 
@@ -579,7 +582,9 @@ const LibraryFrame = ({
         quotaUpgradeHint,
         tier,
         canManageStudents,
-        openPricing: () => setPricingOpen(true),
+        trialEligible,
+        openPricing: () => setPricingTarget('plans'),
+        openTeacherTrial: () => setPricingTarget('teacherTrial'),
     };
 
     return (
@@ -682,13 +687,14 @@ const LibraryFrame = ({
                 />
             ) : null}
 
-            {pricingOpen ? (
+            {pricingTarget ? (
                 <Suspense fallback={null}>
                     <PricingDialog
                         currentTier={tier}
                         subscription={ownSubscriptionOf(entitlements)}
-                        trialEligible={trialEligibilityOf(entitlementsState)}
-                        onClose={() => setPricingOpen(false)}
+                        trialEligible={trialEligible}
+                        focusTeacherTrial={pricingTarget === 'teacherTrial'}
+                        onClose={() => setPricingTarget(null)}
                     />
                 </Suspense>
             ) : null}
