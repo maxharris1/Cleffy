@@ -33382,9 +33382,7 @@ $$;
 -- ===== supabase/migrations/20261219120000_trial_mail_outbox.sql =====
 -- Trial mail: two outbox kinds, and a way to write a mail down for later.
 --
--- `trial_started` goes out when a trial begins; `trial_ending_reminder` is
--- written down at the same moment for a few days before the trial ends. Both
--- carry a dedupe key, as every kind but `cancel_link` must.
+-- Both new kinds carry a dedupe key, as every kind but `cancel_link` must.
 --
 -- schedule_billing_mail is a sibling of enqueue_billing_mail rather than a
 -- fifth, defaulted argument to it: migrations land before the functions are
