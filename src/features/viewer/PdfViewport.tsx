@@ -226,6 +226,8 @@ export interface PdfViewportProps {
     readOnly?: boolean;
     /** Expose the live AnnotationStore to the parent (share/history chrome). */
     onStoreReady?: (store: AnnotationStore) => void;
+    /** Reports whether the editing toolbar is currently rendered over the score. */
+    onToolbarVisibleChange?: (visible: boolean) => void;
     /** Present when play-along is available: playhead + tap-to-seek + loop tint. */
     playback?: PlaybackFeature;
     /**
@@ -275,6 +277,7 @@ export const PdfViewport = ({
     docId,
     readOnly = false,
     onStoreReady,
+    onToolbarVisibleChange,
     playback,
     noticeInset = 0,
     authorId,
@@ -1704,6 +1707,16 @@ export const PdfViewport = ({
     const fingeringLayout = fingeringSel ? layout.layouts[fingeringSel.pageIndex] : undefined;
 
     const scoreShown = status === 'ready' && doc !== null;
+    const toolbarShown = scoreShown && !effectiveReadOnly && !standMode;
+
+    useLayoutEffect(() => {
+        onToolbarVisibleChange?.(toolbarShown);
+        return () => {
+            if (toolbarShown) {
+                onToolbarVisibleChange?.(false);
+            }
+        };
+    }, [toolbarShown, onToolbarVisibleChange]);
 
     // NOTE: the ref'd container must render in every state — the ResizeObserver
     // and GestureController bind once and would otherwise attach to nothing.
@@ -1794,9 +1807,7 @@ export const PdfViewport = ({
                             </div>
                         </div>
                     ) : null}
-                    {effectiveReadOnly || standMode ? null : (
-                        <Toolbar store={annotationStore} onObscuredChange={reportObscured} />
-                    )}
+                    {toolbarShown ? <Toolbar store={annotationStore} onObscuredChange={reportObscured} /> : null}
                     {features.fingering && readOnly && overlayMode === null && !standMode ? (
                         <ReadOnlyFingeringToggle />
                     ) : null}
