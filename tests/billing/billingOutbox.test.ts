@@ -21,6 +21,7 @@ import {
     type OutboxDeps,
     type OutboxRow,
     type PurchaseMail,
+    purchaseMailsFor,
     type SendResult,
     sendRequestMailWithinBudget,
     type TrialReminderDeps,
@@ -159,6 +160,7 @@ const PURCHASE: PurchaseMail = {
     termsVersion: '2026-10-01-consented',
     refundsVersion: '2026-10-01-refunds-consented',
     recurringAmountMinor: 55000,
+    trialEnd: null,
 };
 
 const TRIAL_STARTED: TrialStartedMail = {
@@ -1393,16 +1395,84 @@ describe('trial mail delivery', () => {
     });
 });
 
+describe('purchaseMailsFor', () => {
+    it('queues only purchase_confirmation unchanged for a paid checkout', () => {
+        const entries = purchaseMailsFor(PURCHASE);
+        expect(entries).toEqual([
+            {
+                kind: 'purchase_confirmation',
+                dedupeKey: PURCHASE.sessionId,
+                payload: PURCHASE,
+            },
+        ]);
+        expect('sendAt' in entries[0]!).toBe(false);
+    });
+
+    it('queues trial_started and one trial_ending_reminder 72h before trialEnd for a trial checkout', () => {
+        const entries = purchaseMailsFor(TRIAL_STARTED);
+        expect(entries).toHaveLength(2);
+        expect(entries.some((entry) => entry.kind === 'purchase_confirmation')).toBe(false);
+
+        const [started, reminder] = entries;
+        expect(started).toEqual({
+            kind: 'trial_started',
+            dedupeKey: TRIAL_STARTED.sessionId,
+            payload: TRIAL_STARTED,
+        });
+        expect('sendAt' in started!).toBe(false);
+
+        expect(reminder).toEqual({
+            kind: 'trial_ending_reminder',
+            dedupeKey: trialReminderKey(TRIAL_STARTED.subscriptionId, TRIAL_STARTED.trialEnd),
+            payload: {
+                userId: TRIAL_STARTED.userId,
+                subscriptionId: TRIAL_STARTED.subscriptionId,
+                priceId: TRIAL_STARTED.priceId,
+                currency: TRIAL_STARTED.currency,
+                recurringAmountMinor: TRIAL_STARTED.recurringAmountMinor,
+                trialEnd: TRIAL_STARTED.trialEnd,
+            },
+            sendAt: trialReminderSendAt(TRIAL_STARTED.trialEnd),
+        });
+        expect(Date.parse(reminder!.sendAt!)).toBe(Date.parse(TRIAL_STARTED.trialEnd) - 72 * 60 * 60 * 1000);
+        expect(Object.keys(reminder!.payload).sort()).toEqual([
+            'currency',
+            'priceId',
+            'recurringAmountMinor',
+            'subscriptionId',
+            'trialEnd',
+            'userId',
+        ]);
+    });
+});
+
 describe('the outbox wiring', () => {
     const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
 
     it('records webhook notices into the outbox and sends them after the response', () => {
         const webhook = read('supabase/functions/stripe-webhook/index.ts');
-        expect(webhook).toContain("enqueueBillingMail('purchase_confirmation', notice.sessionId, mode");
+        expect(webhook).toContain('purchaseMailsFor(');
+        expect(webhook).toContain('scheduleBillingMail(');
+        expect(webhook).not.toContain("enqueueBillingMail('purchase_confirmation'");
         expect(webhook).toContain("enqueueBillingMail('cancellation_confirmation', cancellationMailKey(notice), mode");
         expect(webhook).toContain('drainInBackground()');
-        // No send in the webhook itself any more.
         expect(webhook).not.toContain('sendBillingEmail');
+    });
+
+    it('never handles customer.subscription.trial_will_end and keeps schedule_billing_mail in billingMailWorker.ts', () => {
+        expect(read('supabase/functions/_shared/stripeEvents.ts')).not.toContain(
+            'customer.subscription.trial_will_end',
+        );
+        expect(read('supabase/functions/stripe-webhook/index.ts')).not.toContain(
+            'customer.subscription.trial_will_end',
+        );
+
+        const functionsRoot = resolve(process.cwd(), 'supabase/functions');
+        const tsFiles = readdirSync(functionsRoot, { recursive: true })
+            .map((entry) => String(entry))
+            .filter((entry) => entry.endsWith('.ts'));
+        const callers = tsFiles.filter((file) => read(`supabase/functions/${file}`).includes('schedule_billing_mail'));
+        expect(callers).toEqual(['_shared/billingMailWorker.ts']);
     });
 
     it('sends every billing mail through a share of the mail budget', () => {
