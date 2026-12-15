@@ -1934,6 +1934,185 @@ describe('14-day Teacher trial', () => {
         expect(h.deps.createSession).not.toHaveBeenCalled();
         expect(h.consents).toEqual([]);
     });
+
+    describe('trial eligibility matrix', () => {
+        const PERIOD_END = new Date(NOW + 20 * 86_400_000).toISOString();
+        const PAST_END = new Date(NOW - 20 * 86_400_000).toISOString();
+
+        // `ledgerEligible` stands for what the trial_eligible RPC answers from
+        // billing_trials, the subscriptions mirror and completed consents;
+        // tests/sql/trial_ledger.sql proves the SQL gives that answer.
+        const rows: Array<{
+            buyer: string;
+            slot: billingTerms.PlanSlot;
+            history: {
+                running?: Array<{ status: string; current_period_end: string | null }>;
+                stripe?: Record<string, string>;
+                ledgerEligible: boolean;
+            };
+            asksLedger: boolean;
+            refusal: string | null;
+        }> = [
+            ...(['teacherMonthly', 'teacherAnnual'] as const).map((slot) => ({
+                buyer: 'first-time buyer',
+                slot,
+                history: { ledgerEligible: true },
+                asksLedger: true,
+                refusal: null,
+            })),
+            {
+                buyer: 'past trial in the ledger only',
+                slot: 'teacherAnnual',
+                history: { ledgerEligible: false },
+                asksLedger: true,
+                refusal: 'trial_unavailable',
+            },
+            {
+                buyer: 'past trial in Stripe only',
+                slot: 'teacherMonthly',
+                history: { stripe: { sub_trial: 'canceled' }, ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'trial_unavailable',
+            },
+            {
+                buyer: 'active paid plan in the mirror and Stripe',
+                slot: 'teacherAnnual',
+                history: {
+                    running: [{ status: 'active', current_period_end: PERIOD_END }],
+                    stripe: { sub_paid: 'active' },
+                    ledgerEligible: false,
+                },
+                asksLedger: false,
+                refusal: 'already_subscribed',
+            },
+            {
+                buyer: 'active paid plan in Stripe before the webhook lands',
+                slot: 'teacherMonthly',
+                history: { stripe: { sub_paid: 'active' }, ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'already_subscribed',
+            },
+            {
+                buyer: 'past-due paid plan in the mirror and Stripe',
+                slot: 'teacherMonthly',
+                history: {
+                    running: [{ status: 'past_due', current_period_end: PAST_END }],
+                    stripe: { sub_paid: 'past_due' },
+                    ledgerEligible: false,
+                },
+                asksLedger: false,
+                refusal: 'already_subscribed',
+            },
+            {
+                buyer: 'cancelled paid plan in Stripe',
+                slot: 'teacherAnnual',
+                history: { stripe: { sub_paid: 'canceled' }, ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'trial_unavailable',
+            },
+            {
+                buyer: 'cancelled paid plan in the mirror only',
+                slot: 'teacherAnnual',
+                history: {
+                    running: [{ status: 'canceled', current_period_end: PAST_END }],
+                    ledgerEligible: false,
+                },
+                asksLedger: true,
+                refusal: 'trial_unavailable',
+            },
+            ...(
+                ['foundingAnnual', 'personalMonthly', 'personalAnnual', 'academyMonthly', 'academyAnnual'] as const
+            ).map((slot) => ({
+                buyer: 'first-time buyer on a non-trial slot',
+                slot,
+                history: { ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'consent_outdated',
+            })),
+        ];
+
+        it.each(rows.map((row) => [`${row.buyer}, ${row.slot}: ${row.refusal ?? 'trial'}`, row] as const))(
+            '%s',
+            async (_, row) => {
+                const h = harness({
+                    customerId: 'cus_1',
+                    running: row.history.running,
+                    trialEligible: row.history.ledgerEligible,
+                });
+                for (const [id, status] of Object.entries(row.history.stripe ?? {})) {
+                    h.stripe.subscriptions.set(id, status);
+                }
+
+                const response = await handleCheckout(
+                    post({ priceId: SLOT_PRICES[row.slot].request, consent: trialConsentFor(row.slot) }),
+                    h.deps,
+                );
+
+                expect(response.status).toBe(row.refusal === null ? 200 : 409);
+                const trialSessions = h.params.filter((p) => p.subscription_data.trial_period_days !== undefined);
+                if (row.refusal === null) {
+                    expect(trialSessions.map((p) => p.subscription_data.trial_period_days)).toEqual([14]);
+                    expect(h.stripe.openSessions()).toHaveLength(1);
+                    expect(h.consents).toHaveLength(1);
+                } else {
+                    expect(await body(response)).toMatchObject({ code: row.refusal });
+                    expect(trialSessions).toEqual([]);
+                    expect(h.deps.createSession).not.toHaveBeenCalled();
+                    expect(h.consents).toEqual([]);
+                }
+                expect(h.attempts.holder).toBeNull();
+                expect(vi.mocked(h.deps.trialEligible).mock.calls.length).toBe(row.asksLedger ? 1 : 0);
+            },
+        );
+    });
+
+    describe('overlapping trial checkouts for one buyer', () => {
+        const trialFor = (slot: 'teacherMonthly' | 'teacherAnnual') => () =>
+            post({ priceId: SLOT_PRICES[slot].request, consent: trialConsentFor(slot) });
+        const paidAnnual = () => post();
+
+        it.each([
+            ['the same trial twice', trialFor('teacherAnnual'), trialFor('teacherAnnual')],
+            ['a monthly trial over an annual trial', trialFor('teacherAnnual'), trialFor('teacherMonthly')],
+            ['a paid checkout over a trial', trialFor('teacherAnnual'), paidAnnual],
+            ['a trial over a paid checkout', paidAnnual, trialFor('teacherAnnual')],
+        ])('refuses %s while the first is inside the flow, leaving one payable session', async (_, first, second) => {
+            const gate = latch();
+            const h = harness({ customerId: 'cus_1', trialEligible: true, pauseBeforeCreate: gate });
+
+            const firstResponse = handleCheckout(first(), h.deps);
+            await gate.arrived;
+            const secondResponse = await handleCheckout(second(), h.deps);
+
+            expect(secondResponse.status).toBe(409);
+            expect(await body(secondResponse)).toMatchObject({ code: 'checkout_in_progress' });
+            gate.release();
+            expect((await firstResponse).status).toBe(200);
+
+            expect(h.stripe.sessions).toHaveLength(1);
+            expect(h.stripe.openSessions()).toHaveLength(1);
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.consents).toHaveLength(1);
+            expect(h.attempts.holder).toBeNull();
+        });
+
+        it('refuses a second trial once the first is paid but its webhook has not landed', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            expect((await handleCheckout(trialFor('teacherAnnual')(), h.deps)).status).toBe(200);
+            h.stripe.pay('cs_1', 'trialing');
+            vi.mocked(h.deps.trialEligible).mockClear();
+
+            const second = await handleCheckout(trialFor('teacherMonthly')(), h.deps);
+
+            expect(second.status).toBe(409);
+            expect(await body(second)).toMatchObject({ code: 'already_subscribed' });
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.stripe.openSessions()).toEqual([]);
+            expect(h.stripe.subscriptions.size).toBe(1);
+            expect(h.consents).toHaveLength(1);
+        });
+    });
 });
 
 describe('stripe-checkout/index.ts is wiring only', () => {
