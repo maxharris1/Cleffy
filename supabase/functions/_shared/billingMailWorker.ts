@@ -21,6 +21,7 @@ import {
     drainBillingMail,
     type DrainSummary,
     OUTBOX_LEASE,
+    type OutboxKind,
     type OutboxRow,
     sendRequestMailWithinBudget,
     type SendResult,
@@ -142,6 +143,26 @@ const confirmationDeps = (): ConfirmationDeps => ({
     log: (message) => console.log(message),
 });
 
+export const scheduleBillingMail = async (
+    kind: OutboxKind,
+    dedupeKey: string,
+    mode: StripeMode,
+    payload: Record<string, unknown>,
+    sendAt: string,
+): Promise<string> => {
+    const { data, error } = await admin().rpc('schedule_billing_mail', {
+        p_kind: kind,
+        p_dedupe_key: dedupeKey,
+        p_mode: mode,
+        p_payload: payload,
+        p_send_at: sendAt,
+    });
+    if (error || !data) {
+        throw new Error(`could not schedule the ${kind} mail: ${error?.message ?? 'no row id'}`);
+    }
+    return data;
+};
+
 const trialReminderDeps = (): TrialReminderDeps => ({
     ...confirmationDeps(),
     recipientOfUser: async (userId) => {
@@ -162,19 +183,7 @@ const trialReminderDeps = (): TrialReminderDeps => ({
             firstName: typeof name === 'string' ? (name.match(/\S+/)?.[0] ?? null) : null,
         };
     },
-    scheduleMail: async (kind, dedupeKey, mode, payload, sendAt) => {
-        const { data, error } = await admin().rpc('schedule_billing_mail', {
-            p_kind: kind,
-            p_dedupe_key: dedupeKey,
-            p_mode: mode,
-            p_payload: payload,
-            p_send_at: sendAt,
-        });
-        if (error || !data) {
-            throw new Error(`could not schedule the ${kind} mail: ${error?.message ?? 'no row id'}`);
-        }
-        return data;
-    },
+    scheduleMail: scheduleBillingMail,
 });
 
 const cancelLinkDeps = (): CancelLinkDeps => ({

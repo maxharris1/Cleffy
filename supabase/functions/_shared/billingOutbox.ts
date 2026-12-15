@@ -173,6 +173,13 @@ export type TrialReminderMail = Pick<
     'userId' | 'subscriptionId' | 'priceId' | 'currency' | 'recurringAmountMinor' | 'trialEnd'
 >;
 
+export interface PurchaseMailEntry {
+    kind: OutboxKind;
+    dedupeKey: string;
+    payload: Record<string, unknown>;
+    sendAt?: string;
+}
+
 export interface TrialSubscriptionSnapshot {
     status: string;
     cancelling: boolean;
@@ -604,6 +611,31 @@ export const trialReminderKey = (subscriptionId: string, trialEnd: string): stri
 
 export const trialReminderSendAt = (trialEnd: string): string =>
     new Date(Date.parse(trialEnd) - 72 * 60 * 60 * 1000).toISOString();
+
+export const purchaseMailsFor = (mail: PurchaseMail): PurchaseMailEntry[] => {
+    const { trialEnd } = mail;
+    if (!trialEnd) {
+        return [{ kind: 'purchase_confirmation', dedupeKey: mail.sessionId, payload: { ...mail } }];
+    }
+    const started: TrialStartedMail = { ...mail, trialEnd };
+    const reminder: TrialReminderMail = {
+        userId: mail.userId,
+        subscriptionId: mail.subscriptionId,
+        priceId: mail.priceId,
+        currency: mail.currency,
+        recurringAmountMinor: mail.recurringAmountMinor,
+        trialEnd,
+    };
+    return [
+        { kind: 'trial_started', dedupeKey: mail.sessionId, payload: { ...started } },
+        {
+            kind: 'trial_ending_reminder',
+            dedupeKey: trialReminderKey(mail.subscriptionId, trialEnd),
+            payload: { ...reminder },
+            sendAt: trialReminderSendAt(trialEnd),
+        },
+    ];
+};
 
 export const deliverTrialReminder = async (deps: TrialReminderDeps, row: OutboxRow): Promise<Delivery> => {
     const mail = row.payload as TrialReminderMail;
