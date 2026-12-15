@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Student phone, live lesson page</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,500..700&amp;family=Instrument+Sans:wght@400..700&amp;family=Caveat:wght@500;700&amp;display=swap">
+<style>
+body{margin:0;font-family:'Instrument Sans',system-ui,sans-serif;color:#1c1917}
+button{font:inherit;cursor:pointer}
+</style>
+</head>
+<body>
+<div style="width:390px;height:844px;background:#ebe8df;display:flex;flex-direction:column;overflow:hidden">
+<header style="background:#1c1917;color:#f7f5ef;padding:52px 12px 10px;display:flex;align-items:center;gap:6px">
+<button aria-label="Back to my pieces" style="border:0;background:none;color:#f7f5ef;width:44px;height:44px;font-size:22px">‹</button>
+<h1 style="margin:0;font-family:'Bodoni Moda',Georgia,serif;font-size:19px;font-weight:600;flex:1">Minuet in G</h1>
+<button style="border:0;background:none;color:#d6d3d1;font-size:14px;font-weight:600;padding:10px">Notes</button>
+</header>
+<div role="tablist" aria-label="View" style="margin:12px 16px 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;background:#e4dfd2;border-radius:14px;padding:4px">
+<button role="tab" aria-selected="false" style="border:0;background:none;border-radius:11px;min-height:44px;font-size:15px;font-weight:600;color:#44403c">Score</button>
+<button role="tab" aria-selected="true" style="border:0;background:#fff;border-radius:11px;min-height:44px;font-size:15px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px;box-shadow:0 1px 2px rgba(28,25,23,0.15)"><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;background:#16a34a"></span>Lesson page</button>
+</div>
+<p style="margin:10px 16px 0;font-size:13px;color:#57534e">Today · Tue, Dec 15 · your teacher is writing</p>
+<div style="margin:10px 16px 0;background:#fff;box-shadow:0 0 0 1px rgba(28,25,23,0.08),0 16px 30px -20px rgba(28,25,23,0.5);padding:16px 14px;flex:1;position:relative;min-height:0">
+<svg viewBox="0 0 330 470" style="width:100%" role="img" aria-label="Lesson page your teacher is writing on">
+<defs><pattern id="sp" y="40" width="330" height="70" patternUnits="userSpaceOnUse"><g stroke="#a8a29e" stroke-width="0.9"><line x1="0" y1="10" x2="330" y2="10"></line><line x1="0" y1="17" x2="330" y2="17"></line><line x1="0" y1="24" x2="330" y2="24"></line><line x1="0" y1="31" x2="330" y2="31"></line><line x1="0" y1="38" x2="330" y2="38"></line></g></pattern></defs>
+<rect width="330" height="470" fill="url(#sp)"></rect>
+<text x="2" y="30" font-family="Caveat" font-size="22" fill="#dc2626" font-weight="700">Bars 1–8, left hand</text>
+<g fill="#dc2626"><ellipse cx="40" cy="71" rx="4.2" ry="3.1"></ellipse><ellipse cx="80" cy="64" rx="4.2" ry="3.1"></ellipse><ellipse cx="120" cy="57" rx="4.2" ry="3.1"></ellipse><ellipse cx="160" cy="64" rx="4.2" ry="3.1"></ellipse></g>
+<path d="M38 86 Q 100 100 162 84" stroke="#dc2626" stroke-width="2" fill="none"></path>
+<text x="186" y="76" font-family="Caveat" font-size="18" fill="#dc2626">lighter on beat 1</text>
+<text x="4" y="166" font-family="Caveat" font-size="18" fill="#1f2937">Count: 1 – 2 – 3, dotted quarter gets 1 and 2</text>
+<path d="M10 192 C 50 184, 110 200, 150 190" stroke="#2563eb" stroke-width="2.4" fill="none"></path>
+<circle cx="152" cy="189" r="6" fill="#2563eb" opacity="0.25"></circle>
+</svg>
+<span style="position:absolute;left:150px;top:198px;background:#2563eb;color:#fff;font-size:11px;font-weight:700;border-radius:6px;padding:2px 6px">Teacher</span>
+</div>
+<p style="margin:10px 16px 34px;font-size:13px;color:#57534e;text-align:center;line-height:1.4">Only your teacher can draw on this page. It stays in your Notes after the lesson.</p>
+</div>
+</body>
+</html>
