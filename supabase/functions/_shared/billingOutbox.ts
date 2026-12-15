@@ -313,6 +313,13 @@ export const CONFIRMATION_BUDGET_KEYS = {
     day: 'billing-confirmation:global-day',
 } as const;
 
+export interface BudgetedSendHooks {
+    /** Runs after both budget checks pass and before sendEmail; false aborts without sending (lease lost). */
+    beforeSend?: () => Promise<boolean>;
+    /** Runs after a definite rejection and budget refund (e.g. to clear a newly persisted message). */
+    onRejected?: () => Promise<void>;
+}
+
 /**
  * Sends billing mail inside the confirmations' share of the mail budget
  * (`billingConfirmation` in mailBudget.ts), so no billing mail goes out past
@@ -338,6 +345,7 @@ export const sendWithinBudget = async (
     to: string,
     message: BillingTerms.BillingEmail,
     options: BillingSendOptions,
+    hooks?: BudgetedSendHooks,
 ): Promise<Delivery> => {
     const counted: string[] = [];
     const handBack = async () => {
@@ -345,7 +353,13 @@ export const sendWithinBudget = async (
     };
     for (const window of ['hour', 'day'] as const) {
         const key = CONFIRMATION_BUDGET_KEYS[window];
-        const gate = await deps.checkRateLimit(key, deps.mailBudget[window].limit, deps.mailBudget[window].windowMs);
+        let gate: { ok: true } | { ok: false; retryAfterSec: number };
+        try {
+            gate = await deps.checkRateLimit(key, deps.mailBudget[window].limit, deps.mailBudget[window].windowMs);
+        } catch (err) {
+            await handBack();
+            throw err;
+        }
         if (!gate.ok) {
             await handBack();
             return {
@@ -356,12 +370,28 @@ export const sendWithinBudget = async (
         }
         counted.push(key);
     }
+    if (hooks?.beforeSend) {
+        let ready: boolean;
+        try {
+            ready = await hooks.beforeSend();
+        } catch (err) {
+            await handBack();
+            throw err;
+        }
+        if (!ready) {
+            await handBack();
+            return { outcome: 'retry', reason: 'lease lost before send' };
+        }
+    }
     const sent = await deps.sendEmail(to, message, options);
     if (sent.outcome === 'sent') {
         return { outcome: 'sent' };
     }
     if (sent.outcome === 'rejected') {
         await handBack();
+        if (hooks?.onRejected) {
+            await hooks.onRejected().catch(() => undefined);
+        }
         return {
             outcome: 'retry',
             reason: `resend rejected: ${sent.reason}`,
@@ -423,23 +453,48 @@ const persistedMessageOf = (payload: Record<string, unknown>): BillingTerms.Bill
     return { subject: raw.subject, text: raw.text, html: raw.html };
 };
 
-const prepareConfirmationMessage = async (
+const withoutRenderedMessage = (payload: Record<string, unknown>): Record<string, unknown> => {
+    const rest = { ...payload };
+    delete rest.renderedMessage;
+    return rest;
+};
+
+const deliverConfirmation = async (
     deps: ConfirmationDeps,
     row: OutboxRow,
+    to: string,
+    tag: string,
     build: () => Promise<BillingTerms.BillingEmail | Delivery> | BillingTerms.BillingEmail | Delivery,
-): Promise<BillingTerms.BillingEmail | Delivery> => {
+): Promise<Delivery> => {
     const persisted = persistedMessageOf(row.payload);
+    let message: BillingTerms.BillingEmail;
     if (persisted) {
-        return persisted;
+        message = persisted;
+    } else {
+        const built = await build();
+        if ('outcome' in built) {
+            return built;
+        }
+        message = built;
     }
-    const built = await build();
-    if ('outcome' in built) {
-        return built;
-    }
-    if (!(await deps.savePayload(row, { ...row.payload, renderedMessage: built }))) {
-        return { outcome: 'retry', reason: 'lease lost before send' };
-    }
-    return built;
+    const basePayload = withoutRenderedMessage(row.payload);
+    return sendWithinBudget(
+        deps,
+        to,
+        message,
+        {
+            tag,
+            idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
+        },
+        persisted
+            ? undefined
+            : {
+                  beforeSend: () => deps.savePayload(row, { ...basePayload, renderedMessage: message }),
+                  onRejected: async () => {
+                      await deps.savePayload(row, basePayload);
+                  },
+              },
+    );
 };
 
 export const deliverPurchaseConfirmation = async (deps: ConfirmationDeps, row: OutboxRow): Promise<Delivery> => {
@@ -448,7 +503,7 @@ export const deliverPurchaseConfirmation = async (deps: ConfirmationDeps, row: O
     if (typeof to !== 'string') {
         return to;
     }
-    const message = await prepareConfirmationMessage(deps, row, () => {
+    return deliverConfirmation(deps, row, to, 'purchase_confirmation', () => {
         const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
         const currency = (deps.terms.CURRENCIES as readonly string[]).includes(mail.currency ?? '')
             ? (mail.currency as BillingTerms.Currency)
@@ -482,13 +537,6 @@ export const deliverPurchaseConfirmation = async (deps: ConfirmationDeps, row: O
             refundsVersion: mail.refundsVersion ?? deps.legalVersions.refunds,
         });
     });
-    if ('outcome' in message) {
-        return message;
-    }
-    return sendWithinBudget(deps, to, message, {
-        tag: 'purchase_confirmation',
-        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
-    });
 };
 
 export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow): Promise<Delivery> => {
@@ -497,7 +545,7 @@ export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow
     if (typeof to !== 'string') {
         return to;
     }
-    const message = await prepareConfirmationMessage(deps, row, async () => {
+    return deliverConfirmation(deps, row, to, 'trial_started', async () => {
         const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
         const currency = (deps.terms.CURRENCIES as readonly string[]).includes(mail.currency ?? '')
             ? (mail.currency as BillingTerms.Currency)
@@ -532,13 +580,6 @@ export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow
             refundsVersion: mail.refundsVersion ?? deps.legalVersions.refunds,
         });
     });
-    if ('outcome' in message) {
-        return message;
-    }
-    return sendWithinBudget(deps, to, message, {
-        tag: 'trial_started',
-        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
-    });
 };
 
 export const deliverCancellationConfirmation = async (deps: ConfirmationDeps, row: OutboxRow): Promise<Delivery> => {
@@ -547,7 +588,7 @@ export const deliverCancellationConfirmation = async (deps: ConfirmationDeps, ro
     if (typeof to !== 'string') {
         return to;
     }
-    const message = await prepareConfirmationMessage(deps, row, () => {
+    return deliverConfirmation(deps, row, to, 'cancellation_confirmation', () => {
         const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
         return deps.terms.cancellationConfirmationEmail({
             planName: slot ? deps.terms.PLAN_NAMES[slot] : null,
@@ -555,13 +596,6 @@ export const deliverCancellationConfirmation = async (deps: ConfirmationDeps, ro
             endsAtMs: mail.endsAt ? Date.parse(mail.endsAt) : null,
             origin: deps.storefrontOrigin(row.mode),
         });
-    });
-    if ('outcome' in message) {
-        return message;
-    }
-    return sendWithinBudget(deps, to, message, {
-        tag: 'cancellation_confirmation',
-        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
     });
 };
 

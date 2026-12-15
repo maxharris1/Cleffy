@@ -727,6 +727,25 @@ describe('a confirmation Resend accepted but whose answer was lost (Codex round 
         expect(cancelRetry.status).toBe('sent');
         expect(cancelOnly.resend.delivered).toHaveLength(1);
     });
+
+    it('does not persist renderedMessage when the mail budget delays a purchase confirmation', async () => {
+        let origin = 'https://a.cleffy.io';
+        const h = run({ storefrontOrigin: () => origin });
+        h.counts.set(CONFIRMATION_BUDGET_KEYS.hour, mailLimit('billingConfirmation', 'hour').limit);
+        const purchase = h.outbox.add('purchase_confirmation', { ...PURCHASE });
+
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(purchase.lastError).toBe('mail budget spent');
+        expect(purchase.payload.renderedMessage).toBeUndefined();
+        expect(h.resend.requests).toEqual([]);
+
+        h.counts.clear();
+        origin = 'https://b.cleffy.io';
+        h.outbox.clock = purchase.dueAt;
+        expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sent.text).toContain('https://b.cleffy.io/cancel');
+    });
 });
 
 describe('cardLast4Of', () => {
@@ -852,6 +871,7 @@ describe('trial-started mail delivery', () => {
     const trialRun = (overrides: Partial<ConfirmationDeps> = {}) => {
         const resend = new FakeResend();
         const counts = new Map<string, number>();
+        const refunds: string[] = [];
         const logs: string[] = [];
         const readTrialSubscription = vi.fn<ConfirmationDeps['readTrialSubscription']>(async () => TRIAL_SUBSCRIPTION);
         const h = harness((row) => deliverTrialStarted(confirmationDeps, row));
@@ -865,6 +885,7 @@ describe('trial-started mail delivery', () => {
                 return { ok: true };
             },
             refundRateLimit: async (key) => {
+                refunds.push(key);
                 counts.set(key, Math.max(0, (counts.get(key) ?? 0) - 1));
             },
             mailBudget: {
@@ -900,7 +921,7 @@ describe('trial-started mail delivery', () => {
             log: (message) => logs.push(message),
             ...overrides,
         };
-        return { ...h, resend, counts, confirmationLogs: logs, readTrialSubscription, confirmationDeps };
+        return { ...h, resend, counts, refunds, confirmationLogs: logs, readTrialSubscription, confirmationDeps };
     };
 
     it('sends trial-started email with card last4 through FakeResend and accepts 0 or null amountTotalMinor', async () => {
@@ -1005,14 +1026,122 @@ describe('trial-started mail delivery', () => {
         expect(sent.text).not.toContain('1111');
     });
 
-    it('does not send or spend budget if the lease is lost while persisting the rendered message', async () => {
-        const h = trialRun({ savePayload: async () => false });
+    it('re-reads Stripe payment details when the mail budget delays the first send', async () => {
+        for (const [window, nextCard, expectedPhrase, forbiddenPhrase] of [
+            ['hour', '9000', 'to your card ending 9000', '4242'],
+            ['day', '9000', 'to your card ending 9000', '4242'],
+            ['hour', null, 'will charge $19 + tax a month, and then', 'card ending'],
+        ] as const) {
+            const h = trialRun();
+            h.counts.set(CONFIRMATION_BUDGET_KEYS[window], h.confirmationDeps.mailBudget[window].limit);
+            const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+            expect(row.status).toBe('pending');
+            expect(row.lastError).toBe('mail budget spent');
+            expect(row.payload.renderedMessage).toBeUndefined();
+            expect(h.resend.requests).toEqual([]);
+
+            h.counts.clear();
+            h.outbox.clock = row.dueAt;
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: nextCard });
+
+            expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+            expect(row.status).toBe('sent');
+            expect(h.readTrialSubscription).toHaveBeenCalledTimes(2);
+            expect(h.resend.delivered).toHaveLength(1);
+            const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as { text: string };
+            expect(sent.text).toContain(expectedPhrase);
+            expect(sent.text).not.toContain(forbiddenPhrase);
+        }
+    });
+
+    it('re-reads Stripe after a first-attempt definite Resend rejection, while keeping persisted copy after an unknown outcome', async () => {
+        // First attempt definitely rejected (429): Resend never accepted it, so a retry must name the new card.
+        const rejectedFirst = trialRun();
+        const rejectedRow = rejectedFirst.outbox.add('trial_started', { ...TRIAL_STARTED });
+        rejectedFirst.resend.failNext = [429];
+
+        expect(await drainBillingMail(rejectedFirst.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(rejectedRow.lastError).toBe('resend rejected: http_429');
+        expect(rejectedRow.payload.renderedMessage).toBeUndefined();
+        expect(rejectedFirst.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour, CONFIRMATION_BUDGET_KEYS.day]);
+
+        rejectedFirst.outbox.clock = rejectedRow.dueAt;
+        rejectedFirst.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: '9000' });
+        expect(await drainBillingMail(rejectedFirst.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(rejectedFirst.resend.delivered).toHaveLength(1);
+        const sentRejected = JSON.parse(rejectedFirst.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sentRejected.text).toContain('to your card ending 9000');
+        expect(sentRejected.text).not.toContain('4242');
+
+        // First attempt unknown (Resend may have accepted 4242), second attempt gets 429: third attempt must still send 4242.
+        const unknownThenRejected = trialRun();
+        const unknownRow = unknownThenRejected.outbox.add('trial_started', { ...TRIAL_STARTED });
+        unknownThenRejected.resend.dropNextAnswer = true;
+        expect(await drainBillingMail(unknownThenRejected.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+
+        unknownThenRejected.outbox.clock = unknownRow.dueAt;
+        unknownThenRejected.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, cardLast4: '9000' });
+        unknownThenRejected.resend.failNext = [429];
+        expect(await drainBillingMail(unknownThenRejected.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(unknownRow.payload.renderedMessage).toBeDefined();
+
+        unknownThenRejected.outbox.clock = unknownRow.dueAt;
+        expect(await drainBillingMail(unknownThenRejected.deps)).toMatchObject({ claimed: 1, sent: 1, retried: 0 });
+        expect(unknownThenRejected.readTrialSubscription).toHaveBeenCalledTimes(1);
+        expect(unknownThenRejected.resend.delivered).toHaveLength(1);
+        const sentUnknown = JSON.parse(unknownThenRejected.resend.delivered[0]?.body ?? '{}') as { text: string };
+        expect(sentUnknown.text).toContain('to your card ending 4242');
+    });
+
+    it('returns budget reservations and does not send if the lease is lost or persistence fails', async () => {
+        const lost = trialRun({ savePayload: async () => false });
+        const lostRow = lost.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(lost.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(lostRow.status).toBe('pending');
+        expect(lostRow.lastError).toBe('lease lost before send');
+        expect(lost.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour, CONFIRMATION_BUDGET_KEYS.day]);
+        expect(lost.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(0);
+        expect(lost.counts.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(0);
+        expect(lost.resend.requests).toEqual([]);
+
+        const failed = trialRun({
+            savePayload: async () => {
+                throw new Error('db write failed');
+            },
+        });
+        const failedRow = failed.outbox.add('trial_started', { ...TRIAL_STARTED });
+
+        expect(await drainBillingMail(failed.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
+        expect(failedRow.status).toBe('pending');
+        expect(failedRow.lastError).toBe('db write failed');
+        expect(failed.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour, CONFIRMATION_BUDGET_KEYS.day]);
+        expect(failed.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(0);
+        expect(failed.counts.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(0);
+        expect(failed.resend.requests).toEqual([]);
+    });
+
+    it('refunds the hourly reservation without persisting or sending if the daily budget check throws', async () => {
+        const savePayload = vi.fn<ConfirmationDeps['savePayload']>(async () => true);
+        const h = trialRun({
+            savePayload,
+            checkRateLimit: async (key) => {
+                if (key === CONFIRMATION_BUDGET_KEYS.day) {
+                    throw new Error('rate limit db timeout');
+                }
+                h.counts.set(key, (h.counts.get(key) ?? 0) + 1);
+                return { ok: true };
+            },
+        });
         const row = h.outbox.add('trial_started', { ...TRIAL_STARTED });
 
         expect(await drainBillingMail(h.deps)).toMatchObject({ claimed: 1, sent: 0, retried: 1 });
-        expect(row.status).toBe('pending');
-        expect(row.lastError).toBe('lease lost before send');
-        expect(h.counts.size).toBe(0);
+        expect(row.lastError).toBe('rate limit db timeout');
+        expect(h.refunds).toEqual([CONFIRMATION_BUDGET_KEYS.hour]);
+        expect(h.counts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(0);
+        expect(savePayload).not.toHaveBeenCalled();
         expect(h.resend.requests).toEqual([]);
     });
 
