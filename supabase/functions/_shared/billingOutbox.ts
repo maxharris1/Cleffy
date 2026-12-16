@@ -38,7 +38,8 @@ export type OutboxKind =
     | 'cancel_link'
     | 'trial_started'
     | 'trial_ending_reminder'
-    | 'access_grant_invite';
+    | 'access_grant_invite'
+    | 'access_ending_reminder';
 
 export interface OutboxRow {
     id: string;
@@ -744,6 +745,35 @@ export interface AccessGrantInviteDeps extends BudgetedSendDeps {
     log: (message: string) => void;
 }
 
+export interface AccessGrantReminderMail {
+    grantId: string;
+    daysBefore: 14 | 3;
+}
+
+export interface AccessGrantReminderEmailInput {
+    firstName: string | null;
+    tier: AccessGrantTier;
+    endsAt: string | number;
+    accountUrl: string;
+}
+
+export interface AccessGrantReminderGrant {
+    userId: string;
+    tier: AccessGrantTier;
+    firstName: string | null;
+    endsAt: string;
+    revokedAt: string | null;
+    endedProcessedAt: string | null;
+}
+
+export interface AccessGrantReminderDeps extends BudgetedSendDeps {
+    readGrant: (grantId: string) => Promise<AccessGrantReminderGrant | null>;
+    recipientOfUser: (userId: string) => Promise<{ email: string | null; firstName: string | null } | null>;
+    appUrl: string;
+    replyTo?: string;
+    log: (message: string) => void;
+}
+
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 const escapeHtml = (value: string): string =>
@@ -768,6 +798,34 @@ export const formatGrantExpiryDate = (isoOrMs: string | number): string => {
     return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
 };
 
+const grantEmailHtml = (
+    beforeCta: readonly string[],
+    cta: { label: string; href: string },
+    afterCta: readonly string[],
+    signOff: string,
+    footnote?: string,
+): string =>
+    [
+        `<div style="background:#ebe8df;padding:28px;font-family:'Instrument Sans',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1c1917">`,
+        '<div style="max-width:584px;margin:0 auto;background:#fff;border-radius:12px;border:1px solid #d9d4c6;overflow:hidden">',
+        '<div style="padding:28px 32px 32px;font-size:16px;line-height:1.55;color:#1c1917">',
+        `<p style="margin:0 0 16px;font-family:'Bodoni Moda',Georgia,serif;font-size:26px;font-weight:600;color:#1c1917">Cleffy</p>`,
+        ...beforeCta.map((paragraph) => `<p style="margin:0 0 16px">${escapeHtml(paragraph)}</p>`),
+        `<p style="margin:0 0 16px"><a href="${escapeHtml(cta.href)}" style="display:inline-block;background:#4338ca;color:#fff;text-decoration:none;font-weight:600;border-radius:12px;padding:12px 22px;line-height:20px">${escapeHtml(cta.label)}</a></p>`,
+        ...afterCta.map((paragraph) => `<p style="margin:0 0 16px">${escapeHtml(paragraph)}</p>`),
+        footnote
+            ? `<p style="margin:0 0 24px">${escapeHtml(signOff)}</p>`
+            : `<p style="margin:0">${escapeHtml(signOff)}</p>`,
+        ...(footnote
+            ? [
+                  `<p style="margin:0;font-size:13px;color:#57534e;line-height:1.5;border-top:1px solid #e3dfd3;padding-top:14px">${escapeHtml(footnote)}</p>`,
+              ]
+            : []),
+        '</div>',
+        '</div>',
+        '</div>',
+    ].join('');
+
 export const accessGrantInviteEmail = (input: AccessGrantInviteEmailInput): BillingTerms.BillingEmail => {
     const tierLabel = input.tier === 'personal' ? 'Personal' : 'Teacher';
     const firstName = input.firstName?.trim() ?? '';
@@ -784,22 +842,13 @@ export const accessGrantInviteEmail = (input: AccessGrantInviteEmailInput): Bill
         `Your free access lasts ${length} from when you set up your account, and we'll remind you before it ends. ` +
         'Nothing is charged unless you choose a paid plan.';
 
-    const html = [
-        `<div style="background:#ebe8df;padding:28px;font-family:'Instrument Sans',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1c1917">`,
-        '<div style="max-width:584px;margin:0 auto;background:#fff;border-radius:12px;border:1px solid #d9d4c6;overflow:hidden">',
-        '<div style="padding:28px 32px 32px;font-size:16px;line-height:1.55;color:#1c1917">',
-        `<p style="margin:0 0 16px;font-family:'Bodoni Moda',Georgia,serif;font-size:26px;font-weight:600;color:#1c1917">Cleffy</p>`,
-        `<p style="margin:0 0 16px">${escapeHtml(greeting)}</p>`,
-        `<p style="margin:0 0 16px">${escapeHtml(lead)}</p>`,
-        `<p style="margin:0 0 16px">${escapeHtml(instruction)}</p>`,
-        `<p style="margin:0 0 16px"><a href="${escapeHtml(input.link)}" style="display:inline-block;background:#4338ca;color:#fff;text-decoration:none;font-weight:600;border-radius:12px;padding:12px 22px;line-height:20px">${ctaLabel}</a></p>`,
-        `<p style="margin:0 0 16px">${escapeHtml(replyLine)}</p>`,
-        `<p style="margin:0 0 24px">${signOff}</p>`,
-        `<p style="margin:0;font-size:13px;color:#57534e;line-height:1.5;border-top:1px solid #e3dfd3;padding-top:14px">${escapeHtml(footnote)}</p>`,
-        '</div>',
-        '</div>',
-        '</div>',
-    ].join('');
+    const html = grantEmailHtml(
+        [greeting, lead, instruction],
+        { label: ctaLabel, href: input.link },
+        [replyLine],
+        signOff,
+        footnote,
+    );
 
     const text = [
         'Cleffy',
@@ -814,6 +863,29 @@ export const accessGrantInviteEmail = (input: AccessGrantInviteEmailInput): Bill
 
     return {
         subject: `Your free Cleffy ${tierLabel} access`,
+        text,
+        html,
+    };
+};
+
+export const accessGrantReminderEmail = (input: AccessGrantReminderEmailInput): BillingTerms.BillingEmail => {
+    const tierLabel = input.tier === 'personal' ? 'Personal' : 'Teacher';
+    const firstName = input.firstName?.trim() ?? '';
+    const greeting = firstName ? `Hi ${firstName},` : 'Hi,';
+    const endDate = formatGrantExpiryDate(input.endsAt);
+    const body =
+        `Your free ${tierLabel} time on Cleffy ends on ${endDate}. ` +
+        `If you'd like to keep ${tierLabel}, you can add a card now and nothing is charged until ${endDate}. ` +
+        'If you do nothing, your account moves to Free and nothing is charged.';
+    const ctaLabel = `Keep ${tierLabel}`;
+    const signOff = 'Max';
+
+    const html = grantEmailHtml([greeting, body], { label: ctaLabel, href: input.accountUrl }, [], signOff);
+
+    const text = ['Cleffy', greeting, body, `${ctaLabel}: ${input.accountUrl}`, signOff].join('\n\n');
+
+    return {
+        subject: `Your free Cleffy ${tierLabel} access ends ${endDate}`,
         text,
         html,
     };
@@ -872,4 +944,42 @@ export const deliverAccessGrantInvite = async (deps: AccessGrantInviteDeps, row:
     }
 
     return delivery;
+};
+
+export const deliverAccessGrantReminder = async (deps: AccessGrantReminderDeps, row: OutboxRow): Promise<Delivery> => {
+    const grantId = typeof row.payload.grantId === 'string' ? row.payload.grantId.trim() : '';
+    const daysBefore = row.payload.daysBefore === 14 || row.payload.daysBefore === 3 ? row.payload.daysBefore : null;
+    if (!grantId || daysBefore === null) {
+        deps.log(`ALERT billing mail ${row.kind} ${row.id}: invalid access grant reminder payload; not sent`);
+        return { outcome: 'done', reason: 'invalid_payload' };
+    }
+
+    const grant = await deps.readGrant(grantId);
+    if (!grant) {
+        deps.log(`ALERT billing mail ${row.kind} ${row.id}: access grant ${grantId} not found; not sent`);
+        return { outcome: 'done', reason: 'grant_missing' };
+    }
+
+    const recipient = await deps.recipientOfUser(grant.userId);
+    const to = recipient?.email?.trim() ?? '';
+    if (!to) {
+        deps.log(`ALERT billing mail ${row.kind} ${row.id}: account ${grant.userId} has no address; not sent`);
+        return { outcome: 'done', reason: 'no_address' };
+    }
+
+    const firstName = grant.firstName?.trim() || recipient?.firstName?.trim() || null;
+    const accountUrl = `${deps.appUrl.replace(/\/+$/, '')}/account`;
+    const message = accessGrantReminderEmail({
+        firstName,
+        tier: grant.tier,
+        endsAt: grant.endsAt,
+        accountUrl,
+    });
+
+    return sendWithinBudget(deps, to, message, {
+        fromName: 'Max',
+        ...(deps.replyTo ? { replyTo: deps.replyTo } : {}),
+        tag: 'access_ending_reminder',
+        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
+    });
 };
