@@ -11,9 +11,12 @@ import {
 import { emailOfUser, sendBillingEmail, storefrontOrigin } from './billingMail.ts';
 import {
     type AccessGrantInviteDeps,
+    type AccessGrantReminderDeps,
+    type AccessGrantReminderGrant,
     type BudgetedSendDeps,
     cardLast4Of,
     deliverAccessGrantInvite,
+    deliverAccessGrantReminder,
     deliverCancellationConfirmation,
     deliverPurchaseConfirmation,
     deliverTrialReminder,
@@ -165,26 +168,28 @@ export const scheduleBillingMail = async (
     return data;
 };
 
-const trialReminderDeps = (): TrialReminderDeps => ({
-    ...confirmationDeps(),
-    recipientOfUser: async (userId) => {
-        const { data, error } = await admin().auth.admin.getUserById(userId);
-        if (error) {
-            if (error.code === 'user_not_found') {
-                return null;
-            }
-            throw new Error(`could not read the reminder recipient: ${error.message}`);
-        }
-        if (!data.user) {
+const recipientOfUser = async (userId: string): Promise<{ email: string | null; firstName: string | null } | null> => {
+    const { data, error } = await admin().auth.admin.getUserById(userId);
+    if (error) {
+        if (error.code === 'user_not_found') {
             return null;
         }
-        const metadata = data.user.user_metadata ?? {};
-        const name = metadata.display_name ?? metadata.full_name ?? metadata.name;
-        return {
-            email: data.user.email ?? null,
-            firstName: typeof name === 'string' ? (name.match(/\S+/)?.[0] ?? null) : null,
-        };
-    },
+        throw new Error(`could not read the reminder recipient: ${error.message}`);
+    }
+    if (!data.user) {
+        return null;
+    }
+    const metadata = data.user.user_metadata ?? {};
+    const name = metadata.display_name ?? metadata.full_name ?? metadata.name;
+    return {
+        email: data.user.email ?? null,
+        firstName: typeof name === 'string' ? (name.match(/\S+/)?.[0] ?? null) : null,
+    };
+};
+
+const trialReminderDeps = (): TrialReminderDeps => ({
+    ...confirmationDeps(),
+    recipientOfUser,
     scheduleMail: scheduleBillingMail,
 });
 
@@ -211,6 +216,56 @@ const accessGrantInviteDeps = (): AccessGrantInviteDeps => ({
     log: (message) => console.log(message),
 });
 
+interface AccessGrantReminderRow {
+    user_id: string | null;
+    tier: string;
+    first_name: string | null;
+    ends_at: string | null;
+    revoked_at: string | null;
+    ended_processed_at: string | null;
+}
+
+const readAccessGrant = async (grantId: string): Promise<AccessGrantReminderGrant | null> => {
+    const { data, error } = await admin()
+        .from('access_grants')
+        .select('user_id, tier, first_name, ends_at, revoked_at, ended_processed_at')
+        .eq('id', grantId)
+        .maybeSingle();
+    if (error) {
+        throw new Error(`could not read access grant ${grantId}: ${error.message}`);
+    }
+    const row = data as AccessGrantReminderRow | null;
+    if (!row || !row.user_id || !row.ends_at || (row.tier !== 'teacher' && row.tier !== 'personal')) {
+        return null;
+    }
+    return {
+        userId: row.user_id,
+        tier: row.tier,
+        firstName: row.first_name ?? null,
+        endsAt: row.ends_at,
+        revokedAt: row.revoked_at ?? null,
+        endedProcessedAt: row.ended_processed_at ?? null,
+    };
+};
+
+const hasLiveSubscription = async (userId: string): Promise<boolean> => {
+    const { data, error } = await admin().rpc('resolve_entitlements', { p_user: userId });
+    if (error || !data || typeof data !== 'object') {
+        throw new Error(`could not resolve entitlements for ${userId}: ${error?.message ?? 'empty response'}`);
+    }
+    return (data as { source?: unknown }).source === 'subscription';
+};
+
+const accessGrantReminderDeps = (mode: StripeMode): AccessGrantReminderDeps => ({
+    ...budgetedSendDeps(),
+    readGrant: readAccessGrant,
+    hasLiveSubscription,
+    recipientOfUser,
+    appUrl: storefrontOrigin(mode),
+    replyTo: Deno.env.get('ACCESS_GRANT_REPLY_TO')?.trim() || undefined,
+    log: (message) => console.log(message),
+});
+
 const deliver = async (row: OutboxRow): Promise<Delivery> => {
     switch (row.kind) {
         case 'purchase_confirmation':
@@ -228,6 +283,8 @@ const deliver = async (row: OutboxRow): Promise<Delivery> => {
             });
         case 'access_grant_invite':
             return deliverAccessGrantInvite(accessGrantInviteDeps(), row);
+        case 'access_ending_reminder':
+            return deliverAccessGrantReminder(accessGrantReminderDeps(row.mode), row);
         default:
             return { outcome: 'retry', reason: `no deliverer for ${row.kind as string}` };
     }
