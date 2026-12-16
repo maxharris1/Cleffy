@@ -637,6 +637,12 @@ verify_jwt = true
 [functions.share-invite-accept]
 verify_jwt = false
 
+# Free-access grant admin API called by the Cleffy CRM (no Supabase JWT):
+# authenticated by x-access-grant-secret against ACCESS_GRANT_SECRET.
+# `supabase functions deploy access-grant --no-verify-jwt`
+[functions.access-grant]
+verify_jwt = false
+
 [functions.access-grant-accept]
 verify_jwt = false
 
