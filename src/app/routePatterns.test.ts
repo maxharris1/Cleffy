@@ -45,6 +45,7 @@ describe('routePatternOf', () => {
     it('names the matched pattern, never the value in it', () => {
         expect(routePatternOf('/join/abc123')).toBe('/join/:token');
         expect(routePatternOf('/doc/0b6f6a0e-1b1c-4b8e-9f39-0e8c2f7b1a11')).toBe('/doc/:documentId');
+        expect(routePatternOf('/gift')).toBe('/gift');
         expect(routePatternOf('/try')).toBe('/try');
         expect(routePatternOf('/try/')).toBe('/try');
         expect(routePatternOf('/pricing')).toBe('/pricing');

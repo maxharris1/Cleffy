@@ -33966,3 +33966,213 @@ alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_c
         'access_grant_invite'
     )
 );
+
+-- ===== supabase/migrations/20261224120000_free_pdf_exports_ten.sql =====
+-- Only Free PDF exports change. Keep usage_counters intact so exports
+-- already claimed this month count toward the new allowance.
+create or replace function public.tier_limits (p_tier text) returns jsonb language sql immutable
+set search_path = public as $$
+    select case p_tier
+        -- students = 0 is what makes Personal a solo plan: no roster, no seats.
+        when 'personal' then jsonb_build_object(
+            'cloud_scores', -1, 'omr_runs', -1, 'vision_reads', 500, 'smart_imports', -1, 'pdf_exports', -1, 'students', 0
+        )
+        when 'teacher' then jsonb_build_object(
+            'cloud_scores', -1, 'omr_runs', -1, 'vision_reads', 500, 'smart_imports', -1, 'pdf_exports', -1, 'students', -1
+        )
+        when 'academy' then jsonb_build_object(
+            'cloud_scores', -1, 'omr_runs', -1, 'vision_reads', 500, 'smart_imports', -1, 'pdf_exports', -1, 'students', -1
+        )
+        -- Not purchasable: a provisioned student account. It creates nothing of
+        -- its own -- every score it can reach is one a teacher assigned -- and it
+        -- is never export-gated, because there is nobody to sell an upgrade to.
+        when 'student' then jsonb_build_object(
+            'cloud_scores', 0, 'omr_runs', 0, 'vision_reads', 0, 'smart_imports', 0, 'pdf_exports', -1, 'students', 0
+        )
+        -- Free: the whole practice tool in small amounts, for one player.
+        else jsonb_build_object(
+            'cloud_scores', 3, 'omr_runs', 3, 'vision_reads', 5, 'smart_imports', 2, 'pdf_exports', 10, 'students', 0
+        )
+    end;
+$$;
+
+-- ===== supabase/migrations/20261225120000_lesson_pages_access.sql =====
+drop policy if exists lesson_pages_select on public.lesson_pages;
+create policy lesson_pages_select on public.lesson_pages for select to authenticated
+using (
+    public.document_role (document_id) = 'owner'
+    or (
+        shared
+        and student_user_id = (select auth.uid ())
+        and public.document_role (document_id) is not null
+        and not (select public.student_access_revoked ())
+    )
+);
+
+drop policy if exists lesson_pages_insert on public.lesson_pages;
+create policy lesson_pages_insert on public.lesson_pages for insert to authenticated
+with check (
+    author_id = (select auth.uid ())
+    and public.document_role (document_id) = 'owner'
+    and (
+        student_user_id is null
+        or exists (
+            select 1 from public.assignments a
+            where a.document_id = lesson_pages.document_id
+              and a.student_user_id = lesson_pages.student_user_id
+        )
+    )
+);
+
+drop policy if exists lesson_pages_update on public.lesson_pages;
+create policy lesson_pages_update on public.lesson_pages for update to authenticated
+using (public.document_role (document_id) = 'owner')
+with check (public.document_role (document_id) = 'owner');
+
+drop policy if exists lesson_pages_delete on public.lesson_pages;
+create policy lesson_pages_delete on public.lesson_pages for delete to authenticated
+using (public.document_role (document_id) = 'owner');
+
+revoke all on table public.lesson_pages from public, anon, authenticated;
+grant select, delete on table public.lesson_pages to authenticated;
+grant insert (id, document_id, student_user_id, author_id, noted_on, position, paper, student_can_draw, shared, title)
+    on table public.lesson_pages to authenticated;
+grant update (paper, student_can_draw, shared, title, position) on table public.lesson_pages to authenticated;
+grant select, insert, update, delete on table public.lesson_pages to service_role;
+
+-- ===== supabase/migrations/20261226120000_access_grant_expiry.sql =====
+create or replace function public.end_access_grant (p_grant uuid) returns boolean
+language plpgsql security definer
+set search_path = ''
+as $$
+declare
+    v_user uuid;
+begin
+    select g.user_id into v_user
+    from public.access_grants g
+    where g.id = p_grant
+      and g.accepted_at is not null
+      and g.ended_processed_at is null
+      and (g.ends_at <= now() or g.revoked_at is not null)
+    for update;
+
+    if not found then
+        return false;
+    end if;
+
+    if not exists (
+        select 1 from public.subscriptions s
+        where s.user_id = v_user and public.subscription_is_live(s)
+    ) and not exists (
+        select 1 from public.access_grants g
+        where g.user_id = v_user and g.id <> p_grant
+          and g.accepted_at is not null and g.revoked_at is null
+          and g.starts_at <= now() and now() < g.ends_at
+    ) then
+        perform public.apply_free_tier_archival(v_user);
+    end if;
+
+    update public.access_grants set ended_processed_at = now() where id = p_grant;
+    return true;
+end;
+$$;
+
+revoke all on function public.end_access_grant (uuid) from public, anon, authenticated;
+grant execute on function public.end_access_grant (uuid) to service_role;
+
+create or replace function public.process_ended_access_grants () returns int
+language plpgsql security definer
+set search_path = ''
+as $$
+declare
+    v_grant uuid;
+    v_processed int := 0;
+begin
+    for v_grant in
+        select g.id from public.access_grants g
+        where g.accepted_at is not null
+          and g.ended_processed_at is null
+          and (g.ends_at <= now() or g.revoked_at is not null)
+        order by g.ends_at, g.id
+        for update skip locked
+    loop
+        if public.end_access_grant(v_grant) then
+            v_processed := v_processed + 1;
+        end if;
+    end loop;
+    return v_processed;
+end;
+$$;
+
+revoke all on function public.process_ended_access_grants () from public, anon, authenticated;
+grant execute on function public.process_ended_access_grants () to service_role;
+
+select cron.schedule ('access-grant-expiry', '23 * * * *', $$select public.process_ended_access_grants ()$$);
+
+-- ===== supabase/migrations/20261226120100_access_grant_end_on_revoke.sql =====
+create or replace function public.end_access_grant_on_revoke () returns trigger
+language plpgsql security definer
+set search_path = ''
+as $$
+begin
+    -- Concurrent revokes of different grants could each see the other grant as live.
+    perform pg_advisory_xact_lock(hashtext('cleffy.access_grant_revoke'), hashtext(new.user_id::text));
+    perform public.end_access_grant(new.id);
+    return new;
+end;
+$$;
+
+revoke all on function public.end_access_grant_on_revoke () from public, anon, authenticated;
+grant execute on function public.end_access_grant_on_revoke () to service_role;
+
+drop trigger if exists access_grants_end_on_revoke on public.access_grants;
+create trigger access_grants_end_on_revoke after update of revoked_at on public.access_grants
+for each row when (old.revoked_at is null and new.revoked_at is not null and new.accepted_at is not null)
+execute function public.end_access_grant_on_revoke ();
+
+-- ===== supabase/migrations/20261226120200_gift_route_pattern.sql =====
+-- Adds /gift (#807). web_route_patterns() stays equal to src/app/routePatterns.ts.
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/students/:studentId',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/s',
+        '/invite',
+        '/gift',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;

@@ -7,6 +7,7 @@ import type { Entitlements } from '@/types/database';
  * cached from one, lack the flag and read as renewing, as they always did.
  */
 export type PlanPeriod =
+    | { kind: 'grant'; endsAt: string }
     | { kind: 'renews'; endsAt: string }
     /** Cancelled at period end: the plan stops on `endsAt` unless resumed. */
     | { kind: 'ends'; endsAt: string; viaAcademy: boolean };
@@ -17,6 +18,9 @@ export const planPeriodOf = (entitlements: Entitlements | null | undefined): Pla
     }
     if (entitlements.tier === 'free' || entitlements.tier === 'student') {
         return null;
+    }
+    if (entitlements.source === 'grant') {
+        return { kind: 'grant', endsAt: entitlements.current_period_end };
     }
     if (entitlements.cancel_at_period_end === true) {
         return {
@@ -51,3 +55,9 @@ export const ownSubscriptionOf = (entitlements: Entitlements | null | undefined)
 
 /** A period end as the date the teacher reads; local time, the browser's format. */
 export const formatPlanDate = (iso: string): string => new Date(iso).toLocaleDateString();
+
+export const formatShortPlanDate = (iso: string): string =>
+    new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+export const grantDaysLeft = (endsAt: string, nowMs = Date.now()): number =>
+    Math.max(0, Math.ceil((Date.parse(endsAt) - nowMs) / 86_400_000));
