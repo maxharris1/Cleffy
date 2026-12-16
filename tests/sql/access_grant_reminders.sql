@@ -116,15 +116,42 @@ select pg_temp.chk('04c backfill skips revoked, processed, unaccepted and ended 
       and payload ->> 'grantId' in (select unnest(array[pg_temp.u(23), pg_temp.u(24), pg_temp.u(25), pg_temp.u(26)])::text)
 $q$);
 
-create temp table after_backfill as
-select id, next_attempt_at from public.billing_mail_outbox where kind = 'access_ending_reminder';
+-- The seed's accepted grants have reminders of their own once CI replays
+-- the migrations, so count only this proof's grants.
+create function pg_temp.own_reminders() returns setof public.billing_mail_outbox language sql as $f$
+    select * from public.billing_mail_outbox
+    where kind = 'access_ending_reminder' and payload ->> 'grantId' like 'ac792000-%'
+$f$;
+grant execute on all functions in schema pg_temp to anon, authenticated, service_role;
+
+create temp table after_backfill as select id, next_attempt_at from pg_temp.own_reminders();
 \ir ../../supabase/migrations/20261227120000_access_grant_reminders.sql
 select pg_temp.chk('04d a second backfill adds and moves nothing', $q$
     select (select count(*) = 6 from after_backfill)
-       and (select array_agg((id, next_attempt_at) order by id) from public.billing_mail_outbox
-            where kind = 'access_ending_reminder')
+       and (select array_agg((id, next_attempt_at) order by id) from pg_temp.own_reminders())
          = (select array_agg((id, next_attempt_at) order by id) from after_backfill)
 $q$);
+
+-- A recovery replays every migration in order over an outbox that already
+-- holds reminders: the older kind checks must not refuse rows of a newer kind.
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20261219120000_trial_mail_outbox.sql
+\ir ../../supabase/migrations/20261223120000_access_grant_admin.sql
+\ir ../../supabase/migrations/20261227120000_access_grant_reminders.sql
+reset client_min_messages;
+select pg_temp.chk('04e replaying the older kind checks over existing reminders keeps them', $q$
+    select (select array_agg((id, next_attempt_at) order by id) from pg_temp.own_reminders())
+         = (select array_agg((id, next_attempt_at) order by id) from after_backfill)
+$q$);
+create function pg_temp.refuses_kind(p_kind text) returns boolean language plpgsql as $f$
+begin
+    insert into public.billing_mail_outbox (kind, dedupe_key, mode, payload) values (p_kind, 'x', 'test', '{}');
+    return false;
+exception when check_violation then
+    return true;
+end $f$;
+select pg_temp.chk('04f after the replay the outbox still refuses an unknown kind',
+    $q$select pg_temp.refuses_kind('no_such_kind')$q$);
 
 insert into public.deployment_config (id, entitling_billing_modes, updated_by)
 values (true, array['live'], 'proof')

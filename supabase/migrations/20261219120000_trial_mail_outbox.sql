@@ -14,7 +14,7 @@
 alter table public.billing_mail_outbox drop constraint if exists billing_mail_outbox_kind_check;
 alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_check check (
     kind in ('purchase_confirmation', 'cancellation_confirmation', 'cancel_link', 'trial_started', 'trial_ending_reminder')
-);
+) not valid;
 
 -- Idempotent on (kind, dedupe_key) like enqueue: a replay answers the row it
 -- already has and moves neither its send time nor anything else. A send time

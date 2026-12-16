@@ -33396,7 +33396,7 @@ $$;
 alter table public.billing_mail_outbox drop constraint if exists billing_mail_outbox_kind_check;
 alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_check check (
     kind in ('purchase_confirmation', 'cancellation_confirmation', 'cancel_link', 'trial_started', 'trial_ending_reminder')
-);
+) not valid;
 
 -- Idempotent on (kind, dedupe_key) like enqueue: a replay answers the row it
 -- already has and moves neither its send time nor anything else. A send time
@@ -33919,7 +33919,7 @@ alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_c
         'trial_ending_reminder',
         'access_grant_invite'
     )
-);
+) not valid;
 
 -- ===== supabase/migrations/20261224120000_free_pdf_exports_ten.sql =====
 -- Only Free PDF exports change. Keep usage_counters intact so exports
@@ -34091,6 +34091,10 @@ execute function public.end_access_grant_on_revoke ();
 -- clamped to now() by schedule_billing_mail, so no reminder goes out late.
 -- Safe to run twice: schedule_billing_mail does nothing on a repeat
 -- (kind, dedupe_key).
+--
+-- The kind check is added not valid, as 20261219120000 and 20261223120000
+-- now add theirs: a recovery replays those over an outbox that already holds
+-- reminders, and a validating check would refuse them. New rows are checked.
 
 alter table public.billing_mail_outbox drop constraint if exists billing_mail_outbox_kind_check;
 alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_check check (
@@ -34103,7 +34107,7 @@ alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_c
         'access_grant_invite',
         'access_ending_reminder'
     )
-);
+) not valid;
 
 -- SQL has no app URL to read the mode from, so it follows the deployment:
 -- production entitles only live subscriptions (20261022100200).
