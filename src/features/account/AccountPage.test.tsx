@@ -410,6 +410,80 @@ describe('AccountPage', () => {
 
             expect(await screen.findByText(`Renews ${new Date(endsAt).toLocaleDateString()}`)).toBeInTheDocument();
             expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
+            expect(screen.queryByText(/time from Max starts on/)).not.toBeInTheDocument();
+        });
+
+        it('shows 100 days of free Teacher access and opens pricing without subscription controls', async () => {
+            const user = userEvent.setup();
+            const now = Date.now();
+            const end = new Date(now + 100 * 86_400_000);
+            const date = end.toLocaleDateString();
+            const shortDate = end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            loadEntitlements.mockResolvedValue(
+                paid({
+                    tier: 'teacher',
+                    source: 'grant',
+                    status: 'granted',
+                    current_period_end: end.toISOString(),
+                    access_grant: {
+                        tier: 'teacher',
+                        state: 'active',
+                        starts_at: new Date(now).toISOString(),
+                        ends_at: end.toISOString(),
+                    },
+                }),
+            );
+            await renderSettled();
+
+            expect(screen.getByRole('heading', { name: 'Teacher Free access' })).toBeInTheDocument();
+            expect(screen.getByText('Free access')).toBeInTheDocument();
+            expect(screen.getByText(/\$/)).toHaveTextContent(/^\$0$/);
+            expect(screen.getByText(`until ${date} · a gift from Max`)).toBeInTheDocument();
+            expect(
+                screen.getByText('Everything in Teacher. No card on file, and nothing will be charged.'),
+            ).toBeInTheDocument();
+            expect(screen.getByText('100 days left')).toBeInTheDocument();
+            expect(
+                screen.getByText(
+                    `If you add a card now, the first charge is on ${date}, when your free time ends. Without a card, you move to Free then and keep every score: anything over the Free limit is archived, still viewable and exportable.`,
+                ),
+            ).toBeInTheDocument();
+            expect(screen.queryByText(/^Renews/)).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /^(Manage|Resume) subscription$/ })).not.toBeInTheDocument();
+            expect(screen.queryByRole('link', { name: 'Cancel subscription' })).not.toBeInTheDocument();
+
+            await user.click(screen.getByRole('button', { name: `Keep Teacher after ${shortDate}` }));
+            expect(screen.getByTestId('pricing-dialog')).toBeInTheDocument();
+            expect(createPortalSession).not.toHaveBeenCalled();
+        });
+
+        it('shows a waiting grant start date under the unchanged paid plan', async () => {
+            const startsAt = '2026-11-09T12:00:00Z';
+            loadEntitlements.mockResolvedValue(
+                paid({
+                    tier: 'teacher',
+                    access_grant: {
+                        tier: 'teacher',
+                        state: 'waiting',
+                        starts_at: startsAt,
+                        ends_at: '2027-05-09T12:00:00Z',
+                    },
+                }),
+            );
+            await renderSettled();
+
+            expect(
+                screen.getByText(
+                    `Free Teacher time from Max starts on ${new Date(startsAt).toLocaleDateString()}, when this plan ends.`,
+                ),
+            ).toBeInTheDocument();
+            expect(screen.getByText('Teacher')).toBeInTheDocument();
+            expect(screen.getByText(`Renews ${new Date(endsAt).toLocaleDateString()}`)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Change plan' })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
+            expect(screen.getByRole('link', { name: 'Cancel subscription' })).toBeInTheDocument();
+            expect(screen.queryByText('Free access')).not.toBeInTheDocument();
+            expect(screen.queryByText('$0')).not.toBeInTheDocument();
         });
 
         it('says a plan cancelled at period end ends then, and offers to resume it in the portal', async () => {

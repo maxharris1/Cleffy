@@ -34084,6 +34084,53 @@ create trigger access_grants_end_on_revoke after update of revoked_at on public.
 for each row when (old.revoked_at is null and new.revoked_at is not null and new.accepted_at is not null)
 execute function public.end_access_grant_on_revoke ();
 
+-- ===== supabase/migrations/20261226120200_gift_route_pattern.sql =====
+-- Adds /gift (#807). web_route_patterns() stays equal to src/app/routePatterns.ts.
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/students/:studentId',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/s',
+        '/invite',
+        '/gift',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;
+
 -- ===== supabase/migrations/20261227120000_access_grant_reminders.sql =====
 -- Free-access ending reminders: two outbox rows per accepted grant, sent
 -- 14 and 3 days before ends_at, written at accept and backfilled here for
