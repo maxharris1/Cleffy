@@ -42,26 +42,32 @@ const harness = (record: GrantRecord | null = { ...grant }) => {
         },
     };
     const post = (body: unknown = { action: 'preview', token }) =>
-        handleAccessGrantAccept(new Request('https://edge.test/', { method: 'POST', body: JSON.stringify(body) }), deps);
+        handleAccessGrantAccept(
+            new Request('https://edge.test/', { method: 'POST', body: JSON.stringify(body) }),
+            deps,
+        );
     return { deps, post, lookups, opened };
 };
 
-Deno.test('two signed-out previews return valid, tier, days and bound email and stamp opened_at only once', async () => {
-    const { post, lookups, opened } = harness();
-    for (let i = 0; i < 2; i++) {
-        const response = await post();
-        assertEquals(response.status, 200);
-        assertEquals(await response.json(), {
-            state: 'valid',
-            tier: 'teacher',
-            days: 180,
-            email: 'teacher@example.com',
-        });
-        assertEquals(opened, [grant.id]);
-    }
-    const hash = '762370529f966c398d8418a0b43d8eaecb50cc0dc915d6b947b94172c9ebbea6';
-    assertEquals(lookups, [hash, hash]);
-});
+Deno.test(
+    'two signed-out previews return valid, tier, days and bound email and stamp opened_at only once',
+    async () => {
+        const { post, lookups, opened } = harness();
+        for (let i = 0; i < 2; i++) {
+            const response = await post();
+            assertEquals(response.status, 200);
+            assertEquals(await response.json(), {
+                state: 'valid',
+                tier: 'teacher',
+                days: 180,
+                email: 'teacher@example.com',
+            });
+            assertEquals(opened, [grant.id]);
+        }
+        const hash = '762370529f966c398d8418a0b43d8eaecb50cc0dc915d6b947b94172c9ebbea6';
+        assertEquals(lookups, [hash, hash]);
+    },
+);
 
 Deno.test('unbound personal grant returns null email and stamps opened_at', async () => {
     const { post, opened } = harness({ ...grant, tier: 'personal', duration_days: 45, email: null });
