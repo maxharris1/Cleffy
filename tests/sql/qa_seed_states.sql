@@ -23,11 +23,13 @@ create function pg_temp.seeded_rows() returns table (tbl text, row_xmin text, ro
     union all select 'public.document_favorites', xmin::text, t::text from public.document_favorites t
     union all select 'public.billing_customers', xmin::text, t::text from public.billing_customers t
     union all select 'public.subscriptions', xmin::text, t::text from public.subscriptions t
+    union all select 'public.access_grants', xmin::text, t::text from public.access_grants t
     union all select 'vault.secrets', xmin::text, t.name from vault.secrets t $f$;
 
 select pg_temp.chk('01 each QA account signs in with the documented password and has its email identity', $q$
-    select count(*) = 4 from auth.users u
-    where u.email in ('qa-new@cleffy.test', 'qa-one-score@cleffy.test', 'qa-subscribed@cleffy.test', 'qa-lapsed@cleffy.test')
+    select count(distinct u.email) = 6 from auth.users u
+    where u.email in ('qa-new@cleffy.test', 'qa-one-score@cleffy.test', 'qa-subscribed@cleffy.test',
+                      'qa-lapsed@cleffy.test', 'qa-gift@cleffy.test', 'qa-gift-ending@cleffy.test')
       and u.email_confirmed_at is not null
       and u.encrypted_password = extensions.crypt('cleffy-local-test', u.encrypted_password)
       and exists (select 1 from auth.identities i where i.user_id = u.id and i.provider = 'email')$q$);
@@ -59,11 +61,34 @@ select pg_temp.chk('05 qa-lapsed: its subscription is canceled and ended, so it 
                      and status = 'canceled' and ended_at < now())
        and not exists (select 1 from public.documents where owner_id = pg_temp.uid('qa-lapsed@cleffy.test'))$q$);
 
+select pg_temp.chk('06 qa-gift: Teacher from a grant with over 14 days left, no subscription', $q$
+    select ent @> '{"tier":"teacher","source":"grant","status":"granted"}'
+       and (ent ->> 'current_period_end')::timestamptz > now() + interval '14 days'
+       and not exists (select 1 from public.subscriptions where user_id = pg_temp.uid('qa-gift@cleffy.test'))
+    from pg_temp.ent('qa-gift@cleffy.test') ent$q$);
+
+select pg_temp.chk('07 qa-gift-ending: Teacher grant ends within 14 days', $q$
+    select ent @> '{"tier":"teacher","source":"grant","status":"granted"}'
+       and (ent ->> 'current_period_end')::timestamptz > now()
+       and (ent ->> 'current_period_end')::timestamptz <= now() + interval '14 days'
+       and not exists (select 1 from public.subscriptions where user_id = pg_temp.uid('qa-gift-ending@cleffy.test'))
+    from pg_temp.ent('qa-gift-ending@cleffy.test') ent$q$);
+
+select pg_temp.chk('08 qa-free-access-invite: valid unopened Teacher invite for a new account', $q$
+    select exists (
+        select 1 from public.access_grants g
+        where g.token_hash = encode(sha256(convert_to('qa-free-access-invite', 'UTF8')), 'hex')
+          and g.revoked_at is null and g.accepted_at is null and g.token_expires_at > now()
+          and g.opened_at is null and g.tier = 'teacher' and g.duration_days = 180
+          and g.email = 'qa-gift-invite@cleffy.test'
+          and not exists (select 1 from auth.users u where u.email = g.email)
+    )$q$);
+
 create temp table t_before as select * from pg_temp.seeded_rows();
 \ir ../../supabase/seed.sql
 create temp table t_after as select * from pg_temp.seeded_rows();
 
-select pg_temp.chk('06 seeding a second time inserts, deletes and rewrites no row', $q$
+select pg_temp.chk('09 seeding a second time inserts, deletes and rewrites no row', $q$
     select not exists (select * from t_before except select * from t_after)
        and not exists (select * from t_after except select * from t_before)
        and (select count(*) from t_before) = (select count(*) from t_after)$q$);
