@@ -1,6 +1,6 @@
 import { enqueueBillingMail } from '../_shared/billingMail.ts';
-import { drainInBackground } from '../_shared/billingMailWorker.ts';
-import { cancellationMailKey, type PurchaseMail } from '../_shared/billingOutbox.ts';
+import { drainInBackground, scheduleBillingMail } from '../_shared/billingMailWorker.ts';
+import { cancellationMailKey, type PurchaseMail, purchaseMailsFor } from '../_shared/billingOutbox.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import {
     type DeletedAccountStripe,
@@ -519,16 +519,19 @@ Deno.serve(async (req) => {
                 console.log(`ALERT no checkout consent matched ${notice.sessionId} (consent ${notice.consentId})`);
             }
 
-            // Then the confirmation, written down rather than sent: the worker
-            // sends it after this response and retries it until it goes out.
-            // Keyed on the session, so a redelivery queues nothing new.
             const mail: PurchaseMail = {
                 ...notice,
                 termsVersion: consent?.terms_version ?? null,
                 refundsVersion: consent?.refund_policy_version ?? null,
                 recurringAmountMinor: typeof consent?.amount_minor === 'number' ? consent.amount_minor : null,
             };
-            await enqueueBillingMail('purchase_confirmation', notice.sessionId, mode, { ...mail });
+            for (const entry of purchaseMailsFor(mail)) {
+                if (entry.sendAt) {
+                    await scheduleBillingMail(entry.kind, entry.dedupeKey, mode, entry.payload, entry.sendAt);
+                } else {
+                    await enqueueBillingMail(entry.kind, entry.dedupeKey, mode, entry.payload);
+                }
+            }
         },
         recordCancellationNotice: async (notice) => {
             await enqueueBillingMail('cancellation_confirmation', cancellationMailKey(notice), mode, { ...notice });

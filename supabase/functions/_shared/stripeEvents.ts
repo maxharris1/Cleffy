@@ -306,6 +306,7 @@ export interface PurchaseNotice {
     /** When it next renews -- the end of the period just paid for. */
     renewsAt: string | null;
     purchasedAt: string;
+    trialEnd: string | null;
 }
 
 /** A subscription that has just been set to end instead of renewing. */
@@ -737,6 +738,7 @@ export const purchaseNoticeFrom = (
             eventStampOf(event) ??
             (typeof session.created === 'number' ? new Date(session.created * 1000).toISOString() : null) ??
             new Date().toISOString(),
+        trialEnd: trialPeriodOf(sub)?.endIso ?? null,
     };
 };
 
