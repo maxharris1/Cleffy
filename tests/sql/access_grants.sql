@@ -674,6 +674,63 @@ select pg_temp.chk('59a replaying 20261222120000 preserves security definer, sta
 $q$);
 
 reset role;
+select pg_temp.as_service();
+create temp table issued_named as
+select public.create_access_grant(
+    pg_temp.h('named-grant'), 'teacher', 180, 'Max', 'named@access-grants.test', 'Note', '  Ana  '
+) as id;
+create temp table issued_blank_first as
+select public.create_access_grant(
+    pg_temp.h('blank-first'), 'personal', 30, 'Max', null, null, '   '
+) as id;
+
+select pg_temp.chk('60 create_access_grant trims and stores first_name and defaults blank to null', $q$
+    select (select first_name = 'Ana' from public.access_grants join issued_named using (id))
+       and (select first_name is null from public.access_grants join issued_blank_first using (id))
+$q$);
+
+select pg_temp.refused('61 first_name over 80 chars is refused', $q$
+    select public.create_access_grant(pg_temp.h('long-first'), 'teacher', 30, 'Max', null, null, repeat('a', 81))
+$q$, '23514');
+
+create temp table invite_mail_first as
+select public.enqueue_billing_mail('access_grant_invite', g.id::text, 'test', '{"grantId":"x"}'::jsonb) as id
+from issued_named g;
+
+create temp table invite_mail_second as
+select public.enqueue_billing_mail('access_grant_invite', g.id::text, 'test', '{"grantId":"x"}'::jsonb) as id
+from issued_named g;
+
+select pg_temp.chk('62 billing_mail_outbox accepts access_grant_invite once per grant id', $q$
+    select (select id from invite_mail_first) is not null
+       and (select id from invite_mail_first) = (select id from invite_mail_second)
+       and (select count(*) = 1 from public.billing_mail_outbox o join issued_named g on o.dedupe_key = g.id::text
+            where o.kind = 'access_grant_invite')
+$q$);
+
+reset role;
+set local "request.jwt.claims" = '';
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20261223120000_access_grant_admin.sql
+reset client_min_messages;
+
+select pg_temp.chk('63 replaying 20261223120000 preserves 7-arg service-only create_access_grant and single outbox kind check', $q$
+    select count(*) = 1 and bool_and(
+        p.prosecdef
+        and p.proconfig @> array['search_path=""']
+        and has_function_privilege('service_role', p.oid, 'EXECUTE')
+        and not has_function_privilege('public', p.oid, 'EXECUTE')
+        and not has_function_privilege('anon', p.oid, 'EXECUTE')
+        and not has_function_privilege('authenticated', p.oid, 'EXECUTE')
+    )
+    and (select count(*) = 1 from pg_constraint
+         where conrelid = 'public.billing_mail_outbox'::regclass and contype = 'c'
+           and pg_get_constraintdef(oid) like '%access_grant_invite%')
+    from pg_proc p
+    where p.pronamespace = 'public'::regnamespace and p.proname = 'create_access_grant'
+$q$);
+
+reset role;
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
 rollback;
