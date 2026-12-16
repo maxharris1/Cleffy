@@ -188,6 +188,7 @@ describe('control bodies: every Deno entry point is capped', () => {
         ['_shared/checkoutFlow.ts', 'deps.readJson(req, BODY_MAX_BYTES)'],
         ['_shared/cancelFlow.ts', 'deps.readJson(req, BODY_MAX_BYTES)'],
         ['_shared/contentReports.ts', 'deps.readJson(req, REPORT_BODY_MAX_BYTES)'],
+        ['access-grant-accept/handler.ts', 'deps.readJson(req, BODY_MAX_BYTES)'],
         ['student-login/handler.ts', 'deps.readJson(req, BODY_MAX_BYTES)'],
         ['student-claim/handler.ts', 'deps.readJson(req, BODY_MAX_BYTES)'],
         ['share-session/handler.ts', 'deps.readJson(req, BODY_MAX_BYTES)'],
@@ -201,6 +202,7 @@ describe('control bodies: every Deno entry point is capped', () => {
         for (const path of [
             '_shared/guestEmailWiring.ts',
             '_shared/contentReportsWiring.ts',
+            'access-grant-accept/index.ts',
             'billing-cancel/index.ts',
             'stripe-checkout/index.ts',
             'student-login/index.ts',
