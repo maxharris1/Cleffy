@@ -637,6 +637,9 @@ verify_jwt = true
 [functions.share-invite-accept]
 verify_jwt = false
 
+[functions.access-grant-accept]
+verify_jwt = false
+
 [analytics]
 enabled = true
 port = 54427
