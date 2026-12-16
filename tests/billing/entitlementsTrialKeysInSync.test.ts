@@ -3,8 +3,16 @@ import { resolve } from 'node:path';
 
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import type { Entitlements as ClientEntitlements } from '@/types/database';
-import type { Entitlements as SharedEntitlements } from '../../supabase/functions/_shared/entitlements';
+import type {
+    AccessGrantSummary as ClientAccessGrantSummary,
+    EntitlementSource as ClientEntitlementSource,
+    Entitlements as ClientEntitlements,
+} from '@/types/database';
+import type {
+    AccessGrantSummary as SharedAccessGrantSummary,
+    EntitlementSource as SharedEntitlementSource,
+    Entitlements as SharedEntitlements,
+} from '../../supabase/functions/_shared/entitlements';
 
 const MIGRATIONS_DIR = resolve(process.cwd(), 'supabase/migrations');
 const DATABASE_TYPES = resolve(process.cwd(), 'src/types/database.ts');
@@ -247,9 +255,9 @@ describe('entitlements_with_trial keys stay in sync with TypeScript Entitlements
         'supabase/functions/_shared/entitlements.ts',
     );
 
-    it('extracts trial_eligible and trial_end from entitlements_with_trial', () => {
+    it('extracts access_grant, trial_eligible and trial_end from entitlements_with_trial', () => {
         expect(sqlKeys.size).toBeGreaterThan(0);
-        expect([...sqlKeys].sort()).toEqual(['trial_eligible', 'trial_end']);
+        expect([...sqlKeys].sort()).toEqual(['access_grant', 'trial_eligible', 'trial_end']);
     });
 
     it('declares every entitlements_with_trial key on src/types/database.ts Entitlements', () => {
@@ -267,10 +275,16 @@ describe('entitlements_with_trial keys stay in sync with TypeScript Entitlements
         }
     });
 
-    it('types trial_eligible and trial_end identically on client and shared Entitlements', () => {
+    it('types access_grant, trial_eligible, trial_end and EntitlementSource identically on client and shared Entitlements', () => {
         expectTypeOf<ClientEntitlements['trial_eligible']>().toEqualTypeOf<boolean | undefined>();
         expectTypeOf<ClientEntitlements['trial_end']>().toEqualTypeOf<string | null | undefined>();
+        expectTypeOf<ClientEntitlements['access_grant']>().toEqualTypeOf<ClientAccessGrantSummary | null | undefined>();
         expectTypeOf<SharedEntitlements['trial_eligible']>().toEqualTypeOf<boolean | undefined>();
         expectTypeOf<SharedEntitlements['trial_end']>().toEqualTypeOf<string | null | undefined>();
+        expectTypeOf<SharedEntitlements['access_grant']>().toEqualTypeOf<SharedAccessGrantSummary | null | undefined>();
+        expectTypeOf<ClientAccessGrantSummary>().toEqualTypeOf<SharedAccessGrantSummary>();
+        expectTypeOf<ClientEntitlementSource>().toEqualTypeOf<SharedEntitlementSource>();
+        expectTypeOf<'grant'>().toExtend<ClientEntitlementSource>();
+        expectTypeOf<'grant'>().toExtend<SharedEntitlementSource>();
     });
 });
