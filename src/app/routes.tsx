@@ -48,6 +48,7 @@ const JoinPage = lazy(() => import('@/features/share/JoinPage').then((m) => ({ d
 const ShareLinkPage = lazy(() => loadShareLinkPage().then((m) => ({ default: m.ShareLinkPage })));
 const LinkUnavailable = lazy(() => loadShareLinkPage().then((m) => ({ default: m.LinkUnavailable })));
 const InvitePage = lazy(() => import('@/features/share/InvitePage').then((m) => ({ default: m.InvitePage })));
+const GiftPage = lazy(() => import('@/features/billing/GiftPage').then((m) => ({ default: m.GiftPage })));
 
 // Lazy: the /try demo is where the ads land. Its viewer (pdf.js and the ink
 // stack) is a further chunk the page requests itself (features/demo/DemoPage).
@@ -311,6 +312,14 @@ export const AppRoutes = () => {
                 element={
                     <Suspense fallback={<PageFallback label="Opening invite…" />}>
                         {features.shareV2 ? <InvitePage /> : <LinkUnavailable />}
+                    </Suspense>
+                }
+            />
+            <Route
+                path="/gift"
+                element={
+                    <Suspense fallback={<PageFallback label="Opening your invite…" />}>
+                        <GiftPage />
                     </Suspense>
                 }
             />
