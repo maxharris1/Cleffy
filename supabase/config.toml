@@ -643,6 +643,9 @@ verify_jwt = false
 [functions.access-grant]
 verify_jwt = false
 
+[functions.access-grant-accept]
+verify_jwt = false
+
 [analytics]
 enabled = true
 port = 54427
