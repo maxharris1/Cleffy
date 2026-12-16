@@ -227,6 +227,44 @@ Deno.test('revoked, used, expired and unknown grants withhold details and never 
     }
 });
 
+Deno.test('unknown and expired previews return the same status, headers, keys and call trace', async () => {
+    const unknownRun = harness(null);
+    const expiredRun = harness({ ...grant, token_expires_at: now });
+
+    const unknownRes = await unknownRun.post({ action: 'preview', token });
+    const expiredRes = await expiredRun.post({ action: 'preview', token });
+
+    assertEquals(unknownRes.status, 200);
+    assertEquals(expiredRes.status, unknownRes.status);
+
+    const unknownHeaderKeys = [...unknownRes.headers.keys()].sort();
+    const expiredHeaderKeys = [...expiredRes.headers.keys()].sort();
+    assertEquals(unknownHeaderKeys, expiredHeaderKeys);
+    assertEquals(
+        [...unknownRes.headers.entries()].sort(([a], [b]) => a.localeCompare(b)),
+        [...expiredRes.headers.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    );
+
+    const unknownBody = (await unknownRes.json()) as Record<string, unknown>;
+    const expiredBody = (await expiredRes.json()) as Record<string, unknown>;
+    assertEquals(Object.keys(unknownBody).sort(), ['days', 'email', 'state', 'tier']);
+    assertEquals(Object.keys(expiredBody).sort(), Object.keys(unknownBody).sort());
+
+    const { state: unknownState, ...unknownRest } = unknownBody;
+    const { state: expiredState, ...expiredRest } = expiredBody;
+    assertEquals(unknownState, 'invalid');
+    assertEquals(expiredState, 'expired');
+    assertEquals(unknownRest, { tier: null, days: null, email: null });
+    assertEquals(expiredRest, unknownRest);
+
+    assertEquals(unknownRun.rateLimitCalls, [['access-grant-preview:ip:192.0.2.1', 60, 600_000]]);
+    assertEquals(expiredRun.rateLimitCalls, unknownRun.rateLimitCalls);
+    assertEquals(unknownRun.lookups, [tokenHash]);
+    assertEquals(expiredRun.lookups, unknownRun.lookups);
+    assertEquals(unknownRun.opened, []);
+    assertEquals(expiredRun.opened, unknownRun.opened);
+});
+
 Deno.test('per-IP limit denies a preview before lookup', async () => {
     const { post, deps, lookups, opened } = harness();
     deps.checkRateLimit = (key, limit, windowMs) => {
