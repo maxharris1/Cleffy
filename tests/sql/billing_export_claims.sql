@@ -5,7 +5,7 @@
 -- transaction ending in ROLLBACK, every check a row in integrity_results, and a
 -- clean run is exactly one row reading 'ALL n CHECKS PASSED'.
 --
--- Cast: F is a free account (one PDF export a month) who owns scores D1 and D2;
+-- Cast: F is a free account (ten PDF exports a month) who owns scores D1 and D2;
 -- G is a share-link guest on both (an anonymous session); P pays for Personal (unlimited
 -- exports) and has cancelled at period end; T is seated in A's Academy, which A
 -- is also cancelling; S is a provisioned student.
@@ -188,7 +188,7 @@ values ('c1ef0000-0000-4000-8000-0000000000e1', 'c1ef0000-0000-4000-8000-0000000
 select pg_temp.act_as ('c1ef0000-0000-4000-8000-0000000000f1');
 
 select pg_temp.allowed (
-    'claim: a free account claims its one export with an id',
+    'claim: a free account claims its first export with an id',
     $q$select pg_temp.claim ('f1_first', null, 'c1ef0000-0000-4000-8000-00000000c001')$q$
 );
 
@@ -211,28 +211,40 @@ select pg_temp.holds (
           and pg_temp.exports_used ('c1ef0000-0000-4000-8000-0000000000f1') = 1$q$
 );
 
+select pg_temp.holds (
+    'claim: all nine remaining Free exports succeed with fresh ids',
+    $q$select count(*) = 9
+       from generate_series(0, 8) as ids(i)
+       where (public.claim_pdf_export (null, ('c1ef0000-0000-4000-8000-00000000c01' || i)::uuid) ->> 'ok')::boolean$q$
+);
+
+select pg_temp.holds (
+    'claim: ten distinct exports counted this month',
+    $q$select pg_temp.exports_used ('c1ef0000-0000-4000-8000-0000000000f1') = 10$q$
+);
+
 select pg_temp.allowed (
-    'claim: a fresh id once the month is spent',
-    $q$select pg_temp.claim ('f1_second', null, 'c1ef0000-0000-4000-8000-00000000c002')$q$
+    'claim: an eleventh fresh id this month',
+    $q$select pg_temp.claim ('f1_eleventh', null, 'c1ef0000-0000-4000-8000-00000000c002')$q$
 );
 
 select pg_temp.holds (
     'claim: ... is refused, with the plan to word it for, and counts nothing',
-    $q$select not (pg_temp.answer ('f1_second') ->> 'ok')::boolean
-          and (pg_temp.answer ('f1_second') ->> 'limit')::int = 1
-          and pg_temp.answer ('f1_second') ->> 'tier' = 'free'
-          and pg_temp.exports_used ('c1ef0000-0000-4000-8000-0000000000f1') = 1$q$
+    $q$select not (pg_temp.answer ('f1_eleventh') ->> 'ok')::boolean
+          and (pg_temp.answer ('f1_eleventh') ->> 'limit')::int = 10
+          and pg_temp.answer ('f1_eleventh') ->> 'tier' = 'free'
+          and pg_temp.exports_used ('c1ef0000-0000-4000-8000-0000000000f1') = 10$q$
 );
 
 select pg_temp.allowed (
     'claim: the refused id asked again',
-    $q$select pg_temp.claim ('f1_second_again', null, 'c1ef0000-0000-4000-8000-00000000c002')$q$
+    $q$select pg_temp.claim ('f1_eleventh_again', null, 'c1ef0000-0000-4000-8000-00000000c002')$q$
 );
 
 select pg_temp.holds (
     'claim: ... is still refused: a refused id is never remembered as ok',
-    $q$select not (pg_temp.answer ('f1_second_again') ->> 'ok')::boolean
-          and pg_temp.answer ('f1_second_again') ->> 'replayed' is null$q$
+    $q$select not (pg_temp.answer ('f1_eleventh_again') ->> 'ok')::boolean
+          and pg_temp.answer ('f1_eleventh_again') ->> 'replayed' is null$q$
 );
 
 select pg_temp.allowed (

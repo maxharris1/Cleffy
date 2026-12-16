@@ -237,7 +237,7 @@ const METRIC_COPY: Record<UsageMetric, { spent: string; spentUnknown: string; up
         upgrade: 'Upgrade for unlimited imports from Find a score.',
     },
     pdf_exports: {
-        spent: 'You have used your {limit} free PDF export this month',
+        spent: 'You have used your {limit} free PDF exports this month',
         spentUnknown: 'You have used this month’s PDF exports',
         upgrade: 'Upgrade for unlimited PDF exports.',
     },

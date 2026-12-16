@@ -327,20 +327,20 @@ of twenty works out at **under $1 per student**.
 Two personas, four tiers. Personal is the practice tool for one player; Teacher
 is the same app plus a roster; Academy is Teacher for a team.
 
-| Tier             | Price               | What it grants                                                                                                                  |
-| ---------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Free             | — (no card, no row) | 3 active cloud scores · 3 play-along runs/mo · 5 AI fingering reads/mo · 2 smart imports/mo · 1 PDF export/mo · 3 student seats |
-| Personal         | $7/mo or $70/yr     | Everything unlimited for one player — and no roster at all (`students` is 0, not 3)                                             |
-| Teacher          | $19/mo or $190/yr   | Personal plus **unlimited students**, one roster, practice notes                                                                |
-| Academy          | $49/mo or $490/yr   | Teacher for up to **5 teacher seats**, on one invoice                                                                           |
-| Founding Teacher | $99/yr              | A second price on the **Teacher** product, shown only while the offer flag is on                                                |
+| Tier             | Price               | What it grants                                                                                                                    |
+| ---------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Free             | — (no card, no row) | 3 active cloud scores · 3 play-along runs/mo · 5 AI fingering reads/mo · 2 smart imports/mo · 10 PDF exports/mo · 3 student seats |
+| Personal         | $7/mo or $70/yr     | Everything unlimited for one player — and no roster at all (`students` is 0, not 3)                                               |
+| Teacher          | $19/mo or $190/yr   | Personal plus **unlimited students**, one roster, practice notes                                                                  |
+| Academy          | $49/mo or $490/yr   | Teacher for up to **5 teacher seats**, on one invoice                                                                             |
+| Founding Teacher | $99/yr              | A second price on the **Teacher** product, shown only while the offer flag is on                                                  |
 
 Unlimited is unlimited except for AI fingering reads, which carry a silent
 500/mo fair-use ceiling on every paid tier.
 
 Annotation, the on-device fingering optimizer and manual fingering are unlimited
 on every plan, including Free. PDF export is the one on-device feature that is
-metered — 1/mo on Free, unlimited everywhere else, never counted for students,
+metered — 10/mo on Free, unlimited everywhere else, never counted for students,
 and a share-link guest's export is drawn from the score owner's allowance (§6e).
 
 ### 6a. Create the products and prices
