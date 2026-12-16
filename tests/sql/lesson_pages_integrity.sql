@@ -44,7 +44,7 @@ values (pg_temp.u(1), 'authenticated', 'authenticated', 'teacher@lesson-pages-in
        (pg_temp.u(2), 'authenticated', 'authenticated', 'student@lesson-pages-integrity.test', '{"user_type":"student"}'::jsonb);
 
 insert into public.managed_students (id, teacher_id, student_user_id, display_name, auth_method, username, claimed_at)
-values (pg_temp.u(102), pg_temp.u(1), pg_temp.u(2), 'Student 2', 'code', 'lesson_integrity_student_2', now());
+values (pg_temp.u(102), pg_temp.u(1), pg_temp.u(2), 'Student 2', 'code', 'lp_integrity_2', now());
 
 insert into public.documents (id, owner_id, title, storage_path)
 values (pg_temp.u(10), pg_temp.u(1), 'Prelude', pg_temp.u(10)::text || '/original.pdf');
