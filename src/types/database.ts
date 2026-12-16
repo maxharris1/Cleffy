@@ -365,10 +365,22 @@ export type EntitlementLimits = Record<UsageMetric, number>;
 
 /**
  * How the tier was reached: own subscription, a seat in someone's Academy, a
- * teacher-provisioned student account, or nothing. The 'studio_member' value
- * keeps the SQL table's name — 'studio' in the database is 'Academy' in the UI.
+ * free-access grant, a teacher-provisioned student account, or nothing. The
+ * 'studio_member' value keeps the SQL table's name — 'studio' in the database
+ * is 'Academy' in the UI.
  */
-export type EntitlementSource = 'subscription' | 'studio_member' | 'managed' | 'none';
+export type EntitlementSource = 'subscription' | 'studio_member' | 'grant' | 'managed' | 'none';
+
+export type AccessGrantTier = 'teacher' | 'personal';
+
+export type AccessGrantState = 'waiting' | 'active' | 'ended';
+
+export type AccessGrantSummary = {
+    tier: AccessGrantTier;
+    starts_at: string;
+    ends_at: string;
+    state: AccessGrantState;
+};
 
 /** What claim_pdf_export() answers. */
 export type PdfExportClaim = {
@@ -413,6 +425,8 @@ export type Entitlements = {
     trial_eligible?: boolean;
     /** When the trial ends, set only while status is 'trialing', else null. Optional for the same reason. */
     trial_end?: string | null;
+    /** Most recent non-revoked accepted grant within 30 days of ending, else null. Optional: servers before 20261222120000, and cached payloads from them, lack it. */
+    access_grant?: AccessGrantSummary | null;
     limits: EntitlementLimits;
 };
 

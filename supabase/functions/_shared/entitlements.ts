@@ -33,7 +33,18 @@ export type UsageMetric = 'cloud_scores' | 'omr_runs' | 'vision_reads' | 'smart_
 export type EntitlementLimits = Record<UsageMetric, number>;
 
 /** 'managed' is a provisioned student: entitled by their teacher, billed to nobody. */
-export type EntitlementSource = 'subscription' | 'studio_member' | 'managed' | 'none';
+export type EntitlementSource = 'subscription' | 'studio_member' | 'grant' | 'managed' | 'none';
+
+export type AccessGrantTier = 'teacher' | 'personal';
+
+export type AccessGrantState = 'waiting' | 'active' | 'ended';
+
+export type AccessGrantSummary = {
+    tier: AccessGrantTier;
+    starts_at: string;
+    ends_at: string;
+    state: AccessGrantState;
+};
 
 export interface Entitlements {
     user_id: string;
@@ -58,6 +69,8 @@ export interface Entitlements {
     trial_eligible?: boolean;
     /** When the trial ends, set only while status is 'trialing', else null. Optional for the same reason. */
     trial_end?: string | null;
+    /** Most recent non-revoked accepted grant within 30 days of ending, else null. Added by entitlements_with_trial(); absent from resolveEntitlements() and older cached payloads. */
+    access_grant?: AccessGrantSummary | null;
     limits: EntitlementLimits;
 }
 

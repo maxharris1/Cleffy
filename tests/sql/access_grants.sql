@@ -449,6 +449,231 @@ select pg_temp.chk('49 authenticated get_entitlements keeps the student tier', $
 $q$);
 
 reset role;
+select pg_temp.as_service();
+select public.create_access_grant(pg_temp.h('pending-ana'), 'teacher', 30, 'Max', 'ana@access-grants.test');
+select pg_temp.chk('50 user with no accepted grant (even with a matching pending invite) is trial_eligible with null access_grant', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(1)) as e)
+    select e ->> 'tier' = 'free'
+       and (e ->> 'trial_eligible')::boolean is true
+       and e ? 'access_grant'
+       and jsonb_typeof(e -> 'access_grant') = 'null'
+       and public.trial_eligible(pg_temp.u(1), array['live']) is true
+       and public.trial_eligible(pg_temp.u(1), array['test']) is true
+    from ent
+$q$);
+
+select public.create_access_grant(pg_temp.h('future-cy'), 'teacher', 90, 'Max');
+select public.accept_access_grant(pg_temp.h('future-cy'), pg_temp.u(3));
+reset role;
+update public.access_grants
+set starts_at = now() + interval '10 days', ends_at = now() + interval '100 days'
+where token_hash = pg_temp.h('future-cy');
+
+select pg_temp.as_service();
+select pg_temp.chk('51 waiting grant reports state waiting and trial_eligible false', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(3)) as e)
+    select ent.e ->> 'tier' = 'free'
+       and ent.e ->> 'source' = 'none'
+       and (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e -> 'access_grant' = jsonb_build_object(
+           'tier', 'teacher',
+           'starts_at', g.starts_at,
+           'ends_at', g.ends_at,
+           'state', 'waiting'
+       )
+       and public.trial_eligible(pg_temp.u(3), array['live']) is false
+       and public.trial_eligible(pg_temp.u(3), array['test']) is false
+    from ent, public.access_grants g
+    where g.token_hash = pg_temp.h('future-cy')
+$q$);
+
+select pg_temp.chk('52 active grant reports state active and trial_eligible false', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(4)) as e)
+    select ent.e ->> 'tier' = 'teacher'
+       and ent.e ->> 'source' = 'grant'
+       and (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e -> 'access_grant' = jsonb_build_object(
+           'tier', 'teacher',
+           'starts_at', g.starts_at,
+           'ends_at', g.ends_at,
+           'state', 'active'
+       )
+       and public.trial_eligible(pg_temp.u(4), array['live']) is false
+       and public.trial_eligible(pg_temp.u(4), array['test']) is false
+    from ent, public.access_grants g
+    where g.token_hash = pg_temp.h('bound')
+$q$);
+
+reset role;
+select pg_temp.as_user(4);
+select pg_temp.chk('52a library_bootstrap entitlements matches get_entitlements for an active grant', $q$
+    with b as (select public.library_bootstrap() -> 'entitlements' as be, public.get_entitlements() as ge)
+    select be = ge
+       and be ->> 'tier' = 'teacher'
+       and be ->> 'source' = 'grant'
+       and (be ->> 'trial_eligible')::boolean is false
+       and be -> 'access_grant' ->> 'state' = 'active'
+    from b
+$q$);
+
+reset role;
+update public.access_grants
+set starts_at = now() - interval '30 days', ends_at = now()
+where token_hash = pg_temp.h('bound');
+
+select pg_temp.as_service();
+select pg_temp.chk('53 at exact ends_at the same user resolves to free with access_grant state ended and trial_eligible false', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(4)) as e)
+    select ent.e ->> 'tier' = 'free'
+       and ent.e ->> 'source' = 'none'
+       and (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e -> 'access_grant' = jsonb_build_object(
+           'tier', 'teacher',
+           'starts_at', g.starts_at,
+           'ends_at', g.ends_at,
+           'state', 'ended'
+       )
+       and public.trial_eligible(pg_temp.u(4), array['live']) is false
+       and public.trial_eligible(pg_temp.u(4), array['test']) is false
+    from ent, public.access_grants g
+    where g.token_hash = pg_temp.h('bound')
+$q$);
+
+reset role;
+update public.access_grants
+set starts_at = now() - interval '59 days', ends_at = now() - interval '29 days'
+where token_hash = pg_temp.h('bound');
+
+select pg_temp.as_service();
+select pg_temp.chk('54 within 30 days after ends_at the user stays free with access_grant state ended and trial_eligible false', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(4)) as e)
+    select ent.e ->> 'tier' = 'free'
+       and ent.e ->> 'source' = 'none'
+       and (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e -> 'access_grant' = jsonb_build_object(
+           'tier', 'teacher',
+           'starts_at', g.starts_at,
+           'ends_at', g.ends_at,
+           'state', 'ended'
+       )
+       and public.trial_eligible(pg_temp.u(4), array['live']) is false
+       and public.trial_eligible(pg_temp.u(4), array['test']) is false
+    from ent, public.access_grants g
+    where g.token_hash = pg_temp.h('bound')
+$q$);
+
+reset role;
+update public.access_grants
+set starts_at = now() - interval '60 days', ends_at = now() - interval '30 days'
+where token_hash = pg_temp.h('bound');
+
+select pg_temp.as_service();
+select pg_temp.chk('55 at 30 days after ends_at access_grant becomes null while trial_eligible stays false', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(4)) as e)
+    select ent.e ->> 'tier' = 'free'
+       and ent.e ->> 'source' = 'none'
+       and (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e ? 'access_grant'
+       and jsonb_typeof(ent.e -> 'access_grant') = 'null'
+       and public.trial_eligible(pg_temp.u(4), array['live']) is false
+       and public.trial_eligible(pg_temp.u(4), array['test']) is false
+    from ent
+$q$);
+
+select pg_temp.chk('56 revoked accepted grant yields free, null access_grant, and trial_eligible false', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(2)) as e)
+    select ent.e ->> 'tier' = 'free'
+       and ent.e ->> 'source' = 'none'
+       and (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e ? 'access_grant'
+       and jsonb_typeof(ent.e -> 'access_grant') = 'null'
+       and public.trial_eligible(pg_temp.u(2), array['live']) is false
+       and public.trial_eligible(pg_temp.u(2), array['test']) is false
+    from ent
+$q$);
+
+select public.create_access_grant(pg_temp.h('expired-recent'), 'personal', 30, 'Max');
+select public.accept_access_grant(pg_temp.h('expired-recent'), pg_temp.u(11));
+
+reset role;
+update public.access_grants set accepted_at = now() - interval '10 days'
+where token_hash = pg_temp.h('personal-120');
+update public.access_grants set accepted_at = now() - interval '5 days'
+where token_hash = pg_temp.h('teacher-30');
+update public.access_grants set accepted_at = now() - interval '1 day', revoked_at = now()
+where token_hash = pg_temp.h('teacher-90');
+update public.access_grants
+set starts_at = now() - interval '60 days', ends_at = now() - interval '31 days'
+where token_hash = pg_temp.h('expired-recent');
+
+select pg_temp.as_service();
+select pg_temp.chk('57 multiple grants select the most recent non-revoked grant within 30 days of ending', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(11)) as e)
+    select (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e -> 'access_grant' = jsonb_build_object(
+           'tier', 'teacher',
+           'starts_at', g.starts_at,
+           'ends_at', g.ends_at,
+           'state', 'active'
+       )
+    from ent, public.access_grants g
+    where g.token_hash = pg_temp.h('teacher-30')
+$q$);
+
+reset role;
+select pg_temp.as_user(12);
+select pg_temp.chk('58 provisioned student with an accepted grant keeps student tier, null access_grant, and trial_eligible false', $q$
+    with ent as (select public.get_entitlements() as e)
+    select ent.e ->> 'tier' = 'student'
+       and ent.e ->> 'source' = 'managed'
+       and (ent.e ->> 'trial_eligible')::boolean is false
+       and ent.e ? 'access_grant'
+       and jsonb_typeof(ent.e -> 'access_grant') = 'null'
+    from ent
+$q$);
+
+reset role;
+select pg_temp.as_service();
+select pg_temp.chk('58a student trial_eligible is false and entitlements_with_trial fails closed without tier', $q$
+    with no_tier as (select public.entitlements_with_trial(jsonb_build_object('user_id', pg_temp.u(11))) as e)
+    select public.trial_eligible(pg_temp.u(12), array['live']) is false
+       and public.trial_eligible(pg_temp.u(12), array['test']) is false
+       and (no_tier.e ->> 'trial_eligible')::boolean is false
+       and no_tier.e ? 'access_grant'
+       and jsonb_typeof(no_tier.e -> 'access_grant') = 'null'
+    from no_tier
+$q$);
+
+select pg_temp.chk('59 resolve_entitlements does not emit access_grant', $q$
+    select not (public.resolve_entitlements(pg_temp.u(3)) ? 'access_grant')
+       and not (public.resolve_entitlements(pg_temp.u(11)) ? 'access_grant')
+       and not (public.resolve_entitlements(pg_temp.u(12)) ? 'access_grant')
+$q$);
+
+reset role;
+set local "request.jwt.claims" = '';
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20261222120000_access_grant_trial_summary.sql
+reset client_min_messages;
+
+select pg_temp.chk('59a replaying 20261222120000 preserves security definer, stable, empty search_path, and service-only grants', $q$
+    select count(*) = 2 and bool_and(
+        p.prosecdef
+        and p.provolatile = 's'
+        and p.proconfig @> array['search_path=""']
+        and has_function_privilege('service_role', p.oid, 'EXECUTE')
+        and not has_function_privilege('public', p.oid, 'EXECUTE')
+        and not has_function_privilege('anon', p.oid, 'EXECUTE')
+        and not has_function_privilege('authenticated', p.oid, 'EXECUTE')
+    )
+    from pg_proc p
+    where p.oid in (
+        'public.trial_eligible(uuid, text[])'::regprocedure,
+        'public.entitlements_with_trial(jsonb)'::regprocedure
+    )
+$q$);
+
+reset role;
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
 rollback;
