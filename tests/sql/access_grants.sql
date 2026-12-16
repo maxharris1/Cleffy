@@ -315,6 +315,139 @@ select pg_temp.chk('38 authenticated get_entitlements includes the grant and tri
     from (select public.get_entitlements() as e) x
 $q$);
 
+select pg_temp.as_service();
+select pg_temp.chk('39 an accepted grant waits for the live subscription, which keeps its tier', $q$
+    select g.starts_at = s.current_period_end
+       and g.ends_at = s.current_period_end + interval '90 days'
+       and public.resolve_entitlements(pg_temp.u(6)) = jsonb_build_object(
+           'user_id', pg_temp.u(6),
+           'tier', 'personal',
+           'source', 'subscription',
+           'status', 'active',
+           'current_period_end', s.current_period_end,
+           'cancel_at_period_end', false,
+           'seat_read_only', false,
+           'limits', public.tier_limits('personal')
+       )
+    from public.access_grants g
+    join public.subscriptions s on s.user_id = g.user_id and s.stripe_subscription_id = 'sub_ac738_live'
+    where g.token_hash = pg_temp.h('waits') and g.user_id = pg_temp.u(6)
+$q$);
+
+reset role;
+update public.access_grants set starts_at = now() - interval '1 day', ends_at = now() + interval '89 days'
+where token_hash = pg_temp.h('waits');
+select pg_temp.as_service();
+select pg_temp.chk('40 a live own subscription beats a current higher-tier grant', $q$
+    select public.resolve_entitlements(pg_temp.u(6)) @> '{"tier":"personal","source":"subscription","status":"active"}'::jsonb
+$q$);
+
+reset role;
+update public.subscriptions set status = 'canceled', current_period_end = now() - interval '1 second'
+where stripe_subscription_id = 'sub_ac738_live';
+update public.access_grants set starts_at = now() - interval '1 second', ends_at = now() - interval '1 second' + interval '90 days'
+where token_hash = pg_temp.h('waits');
+select pg_temp.as_service();
+select pg_temp.chk('41 the waiting grant takes over once the subscription ends', $q$
+    select public.resolve_entitlements(pg_temp.u(6)) = jsonb_build_object(
+        'user_id', pg_temp.u(6),
+        'tier', 'teacher',
+        'source', 'grant',
+        'status', 'granted',
+        'current_period_end', g.ends_at,
+        'cancel_at_period_end', false,
+        'seat_read_only', false,
+        'limits', public.tier_limits('teacher')
+    )
+    from public.access_grants g where g.token_hash = pg_temp.h('waits')
+$q$);
+
+reset role;
+insert into auth.users (id, email, raw_app_meta_data) values
+    (pg_temp.u(8), 'gus@access-grants.test', '{}'::jsonb),
+    (pg_temp.u(9), 'hal@access-grants.test', '{}'::jsonb),
+    (pg_temp.u(10), 'ivy@access-grants.test', '{}'::jsonb),
+    (pg_temp.u(11), 'jo@access-grants.test', '{}'::jsonb),
+    (pg_temp.u(12), 'kit@access-grants.test', '{"user_type":"student"}'::jsonb);
+
+insert into public.subscriptions (stripe_subscription_id, user_id, mode, tier, status, price_id, current_period_end)
+values ('sub_ac761_academy', pg_temp.u(8), 'live', 'academy', 'active', 'price_academy_monthly', now() + interval '30 days');
+
+insert into public.studios (id, owner_id, name, seat_limit) values (pg_temp.u(20), pg_temp.u(8), 'Grant precedence studio', 3);
+insert into public.studio_members (studio_id, user_id, created_at) values
+    (pg_temp.u(20), pg_temp.u(9), now() - interval '2 minutes'),
+    (pg_temp.u(20), pg_temp.u(10), now() - interval '1 minute');
+update public.studios set seat_limit = 2 where id = pg_temp.u(20);
+
+select pg_temp.as_service();
+select public.create_access_grant(pg_temp.h('seated'), 'teacher', 30, 'Max');
+select public.create_access_grant(pg_temp.h('read-only'), 'personal', 30, 'Max');
+select public.create_access_grant(pg_temp.h('personal-120'), 'personal', 120, 'Max');
+select public.create_access_grant(pg_temp.h('teacher-30'), 'teacher', 30, 'Max');
+select public.create_access_grant(pg_temp.h('teacher-90'), 'teacher', 90, 'Max');
+select public.create_access_grant(pg_temp.h('student'), 'teacher', 30, 'Max');
+
+select pg_temp.chk('42 the studio has one active seat and one read-only seat', $q$
+    select public.studio_seat_is_active(pg_temp.u(20), pg_temp.u(9))
+       and not public.studio_seat_is_active(pg_temp.u(20), pg_temp.u(10))
+$q$);
+
+select public.accept_access_grant(pg_temp.h('seated'), pg_temp.u(9));
+select pg_temp.chk('43 an active Academy seat beats a live Teacher grant', $q$
+    select e @> '{"tier":"academy","source":"studio_member","seat_read_only":false}'::jsonb
+       and e -> 'limits' = public.tier_limits('academy')
+    from (select public.resolve_entitlements(pg_temp.u(9)) as e) x
+$q$);
+
+select pg_temp.chk('44 a read-only seat without a grant is read-only Free', $q$
+    select e @> '{"tier":"free","source":"studio_member","seat_read_only":true}'::jsonb
+       and e -> 'limits' = public.tier_limits('student')
+    from (select public.resolve_entitlements(pg_temp.u(10)) as e) x
+$q$);
+
+select public.accept_access_grant(pg_temp.h('read-only'), pg_temp.u(10));
+select pg_temp.chk('45 a live grant beats a read-only seat', $q$
+    select e @> '{"tier":"personal","source":"grant","status":"granted","seat_read_only":false}'::jsonb
+       and e -> 'limits' = public.tier_limits('personal')
+    from (select public.resolve_entitlements(pg_temp.u(10)) as e) x
+$q$);
+
+select public.accept_access_grant(pg_temp.h('personal-120'), pg_temp.u(11));
+select public.accept_access_grant(pg_temp.h('teacher-30'), pg_temp.u(11));
+select pg_temp.chk('46 overlapping grants pick the higher tier over the later end', $q$
+    select public.resolve_entitlements(pg_temp.u(11)) @> jsonb_build_object(
+        'tier', 'teacher', 'source', 'grant', 'current_period_end', g.ends_at)
+    from public.access_grants g where g.token_hash = pg_temp.h('teacher-30')
+$q$);
+
+select public.accept_access_grant(pg_temp.h('teacher-90'), pg_temp.u(11));
+select pg_temp.chk('47 overlapping grants of one tier pick the later end', $q$
+    select public.resolve_entitlements(pg_temp.u(11)) @> jsonb_build_object(
+        'tier', 'teacher', 'source', 'grant', 'current_period_end', g.ends_at)
+    from public.access_grants g where g.token_hash = pg_temp.h('teacher-90')
+$q$);
+
+select public.accept_access_grant(pg_temp.h('student'), pg_temp.u(12));
+select pg_temp.chk('48 a student with an accepted grant stays a managed student', $q$
+    select g.user_id = pg_temp.u(12) and g.starts_at <= now() and now() < g.ends_at
+       and public.resolve_entitlements(pg_temp.u(12)) = jsonb_build_object(
+           'user_id', pg_temp.u(12),
+           'tier', 'student',
+           'status', null::text,
+           'source', 'managed',
+           'current_period_end', null::timestamptz,
+           'cancel_at_period_end', false,
+           'seat_read_only', false,
+           'limits', public.tier_limits('student')
+       )
+    from public.access_grants g where g.token_hash = pg_temp.h('student')
+$q$);
+
+select pg_temp.as_user(12);
+select pg_temp.chk('49 authenticated get_entitlements keeps the student tier', $q$
+    select public.get_entitlements() @> '{"tier":"student","source":"managed"}'::jsonb
+$q$);
+
 reset role;
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
