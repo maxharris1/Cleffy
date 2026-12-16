@@ -1,7 +1,9 @@
 import { requireUser } from '../_shared/auth.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
+import { passwordProblem, passwordProblemMessage } from '../_shared/passwordPolicy.ts';
 import { checkRateLimit, clientKey, serviceClient } from '../_shared/rateLimit.ts';
 import { isJsonObject, readCappedJson } from '../_shared/readCappedJson.ts';
+import { verifyTurnstileRequest } from '../_shared/turnstileVerify.ts';
 import {
     type CallerAuth,
     type GrantRecord,
@@ -79,6 +81,73 @@ Deno.serve((req) =>
                 .eq('id', grantId)
                 .is('opened_at', null);
             if (error) console.error('Access grant opened_at update failed', error.code);
+        },
+        wasEmailed: async (grantId) => {
+            const admin = serviceClient();
+            if (!admin) return null;
+            const { data, error } = await admin
+                .from('billing_mail_outbox')
+                .select('id')
+                .eq('kind', 'access_grant_invite')
+                .eq('dedupe_key', grantId)
+                .eq('status', 'sent')
+                .maybeSingle();
+            if (error) {
+                console.error('Access grant mail lookup failed', error.code);
+                return null;
+            }
+            return data !== null;
+        },
+        emailTaken: async (email) => {
+            const admin = serviceClient();
+            if (!admin) return null;
+            const { data, error } = await admin.rpc('guest_email_taken', { p_email: email });
+            if (error || typeof data !== 'boolean') {
+                console.error('Access grant account lookup failed', error?.code);
+                return null;
+            }
+            return data;
+        },
+        ageGateProblem: async (gate) => {
+            const admin = serviceClient();
+            if (!admin) return 'unknown';
+            const { data, error } = await admin.rpc('age_gate_problem_for', {
+                p_user_metadata: { age_gate: gate },
+                p_is_anonymous: false,
+            });
+            if (error || (data !== null && typeof data !== 'string')) {
+                console.error('Access grant age check failed', error?.code);
+                return 'unknown';
+            }
+            return data;
+        },
+        password: { passwordProblem, passwordProblemMessage },
+        verifyCaptcha: verifyTurnstileRequest,
+        createUser: async ({ email, password, ageGate }) => {
+            const admin = serviceClient();
+            if (!admin) return { ok: false, reason: 'failed' };
+            const { data, error } = await admin.auth.admin.createUser({
+                email,
+                password,
+                email_confirm: true,
+                user_metadata: { age_gate: ageGate },
+            });
+            if (!error && data.user) return { ok: true, userId: data.user.id };
+            if (error?.code === 'email_exists' || /already been registered/i.test(error?.message ?? '')) {
+                return { ok: false, reason: 'email_exists' };
+            }
+            if (error?.code === 'weak_password') return { ok: false, reason: 'weak_password' };
+            console.error('Access grant account creation failed', error?.code);
+            return { ok: false, reason: 'failed' };
+        },
+        deleteUser: async (userId) => {
+            try {
+                const result = await serviceClient()?.auth.admin.deleteUser(userId);
+                if (result && !result.error) return;
+                console.error('Access grant account cleanup failed', userId, result?.error?.code);
+            } catch {
+                console.error('Access grant account cleanup failed', userId);
+            }
         },
         acceptGrant: async (tokenHash, userId) => {
             const admin = serviceClient();

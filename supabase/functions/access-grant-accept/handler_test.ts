@@ -1,4 +1,5 @@
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
+import * as password from '../_shared/passwordPolicy.ts';
 import { readCappedJson } from '../_shared/readCappedJson.ts';
 import {
     type AcceptGrantErrorCode,
@@ -19,6 +20,14 @@ const now = '2026-12-16T12:00:00Z';
 const token = 'qa-free-access-invite';
 const tokenHash = '762370529f966c398d8418a0b43d8eaecb50cc0dc915d6b947b94172c9ebbea6';
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const signup = {
+    action: 'accept',
+    token,
+    password: ' Piano123 ',
+    age_gate: { method: 'attest_16', at: now, v: 1 },
+    captchaToken: 'test-captcha',
+};
 
 const grant: GrantRecord = {
     id: 'grant-1',
@@ -53,6 +62,9 @@ const harness = (
     const opened: string[] = [];
     const rateLimitCalls: Array<[string, number, number]> = [];
     const acceptCalls: Array<[string, string]> = [];
+    const signupCalls: string[] = [];
+    const created: Parameters<AccessGrantAcceptDeps['createUser']>[0][] = [];
+    const deleted: string[] = [];
     let accepted: AcceptState | null = null;
     let currentNowMs = Date.parse(now);
     const userEmails = options.userEmails ?? {
@@ -89,6 +101,35 @@ const harness = (
                     userType: null,
                 },
             ),
+        wasEmailed: (id) => {
+            signupCalls.push('mail');
+            assertEquals(id, grant.id);
+            return Promise.resolve(true);
+        },
+        emailTaken: (email) => {
+            signupCalls.push('account');
+            return Promise.resolve(Object.values(userEmails).includes(email));
+        },
+        ageGateProblem: (gate) => {
+            signupCalls.push('age');
+            assertEquals(gate, signup.age_gate);
+            return Promise.resolve(null);
+        },
+        password,
+        verifyCaptcha: (_req, body) => {
+            signupCalls.push('captcha');
+            assertEquals(body['captchaToken'], signup.captchaToken);
+            return Promise.resolve({ ok: true, verified: true });
+        },
+        createUser: (args) => {
+            created.push(args);
+            userEmails['new-user'] = args.email;
+            return Promise.resolve({ ok: true, userId: 'new-user' });
+        },
+        deleteUser: (id) => {
+            deleted.push(id);
+            return Promise.resolve();
+        },
         acceptGrant: (hash, userId) => {
             acceptCalls.push([hash, userId]);
             if (!record || hash !== tokenHash) return Promise.resolve({ ok: false, reason: 'invalid' });
@@ -138,7 +179,7 @@ const harness = (
     const setNow = (iso: string) => {
         currentNowMs = Date.parse(iso);
     };
-    return { deps, post, lookups, opened, rateLimitCalls, acceptCalls, setNow };
+    return { deps, post, lookups, opened, rateLimitCalls, acceptCalls, setNow, signupCalls, created, deleted };
 };
 
 Deno.test(
@@ -358,10 +399,8 @@ Deno.test('provisioned student is refused with 403 not_eligible before rate limi
     assertEquals(acceptCalls, []);
 });
 
-Deno.test('missing, anonymous, invalid, and misconfigured callers never reach rate limit or accept', async () => {
+Deno.test('invalid and misconfigured callers never reach rate limit or accept', async () => {
     const cases: Array<[CallerAuth, number, string]> = [
-        [{ kind: 'none' }, 401, 'unauthorized'],
-        [{ kind: 'user', userId: 'anon-1', isAnonymous: true, userType: null }, 401, 'unauthorized'],
         [{ kind: 'invalid' }, 401, 'unauthorized'],
         [{ kind: 'misconfigured' }, 503, 'unavailable'],
     ];
@@ -434,4 +473,193 @@ Deno.test('mapAcceptRpcError and accept handler map every RPC error code and sta
     const unavailable = await post({ action: 'accept', token });
     assertEquals(unavailable.status, 503);
     assertEquals(await unavailable.json(), { error: 'unavailable' });
+});
+
+const assertError = async (response: Response, status: number, error: string, message?: string) => {
+    assertEquals(response.status, status);
+    assertEquals(await response.json(), { error, message });
+};
+
+Deno.test('second accept by another user returns 410 used on bound and unbound grants', async () => {
+    for (const email of [grant.email, null]) {
+        const { deps, post, signupCalls } = harness({ ...grant, email });
+        const request = { action: 'accept', token };
+        const first = await post(request);
+        assertEquals(first.status, 200);
+        const owner = deps.resolveCaller;
+
+        deps.resolveCaller = () =>
+            Promise.resolve({ kind: 'user', userId: 'user-other', isAnonymous: false, userType: null });
+        await assertError(await post(request), 410, 'used');
+
+        deps.resolveCaller = () => Promise.resolve({ kind: 'none' });
+        await assertError(await post(signup), 410, 'used');
+
+        deps.resolveCaller = owner;
+        const replay = await post(request);
+        assertEquals(replay.status, 200);
+        assertEquals(await replay.json(), await first.json());
+        assertEquals(signupCalls, []);
+    }
+});
+
+const signedOut = (record: GrantRecord | null = { ...grant }, caller: CallerAuth = { kind: 'none' }) =>
+    harness(record, { caller, userEmails: {} });
+
+Deno.test('signed-out emailed grant creates an account and accepts it for the bound email', async () => {
+    const { post, lookups, signupCalls, created, acceptCalls, deleted } = signedOut();
+    const response = await post({ ...signup, email: 'ignored@example.com' });
+    assertEquals(response.status, 200);
+    assertEquals(await response.json(), {
+        tier: 'teacher',
+        starts_at: '2026-12-16T12:00:00.000Z',
+        ends_at: '2027-06-14T12:00:00.000Z',
+        waiting: false,
+        email: grant.email,
+    });
+    assertEquals(lookups, [tokenHash]);
+    assertEquals(signupCalls, ['mail', 'account', 'age', 'captcha']);
+    assertEquals(created, [{ email: grant.email, password: signup.password, ageGate: signup.age_gate }]);
+    assertEquals(acceptCalls, [[tokenHash, 'new-user']]);
+    assertEquals(deleted, []);
+});
+
+Deno.test('signed-out and anonymous accepts share an IP limit before lookup', async () => {
+    for (const caller of [
+        { kind: 'none' },
+        { kind: 'user', userId: 'anon-1', isAnonymous: true, userType: null },
+    ] as const) {
+        const { deps, post, lookups } = signedOut({ ...grant }, caller);
+        deps.checkRateLimit = (key, limit, windowMs) => {
+            assertEquals([key, limit, windowMs], ['access-grant-accept:ip:192.0.2.1', 20, 600_000]);
+            return Promise.resolve({ ok: false, retryAfterSec: 12 });
+        };
+        const response = await post(signup);
+        assertEquals(response.status, 429);
+        assertEquals(await response.json(), { error: 'rate_limited', retry_after: 12 });
+        assertEquals(lookups, []);
+    }
+});
+
+Deno.test('signed-out accepts stop before account checks on invalid, used, expired or revoked grants', async () => {
+    const invalid = signedOut();
+    for (const value of [undefined, 42, '', 'x'.repeat(257)]) {
+        await assertError(await invalid.post({ ...signup, token: value }), 404, 'invalid');
+    }
+    assertEquals(invalid.lookups, []);
+    invalid.deps.findGrant = () => Promise.resolve({ ok: false });
+    await assertError(await invalid.post(signup), 503, 'unavailable');
+
+    for (const [record, error, status] of [
+        [null, 'invalid', 404],
+        [{ ...grant, accepted_at: now }, 'used', 410],
+        [{ ...grant, token_expires_at: now }, 'expired', 410],
+        [{ ...grant, revoked_at: now }, 'revoked', 410],
+    ] as const) {
+        const { post, signupCalls, created, acceptCalls } = signedOut(record);
+        await assertError(await post(signup), status, error);
+        assertEquals([signupCalls, created, acceptCalls], [[], [], []]);
+    }
+});
+
+Deno.test('unbound and unsent grants require sign-in, and mail lookup failures refuse signup', async () => {
+    const unbound = signedOut({ ...grant, email: null });
+    await assertError(await unbound.post(signup), 401, 'sign_in_required');
+    assertEquals([unbound.signupCalls, unbound.created], [[], []]);
+
+    for (const [sent, status, error] of [
+        [false, 401, 'sign_in_required'],
+        [null, 503, 'unavailable'],
+    ] as const) {
+        const { deps, post, signupCalls, created } = signedOut();
+        deps.wasEmailed = () => Promise.resolve(sent);
+        await assertError(await post(signup), status, error);
+        assertEquals([signupCalls, created], [[], []]);
+    }
+});
+
+Deno.test('existing or unverifiable accounts and invalid consent stop before Turnstile', async () => {
+    for (const [taken, status, error] of [
+        [true, 409, 'sign_in_required'],
+        [null, 503, 'unavailable'],
+    ] as const) {
+        const { deps, post, signupCalls, created } = signedOut();
+        deps.emailTaken = (email) => {
+            assertEquals(email, grant.email);
+            return Promise.resolve(taken);
+        };
+        await assertError(await post({ action: 'accept', token }), status, error);
+        assertEquals(signupCalls, ['mail']);
+        assertEquals(created, []);
+    }
+    for (const age_gate of [undefined, [], false]) {
+        const { post, signupCalls, created } = signedOut();
+        await assertError(await post({ ...signup, age_gate }), 400, 'age_check_missing');
+        assertEquals(signupCalls, ['mail', 'account']);
+        assertEquals(created, []);
+    }
+    for (const [problem, status, error] of [
+        ['unknown', 503, 'unavailable'],
+        ['below_consent_age', 403, 'below_consent_age'],
+        ['age_check_missing', 400, 'age_check_missing'],
+    ] as const) {
+        const { deps, post, signupCalls, created } = signedOut();
+        deps.ageGateProblem = () => Promise.resolve(problem);
+        await assertError(await post(signup), status, error);
+        assertEquals(signupCalls, ['mail', 'account']);
+        assertEquals(created, []);
+    }
+});
+
+Deno.test('password policy runs before Turnstile and each captcha refusal prevents account creation', async () => {
+    for (const [value, problem] of [
+        [undefined, 'too_short'],
+        ['onlyletters', 'needs_letter_and_digit'],
+    ] as const) {
+        const { post, signupCalls, created } = signedOut();
+        const response = await post({ ...signup, password: value });
+        await assertError(response, 400, 'weak_password', password.passwordProblemMessage(problem));
+        assertEquals(signupCalls, ['mail', 'account', 'age']);
+        assertEquals(created, []);
+    }
+    for (const [fault, code, status] of [
+        ['missing', 'captcha_missing', 400],
+        ['failed', 'captcha_failed', 403],
+        ['unavailable', 'captcha_unavailable', 503],
+    ] as const) {
+        const { deps, post, created, acceptCalls } = signedOut();
+        deps.verifyCaptcha = () => Promise.resolve({ ok: false, verified: false, fault, code, status });
+        await assertError(await post(signup), status, code);
+        assertEquals([created, acceptCalls], [[], []]);
+    }
+});
+
+Deno.test('signup failures never consume the grant or delete an existing account', async () => {
+    for (const [reason, status, error, message] of [
+        ['email_exists', 409, 'sign_in_required'],
+        ['weak_password', 400, 'weak_password', 'That password was refused. Choose a different one.'],
+        ['failed', 502, 'unavailable'],
+    ] as const) {
+        const { deps, post, acceptCalls, deleted } = signedOut();
+        deps.createUser = () => Promise.resolve({ ok: false, reason });
+        await assertError(await post(signup), status, error, message);
+        assertEquals([acceptCalls, deleted], [[], []]);
+    }
+});
+
+Deno.test('anonymous signup rolls back only the new user on a concurrent 410 used or unavailable RPC', async () => {
+    const caller = { kind: 'user', userId: 'anon-1', isAnonymous: true, userType: null } as const;
+    for (const [reason, status] of [
+        ['used', 410],
+        ['unavailable', 503],
+    ] as const) {
+        const { deps, post, created, deleted } = signedOut({ ...grant }, caller);
+        deps.acceptGrant = (hash, userId) => {
+            assertEquals(created.length, 1);
+            assertEquals([hash, userId], [tokenHash, 'new-user']);
+            return Promise.resolve({ ok: false, reason });
+        };
+        await assertError(await post(signup), status, reason);
+        assertEquals(deleted, ['new-user']);
+    }
 });
