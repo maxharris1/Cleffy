@@ -238,6 +238,20 @@ describe('LibraryShell', () => {
         fetchLibraryBootstrap.mockResolvedValue(listSnapshot([]));
         readCachedLibraryList.mockResolvedValue(null);
     });
+    it('offers plans above the library when free Teacher access is ending soon', async () => {
+        entitlementsState.current = {
+            ...entitlementsState.unlimited,
+            source: 'grant',
+            current_period_end: new Date(Date.now() + 10 * 86_400_000).toISOString(),
+        };
+        renderShell();
+
+        const notice = screen.getByText(/Your free Teacher access ends/);
+        expect(notice).toAppearBefore(screen.getByText('library page'));
+        await userEvent.click(screen.getByRole('button', { name: 'Keep Teacher' }));
+        expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
+    });
+
     it('puts an uploaded score at the top of the snapshot read before the upload cleared it', async () => {
         const user = userEvent.setup();
         const before = {
