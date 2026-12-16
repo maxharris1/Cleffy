@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GiftPage } from '@/features/billing/GiftPage';
@@ -109,5 +109,62 @@ describe('GiftPage', () => {
         previewGift.mockResolvedValue({ kind: 'valid', tier: 'personal', days: 45, email: null });
         renderGift();
         expect(await screen.findByRole('heading', { level: 1, name: '45 days of Personal, free' })).toBeVisible();
+    });
+
+    describe('when the fragment changes in the same tab', () => {
+        const VALID_TOKEN = 'qa-free-access-invite';
+        const VALID_TITLE = '6 months of Teacher, free';
+
+        const renderRouter = () => {
+            const router = createMemoryRouter([{ path: '/gift', element: <GiftPage /> }], {
+                initialEntries: [`/gift#${TOKEN}`],
+            });
+            render(<RouterProvider router={router} />);
+            return router;
+        };
+
+        beforeEach(() => {
+            previewGift.mockImplementation((token) =>
+                Promise.resolve(
+                    token === VALID_TOKEN
+                        ? { kind: 'valid', tier: 'teacher', days: 180, email: null }
+                        : { kind: 'dead', state: 'invalid' },
+                ),
+            );
+        });
+
+        it('previews the new invite instead of keeping the old rejection', async () => {
+            const router = renderRouter();
+            await expectDeadScreen('This invite is no longer active.');
+
+            await act(() => router.navigate(`/gift#${VALID_TOKEN}`));
+
+            expect(await screen.findByRole('heading', { level: 1, name: VALID_TITLE })).toBeVisible();
+            expect(previewGift).toHaveBeenLastCalledWith(VALID_TOKEN);
+        });
+
+        it('shows the old rejection again after Back from a valid invite', async () => {
+            const router = renderRouter();
+            await expectDeadScreen('This invite is no longer active.');
+            await act(() => router.navigate(`/gift#${VALID_TOKEN}`));
+            await screen.findByRole('heading', { level: 1, name: VALID_TITLE });
+
+            await act(() => router.navigate(-1));
+
+            await expectDeadScreen('This invite is no longer active.');
+            expect(screen.queryByRole('heading', { level: 1, name: VALID_TITLE })).toBeNull();
+        });
+
+        it('drops a valid invite when the fragment is cleared', async () => {
+            const router = renderRouter();
+            await act(() => router.navigate(`/gift#${VALID_TOKEN}`));
+            await screen.findByRole('heading', { level: 1, name: VALID_TITLE });
+            const calls = previewGift.mock.calls.length;
+
+            await act(() => router.navigate('/gift'));
+
+            await expectDeadScreen('This invite is no longer active.');
+            expect(previewGift).toHaveBeenCalledTimes(calls);
+        });
     });
 });

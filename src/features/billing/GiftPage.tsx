@@ -41,8 +41,11 @@ const viewOf = (preview: GiftPreview): View => {
 };
 
 export const GiftPage = () => {
-    const location = useLocation();
-    const [token] = useState(() => tokenFromHash(location.hash));
+    const token = tokenFromHash(useLocation().hash);
+    return <GiftView key={token ?? ''} token={token} />;
+};
+
+const GiftView = ({ token }: { token: string | null }) => {
     const [view, setView] = useState<View>(() => (token ? { kind: 'loading' } : { kind: 'dead', state: 'invalid' }));
 
     useEffect(() => {
