@@ -768,9 +768,11 @@ export interface AccessGrantReminderGrant {
 
 export interface AccessGrantReminderDeps extends BudgetedSendDeps {
     readGrant: (grantId: string) => Promise<AccessGrantReminderGrant | null>;
+    hasLiveSubscription: (userId: string) => Promise<boolean>;
     recipientOfUser: (userId: string) => Promise<{ email: string | null; firstName: string | null } | null>;
     appUrl: string;
     replyTo?: string;
+    now?: () => number;
     log: (message: string) => void;
 }
 
@@ -958,6 +960,16 @@ export const deliverAccessGrantReminder = async (deps: AccessGrantReminderDeps, 
     if (!grant) {
         deps.log(`ALERT billing mail ${row.kind} ${row.id}: access grant ${grantId} not found; not sent`);
         return { outcome: 'done', reason: 'grant_missing' };
+    }
+
+    if (grant.revokedAt) {
+        return { outcome: 'done', reason: 'grant_revoked' };
+    }
+    if (grant.endedProcessedAt || Date.parse(grant.endsAt) <= (deps.now ?? Date.now)()) {
+        return { outcome: 'done', reason: 'grant_ended' };
+    }
+    if (await deps.hasLiveSubscription(grant.userId)) {
+        return { outcome: 'done', reason: 'subscribed' };
     }
 
     const recipient = await deps.recipientOfUser(grant.userId);
