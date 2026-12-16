@@ -298,7 +298,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261218120100_trial_entitlements.sql
 \ir ../../supabase/migrations/20261219120000_trial_mail_outbox.sql
 \ir ../../supabase/migrations/20261220120000_access_grants.sql
-\ir ../../supabase/migrations/20261220120000_pricing_route_pattern.sql
+\ir ../../supabase/migrations/20261220120100_pricing_route_pattern.sql
 
 reset client_min_messages;
 

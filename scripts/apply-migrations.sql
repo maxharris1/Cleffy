@@ -33494,7 +33494,7 @@ $$;
 revoke all on function public.create_access_grant (text, text, int, text, text, text) from public, anon, authenticated;
 grant execute on function public.create_access_grant (text, text, int, text, text, text) to service_role;
 
--- ===== supabase/migrations/20261220120000_pricing_route_pattern.sql =====
+-- ===== supabase/migrations/20261220120100_pricing_route_pattern.sql =====
 create or replace function public.web_route_patterns () returns text[]
 language sql
 immutable
