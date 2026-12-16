@@ -17,6 +17,7 @@ import {
 } from '@/features/billing/pricing';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { AgreementNote } from '@/features/legal/AgreementNote';
+import { scrollBehavior } from '@/lib/motion';
 import type { EffectiveTier } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
@@ -25,12 +26,32 @@ import { Dialog } from '@/ui/Dialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 
-import { currencyForCountry, isTrialSlot, trialEndsOnFor } from '../../../supabase/functions/_shared/billingTerms';
+import {
+    currencyForCountry,
+    formatTrialDate,
+    isTrialSlot,
+    purchaseTermsFor,
+    TRIAL_DAYS,
+    trialEndsOnFor,
+    trialTaxPhrase,
+    type PurchaseTerms,
+} from '../../../supabase/functions/_shared/billingTerms';
 
 const INTERVAL_OPTIONS = [
     { value: 'monthly', label: 'Monthly' },
     { value: 'annual', label: 'Annual' },
 ] as const satisfies readonly SegmentedOption<BillingInterval>[];
+
+const trialSummary = (terms: PurchaseTerms) => {
+    const renewal = `${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}`;
+    return terms.interval === 'month'
+        ? `Free until ${formatTrialDate(trialEndsOnFor())}, then ${renewal}. Cancel before then and you pay nothing.`
+        : `Free for ${TRIAL_DAYS} days, then ${renewal}.`;
+};
+
+const scrollToTrial = (button: HTMLButtonElement | null) => {
+    button?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+};
 
 export interface PricingDialogProps {
     onClose: () => void;
@@ -54,6 +75,7 @@ export interface PricingDialogProps {
      * server still decides, so a stale true only costs a 409.
      */
     trialEligible?: boolean | null;
+    focusTeacherTrial?: boolean;
 }
 
 /**
@@ -68,6 +90,7 @@ export const PricingDialog = ({
     reason,
     subscription = null,
     trialEligible = false,
+    focusTeacherTrial = false,
 }: PricingDialogProps) => {
     const [interval, setInterval] = useState<BillingInterval>('annual');
     const [busyPrice, setBusyPrice] = useState<string | null>(null);
@@ -79,7 +102,8 @@ export const PricingDialog = ({
     const [trialRefused, setTrialRefused] = useState(false);
     /** The trial end the in-flight request was sent with, so the screen cannot change under it. */
     const [sentTrialEndsOn, setSentTrialEndsOn] = useState<string | null | undefined>(undefined);
-    const offeredTrialEndsOn = !trialRefused && !subscription ? (review?.trialEndsOn ?? null) : null;
+    const canOfferTrial = !trialRefused && !subscription;
+    const offeredTrialEndsOn = canOfferTrial ? (review?.trialEndsOn ?? null) : null;
     const reviewTrialEndsOn =
         sentTrialEndsOn !== undefined ? sentTrialEndsOn : trialEligible ? offeredTrialEndsOn : null;
     const checkingTrial = offeredTrialEndsOn !== null && trialEligible === null;
@@ -206,10 +230,22 @@ export const PricingDialog = ({
                     {TIER_CARDS.map((card) => {
                         const price = priceFor(card.tier, interval, currency);
                         const isCurrent = card.tier === currentTier;
+                        const selectable = price?.priceId && !isCurrent;
+                        const trial =
+                            selectable && canOfferTrial && trialEligible && price.slot && isTrialSlot(price.slot)
+                                ? purchaseTermsFor(price.slot, currency)
+                                : null;
                         return (
                             <PlanCard
                                 key={card.tier}
                                 name={card.name}
+                                badge={
+                                    trial && (
+                                        <Badge tone="ok" className="ml-2 align-middle">
+                                            {TRIAL_DAYS} days free
+                                        </Badge>
+                                    )
+                                }
                                 price={price}
                                 description={card.tagline}
                                 note={price?.note}
@@ -234,7 +270,7 @@ export const PricingDialog = ({
                                                 ? 'Opening billing portal…'
                                                 : 'Resume subscription'}
                                         </Button>
-                                    ) : price?.priceId && !isCurrent && subscription ? (
+                                    ) : selectable && subscription ? (
                                         // Free has no price, so no card ever offers a
                                         // portal "switch" down to it: cancelling is.
                                         <Button
@@ -247,15 +283,21 @@ export const PricingDialog = ({
                                                 ? 'Opening billing portal…'
                                                 : `Switch to ${card.name}`}
                                         </Button>
-                                    ) : price?.priceId && !isCurrent ? (
-                                        <Button
-                                            variant="secondary"
-                                            className="w-full"
-                                            disabled={busyPrice !== null}
-                                            onClick={() => reviewPlan(price.slot, price.priceId)}
-                                        >
-                                            {`Choose ${card.name}`}
-                                        </Button>
+                                    ) : selectable ? (
+                                        <>
+                                            <Button
+                                                ref={trial && focusTeacherTrial ? scrollToTrial : undefined}
+                                                variant="secondary"
+                                                className="w-full"
+                                                disabled={busyPrice !== null}
+                                                onClick={() => reviewPlan(price.slot, price.priceId)}
+                                            >
+                                                {trial ? `Start ${TRIAL_DAYS}-day free trial` : `Choose ${card.name}`}
+                                            </Button>
+                                            {trial && (
+                                                <p className="mt-2 text-xs text-ink-muted">{trialSummary(trial)}</p>
+                                            )}
+                                        </>
                                     ) : null
                                 }
                             />

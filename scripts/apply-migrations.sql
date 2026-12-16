@@ -33378,3 +33378,190 @@ begin
     return public.entitlements_with_trial (public.resolve_entitlements (v_caller));
 end;
 $$;
+
+-- ===== supabase/migrations/20261219120000_trial_mail_outbox.sql =====
+-- Trial mail: two outbox kinds, and a way to write a mail down for later.
+--
+-- Both new kinds carry a dedupe key, as every kind but `cancel_link` must.
+--
+-- schedule_billing_mail is a sibling of enqueue_billing_mail rather than a
+-- fifth, defaulted argument to it: migrations land before the functions are
+-- deployed, and in between the running webhook's four-argument named call
+-- would be ambiguous between two overloads.
+--
+-- The row waits as `pending` with a future next_attempt_at, which
+-- claim_billing_mail and billing_mail_outbox_tick already pass over until it
+-- is due. Safe to run twice (tests/sql/migrations_ordered_replay.sql does).
+
+alter table public.billing_mail_outbox drop constraint if exists billing_mail_outbox_kind_check;
+alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_check check (
+    kind in ('purchase_confirmation', 'cancellation_confirmation', 'cancel_link', 'trial_started', 'trial_ending_reminder')
+);
+
+-- Idempotent on (kind, dedupe_key) like enqueue: a replay answers the row it
+-- already has and moves neither its send time nor anything else. A send time
+-- in the past, or none, means now.
+create or replace function public.schedule_billing_mail (
+    p_kind text,
+    p_dedupe_key text,
+    p_mode text,
+    p_payload jsonb,
+    p_send_at timestamptz
+) returns uuid
+language plpgsql
+set search_path = ''
+as $$
+declare
+    v_id uuid;
+begin
+    if p_dedupe_key is null then
+        raise exception 'a scheduled mail needs a dedupe key' using errcode = '22023';
+    end if;
+
+    insert into public.billing_mail_outbox (kind, dedupe_key, mode, payload, next_attempt_at)
+    values (p_kind, p_dedupe_key, p_mode, p_payload, greatest(p_send_at, now()))
+    on conflict (kind, dedupe_key) where dedupe_key is not null do nothing
+    returning id into v_id;
+
+    if v_id is null then
+        select o.id into v_id
+        from public.billing_mail_outbox o
+        where o.kind = p_kind and o.dedupe_key = p_dedupe_key;
+    end if;
+    return v_id;
+end;
+$$;
+
+revoke all on function public.schedule_billing_mail (text, text, text, jsonb, timestamptz) from public, anon, authenticated;
+grant execute on function public.schedule_billing_mail (text, text, text, jsonb, timestamptz) to service_role;
+
+-- ===== supabase/migrations/20261220120000_access_grants.sql =====
+create table if not exists public.access_grants (
+    id uuid primary key default gen_random_uuid(),
+    email text check (email is null or (email = lower(btrim(email)) and email <> '')),
+    tier text not null check (tier in ('teacher', 'personal')),
+    duration_days int not null check (duration_days > 0),
+    note text,
+    granted_by text not null check (btrim(granted_by) <> ''),
+    created_at timestamptz not null default now(),
+    token_hash text not null unique check (token_hash ~ '^[0-9a-f]{64}$'),
+    token_expires_at timestamptz not null,
+    opened_at timestamptz,
+    accepted_at timestamptz,
+    user_id uuid references auth.users (id) on delete cascade,
+    starts_at timestamptz,
+    ends_at timestamptz,
+    revoked_at timestamptz,
+    ended_processed_at timestamptz,
+    check (
+        (accepted_at, user_id, starts_at, ends_at) is null
+        or ((accepted_at, user_id, starts_at, ends_at) is not null and ends_at > starts_at)
+    )
+);
+
+create index if not exists access_grants_user_accepted_idx
+    on public.access_grants (user_id, accepted_at desc) where accepted_at is not null;
+
+alter table public.access_grants enable row level security;
+
+revoke all on table public.access_grants from public, anon, authenticated;
+grant select, insert, update, delete on table public.access_grants to service_role;
+
+create or replace function public.create_access_grant (
+    p_token_hash text,
+    p_tier text,
+    p_duration_days int,
+    p_granted_by text,
+    p_email text default null,
+    p_note text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_id uuid;
+begin
+    insert into public.access_grants (email, tier, duration_days, note, granted_by, token_hash, token_expires_at)
+    values (nullif(lower(btrim(p_email)), ''), p_tier, p_duration_days, p_note, p_granted_by,
+            lower(p_token_hash), now() + interval '30 days')
+    returning id into v_id;
+
+    return v_id;
+end;
+$$;
+
+revoke all on function public.create_access_grant (text, text, int, text, text, text) from public, anon, authenticated;
+grant execute on function public.create_access_grant (text, text, int, text, text, text) to service_role;
+
+-- ===== supabase/migrations/20261220120100_accept_access_grant.sql =====
+create or replace function public.accept_access_grant (p_token_hash text, p_user uuid) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_now timestamptz := now();
+    v_grant public.access_grants;
+    v_user_email text;
+    v_sub_end timestamptz;
+    v_starts_at timestamptz;
+    v_ends_at timestamptz;
+begin
+    select * into v_grant from public.access_grants g
+    where g.token_hash = lower(p_token_hash)
+    for update;
+
+    if not found then
+        raise exception 'grant_not_found'
+            using errcode = 'P0002', detail = json_build_object('code', 'grant_not_found')::text;
+    end if;
+
+    if v_grant.revoked_at is not null then
+        raise exception 'grant_revoked'
+            using errcode = 'P0001', detail = json_build_object('code', 'grant_revoked')::text;
+    end if;
+
+    if v_grant.accepted_at is not null then
+        if v_grant.user_id is distinct from p_user then
+            raise exception 'grant_already_used'
+                using errcode = 'P0001', detail = json_build_object('code', 'grant_already_used')::text;
+        end if;
+        return jsonb_build_object('id', v_grant.id, 'tier', v_grant.tier,
+                                  'starts_at', v_grant.starts_at, 'ends_at', v_grant.ends_at);
+    end if;
+
+    if v_grant.token_expires_at <= v_now then
+        raise exception 'grant_expired'
+            using errcode = 'P0001', detail = json_build_object('code', 'grant_expired')::text;
+    end if;
+
+    select u.email into v_user_email from auth.users u where u.id = p_user;
+    if not found then
+        raise exception 'user_not_found'
+            using errcode = 'P0002', detail = json_build_object('code', 'user_not_found')::text;
+    end if;
+
+    if v_grant.email is not null and lower(btrim(v_user_email)) is distinct from v_grant.email then
+        raise exception 'grant_email_mismatch'
+            using errcode = '42501', detail = json_build_object('code', 'grant_email_mismatch')::text;
+    end if;
+
+    select max(s.current_period_end) into v_sub_end
+    from public.subscriptions s
+    where s.user_id = p_user and public.subscription_is_live(s);
+
+    v_starts_at := greatest(v_now, coalesce(v_sub_end, v_now));
+    v_ends_at := v_starts_at + make_interval(days => v_grant.duration_days);
+
+    update public.access_grants
+    set accepted_at = v_now, user_id = p_user, starts_at = v_starts_at, ends_at = v_ends_at
+    where id = v_grant.id;
+
+    return jsonb_build_object('id', v_grant.id, 'tier', v_grant.tier,
+                              'starts_at', v_starts_at, 'ends_at', v_ends_at);
+end;
+$$;
+
+revoke all on function public.accept_access_grant (text, uuid) from public, anon, authenticated;
+grant execute on function public.accept_access_grant (text, uuid) to service_role;

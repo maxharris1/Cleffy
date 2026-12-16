@@ -3,7 +3,7 @@ import { Link, useOutletContext } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
 import { LimitReachedNotice } from '@/features/billing/LimitReachedNotice';
-import { LimitReachedError, isLimitReachedError } from '@/features/billing/limitErrors';
+import { LimitReachedError, isLimitReachedError, TEACHER_TRIAL_CTA } from '@/features/billing/limitErrors';
 import { countryName } from '@/features/legal/countries';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { useEntranceDelay } from '@/features/library/scoreRow';
@@ -109,7 +109,8 @@ const eyebrowClassName = 'text-[12px] font-semibold uppercase tracking-[0.08em] 
  * no way left to reach the control that turns them off.
  */
 export const RosterPage = () => {
-    const { userId, teacherName, canManageStudents, tier, openPricing } = useOutletContext<LibraryOutletContext>();
+    const { userId, teacherName, canManageStudents, tier, openPricing, trialEligible, openTeacherTrial } =
+        useOutletContext<LibraryOutletContext>();
 
     const [students, setStudents] = useState<ManagedStudentRow[] | null>(null);
     const [assignments, setAssignments] = useState<Map<string, RosterAssignment[]>>(new Map());
@@ -121,6 +122,7 @@ export const RosterPage = () => {
     const [cachedCounts, setCachedCounts] = useState<Map<string, number> | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [limit, setLimit] = useState<LimitReachedError | null>(null);
+    const [rosterPromptDismissed, setRosterPromptDismissed] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [adding, setAdding] = useState(false);
     const [provisioning, setProvisioning] = useState(false);
@@ -271,7 +273,9 @@ export const RosterPage = () => {
     const unclaimedCount =
         students?.filter((student) => student.archived_at === null && student.claimed_at === null).length ?? 0;
     const dialogOpen = adding && canManageStudents;
-    const showNoRosterNotice = !canManageStudents && limit === null;
+    const showNoRosterNotice = !canManageStudents && !rosterPromptDismissed && (students?.length ?? 0) > 0;
+    const rosterLimit = limit ?? (showNoRosterNotice ? noRosterOnThisPlan(tier) : null);
+    const tryTeacher = openTeacherTrial ?? openPricing;
     const rosterUnavailable = students === null || (loadError !== null && students.length === 0);
     const addButton = (
         <Button onClick={() => setAdding(true)}>
@@ -296,8 +300,17 @@ export const RosterPage = () => {
                 action={canManageStudents ? addButton : undefined}
             />
 
-            {limit && !dialogOpen ? (
-                <LimitReachedNotice limit={limit} onUpgrade={openPricing} className="mb-6" />
+            {rosterLimit && !dialogOpen ? (
+                <LimitReachedNotice
+                    limit={rosterLimit}
+                    trialEligible={trialEligible}
+                    onUpgrade={trialEligible ? tryTeacher : openPricing}
+                    onDismiss={() => {
+                        setLimit(null);
+                        setRosterPromptDismissed(true);
+                    }}
+                    className="mb-6"
+                />
             ) : null}
             {actionError ? <ErrorText className="mb-6">{actionError}</ErrorText> : null}
 
@@ -316,7 +329,7 @@ export const RosterPage = () => {
                         <p className="text-[13px] leading-normal text-ink-muted">{UNDER_AGE_TEACHER_NOTE}</p>
                     </EmptyState>
                 ) : (
-                    <NoRosterOnPlan onSeePlans={openPricing} />
+                    <NoRosterOnPlan trialEligible={trialEligible} onTryTeacher={tryTeacher} onSeePlans={openPricing} />
                 )
             ) : (
                 <section>
@@ -324,9 +337,6 @@ export const RosterPage = () => {
                         effect just painted is exactly what a teacher on a bad
                         connection came for. */}
                     {loadError ? <ErrorText className="mb-4">{loadError}</ErrorText> : null}
-                    {showNoRosterNotice ? (
-                        <LimitReachedNotice limit={noRosterOnThisPlan(tier)} onUpgrade={openPricing} className="mb-6" />
-                    ) : null}
                     <div aria-hidden="true" className="flex items-center justify-between px-1 pb-3">
                         <p className={eyebrowClassName}>Student</p>
                         <p className={`${eyebrowClassName} pr-[34px]`}>Scores</p>
@@ -373,13 +383,23 @@ export const RosterPage = () => {
     );
 };
 
-export const NoRosterOnPlan = ({ onSeePlans }: { onSeePlans: () => void }) => (
+export const NoRosterOnPlan = ({
+    trialEligible,
+    onSeePlans,
+    onTryTeacher = onSeePlans,
+}: {
+    trialEligible?: boolean | null;
+    onTryTeacher?: () => void;
+    onSeePlans: () => void;
+}) => (
     <EmptyState
         className="mt-10"
         title="Your plan doesn’t include students"
         body="Teacher and Academy add a roster: each student gets their own sign-in, and you assign scores straight from your library."
     >
-        <Button onClick={onSeePlans}>See plans</Button>
+        <Button onClick={trialEligible ? onTryTeacher : onSeePlans}>
+            {trialEligible ? TEACHER_TRIAL_CTA : 'See plans'}
+        </Button>
     </EmptyState>
 );
 

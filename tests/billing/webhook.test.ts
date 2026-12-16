@@ -3,7 +3,14 @@ import { resolve } from 'node:path';
 
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { cancellationMailKey } from '../../supabase/functions/_shared/billingOutbox';
+import {
+    cancellationMailKey,
+    type PurchaseMail,
+    type PurchaseMailEntry,
+    purchaseMailsFor,
+    trialReminderKey,
+    trialReminderSendAt,
+} from '../../supabase/functions/_shared/billingOutbox';
 import {
     type DeletedAccountStripe,
     stopDeletedAccountSubscription,
@@ -330,6 +337,7 @@ class FakeStore implements WebhookStore {
      * nothing new.
      */
     purchases: PurchaseNotice[] = [];
+    outbox = new Map<string, PurchaseMailEntry>();
     cancellations: CancellationNotice[] = [];
     /** Makes recording a notice throw, as the consent write or the outbox insert failing would. */
     noticeFails = false;
@@ -339,6 +347,18 @@ class FakeStore implements WebhookStore {
         }
         if (!this.purchases.some((queued) => queued.sessionId === notice.sessionId)) {
             this.purchases.push(notice);
+        }
+        const mail: PurchaseMail = {
+            ...notice,
+            termsVersion: null,
+            refundsVersion: null,
+            recurringAmountMinor: null,
+        };
+        for (const entry of purchaseMailsFor(mail)) {
+            const key = `${entry.kind}:${entry.dedupeKey}`;
+            if (!this.outbox.has(key)) {
+                this.outbox.set(key, entry);
+            }
         }
     };
     recordCancellationNotice = async (notice: CancellationNotice) => {
@@ -605,6 +625,7 @@ describe('stripe event handling', () => {
                     amountDiscountMinor: null,
                     renewsAt: new Date(1_800_000_000 * 1000).toISOString(),
                     purchasedAt: new Date(EVENT_CREATED * 1000).toISOString(),
+                    trialEnd: null,
                 },
             ]);
         });
@@ -3197,5 +3218,138 @@ describe('14-day Teacher trial', () => {
         expect(block).toContain("onConflict: 'user_id,mode'");
         expect(block).toContain('ignoreDuplicates: true');
         expect(block).toContain('error.code === FOREIGN_KEY_VIOLATION');
+    });
+
+    describe('purchase mails for a trial versus a paid checkout', () => {
+        const trialCheckoutEvent = (
+            id = 'evt_trial_mail_checkout',
+            sessionId = 'cs_trial_mail_1',
+        ): StripeEventLike => ({
+            id,
+            type: 'checkout.session.completed',
+            created: EVENT_CREATED,
+            data: {
+                object: {
+                    id: sessionId,
+                    customer: 'cus_trial_1',
+                    subscription: 'sub_trial_1',
+                    client_reference_id: 'teacher-1',
+                    metadata: { user_id: 'teacher-1', consent_id: 'consent-trial-1' },
+                    amount_total: 0,
+                    currency: 'usd',
+                },
+            },
+        });
+
+        it('queues trial_started and one reminder (no purchase_confirmation) for a trialing checkout', async () => {
+            const sub = trialSub();
+            store.remote.set(sub.id, sub);
+
+            const result = await handleStripeEvent(trialCheckoutEvent(), store, PRICE_TIERS);
+            expect(result.status).toBe(200);
+            expect(store.purchases).toHaveLength(1);
+            expect(store.purchases[0]?.trialEnd).toBe(TRIAL_END_ISO);
+
+            const entries = [...store.outbox.values()];
+            expect(entries).toHaveLength(2);
+            expect(entries.some((entry) => entry.kind === 'purchase_confirmation')).toBe(false);
+            expect(store.outbox.get('trial_started:cs_trial_mail_1')).toMatchObject({
+                kind: 'trial_started',
+                dedupeKey: 'cs_trial_mail_1',
+                payload: {
+                    userId: 'teacher-1',
+                    sessionId: 'cs_trial_mail_1',
+                    subscriptionId: sub.id,
+                    trialEnd: TRIAL_END_ISO,
+                },
+            });
+            expect('sendAt' in store.outbox.get('trial_started:cs_trial_mail_1')!).toBe(false);
+
+            const reminderKey = trialReminderKey(sub.id, TRIAL_END_ISO);
+            expect(store.outbox.get(`trial_ending_reminder:${reminderKey}`)).toEqual({
+                kind: 'trial_ending_reminder',
+                dedupeKey: reminderKey,
+                payload: {
+                    userId: 'teacher-1',
+                    subscriptionId: sub.id,
+                    priceId: 'price_teacher_monthly',
+                    currency: 'usd',
+                    recurringAmountMinor: null,
+                    trialEnd: TRIAL_END_ISO,
+                },
+                sendAt: trialReminderSendAt(TRIAL_END_ISO),
+            });
+        });
+
+        it('queues only purchase_confirmation keyed on the session for a paid checkout', async () => {
+            store.remote.set('sub_paid_1', {
+                id: 'sub_paid_1',
+                status: 'active',
+                customer: 'cus_paid_1',
+                current_period_end: 1_800_000_000,
+                items: { data: [{ price: { id: 'price_teacher_monthly' } }] },
+                metadata: { user_id: 'teacher-paid' },
+            });
+
+            const result = await handleStripeEvent(
+                {
+                    id: 'evt_paid_mail_checkout',
+                    type: 'checkout.session.completed',
+                    created: EVENT_CREATED,
+                    data: {
+                        object: {
+                            id: 'cs_paid_mail_1',
+                            customer: 'cus_paid_1',
+                            subscription: 'sub_paid_1',
+                            client_reference_id: 'teacher-paid',
+                            metadata: { user_id: 'teacher-paid', consent_id: 'consent-paid-1' },
+                            amount_total: 1900,
+                            currency: 'usd',
+                        },
+                    },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(result.status).toBe(200);
+            expect(store.purchases).toHaveLength(1);
+            expect(store.purchases[0]?.trialEnd).toBeNull();
+
+            const entries = [...store.outbox.values()];
+            expect(entries).toHaveLength(1);
+            expect(entries[0]).toMatchObject({
+                kind: 'purchase_confirmation',
+                dedupeKey: 'cs_paid_mail_1',
+                payload: {
+                    userId: 'teacher-paid',
+                    sessionId: 'cs_paid_mail_1',
+                    subscriptionId: 'sub_paid_1',
+                    trialEnd: null,
+                },
+            });
+            expect('sendAt' in entries[0]!).toBe(false);
+        });
+
+        it('dedupes trial mails across replays, failed-then-retried notice writes, and post-trial redeliveries', async () => {
+            const sub = trialSub();
+            store.remote.set(sub.id, sub);
+            const event = trialCheckoutEvent('evt_trial_replay', 'cs_trial_replay');
+
+            store.noticeFails = true;
+            const failed = await handleStripeEvent(event, store, PRICE_TIERS);
+            expect(failed).toEqual({ status: 500, body: { error: 'notice_not_recorded', retry: true } });
+            expect(store.outbox.size).toBe(0);
+
+            store.noticeFails = false;
+            expect((await handleStripeEvent(event, store, PRICE_TIERS)).status).toBe(200);
+            expect((await handleStripeEvent(event, store, PRICE_TIERS)).status).toBe(200);
+
+            store.remote.set(sub.id, { ...sub, status: 'active' });
+            const lateEvent = trialCheckoutEvent('evt_trial_late_redelivery', 'cs_trial_replay');
+            expect((await handleStripeEvent(lateEvent, store, PRICE_TIERS)).status).toBe(200);
+
+            const entries = [...store.outbox.values()];
+            expect(entries.map((entry) => entry.kind)).toEqual(['trial_started', 'trial_ending_reminder']);
+        });
     });
 });

@@ -75,6 +75,8 @@ const deferred = <T,>() => {
 };
 
 const openPricing = vi.fn();
+const openTeacherTrial = vi.fn();
+const trialButton = 'Try Teacher free for 14 days';
 
 const outletContext: LibraryOutletContext = {
     userId: 'teacher-1',
@@ -88,6 +90,7 @@ const outletContext: LibraryOutletContext = {
     tier: 'free',
     canManageStudents: true,
     openPricing,
+    openTeacherTrial,
 };
 
 const ContextFrame = () => <Outlet context={{ ...outletContext }} />;
@@ -434,31 +437,6 @@ describe('RosterPage', () => {
         try {
             rerender(rosterRoutes());
             await waitFor(() => expect(screen.queryByLabelText('Student name')).not.toBeInTheDocument());
-        } finally {
-            outletContext.canManageStudents = true;
-        }
-    });
-
-    it('keeps See plans up when a pending add is refused after a fresh entitlement drops students', async () => {
-        const user = userEvent.setup();
-        listRoster.mockResolvedValue([student('s0', 'Existing Student')]);
-        const pending = deferred<ReturnType<typeof codeResult>>();
-        provisionStudent.mockReturnValue(pending.promise);
-        const { rerender } = renderRoster();
-
-        const dialog = await openAdd(user);
-        await fillValidAdd(user, dialog, 'Ada Lovelace');
-        await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
-        outletContext.canManageStudents = false;
-        try {
-            rerender(rosterRoutes());
-            await act(async () => {
-                pending.reject(
-                    new LimitReachedError({ code: 'limit_reached', metric: 'students', limit: 0, tier: 'free' }),
-                );
-            });
-
-            expect(screen.getByRole('button', { name: 'See plans' })).toBeInTheDocument();
         } finally {
             outletContext.canManageStudents = true;
         }
@@ -849,35 +827,94 @@ describe('RosterPage', () => {
         expect(openPricing).toHaveBeenCalled();
     });
 
-    it('keeps the roster rows on a plan that no longer includes students', async () => {
-        outletContext.canManageStudents = false;
-        listRoster.mockResolvedValue([
-            student('s1', 'Ada Lovelace', { username: 'ada_lovelace', claimed_at: '2026-08-02T00:00:00Z' }),
-        ]);
-        try {
+    describe.each([true, false, null])('roster trial eligibility %s', (eligible) => {
+        beforeEach(() => {
+            outletContext.trialEligible = eligible;
+            outletContext.canManageStudents = false;
+        });
+
+        afterEach(() => {
+            outletContext.canManageStudents = true;
+            delete outletContext.trialEligible;
+        });
+
+        const checkUpgrade = async (scope: HTMLElement) => {
+            expect(
+                within(scope).queryByRole('button', { name: eligible ? 'See plans' : trialButton }),
+            ).not.toBeInTheDocument();
+            await userEvent.click(within(scope).getByRole('button', { name: eligible ? trialButton : 'See plans' }));
+            expect(openTeacherTrial).toHaveBeenCalledTimes(eligible ? 1 : 0);
+            expect(openPricing).toHaveBeenCalledTimes(eligible ? 0 : 1);
+        };
+
+        const checkNotice = async () => {
+            const notice = screen.getByRole('status');
+            expect(notice).toHaveTextContent('Your plan doesn’t include a student roster');
+            const upgrade = 'Upgrade to Teacher to add students.';
+            const offer =
+                'Teacher adds a roster, assignments and practice notes. Share links keep working on every plan.';
+            expect(notice).toHaveTextContent(eligible ? offer : upgrade);
+            expect(notice).not.toHaveTextContent(eligible ? upgrade : offer);
+            await checkUpgrade(notice);
+            if (eligible) {
+                await userEvent.click(within(notice).getByRole('button', { name: 'Not now' }));
+                expect(screen.queryByRole('status')).not.toBeInTheDocument();
+            } else {
+                expect(within(notice).queryByRole('button', { name: 'Not now' })).not.toBeInTheDocument();
+            }
+        };
+
+        it('keeps existing students reachable under the roster limit notice', async () => {
+            listRoster.mockResolvedValue([student('s1', 'Ada Lovelace')]);
             renderRoster();
 
             expect(await screen.findByRole('link', { name: /Ada Lovelace/ })).toHaveAttribute('href', '/students/s1');
             expect(screen.queryByRole('button', { name: 'Add student' })).not.toBeInTheDocument();
-            expect(screen.getByRole('status')).toHaveTextContent('Your plan doesn’t include a student roster');
-        } finally {
-            outletContext.canManageStudents = true;
-        }
-    });
+            await checkNotice();
+        });
 
-    it('offers the upgrade instead of the roster when the plan has no students', async () => {
-        // Personal and provisioned students get students: 0 from tier_limits().
-        outletContext.canManageStudents = false;
-        try {
+        it('keeps the 402 notice after closing the refused add form', async () => {
+            outletContext.canManageStudents = true;
+            provisionStudent.mockRejectedValueOnce(
+                new LimitReachedError({ code: 'limit_reached', metric: 'students', limit: 0, tier: 'free' }),
+            );
+            const user = userEvent.setup();
+            renderRoster();
+            const dialog = await openAdd(user);
+            await fillValidAdd(user, dialog, 'Ada Lovelace');
+            await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+            await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+            await checkNotice();
+        });
+
+        it('shows the 402 notice when a pending add is refused after the plan drops students', async () => {
+            outletContext.canManageStudents = true;
+            listRoster.mockResolvedValue([student('s0', 'Existing Student')]);
+            const pending = deferred<ReturnType<typeof codeResult>>();
+            provisionStudent.mockReturnValue(pending.promise);
+            const { rerender } = renderRoster();
+            const user = userEvent.setup();
+            const dialog = await openAdd(user);
+            await fillValidAdd(user, dialog, 'Ada Lovelace');
+            await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
+            outletContext.canManageStudents = false;
+            rerender(rosterRoutes());
+            await act(async () => {
+                pending.reject(
+                    new LimitReachedError({ code: 'limit_reached', metric: 'students', limit: 0, tier: 'free' }),
+                );
+            });
+
+            await checkNotice();
+        });
+
+        it('opens plans from NoRosterOnPlan when there are no students', async () => {
             renderRoster();
 
             expect(await screen.findByText('Your plan doesn’t include students')).toBeInTheDocument();
             expect(screen.queryByRole('button', { name: 'Add student' })).not.toBeInTheDocument();
-
-            await userEvent.click(screen.getByRole('button', { name: 'See plans' }));
-            expect(openPricing).toHaveBeenCalledOnce();
-        } finally {
-            outletContext.canManageStudents = true;
-        }
+            await checkUpgrade(document.body);
+        });
     });
 });
