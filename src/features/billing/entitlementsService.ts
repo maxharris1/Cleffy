@@ -22,7 +22,7 @@ export const FREE_LIMITS: EntitlementLimits = {
     omr_runs: 3,
     vision_reads: 5,
     smart_imports: 2,
-    pdf_exports: 1,
+    pdf_exports: 10,
     students: 0,
 };
 

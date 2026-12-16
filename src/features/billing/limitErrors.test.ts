@@ -255,6 +255,12 @@ describe('limit copy', () => {
         expect(limitAction(payload)).toContain('get in touch');
     });
 
+    it('names the monthly Free PDF export allowance when it is spent', () => {
+        expect(limitHeadline({ code: 'limit_reached', metric: 'pdf_exports', limit: 10, tier: 'free' })).toBe(
+            'You have used your 10 free PDF exports this month',
+        );
+    });
+
     it('words a refusal of unknown size without a number', () => {
         expect(limitHeadline({ code: 'limit_reached', metric: 'pdf_exports', limit: null, tier: 'free' })).toBe(
             'You have used this month’s PDF exports',

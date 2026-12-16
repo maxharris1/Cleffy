@@ -177,7 +177,7 @@ export const tierCards = (flags: TierCardFlags): TierCard[] => {
                 ...(playalong ? ['3 play-along analyses a month'] : []),
                 '2 imports a month from Find a score',
                 `5 ${aiReads} a month`,
-                '1 PDF export a month',
+                '10 PDF exports a month',
                 fingering ? 'Unlimited annotation and fingering tools' : 'Unlimited annotation',
             ],
         },
