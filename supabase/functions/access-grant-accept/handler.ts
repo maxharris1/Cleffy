@@ -1,5 +1,7 @@
+import type * as PasswordPolicy from '../_shared/passwordPolicy.ts';
 import type { checkRateLimit, clientKey } from '../_shared/rateLimit.ts';
 import { isJsonObject, PAYLOAD_TOO_LARGE, type readCappedJson } from '../_shared/readCappedJson.ts';
+import type { TurnstileVerdict } from '../_shared/turnstile.ts';
 
 const BODY_MAX_BYTES = 4 * 1024;
 const MAX_TOKEN_LENGTH = 256;
@@ -38,7 +40,9 @@ type FindGrantResult = { ok: true; grant: GrantRecord | null } | { ok: false };
 type PreviewResponse =
     | { state: 'valid'; tier: GrantTier; days: number; email: string | null }
     | { state: Exclude<GrantState, 'valid'>; tier: null; days: null; email: null };
-type AcceptResponse = { tier: GrantTier; starts_at: string; ends_at: string; waiting: boolean };
+type AcceptResponse = { tier: GrantTier; starts_at: string; ends_at: string; waiting: boolean; email?: string };
+type CreateUserResult =
+    { ok: true; userId: string } | { ok: false; reason: 'email_exists' | 'weak_password' | 'failed' };
 
 export interface AccessGrantAcceptDeps {
     json: (body: unknown, status?: number) => Response;
@@ -50,6 +54,17 @@ export interface AccessGrantAcceptDeps {
     markOpened: (grantId: string) => Promise<void>;
     resolveCaller: (req: Request) => Promise<CallerAuth>;
     acceptGrant: (tokenHash: string, userId: string) => Promise<AcceptGrantOutcome>;
+    wasEmailed: (grantId: string) => Promise<boolean | null>;
+    emailTaken: (email: string) => Promise<boolean | null>;
+    ageGateProblem: (gate: Record<string, unknown>) => Promise<string | null>;
+    password: Pick<typeof PasswordPolicy, 'passwordProblem' | 'passwordProblemMessage'>;
+    verifyCaptcha: (req: Request, body: Record<string, unknown>) => Promise<TurnstileVerdict>;
+    createUser: (args: {
+        email: string;
+        password: string;
+        ageGate: Record<string, unknown>;
+    }) => Promise<CreateUserResult>;
+    deleteUser: (userId: string) => Promise<void>;
     now?: () => number;
 }
 
@@ -160,6 +175,67 @@ const handlePreview = async (
     return json({ state, tier: grant.tier, days: grant.duration_days, email: grant.email } satisfies PreviewResponse);
 };
 
+const respondAccepted = (result: AcceptGrantOutcome, deps: AccessGrantAcceptDeps, email?: string): Response => {
+    if (!result.ok) return deps.json({ error: result.reason }, ACCEPT_ERROR_STATUS[result.reason]);
+
+    const { tier, starts_at, ends_at, accepted_at } = result.grant;
+    const waiting = isWaiting(starts_at, accepted_at, (deps.now ?? Date.now)());
+    return deps.json({ tier, starts_at, ends_at, waiting, ...(email && { email }) } satisfies AcceptResponse);
+};
+
+const handleSignedOutAccept = async (
+    req: Request,
+    body: Record<string, unknown>,
+    tokenHash: string,
+    deps: AccessGrantAcceptDeps,
+): Promise<Response> => {
+    const { json } = deps;
+    const found = await deps.findGrant(tokenHash);
+    if (!found.ok) return json({ error: 'unavailable' }, 503);
+    const { grant } = found;
+    if (!grant) return json({ error: 'invalid' }, 404);
+    const state = resolveGrantState(grant, (deps.now ?? Date.now)());
+    if (state !== 'valid') return json({ error: state }, ACCEPT_ERROR_STATUS[state]);
+
+    if (grant.email === null) return json({ error: 'sign_in_required' }, 401);
+    const sent = await deps.wasEmailed(grant.id);
+    if (sent === null) return json({ error: 'unavailable' }, 503);
+    if (!sent) return json({ error: 'sign_in_required' }, 401);
+
+    const taken = await deps.emailTaken(grant.email);
+    if (taken === null) return json({ error: 'unavailable' }, 503);
+    if (taken) return json({ error: 'sign_in_required' }, 409);
+
+    const ageGate = body['age_gate'];
+    if (!isJsonObject(ageGate)) return json({ error: 'age_check_missing' }, 400);
+    const problem = await deps.ageGateProblem(ageGate);
+    if (problem === 'unknown') return json({ error: 'unavailable' }, 503);
+    if (problem === 'below_consent_age') return json({ error: problem }, 403);
+    if (problem !== null) return json({ error: 'age_check_missing' }, 400);
+
+    const password = typeof body['password'] === 'string' ? body['password'] : '';
+    const weak = deps.password.passwordProblem(password);
+    if (weak) {
+        return json({ error: 'weak_password', message: deps.password.passwordProblemMessage(weak) }, 400);
+    }
+
+    const verdict = await deps.verifyCaptcha(req, body);
+    if (!verdict.ok) return json({ error: verdict.code }, verdict.status);
+
+    const created = await deps.createUser({ email: grant.email, password, ageGate });
+    if (!created.ok) {
+        if (created.reason === 'email_exists') return json({ error: 'sign_in_required' }, 409);
+        if (created.reason === 'weak_password') {
+            return json({ error: 'weak_password', message: 'That password was refused. Choose a different one.' }, 400);
+        }
+        return json({ error: 'unavailable' }, 502);
+    }
+
+    const result = await deps.acceptGrant(tokenHash, created.userId);
+    if (!result.ok) await deps.deleteUser(created.userId);
+    return respondAccepted(result, deps, grant.email);
+};
+
 const handleAccept = async (
     req: Request,
     body: Record<string, unknown>,
@@ -169,31 +245,18 @@ const handleAccept = async (
     const caller = await deps.resolveCaller(req);
     if (caller.kind === 'misconfigured') return json({ error: 'unavailable' }, 503);
     if (caller.kind === 'invalid') return json({ error: 'unauthorized' }, 401);
-    if (caller.kind === 'none' || caller.isAnonymous) return json({ error: 'unauthorized' }, 401);
-    if (caller.userType === 'student') return json({ error: 'not_eligible' }, 403);
+    if (caller.kind === 'user' && caller.userType === 'student') return json({ error: 'not_eligible' }, 403);
 
-    const gate = await deps.checkRateLimit(
-        `access-grant-accept:user:${caller.userId}`,
-        ACCEPT_LIMIT.limit,
-        ACCEPT_LIMIT.windowMs,
-    );
-    if (!gate.ok) {
-        return json({ error: 'rate_limited', retry_after: gate.retryAfterSec }, 429);
-    }
+    const signedIn = caller.kind === 'user' && !caller.isAnonymous ? caller : null;
+    const key = signedIn ? `user:${signedIn.userId}` : `ip:${deps.clientKey(req)}`;
+    const gate = await deps.checkRateLimit(`access-grant-accept:${key}`, ACCEPT_LIMIT.limit, ACCEPT_LIMIT.windowMs);
+    if (!gate.ok) return json({ error: 'rate_limited', retry_after: gate.retryAfterSec }, 429);
 
     const token = body['token'];
-    if (!isValidToken(token)) {
-        return json({ error: 'invalid' }, 404);
-    }
-
-    const result = await deps.acceptGrant(await grantTokenHash(token), caller.userId);
-    if (!result.ok) {
-        return json({ error: result.reason }, ACCEPT_ERROR_STATUS[result.reason]);
-    }
-
-    const { tier, starts_at, ends_at, accepted_at } = result.grant;
-    const waiting = isWaiting(starts_at, accepted_at, (deps.now ?? Date.now)());
-    return json({ tier, starts_at, ends_at, waiting } satisfies AcceptResponse);
+    if (!isValidToken(token)) return json({ error: 'invalid' }, 404);
+    const tokenHash = await grantTokenHash(token);
+    if (!signedIn) return handleSignedOutAccept(req, body, tokenHash, deps);
+    return respondAccepted(await deps.acceptGrant(tokenHash, signedIn.userId), deps);
 };
 
 export const handleAccessGrantAccept = async (req: Request, deps: AccessGrantAcceptDeps): Promise<Response> => {
