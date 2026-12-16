@@ -679,31 +679,33 @@ create temp table issued_named as
 select public.create_access_grant(
     pg_temp.h('named-grant'), 'teacher', 180, 'Max', 'named@access-grants.test', 'Note', '  Ana  '
 ) as id;
+create temp table issued_blank_first as
+select public.create_access_grant(
+    pg_temp.h('blank-first'), 'personal', 30, 'Max', null, null, '   '
+) as id;
 
 select pg_temp.chk('60 create_access_grant trims and stores first_name and defaults blank to null', $q$
     select (select first_name = 'Ana' from public.access_grants join issued_named using (id))
-       and (select first_name is null from public.access_grants
-            where id = public.create_access_grant(pg_temp.h('blank-first'), 'personal', 30, 'Max', null, null, '   '))
+       and (select first_name is null from public.access_grants join issued_blank_first using (id))
 $q$);
 
 select pg_temp.refused('61 first_name over 80 chars is refused', $q$
     select public.create_access_grant(pg_temp.h('long-first'), 'teacher', 30, 'Max', null, null, repeat('a', 81))
 $q$, '23514');
 
+create temp table invite_mail_first as
+select public.enqueue_billing_mail('access_grant_invite', g.id::text, 'test', '{"grantId":"x"}'::jsonb) as id
+from issued_named g;
+
+create temp table invite_mail_second as
+select public.enqueue_billing_mail('access_grant_invite', g.id::text, 'test', '{"grantId":"x"}'::jsonb) as id
+from issued_named g;
+
 select pg_temp.chk('62 billing_mail_outbox accepts access_grant_invite once per grant id', $q$
-    with g as (select id from issued_named),
-         first_q as (
-             select public.enqueue_billing_mail('access_grant_invite', g.id::text, 'test', '{"grantId":"x"}'::jsonb) as oid
-             from g
-         ),
-         second_q as (
-             select public.enqueue_billing_mail('access_grant_invite', g.id::text, 'test', '{"grantId":"x"}'::jsonb) as oid
-             from g
-         )
-    select first_q.oid is not null and first_q.oid = second_q.oid
-       and (select count(*) = 1 from public.billing_mail_outbox o, g
-            where o.kind = 'access_grant_invite' and o.dedupe_key = g.id::text)
-    from first_q, second_q
+    select (select id from invite_mail_first) is not null
+       and (select id from invite_mail_first) = (select id from invite_mail_second)
+       and (select count(*) = 1 from public.billing_mail_outbox o join issued_named g on o.dedupe_key = g.id::text
+            where o.kind = 'access_grant_invite')
 $q$);
 
 reset role;
