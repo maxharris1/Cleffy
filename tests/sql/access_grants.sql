@@ -254,6 +254,10 @@ select pg_temp.chk('28 a canceled subscription does not delay the start', $q$
     from (select public.accept_access_grant(pg_temp.h('no-wait'), pg_temp.u(7)) as r) x
 $q$);
 
+select pg_temp.chk('28a the accepted open grant stays live after link expiry', $q$
+    select public.resolve_entitlements(pg_temp.u(2)) @> '{"tier":"teacher","source":"grant"}'::jsonb
+$q$);
+
 update public.access_grants set revoked_at = now() where token_hash = pg_temp.h('open');
 select pg_temp.refused_code('29 revoking an accepted grant blocks the original user too', $q$
     select public.accept_access_grant(pg_temp.h('open'), pg_temp.u(2))
@@ -267,6 +271,49 @@ select pg_temp.as_user(7);
 select pg_temp.refused('31 authenticated cannot call accept_access_grant', $q$
     select public.accept_access_grant(pg_temp.h('no-wait'), pg_temp.u(7))
 $q$, '42501');
+
+select pg_temp.as_service();
+select pg_temp.chk('32 a current Teacher grant without a subscription returns grant status and the exact end date', $q$
+    select g.starts_at = now()
+       and not exists (select from public.subscriptions where user_id = g.user_id)
+       and public.resolve_entitlements(g.user_id) = jsonb_build_object(
+           'user_id', g.user_id,
+           'tier', 'teacher',
+           'source', 'grant',
+           'status', 'granted',
+           'current_period_end', g.ends_at,
+           'cancel_at_period_end', false,
+           'seat_read_only', false,
+           'limits', public.tier_limits('teacher')
+       )
+    from public.access_grants g where g.token_hash = pg_temp.h('bound') and g.user_id = pg_temp.u(4)
+$q$);
+
+select pg_temp.chk('33 a revoked grant gives no access', $q$
+    select public.resolve_entitlements(pg_temp.u(2)) @> '{"tier":"free","source":"none"}'::jsonb
+$q$);
+select pg_temp.chk('34 an accepted Personal grant gives Personal access', $q$
+    select public.resolve_entitlements(pg_temp.u(7)) @> '{"tier":"personal","source":"grant"}'::jsonb
+$q$);
+update public.access_grants set starts_at = now() + interval '1 day' where token_hash = pg_temp.h('no-wait');
+select pg_temp.chk('35 a future grant gives no access yet', $q$
+    select public.resolve_entitlements(pg_temp.u(7)) @> '{"tier":"free","source":"none"}'::jsonb
+$q$);
+update public.access_grants set starts_at = now() - interval '60 days', ends_at = now()
+where token_hash = pg_temp.h('no-wait');
+select pg_temp.chk('36 access stops exactly at ends_at', $q$
+    select public.resolve_entitlements(pg_temp.u(7)) @> '{"tier":"free","source":"none"}'::jsonb
+$q$);
+select pg_temp.chk('37 a user without a grant stays free', $q$
+    select public.resolve_entitlements(pg_temp.u(3)) @> '{"tier":"free","source":"none"}'::jsonb
+$q$);
+
+select pg_temp.as_user(4);
+select pg_temp.chk('38 authenticated get_entitlements includes the grant and trial keys', $q$
+    select e @> '{"tier":"teacher","source":"grant","trial_end":null}'::jsonb
+       and jsonb_typeof(e -> 'trial_eligible') = 'boolean'
+    from (select public.get_entitlements() as e) x
+$q$);
 
 reset role;
 select name, ok, detail from t_results order by name;
