@@ -171,7 +171,7 @@ describe('imslp-sync — the cron job the push has to pause', () => {
      * functions that migration defines, and what it writes (a read-only seat's
      * plan_lapse archive) is undone by the same restore paths a payment runs.
      */
-    it('and omr-sweep, district-seat-reconcile (and the billing mail outbox, plus the retention jobs) are the only jobs any migration touches', () => {
+    it('pins every scheduled job to the migrations that can change it', () => {
         const touched = new Map<string, string[]>();
         for (const { name, sql } of migrations()) {
             for (const match of sql.matchAll(/cron\.(?:schedule|unschedule)\s*\(\s*'([a-z0-9-]+)'/gi)) {
@@ -193,6 +193,7 @@ describe('imslp-sync — the cron job the push has to pause', () => {
         // is the policy, and the PR lists the counts to check beforehand.
         const retention = ['20261021120300_retention_jobs.sql'];
         expect(Object.fromEntries([...touched].sort())).toEqual({
+            'access-grant-expiry': ['20261226120000_access_grant_expiry.sql'],
             // Safe across a push (#547): calls only functions this migration defines, purges settled rows >30d, and skips HTTP without Vault secrets.
             'admin-activity-alerts': ['20261210130000_admin_activity_alerts_poke.sql'],
             'billing-mail-outbox': ['20261020160200_billing_mail_outbox.sql'],

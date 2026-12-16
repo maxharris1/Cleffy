@@ -5,7 +5,9 @@ import {
     type AccessGrantReminderDeps,
     type AccessGrantReminderGrant,
     type BillingSendOptions,
+    type Delivery,
     deliverAccessGrantReminder,
+    drainBillingMail,
     type OutboxRow,
 } from '../_shared/billingOutbox.ts';
 import type { BillingEmail } from '../_shared/billingTerms.ts';
@@ -153,9 +155,11 @@ Deno.test('deliverAccessGrantReminder sends as Max with Reply-To', async () => {
         },
         idempotencyKey: resendIdempotencyKey,
         readGrant: () => Promise.resolve(makeGrant()),
+        hasLiveSubscription: () => Promise.resolve(false),
         recipientOfUser: () => Promise.resolve({ email: 'ana@example.com', firstName: 'Fallback' }),
         appUrl: 'https://app.test/',
         replyTo: 'max@cleffy.io',
+        now: () => Date.parse('2026-12-31T15:00:00.000Z'),
         log: (msg) => logs.push(msg),
         ...overrides,
     });
@@ -240,4 +244,196 @@ Deno.test('invite HTML unchanged by shell extraction', () => {
         tokenExpiresAt: ENDS_AT,
     });
     assertEquals(personal.html, EXPECTED_PERSONAL_INVITE_HTML);
+});
+
+Deno.test('drain skips stale access-ending reminders', async () => {
+    const fixedNow = Date.parse('2027-01-01T12:00:00.000Z');
+    const grants: Record<string, AccessGrantReminderGrant> = {
+        'grant-subscribed': {
+            userId: 'user-subscribed',
+            tier: 'teacher',
+            firstName: 'Sub',
+            endsAt: ENDS_AT,
+            revokedAt: null,
+            endedProcessedAt: null,
+        },
+        'grant-revoked': {
+            userId: 'user-revoked',
+            tier: 'teacher',
+            firstName: 'Rev',
+            endsAt: ENDS_AT,
+            revokedAt: '2026-12-20T10:00:00.000Z',
+            endedProcessedAt: null,
+        },
+        'grant-ended': {
+            userId: 'user-ended',
+            tier: 'teacher',
+            firstName: 'End',
+            endsAt: '2026-12-31T12:00:00.000Z',
+            revokedAt: null,
+            endedProcessedAt: null,
+        },
+        'grant-control': {
+            userId: 'user-control',
+            tier: 'teacher',
+            firstName: 'Ana',
+            endsAt: ENDS_AT,
+            revokedAt: null,
+            endedProcessedAt: null,
+        },
+    };
+
+    const rows: OutboxRow[] = [
+        {
+            id: 'row-subscribed',
+            kind: 'access_ending_reminder',
+            mode: 'live',
+            payload: { grantId: 'grant-subscribed', daysBefore: 14 },
+            attempts: 1,
+            claimToken: 'claim-1',
+            createdAt: '2026-12-31T15:00:00.000Z',
+            linkExpiresAt: null,
+        },
+        {
+            id: 'row-revoked',
+            kind: 'access_ending_reminder',
+            mode: 'live',
+            payload: { grantId: 'grant-revoked', daysBefore: 14 },
+            attempts: 1,
+            claimToken: 'claim-2',
+            createdAt: '2026-12-31T15:00:00.000Z',
+            linkExpiresAt: null,
+        },
+        {
+            id: 'row-ended',
+            kind: 'access_ending_reminder',
+            mode: 'live',
+            payload: { grantId: 'grant-ended', daysBefore: 3 },
+            attempts: 1,
+            claimToken: 'claim-3',
+            createdAt: '2026-12-31T15:00:00.000Z',
+            linkExpiresAt: null,
+        },
+        {
+            id: 'row-control',
+            kind: 'access_ending_reminder',
+            mode: 'live',
+            payload: { grantId: 'grant-control', daysBefore: 14 },
+            attempts: 1,
+            claimToken: 'claim-4',
+            createdAt: '2026-12-31T15:00:00.000Z',
+            linkExpiresAt: null,
+        },
+    ];
+
+    const sent: Array<{ to: string; message: BillingEmail; options: BillingSendOptions }> = [];
+    const settled: Array<{ id: string; delivery: Delivery }> = [];
+    const subscriptionLookups: string[] = [];
+    const recipientLookups: string[] = [];
+    const logs: string[] = [];
+
+    const deps: AccessGrantReminderDeps = {
+        checkRateLimit: () => Promise.resolve({ ok: true }),
+        refundRateLimit: () => Promise.resolve(),
+        mailBudget: {
+            hour: { limit: 60, windowMs: 3_600_000 },
+            day: { limit: 300, windowMs: 86_400_000 },
+        },
+        sendEmail: (to, message, options) => {
+            sent.push({ to, message, options });
+            return Promise.resolve({ outcome: 'sent', reason: 'sent' });
+        },
+        idempotencyKey: resendIdempotencyKey,
+        readGrant: (grantId) => Promise.resolve(grants[grantId] ?? null),
+        hasLiveSubscription: (userId) => {
+            subscriptionLookups.push(userId);
+            return Promise.resolve(userId === 'user-subscribed');
+        },
+        recipientOfUser: (userId) => {
+            recipientLookups.push(userId);
+            return Promise.resolve({ email: `${userId}@example.com`, firstName: null });
+        },
+        appUrl: 'https://cleffy.io',
+        replyTo: 'max@cleffy.io',
+        now: () => fixedNow,
+        log: (msg) => logs.push(msg),
+    };
+
+    let claimedOnce = false;
+    const summary = await drainBillingMail({
+        retryDelayMs: () => 60_000,
+        claim: () => {
+            if (claimedOnce) return Promise.resolve([]);
+            claimedOnce = true;
+            return Promise.resolve(rows);
+        },
+        deliver: (row) => deliverAccessGrantReminder(deps, row),
+        settle: (row, delivery) => {
+            settled.push({ id: row.id, delivery });
+            return Promise.resolve(true);
+        },
+        log: (msg) => logs.push(msg),
+        logError: () => undefined,
+    });
+
+    assertEquals(summary, { claimed: 4, sent: 1, done: 3, retried: 0 });
+    assertEquals(sent.length, 1);
+    assertEquals(sent[0]!.to, 'user-control@example.com');
+    assertEquals(settled, [
+        { id: 'row-subscribed', delivery: { outcome: 'done', reason: 'subscribed' } },
+        { id: 'row-revoked', delivery: { outcome: 'done', reason: 'grant_revoked' } },
+        { id: 'row-ended', delivery: { outcome: 'done', reason: 'grant_ended' } },
+        { id: 'row-control', delivery: { outcome: 'sent' } },
+    ]);
+    assertEquals(subscriptionLookups, ['user-subscribed', 'user-control']);
+    assertEquals(recipientLookups, ['user-control']);
+    assert(!logs.some((line) => line.startsWith('ALERT ')), 'skip outcomes must not log ALERT');
+
+    const processedEnded = await deliverAccessGrantReminder(
+        {
+            ...deps,
+            readGrant: () =>
+                Promise.resolve({
+                    userId: 'user-processed',
+                    tier: 'teacher',
+                    firstName: 'Done',
+                    endsAt: ENDS_AT,
+                    revokedAt: null,
+                    endedProcessedAt: '2027-01-01T00:00:00.000Z',
+                }),
+        },
+        { ...rows[3]!, id: 'row-ended-processed' },
+    );
+    assertEquals(processedEnded, { outcome: 'done', reason: 'grant_ended' });
+    assertEquals(subscriptionLookups, ['user-subscribed', 'user-control']);
+    assertEquals(sent.length, 1);
+
+    const retrySettled: Array<{ id: string; delivery: Delivery }> = [];
+    let retryClaimed = false;
+    const retrySummary = await drainBillingMail({
+        retryDelayMs: () => 60_000,
+        claim: () => {
+            if (retryClaimed) return Promise.resolve([]);
+            retryClaimed = true;
+            return Promise.resolve([{ ...rows[3]!, id: 'row-sub-error' }]);
+        },
+        deliver: (row) =>
+            deliverAccessGrantReminder(
+                {
+                    ...deps,
+                    hasLiveSubscription: () => Promise.reject(new Error('rpc timeout')),
+                },
+                row,
+            ),
+        settle: (row, delivery) => {
+            retrySettled.push({ id: row.id, delivery });
+            return Promise.resolve(true);
+        },
+        log: () => undefined,
+        logError: () => undefined,
+    });
+
+    assertEquals(retrySummary, { claimed: 1, sent: 0, done: 0, retried: 1 });
+    assertEquals(retrySettled, [{ id: 'row-sub-error', delivery: { outcome: 'retry', reason: 'rpc timeout' } }]);
+    assertEquals(sent.length, 1);
 });

@@ -19,7 +19,13 @@ vi.mock('../../supabase/functions/_shared/stripe', () => ({
     stripeClient: () => ({ subscriptions: { retrieve: state.retrieve } }),
 }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.unstubAllGlobals();
+    state.getUserById.mockReset();
+    state.rpc.mockReset();
+    state.from.mockReset();
+    state.retrieve.mockReset();
+});
 
 it('drains a moved reminder via the scheduling RPC and then personalizes the replacement', async () => {
     const resend = new FakeResend();
@@ -141,4 +147,210 @@ it('drains access_grant_invite as Max with ACCESS_GRANT_REPLY_TO and scrubs the 
     expect(update).toHaveBeenCalledWith({
         payload: { grantId: '11111111-2222-4333-8444-555555555555', sent: true },
     });
+});
+
+it('drains access_ending_reminder: skips stale grants and wires live reminder through resolve_entitlements', async () => {
+    const resend = new FakeResend();
+    const env: Record<string, string> = {
+        RESEND_API_KEY: 're_test_key',
+        ACCESS_GRANT_REPLY_TO: 'max@cleffy.io',
+        APP_URL: 'https://preview.cleffy.io/',
+    };
+    vi.stubGlobal('Deno', { env: { get: (name: string) => env[name] } });
+    vi.stubGlobal('fetch', resend.fetch);
+    const path = '../../supabase/functions/_shared/billingMailWorker';
+    const { drainBillingMailNow } = await import(path);
+
+    const grants: Record<string, Record<string, unknown>> = {
+        'grant-sub': {
+            user_id: 'u-sub',
+            tier: 'teacher',
+            first_name: 'Sam',
+            ends_at: '2099-01-14T15:00:00.000Z',
+            revoked_at: null,
+            ended_processed_at: null,
+        },
+        'grant-rev': {
+            user_id: 'u-rev',
+            tier: 'teacher',
+            first_name: 'Rev',
+            ends_at: '2099-01-14T15:00:00.000Z',
+            revoked_at: '2026-12-16T00:00:00.000Z',
+            ended_processed_at: null,
+        },
+        'grant-end': {
+            user_id: 'u-end',
+            tier: 'teacher',
+            first_name: 'End',
+            ends_at: '2020-01-14T15:00:00.000Z',
+            revoked_at: null,
+            ended_processed_at: null,
+        },
+        'grant-live': {
+            user_id: 'u-live',
+            tier: 'teacher',
+            first_name: null,
+            ends_at: '2099-01-14T15:00:00.000Z',
+            revoked_at: null,
+            ended_processed_at: null,
+        },
+    };
+
+    const rows = [
+        {
+            id: 'rem-sub',
+            claim_token: 'ct-1',
+            kind: 'access_ending_reminder',
+            mode: 'live',
+            payload: { grantId: 'grant-sub', daysBefore: 14 },
+            attempts: 1,
+        },
+        {
+            id: 'rem-rev',
+            claim_token: 'ct-2',
+            kind: 'access_ending_reminder',
+            mode: 'live',
+            payload: { grantId: 'grant-rev', daysBefore: 14 },
+            attempts: 1,
+        },
+        {
+            id: 'rem-end',
+            claim_token: 'ct-3',
+            kind: 'access_ending_reminder',
+            mode: 'live',
+            payload: { grantId: 'grant-end', daysBefore: 3 },
+            attempts: 1,
+        },
+        {
+            id: 'rem-live',
+            claim_token: 'ct-4',
+            kind: 'access_ending_reminder',
+            mode: 'test',
+            payload: { grantId: 'grant-live', daysBefore: 14 },
+            attempts: 1,
+        },
+    ];
+
+    let claimed = false;
+    const settled: Array<{ id: string; outcome: string; error: string | null }> = [];
+    const resolvedUsers: string[] = [];
+    state.rpc.mockReset();
+    state.rpc.mockImplementation(async (name, params) => {
+        if (name === 'claim_billing_mail') {
+            if (claimed) return { data: [] };
+            claimed = true;
+            return { data: rows };
+        }
+        if (name === 'resolve_entitlements') {
+            resolvedUsers.push(params.p_user);
+            return { data: { source: params.p_user === 'u-sub' ? 'subscription' : 'grant' }, error: null };
+        }
+        if (name === 'settle_billing_mail') {
+            settled.push({ id: params.p_id, outcome: params.p_outcome, error: params.p_error });
+            return { data: true };
+        }
+        return { data: true };
+    });
+
+    state.from.mockReset();
+    state.from.mockImplementation((table: string) => {
+        expect(table).toBe('access_grants');
+        let id = '';
+        return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn((_col: string, value: string) => {
+                id = value;
+                return {
+                    maybeSingle: async () => ({ data: grants[id] ?? null, error: null }),
+                };
+            }),
+        };
+    });
+
+    state.getUserById.mockReset();
+    state.getUserById.mockResolvedValue({
+        data: { user: { email: 'ana@example.com', user_metadata: { display_name: 'Ana Silva' } } },
+        error: null,
+    });
+
+    expect(await drainBillingMailNow()).toEqual({ claimed: 4, sent: 1, done: 3, retried: 0 });
+    expect(resolvedUsers).toEqual(['u-sub', 'u-live']);
+    expect(state.getUserById).toHaveBeenCalledExactlyOnceWith('u-live');
+    expect(settled).toEqual([
+        { id: 'rem-sub', outcome: 'done', error: 'subscribed' },
+        { id: 'rem-rev', outcome: 'done', error: 'grant_revoked' },
+        { id: 'rem-end', outcome: 'done', error: 'grant_ended' },
+        { id: 'rem-live', outcome: 'sent', error: null },
+    ]);
+    expect(resend.delivered).toHaveLength(1);
+    const sent = JSON.parse(resend.delivered[0]?.body ?? '{}') as Record<string, unknown>;
+    expect(sent.from).toBe('Max <noreply@cleffy.io>');
+    expect(sent.reply_to).toBe('max@cleffy.io');
+    expect(sent.to).toEqual(['ana@example.com']);
+    expect(sent.subject).toBe('Your free Cleffy Teacher access ends Jan 14, 2099');
+    expect(String(sent.html)).toContain('Hi Ana,');
+    expect(String(sent.html)).toContain('href="https://preview.cleffy.io/account"');
+    expect(String(sent.html)).toContain('Keep Teacher');
+});
+
+it('retries access_ending_reminder when resolve_entitlements fails and sends nothing', async () => {
+    const resend = new FakeResend();
+    vi.stubGlobal('Deno', { env: { get: (name: string) => (name === 'RESEND_API_KEY' ? 're_test_key' : undefined) } });
+    vi.stubGlobal('fetch', resend.fetch);
+    const path = '../../supabase/functions/_shared/billingMailWorker';
+    const { drainBillingMailNow } = await import(path);
+
+    let claimed = false;
+    const settled: Array<{ id: string; outcome: string; error: string | null }> = [];
+    state.rpc.mockReset();
+    state.rpc.mockImplementation(async (name, params) => {
+        if (name === 'claim_billing_mail') {
+            if (claimed) return { data: [] };
+            claimed = true;
+            return {
+                data: [
+                    {
+                        id: 'rem-err',
+                        claim_token: 'ct-err',
+                        kind: 'access_ending_reminder',
+                        mode: 'live',
+                        payload: { grantId: 'grant-live', daysBefore: 14 },
+                        attempts: 1,
+                    },
+                ],
+            };
+        }
+        if (name === 'resolve_entitlements') {
+            return { data: null, error: { message: 'db timeout' } };
+        }
+        if (name === 'settle_billing_mail') {
+            settled.push({ id: params.p_id, outcome: params.p_outcome, error: params.p_error });
+            return { data: true };
+        }
+        return { data: true };
+    });
+
+    state.from.mockReset();
+    state.from.mockReturnValue({
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnValue({
+            maybeSingle: async () => ({
+                data: {
+                    user_id: 'u-live',
+                    tier: 'teacher',
+                    first_name: 'Ana',
+                    ends_at: '2099-01-14T15:00:00.000Z',
+                    revoked_at: null,
+                    ended_processed_at: null,
+                },
+                error: null,
+            }),
+        }),
+    });
+
+    expect(await drainBillingMailNow()).toEqual({ claimed: 1, sent: 0, done: 0, retried: 1 });
+    expect(resend.delivered).toHaveLength(0);
+    expect(settled).toEqual([
+        { id: 'rem-err', outcome: 'retry', error: 'could not resolve entitlements for u-live: db timeout' },
+    ]);
 });
