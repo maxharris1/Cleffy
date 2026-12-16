@@ -10,8 +10,10 @@ import {
 } from './billingCancelStore.ts';
 import { emailOfUser, sendBillingEmail, storefrontOrigin } from './billingMail.ts';
 import {
+    type AccessGrantInviteDeps,
     type BudgetedSendDeps,
     cardLast4Of,
+    deliverAccessGrantInvite,
     deliverCancellationConfirmation,
     deliverPurchaseConfirmation,
     deliverTrialReminder,
@@ -202,6 +204,13 @@ const cancelLinkDeps = (): CancelLinkDeps => ({
     logError: (code, err) => logError('billing-cancel', err, { code }),
 });
 
+const accessGrantInviteDeps = (): AccessGrantInviteDeps => ({
+    ...budgetedSendDeps(),
+    replyTo: Deno.env.get('ACCESS_GRANT_REPLY_TO')?.trim() || undefined,
+    scrubPayload: saveOutboxPayload,
+    log: (message) => console.log(message),
+});
+
 const deliver = async (row: OutboxRow): Promise<Delivery> => {
     switch (row.kind) {
         case 'purchase_confirmation':
@@ -217,6 +226,8 @@ const deliver = async (row: OutboxRow): Promise<Delivery> => {
                 claimToken: row.claimToken,
                 linkExpiresAt: row.linkExpiresAt,
             });
+        case 'access_grant_invite':
+            return deliverAccessGrantInvite(accessGrantInviteDeps(), row);
         default:
             return { outcome: 'retry', reason: `no deliverer for ${row.kind as string}` };
     }

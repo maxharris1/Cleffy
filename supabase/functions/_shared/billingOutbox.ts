@@ -33,7 +33,12 @@ import type { StripeMode } from './stripeMode.ts';
  */
 
 export type OutboxKind =
-    'purchase_confirmation' | 'cancellation_confirmation' | 'cancel_link' | 'trial_started' | 'trial_ending_reminder';
+    | 'purchase_confirmation'
+    | 'cancellation_confirmation'
+    | 'cancel_link'
+    | 'trial_started'
+    | 'trial_ending_reminder'
+    | 'access_grant_invite';
 
 export interface OutboxRow {
     id: string;
@@ -291,6 +296,7 @@ export interface BudgetedSendDeps {
 }
 
 export interface BillingSendOptions {
+    fromName?: string;
     replyTo?: string;
     tag: string;
     /** The same on every attempt at this one mail, so Resend sends it at most once. */
@@ -709,3 +715,161 @@ export const deliverCancellationConfirmation = async (deps: ConfirmationDeps, ro
 /** The outbox key for a cancellation: one confirmation per subscription per end date. */
 export const cancellationMailKey = (notice: CancellationNotice): string =>
     `${notice.subscriptionId}:${notice.endsAt ?? 'open'}`;
+
+export type AccessGrantTier = 'teacher' | 'personal';
+
+export interface AccessGrantInviteMail {
+    grantId: string;
+    email: string;
+    firstName: string | null;
+    tier: AccessGrantTier;
+    days: number;
+    link: string;
+    tokenExpiresAt: string;
+}
+
+export interface AccessGrantInviteEmailInput {
+    email: string;
+    firstName: string | null;
+    tier: AccessGrantTier;
+    days: number;
+    link: string;
+    tokenExpiresAt: string | number;
+}
+
+export interface AccessGrantInviteDeps extends BudgetedSendDeps {
+    replyTo?: string;
+    now?: () => number;
+    scrubPayload: (row: OutboxRow, payload: Record<string, unknown>) => Promise<boolean>;
+    log: (message: string) => void;
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+const escapeHtml = (value: string): string =>
+    value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+export const formatGrantLength = (days: number): string => {
+    if (days >= 30 && days % 30 === 0) {
+        const months = days / 30;
+        return months === 1 ? '1 month' : `${months} months`;
+    }
+    return days === 1 ? '1 day' : `${days} days`;
+};
+
+export const formatGrantExpiryDate = (isoOrMs: string | number): string => {
+    const ms = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs);
+    const date = new Date(ms);
+    return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
+};
+
+export const accessGrantInviteEmail = (input: AccessGrantInviteEmailInput): BillingTerms.BillingEmail => {
+    const tierLabel = input.tier === 'personal' ? 'Personal' : 'Teacher';
+    const firstName = input.firstName?.trim() ?? '';
+    const greeting = firstName ? `Hi ${firstName},` : 'Hi,';
+    const length = formatGrantLength(input.days);
+    const expiryDate = formatGrantExpiryDate(input.tokenExpiresAt);
+    const lead = `As promised, here's ${length} of Cleffy ${tierLabel}, free. You won't be asked for a card.`;
+    const instruction = 'Click below to set up your account. It takes about a minute.';
+    const ctaLabel = 'Set up my account';
+    const replyLine = "I'd love to hear what works and what doesn't. Just reply to this email.";
+    const signOff = 'Max';
+    const footnote =
+        `This link works once and only for ${input.email}. It stops working on ${expiryDate} if unused. ` +
+        `Your free access lasts ${length} from when you set up your account, and we'll remind you before it ends. ` +
+        'Nothing is charged unless you choose a paid plan.';
+
+    const html = [
+        `<div style="background:#ebe8df;padding:28px;font-family:'Instrument Sans',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1c1917">`,
+        '<div style="max-width:584px;margin:0 auto;background:#fff;border-radius:12px;border:1px solid #d9d4c6;overflow:hidden">',
+        '<div style="padding:28px 32px 32px;font-size:16px;line-height:1.55;color:#1c1917">',
+        `<p style="margin:0 0 16px;font-family:'Bodoni Moda',Georgia,serif;font-size:26px;font-weight:600;color:#1c1917">Cleffy</p>`,
+        `<p style="margin:0 0 16px">${escapeHtml(greeting)}</p>`,
+        `<p style="margin:0 0 16px">${escapeHtml(lead)}</p>`,
+        `<p style="margin:0 0 16px">${escapeHtml(instruction)}</p>`,
+        `<p style="margin:0 0 16px"><a href="${escapeHtml(input.link)}" style="display:inline-block;background:#4338ca;color:#fff;text-decoration:none;font-weight:600;border-radius:12px;padding:12px 22px;line-height:20px">${ctaLabel}</a></p>`,
+        `<p style="margin:0 0 16px">${escapeHtml(replyLine)}</p>`,
+        `<p style="margin:0 0 24px">${signOff}</p>`,
+        `<p style="margin:0;font-size:13px;color:#57534e;line-height:1.5;border-top:1px solid #e3dfd3;padding-top:14px">${escapeHtml(footnote)}</p>`,
+        '</div>',
+        '</div>',
+        '</div>',
+    ].join('');
+
+    const text = [
+        'Cleffy',
+        greeting,
+        lead,
+        instruction,
+        `${ctaLabel}: ${input.link}`,
+        replyLine,
+        signOff,
+        footnote,
+    ].join('\n\n');
+
+    return {
+        subject: `Your free Cleffy ${tierLabel} access`,
+        text,
+        html,
+    };
+};
+
+export const deliverAccessGrantInvite = async (deps: AccessGrantInviteDeps, row: OutboxRow): Promise<Delivery> => {
+    if (row.payload.sent === true) {
+        return { outcome: 'sent' };
+    }
+    const grantId = typeof row.payload.grantId === 'string' ? row.payload.grantId.trim() : '';
+    const email = typeof row.payload.email === 'string' ? row.payload.email.trim() : '';
+    const tier = row.payload.tier === 'teacher' || row.payload.tier === 'personal' ? row.payload.tier : null;
+    const days =
+        typeof row.payload.days === 'number' && Number.isInteger(row.payload.days) && row.payload.days > 0
+            ? row.payload.days
+            : null;
+    const link = typeof row.payload.link === 'string' ? row.payload.link.trim() : '';
+    const tokenExpiresAt = typeof row.payload.tokenExpiresAt === 'string' ? row.payload.tokenExpiresAt : '';
+    const expiresMs = Date.parse(tokenExpiresAt);
+    const firstName = typeof row.payload.firstName === 'string' ? row.payload.firstName.trim() || null : null;
+
+    if (!grantId || !email || !tier || days === null || !link || !Number.isFinite(expiresMs)) {
+        deps.log(`ALERT billing mail ${row.kind} ${row.id}: invalid access grant invite payload; not sent`);
+        return { outcome: 'done', reason: 'invalid_payload' };
+    }
+
+    const nowMs = (deps.now ?? Date.now)();
+    if (expiresMs <= nowMs) {
+        return { outcome: 'done', reason: 'link_expired' };
+    }
+
+    const message = accessGrantInviteEmail({
+        email,
+        firstName,
+        tier,
+        days,
+        link,
+        tokenExpiresAt,
+    });
+
+    const delivery = await sendWithinBudget(deps, email, message, {
+        fromName: 'Max',
+        ...(deps.replyTo ? { replyTo: deps.replyTo } : {}),
+        tag: 'access_grant_invite',
+        idempotencyKey: deps.idempotencyKey(BILLING_OUTBOX_KEY, row.id),
+    });
+
+    if (delivery.outcome === 'sent') {
+        try {
+            await deps.scrubPayload(row, { grantId, sent: true });
+        } catch (err) {
+            deps.log(
+                `billing mail ${row.kind} ${row.id}: failed to scrub invite link after send (${err instanceof Error ? err.message : String(err)})`,
+            );
+        }
+    }
+
+    return delivery;
+};

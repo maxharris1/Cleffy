@@ -302,6 +302,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261220120200_resolve_entitlements_access_grants.sql
 \ir ../../supabase/migrations/20261221120000_lesson_pages.sql
 \ir ../../supabase/migrations/20261222120000_access_grant_trial_summary.sql
+\ir ../../supabase/migrations/20261223120000_access_grant_admin.sql
 
 reset client_min_messages;
 

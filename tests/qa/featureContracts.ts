@@ -49,6 +49,7 @@ export const FEATURE_AREAS = [
 ] as const;
 
 export const FUNCTION_CONTRACTS: readonly FunctionContract[] = [
+    { name: 'access-grant', probes: [{ method: 'DELETE', status: 405 }] },
     { name: 'admin-alerts', probes: [{ method: 'GET', status: 405 }] },
     { name: 'analyze-annotations', probes: [{ method: 'OPTIONS', status: '2xx' }] },
     { name: 'analyze-notes', probes: [{ method: 'OPTIONS', status: '2xx' }] },

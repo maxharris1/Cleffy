@@ -5,6 +5,7 @@ Read the seeded plan badge, open the pricing dialog and check the public cancel 
 ## Sub-features
 
 - `src/features/billing` covers plans, the pricing dialog, checkout review, the plan badge, limits and cancel.
+- `supabase/functions/access-grant` creates, lists, and revokes free-access grants for the CRM and queues invite emails.
 - `supabase/functions/billing-cancel` emails a cancel link from the cancel page.
 - `supabase/functions/billing-mail-outbox` sends billing emails from the outbox.
 - `supabase/functions/stripe-checkout` starts a purchase from the pricing dialog.
