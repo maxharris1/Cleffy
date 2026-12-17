@@ -69,6 +69,7 @@ const serverRow = (id: string, overrides: Partial<AnnotationRow> = {}): Annotati
     updated_at: '2026-01-01T00:00:00Z',
     deleted_at: null,
     seq: 7,
+    lesson_page_id: null,
     ...overrides,
 });
 
@@ -984,6 +985,7 @@ describe('SyncEngine.pullSince', () => {
             color: '#ff0000',
             payload: { pts: [0.1, 0.1, 0.5], w: 0.005 },
             created_by: 'other',
+            lesson_page_id: null,
         });
         await engine.pullSince();
 
@@ -1104,6 +1106,7 @@ describe('SyncEngine.stop during an in-flight pull', () => {
             color: '#ff0000',
             payload: { pts: [0.1, 0.1, 0.5], w: 0.005 },
             created_by: 'other',
+            lesson_page_id: null,
         });
         // Hold the fetch open, the way a slow network would, and stop the
         // engine while it is pending — what the viewer does when the account

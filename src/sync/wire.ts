@@ -99,6 +99,7 @@ const annotationRowSchema = z.object({
     updated_at: z.string(),
     deleted_at: z.string().nullable(),
     seq: z.number(),
+    lesson_page_id: z.string().nullable().default(null),
 });
 
 export const dbChangeSchema = z.object({
