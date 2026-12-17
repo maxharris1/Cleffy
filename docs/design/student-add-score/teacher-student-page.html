@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Teacher: Ana's page and the library</title>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,500..700&amp;family=Instrument+Sans:wght@400..700&amp;family=Caveat:wght@500;700&amp;display=swap">
+<style>
+body{margin:0;font-family:'Instrument Sans',system-ui,sans-serif;color:#1c1917}
+button,a{font:inherit}
+.badge{display:inline-flex;align-items:center;border-radius:999px;font-size:12px;font-weight:600;padding:3px 9px}
+.row{display:flex;align-items:center;gap:14px;padding:14px 16px;background:#fff;border-radius:14px;box-shadow:0 0 0 1px rgba(28,25,23,0.07)}
+.thumb{width:44px;height:58px;background:#fff;box-shadow:0 0 0 1px rgba(28,25,23,0.15);border-radius:3px;flex:none;background-image:repeating-linear-gradient(#fff 0 6px,#d6d3d1 6px 7px)}
+</style>
+</helmet>
+<div style="min-height:860px;background:#ebe8df;display:flex;flex-direction:column">
+<header style="background:#1c1917;color:#f7f5ef;height:60px;display:flex;align-items:center;padding:0 28px;gap:28px">
+<span style="font-family:'Bodoni Moda',Georgia,serif;font-size:22px;font-weight:600">Cleffy</span>
+<nav style="display:flex;gap:20px;font-size:14px;color:#d6d3d1"><a href="#" style="color:#d6d3d1;text-decoration:none">Library</a><a href="#" style="color:#fff;text-decoration:none;font-weight:600">Students</a></nav>
+</header>
+<main style="flex:1;display:flex;gap:32px;padding:32px 40px;flex-wrap:wrap">
+<section style="flex:1 1 560px;min-width:0;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;align-items:center;gap:16px">
+<div aria-hidden="true" style="width:56px;height:56px;border-radius:999px;background:#4f46e5;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px">AR</div>
+<div style="flex:1">
+<h1 style="margin:0;font-family:'Bodoni Moda',Georgia,serif;font-size:32px;font-weight:600">Ana Reyes</h1>
+<p style="margin:2px 0 0;color:#57534e;font-size:14px">@ana.reyes · 3 scores · next due Fri, Dec 18</p>
+</div>
+<button style="border:0;background:#4f46e5;color:#fff;border-radius:12px;height:44px;padding:0 18px;font-weight:600;cursor:pointer">Assign a score</button>
+</div>
+<div>
+<h2 style="margin:8px 0 2px;font-size:18px">Ana's scores</h2>
+<p style="margin:0 0 12px;color:#57534e;font-size:14px">Each one is their copy. Your original stays clean.</p>
+<div style="display:flex;flex-direction:column;gap:10px">
+<div class="row" style="box-shadow:0 0 0 2px #86efac">
+<div class="thumb"></div>
+<div style="flex:1;min-width:0">
+<div style="font-weight:600">Arabesque No. 1</div>
+<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><span class="badge" style="background:#dcfce7;color:#166534">Added by Ana · today</span><span class="badge" style="background:#f5f5f4;color:#44403c">Can edit</span></div>
+</div>
+<button style="border:0;background:none;color:#4338ca;font-weight:600;cursor:pointer;min-height:44px">Open</button>
+</div>
+<div class="row">
+<div class="thumb"></div>
+<div style="flex:1;min-width:0">
+<div style="font-weight:600">Minuet in G</div>
+<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><span class="badge" style="background:#f5f5f4;color:#44403c">Can edit</span><span class="badge" style="background:#fef3c7;color:#92400e">Due Fri, Dec 18</span></div>
+</div>
+<button style="border:0;background:none;color:#4338ca;font-weight:600;cursor:pointer;min-height:44px">Open</button>
+</div>
+<div class="row">
+<div class="thumb"></div>
+<div style="flex:1;min-width:0">
+<div style="font-weight:600">Gymnopédie No. 1</div>
+<div style="display:flex;gap:6px;margin-top:6px"><span class="badge" style="background:#f5f5f4;color:#44403c">View only</span></div>
+</div>
+<button style="border:0;background:none;color:#4338ca;font-weight:600;cursor:pointer;min-height:44px">Open</button>
+</div>
+</div>
+</div>
+<div style="margin-top:10px">
+<h2 style="margin:0 0 2px;font-size:18px">In your library</h2>
+<p style="margin:0 0 12px;color:#57534e;font-size:14px">A clean original of what Ana added lands here too, so you can assign it to other students.</p>
+<div style="display:flex;gap:14px;flex-wrap:wrap">
+<div style="width:170px;background:#fff;border-radius:14px;padding:12px;box-shadow:0 0 0 1px rgba(28,25,23,0.07)">
+<div style="height:150px;border-radius:6px;background-image:repeating-linear-gradient(#fff 0 9px,#d6d3d1 9px 10px);box-shadow:0 0 0 1px rgba(28,25,23,0.12)"></div>
+<div style="font-weight:600;margin-top:10px;font-size:14px">Arabesque No. 1</div>
+<span class="badge" style="background:#dcfce7;color:#166534;margin-top:6px">From Ana</span>
+</div>
+<div style="width:170px;background:#fff;border-radius:14px;padding:12px;box-shadow:0 0 0 1px rgba(28,25,23,0.07)">
+<div style="height:150px;border-radius:6px;background-image:repeating-linear-gradient(#fff 0 9px,#d6d3d1 9px 10px);box-shadow:0 0 0 1px rgba(28,25,23,0.12)"></div>
+<div style="font-weight:600;margin-top:10px;font-size:14px">Minuet in G</div>
+<span style="display:block;margin-top:6px;font-size:12px;color:#78716c">Yours</span>
+</div>
+</div>
+</div>
+</section>
+<aside style="flex:0 1 320px;display:flex;flex-direction:column;gap:16px">
+<div style="background:#f7f5ef;border-radius:16px;padding:18px;box-shadow:0 0 0 1px rgba(28,25,23,0.07)">
+<h3 style="margin:0 0 8px;font-size:15px">Practice notes</h3>
+<p style="margin:0;font-family:Caveat,cursive;font-size:22px;color:#b91c1c;line-height:1.2">Ana brought the Debussy herself. Look at bars 4 to 8 next lesson.</p>
+</div>
+<div style="background:#f7f5ef;border-radius:16px;padding:18px;box-shadow:0 0 0 1px rgba(28,25,23,0.07)">
+<h3 style="margin:0 0 8px;font-size:15px">Scores Ana added</h3>
+<p style="margin:0;font-size:14px;color:#44403c;line-height:1.45">1 of 20. They count toward your plan, which has unlimited scores. You can remove any of them from the score's menu.</p>
+</div>
+</aside>
+</main>
+</div>
+</x-dc>
+</body>
+</html>
