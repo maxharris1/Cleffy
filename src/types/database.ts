@@ -286,6 +286,8 @@ export type AnnotationRow = {
     updated_at: string;
     deleted_at: string | null;
     seq: number;
+    /** Set on a stroke drawn on a lesson page rather than on the score (page is then 0). */
+    lesson_page_id: string | null;
 };
 
 /**
@@ -303,6 +305,7 @@ export type AnnotationInsert = {
     created_by: string;
     created_at?: string;
     deleted_at?: string | null;
+    lesson_page_id: string | null;
 };
 
 /**
@@ -624,6 +627,48 @@ export type PracticeNoteInsert = {
 /** The fields a note's author edits after the fact — never who it is about. */
 export type PracticeNoteUpdate = Partial<Pick<PracticeNoteRow, 'body' | 'shared' | 'noted_on'>>;
 
+export type LessonPagePaper = 'blank' | 'staff';
+
+/** A handwritten page on a score copy, filed under a lesson day. */
+export type LessonPageRow = {
+    id: string;
+    document_id: string;
+    /** Null on a solo player's page. */
+    student_user_id: string | null;
+    author_id: string;
+    /** ISO date, no time: the lesson day the page belongs to. */
+    noted_on: string;
+    /** 1-based order within the lesson day. */
+    position: number;
+    paper: LessonPagePaper;
+    student_can_draw: boolean;
+    /** A private page (false) never lets the student draw (lesson_pages_private_no_drawing). */
+    shared: boolean;
+    title: string | null;
+    /** Server-stamped when a stroke lands on the page. */
+    last_written_at: string | null;
+    created_at: string;
+    updated_at: string;
+};
+
+export type LessonPageInsert = {
+    id: string;
+    document_id: string;
+    student_user_id?: string | null;
+    author_id: string;
+    noted_on?: string;
+    position: number;
+    paper?: LessonPagePaper;
+    student_can_draw?: boolean;
+    shared?: boolean;
+    title?: string | null;
+};
+
+/** The client update grant; document_id, student_user_id, author_id and noted_on are fixed after insert. */
+export type LessonPageUpdate = Partial<
+    Pick<LessonPageRow, 'paper' | 'student_can_draw' | 'shared' | 'title' | 'position'>
+>;
+
 export type UsageCounterRow = {
     user_id: string;
     /** Flow metrics only — the stocks (`cloud_scores`, `students`) are counted live. */
@@ -789,6 +834,12 @@ export type Database = {
                 Row: PracticeNoteRow;
                 Insert: PracticeNoteInsert;
                 Update: PracticeNoteUpdate;
+                Relationships: [];
+            };
+            lesson_pages: {
+                Row: LessonPageRow;
+                Insert: LessonPageInsert;
+                Update: LessonPageUpdate;
                 Relationships: [];
             };
             score_analyses: {

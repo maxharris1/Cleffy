@@ -1506,6 +1506,7 @@ export class SyncEngine {
                     created_by: userId,
                     created_at: a.createdAt,
                     deleted_at: a.deletedAt,
+                    lesson_page_id: null,
                 };
             });
             const { error } = await this.withAuth(() => this.deps.api.insertMany(rows));
