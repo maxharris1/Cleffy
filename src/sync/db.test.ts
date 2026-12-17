@@ -328,7 +328,9 @@ describe('ScribblerDb v11 -> v12 upgrade (annotations lessonPageId)', () => {
         await db.open();
         expect(db.verno).toBe(12);
 
-        expect(await db.annotations.orderBy('id').toArray()).toEqual([...seeded].sort((a, b) => a.id.localeCompare(b.id)));
+        expect(await db.annotations.orderBy('id').toArray()).toEqual(
+            [...seeded].sort((a, b) => a.id.localeCompare(b.id)),
+        );
         expect(await db.ops.toArray()).toEqual([{ ...op, opId: 1 }]);
         expect(await db.syncState.get('doc-1')).toEqual({ docId: 'doc-1', watermarkSeq: 6, checkedSeq: 6 });
 

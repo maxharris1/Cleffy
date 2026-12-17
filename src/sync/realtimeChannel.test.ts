@@ -520,7 +520,14 @@ describe('DocRealtimeChannel while doc:{id} is down', () => {
         db.status('SUBSCRIBED');
         peerJoins(live);
 
-        rt.publisher.start({ strokeId: 'p1', page: 0, kind: 'stroke', color: '#000000', w: 0.01, lessonPageId: pageId });
+        rt.publisher.start({
+            strokeId: 'p1',
+            page: 0,
+            kind: 'stroke',
+            color: '#000000',
+            w: 0.01,
+            lessonPageId: pageId,
+        });
         rt.publisher.append([0.5, 0.5, 1]);
         rt.publisher.end();
         drawStroke(rt);
@@ -531,7 +538,9 @@ describe('DocRealtimeChannel while doc:{id} is down', () => {
         expect(sent.filter((m) => m.strokeId === 's1').every((m) => !('lessonPageId' in m))).toBe(true);
 
         live.broadcast(INK_PROGRESS_EVENT, { ...sent[0]!, userId: PEER });
-        expect(opts.onRemoteInk).toHaveBeenCalledWith(expect.objectContaining({ strokeId: 'p1', lessonPageId: pageId }));
+        expect(opts.onRemoteInk).toHaveBeenCalledWith(
+            expect.objectContaining({ strokeId: 'p1', lessonPageId: pageId }),
+        );
     });
 
     it('sends no live ink (no REST fallback burst) once the channel drops', () => {
