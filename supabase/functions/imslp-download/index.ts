@@ -49,6 +49,7 @@ import { wikitextFromMwPage } from '../_shared/imslpWorkPage.ts';
 import { enforce, refund } from '../_shared/quota.ts';
 import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedJson } from '../_shared/readCappedJson.ts';
 import { withServerTiming, type TelemetryFields } from '../_shared/serverTiming.ts';
+import { importPreflight } from './preflight.ts';
 import { downloadFields, timedCacheDeps, timedImportDeps, type ImslpDownloadTiming } from './timing.ts';
 
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -167,6 +168,11 @@ const readImportSnapshot = async (
         p_document: documentId,
     });
     if (error) return undefined;
+    return parseImportSnapshot(data, fileId);
+};
+
+const parseImportSnapshot = (value: unknown, fileId: string): ImportSnapshot | null | undefined => {
+    const data = value as ImportSnapshot | null | undefined;
     if (data === null) return null;
     if (data?.entry?.imslp_file_id !== fileId || typeof data.taken !== 'boolean' || !data.entitlements?.limits)
         return undefined;
@@ -174,58 +180,7 @@ const readImportSnapshot = async (
     return data as ImportSnapshot;
 };
 
-const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: TelemetryFields): Promise<Response> => {
-    const fields = downloadFields(telemetry);
-    if (req.method === 'OPTIONS') {
-        return optionsResponse(600);
-    }
-    if (req.method !== 'POST') {
-        return jsonResponse({ error: 'Method not allowed' }, 405);
-    }
-
-    const addressRate = await timing.time('rl_ip', () =>
-        checkRateLimit(`download:${clientKey(req)}`, PER_ADDRESS_LIMIT, 60_000),
-    );
-    if (!addressRate.ok) {
-        return jsonResponse({ error: 'Too many requests', retryAfterSec: addressRate.retryAfterSec }, 429);
-    }
-
-    // The caller's id is established with the Auth server (requireUser): a
-    // new score is created as this user, and the per-caller limit keys on it.
-    const auth = await timing.time('auth', () => requireUser(req));
-    if (!auth.ok) {
-        return auth.response;
-    }
-    const { userClient, userId, isAnonymous, userType } = auth.caller;
-    // Auth-server metadata, before any cache claim or upstream request.
-    if (isAnonymous || userType === 'student') {
-        return jsonResponse({ error: 'This account cannot add scores' }, 403);
-    }
-    const { data: canImport, error: eligibilityError } = await timing.time('elig_rl_del', () =>
-        userClient.rpc('can_import_imslp'),
-    );
-    if (eligibilityError) {
-        return jsonResponse({ error: 'Could not check import permissions' }, 503);
-    }
-    if (canImport !== true) {
-        return jsonResponse({ error: 'This account cannot add scores' }, 403);
-    }
-
-    const userRate = await timing.time('elig_rl_del', () =>
-        checkRateLimit(`download:user:${userId}`, PER_USER_LIMIT, 60_000),
-    );
-    if (!userRate.ok) {
-        return jsonResponse(
-            {
-                ok: false,
-                code: 'caller_rate_limited',
-                error: 'Too many score imports at once — waiting a moment before trying again',
-                retryAfterSec: userRate.retryAfterSec,
-            },
-            429,
-        );
-    }
-
+const readImportRequest = async (req: Request) => {
     const read = await readCappedJson(req, CONTROL_BODY_MAX_BYTES);
     if (!read.ok) {
         return read.status === 413
@@ -282,6 +237,89 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
           canonicalFilename.replace(/\.pdf$/i, '')
         : null;
 
+    return { creating, canonicalFilename, workTitle, documentId, storagePath, createTitle };
+};
+
+const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: TelemetryFields): Promise<Response> => {
+    const fields = downloadFields(telemetry);
+    if (req.method === 'OPTIONS') {
+        return optionsResponse(600);
+    }
+    if (req.method !== 'POST') {
+        return jsonResponse({ error: 'Method not allowed' }, 405);
+    }
+
+    const addressRate = await timing.time('rl_ip', () =>
+        checkRateLimit(`download:${clientKey(req)}`, PER_ADDRESS_LIMIT, 60_000),
+    );
+    if (!addressRate.ok) {
+        return jsonResponse({ error: 'Too many requests', retryAfterSec: addressRate.retryAfterSec }, 429);
+    }
+
+    // The caller's id is established with the Auth server (requireUser): a
+    // new score is created as this user, and the per-caller limit keys on it.
+    const auth = await timing.time('auth', () => requireUser(req));
+    if (!auth.ok) {
+        return auth.response;
+    }
+    const { userClient, userId, isAnonymous, userType } = auth.caller;
+    // Auth-server metadata, before any cache claim or upstream request.
+    if (isAnonymous || userType === 'student') {
+        return jsonResponse({ error: 'This account cannot add scores' }, 403);
+    }
+    const { data: canImport, error: eligibilityError } = await timing.time('elig_rl_del', () =>
+        userClient.rpc('can_import_imslp'),
+    );
+    if (eligibilityError) {
+        return jsonResponse({ error: 'Could not check import permissions' }, 503);
+    }
+    if (canImport !== true) {
+        return jsonResponse({ error: 'This account cannot add scores' }, 403);
+    }
+
+    const admin = serviceClient();
+    if (!admin) {
+        return jsonResponse({ error: 'Server misconfigured' }, 500);
+    }
+
+    // Parse the capped control body to identify current create requests.
+    // Malformed and legacy requests still consume the same caller bucket.
+    const input = await readImportRequest(req);
+    const preflight =
+        !(input instanceof Response) && input.creating
+            ? await timing.time('import_preflight', () =>
+                  importPreflight(
+                      admin,
+                      userId,
+                      PER_USER_LIMIT,
+                      imslpFileId(input.canonicalFilename),
+                      input.documentId,
+                  ),
+              )
+            : undefined;
+    if (preflight?.kind === 'unavailable') {
+        logError('imslp-download', new Error('Import preflight unavailable'), { code: 'preflight_failed' });
+        return jsonResponse(DELETION_CHECK_UNAVAILABLE, 503);
+    }
+    const userRate = preflight
+        ? preflight.kind === 'limited'
+            ? { ok: false, retryAfterSec: preflight.retryAfterSec }
+            : { ok: true }
+        : await timing.time('elig_rl_del', () => checkRateLimit(`download:user:${userId}`, PER_USER_LIMIT, 60_000));
+    if (!userRate.ok) {
+        return jsonResponse(
+            {
+                ok: false,
+                code: 'caller_rate_limited',
+                error: 'Too many score imports at once — waiting a moment before trying again',
+                retryAfterSec: userRate.retryAfterSec,
+            },
+            429,
+        );
+    }
+
+    if (input instanceof Response) return input;
+    const { creating, canonicalFilename, workTitle, documentId, storagePath, createTitle } = input;
     if (!creating) {
         const { data: role, error: roleError } = await userClient.rpc('document_role', { doc: documentId });
         if (roleError || role !== 'owner') {
@@ -300,15 +338,12 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
         }
     }
 
-    const admin = serviceClient();
-    if (!admin) {
-        return jsonResponse({ error: 'Server misconfigured' }, 500);
-    }
-
     // A score imported into an account being deleted would outlive the sweep
     // (../_shared/deletionPending.ts). Asked before any quota, pacing slot or
     // write; the documents trigger stays the backstop.
-    const pending = await timing.time('elig_rl_del', async () => await accountDeletionPending(admin, userId));
+    const pending = preflight
+        ? { ok: true as const, pending: preflight.kind === 'pending' }
+        : await timing.time('elig_rl_del', async () => await accountDeletionPending(admin, userId));
     if (!pending.ok) {
         logError('imslp-download', new Error(pending.message), { code: 'deletion_check_failed' });
         return jsonResponse(DELETION_CHECK_UNAVAILABLE, 503);
@@ -320,11 +355,14 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
     let flow: FlowResponse;
     let createdDoc: Record<string, unknown> | null = null;
     try {
-        const snapshot = creating
-            ? await timing.time('cache_read_claim', () =>
-                  readImportSnapshot(admin, imslpFileId(canonicalFilename), userId, documentId),
-              )
-            : undefined;
+        const snapshot =
+            preflight?.kind === 'ready'
+                ? parseImportSnapshot(preflight.snapshot, imslpFileId(canonicalFilename))
+                : creating
+                  ? await timing.time('cache_read_claim', () =>
+                        readImportSnapshot(admin, imslpFileId(canonicalFilename), userId, documentId),
+                    )
+                  : undefined;
         flow = await withImslpPdfCache(
             canonicalFilename,
             timedCacheDeps(timing, imslpPdfCacheStore(admin)),
@@ -634,9 +672,9 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
             try {
                 // Mint through userClient so Storage RLS (including imslp_private.can_read_pdf)
                 // authorizes the caller's read of the shared original.
-                const { data: signed } = await userClient.storage
-                    .from('scores')
-                    .createSignedUrl(path, IMPORT_SIGNED_URL_TTL_S);
+                const { data: signed } = await timing.time('url_sign', () =>
+                    userClient.storage.from('scores').createSignedUrl(path, IMPORT_SIGNED_URL_TTL_S),
+                );
                 if (signed?.signedUrl) {
                     signedUrl = signed.signedUrl;
                 }

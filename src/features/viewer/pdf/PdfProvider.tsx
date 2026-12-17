@@ -1,12 +1,16 @@
 import { getDocument, PDFDataRangeTransport, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import { pdfDocumentOptions } from '@/features/viewer/pdf/pdfDocumentOptions';
+import { pdfDocumentOptions as baseOptions } from '@/features/viewer/pdf/pdfDocumentOptions';
 import { LOADING_VALUE, PdfContext, type PdfContextValue } from '@/features/viewer/pdf/pdfContext';
 import { createPdfWorker } from '@/features/viewer/pdf/pdfWorker';
 import { PDF_RANGE_CHUNK, ProgressiveDownload } from '@/features/viewer/pdf/progressiveDownload';
 import { perfMark } from '@/lib/perf';
 import type { PageSize } from '@/types/models';
+
+// Only the interactive viewer draws large, display-only pages. Keep the
+// PDF.js defaults for thumbnails and exports that read pixels back.
+const pdfDocumentOptions = { ...baseOptions, enableHWA: true };
 
 /**
  * A score still on the server: pdf.js renders from it while it downloads
@@ -28,8 +32,9 @@ export interface PdfProviderProps {
      * its input buffer. A new value (identity) reloads the document.
      */
     data: PdfSource;
-    /** A streamed source finished downloading: the whole file, for the offline cache and export. */
-    onStreamComplete?: (source: StreamedPdfSource, bytes: ArrayBuffer) => void;
+    /** Cache bytes immediately. The count belongs to this exact load and
+     * resolves to undefined on cancellation or failure for a fallback parse. */
+    onStreamComplete?: (source: StreamedPdfSource, bytes: ArrayBuffer, count: Promise<number | undefined>) => void;
     /**
      * A streamed source failed, before or after page 1 showed. Without this
      * the viewer shows the load error; with it, the caller is expected to
@@ -43,8 +48,6 @@ export interface PdfProviderProps {
      * will not be called). Without it, the download is aborted.
      */
     onStreamAbandoned?: (source: StreamedPdfSource, download: ProgressiveDownload) => void;
-    /** Called once pdf.js opens the document so callers can record page_count without spawning a second worker. */
-    onDocumentLoaded?: (numPages: number) => void;
     children: ReactNode;
 }
 
@@ -99,16 +102,15 @@ export const PdfProvider = ({
     onStreamComplete,
     onStreamError,
     onStreamAbandoned,
-    onDocumentLoaded,
     children,
 }: PdfProviderProps) => {
     // Keyed by source: while `source !== data` the derived value is "loading",
     // so no synchronous setState is needed when the input changes.
     const [loaded, setLoaded] = useState<{ source: PdfSource; value: PdfContextValue } | null>(null);
-    const callbacks = useRef({ onStreamComplete, onStreamError, onStreamAbandoned, onDocumentLoaded });
+    const callbacks = useRef({ onStreamComplete, onStreamError, onStreamAbandoned });
     useEffect(() => {
-        callbacks.current = { onStreamComplete, onStreamError, onStreamAbandoned, onDocumentLoaded };
-    }, [onStreamComplete, onStreamError, onStreamAbandoned, onDocumentLoaded]);
+        callbacks.current = { onStreamComplete, onStreamError, onStreamAbandoned };
+    }, [onStreamComplete, onStreamError, onStreamAbandoned]);
 
     useEffect(() => {
         let cancelled = false;
@@ -120,12 +122,19 @@ export const PdfProvider = ({
         let settled = false;
         const streamed = data instanceof ArrayBuffer ? null : data;
 
+        // The stream may finish before pdf.js has even opened the document.
+        // Share one count in either order, even for fully prefetched bytes.
+        let finishCount!: (count: number | undefined) => void;
+        const pageCount = new Promise<number | undefined>((resolve) => {
+            finishCount = resolve;
+        });
         let failed = false;
         const fail = (err: unknown) => {
             if (cancelled || failed) {
                 return;
             }
             failed = true;
+            finishCount(undefined);
             const report = streamed ? callbacks.current.onStreamError : undefined;
             if (streamed && report) {
                 report(streamed, err);
@@ -156,7 +165,7 @@ export const PdfProvider = ({
                             // straight into pdf.js with zero PDFDataRangeTransport overhead.
                             settled = true;
                             loadingTask = getDocument({ data: readyBytes.slice(0), worker, ...pdfDocumentOptions });
-                            callbacks.current.onStreamComplete?.(streamed, readyBytes);
+                            callbacks.current.onStreamComplete?.(streamed, readyBytes, pageCount);
                         } else {
                             download = started;
                             transport = new DownloadTransport(started);
@@ -170,7 +179,7 @@ export const PdfProvider = ({
                                 (bytes) => {
                                     if (!cancelled) {
                                         settled = true;
-                                        callbacks.current.onStreamComplete?.(streamed, bytes);
+                                        callbacks.current.onStreamComplete?.(streamed, bytes, pageCount);
                                     }
                                 },
                                 (err: unknown) => {
@@ -183,7 +192,7 @@ export const PdfProvider = ({
                         // No length to stream against: the whole file it is.
                         settled = true;
                         loadingTask = getDocument({ data: started.slice(0), worker, ...pdfDocumentOptions });
-                        callbacks.current.onStreamComplete?.(streamed, started);
+                        callbacks.current.onStreamComplete?.(streamed, started, pageCount);
                     }
                 }
 
@@ -191,7 +200,7 @@ export const PdfProvider = ({
                 if (cancelled) {
                     return;
                 }
-                callbacks.current.onDocumentLoaded?.(doc.numPages);
+                finishCount(doc.numPages);
                 if (!download && doc.numPages <= EAGER_PAGE_SIZE_LIMIT) {
                     const sizes = await allPageSizes(doc);
                     if (!cancelled) {
@@ -268,6 +277,7 @@ export const PdfProvider = ({
 
         return () => {
             cancelled = true;
+            finishCount(undefined);
             const handOn = callbacks.current.onStreamAbandoned;
             if (download && transport && streamed && handOn && !settled) {
                 // Closed mid-download: the caller finishes it (the offline copy).

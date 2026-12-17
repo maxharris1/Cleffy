@@ -34984,3 +34984,103 @@ $$;
 
 revoke all on function public.entitlements_with_trial (jsonb) from public, anon, authenticated;
 grant execute on function public.entitlements_with_trial (jsonb) to service_role;
+
+-- ===== supabase/migrations/20261228120300_imslp_import_preflight.sql =====
+-- Only the download function, after Auth and caller-scoped can_import_imslp.
+-- Keep the exact rate bucket shared with legacy clients. A refusal short-circuits
+-- before the cache read. No claim, quota debit or document write happens here.
+create or replace function public.imslp_import_preflight(
+    p_user uuid, p_limit integer, p_file_id text, p_document uuid
+) returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
+declare
+    gate jsonb;
+    snapshot jsonb;
+begin
+    gate := public.check_edge_rate_limit('download:user:' || p_user::text, p_limit, 60000);
+    if (gate -> 'ok') is distinct from 'true'::jsonb then
+        return jsonb_build_object('rate', gate);
+    end if;
+    -- Keep the rate reservation even if a subsequent read fails.
+    begin
+        if public.account_deletion_pending(p_user) is not false then
+            return jsonb_build_object('rate', gate, 'pending', true);
+        end if;
+    exception when others then
+        return jsonb_build_object('rate', gate, 'pending', null);
+    end;
+    begin
+        snapshot := public.imslp_import_snapshot(p_file_id, p_user, p_document);
+    exception when others then
+        -- No snapshot key means fall back to individual reads. An explicit
+        -- null snapshot, on the other hand, means a confirmed cache miss.
+        return jsonb_build_object('rate', gate, 'pending', false);
+    end;
+    return jsonb_build_object('rate', gate, 'pending', false, 'snapshot', snapshot);
+end;
+$$;
+
+revoke all on function public.imslp_import_preflight(uuid, integer, text, uuid) from public, anon, authenticated;
+grant execute on function public.imslp_import_preflight(uuid, integer, text, uuid) to service_role;
+
+-- ===== supabase/migrations/20261229120000_documents_added_by_student.sql =====
+-- on delete set null: the teacher keeps the score when the student's account is deleted.
+alter table public.documents
+    add column if not exists added_by_student uuid references auth.users (id) on delete set null;
+
+create index if not exists documents_added_by_student on public.documents (added_by_student)
+where added_by_student is not null;
+
+-- Not SECURITY DEFINER: the guard reads current_user, which a definer function
+-- would turn into its owner. The foreign key's on delete set null runs as the
+-- table owner, so it passes, as do the service role and definer functions.
+create or replace function public.documents_guard_added_by_student () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if current_user not in ('authenticated', 'anon') then
+        return new;
+    end if;
+    if tg_op = 'INSERT' then
+        if new.added_by_student is not null then
+            raise exception 'documents.added_by_student is set by the server' using errcode = '42501';
+        end if;
+        return new;
+    end if;
+    if new.added_by_student is distinct from old.added_by_student then
+        raise exception 'documents.added_by_student cannot be changed' using errcode = '42501';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_guard_added_by_student () from public, anon, authenticated;
+
+drop trigger if exists documents_guard_added_by_student on public.documents;
+create trigger documents_guard_added_by_student before insert or update of added_by_student on public.documents
+for each row execute function public.documents_guard_added_by_student ();
+
+-- ===== supabase/migrations/20261229120100_imslp_search_preflight.sql =====
+-- Preserve the existing caller bucket and candidate order in one PostgREST call.
+-- Run the catalog read only after admission. A failed read must not undo the
+-- reservation or require the caller to repeat it when using the old read path.
+create or replace function public.imslp_search_preflight(
+    p_client text, p_categories text[], p_tokens text[], p_alias_titles text[], p_limit integer
+) returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
+declare
+    gate jsonb;
+    snapshot jsonb;
+begin
+    gate := public.check_edge_rate_limit('search:' || p_client, 40, 60000);
+    if (gate -> 'ok') is distinct from 'true'::jsonb then
+        return jsonb_build_object('rate', gate);
+    end if;
+    begin
+        snapshot := public.imslp_search_snapshot(p_categories, p_tokens, p_alias_titles, p_limit);
+    exception when others then
+        return jsonb_build_object('rate', gate);
+    end;
+    return jsonb_build_object('rate', gate, 'snapshot', snapshot);
+end;
+$$;
+
+revoke all on function public.imslp_search_preflight(text, text[], text[], text[], integer) from public, anon, authenticated;
+grant execute on function public.imslp_search_preflight(text, text[], text[], text[], integer) to service_role;

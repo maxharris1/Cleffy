@@ -20,6 +20,8 @@ export interface PageViewProps {
     registry: CanvasRegistry;
     /** Already-decoded cover image URL shown beneath Page 1 until the first PDF raster finishes. */
     previewSrc?: string;
+    /** Let the viewport start offscreen work after a visible page settles. */
+    onRasterSettled?: () => void;
 }
 
 /**
@@ -29,7 +31,8 @@ export interface PageViewProps {
  * 3. live canvas: the in-flight stroke (local or remote), cleared per frame.
  * Positioned absolutely by the parent in scaled CSS px.
  */
-export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, registry, previewSrc }: PageViewProps) => {
+export const PageView = memo((props: PageViewProps) => {
+    const { doc, pageIndex, layout, scale, pixelRatio, registry, previewSrc, onRasterSettled } = props;
     const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -76,6 +79,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
             pre.height = 0;
             hasPaintedRef.current = true;
             setPainted(true);
+            onRasterSettled?.();
             return;
         }
         if (pre) {
@@ -94,6 +98,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 const targetHeight = Math.floor(viewport.height);
                 const visibleCtx = canvas.getContext('2d');
                 if (!visibleCtx) {
+                    onRasterSettled?.();
                     return;
                 }
                 const canDoubleBuffer = hasPaintedRef.current && typeof visibleCtx.drawImage === 'function';
@@ -139,6 +144,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 }
                 hasPaintedRef.current = true;
                 setPainted(true);
+                onRasterSettled?.();
                 if (pageIndex === 0) {
                     paintFrame = requestAnimationFrame(() => {
                         perfMark('pdf-page1-painted');
@@ -150,6 +156,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                     // Leave the canvas blank but surface a product-level failure.
                     console.warn(`PDF page ${pageIndex + 1} failed to render`, err);
                     setRenderFailed(true);
+                    onRasterSettled?.();
                 }
             }
         })();
@@ -166,7 +173,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 offscreen = null;
             }
         };
-    }, [doc, pageIndex, width, height, scale, pixelRatio]);
+    }, [doc, pageIndex, width, height, scale, pixelRatio, onRasterSettled]);
 
     // Annotation canvases: sized like the raster but at ink resolution, then
     // registered — the ink controller listens on the registry and paints

@@ -296,6 +296,11 @@ export const PdfViewport = ({
     const [view, setSettledView] = useState(() => useViewerStore.getState().view);
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const mountedKeyRef = useRef('');
+    // Don't put an offscreen scan in the pdf.js worker's queue while the
+    // first visible row is still decoding. The viewport is keyed by document.
+    const [overscan, setOverscan] = useState(false);
+    const overscanRef = useRef(false);
+    const enableOverscan = useCallback(() => setOverscan(true), []);
     const preferredColumns = useViewerStore((s) => s.pageColumns);
     const spreadCover = useViewerStore((s) => s.spreadCover);
     const standMode = useViewerStore((s) => s.standMode);
@@ -843,6 +848,7 @@ export const PdfViewport = ({
             edges,
         );
         useViewerStore.getState().resetView(fitted);
+        setSettledView(fitted);
         setRenderScale(scale);
     }, [status, viewportSize, layout, pageColumns]);
 
@@ -1146,7 +1152,14 @@ export const PdfViewport = ({
                 }
             }
             const { width, height } = viewportSizeRef.current;
-            if (mountedPageIndices(state.view, layoutRef.current, width, height).join(',') !== mountedKeyRef.current) {
+            const indices = mountedPageIndices(
+                state.view,
+                layoutRef.current,
+                width,
+                height,
+                overscanRef.current ? undefined : 0,
+            );
+            if (indices.join(',') !== mountedKeyRef.current) {
                 // A page is scrolling into (or out of) the mounted window: render now.
                 settle();
                 return;
@@ -1631,14 +1644,25 @@ export const PdfViewport = ({
     // row into an offscreen bitmap cache so Bluetooth pedal / tap page turns
     // blit onto the visible canvas in <1 ms without mounting extra PageViews.
     const standRow = pageRow(layout.layouts, Math.min(standPage, layout.layouts.length - 1));
+    // Select the same row the first fit will show. A stale zoom from the
+    // previous score can otherwise start extra decodes before that effect.
+    const initialView =
+        renderScale === null
+            ? {
+                  scale: effectiveRenderScale,
+                  scrollX: 0,
+                  scrollY: rowTopScrollY(PAGE_GAP, effectiveRenderScale, viewportSize.width, obscured),
+              }
+            : view;
     const mounted = standMode
         ? Array.from({ length: standRow.last - standRow.first + 1 }, (_, i) => standRow.first + i)
-        : mountedPageIndices(view, layout, viewportSize.width, viewportSize.height);
+        : mountedPageIndices(initialView, layout, viewportSize.width, viewportSize.height, overscan ? undefined : 0);
     const mountedKey = mounted.join(',');
     // What the live-view subscription compares against to decide it must render.
     useLayoutEffect(() => {
         mountedKeyRef.current = mountedKey;
-    }, [mountedKey]);
+        overscanRef.current = overscan;
+    }, [mountedKey, overscan]);
 
     useEffect(() => {
         if (!standMode || !doc || status !== 'ready' || layout.layouts.length === 0) {
@@ -1668,7 +1692,7 @@ export const PdfViewport = ({
     }, [standMode, doc, status, layout, standPage, standRow.first, standRow.last, effectiveRenderScale, pixelRatio]);
 
     const pages = [];
-    if (doc) {
+    if (doc && viewportSize.width > 0 && viewportSize.height > 0) {
         for (const i of mounted) {
             const pageLayout = layout.layouts[i];
             if (pageLayout) {
@@ -1682,6 +1706,7 @@ export const PdfViewport = ({
                         pixelRatio={pixelRatio}
                         registry={registry}
                         previewSrc={i === 0 ? previewSrc : undefined}
+                        onRasterSettled={enableOverscan}
                     />,
                 );
             }

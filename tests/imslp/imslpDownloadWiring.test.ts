@@ -12,7 +12,11 @@ describe('IMSLP entry point security wiring', () => {
         expect(auth).toBeGreaterThan(0);
         expect(eligibility).toBeGreaterThan(auth);
         expect(refusal).toBeGreaterThan(eligibility);
-        expect(refusal).toBeLessThan(cache);
+        const preflight = source.indexOf("timing.time('import_preflight'");
+        expect(refusal).toBeLessThan(preflight);
+        expect(preflight).toBeLessThan(cache);
+        expect(source).toContain('!(input instanceof Response) && input.creating');
+        expect(source.indexOf('if (pending.pending)')).toBeLessThan(cache);
     });
 
     it('requires fresh license clearance to skip pacing on a byte-cache hit', () => {
@@ -35,7 +39,8 @@ describe('IMSLP entry point security wiring', () => {
             'checkRateLimit(`download:${clientKey(req)}`',
             "timing.time('auth', () => requireUser(req))",
             "timing.time('elig_rl_del', () =>\n        userClient.rpc('can_import_imslp')",
-            "timing.time('elig_rl_del', () =>\n        checkRateLimit(`download:user:${userId}`",
+            "timing.time('import_preflight', () =>",
+            "timing.time('elig_rl_del', () => checkRateLimit(`download:user:${userId}`",
             "timing.time('elig_rl_del', async () => await accountDeletionPending(admin, userId))",
             'timedCacheDeps(timing, imslpPdfCacheStore(admin))',
             'fields.cacheHit = cache.entry !== null',
@@ -53,9 +58,7 @@ describe('IMSLP entry point security wiring', () => {
         const config = readFileSync('supabase/config.toml', 'utf8');
         expect(config).toContain('schemas = ["public", "graphql_public"]');
         expect(config).not.toMatch(/schemas = .*imslp_private/);
-        expect(source).toContain(
-            "userClient.storage\n                    .from('scores')\n                    .createSignedUrl(",
-        );
+        expect(source).toMatch(/userClient\.storage\s*\.from\('scores'\)\s*\.createSignedUrl\(/);
         expect(source).not.toMatch(/admin\.storage\s*\.\s*from\([^)]*\)\s*\.\s*createSignedUrl/);
         expect(source).toContain('() => downloadQueued(1)');
     });

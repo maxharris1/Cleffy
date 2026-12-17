@@ -276,9 +276,14 @@ Deno.test(
                     }
                     if (url.pathname.endsWith('/rpc/can_import_imslp')) return reply(true);
                     if (url.pathname.endsWith('/rpc/account_deletion_pending')) return reply(false);
-                    if (url.pathname.endsWith('/rpc/imslp_import_snapshot')) {
+                    const batch = url.pathname.endsWith('/rpc/imslp_import_preflight');
+                    if (batch || url.pathname.endsWith('/rpc/imslp_import_snapshot')) {
+                        if (batch && scenario !== 'snapshot-blocked' && scenario !== 'snapshot-revoked')
+                            return Response.json({ code: 'PGRST202' }, { status: 404 });
+                        const send = (snapshot: unknown) =>
+                            reply(batch ? { rate: { ok: true }, pending: false, snapshot } : snapshot);
                         if (scenario.startsWith('snapshot-'))
-                            return reply({
+                            return send({
                                 taken: false,
                                 available: scenario !== 'snapshot-blocked',
                                 entry,

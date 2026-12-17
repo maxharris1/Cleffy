@@ -223,7 +223,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, []);
     const [handoff] = useState<ViewerHandoff | null>(() => consumeViewerHandoff(docId));
     const activeHandoff = handoff?.doc.id === docId ? handoff : null;
-    const knownPageCountRef = useRef<{ docId: string; count: number } | null>(null);
     const previewSrc = getMemoryThumbnailUrl(docId);
 
     /**
@@ -816,25 +815,18 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return { doc, role };
     }, []);
 
-    const onDocumentLoaded = useCallback(
-        (numPages: number) => {
-            knownPageCountRef.current = { docId, count: numPages };
-        },
-        [docId],
-    );
-
     /**
      * A first open finished streaming: this is the offline copy (and the
      * bytes the import tools need).
      */
     const onStreamComplete = useCallback(
-        (source: StreamedPdfSource, bytes: ArrayBuffer) => {
+        (source: StreamedPdfSource, bytes: ArrayBuffer, count: Promise<number | undefined>) => {
             const { doc, role } = streamStamp(source);
             void cacheDocumentBytes(doc, bytes, { userId, role });
             setState((prev) => (prev?.pdf === source ? { ...prev, bytes } : prev));
-            const knownCount =
-                knownPageCountRef.current?.docId === doc.id ? knownPageCountRef.current.count : undefined;
-            void ensureDocumentPageCount(doc, bytes, knownCount)
+            if (doc.page_count && doc.page_count > 0) return;
+            void count
+                .then((knownCount) => ensureDocumentPageCount(doc, bytes, knownCount))
                 .then((withPages) => {
                     if (withPages.page_count !== doc.page_count) {
                         setState((prev) =>
@@ -1194,7 +1186,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         onStreamComplete={onStreamComplete}
                         onStreamError={onStreamError}
                         onStreamAbandoned={onStreamAbandoned}
-                        onDocumentLoaded={onDocumentLoaded}
                     >
                         <PdfViewport
                             key={docId}
