@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
 import { useEntitlements } from '@/features/billing/useEntitlements';
 import { writeHotEntitlements } from '@/features/library/libraryHotCache';
 import type { Entitlements } from '@/types/database';
@@ -16,12 +17,15 @@ const markFallback = (value: Entitlements): Entitlements => {
     return value;
 };
 
-vi.mock('@/features/billing/entitlementsService', () => ({
-    downgradeExpired: (value: Entitlements) => value,
-    readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
-    loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
-    isFallbackEntitlements: (value: Entitlements) => fallbackValues.has(value),
-}));
+vi.mock('@/features/billing/entitlementsService', async (importOriginal) => {
+    const actual = await importOriginal<typeof EntitlementsServiceModule>();
+    return {
+        downgradeExpired: actual.downgradeExpired,
+        readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
+        loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
+        isFallbackEntitlements: (value: Entitlements) => fallbackValues.has(value),
+    };
+});
 
 vi.mock('@/features/library/libraryBootstrap', () => ({
     fetchLibraryBootstrap: (...args: unknown[]) => fetchLibraryBootstrap(...args),
@@ -63,6 +67,10 @@ beforeEach(() => {
         order.push('bootstrap');
         return { entitlements: entitlements('teacher') };
     });
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
 });
 
 describe('useEntitlements', () => {
@@ -299,5 +307,88 @@ describe('useEntitlements', () => {
         await waitFor(() => expect(account.result.current.loading).toBe(false));
         expect(account.result.current.entitlements?.tier).toBe('teacher');
         expect(shell.result.current.entitlements?.tier).toBe('teacher');
+    });
+
+    it('rechecks expiry on confirmed values when a sibling falls back and keeps the ordering guard for later renewals', async () => {
+        const periodEnd = '2027-01-15T12:00:00Z';
+        const periodEndMs = Date.parse(periodEnd);
+        let nowMs = periodEndMs - 1;
+        vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+        const expiringTeacher: Entitlements = {
+            ...entitlements('teacher'),
+            status: 'trialing',
+            source: 'subscription',
+            current_period_end: periodEnd,
+            cancel_at_period_end: true,
+            trial_end: periodEnd,
+        };
+        const renewedTeacher: Entitlements = {
+            ...entitlements('teacher'),
+            status: 'active',
+            source: 'subscription',
+            current_period_end: '2027-02-15T12:00:00Z',
+            cancel_at_period_end: false,
+            trial_end: null,
+        };
+
+        loadEntitlements
+            .mockResolvedValueOnce(expiringTeacher)
+            .mockResolvedValueOnce(markFallback(entitlements('free')))
+            .mockResolvedValueOnce(markFallback(entitlements('free')));
+
+        const shell = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(shell.result.current.entitlements?.tier).toBe('teacher'));
+
+        // 1ms before expiry: fallback still keeps the confirmed unexpired plan.
+        const beforeExpiry = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(beforeExpiry.result.current.loading).toBe(false));
+        expect(beforeExpiry.result.current.entitlements?.tier).toBe('teacher');
+
+        // At exact expiry: fallback downgrades both the caller and expired siblings to Free.
+        nowMs = periodEndMs;
+        const afterExpiry = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(afterExpiry.result.current.loading).toBe(false));
+        expect(afterExpiry.result.current.entitlements?.tier).toBe('free');
+        expect(shell.result.current.entitlements?.tier).toBe('free');
+        expect(beforeExpiry.result.current.entitlements?.tier).toBe('free');
+
+        // A later confirmed renewal still publishes through the ordering guard.
+        loadEntitlements.mockResolvedValueOnce(renewedTeacher);
+        await act(async () => {
+            await afterExpiry.result.current.refresh();
+        });
+        expect(afterExpiry.result.current.entitlements?.tier).toBe('teacher');
+        expect(afterExpiry.result.current.entitlements?.status).toBe('active');
+        expect(shell.result.current.entitlements?.tier).toBe('teacher');
+    });
+
+    it('downgrades an expired unconfirmed current plan when refresh() falls back offline', async () => {
+        const periodEnd = '2027-01-15T12:00:00Z';
+        const periodEndMs = Date.parse(periodEnd);
+        let nowMs = periodEndMs - 60_000;
+        vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+        const cachedTeacher: Entitlements = {
+            ...entitlements('teacher'),
+            status: 'active',
+            source: 'subscription',
+            current_period_end: periodEnd,
+            cancel_at_period_end: true,
+        };
+        readCachedEntitlements.mockResolvedValue(cachedTeacher);
+        loadEntitlements
+            .mockResolvedValueOnce(markFallback(cachedTeacher))
+            .mockResolvedValueOnce(markFallback(entitlements('free')));
+
+        const hook = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(hook.result.current.loading).toBe(false));
+        expect(hook.result.current.entitlements?.tier).toBe('teacher');
+
+        nowMs = periodEndMs + 60_000;
+        await act(async () => {
+            await hook.result.current.refresh();
+        });
+        expect(hook.result.current.entitlements?.tier).toBe('free');
     });
 });

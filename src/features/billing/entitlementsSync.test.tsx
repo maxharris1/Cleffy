@@ -98,6 +98,18 @@ const trialingTeacher = (): Entitlements => ({
     limits: UNLIMITED_LIMITS,
 });
 
+const cancellingTeacher = (status: 'trialing' | 'active', periodEnd: string): Entitlements => ({
+    user_id: 'teacher-1',
+    tier: 'teacher',
+    status,
+    source: 'subscription',
+    current_period_end: periodEnd,
+    cancel_at_period_end: true,
+    trial_end: status === 'trialing' ? periodEnd : null,
+    trial_eligible: false,
+    limits: UNLIMITED_LIMITS,
+});
+
 const deferred = <T,>() => {
     let resolve!: (value: T) => void;
     let reject!: (reason?: unknown) => void;
@@ -132,6 +144,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    vi.restoreAllMocks();
     await clearCachedEntitlements('teacher-1');
     window.localStorage.clear();
 });
@@ -258,5 +271,100 @@ describe('LibraryShell + AccountPage entitlement fallback sync', { timeout: 15_0
         await user.click(screen.getByRole('button', { name: /Account menu/ }));
         const menu = await screen.findByRole('menu', { name: 'Account' });
         expect(within(menu).getByText('Free')).toBeInTheDocument();
+    });
+
+    it.each(['trialing', 'active'] as const)(
+        'keeps Account on Free after expiry when an offline read falls back behind a previously confirmed cancelling %s plan',
+        async (status) => {
+            const periodEnd = '2027-01-15T12:00:00Z';
+            const periodEndMs = Date.parse(periodEnd);
+            let nowMs = periodEndMs - 60_000;
+            vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+            const user = userEvent.setup();
+            const accountCall = deferred<{ data: Entitlements | null; error: { message: string } | null }>();
+            let calls = 0;
+            rpc.mockImplementation((name: string) => {
+                if (name !== 'get_entitlements') {
+                    return Promise.resolve({ data: null, error: { message: `unexpected rpc ${name}` } });
+                }
+                calls += 1;
+                if (calls === 1) {
+                    return Promise.resolve({ data: cancellingTeacher(status, periodEnd), error: null });
+                }
+                return accountCall.promise;
+            });
+
+            renderShellAndAccount('/search');
+            expect(await screen.findByText('search page')).toBeInTheDocument();
+            await waitFor(async () => {
+                expect(readHotEntitlements('teacher-1')?.tier).toBe('teacher');
+                expect((await readCachedEntitlements('teacher-1'))?.tier).toBe('teacher');
+            });
+
+            nowMs = periodEndMs + 60_000;
+
+            await user.click(screen.getByRole('button', { name: /Account menu/ }));
+            await user.click(await screen.findByRole('menuitem', { name: 'Account' }));
+            expect(await screen.findByText(/Free plan/)).toBeInTheDocument();
+
+            accountCall.reject(new TypeError('Failed to fetch'));
+
+            await waitFor(async () => {
+                expect(calls).toBe(2);
+                expect((await readCachedEntitlements('teacher-1'))?.tier).toBe('free');
+            });
+
+            await user.click(screen.getByRole('button', { name: /Account menu/ }));
+            const menu = await screen.findByRole('menu', { name: 'Account' });
+            expect(screen.getByText(/Free plan/)).toBeInTheDocument();
+            expect(screen.queryByText(/Teacher plan/)).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /Resume subscription/i })).not.toBeInTheDocument();
+            expect(within(menu).getByText('Free')).toBeInTheDocument();
+            expect(within(menu).queryByText(/^Teacher( · trial)?$/)).not.toBeInTheDocument();
+        },
+    );
+
+    it('keeps Account on Teacher when an offline read falls back before the confirmed period expires', async () => {
+        const periodEnd = '2027-01-15T12:00:00Z';
+        const periodEndMs = Date.parse(periodEnd);
+        let nowMs = periodEndMs - 60_000;
+        vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+        const user = userEvent.setup();
+        const accountCall = deferred<{ data: Entitlements | null; error: { message: string } | null }>();
+        let calls = 0;
+        rpc.mockImplementation((name: string) => {
+            if (name !== 'get_entitlements') {
+                return Promise.resolve({ data: null, error: { message: `unexpected rpc ${name}` } });
+            }
+            calls += 1;
+            if (calls === 1) {
+                return Promise.resolve({ data: cancellingTeacher('trialing', periodEnd), error: null });
+            }
+            return accountCall.promise;
+        });
+
+        renderShellAndAccount('/search');
+        expect(await screen.findByText('search page')).toBeInTheDocument();
+        await waitFor(async () => {
+            expect(readHotEntitlements('teacher-1')?.tier).toBe('teacher');
+            expect((await readCachedEntitlements('teacher-1'))?.tier).toBe('teacher');
+        });
+
+        nowMs = periodEndMs - 30_000;
+
+        await user.click(screen.getByRole('button', { name: /Account menu/ }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Account' }));
+        expect(await screen.findByText(/Teacher plan/)).toBeInTheDocument();
+
+        accountCall.reject(new TypeError('Failed to fetch'));
+        await waitFor(() => expect(calls).toBe(2));
+
+        await user.click(screen.getByRole('button', { name: /Account menu/ }));
+        const menu = await screen.findByRole('menu', { name: 'Account' });
+        expect(within(menu).getByText('Teacher · trial')).toBeInTheDocument();
+        expect(screen.getByText(/Teacher plan/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Resume subscription/i })).toBeInTheDocument();
     });
 });

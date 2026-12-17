@@ -29,22 +29,25 @@ export interface UseEntitlementsOptions {
 export const trialEligibilityOf = ({ entitlements, loading }: Pick<EntitlementsState, 'entitlements' | 'loading'>) =>
     loading ? null : entitlements?.trial_eligible === true;
 
-type EntitlementsListener = (next: Entitlements) => void;
+type EntitlementsSubscriber = {
+    applyConfirmed: (next: Entitlements) => void;
+    downgradeIfExpired: (now: number) => void;
+};
 
-const subscribers = new Map<string, Set<EntitlementsListener>>();
+const subscribers = new Map<string, Set<EntitlementsSubscriber>>();
 let nextRequestSeq = 0;
 const latestAppliedSeq = new Map<string, number>();
 const latestConfirmedValue = new Map<string, Entitlements>();
 
-const subscribeEntitlements = (userId: string, listener: EntitlementsListener): (() => void) => {
+const subscribeEntitlements = (userId: string, subscriber: EntitlementsSubscriber): (() => void) => {
     let set = subscribers.get(userId);
     if (!set) {
         set = new Set();
         subscribers.set(userId, set);
     }
-    set.add(listener);
+    set.add(subscriber);
     return () => {
-        set.delete(listener);
+        set.delete(subscriber);
         if (set.size === 0) {
             subscribers.delete(userId);
             latestConfirmedValue.delete(userId);
@@ -63,13 +66,43 @@ const publishEntitlements = (userId: string, next: Entitlements, requestSeq: num
         return;
     }
     latestConfirmedValue.set(userId, next);
-    for (const listener of set) {
-        listener(next);
+    for (const subscriber of set) {
+        subscriber.applyConfirmed(next);
     }
 };
 
-const resolveFallback = (userId: string, current: Entitlements | null, fallback: Entitlements): Entitlements =>
-    latestConfirmedValue.get(userId) ?? (current?.user_id === userId ? current : null) ?? fallback;
+const downgradeExpiredSubscribers = (userId: string, now: number): void => {
+    const confirmed = latestConfirmedValue.get(userId);
+    if (confirmed && downgradeExpired(confirmed, now) !== confirmed) {
+        latestConfirmedValue.delete(userId);
+    }
+    const set = subscribers.get(userId);
+    if (!set) {
+        return;
+    }
+    for (const subscriber of set) {
+        subscriber.downgradeIfExpired(now);
+    }
+};
+
+const resolveFallback = (
+    userId: string,
+    current: Entitlements | null,
+    fallback: Entitlements,
+    now: number,
+): Entitlements => {
+    const checkedFallback = downgradeExpired(fallback, now);
+    const confirmed = latestConfirmedValue.get(userId);
+    if (confirmed) {
+        const checkedConfirmed = downgradeExpired(confirmed, now);
+        return checkedConfirmed === confirmed ? checkedConfirmed : checkedFallback;
+    }
+    if (current?.user_id === userId) {
+        const checkedCurrent = downgradeExpired(current, now);
+        return checkedCurrent === current ? checkedCurrent : checkedFallback;
+    }
+    return checkedFallback;
+};
 
 /**
  * Loads entitlements alongside the session.
@@ -107,7 +140,9 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         const next = await loadEntitlements(userId);
         if (isFallbackEntitlements(next)) {
             if (subscribers.has(userId)) {
-                setEntitlements((current) => resolveFallback(userId, current, next));
+                const now = Date.now();
+                setEntitlements((current) => resolveFallback(userId, current, next, now));
+                downgradeExpiredSubscribers(userId, now);
             }
             return;
         }
@@ -125,12 +160,19 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         // answer must not wait behind the cache read either. A fresh answer
         // that lands before the cached row is read makes the cached paint moot.
         let freshArrived = false;
-        const unsubscribe = subscribeEntitlements(userId, (next) => {
-            freshArrived = true;
-            if (mounted) {
-                setEntitlements(next);
-                setLoading(false);
-            }
+        const unsubscribe = subscribeEntitlements(userId, {
+            applyConfirmed: (next) => {
+                freshArrived = true;
+                if (mounted) {
+                    setEntitlements(next);
+                    setLoading(false);
+                }
+            },
+            downgradeIfExpired: (now) => {
+                if (mounted) {
+                    setEntitlements((current) => (current ? downgradeExpired(current, now) : current));
+                }
+            },
         });
         const requestSeq = ++nextRequestSeq;
         const fresh: Promise<Entitlements> = viaBootstrap
@@ -164,8 +206,12 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
             }
             if (value) {
                 if (isFallbackEntitlements(value)) {
+                    const now = Date.now();
                     if (mounted && !freshArrived) {
-                        setEntitlements((current) => resolveFallback(userId, current, value));
+                        setEntitlements((current) => resolveFallback(userId, current, value, now));
+                    }
+                    if (mounted) {
+                        downgradeExpiredSubscribers(userId, now);
                     }
                 } else {
                     freshArrived = true;
