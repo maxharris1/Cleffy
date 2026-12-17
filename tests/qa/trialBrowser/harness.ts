@@ -1,18 +1,21 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { PLAN_LABELS } from '@/features/billing/pricing';
 
 export type TrialStack = { base: URL; supabaseUrl: URL };
 
 export type BlockedKind = 'checkout' | 'portal' | 'billing' | 'mail' | 'function' | 'external';
 
-export type Decision = { allow: true } | { allow: false; kind: BlockedKind; name: string };
+export type Decision = { allow: true } | { allow: false; kind: BlockedKind | 'approved'; name: string };
 
 export type NetworkPolicy = {
     decide(url: string, method: string): Decision;
     blocked(): Record<BlockedKind, number>;
     blockedNames(): readonly string[];
+    /** Requests the app always makes that are aborted but are not unapproved operations. */
+    approvedNames(): readonly string[];
     decideSocket(url: string): Decision;
 };
 
@@ -80,6 +83,8 @@ export const FUNCTION_KINDS: Readonly<Record<string, FunctionKind>> = {
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const GOTRUE_MAIL_PATHS = new Set(['signup', 'otp', 'magiclink', 'recover', 'resend', 'invite']);
 const SUPABASE_ALLOWED_PREFIXES = ['/auth/v1/', '/rest/v1/', '/storage/v1/', '/realtime/v1/'];
+// App.tsx mounts Vercel Analytics, which in Vite dev mode injects this script on every page load.
+const APPROVED_ABORTS = new Set(['GET https://va.vercel-scripts.com/v1/script.debug.js']);
 
 function loopbackUrl(name: string, raw: string): URL {
     let url: URL;
@@ -101,10 +106,19 @@ export function resolveTrialStack(env: Record<string, string | undefined>): Tria
     if (!base || !supabaseUrl) {
         throw new Error('missing required stack: set CLEFFY_E2E_BASE and CLEFFY_LOCAL_SUPABASE_URL');
     }
-    return {
+    const stack = {
         base: loopbackUrl('CLEFFY_E2E_BASE', base),
         supabaseUrl: loopbackUrl('CLEFFY_LOCAL_SUPABASE_URL', supabaseUrl),
     };
+    // Same port on loopback is one server: the app-origin allowance would admit edge functions.
+    if (portOf(stack.base) === portOf(stack.supabaseUrl)) {
+        throw new Error('CLEFFY_E2E_BASE and CLEFFY_LOCAL_SUPABASE_URL must be distinct loopback origins');
+    }
+    return stack;
+}
+
+function portOf(url: URL): string {
+    return url.port || '80';
 }
 
 export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: readonly string[] }): NetworkPolicy {
@@ -123,6 +137,7 @@ export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: 
         external: 0,
     };
     const names: string[] = [];
+    const approved: string[] = [];
 
     function deny(kind: BlockedKind, name: string): Decision {
         counts[kind] += 1;
@@ -132,7 +147,12 @@ export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: 
 
     function classify(url: URL, method: string): Decision {
         if (url.origin === opts.stack.base.origin) return { allow: true };
-        if (url.origin !== opts.stack.supabaseUrl.origin) return deny('external', `${url.origin}${url.pathname}`);
+        const name = `${url.origin}${url.pathname}`;
+        if (APPROVED_ABORTS.has(`${method.toUpperCase()} ${name}`)) {
+            approved.push(name);
+            return { allow: false, kind: 'approved', name };
+        }
+        if (url.origin !== opts.stack.supabaseUrl.origin) return deny('external', name);
 
         const path = url.pathname;
         const fn = /^\/functions\/v1\/([^/]+)/.exec(path)?.[1];
@@ -180,6 +200,7 @@ export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: 
         },
         blocked: () => ({ ...counts }),
         blockedNames: () => [...names],
+        approvedNames: () => [...approved],
     };
 }
 
@@ -307,6 +328,26 @@ export type TrialDeps<P, C extends TrialContext<P>> = {
     env: Record<string, string | undefined>;
     launch: () => Promise<TrialBrowser<P, C>>;
 };
+
+export const LOCAL_PASSWORD = 'cleffy-local-test';
+
+export async function signIn(page: Page, stack: TrialStack, email: string) {
+    await page.goto(new URL('/login', stack.base).href);
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password', { exact: true }).fill(LOCAL_PASSWORD);
+    await page.getByRole('button', { name: 'Log in' }).click();
+    await page.waitForURL(/\/library$/, { timeout: 20_000 });
+}
+
+const PLAN_BADGE = new RegExp(`^(${Object.values(PLAN_LABELS).join('|')})( · trial)?$`);
+
+export async function expectAccountPlan(page: Page, email: string, plan: string) {
+    await page.getByRole('button', { name: `Account menu (${email})` }).click();
+    const menu = page.getByRole('menu');
+    await expect.poll(() => menu.getByText(PLAN_BADGE).allTextContents(), { timeout: 20_000 }).toEqual([plan]);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+}
 
 function launchChromium() {
     return chromium.launch(process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {});
