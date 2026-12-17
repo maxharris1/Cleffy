@@ -316,6 +316,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261227120250_assign_copies_skip_page_strokes.sql
 \ir ../../supabase/migrations/20261227120300_lesson_page_last_written.sql
 \ir ../../supabase/migrations/20261227120400_lesson_page_strokes_access.sql
+\ir ../../supabase/migrations/20261228120000_entitlements_trial_end_recorded_trials.sql
 
 reset client_min_messages;
 
