@@ -58,9 +58,7 @@ describe('IMSLP entry point security wiring', () => {
         const config = readFileSync('supabase/config.toml', 'utf8');
         expect(config).toContain('schemas = ["public", "graphql_public"]');
         expect(config).not.toMatch(/schemas = .*imslp_private/);
-        expect(source).toContain(
-            "userClient.storage\n                    .from('scores')\n                    .createSignedUrl(",
-        );
+        expect(source).toMatch(/userClient\.storage\s*\.from\('scores'\)\s*\.createSignedUrl\(/);
         expect(source).not.toMatch(/admin\.storage\s*\.\s*from\([^)]*\)\s*\.\s*createSignedUrl/);
         expect(source).toContain('() => downloadQueued(1)');
     });
