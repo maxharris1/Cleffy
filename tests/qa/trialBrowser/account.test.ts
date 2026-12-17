@@ -7,6 +7,8 @@ const LOCALE = 'en-US';
 const HOUR_MS = 3_600_000;
 const NONE_BLOCKED = { checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 0 };
 const GENERIC_CHARGE = 'your plan price';
+// Trial browser cases run under the harness's 60 s case limit, not vitest's 5 s default.
+const SETTLE_MS = 20_000;
 
 type SeededTrial = {
     name: string;
@@ -86,7 +88,7 @@ async function seededEndDate(page: Page, trial: SeededTrial): Promise<string> {
 const trialNotice = (page: Page) => page.getByText(/^Your (free )?trial ends on /);
 
 async function expectNotice(page: Page, sentence: string) {
-    await expect.poll(() => trialNotice(page).allTextContents(), { timeout: 20_000 }).toEqual([sentence]);
+    await expect.poll(() => trialNotice(page).allTextContents(), { timeout: SETTLE_MS }).toEqual([sentence]);
 }
 
 async function goToAccount(page: Page, stack: TrialStack) {
@@ -122,7 +124,9 @@ describeTrialBrowser('Teacher trial account', (trial) => {
                     outcome(`menu badge${pass}`);
 
                     await expect
-                        .poll(() => page.getByText(/^Trial · \d+ days? left$/).allTextContents(), { timeout: 20_000 })
+                        .poll(() => page.getByText(/^Trial · \d+ days? left$/).allTextContents(), {
+                            timeout: SETTLE_MS,
+                        })
                         .toEqual([`Trial · ${row.days} days left`]);
                     outcome(`days left${pass}`);
 
