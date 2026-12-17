@@ -24,6 +24,7 @@ import {
     ensureDocumentPageCount,
     fetchDocument,
     fetchMyRole,
+    fetchDocumentAndRole,
     fetchSeatReadOnly,
     isCloudDocId,
     loadDocumentFile,
@@ -62,6 +63,7 @@ import { ViewerHeader } from '@/features/viewer/ViewerHeader';
 import { backLinkFor, useCopyStudent, useScoreCopies } from '@/features/viewer/useScoreCopies';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { linkViewerCount, presenceLabel } from '@/lib/presenceName';
 import { useDelayedFlag } from '@/lib/useDelayedFlag';
@@ -571,7 +573,11 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 // Its script loads alongside these lookups, not after them.
                 warmPdfWorker();
             }
-            const networkPromise = Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)]);
+            trialTiming('confirm-start');
+            const networkPromise =
+                scoreTrial === 'join'
+                    ? fetchDocumentAndRole(docId, userId)
+                    : Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)]);
             const offline = current ? null : await loadDocumentOffline(docId, userId).catch(() => null);
             if (!cancelled && offline) {
                 setState({

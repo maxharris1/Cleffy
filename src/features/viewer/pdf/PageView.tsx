@@ -4,6 +4,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { bitmapDims, INK_MAX_DPR, type PageLayout } from '@/features/viewer/geometry';
 import type { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { takePrerenderedCanvas } from '@/features/viewer/pdf/standPrerender';
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfImportSummaryIfDev, perfMark } from '@/lib/perf';
 
 export interface PageViewProps {
@@ -37,6 +38,7 @@ export const PageView = memo((props: PageViewProps) => {
     const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const hasPaintedRef = useRef(false);
+    const opaque = scoreTrial === 'raster' && pageIndex === 0;
     const [painted, setPainted] = useState(false);
     const [renderFailed, setRenderFailed] = useState(false);
 
@@ -45,6 +47,7 @@ export const PageView = memo((props: PageViewProps) => {
         const canvas = pdfCanvasRef.current;
         return () => {
             if (canvas) {
+                if (canvas.dataset.pageIndex === '0') trialTiming('canvas-detach');
                 canvas.width = 0;
                 canvas.height = 0;
             }
@@ -69,7 +72,10 @@ export const PageView = memo((props: PageViewProps) => {
         setRenderFailed(false);
 
         const dims = bitmapDims({ width, height }, scale, pixelRatio);
-        const initialCtx = canvas.getContext('2d');
+        // The first context creation controls the backing store. An opaque
+        // canvas starts black so keep it behind the existing paper/preview
+        // until the first raster is complete, including asynchronous scans.
+        const initialCtx = opaque ? canvas.getContext('2d', { alpha: false }) : canvas.getContext('2d');
         const pre = takePrerenderedCanvas(doc, pageIndex, dims.pxPerBase);
         if (pre && initialCtx && typeof initialCtx.drawImage === 'function') {
             canvas.width = pre.width;
@@ -124,6 +130,7 @@ export const PageView = memo((props: PageViewProps) => {
                 }
                 // PDFs without an explicit background are transparent — paint the
                 // paper white ourselves so scans and vector pages look the same.
+                if (pageIndex === 0) trialTiming('raster-start');
                 renderTask = page.render({
                     canvasContext: drawCtx,
                     viewport,
@@ -146,6 +153,7 @@ export const PageView = memo((props: PageViewProps) => {
                 setPainted(true);
                 onRasterSettled?.();
                 if (pageIndex === 0) {
+                    trialTiming('raster-done');
                     paintFrame = requestAnimationFrame(() => {
                         perfMark('pdf-page1-painted');
                         perfImportSummaryIfDev();
@@ -173,7 +181,7 @@ export const PageView = memo((props: PageViewProps) => {
                 offscreen = null;
             }
         };
-    }, [doc, pageIndex, width, height, scale, pixelRatio, onRasterSettled]);
+    }, [doc, pageIndex, width, height, scale, pixelRatio, onRasterSettled, opaque]);
 
     // Annotation canvases: sized like the raster but at ink resolution, then
     // registered — the ink controller listens on the registry and paints
@@ -218,7 +226,12 @@ export const PageView = memo((props: PageViewProps) => {
                     className="pointer-events-none absolute inset-0 h-full w-full object-cover object-top"
                 />
             ) : null}
-            <canvas ref={pdfCanvasRef} className="absolute inset-0 h-full w-full" data-page-index={pageIndex} />
+            <canvas
+                ref={pdfCanvasRef}
+                style={opaque && !painted ? { visibility: 'hidden' } : undefined}
+                className="absolute inset-0 h-full w-full"
+                data-page-index={pageIndex}
+            />
             <canvas ref={committedCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="committed" />
             <canvas ref={liveCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="live" />
             {renderFailed ? (
