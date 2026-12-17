@@ -442,6 +442,10 @@ Deno.test('the registered handler times the PDF hash, upload and publication as 
                     advance(1);
                     return null;
                 },
+                'POST /storage/v1/object/sign': () => {
+                    advance(13);
+                    return { signedURL: '/object/sign/scores/shared.pdf?token=signing-test' };
+                },
             }),
             { create: true, title: 'Etude' },
         );
@@ -449,6 +453,9 @@ Deno.test('the registered handler times the PDF hash, upload and publication as 
         assert(header.includes('hash_upload_pub;dur=102.0'), header);
         const log = assertSafeSingleLine(lines);
         same((log.spans as Record<string, number>).hash_upload_pub, 102, 'logged hash_upload_pub');
+        same((log.spans as Record<string, number>).url_sign, 13, 'logged signing duration');
+        assert(header.includes('url_sign;dur=13.0'), header);
+        assert(!header.includes('signing-test') && !lines[0]!.includes('signing-test'));
         same(log.cacheHit, false, 'cache miss');
     } finally {
         performance.now = realNow;
