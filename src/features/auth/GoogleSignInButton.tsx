@@ -33,7 +33,13 @@ const GoogleMark = () => (
  * Continue with Google, under the email form on the teacher sign-in and
  * sign-up pages. A provider that is not switched on stays on this page.
  */
-export const GoogleSignInButton = ({ next }: { next: AuthNextPath }) => {
+export const GoogleSignInButton = ({
+    next,
+    divider = 'above',
+}: {
+    next: AuthNextPath;
+    divider?: 'above' | 'below';
+}) => {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -54,17 +60,21 @@ export const GoogleSignInButton = ({ next }: { next: AuthNextPath }) => {
         }
     };
 
+    const separator = (
+        <div className={`flex items-center gap-3${divider === 'below' ? ' mt-4' : ''}`} aria-hidden="true">
+            <span className="h-px flex-1 bg-[#e3dfd3]" />
+            <span className="text-[13px] text-ink-muted">or</span>
+            <span className="h-px flex-1 bg-[#e3dfd3]" />
+        </div>
+    );
+
     return (
-        <div className="mt-4">
-            <div className="flex items-center gap-3" aria-hidden="true">
-                <span className="h-px flex-1 bg-[#e3dfd3]" />
-                <span className="text-[13px] text-ink-muted">or</span>
-                <span className="h-px flex-1 bg-[#e3dfd3]" />
-            </div>
+        <div className={divider === 'below' ? 'mb-4' : 'mt-4'}>
+            {divider === 'above' ? separator : null}
             <Button
                 variant="secondary"
                 size="lg"
-                className="mt-4 w-full"
+                className={`${divider === 'above' ? 'mt-4 ' : ''}w-full`}
                 disabled={busy}
                 onClick={() => void onClick()}
             >
@@ -75,6 +85,7 @@ export const GoogleSignInButton = ({ next }: { next: AuthNextPath }) => {
                 />
             </Button>
             {error ? <ErrorText className="mt-2.5">{error}</ErrorText> : null}
+            {divider === 'below' ? separator : null}
         </div>
     );
 };
