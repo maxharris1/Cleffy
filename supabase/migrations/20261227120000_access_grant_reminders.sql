@@ -1,7 +1,8 @@
 -- Free-access ending reminders: two outbox rows per accepted grant, sent
 -- 14 and 3 days before ends_at, written at accept and backfilled here for
--- grants already accepted. A send time already past is skipped rather than
--- clamped to now() by schedule_billing_mail, so no reminder goes out late.
+-- grants already accepted. A send time already past, or before a deferred
+-- grant starts, is skipped rather than clamped to now() by
+-- schedule_billing_mail, so no reminder goes out late or early.
 -- Safe to run twice: schedule_billing_mail does nothing on a repeat
 -- (kind, dedupe_key).
 --
@@ -46,7 +47,7 @@ begin
     v_mode := case when public.entitling_billing_modes() = array['live'] then 'live' else 'test' end;
 
     foreach v_days in array array[14, 3] loop
-        if v_grant.ends_at - make_interval(days => v_days) > now() then
+        if v_grant.ends_at - make_interval(days => v_days) > greatest(now(), v_grant.starts_at) then
             perform public.schedule_billing_mail(
                 'access_ending_reminder',
                 v_grant.id || ':' || v_days,

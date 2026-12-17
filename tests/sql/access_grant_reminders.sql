@@ -1,6 +1,6 @@
 -- Free-access ending reminders (#792): accept and the backfill schedule an
 -- access_ending_reminder 14 and 3 days before ends_at, skipping a send time
--- already past. LOCAL STACK only; run from the repository root:
+-- already past or before a deferred grant starts. LOCAL STACK only; run from the repository root:
 --
 --     bash scripts/ci/sql-proof.sh "postgresql://postgres:postgres@127.0.0.1:54422/postgres" \
 --         tests/sql/access_grant_reminders.sql
@@ -33,12 +33,14 @@ $f$;
 grant execute on all functions in schema pg_temp to anon, authenticated, service_role;
 
 insert into auth.users (id, email)
-select pg_temp.u(n), 'reminders-' || n || '@grants.test' from generate_series(1, 9) n;
+select pg_temp.u(n), 'reminders-' || n || '@grants.test' from generate_series(1, 11) n;
 
 insert into public.access_grants (id, tier, duration_days, granted_by, token_hash, token_expires_at)
 values (pg_temp.u(11), 'teacher', 180, 'Max', repeat('1', 64), now() + interval '1 day'),
        (pg_temp.u(12), 'teacher', 10, 'Max', repeat('2', 64), now() + interval '1 day'),
-       (pg_temp.u(13), 'teacher', 90, 'Max', repeat('3', 64), now() + interval '1 day');
+       (pg_temp.u(13), 'teacher', 90, 'Max', repeat('3', 64), now() + interval '1 day'),
+       (pg_temp.u(14), 'teacher', 10, 'Max', repeat('a', 64), now() + interval '1 day'),
+       (pg_temp.u(15), 'teacher', 20, 'Max', repeat('b', 64), now() + interval '1 day');
 
 set local role service_role;
 select public.accept_access_grant(repeat('1', 64), pg_temp.u(1)) is not null as accepted_180;
@@ -65,6 +67,33 @@ select pg_temp.chk('02 a 10-day grant gets only the 3-day reminder', $q$
     from public.access_grants g cross join pg_temp.reminders(g.id) r
     where g.id = pg_temp.u(12)
     group by g.id, g.ends_at
+$q$);
+
+-- A paid subscription defers the start: these grants run from day 8.
+insert into public.subscriptions
+    (stripe_subscription_id, user_id, mode, tier, status, price_id, current_period_end)
+values ('sub_792_deferred_10', pg_temp.u(10), 'live', 'personal', 'active', 'price_monthly', now() + interval '8 days'),
+       ('sub_792_deferred_20', pg_temp.u(11), 'live', 'personal', 'active', 'price_monthly', now() + interval '8 days');
+set local role service_role;
+select public.accept_access_grant(repeat('a', 64), pg_temp.u(10)) is not null as accepted_10_deferred;
+select public.accept_access_grant(repeat('b', 64), pg_temp.u(11)) is not null as accepted_20_deferred;
+reset role;
+
+select pg_temp.chk('02b a deferred 10-day grant gets only the 3-day reminder', $q$
+    select count(*) = 1
+       and bool_and(r.dedupe_key = g.id || ':3' and r.next_attempt_at = g.ends_at - interval '3 days')
+       and g.starts_at > now() + interval '7 days'
+    from public.access_grants g cross join pg_temp.reminders(g.id) r
+    where g.id = pg_temp.u(14)
+    group by g.id, g.ends_at, g.starts_at
+$q$);
+
+select pg_temp.chk('02c a deferred 20-day grant still gets both reminders', $q$
+    select array_agg(r.dedupe_key order by r.next_attempt_at) = array[g.id || ':14', g.id || ':3']
+       and g.starts_at > now() + interval '7 days'
+    from public.access_grants g cross join pg_temp.reminders(g.id) r
+    where g.id = pg_temp.u(15)
+    group by g.id, g.starts_at
 $q$);
 
 create temp table before_reaccept as select id, next_attempt_at from pg_temp.reminders(pg_temp.u(11));
@@ -127,7 +156,7 @@ grant execute on all functions in schema pg_temp to anon, authenticated, service
 create temp table after_backfill as select id, next_attempt_at from pg_temp.own_reminders();
 \ir ../../supabase/migrations/20261227120000_access_grant_reminders.sql
 select pg_temp.chk('04d a second backfill adds and moves nothing', $q$
-    select (select count(*) = 6 from after_backfill)
+    select (select count(*) = 9 from after_backfill)
        and (select array_agg((id, next_attempt_at) order by id) from pg_temp.own_reminders())
          = (select array_agg((id, next_attempt_at) order by id) from after_backfill)
 $q$);
