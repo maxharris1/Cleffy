@@ -17,6 +17,7 @@ export interface SegmentedProps<V extends string> {
     /** Key height: sm 32px, md 40px (icon keys go square). */
     size?: SegmentedSize;
     className?: string;
+    disabled?: boolean;
 }
 
 export type SegmentedSize = 'sm' | 'md';
@@ -38,6 +39,7 @@ export const Segmented = <V extends string>({
     onChange,
     size = 'sm',
     className = '',
+    disabled = false,
 }: SegmentedProps<V>) => {
     const index = Math.max(
         0,
@@ -67,6 +69,7 @@ export const Segmented = <V extends string>({
                         key={option.value}
                         type="button"
                         aria-pressed={selected}
+                        disabled={disabled}
                         aria-label={option.icon ? option.label : undefined}
                         title={option.icon ? option.label : undefined}
                         onClick={selected ? undefined : () => onChange(option.value)}

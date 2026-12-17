@@ -626,6 +626,7 @@ describe('stripe event handling', () => {
                     renewsAt: new Date(1_800_000_000 * 1000).toISOString(),
                     purchasedAt: new Date(EVENT_CREATED * 1000).toISOString(),
                     trialEnd: null,
+                    firstChargeOn: null,
                 },
             ]);
         });
@@ -3328,6 +3329,28 @@ describe('14-day Teacher trial', () => {
                 },
             });
             expect('sendAt' in entries[0]!).toBe(false);
+        });
+
+        it('treats a grant-end first charge as no trial: no billing_trials row, no trial mails', async () => {
+            const sub = trialSub({
+                metadata: { user_id: 'teacher-1', first_charge: 'grant_end', first_charge_on: '2027-01-09' },
+            });
+            store.remote.set(sub.id, sub);
+            const result = await handleStripeEvent(trialCheckoutEvent(), store, PRICE_TIERS);
+            expect(result.status).toBe(200);
+            expect(store.trials.size).toBe(0);
+            expect(store.purchases[0]?.trialEnd).toBeNull();
+            expect(store.purchases[0]?.firstChargeOn).toBe('2027-01-09');
+            expect([...store.outbox.values()].map((entry) => entry.kind)).toEqual(['purchase_confirmation']);
+        });
+
+        it('reads a malformed first_charge_on as null', async () => {
+            const sub = trialSub({
+                metadata: { user_id: 'teacher-1', first_charge: 'grant_end', first_charge_on: 'soon' },
+            });
+            store.remote.set(sub.id, sub);
+            await handleStripeEvent(trialCheckoutEvent(), store, PRICE_TIERS);
+            expect(store.purchases[0]?.firstChargeOn).toBeNull();
         });
 
         it('dedupes trial mails across replays, failed-then-retried notice writes, and post-trial redeliveries', async () => {
