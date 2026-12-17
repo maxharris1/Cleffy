@@ -314,6 +314,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261227120100_lesson_page_strokes_batch.sql
 \ir ../../supabase/migrations/20261227120200_lesson_page_strokes_readers.sql
 \ir ../../supabase/migrations/20261227120250_assign_copies_skip_page_strokes.sql
+\ir ../../supabase/migrations/20261227120400_lesson_page_strokes_access.sql
 
 reset client_min_messages;
 
