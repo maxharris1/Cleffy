@@ -34223,3 +34223,125 @@ drop policy if exists annotations_lesson_page_owner_update on public.annotations
 create policy annotations_lesson_page_owner_update on public.annotations as restrictive for update to authenticated
 using (lesson_page_id is null or public.document_role (document_id) = 'owner')
 with check (lesson_page_id is null or public.document_role (document_id) = 'owner');
+
+-- ===== supabase/migrations/20261227120100_lesson_page_strokes_batch.sql =====
+create or replace function public.annotations_lesson_page_fixed () returns trigger language plpgsql
+set search_path = '' as $$
+begin
+    raise exception 'annotations.lesson_page_id cannot be changed' using errcode = '42501';
+end;
+$$;
+
+revoke all on function public.annotations_lesson_page_fixed () from public, anon, authenticated;
+
+drop trigger if exists annotations_lesson_page_fixed on public.annotations;
+
+create trigger annotations_lesson_page_fixed before update on public.annotations
+for each row when (new.lesson_page_id is distinct from old.lesson_page_id)
+execute function public.annotations_lesson_page_fixed ();
+
+create or replace function public.insert_annotations_batch (p_rows jsonb) returns void language plpgsql security invoker
+set search_path = public as $$
+begin
+    if jsonb_typeof(p_rows) is distinct from 'array' then
+        raise exception 'p_rows must be a JSON array';
+    end if;
+
+    insert into public.annotations (
+        id,
+        document_id,
+        lesson_page_id,
+        page,
+        kind,
+        color,
+        payload,
+        created_by,
+        created_at,
+        deleted_at
+    )
+    select
+        (elem ->> 'id')::uuid,
+        (elem ->> 'document_id')::uuid,
+        (elem ->> 'lesson_page_id')::uuid,
+        (elem ->> 'page')::int,
+        elem ->> 'kind',
+        elem ->> 'color',
+        elem -> 'payload',
+        (elem ->> 'created_by')::uuid,
+        coalesce((elem ->> 'created_at')::timestamptz, now()),
+        (elem ->> 'deleted_at')::timestamptz
+    from jsonb_array_elements(p_rows) as elem
+    on conflict (id) do nothing;
+end;
+$$;
+
+revoke all on function public.insert_annotations_batch (jsonb) from public;
+revoke all on function public.insert_annotations_batch (jsonb) from anon;
+grant execute on function public.insert_annotations_batch (jsonb) to authenticated;
+
+-- ===== supabase/migrations/20261227120200_lesson_page_strokes_readers.sql =====
+drop trigger if exists annotations_broadcast on public.annotations;
+
+create trigger annotations_broadcast after insert or update on public.annotations
+for each row when (new.lesson_page_id is null)
+execute function public.broadcast_annotation_changes ();
+
+create or replace function public.link_view_snapshot (p_since bigint default 0, p_limit integer default 500) returns jsonb language plpgsql stable security definer
+set search_path = '' as $$
+declare
+    v_access jsonb := public.link_view_access ();
+    v_doc uuid := public.link_view_document ();
+    v_limit integer := least(greatest(coalesce(p_limit, 500), 1), 1000);
+    v_since bigint := greatest(coalesce(p_since, 0), 0);
+    v_marks jsonb;
+    v_count integer;
+    v_max bigint;
+    v_more boolean;
+    v_meta jsonb;
+begin
+    if v_doc is null then
+        raise exception 'this link does not open the score'
+            using errcode = 'PT403',
+                  detail = json_build_object('code', coalesce(v_access ->> 'status', 'invalid'))::text;
+    end if;
+
+    select
+        coalesce(jsonb_agg(public.link_view_mark (
+            a.id, a.page, a.kind, a.color, a.payload, a.seq, a.deleted_at
+        ) order by a.seq), '[]'::jsonb),
+        count(*),
+        max(a.seq)
+    into v_marks, v_count, v_max
+    from (
+        select an.id, an.page, an.kind, an.color, an.payload, an.seq, an.deleted_at
+        from public.annotations an
+        where an.document_id = v_doc
+          and an.lesson_page_id is null
+          and an.seq > v_since
+        order by an.seq
+        limit v_limit
+    ) a;
+
+    v_more := v_count = v_limit and exists (
+        select 1 from public.annotations an
+        where an.document_id = v_doc
+          and an.lesson_page_id is null
+          and an.seq > coalesce(v_max, v_since)
+    );
+
+    select jsonb_build_object('title', d.title, 'page_count', d.page_count, 'content_rev', d.content_rev)
+    into v_meta
+    from public.documents d
+    where d.id = v_doc;
+
+    return jsonb_build_object(
+        'doc', v_meta,
+        'marks', v_marks,
+        'max_seq', coalesce(v_max, v_since),
+        'more', v_more
+    );
+end;
+$$;
+
+revoke all on function public.link_view_snapshot (bigint, integer) from public, authenticated;
+grant execute on function public.link_view_snapshot (bigint, integer) to anon;

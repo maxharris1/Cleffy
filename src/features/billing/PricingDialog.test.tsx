@@ -146,6 +146,40 @@ describe('PricingDialog', () => {
         vi.unstubAllEnvs();
     });
 
+    it.each([
+        ['personal', 'personalMonthly'],
+        ['teacher', 'teacherMonthly'],
+        ['academy', 'academyMonthly'],
+    ] as const)('opens the monthly %s review from /pricing without starting Checkout', async (initialPlan, slot) => {
+        await renderPricing(<PricingDialog currentTier="free" initialPlan={initialPlan} onClose={vi.fn()} />);
+        expect(screen.getByRole('checkbox')).toHaveAccessibleName(
+            autoRenewalConsentText(purchaseTermsFor(slot, 'usd')),
+        );
+        expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+        expect(createCheckoutSession).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', { name: 'Back to plans' }));
+        expect(screen.getByRole('button', { name: 'Monthly', pressed: true })).toBeVisible();
+    });
+
+    it('keeps subscribers on the portal path when arriving from /pricing', async () => {
+        await renderPricing(
+            <PricingDialog
+                currentTier="personal"
+                subscription={{ cancelling: false, endsAt: null }}
+                initialPlan="teacher"
+                trialEligible
+                onClose={vi.fn()}
+            />,
+        );
+        expect(screen.getByRole('button', { name: 'Switch to Teacher' })).toBeVisible();
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
+    it('shows the cards for the current plan chosen on /pricing', async () => {
+        await renderPricing(<PricingDialog currentTier="teacher" initialPlan="teacher" onClose={vi.fn()} />);
+        expect(screen.getByRole('heading', { name: /^Teacher.*Current plan/ })).toBeVisible();
+    });
+
     it('shows all four tiers', async () => {
         await renderPricing(<PricingDialog currentTier="free" onClose={vi.fn()} />);
         expect(screen.getByRole('heading', { name: /^Free/, level: 3 })).toBeInTheDocument();
@@ -260,6 +294,17 @@ describe('PricingDialog', () => {
 
         afterEach(() => {
             vi.useRealTimers();
+        });
+
+        it('opens the monthly Teacher trial review from /pricing for an eligible account', async () => {
+            await renderPricing(
+                <PricingDialog currentTier="free" initialPlan="teacher" trialEligible onClose={vi.fn()} />,
+            );
+            expect(screen.getByRole('heading', { name: 'Start your Teacher trial' })).toBeVisible();
+            expect(screen.getByRole('checkbox')).toHaveAccessibleName(
+                trialConsentText(purchaseTermsFor('teacherMonthly', 'usd'), TRIAL_ENDS_ON),
+            );
+            expect(screen.getByRole('button', { name: 'Continue to card details' })).toBeDisabled();
         });
 
         const paidPayload = (slot: PlanSlot) => ({

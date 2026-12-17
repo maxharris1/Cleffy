@@ -14,10 +14,11 @@ import {
     priceFor,
     trialSummary,
     type BillingInterval,
-    type PlanSlot,
+    type PriceDisplay,
 } from '@/features/billing/pricing';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { AgreementNote } from '@/features/legal/AgreementNote';
+import type { PendingPlan } from '@/features/marketing/pendingPlan';
 import { scrollBehavior } from '@/lib/motion';
 import type { BillingTier, EffectiveTier } from '@/types/database';
 import { Badge } from '@/ui/Badge';
@@ -44,6 +45,12 @@ const INTERVAL_OPTIONS = [
 
 const scrollToTrial = (button: HTMLButtonElement | null) => {
     button?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+};
+
+const reviewFor = (price: PriceDisplay | null) => {
+    if (!price?.slot || !price.priceId) return null;
+    const { slot, priceId } = price;
+    return { slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null };
 };
 
 export interface PricingDialogProps {
@@ -77,6 +84,7 @@ export interface PricingDialogProps {
     grantEndsAt?: string | null;
     /** Opens straight into the Keep review for this tier, monthly. */
     openKeep?: BillingTier;
+    initialPlan?: PendingPlan;
 }
 
 /**
@@ -94,8 +102,9 @@ export const PricingDialog = ({
     focusTeacherTrial = false,
     grantEndsAt = null,
     openKeep,
+    initialPlan,
 }: PricingDialogProps) => {
-    const [interval, setInterval] = useState<BillingInterval>('annual');
+    const [interval, setInterval] = useState<BillingInterval>(initialPlan ? 'monthly' : 'annual');
     const [busyPrice, setBusyPrice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [country, setCountry] = useBillingCountry();
@@ -105,7 +114,11 @@ export const PricingDialog = ({
     const keepChargeOn = grantEndMs - openedAt >= GRANT_TRIAL_END_MIN_MS ? localIsoDate(grantEndMs) : null;
     const [keepInterval, setKeepInterval] = useState<BillingInterval | null>(openKeep ? 'monthly' : null);
     const keepPrice = openKeep && keepInterval ? priceFor(openKeep, keepInterval, currency) : null;
-    const [chosen, setChosen] = useState<{ slot: PlanSlot; priceId: string; trialEndsOn: string | null } | null>(null);
+    const [chosen, setChosen] = useState(() =>
+        initialPlan && initialPlan !== currentTier && !subscription
+            ? reviewFor(priceFor(initialPlan, interval, currency))
+            : null,
+    );
     /** The plan being reviewed before Checkout; null while the cards are shown. */
     const review =
         chosen ??
@@ -125,12 +138,9 @@ export const PricingDialog = ({
     const founding = subscription ? null : foundingPrice(currency);
 
     /** Choosing a plan opens the review step; only its Continue button reaches Stripe. */
-    const reviewPlan = (slot: PlanSlot | null, priceId: string | null) => {
-        if (!slot || !priceId) {
-            return;
-        }
+    const reviewPlan = (price: PriceDisplay) => {
         setError(null);
-        setChosen({ slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null });
+        setChosen(reviewFor(price));
     };
 
     const startCheckout = async (priceId: string, consentText: string) => {
@@ -181,7 +191,7 @@ export const PricingDialog = ({
         );
     }
 
-    if (review) {
+    if (review && !subscription) {
         return (
             // Keyed apart from the cards' dialog so it mounts fresh at the top:
             // reusing that instance kept the list's scroll position and opened
@@ -319,7 +329,7 @@ export const PricingDialog = ({
                                                 variant="secondary"
                                                 className="w-full"
                                                 disabled={busyPrice !== null}
-                                                onClick={() => reviewPlan(price.slot, price.priceId)}
+                                                onClick={() => reviewPlan(price)}
                                             >
                                                 {trial ? `Start ${TRIAL_DAYS}-day free trial` : `Choose ${card.name}`}
                                             </Button>
@@ -348,7 +358,7 @@ export const PricingDialog = ({
                                     variant="secondary"
                                     className="w-full"
                                     disabled={busyPrice !== null}
-                                    onClick={() => reviewPlan(founding.slot, founding.priceId)}
+                                    onClick={() => reviewPlan(founding)}
                                 >
                                     Become a Founding Teacher
                                 </Button>
