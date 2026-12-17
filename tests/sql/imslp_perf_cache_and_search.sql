@@ -143,12 +143,12 @@ select pg_temp.refused('14 editions check constraint rejects non-array jsonb', $
 
 -- Batched reads must preserve the visibility boundary and license checks.
 select pg_temp.chk('15 snapshots are service-only invokers', $q$
-    select count(*) = 5 and bool_and(not p.prosecdef
+    select count(*) = 6 and bool_and(not p.prosecdef
         and has_function_privilege('service_role', p.oid, 'execute')
         and not has_function_privilege('authenticated', p.oid, 'execute')
         and not has_function_privilege('anon', p.oid, 'execute'))
     from pg_proc p where p.pronamespace = 'public'::regnamespace and
-        p.proname in ('imslp_search_snapshot','imslp_work_snapshot','imslp_import_snapshot','imslp_import_preflight','imslp_search_preflight')$q$);
+        p.proname in ('imslp_search_snapshot','imslp_work_snapshot','imslp_import_snapshot','imslp_import_preflight','imslp_search_preflight','imslp_import_admission')$q$);
 
 select pg_temp.chk('16 no search candidates when any required category is missing', $q$
     select public.imslp_search_snapshot(array['__perf_missing'],array['perf'], '{}', 20)
@@ -233,6 +233,18 @@ select pg_temp.chk('33 a full search bucket returns retry time and no catalog', 
     select s #>> '{rate,ok}' = 'false' and (s #>> '{rate,retryAfterSec}')::int between 1 and 60
         and not (s ? 'snapshot')
     from public.imslp_search_preflight('__perf_search', '{}', array['cleffytie'], '{}', 3) s$q$);
+
+set local role service_role;
+select pg_temp.chk('34 missing identity denied before reservation', $q$
+    select public.imslp_import_admission(null,1,'__perf_id',gen_random_uuid()) = '{"eligible":false}'::jsonb$q$);
+select pg_temp.chk('35 admission preserves a blocked original', $q$
+    select s->>'eligible' = 'true' and s #>> '{preflight,rate,ok}' = 'true'
+        and s #>> '{preflight,snapshot,available}' = 'false'
+    from public.imslp_import_admission('bb328f70-0000-4000-8000-000000000003',1,'__perf_id',gen_random_uuid()) s$q$);
+select pg_temp.chk('36 admission shares exactly the legacy bucket', $q$
+    select s #>> '{rate,ok}' = 'false' and not (s ? 'snapshot')
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000003',1,'__perf_id',gen_random_uuid()) s$q$);
+reset role;
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

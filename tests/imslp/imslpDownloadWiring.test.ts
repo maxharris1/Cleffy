@@ -13,7 +13,11 @@ describe('IMSLP entry point security wiring', () => {
         expect(eligibility).toBeGreaterThan(auth);
         expect(refusal).toBeGreaterThan(eligibility);
         const preflight = source.indexOf("timing.time('import_preflight'");
-        expect(refusal).toBeLessThan(preflight);
+        expect(preflight).toBeGreaterThan(auth);
+        expect(source.indexOf('canBatchAdmission(req, userId')).toBeGreaterThan(auth);
+        expect(source.indexOf('await reserve(true)')).toBeLessThan(eligibility);
+        expect(source.indexOf('await reserve(false)')).toBeGreaterThan(refusal);
+        expect(source.indexOf("if (preflight?.kind === 'denied')")).toBeLessThan(cache);
         expect(preflight).toBeLessThan(cache);
         expect(source).toContain('!(input instanceof Response) && input.creating');
         expect(source.indexOf('if (pending.pending)')).toBeLessThan(cache);
@@ -38,8 +42,8 @@ describe('IMSLP entry point security wiring', () => {
             "timing.time('rl_ip', () =>",
             'checkRateLimit(`download:${clientKey(req)}`',
             "timing.time('auth', () => requireUser(req))",
-            "timing.time('elig_rl_del', () =>\n        userClient.rpc('can_import_imslp')",
             "timing.time('import_preflight', () =>",
+            "userClient.rpc('can_import_imslp')",
             "timing.time('elig_rl_del', () => checkRateLimit(`download:user:${userId}`",
             "timing.time('elig_rl_del', async () => await accountDeletionPending(admin, userId))",
             'timedCacheDeps(timing, imslpPdfCacheStore(admin))',
