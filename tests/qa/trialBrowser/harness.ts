@@ -8,12 +8,14 @@ export type TrialStack = { base: URL; supabaseUrl: URL };
 
 export type BlockedKind = 'checkout' | 'portal' | 'billing' | 'mail' | 'function' | 'external';
 
-export type Decision = { allow: true } | { allow: false; kind: BlockedKind; name: string };
+export type Decision = { allow: true } | { allow: false; kind: BlockedKind | 'approved'; name: string };
 
 export type NetworkPolicy = {
     decide(url: string, method: string): Decision;
     blocked(): Record<BlockedKind, number>;
     blockedNames(): readonly string[];
+    /** Requests the app always makes that are aborted but are not unapproved operations. */
+    approvedNames(): readonly string[];
     decideSocket(url: string): Decision;
 };
 
@@ -81,6 +83,8 @@ export const FUNCTION_KINDS: Readonly<Record<string, FunctionKind>> = {
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const GOTRUE_MAIL_PATHS = new Set(['signup', 'otp', 'magiclink', 'recover', 'resend', 'invite']);
 const SUPABASE_ALLOWED_PREFIXES = ['/auth/v1/', '/rest/v1/', '/storage/v1/', '/realtime/v1/'];
+// App.tsx mounts Vercel Analytics, which in Vite dev mode injects this script on every page load.
+const APPROVED_ABORTS = new Set(['GET https://va.vercel-scripts.com/v1/script.debug.js']);
 
 function loopbackUrl(name: string, raw: string): URL {
     let url: URL;
@@ -133,6 +137,7 @@ export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: 
         external: 0,
     };
     const names: string[] = [];
+    const approved: string[] = [];
 
     function deny(kind: BlockedKind, name: string): Decision {
         counts[kind] += 1;
@@ -142,7 +147,12 @@ export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: 
 
     function classify(url: URL, method: string): Decision {
         if (url.origin === opts.stack.base.origin) return { allow: true };
-        if (url.origin !== opts.stack.supabaseUrl.origin) return deny('external', `${url.origin}${url.pathname}`);
+        const name = `${url.origin}${url.pathname}`;
+        if (APPROVED_ABORTS.has(`${method.toUpperCase()} ${name}`)) {
+            approved.push(name);
+            return { allow: false, kind: 'approved', name };
+        }
+        if (url.origin !== opts.stack.supabaseUrl.origin) return deny('external', name);
 
         const path = url.pathname;
         const fn = /^\/functions\/v1\/([^/]+)/.exec(path)?.[1];
@@ -190,6 +200,7 @@ export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: 
         },
         blocked: () => ({ ...counts }),
         blockedNames: () => [...names],
+        approvedNames: () => [...approved],
     };
 }
 

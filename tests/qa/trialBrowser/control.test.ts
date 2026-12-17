@@ -1,7 +1,8 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { inject } from '@vercel/analytics';
 import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from 'playwright';
 import {
     FUNCTION_KINDS,
@@ -36,6 +37,7 @@ import {
 
 const BASE = 'http://127.0.0.1:5173';
 const API = 'http://127.0.0.1:54321';
+const VERCEL_DEV_SCRIPT = 'https://va.vercel-scripts.com/v1/script.debug.js';
 
 function stack(): TrialStack {
     return { base: new URL(BASE), supabaseUrl: new URL(API) };
@@ -70,6 +72,26 @@ async function drive(urls: readonly (string | [string, string])[], allowFunction
         routes.push(route);
     }
     return { policy, routes };
+}
+
+/** Runs the real Vercel Analytics injector under Vite dev's NODE_ENV once per page load, as App.tsx does. */
+function devAnalyticsScripts(loads: number): string[] {
+    const sources: string[] = [];
+    vi.stubEnv('NODE_ENV', 'development');
+    try {
+        for (let load = 0; load < loads; load += 1) {
+            vi.stubGlobal('window', {});
+            vi.stubGlobal('document', {
+                head: { querySelector: () => null, appendChild: (script: { src: string }) => sources.push(script.src) },
+                createElement: () => ({ dataset: {} }),
+            });
+            inject();
+        }
+    } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+    }
+    return sources;
 }
 
 function expectAborted(routes: readonly FakeRoute[]) {
@@ -208,6 +230,30 @@ describe('network policy', () => {
         ]);
         expectAborted(routes);
         expect(policy.blocked()).toEqual({ checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 4 });
+    });
+
+    it('aborts the Vercel Analytics dev script on every load without counting it as unapproved', async () => {
+        const scripts = devAnalyticsScripts(2);
+        expect(scripts).toEqual([VERCEL_DEV_SCRIPT, VERCEL_DEV_SCRIPT]);
+        const policy = createNetworkPolicy({ stack: stack() });
+        const guard = guardRoute(policy);
+        const routes = scripts.map((url) => fakeRoute(url, 'GET', 'fail'));
+        for (const route of routes) await guard(route);
+        expectAborted(routes);
+        expect(policy.blocked()).toEqual({ checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 0 });
+        expect(policy.approvedNames()).toEqual([VERCEL_DEV_SCRIPT, VERCEL_DEV_SCRIPT]);
+    });
+
+    it('still counts other Vercel script paths and look-alike hosts as external', async () => {
+        const { policy, routes } = await drive([
+            'https://va.vercel-scripts.com/v1/speed-insights/script.debug.js',
+            'http://va.vercel-scripts.com/v1/script.debug.js',
+            'https://va.vercel-scripts.com.evil.example/v1/script.debug.js',
+            [VERCEL_DEV_SCRIPT, 'POST'],
+        ]);
+        expectAborted(routes);
+        expect(policy.blocked()).toEqual({ checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 4 });
+        expect(policy.approvedNames()).toEqual([]);
     });
 
     it('denies an unlisted function and allows a listed non-billing one', async () => {
