@@ -201,6 +201,19 @@ describe('AccessGrantNotice when free access has ended', () => {
         expect(dialog()).toBeNull();
     });
 
+    it('shows once on reopening Cleffy even when the dialog was closed without a choice', async () => {
+        const first = render(<AccessGrantNotice {...endedProps} />);
+        expect(await screen.findByRole('dialog')).toBeVisible();
+        await act(async () => undefined);
+        expect(dialog()).toBeVisible();
+        first.unmount();
+
+        render(<AccessGrantNotice {...endedProps} />);
+        await act(async () => undefined);
+        expect(screen.queryAllByRole('dialog')).toHaveLength(0);
+        expect(leftovers.count).toHaveBeenCalledOnce();
+    });
+
     it('opens pricing from Choose a plan and does not show again', async () => {
         const onKeepPlan = vi.fn();
         const first = render(<AccessGrantNotice {...endedProps} onKeepPlan={onKeepPlan} />);

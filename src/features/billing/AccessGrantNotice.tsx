@@ -86,6 +86,18 @@ const readSeen = (key: string) => {
     }
 };
 
+/** Rendered inside the dialog body, so it commits only once the panel is on screen. */
+const MarkSeen = ({ storageKey }: { storageKey: string }) => {
+    useEffect(() => {
+        try {
+            localStorage.setItem(storageKey, '1');
+        } catch {
+            return;
+        }
+    }, [storageKey]);
+    return null;
+};
+
 const afterFreeArchival = ({ activeScores, archivedScores }: EndedGrantCounts, cap: number) => {
     const active = cap >= 0 ? Math.min(activeScores, cap) : activeScores;
     return { active, archived: archivedScores + activeScores - active };
@@ -126,14 +138,7 @@ const EndedGrantDialog = ({ storageKey, userId, plan, firstName, scoreCap, onKee
 
     if (!open) return null;
 
-    const dismiss = () => {
-        setOpen(false);
-        try {
-            localStorage.setItem(storageKey, '1');
-        } catch {
-            return;
-        }
-    };
+    const dismiss = () => setOpen(false);
     const choosePlan = () => {
         dismiss();
         onKeepPlan();
@@ -144,6 +149,7 @@ const EndedGrantDialog = ({ storageKey, userId, plan, firstName, scoreCap, onKee
 
     return (
         <Dialog label={title} onClose={dismiss} withHeader={false} maxWidth={520}>
+            <MarkSeen storageKey={storageKey} />
             <div className="flex flex-col gap-3.5">
                 <h2 className={dialogTitleClassName}>{title}</h2>
                 <p className="text-[15px] leading-normal text-ink-soft">
