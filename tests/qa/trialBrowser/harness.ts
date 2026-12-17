@@ -1,3 +1,6 @@
+import { chromium, type BrowserContext, type Page } from 'playwright';
+import { afterAll, describe, it } from 'vitest';
+
 export type TrialStack = { base: URL; supabaseUrl: URL };
 
 export type BlockedKind = 'checkout' | 'portal' | 'billing' | 'mail' | 'function' | 'external';
@@ -8,6 +11,7 @@ export type NetworkPolicy = {
     decide(url: string, method: string): Decision;
     blocked(): Record<BlockedKind, number>;
     blockedNames(): readonly string[];
+    decideSocket(url: string): Decision;
 };
 
 /** The slice of Playwright's `Route` the guard uses, so a fake transport can stand in offline. */
@@ -16,6 +20,30 @@ export type GuardedRoute = {
     continue(): Promise<void>;
     abort(errorCode?: string): Promise<void>;
 };
+
+export type GuardedWebSocket = {
+    url(): string;
+    connectToServer(): unknown;
+    close(): Promise<void>;
+};
+
+export type TrialContext<P = unknown> = {
+    route(url: string, handler: (route: GuardedRoute) => Promise<void>): Promise<unknown>;
+    routeWebSocket(url: RegExp, handler: (ws: GuardedWebSocket) => Promise<void>): Promise<void>;
+    newPage(): Promise<P>;
+    close(): Promise<void>;
+};
+
+export type TrialContextOptions = { serviceWorkers: 'block'; viewport: { width: number; height: number } };
+
+export type TrialBrowser<P = unknown, C extends TrialContext<P> = TrialContext<P>> = {
+    newContext(options: TrialContextOptions): Promise<C>;
+    close(): Promise<void>;
+};
+
+export type TrialCaseArgs<P, C> = { page: P; context: C; stack: TrialStack; policy: NetworkPolicy };
+
+export type TrialCaseBody<P, C> = (args: TrialCaseArgs<P, C>) => Promise<void>;
 
 type FunctionKind = 'checkout' | 'portal' | 'billing' | 'mail';
 
@@ -128,6 +156,20 @@ export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: 
             }
             return classify(url, method);
         },
+        decideSocket(raw) {
+            let url: URL;
+            try {
+                url = new URL(raw);
+            } catch {
+                return deny('external', 'unparseable-url');
+            }
+            const httpOrigin = url.origin.replace(/^ws/, 'http');
+            if (httpOrigin === opts.stack.base.origin) return { allow: true };
+            if (httpOrigin === opts.stack.supabaseUrl.origin && url.pathname.startsWith('/realtime/v1/')) {
+                return { allow: true };
+            }
+            return deny('external', `${url.origin}${url.pathname}`);
+        },
         blocked: () => ({ ...counts }),
         blockedNames: () => [...names],
     };
@@ -143,4 +185,79 @@ export function guardRoute(policy: NetworkPolicy): (route: GuardedRoute) => Prom
         }
         await route.continue();
     };
+}
+
+export function guardWebSocket(policy: NetworkPolicy): (ws: GuardedWebSocket) => Promise<void> {
+    return async (ws) => {
+        if (policy.decideSocket(ws.url()).allow) {
+            ws.connectToServer();
+            return;
+        }
+        await ws.close();
+    };
+}
+
+const VIEWPORT = { width: 1280, height: 800 };
+
+export type TrialSession<P, C> = {
+    run(body: TrialCaseBody<P, C>): Promise<void>;
+    close(): Promise<void>;
+};
+
+export function createTrialSession<P, C extends TrialContext<P>>(opts: {
+    stack: TrialStack;
+    launch: () => Promise<TrialBrowser<P, C>>;
+    allowFunctions?: readonly string[];
+}): TrialSession<P, C> {
+    let browser: Promise<TrialBrowser<P, C>> | undefined;
+    return {
+        async run(body) {
+            browser ??= opts.launch();
+            const context = await (await browser).newContext({ serviceWorkers: 'block', viewport: VIEWPORT });
+            try {
+                const policy = createNetworkPolicy({ stack: opts.stack, allowFunctions: opts.allowFunctions });
+                await context.route('**/*', guardRoute(policy));
+                await context.routeWebSocket(/.*/, guardWebSocket(policy));
+                const page = await context.newPage();
+                await body({ page, context, stack: opts.stack, policy });
+            } finally {
+                await context.close();
+            }
+        },
+        async close() {
+            if (browser) await (await browser).close();
+        },
+    };
+}
+
+export type TrialSuite<P, C> = { case(name: string, body: TrialCaseBody<P, C>): void };
+
+export type TrialDeps<P, C extends TrialContext<P>> = {
+    env: Record<string, string | undefined>;
+    launch: () => Promise<TrialBrowser<P, C>>;
+};
+
+function launchChromium() {
+    return chromium.launch(process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {});
+}
+
+export function describeTrialBrowser(title: string, define: (trial: TrialSuite<Page, BrowserContext>) => void) {
+    describeTrialSuite(title, define, { env: process.env, launch: launchChromium });
+}
+
+export function describeTrialSuite<P, C extends TrialContext<P>>(
+    title: string,
+    define: (trial: TrialSuite<P, C>) => void,
+    deps: TrialDeps<P, C>,
+) {
+    const stack = resolveTrialStack(deps.env);
+    if (!stack) {
+        describe.skip(title, () => define({ case: (name) => void it(name, () => {}) }));
+        return;
+    }
+    const session = createTrialSession({ stack, launch: deps.launch });
+    describe(title, () => {
+        afterAll(() => session.close());
+        define({ case: (name, body) => void it(name, () => session.run(body), 60_000) });
+    });
 }
