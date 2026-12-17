@@ -21,6 +21,8 @@ import {
     PLAN_SLOTS,
     purchaseConfirmationEmail,
     purchaseTermsFor,
+    REFUND_SUMMARY,
+    refundRequestEmail,
     TAX_INCLUSIVE,
     TRADER,
     TRIAL_CONSENT_WORDING_VERSION,
@@ -34,6 +36,7 @@ import {
     trialRemindOn,
     trialStartedEmail,
     trialTaxPhrase,
+    WITHDRAWAL_SUMMARY,
     withinRefundWindow,
 } from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_OPERATOR, LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
@@ -648,10 +651,42 @@ describe('the cancellation confirmation email', () => {
 
 describe('the refund window', () => {
     const day = 24 * 60 * 60_000;
-    it('is 14 days from the first purchase', () => {
+    it('is 14 days from the first charge', () => {
         expect(withinRefundWindow(0, 14 * day)).toBe(true);
         expect(withinRefundWindow(0, 14 * day + 1)).toBe(false);
         expect(withinRefundWindow(null, 0)).toBe(false);
+    });
+
+    it('uses "first charge" (not "first purchase") in refund copy and the support email', () => {
+        expect(REFUND_SUMMARY).toContain('first charge');
+        expect(REFUND_SUMMARY).not.toContain('first purchase');
+        for (const slot of PLAN_SLOTS) {
+            for (const currency of ['usd', 'eur', 'gbp'] as const) {
+                const submit = checkoutSubmitMessage(purchaseTermsFor(slot, currency));
+                expect(submit).toContain('first charge');
+                expect(submit).not.toContain('first purchase');
+            }
+        }
+        const supportMail = refundRequestEmail({
+            userId: 'user_1',
+            email: 'ada@example.com',
+            subscriptionId: 'sub_1',
+            planName: 'Teacher',
+            mode: 'live',
+            firstChargeAtMs: Date.parse('2026-10-20T12:00:00Z'),
+        });
+        expect(supportMail.text).toContain('First charge: 20 October 2026, 12:00 UTC');
+        expect(supportMail.text).not.toContain('First purchase');
+    });
+
+    it('leaves the EU/UK statutory withdrawal wording unchanged', () => {
+        expect(WITHDRAWAL_SUMMARY).toBe(
+            'If you live in the EU or UK, you also have a legal right to withdraw from this contract within 14 days ' +
+                'of the day you subscribe, without giving any reason. To withdraw, tell us clearly — by email to ' +
+                'support@cleffy.io or using the model withdrawal form in our Refund Policy — before the 14 days ' +
+                'are up. We refund every payment you made for the subscription within 14 days of hearing from you, ' +
+                'using the same payment method.',
+        );
     });
 });
 

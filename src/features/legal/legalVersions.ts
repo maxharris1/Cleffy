@@ -28,16 +28,16 @@ export type LegalDocumentId = (typeof LEGAL_DOCUMENT_IDS)[number];
 const BASE_LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = {
     privacy: '2026-12-03',
     children: '2026-12-03',
-    terms: '2026-12-03',
-    refunds: '2026-10-20',
+    terms: '2026-12-15',
+    refunds: '2026-12-15',
     copyright: '2026-10-20',
 };
 
 const BASE_LEGAL_LAST_UPDATED: Readonly<Record<LegalDocumentId, string>> = {
     privacy: '3 December 2026',
     children: '3 December 2026',
-    terms: '3 December 2026',
-    refunds: '20 October 2026',
+    terms: '15 December 2026',
+    refunds: '15 December 2026',
     copyright: '20 October 2026',
 };
 
