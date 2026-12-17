@@ -56,6 +56,12 @@ const renderLanding = (entry = '/') =>
 const PLAN_TIERS = ['free', 'personal', 'teacher', 'academy'] as const;
 
 describe('LandingPage (cloud)', () => {
+    it('links to the public pricing page from the main navigation', () => {
+        renderLanding();
+        const nav = screen.getByRole('navigation', { name: 'Main' });
+        expect(within(nav).getByRole('link', { name: 'Plans' })).toHaveAttribute('href', '/pricing');
+    });
+
     it('keeps the query on every Start free, and counts the click', () => {
         webEvents.track.mockReset();
         render(

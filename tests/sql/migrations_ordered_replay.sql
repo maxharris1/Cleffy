@@ -308,6 +308,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261226120000_access_grant_expiry.sql
 \ir ../../supabase/migrations/20261226120100_access_grant_end_on_revoke.sql
 \ir ../../supabase/migrations/20261226120200_gift_route_pattern.sql
+\ir ../../supabase/migrations/20261226120300_pricing_route_pattern.sql
 
 reset client_min_messages;
 
