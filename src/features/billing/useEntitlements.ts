@@ -38,6 +38,7 @@ const subscribers = new Map<string, Set<EntitlementsSubscriber>>();
 let nextRequestSeq = 0;
 const latestAppliedSeq = new Map<string, number>();
 const latestConfirmedValue = new Map<string, Entitlements>();
+const resumeRereads = new Set<string>();
 
 const subscribeEntitlements = (userId: string, subscriber: EntitlementsSubscriber): (() => void) => {
     let set = subscribers.get(userId);
@@ -148,6 +149,30 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         }
         publishEntitlements(userId, next, requestSeq);
     }, [userId, viaBootstrap]);
+
+    // A cancel or purchase made in another tab (or from an emailed link) lands
+    // when this one comes back. Hooks mounted together share one reread.
+    useEffect(() => {
+        if (!userId) {
+            return;
+        }
+        const key = `${userId}:${viaBootstrap}`;
+        const reread = () => {
+            if (document.visibilityState !== 'visible' || resumeRereads.has(key)) {
+                return;
+            }
+            resumeRereads.add(key);
+            void refresh()
+                .catch(() => undefined)
+                .finally(() => resumeRereads.delete(key));
+        };
+        window.addEventListener('focus', reread);
+        document.addEventListener('visibilitychange', reread);
+        return () => {
+            window.removeEventListener('focus', reread);
+            document.removeEventListener('visibilitychange', reread);
+        };
+    }, [userId, viaBootstrap, refresh]);
 
     useEffect(() => {
         if (!userId) {

@@ -76,6 +76,7 @@ export const grantDaysLeft = (endsAt: string, nowMs = Date.now()): number =>
     Math.max(0, Math.ceil((Date.parse(endsAt) - nowMs) / 86_400_000));
 
 const TRIAL_ENDING_SOON_DAYS = 3;
+export const TRIAL_ENDING_SOON_MS = TRIAL_ENDING_SOON_DAYS * 86_400_000;
 
 export const trialDaysLeft = (endsAt: string, nowMs = Date.now()): number => {
     const endMs = Date.parse(endsAt);
@@ -109,11 +110,13 @@ export const readTrialBannerDismissed = (userId: string, endsAt: string): boolea
     }
 };
 
-export const writeTrialBannerDismissed = (userId: string, endsAt: string): void => {
+/** False when storage refused the write. */
+export const writeTrialBannerDismissed = (userId: string, endsAt: string): boolean => {
     try {
         localStorage.setItem(trialBannerStorageKey(userId, endsAt), '1');
+        return true;
     } catch {
-        return;
+        return false;
     }
 };
 

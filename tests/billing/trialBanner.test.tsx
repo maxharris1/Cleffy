@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -152,32 +152,132 @@ describe('TrialEndingBanner', () => {
             throw new Error('denied');
         };
         vi.stubGlobal('localStorage', broken);
-        renderBanner(entitlementsFor());
+        renderBanner(entitlementsFor({ user_id: 'teacher-4' }), 'teacher-4');
 
         await user.click(screen.getByRole('button', { name: 'Dismiss' }));
         expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
     });
 
+    it('stays dismissed across remounts when storage refuses the write', async () => {
+        const user = userEvent.setup();
+        const full = memoryStorage();
+        full.setItem = () => {
+            throw new DOMException('quota', 'QuotaExceededError');
+        };
+        vi.stubGlobal('localStorage', full);
+        const entitlements = entitlementsFor({ user_id: 'teacher-5' });
+        const { unmount } = renderBanner(entitlements, 'teacher-5');
+
+        await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+        unmount();
+        const again = renderBanner(entitlements, 'teacher-5');
+        expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+        again.unmount();
+
+        renderBanner(entitlementsFor({ user_id: 'teacher-5', trial_end: endsIn(DAY_MS) }), 'teacher-5');
+        expect(screen.getByText(BANNER)).toBeInTheDocument();
+    });
+
+    it('stays dismissed across remounts when storage is denied outright', async () => {
+        const user = userEvent.setup();
+        const denied = memoryStorage();
+        denied.getItem = () => {
+            throw new Error('denied');
+        };
+        denied.setItem = () => {
+            throw new Error('denied');
+        };
+        vi.stubGlobal('localStorage', denied);
+        const entitlements = entitlementsFor({ user_id: 'teacher-3' });
+        const { unmount } = renderBanner(entitlements, 'teacher-3');
+
+        await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+        unmount();
+        renderBanner(entitlements, 'teacher-3');
+        expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+    });
+
     it.each([
-        ['US', 'price_monthly', '$19 + tax'],
-        ['US', 'price_annual', '$190 + tax'],
-        ['DE', 'price_monthly', '€21 (VAT included)'],
-        ['US', 'price_unknown', 'your plan price'],
-    ])('names the price for %s %s', async (country, priceId, price) => {
-        localStorage.setItem('cleffy.billingCountry', country);
+        ['monthly, US stored', 'US', 'price_monthly'],
+        ['annual, DE stored', 'DE', 'price_annual'],
+        ['annual, nothing stored', null, 'price_annual'],
+    ])('names no currency it cannot know the trial agreed (%s)', async (_label, country, priceId) => {
+        if (country) {
+            localStorage.setItem('cleffy.billingCountry', country);
+        }
+        vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['en-US']);
         vi.mocked(loadTrialPriceId).mockResolvedValue(priceId);
         const end = endsIn(2 * DAY_MS);
         const date = new Date(end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
         renderBanner(entitlementsFor({ trial_end: end }));
+        await act(async () => {
+            await Promise.resolve();
+        });
 
-        expect(
-            await screen.findByText(
-                (_content, el) =>
-                    el?.tagName === 'P' &&
-                    el.textContent ===
-                        `Your Teacher trial ends ${date}. Keep it and you’ll pay ${price} then, or cancel from Account.`,
-            ),
-        ).toBeInTheDocument();
-        expect(loadTrialPriceId).toHaveBeenCalledWith('teacher-1');
+        expect(screen.getByRole('status').querySelector('p')).toHaveTextContent(
+            `Your Teacher trial ends ${date}. Keep it and you’ll pay your plan price then, or cancel from Account.`,
+            { normalizeWhitespace: true },
+        );
+    });
+
+    it.each<[string, Partial<Entitlements>]>([
+        ['a Personal plan whose first charge waits for a grant end', { tier: 'personal' }],
+        [
+            'a Teacher plan whose first charge waits for a grant end',
+            {
+                access_grant: {
+                    tier: 'teacher',
+                    starts_at: endsIn(-20 * DAY_MS),
+                    ends_at: endsIn(2 * DAY_MS),
+                    state: 'active',
+                },
+            },
+        ],
+        [
+            'a Personal grant kept on Teacher',
+            {
+                access_grant: {
+                    tier: 'personal',
+                    starts_at: endsIn(-20 * DAY_MS),
+                    ends_at: endsIn(2 * DAY_MS),
+                    state: 'active',
+                },
+            },
+        ],
+    ])('hides for %s', (_label, overrides) => {
+        renderBanner(entitlementsFor(overrides));
+        expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+    });
+
+    it('still shows for a Teacher trial with no grant behind it', () => {
+        renderBanner(entitlementsFor({ access_grant: null }));
+        expect(screen.getByText(BANNER)).toBeInTheDocument();
+    });
+
+    describe('as time passes without a rerender', () => {
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            vi.setSystemTime(NOW);
+        });
+
+        it('hides once the trial end passes', () => {
+            renderBanner(entitlementsFor({ trial_end: endsIn(60_000) }));
+            expect(screen.getByText(BANNER)).toBeInTheDocument();
+
+            act(() => vi.advanceTimersByTime(59_000));
+            expect(screen.getByText(BANNER)).toBeInTheDocument();
+            act(() => vi.advanceTimersByTime(2_000));
+            expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+        });
+
+        it('shows once the last three days begin', () => {
+            renderBanner(entitlementsFor({ trial_end: endsIn(3 * DAY_MS + 60_000) }));
+            expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+
+            act(() => vi.advanceTimersByTime(59_000));
+            expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+            act(() => vi.advanceTimersByTime(2_000));
+            expect(screen.getByText(BANNER)).toBeInTheDocument();
+        });
     });
 });
