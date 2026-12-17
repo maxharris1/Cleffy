@@ -4,7 +4,8 @@
 begin;
 create temp table t_results (name text, ok boolean, detail text);
 create temp table t_add (original_id uuid, copy_id uuid, storage_path text);
-grant all on t_results, t_add to anon, authenticated, service_role;
+create temp table t_kv (k text primary key, v text);
+grant all on t_results, t_add, t_kv to anon, authenticated, service_role;
 create function pg_temp.u(n int) returns uuid language sql immutable as $f$ select ('5ad0a000-11b0-4000-8000-' || lpad(n::text, 12, '0'))::uuid $f$;
 create function pg_temp.chk(p_name text, p_sql text) returns void language plpgsql as $f$
 declare v boolean;
@@ -22,6 +23,22 @@ execute p_sql;
 return false;
 exception when sqlstate '42501' then return sqlerrm = p_message;
 end $f$;
+-- sqlstate, message and detail of a refused statement; null when it ran.
+create function pg_temp.error_of(p_sql text) returns jsonb language plpgsql as $f$
+declare v_state text; v_message text; v_detail text;
+begin
+execute p_sql;
+return null;
+exception when others then
+get stacked diagnostics v_state = returned_sqlstate, v_message = message_text, v_detail = pg_exception_detail;
+return jsonb_build_object('state', v_state, 'message', v_message, 'detail', v_detail);
+end $f$;
+-- The Storage API's write of a PDF, as an upsert (upload with upsert: true) or a plain insert.
+create function pg_temp.put(p_name text, p_size bigint, p_owner int, p_upsert boolean) returns text language sql immutable as $f$
+select format('insert into storage.objects (bucket_id, name, owner, metadata) values (%L, %L, %L, %L)',
+              'scores', p_name, pg_temp.u(p_owner), json_build_object('size', p_size)::text)
+    || case when p_upsert then ' on conflict (bucket_id, name collate "C") where archived_at is null do update set metadata = excluded.metadata' else '' end
+$f$;
 create function pg_temp.as_user(n int) returns void language plpgsql as $f$
 begin
 perform set_config('request.jwt.claims', json_build_object('sub', pg_temp.u(n), 'role', 'authenticated')::text, true);
@@ -46,6 +63,8 @@ grant execute on all functions in schema pg_temp to anon, authenticated, service
 
 \ir ../../supabase/migrations/20261230120000_student_add_score.sql
 \ir ../../supabase/migrations/20261230120000_student_add_score.sql
+\ir ../../supabase/migrations/20261230120100_student_added_score_cap_and_upload.sql
+\ir ../../supabase/migrations/20261230120100_student_added_score_cap_and_upload.sql
 
 -- 1 teacher, 2 student, 3 signed-in user with no roster row, 4 roster row but
 -- no user_type student, 5 student whose roster row is archived, 6 student
@@ -156,6 +175,116 @@ select pg_temp.chk('18 the refused calls left no document behind and only the tw
        and not exists (select 1 from public.documents where title = 'After code reset')
        and (select array_agg(added_by_student::text order by added_by_student) from public.documents where added_by_student is not null)
            = array[pg_temp.u(2)::text, pg_temp.u(6)::text]$q$);
+
+-- 7 student on teacher 1 (paid, no score cap), 8 a free teacher whose plan is
+-- full, 9 student on teacher 8. Document 30 is teacher 1's own score, no object.
+insert into auth.users (id, email) values (pg_temp.u(8), 'add-score-8@teachers.test');
+insert into auth.users (id, aud, role, email, raw_app_meta_data) values
+(pg_temp.u(7), 'authenticated', 'authenticated', 'add-score-7@students.cleffy.app', '{"user_type":"student"}'),
+(pg_temp.u(9), 'authenticated', 'authenticated', 'add-score-9@students.cleffy.app', '{"user_type":"student"}');
+insert into public.managed_students (id, teacher_id, student_user_id, display_name, login_code_hash, auth_method, username, claimed_at, archived_at) values
+(pg_temp.u(107), pg_temp.u(1), pg_temp.u(7), 'Student 7', null, 'code', 'add_score_student_7', now(), null),
+(pg_temp.u(109), pg_temp.u(8), pg_temp.u(9), 'Student 9', null, 'code', 'add_score_student_9', now(), null);
+insert into public.documents (id, owner_id, title, storage_path)
+select pg_temp.u(n), pg_temp.u(8), 'Teacher 8 score ' || n, pg_temp.u(n)::text || '/original.pdf' from generate_series(81, 83) n;
+insert into public.documents (id, owner_id, title, storage_path) values
+(pg_temp.u(30), pg_temp.u(1), 'Teacher 1 score', pg_temp.u(30)::text || '/original.pdf');
+insert into t_kv select 'p6', storage_path from public.documents where added_by_student = pg_temp.u(6) and copy_kind is null;
+insert into t_kv values ('bytes_1_before', public.storage_owner_bytes(pg_temp.u(1))::text);
+
+select pg_temp.as_user(9);
+select pg_temp.chk('21 a student whose teacher''s plan is full is refused with the score cap''s limit_reached', $q$
+    select e ->> 'state' = 'P0001' and e ->> 'message' = 'limit_reached'
+       and (e ->> 'detail')::jsonb @> '{"code":"limit_reached","metric":"cloud_scores","limit":3}'
+    from (select pg_temp.error_of($s$select public.student_add_score('Over the plan')$s$) e) x$q$);
+
+select pg_temp.as_server();
+select pg_temp.chk('22 the refused add left teacher 8 with their 3 scores and nothing added by student 9', $q$
+    select (select count(*) from public.documents where owner_id = pg_temp.u(8)) = 3
+       and not exists (select 1 from public.documents where added_by_student = pg_temp.u(9))$q$);
+
+select pg_temp.as_user(7);
+select pg_temp.chk('23 a student adds 20 scores', $q$
+    select count(*) = 20 from generate_series(1, 20) g, lateral public.student_add_score('Added ' || g)$q$);
+
+select pg_temp.as_server();
+insert into t_kv select 'p7', min(storage_path) from public.documents where added_by_student = pg_temp.u(7) and copy_kind is null;
+select pg_temp.chk('24 the student has 20 active added originals and 20 edit copies', $q$
+    select (select count(*) from public.documents where added_by_student = pg_temp.u(7) and copy_kind is null and archived_at is null) = 20
+       and (select count(*) from public.assignments s join public.documents d on d.id = s.document_id
+            where s.student_user_id = pg_temp.u(7) and d.copy_kind = 'student' and s.access = 'edit') = 20$q$);
+
+select pg_temp.as_user(7);
+select pg_temp.chk('25 the 21st add is refused with student_add_limit_reached, limit 20', $q$
+    select e ->> 'state' = 'P0001' and e ->> 'message' = 'student_add_limit_reached'
+       and (e ->> 'detail')::jsonb = '{"code":"student_add_limit_reached","limit":20}'
+    from (select pg_temp.error_of($s$select public.student_add_score('Twenty-first')$s$) e) x$q$);
+
+select pg_temp.as_server();
+select pg_temp.chk('26 copies never count: 20 copies beside 20 originals, and the refused add left no original or copy', $q$
+    select (select count(*) from public.documents where added_by_student = pg_temp.u(7) and copy_kind is null) = 20
+       and (select count(*) from public.documents d join public.assignments s on s.document_id = d.id
+            where s.student_user_id = pg_temp.u(7) and d.copy_kind = 'student') = 20
+       and not exists (select 1 from public.documents where title = 'Twenty-first')$q$);
+update public.documents set archived_at = now()
+where id = (select id from public.documents where added_by_student = pg_temp.u(7) and copy_kind is null
+            and storage_path <> (select v from t_kv where k = 'p7') order by id limit 1);
+
+select pg_temp.as_user(7);
+select pg_temp.chk('27 archiving one of the 20 frees a slot: the next add succeeds', $q$
+    select count(*) = 1 from public.student_add_score('After archive')$q$);
+select pg_temp.chk('28 the add after that is refused again with student_add_limit_reached', $q$
+    select pg_temp.error_of($s$select public.student_add_score('Over again')$s$) ->> 'message' = 'student_add_limit_reached'$q$);
+
+select pg_temp.as_user(2);
+select pg_temp.chk('29 the cap is per student: another student of the same teacher still adds', $q$
+    select count(*) = 1 from public.student_add_score('Second score')$q$);
+
+select pg_temp.as_server();
+select pg_temp.chk('30 the cap trigger function is not executable by anon or authenticated', $q$
+    select not has_function_privilege('anon', 'public.documents_enforce_student_add_cap()', 'execute')
+       and not has_function_privilege('authenticated', 'public.documents_enforce_student_add_cap()', 'execute')$q$);
+
+select pg_temp.as_user(2);
+select pg_temp.chk('31 the student uploads the PDF of a score they added, as the client''s upsert', $q$
+    with ins as (
+        insert into storage.objects (bucket_id, name, owner, metadata)
+        select 'scores', storage_path, pg_temp.u(2), '{"size":1234}'::jsonb from t_add
+        on conflict (bucket_id, name collate "C") where archived_at is null do update set metadata = excluded.metadata
+        returning 1)
+    select count(*) = 1 from ins$q$);
+select pg_temp.chk('32 a second upload is refused (42501), as a plain insert and as an upsert', $q$
+    select pg_temp.refused_with(pg_temp.put((select storage_path from t_add), 99, 2, false), '42501')
+       and pg_temp.refused_with(pg_temp.put((select storage_path from t_add), 99, 2, true), '42501')$q$);
+select pg_temp.chk('33 an upload is refused (42501) to the teacher''s score, another student''s added score, another file name and the copy''s folder', $q$
+    select pg_temp.refused_with(pg_temp.put(pg_temp.u(30)::text || '/original.pdf', 99, 2, true), '42501')
+       and pg_temp.refused_with(pg_temp.put((select v from t_kv where k = 'p7'), 99, 2, true), '42501')
+       and pg_temp.refused_with(pg_temp.put((select original_id::text || '/pre-import-original.pdf' from t_add), 99, 2, true), '42501')
+       and pg_temp.refused_with(pg_temp.put((select copy_id::text || '/original.pdf' from t_add), 99, 2, true), '42501')$q$);
+select pg_temp.chk('34 the student''s update and delete of the uploaded object change no row', $q$
+    with upd as (
+        update storage.objects set metadata = '{"size":1}'::jsonb
+        where bucket_id = 'scores' and name = (select storage_path from t_add) returning 1),
+    del as (
+        delete from storage.objects
+        where bucket_id = 'scores' and name = (select storage_path from t_add) returning 1)
+    select (select count(*) from upd) = 0 and (select count(*) from del) = 0$q$);
+
+select pg_temp.as_user_at(6, floor(extract(epoch from now()))::bigint - 3600);
+select pg_temp.chk('35 a student whose token predates the end of their sessions cannot upload to their added score (42501)', $q$
+    select pg_temp.refused_with(pg_temp.put((select v from t_kv where k = 'p6'), 99, 6, true), '42501')$q$);
+
+select pg_temp.as_server();
+select pg_temp.chk('36 one object, still 1234 bytes, billed to the teacher and not the student', $q$
+    select (select count(*) from storage.objects where bucket_id = 'scores'
+            and name in ((select storage_path from t_add), (select v from t_kv where k = 'p7'), (select v from t_kv where k = 'p6'), pg_temp.u(30)::text || '/original.pdf')) = 1
+       and (select metadata ->> 'size' from storage.objects where bucket_id = 'scores' and name = (select storage_path from t_add)) = '1234'
+       and public.storage_owner_bytes(pg_temp.u(1)) = (select v::bigint from t_kv where k = 'bytes_1_before') + 1234
+       and public.storage_owner_bytes(pg_temp.u(2)) = 0$q$);
+select pg_temp.chk('37 anon has no execute on the upload check; authenticated and service_role do', $q$
+    select not has_function_privilege('anon', 'public.student_can_upload_added_score(text)', 'execute')
+       and has_function_privilege('authenticated', 'public.student_can_upload_added_score(text)', 'execute')
+       and has_function_privilege('service_role', 'public.student_can_upload_added_score(text)', 'execute')$q$);
 
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
