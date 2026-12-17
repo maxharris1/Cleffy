@@ -254,10 +254,7 @@ describe('TrialEndingBanner', () => {
         // The RPC before 20261228120200 set trial_end = current_period_end for
         // every `trialing` row, grant-deferred first charges included, and such
         // payloads live on in the localStorage and Dexie entitlement caches.
-        [
-            'a cached payload from before trial_recorded existed, even with trial_end set',
-            { trial_recorded: undefined },
-        ],
+        ['a cached payload from before trial_recorded existed, even with trial_end set', { trial_recorded: undefined }],
         ['a trial_end the server does not mark as a recorded trial', { trial_recorded: false }],
     ])('hides for %s', (_label, overrides) => {
         renderBanner(entitlementsFor(overrides));
