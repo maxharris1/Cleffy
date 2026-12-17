@@ -324,9 +324,22 @@ export function createTrialSession<P, C extends TrialContext<P>>(opts: {
 
 export type TrialSuite<P, C> = { case(name: string, body: TrialCaseBody<P, C>): void };
 
+export type TrialRegistrar = {
+    suite(title: string, skip: boolean, body: () => void): void;
+    test(name: string, fn: (file: string) => Promise<void>, timeout: number): void;
+    afterAll(fn: () => Promise<void>): void;
+};
+
+const VITEST_REGISTRAR: TrialRegistrar = {
+    suite: (title, skip, body) => describe.skipIf(skip)(title, body),
+    test: (name, fn, timeout) => void it(name, ({ task }) => fn(task.file.name), timeout),
+    afterAll: (fn) => afterAll(fn),
+};
+
 export type TrialDeps<P, C extends TrialContext<P>> = {
     env: Record<string, string | undefined>;
     launch: () => Promise<TrialBrowser<P, C>>;
+    register?: TrialRegistrar;
 };
 
 export const LOCAL_PASSWORD = 'cleffy-local-test';
@@ -365,15 +378,16 @@ export function describeTrialSuite<P, C extends TrialContext<P>>(
     const stack = resolveTrialStack(deps.env);
     const session =
         stack && createTrialSession({ stack, launch: deps.launch, evidenceDir: deps.env.CLEFFY_E2E_EVIDENCE_DIR });
-    describe.skipIf(!session)(title, () => {
-        afterAll(() => session?.close());
+    const register = deps.register ?? VITEST_REGISTRAR;
+    register.suite(title, !session, () => {
+        register.afterAll(async () => session?.close());
         define({
             case: (name, body) =>
-                void it(
+                register.test(
                     name,
-                    ({ task }) => {
+                    (file) => {
                         if (!session) throw new Error(`${title}: no trial stack`);
-                        return session.run({ file: task.file.name, name }, body);
+                        return session.run({ file, name }, body);
                     },
                     60_000,
                 ),

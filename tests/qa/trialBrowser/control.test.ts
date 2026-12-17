@@ -640,24 +640,44 @@ describeTrialSuite(
     },
 );
 
-const unset = fakeBrowser();
+describe('describeTrialSuite without CLEFFY_E2E_BASE', () => {
+    it('registers its suite as skipped and never launches a browser', async () => {
+        const unset = fakeBrowser();
+        const suites: { title: string; skip: boolean; tests: string[] }[] = [];
+        const hooks: (() => Promise<void>)[] = [];
+        describeTrialSuite(
+            'unset base',
+            (trial) => {
+                trial.case('skips its cases when CLEFFY_E2E_BASE is unset', async () => {
+                    throw new Error('skipped case ran');
+                });
+            },
+            {
+                env: { CLEFFY_LOCAL_SUPABASE_URL: API },
+                launch: unset.launch,
+                register: {
+                    suite: (title, skip, body) => {
+                        suites.push({ title, skip, tests: [] });
+                        body();
+                    },
+                    test: (name) => void suites.at(-1)?.tests.push(name),
+                    afterAll: (fn) => void hooks.push(fn),
+                },
+            },
+        );
+        for (const hook of hooks) await hook();
 
-describeTrialSuite(
-    'describeTrialSuite without CLEFFY_E2E_BASE',
-    (trial) => {
-        trial.case('skips its cases when CLEFFY_E2E_BASE is unset', async () => {
-            ranCases.push('unset');
-            throw new Error('skipped case ran');
-        });
-    },
-    { env: { CLEFFY_LOCAL_SUPABASE_URL: API }, launch: unset.launch },
-);
+        expect(suites).toEqual([
+            { title: 'unset base', skip: true, tests: ['skips its cases when CLEFFY_E2E_BASE is unset'] },
+        ]);
+        expect(unset.log).toEqual([]);
+    });
+});
 
 afterAll(() => {
     expect(ranCases).toEqual([`wired page#1 ${BASE}`]);
     expect(wired.launches()).toBe(1);
     expect(wired.log.at(-1)).toBe('browser.close');
-    expect(unset.log).toEqual([]);
     const evidence = JSON.parse(
         readFileSync(evidencePath(wiredEvidence, CASE.file, 'runs a case through vitest hooks'), 'utf8'),
     ) as TrialEvidence;
