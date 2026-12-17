@@ -168,8 +168,6 @@ export interface PurchaseMail extends PurchaseNotice {
     refundsVersion: string | null;
     /** The consent's amount_minor: the regular price each renewal charges. */
     recurringAmountMinor: number | null;
-    /** Absent on rows queued before grant-end checkout existed; read as null. */
-    firstChargeOn: string | null;
 }
 
 export interface TrialStartedMail extends PurchaseMail {

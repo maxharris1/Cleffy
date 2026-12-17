@@ -13,6 +13,8 @@ import { utilityStyleAt } from '@/test/tailwindStyle';
 
 import {
     autoRenewalConsentText,
+    grantConsentText,
+    localIsoDate,
     purchaseTermsFor,
     trialConsentText,
     type PlanSlot,
@@ -838,5 +840,69 @@ describe('PricingDialog terms', () => {
         expect(terms).toHaveAttribute('href', '/terms');
         expect(terms).toHaveAttribute('target', '_blank');
         expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
+    });
+});
+
+describe('PricingDialog for a free-access grant holder', () => {
+    const DAY = 86_400_000;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        configurePrices();
+        vi.stubEnv('VITE_STRIPE_FOUNDING_OFFER', 'false');
+        window.localStorage.clear();
+    });
+
+    afterEach(() => {
+        cleanup();
+        vi.unstubAllEnvs();
+    });
+
+    it('opens the Keep review from the banner and sends firstChargeOn for the grant end', async () => {
+        const user = userEvent.setup();
+        createCheckoutSession.mockResolvedValue('https://checkout.stripe.com/session');
+        const endsAtMs = Date.now() + 10 * DAY;
+        const chargeOn = localIsoDate(endsAtMs);
+        await renderPricing(
+            <PricingDialog
+                currentTier="teacher"
+                grantEndsAt={new Date(endsAtMs).toISOString()}
+                openKeep="teacher"
+                onClose={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByRole('heading', { name: 'Keep Teacher' })).toBeInTheDocument();
+        expect(screen.queryByText(/card number/i)).not.toBeInTheDocument();
+        await agreeAndContinue(user);
+
+        expect(createCheckoutSession).toHaveBeenCalledWith('price_teacher_monthly', {
+            accepted: true,
+            country: 'US',
+            text: grantConsentText(purchaseTermsFor('teacherMonthly', 'usd'), chargeOn),
+            firstChargeOn: chargeOn,
+        });
+    });
+
+    it('sells a plain paid checkout when the grant ends within 48 hours', async () => {
+        const user = userEvent.setup();
+        createCheckoutSession.mockResolvedValue('https://checkout.stripe.com/session');
+        await renderPricing(
+            <PricingDialog
+                currentTier="teacher"
+                grantEndsAt={new Date(Date.now() + DAY).toISOString()}
+                openKeep="teacher"
+                onClose={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByRole('heading', { name: 'Review your Teacher subscription' })).toBeInTheDocument();
+        await agreeAndContinue(user);
+
+        expect(createCheckoutSession).toHaveBeenCalledWith('price_teacher_monthly', {
+            accepted: true,
+            country: 'US',
+            text: autoRenewalConsentText(purchaseTermsFor('teacherMonthly', 'usd')),
+        });
     });
 });

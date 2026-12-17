@@ -19,7 +19,7 @@ import {
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { AgreementNote } from '@/features/legal/AgreementNote';
 import { scrollBehavior } from '@/lib/motion';
-import type { EffectiveTier } from '@/types/database';
+import type { BillingTier, EffectiveTier } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { CloseButton } from '@/ui/CloseButton';
@@ -29,7 +29,9 @@ import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 
 import {
     currencyForCountry,
+    GRANT_TRIAL_END_MIN_MS,
     isTrialSlot,
+    localIsoDate,
     purchaseTermsFor,
     TRIAL_DAYS,
     trialEndsOnFor,
@@ -67,6 +69,14 @@ export interface PricingDialogProps {
      */
     trialEligible?: boolean | null;
     focusTeacherTrial?: boolean;
+    /**
+     * The end of a free-access grant (planPeriodOf's `grant`). While it is at
+     * least 48 hours away, every review keeps the plan with the first charge on
+     * that day instead of charging today.
+     */
+    grantEndsAt?: string | null;
+    /** Opens straight into the Keep review for this tier, monthly. */
+    openKeep?: BillingTier;
 }
 
 /**
@@ -82,18 +92,30 @@ export const PricingDialog = ({
     subscription = null,
     trialEligible = false,
     focusTeacherTrial = false,
+    grantEndsAt = null,
+    openKeep,
 }: PricingDialogProps) => {
     const [interval, setInterval] = useState<BillingInterval>('annual');
     const [busyPrice, setBusyPrice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [country, setCountry] = useBillingCountry();
     const currency = currencyForCountry(country);
+    const [openedAt] = useState(() => Date.now());
+    const grantEndMs = grantEndsAt ? Date.parse(grantEndsAt) : Number.NaN;
+    const keepChargeOn = grantEndMs - openedAt >= GRANT_TRIAL_END_MIN_MS ? localIsoDate(grantEndMs) : null;
+    const [keepInterval, setKeepInterval] = useState<BillingInterval | null>(openKeep ? 'monthly' : null);
+    const keepPrice = openKeep && keepInterval ? priceFor(openKeep, keepInterval, currency) : null;
+    const [chosen, setChosen] = useState<{ slot: PlanSlot; priceId: string; trialEndsOn: string | null } | null>(null);
     /** The plan being reviewed before Checkout; null while the cards are shown. */
-    const [review, setReview] = useState<{ slot: PlanSlot; priceId: string; trialEndsOn: string | null } | null>(null);
+    const review =
+        chosen ??
+        (keepPrice?.slot && keepPrice.priceId
+            ? { slot: keepPrice.slot, priceId: keepPrice.priceId, trialEndsOn: null }
+            : null);
     const [trialRefused, setTrialRefused] = useState(false);
     /** The trial end the in-flight request was sent with, so the screen cannot change under it. */
     const [sentTrialEndsOn, setSentTrialEndsOn] = useState<string | null | undefined>(undefined);
-    const canOfferTrial = !trialRefused && !subscription;
+    const canOfferTrial = !trialRefused && !subscription && keepChargeOn === null;
     const offeredTrialEndsOn = canOfferTrial ? (review?.trialEndsOn ?? null) : null;
     const reviewTrialEndsOn =
         sentTrialEndsOn !== undefined ? sentTrialEndsOn : trialEligible ? offeredTrialEndsOn : null;
@@ -108,7 +130,7 @@ export const PricingDialog = ({
             return;
         }
         setError(null);
-        setReview({ slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null });
+        setChosen({ slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null });
     };
 
     const startCheckout = async (priceId: string, consentText: string) => {
@@ -120,7 +142,11 @@ export const PricingDialog = ({
             redirectTo(
                 await createCheckoutSession(
                     priceId,
-                    reviewTrialEndsOn ? { ...consent, trial: true, trialEndsOn: reviewTrialEndsOn } : consent,
+                    keepChargeOn
+                        ? { ...consent, firstChargeOn: keepChargeOn }
+                        : reviewTrialEndsOn
+                          ? { ...consent, trial: true, trialEndsOn: reviewTrialEndsOn }
+                          : consent,
                 ),
             );
         } catch (err) {
@@ -164,6 +190,17 @@ export const PricingDialog = ({
                 <CheckoutReview
                     slot={review.slot}
                     trialEndsOn={reviewTrialEndsOn}
+                    keep={
+                        keepChargeOn
+                            ? {
+                                  chargeOn: keepChargeOn,
+                                  onIntervalChange:
+                                      chosen === null && keepInterval
+                                          ? (next) => setKeepInterval(next === 'month' ? 'monthly' : 'annual')
+                                          : undefined,
+                              }
+                            : null
+                    }
                     country={country}
                     onCountryChange={setCountry}
                     busy={busyPrice !== null}
@@ -171,7 +208,8 @@ export const PricingDialog = ({
                     error={error}
                     onBack={() => {
                         setError(null);
-                        setReview(null);
+                        setChosen(null);
+                        setKeepInterval(null);
                     }}
                     onConfirm={(consentText) => void startCheckout(review.priceId, consentText)}
                 />

@@ -34,7 +34,7 @@ import {
     parseLooseLimitError,
     type LimitReachedError,
 } from '@/features/billing/limitErrors';
-import { ownSubscriptionOf } from '@/features/billing/planStatus';
+import { ownSubscriptionOf, planPeriodOf } from '@/features/billing/planStatus';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { buttonClassName, menuLinkChipClassName } from '@/ui/classNames';
 import { ChevronDownIcon, LibraryIcon, SearchIcon, StudentsIcon, UploadIcon } from '@/ui/icons';
@@ -201,7 +201,7 @@ const LibraryFrame = ({
     const [importOffer, setImportOffer] = useState<DocumentRow | null>(null);
     const [uploadLimit, setUploadLimit] = useState<LimitReachedError | null>(null);
     const [capReached, setCapReached] = useState(false);
-    const [pricingTarget, setPricingTarget] = useState<'plans' | 'teacherTrial' | null>(null);
+    const [pricingTarget, setPricingTarget] = useState<'plans' | 'teacherTrial' | 'keep' | null>(null);
     const { pathname } = useLocation();
     const libraryMatch = useMatch('/library');
     const entitlementsState = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
@@ -226,6 +226,7 @@ const LibraryFrame = ({
         return () => observer.disconnect();
     }, []);
     const tier = entitlements?.tier ?? 'free';
+    const grantPeriod = planPeriodOf(entitlements);
     // Hidden until the plan is known rather than shown and withdrawn: entitlements
     // come back from the Dexie cache on any repeat visit, so the wait is a frame,
     // and offering a roster only to retract it is the worse of the two flickers.
@@ -672,7 +673,7 @@ const LibraryFrame = ({
                 userId={userId}
                 entitlements={entitlements}
                 loading={entitlementsState.loading}
-                onKeepPlan={() => setPricingTarget('plans')}
+                onKeepPlan={() => setPricingTarget('keep')}
                 teacherName={teacherName}
             />
 
@@ -703,6 +704,8 @@ const LibraryFrame = ({
                         subscription={ownSubscriptionOf(entitlements)}
                         trialEligible={trialEligible}
                         focusTeacherTrial={pricingTarget === 'teacherTrial'}
+                        grantEndsAt={grantPeriod?.kind === 'grant' ? grantPeriod.endsAt : null}
+                        openKeep={pricingTarget === 'keep' && tier !== 'student' ? tier : undefined}
                         onClose={() => setPricingTarget(null)}
                     />
                 </Suspense>

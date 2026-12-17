@@ -727,6 +727,7 @@ export const AccountPage = () => {
                         currentTier={tier}
                         subscription={subscription}
                         trialEligible={trialEligibilityOf({ entitlements, loading })}
+                        grantEndsAt={period?.kind === 'grant' ? period.endsAt : null}
                         onClose={() => setPricingOpen(false)}
                     />
                 ) : null}

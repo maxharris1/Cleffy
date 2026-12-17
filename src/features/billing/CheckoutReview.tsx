@@ -5,11 +5,16 @@ import { Button } from '@/ui/Button';
 import { linkClassName } from '@/ui/classNames';
 import { dialogTitleClassName } from '@/ui/dialogTitle';
 import { ErrorText } from '@/ui/ErrorText';
+import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 
 import {
     autoRenewalConsentText,
     BILLING_PATHS,
     currencyForCountry,
+    formatChargeDate,
+    formatMoney,
+    formatTrialDate,
+    grantConsentText,
     preCheckoutFacts,
     purchaseTermsFor,
     TRADER,
@@ -18,13 +23,27 @@ import {
     trialPreCheckoutFacts,
     WITHDRAWAL_SUMMARY,
     type PlanSlot,
+    type RenewalInterval,
 } from '../../../supabase/functions/_shared/billingTerms';
+
+const KEEP_INTERVALS = [
+    { value: 'month', label: 'Monthly' },
+    { value: 'year', label: 'Yearly' },
+] as const satisfies readonly SegmentedOption<RenewalInterval>[];
+
+/** A free-access holder keeping their plan: nothing today, the first charge on `chargeOn` (YYYY-MM-DD). */
+export interface KeepPlan {
+    chargeOn: string;
+    /** Offers the Monthly / Yearly choice when set. */
+    onIntervalChange?: (interval: RenewalInterval) => void;
+}
 
 export interface CheckoutReviewProps {
     slot: PlanSlot;
     country: string;
     onCountryChange: (country: string) => void;
     trialEndsOn?: string | null;
+    keep?: KeepPlan | null;
     /** Called with the exact sentence the buyer ticked. */
     onConfirm: (consentText: string) => void;
     onBack: () => void;
@@ -48,6 +67,7 @@ export const CheckoutReview = ({
     country,
     onCountryChange,
     trialEndsOn = null,
+    keep = null,
     onConfirm,
     onBack,
     busy,
@@ -57,8 +77,12 @@ export const CheckoutReview = ({
     const [agreedText, setAgreedText] = useState<string | null>(null);
     const consentId = useId();
     const terms = purchaseTermsFor(slot, currencyForCountry(country));
-    const trialEnd = trialEndsOn || null;
-    const consentText = trialEnd ? trialConsentText(terms, trialEnd) : autoRenewalConsentText(terms);
+    const trialEnd = keep ? null : trialEndsOn || null;
+    const consentText = keep
+        ? grantConsentText(terms, keep.chargeOn)
+        : trialEnd
+          ? trialConsentText(terms, trialEnd)
+          : autoRenewalConsentText(terms);
     const facts = trialEnd ? trialPreCheckoutFacts(terms, trialEnd) : preCheckoutFacts(terms);
     const agreed = agreedText === consentText;
     // No wrap: a link split across two lines cannot carry linkClassName's enlarged hit area.
@@ -67,8 +91,25 @@ export const CheckoutReview = ({
     return (
         <section aria-labelledby={`${consentId}-title`} className="w-full">
             <h3 id={`${consentId}-title`} className={dialogTitleClassName}>
-                {trialEnd ? `Start your ${terms.planName} trial` : `Review your ${terms.planName} subscription`}
+                {keep
+                    ? `Keep ${terms.planName}`
+                    : trialEnd
+                      ? `Start your ${terms.planName} trial`
+                      : `Review your ${terms.planName} subscription`}
             </h3>
+
+            {keep?.onIntervalChange ? (
+                <Segmented
+                    className="mt-3"
+                    label="Billing"
+                    value={terms.interval}
+                    options={KEEP_INTERVALS}
+                    onChange={(next) => {
+                        keep.onIntervalChange?.(next);
+                        setAgreedText(null);
+                    }}
+                />
+            ) : null}
 
             <CountryPicker
                 className="mt-3"
@@ -81,11 +122,33 @@ export const CheckoutReview = ({
                 }}
             />
 
-            <ul className="mt-4 flex list-disc flex-col gap-1.5 pl-5 text-sm text-ink-soft">
-                {facts.map((fact) => (
-                    <li key={fact}>{fact}</li>
-                ))}
-            </ul>
+            {keep ? (
+                <>
+                    <dl className="mt-4 flex flex-col gap-1.5 rounded-xl bg-paper px-4 py-3.5 text-sm text-ink">
+                        <div className="flex justify-between gap-3">
+                            <dt>Today</dt>
+                            <dd className="font-semibold">{formatMoney(0, terms.currency)}</dd>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                            <dt>
+                                {formatChargeDate(keep.chargeOn)}, then{' '}
+                                {terms.interval === 'month' ? 'monthly' : 'yearly'}
+                            </dt>
+                            <dd className="font-semibold">{terms.price}</dd>
+                        </div>
+                    </dl>
+                    <p className="mt-3 text-[13px] leading-relaxed text-ink-soft">
+                        Your free time runs to the end. No extra 14-day trial, since you&apos;ve had the free months.
+                        Cancel any time before {formatTrialDate(keep.chargeOn)} and nothing is charged.
+                    </p>
+                </>
+            ) : (
+                <ul className="mt-4 flex list-disc flex-col gap-1.5 pl-5 text-sm text-ink-soft">
+                    {facts.map((fact) => (
+                        <li key={fact}>{fact}</li>
+                    ))}
+                </ul>
+            )}
 
             <p className="mt-3 text-xs leading-relaxed text-ink-muted">{WITHDRAWAL_SUMMARY}</p>
 
@@ -136,7 +199,7 @@ export const CheckoutReview = ({
                 </Button>
             </div>
             <p className="mt-2 text-xs text-ink-muted">
-                {trialEnd
+                {trialEnd || keep
                     ? 'Stripe collects your card on the next page. Nothing is charged today.'
                     : 'Payment is taken by Stripe on the next page, which shows the total including any tax before you pay.'}
             </p>

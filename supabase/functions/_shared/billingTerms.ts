@@ -88,6 +88,9 @@ export const CONSENT_WORDING_VERSION = 'auto-renewal-v1';
 /** Bumped whenever trialConsentText changes shape, independent of paid CONSENT_WORDING_VERSION. */
 export const TRIAL_CONSENT_WORDING_VERSION = 'auto-renewal-trial-v1';
 
+/** Bumped whenever grantConsentText changes shape. */
+export const GRANT_CONSENT_WORDING_VERSION = 'auto-renewal-grant-v1';
+
 export const TRIAL_DAYS = 14;
 
 export const TRIAL_SLOTS: readonly PlanSlot[] = ['teacherMonthly', 'teacherAnnual'];
@@ -365,19 +368,26 @@ const formatIsoDateUtc = (epochMs: number): string => {
     return `${year}-${month}-${day}`;
 };
 
-/** UTC calendar dates spanning UTC-12..UTC+14 at `nowMs + TRIAL_DAYS`, covering every civil timezone. */
-export const acceptedTrialEndDates = (nowMs: number): string[] => {
-    const target = nowMs + TRIAL_DAYS * DAY_MS;
-    return [...new Set([target - 12 * HOUR_MS, target, target + 14 * HOUR_MS].map(formatIsoDateUtc))];
-};
+/** UTC calendar dates spanning UTC-12..UTC+14 at `targetMs`, covering every civil timezone. */
+export const acceptedChargeDates = (targetMs: number): string[] => [
+    ...new Set([targetMs - 12 * HOUR_MS, targetMs, targetMs + 14 * HOUR_MS].map(formatIsoDateUtc)),
+];
 
-export const trialEndsOnFor = (now: Date = new Date()): string => {
-    const end = new Date(now.getTime() + TRIAL_DAYS * DAY_MS);
-    const year = String(end.getFullYear()).padStart(4, '0');
-    const month = String(end.getMonth() + 1).padStart(2, '0');
-    const day = String(end.getDate()).padStart(2, '0');
+export const acceptedTrialEndDates = (nowMs: number): string[] => acceptedChargeDates(nowMs + TRIAL_DAYS * DAY_MS);
+
+/** The calendar date of `epochMs` in the runtime's own timezone: the buyer's, in the browser. */
+export const localIsoDate = (epochMs: number): string => {
+    const date = new Date(epochMs);
+    const year = String(date.getFullYear()).padStart(4, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
 };
+
+export const trialEndsOnFor = (now: Date = new Date()): string => localIsoDate(now.getTime() + TRIAL_DAYS * DAY_MS);
+
+/** Stripe refuses a `trial_end` less than 48 hours away, so a grant ending sooner is a plain paid checkout. */
+export const GRANT_TRIAL_END_MIN_MS = 48 * HOUR_MS;
 
 export const trialRemindOn = (endsOn: string): string => formatIsoDateUtc(parseIsoDateUtc(endsOn) - 3 * DAY_MS);
 
@@ -405,6 +415,29 @@ export const trialCheckoutSubmitMessage = (terms: PurchaseTerms, endsOn: string)
     `Free for ${TRIAL_DAYS} days, then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms.currency)} from ` +
     `${formatTrialDate(endsOn)} until you cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your ` +
     `Account page. Full refund within ${REFUND_WINDOW_DAYS} days of your first charge.`;
+
+/** `Jan 9, 2027` */
+export const formatChargeDate = (iso: string): string =>
+    `${formatTrialDate(iso)}, ${new Date(parseIsoDateUtc(iso)).getUTCFullYear()}`;
+
+/** The consent for a free-access holder keeping their plan: nothing today, the first charge on the grant's end. */
+export const grantConsentText = (terms: PurchaseTerms, chargeOn: string): string => {
+    const every = terms.interval === 'month' ? 'month' : 'year';
+    const tax = terms.taxInclusive ? '(VAT included)' : '(plus any applicable sales tax, shown before you pay)';
+    const date = formatChargeDate(chargeOn);
+    return (
+        `I agree that nothing is charged before ${date}, that ${TRADER.name} will then charge ${terms.price} ${tax} ` +
+        `to my payment method on ${date}, and that my Cleffy ${terms.planName} subscription renews automatically ` +
+        `every ${every} at that price until I cancel. There is no minimum term. I can cancel at any time from my ` +
+        `Account page or at ${TRADER.website}${BILLING_PATHS.cancel}; cancelling before ${date} means I am not charged.`
+    );
+};
+
+export const grantCheckoutSubmitMessage = (terms: PurchaseTerms, chargeOn: string): string =>
+    `Nothing is charged today. First charge of ${terms.price} (${taxPhrase(terms.currency)}) on ` +
+    `${formatChargeDate(chargeOn)}, then every ${terms.interval} until you cancel at ` +
+    `${TRADER.website}${BILLING_PATHS.cancel} or from your Account page. Full refund within ` +
+    `${REFUND_WINDOW_DAYS} days of your first charge.`;
 
 export const trialPreCheckoutFacts = (terms: PurchaseTerms, endsOn: string): string[] => {
     const end = formatTrialDate(endsOn);
@@ -495,11 +528,6 @@ export interface PurchaseEmailInput {
     firstChargeOn?: string | null;
 }
 
-const formatLongDateUtc = (iso: string): string => {
-    const date = new Date(parseIsoDateUtc(iso));
-    return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
-};
-
 /** Sent on checkout.session.completed: the durable-medium confirmation of the contract. */
 export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEmail => {
     const total = formatMoney(input.amountTotalMinor, input.currency);
@@ -532,7 +560,7 @@ export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEma
         `Your subscription renews automatically every ${input.interval} at ${renewalPrice}, charged to the ` +
             'payment method you used today, until you cancel. There is no minimum term.' +
             (input.firstChargeOn
-                ? ` Your first charge of ${renewalPrice} is on ${formatLongDateUtc(input.firstChargeOn)}; nothing was charged today.`
+                ? ` Your first charge of ${renewalPrice} is on ${formatChargeDate(input.firstChargeOn)}; nothing was charged today.`
                 : '') +
             // Codex minor 1 on #62: "at the same price" was wrong whenever a
             // promotion code discounted the first charge.

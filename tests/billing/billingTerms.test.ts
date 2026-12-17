@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+    acceptedChargeDates,
     acceptedTrialEndDates,
     autoRenewalConsentText,
     cancellationConfirmationEmail,
@@ -31,6 +32,10 @@ import {
     trialCheckoutSubmitMessage,
     trialConsentText,
     trialEndsOnFor,
+    formatChargeDate,
+    grantCheckoutSubmitMessage,
+    grantConsentText,
+    localIsoDate,
     trialPreCheckoutFacts,
     trialReminderEmail,
     trialRemindOn,
@@ -737,5 +742,34 @@ describe('the legal versions checkout records', () => {
         expect(TRADER.supportEmail).toBe(LEGAL_OPERATOR.supportEmail);
         expect(TRADER.website).toBe(LEGAL_OPERATOR.website);
         expect(LEGAL_OPERATOR.postalAddress).toContain(TRADER.addressLines[0]);
+    });
+});
+
+describe('free-access grant first-charge terms', () => {
+    const terms = purchaseTermsFor('teacherMonthly', 'usd');
+
+    it('accepts the grant end as a date in every civil timezone', () => {
+        expect(acceptedChargeDates(Date.parse('2027-06-15T10:00:00Z'))).toEqual([
+            '2027-06-14',
+            '2027-06-15',
+            '2027-06-16',
+        ]);
+        expect(acceptedChargeDates(Date.parse('2027-06-15T05:00:00Z'))).toEqual(['2027-06-14', '2027-06-15']);
+    });
+
+    it('reads a local calendar date', () => {
+        const ms = new Date(2027, 0, 9, 23, 30).getTime();
+        expect(localIsoDate(ms)).toBe('2027-01-09');
+    });
+
+    it('names the first charge date, the price and how to cancel in the consent and submit message', () => {
+        expect(formatChargeDate('2027-06-15')).toBe('Jun 15, 2027');
+        const consent = grantConsentText(terms, '2027-06-15');
+        expect(consent).toContain('nothing is charged before Jun 15, 2027');
+        expect(consent).toContain(`charge ${terms.price} (plus any applicable sales tax`);
+        expect(consent).toContain('renews automatically every month');
+        expect(consent).toContain('cleffy.io/cancel');
+        expect(grantConsentText(terms, '2027-06-16')).not.toBe(consent);
+        expect(grantCheckoutSubmitMessage(terms, '2027-06-15')).toContain(`First charge of ${terms.price}`);
     });
 });

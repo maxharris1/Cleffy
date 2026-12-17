@@ -350,7 +350,7 @@ export interface CheckoutSessionParams {
     /** The renewal terms again, directly above Stripe's Pay button. */
     custom_text: { submit: { message: string } };
     client_reference_id: string;
-    subscription_data: { metadata: Record<string, string>; trial_period_days?: number };
+    subscription_data: { metadata: Record<string, string>; trial_period_days?: number; trial_end?: number };
     payment_method_collection?: 'always';
     metadata: Record<string, string>;
     success_url: string;
@@ -371,6 +371,8 @@ export interface Purchase {
     consentText: string;
     country: string;
     trial: { endsOn: string } | null;
+    /** A free-access grant at least 48h from its end: the first charge falls on it. */
+    grant: { endsAtMs: number; chargeOn: string } | null;
 }
 
 /** One row of `checkout_consents`, as the flow hands it to be stored. */
@@ -408,11 +410,28 @@ export type CheckoutTermsDeps = Pick<
     | 'acceptedTrialEndDates'
     | 'trialConsentText'
     | 'trialCheckoutSubmitMessage'
+    | 'GRANT_CONSENT_WORDING_VERSION'
+    | 'GRANT_TRIAL_END_MIN_MS'
+    | 'acceptedChargeDates'
+    | 'grantConsentText'
+    | 'grantCheckoutSubmitMessage'
 >;
 
-/** `price_…|eur` or `price_…|eur|trial:YYYY-MM-DD` -- see Purchase.key. */
-export const purchaseKey = (priceId: string, currency: BillingTerms.Currency, trialEndsOn?: string): string =>
-    trialEndsOn ? `${priceId}|${currency}|trial:${trialEndsOn}` : `${priceId}|${currency}`;
+/** `price_…|eur`, `price_…|eur|trial:YYYY-MM-DD` or `price_…|eur|grant:<unix seconds>` -- see Purchase.key. */
+export const purchaseKey = (
+    priceId: string,
+    currency: BillingTerms.Currency,
+    trialEndsOn?: string,
+    grantEndSec?: number,
+): string => {
+    const base = `${priceId}|${currency}`;
+    if (trialEndsOn) {
+        return `${base}|trial:${trialEndsOn}`;
+    }
+    return grantEndSec === undefined ? base : `${base}|grant:${grantEndSec}`;
+};
+
+export type AccessGrantLookup = { ok: true; endsAtMs: number | null } | { ok: false; error: unknown };
 
 export interface CheckoutDeps {
     /** _shared/legalVersions.ts: the policy versions a consent records. */
@@ -512,6 +531,8 @@ export interface CheckoutDeps {
     /** Layer 3: the customer's subscriptions as Stripe holds them right now. */
     stripeSubscriptionStatuses: (customerId: string, mode: StripeMode) => Promise<StripeSubscriptionsLookup>;
     trialEligible: (userId: string, mode: StripeMode) => Promise<TrialEligibilityLookup>;
+    /** When the caller's plan comes from a live free-access grant, the grant's end; otherwise null. */
+    accessGrantEnd: (userId: string, mode: StripeMode) => Promise<AccessGrantLookup>;
     /** Layer 4: the stored session, read back from Stripe. */
     fetchSession: (sessionId: string, mode: StripeMode) => Promise<SessionLookup>;
     /** The status of the subscription a paid session created. */
@@ -604,7 +625,9 @@ const openSessionUnderLock = async (
                 wording: purchase.consentText,
                 wordingVersion: purchase.trial
                     ? deps.terms.TRIAL_CONSENT_WORDING_VERSION
-                    : deps.terms.CONSENT_WORDING_VERSION,
+                    : purchase.grant
+                      ? deps.terms.GRANT_CONSENT_WORDING_VERSION
+                      : deps.terms.CONSENT_WORDING_VERSION,
                 termsVersion: deps.legalVersions.terms,
                 refundPolicyVersion: deps.legalVersions.refunds,
                 declaredCountry: purchase.country,
@@ -735,7 +758,8 @@ const openSessionUnderLock = async (
     const origin = deps.appOrigin(req);
     const paramsFor = (consentId: string, attemptId: string): CheckoutSessionParams => {
         const idempotencyKey = checkoutIdempotencyKey(caller.userId, mode, priceId, attemptId);
-        const trial = purchase.trial;
+        const { trial, grant } = purchase;
+        const metadata = { user_id: caller.userId, consent_id: consentId };
         return {
             mode: 'subscription',
             customer: customerId,
@@ -752,20 +776,26 @@ const openSessionUnderLock = async (
                 submit: {
                     message: trial
                         ? deps.terms.trialCheckoutSubmitMessage(purchase.terms, trial.endsOn)
-                        : deps.terms.checkoutSubmitMessage(purchase.terms),
+                        : grant
+                          ? deps.terms.grantCheckoutSubmitMessage(purchase.terms, grant.chargeOn)
+                          : deps.terms.checkoutSubmitMessage(purchase.terms),
                 },
             },
             // Both are belt-and-braces for the webhook's user resolution:
             // either survives even if the billing_customers row is somehow
             // missing.
             client_reference_id: caller.userId,
+            // A grant's first charge is a `trial_end` at the grant's end, not
+            // the 14-day trial: the metadata is how stripeEvents.ts tells them apart.
             subscription_data: trial
-                ? {
-                      metadata: { user_id: caller.userId, consent_id: consentId },
-                      trial_period_days: deps.terms.TRIAL_DAYS,
-                  }
-                : { metadata: { user_id: caller.userId, consent_id: consentId } },
-            ...(trial ? { payment_method_collection: 'always' as const } : {}),
+                ? { metadata, trial_period_days: deps.terms.TRIAL_DAYS }
+                : grant
+                  ? {
+                        metadata: { ...metadata, first_charge: 'grant_end', first_charge_on: grant.chargeOn },
+                        trial_end: Math.floor(grant.endsAtMs / 1000),
+                    }
+                  : { metadata },
+            ...(trial || grant ? { payment_method_collection: 'always' as const } : {}),
             // `checkout_key` is provenance only now: nothing reads it back
             // (the expire step no longer spares a session by it), but a
             // session in the Stripe dashboard saying which attempt opened it
@@ -986,7 +1016,14 @@ const openSessionUnderLock = async (
 /** What the pricing dialog posts. */
 interface CheckoutRequestBody {
     priceId?: string;
-    consent?: { accepted?: boolean; country?: string; text?: string; trial?: boolean; trialEndsOn?: string };
+    consent?: {
+        accepted?: boolean;
+        country?: string;
+        text?: string;
+        trial?: boolean;
+        trialEndsOn?: string;
+        firstChargeOn?: string;
+    };
 }
 
 /**
@@ -1067,9 +1104,38 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
     }
     const currency = deps.terms.currencyForCountry(country);
     const terms = deps.terms.purchaseTermsFor(slot, currency);
+
+    if (!deps.billingConfigured(mode)) {
+        return deps.json({ error: 'Billing is not configured' }, 500);
+    }
+
+    // `firstChargeOn` is the buyer's local date for the grant end, checked
+    // against every civil timezone like trialEndsOn.
+    const grantRead = await deps.accessGrantEnd(caller.userId, mode);
+    if (!grantRead.ok) {
+        return unavailable(deps, 'access_grant_read_failed', grantRead.error);
+    }
+    const grantEndsAtMs =
+        grantRead.endsAtMs !== null && grantRead.endsAtMs - deps.now() >= deps.terms.GRANT_TRIAL_END_MIN_MS
+            ? grantRead.endsAtMs
+            : null;
+    const firstChargeOn = body.consent.firstChargeOn;
     let trial: { endsOn: string } | null = null;
+    let grant: { endsAtMs: number; chargeOn: string } | null = null;
     let consentText: string;
-    if (body.consent.trial === true) {
+    if (grantEndsAtMs !== null) {
+        if (
+            body.consent.trial === true ||
+            typeof firstChargeOn !== 'string' ||
+            !deps.terms.acceptedChargeDates(grantEndsAtMs).includes(firstChargeOn)
+        ) {
+            return deps.json(CONSENT_OUTDATED, 409);
+        }
+        consentText = deps.terms.grantConsentText(terms, firstChargeOn);
+        grant = { endsAtMs: grantEndsAtMs, chargeOn: firstChargeOn };
+    } else if (firstChargeOn !== undefined) {
+        return deps.json(CONSENT_OUTDATED, 409);
+    } else if (body.consent.trial === true) {
         const endsOn = body.consent.trialEndsOn;
         if (
             !deps.terms.isTrialSlot(slot) ||
@@ -1088,16 +1154,13 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
     }
     const purchase: Purchase = {
         priceId,
-        key: purchaseKey(priceId, currency, trial?.endsOn),
+        key: purchaseKey(priceId, currency, trial?.endsOn, grant ? Math.floor(grant.endsAtMs / 1000) : undefined),
         terms,
         consentText,
         country,
         trial,
+        grant,
     };
-
-    if (!deps.billingConfigured(mode)) {
-        return deps.json({ error: 'Billing is not configured' }, 500);
-    }
 
     try {
         // Layer 1. One subscription per buyer per account: switching plans or
