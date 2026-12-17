@@ -7,6 +7,7 @@ export type ImslpDownloadSpan =
     | 'rl_ip'
     | 'auth'
     | 'elig_rl_del'
+    | 'import_preflight'
     | 'cache_read_claim'
     | 'lic_cache'
     | 'lic_live'

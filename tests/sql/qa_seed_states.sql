@@ -26,6 +26,8 @@ create function pg_temp.seeded_rows() returns table (tbl text, row_xmin text, ro
     union all select 'public.access_grants', xmin::text, t::text from public.access_grants t
     union all select 'public.billing_trials', xmin::text, t::text from public.billing_trials t
     union all select 'vault.secrets', xmin::text, t.name from vault.secrets t $f$;
+create function pg_temp.hours_left(p_end timestamptz, p_at timestamptz) returns numeric language sql immutable as $f$
+    select extract(epoch from p_end - p_at) / 3600 $f$;
 
 select pg_temp.chk('01 each QA account signs in with the documented password and has its email identity', $q$
     select count(distinct u.email) = 9 from auth.users u
@@ -100,7 +102,7 @@ select pg_temp.chk('10 qa-trial-*: one customer, trialing Teacher subscription a
                     and s.created_at = b.trial_start and s.updated_at = b.trial_start
                     and b.stripe_subscription_id = s.stripe_subscription_id
                     and b.trial_end = s.current_period_end
-                    and b.trial_end - b.trial_start = interval '14 days'
+                    and b.trial_end - b.trial_start = interval '336 hours'
                     and b.recorded_at = b.trial_start)
        and bool_and((select count(*) from public.billing_customers where user_id = u.id) = 1
                     and (select count(*) from public.subscriptions where user_id = u.id) = 1
@@ -115,16 +117,16 @@ select pg_temp.chk('10 qa-trial-*: one customer, trialing Teacher subscription a
 select pg_temp.chk('11 qa-trial-near and qa-trial-ending: Teacher trial ends in 24 to 48 hours; only qa-trial-ending cancels', $q$
     select count(*) = 2 and bool_and(
            ent @> '{"tier":"teacher","source":"subscription","status":"trialing"}'
-       and (ent ->> 'current_period_end')::timestamptz > now() + interval '24 hours'
-       and (ent ->> 'current_period_end')::timestamptz <= now() + interval '48 hours'
+       and pg_temp.hours_left((ent ->> 'current_period_end')::timestamptz, now()) > 24
+       and pg_temp.hours_left((ent ->> 'current_period_end')::timestamptz, now()) <= 48
        and (ent ->> 'cancel_at_period_end')::boolean = e.cancels)
     from t_trials e, pg_temp.ent(e.email) ent
     where e.email in ('qa-trial-near@cleffy.test', 'qa-trial-ending@cleffy.test')$q$);
 
-select pg_temp.chk('12 qa-trial-later: annual Teacher trial ends in 6 to 7 days, not canceling', $q$
+select pg_temp.chk('12 qa-trial-later: annual Teacher trial ends in 144 to 168 hours, not canceling', $q$
     select ent @> '{"tier":"teacher","source":"subscription","status":"trialing","cancel_at_period_end":false}'
-       and (ent ->> 'current_period_end')::timestamptz > now() + interval '6 days'
-       and (ent ->> 'current_period_end')::timestamptz <= now() + interval '7 days'
+       and pg_temp.hours_left((ent ->> 'current_period_end')::timestamptz, now()) > 144
+       and pg_temp.hours_left((ent ->> 'current_period_end')::timestamptz, now()) <= 168
        and exists (select 1 from public.subscriptions
                    where user_id = pg_temp.uid('qa-trial-later@cleffy.test') and price_id = 'price_qa_teacher_annual')
     from pg_temp.ent('qa-trial-later@cleffy.test') ent$q$);
@@ -148,6 +150,93 @@ select pg_temp.chk('09 seeding a second time inserts, deletes and rewrites no ro
     select not exists (select * from t_before except select * from t_after)
        and not exists (select * from t_after except select * from t_before)
        and (select count(*) from t_before) = (select count(*) from t_after)$q$);
+
+-- The seed at fixed clocks either side of both 2026 clock changes in New York,
+-- with UTC controls. Its unqualified now() resolves to qa_clock.now() through
+-- search_path; each run is rolled back to the savepoint.
+create schema qa_clock;
+create function qa_clock.now() returns timestamptz language sql stable as $f$
+    select current_setting('qa.clock')::timestamptz $f$;
+create function pg_temp.pin_clock(p_clock text, p_tz text) returns void language plpgsql as $f$
+begin
+    delete from public.billing_trials where user_id in (select pg_temp.uid(email) from t_trials);
+    delete from public.subscriptions where user_id in (select pg_temp.uid(email) from t_trials);
+    delete from public.billing_customers where user_id in (select pg_temp.uid(email) from t_trials);
+    perform set_config('qa.clock', p_clock, true);
+    perform set_config('TimeZone', p_tz, true);
+    perform set_config('search_path', 'qa_clock, pg_catalog, public, extensions', true);
+end $f$;
+create function pg_temp.pinned_trials(p_name text) returns table (name text, ok boolean, detail text)
+language sql stable as $f$
+    select p_name,
+           count(*) = 3 and bool_and(
+               s.created_at = b.trial_start and s.updated_at = b.trial_start and b.recorded_at = b.trial_start
+               and s.current_period_end = b.trial_end
+               and pg_temp.hours_left(b.trial_end, b.trial_start) = 336
+               and pg_temp.hours_left(b.trial_end, current_setting('qa.clock')::timestamptz)
+                   = case when e.subscription_id = 'sub_qa_trial_later' then 168 else 48 end),
+           string_agg(format('%s %sh left, %sh term', e.subscription_id,
+                             round(pg_temp.hours_left(b.trial_end, current_setting('qa.clock')::timestamptz), 2),
+                             round(pg_temp.hours_left(b.trial_end, b.trial_start), 2)), '; ' order by e.subscription_id)
+    from t_trials e
+    join public.subscriptions s on s.stripe_subscription_id = e.subscription_id
+    join public.billing_trials b on b.stripe_subscription_id = e.subscription_id $f$;
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-03-05 12:00Z', 'America/New_York');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('14 seeded at 2026-03-05 12:00 UTC in America/New_York: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-03-11 12:00Z', 'America/New_York');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('15 seeded at 2026-03-11 12:00 UTC in America/New_York: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-10-29 12:00Z', 'America/New_York');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('16 seeded at 2026-10-29 12:00 UTC in America/New_York: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-11-04 12:00Z', 'America/New_York');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('17 seeded at 2026-11-04 12:00 UTC in America/New_York: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-03-05 12:00Z', 'UTC');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('18 seeded at 2026-03-05 12:00 UTC in UTC: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-03-11 12:00Z', 'UTC');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('19 seeded at 2026-03-11 12:00 UTC in UTC: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-10-29 12:00Z', 'UTC');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('20 seeded at 2026-10-29 12:00 UTC in UTC: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
+
+savepoint pinned;
+select pg_temp.pin_clock('2026-11-04 12:00Z', 'UTC');
+\ir ../../supabase/seed.sql
+select * from pg_temp.pinned_trials('21 seeded at 2026-11-04 12:00 UTC in UTC: 336h terms, 48h/168h left') \gset
+rollback to savepoint pinned;
+insert into t_results values (:'name', :'ok', :'detail');
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
