@@ -27,6 +27,11 @@ begin
 perform set_config('request.jwt.claims', json_build_object('sub', pg_temp.u(n), 'role', 'authenticated')::text, true);
 perform set_config('role', 'authenticated', true);
 end $f$;
+create function pg_temp.as_user_at(n int, p_iat bigint) returns void language plpgsql as $f$
+begin
+perform set_config('request.jwt.claims', json_build_object('sub', pg_temp.u(n), 'role', 'authenticated', 'iat', p_iat)::text, true);
+perform set_config('role', 'authenticated', true);
+end $f$;
 create function pg_temp.as_anon() returns void language plpgsql as $f$
 begin
 perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
@@ -43,18 +48,22 @@ grant execute on all functions in schema pg_temp to anon, authenticated, service
 \ir ../../supabase/migrations/20261230120000_student_add_score.sql
 
 -- 1 teacher, 2 student, 3 signed-in user with no roster row, 4 roster row but
--- no user_type student, 5 student whose roster row is archived.
+-- no user_type student, 5 student whose roster row is archived, 6 student
+-- whose sessions the teacher ended (a login code or email reset).
 insert into auth.users (id, email) values
 (pg_temp.u(1), 'add-score-1@teachers.test'),
 (pg_temp.u(3), 'add-score-3@users.test');
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
 (pg_temp.u(2), 'authenticated', 'authenticated', 'add-score-2@students.cleffy.app', '{"user_type":"student"}'),
 (pg_temp.u(4), 'authenticated', 'authenticated', 'add-score-4@students.cleffy.app', '{}'),
-(pg_temp.u(5), 'authenticated', 'authenticated', 'add-score-5@students.cleffy.app', '{"user_type":"student"}');
+(pg_temp.u(5), 'authenticated', 'authenticated', 'add-score-5@students.cleffy.app', '{"user_type":"student"}'),
+(pg_temp.u(6), 'authenticated', 'authenticated', 'add-score-6@students.cleffy.app', '{"user_type":"student"}');
 insert into public.managed_students (id, teacher_id, student_user_id, display_name, login_code_hash, auth_method, username, claimed_at, archived_at) values
 (pg_temp.u(102), pg_temp.u(1), pg_temp.u(2), 'Student 2', null, 'code', 'add_score_student_2', now(), null),
 (pg_temp.u(104), pg_temp.u(1), pg_temp.u(4), 'Student 4', null, 'code', 'add_score_student_4', now(), null),
 (pg_temp.u(105), pg_temp.u(1), pg_temp.u(5), 'Student 5', null, 'code', 'add_score_student_5', now(), now());
+insert into public.managed_students (id, teacher_id, student_user_id, display_name, login_code_hash, auth_method, username, claimed_at, archived_at, access_revoked_at) values
+(pg_temp.u(106), pg_temp.u(1), pg_temp.u(6), 'Student 6', null, 'code', 'add_score_student_6', now(), null, now());
 insert into public.subscriptions (stripe_subscription_id, user_id, tier, status, current_period_end, mode, collection_method)
 values ('sub_add_score_1', pg_temp.u(1), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically');
 
@@ -129,15 +138,24 @@ select pg_temp.as_user(5);
 select pg_temp.chk('16 a student whose roster row is archived is refused (42501)', $q$
     select pg_temp.refused_with($s$select public.student_add_score('Archived')$s$, '42501')$q$);
 
+select pg_temp.as_user_at(6, floor(extract(epoch from now()))::bigint - 60);
+select pg_temp.chk('19 a student whose token predates the end of their sessions is refused (42501)', $q$
+    select pg_temp.refused_with($s$select public.student_add_score('After code reset')$s$, '42501')$q$);
+select pg_temp.as_user_at(6, ceil(extract(epoch from now()))::bigint + 1);
+select pg_temp.chk('20 the same student signed in again after the reset adds a score', $q$
+    select count(*) = 1 from public.student_add_score('Signed in again')$q$);
+
 select pg_temp.as_anon();
 select pg_temp.chk('17 anon is refused: permission denied for the function (42501)', $q$
     select pg_temp.refused_with($s$select public.student_add_score('Anon add')$s$, '42501')$q$);
 
 select pg_temp.as_server();
-select pg_temp.chk('18 the refused calls left no document behind and only the original has added_by_student', $q$
-    select (select count(*) from public.documents where owner_id = pg_temp.u(1)) = 2
-       and not exists (select 1 from public.documents where owner_id in (pg_temp.u(2), pg_temp.u(3), pg_temp.u(4), pg_temp.u(5)))
-       and (select array_agg(id) from public.documents where added_by_student is not null) = (select array[original_id] from t_add)$q$);
+select pg_temp.chk('18 the refused calls left no document behind and only the two added originals have added_by_student', $q$
+    select (select count(*) from public.documents where owner_id = pg_temp.u(1)) = 4
+       and not exists (select 1 from public.documents where owner_id in (pg_temp.u(2), pg_temp.u(3), pg_temp.u(4), pg_temp.u(5), pg_temp.u(6)))
+       and not exists (select 1 from public.documents where title = 'After code reset')
+       and (select array_agg(added_by_student::text order by added_by_student) from public.documents where added_by_student is not null)
+           = array[pg_temp.u(2)::text, pg_temp.u(6)::text]$q$);
 
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

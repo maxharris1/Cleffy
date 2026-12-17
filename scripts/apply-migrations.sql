@@ -35113,6 +35113,12 @@ begin
     if v_teacher is null then
         raise exception 'only a student on a roster can add a score' using errcode = '42501';
     end if;
+    -- Refuses a token issued before the teacher ended this student's sessions,
+    -- and holds the roster row FOR SHARE against end_student_sessions() and
+    -- revoke_and_scrub_student() until the add commits.
+    if not public.student_write_allowed () then
+        raise exception 'this student''s access has been withdrawn' using errcode = '42501';
+    end if;
     if public.account_deletion_pending (v_student) or public.account_deletion_pending (v_teacher)
        or public.seat_read_only (v_student) or public.seat_read_only (v_teacher) then
         raise exception 'this account cannot add scores' using errcode = '42501';
