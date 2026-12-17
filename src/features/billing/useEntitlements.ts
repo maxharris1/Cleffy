@@ -24,6 +24,42 @@ export interface UseEntitlementsOptions {
 export const trialEligibilityOf = ({ entitlements, loading }: Pick<EntitlementsState, 'entitlements' | 'loading'>) =>
     loading ? null : entitlements?.trial_eligible === true;
 
+type EntitlementsListener = (next: Entitlements) => void;
+
+const subscribers = new Map<string, Set<EntitlementsListener>>();
+let nextRequestSeq = 0;
+const latestAppliedSeq = new Map<string, number>();
+
+const subscribeEntitlements = (userId: string, listener: EntitlementsListener): (() => void) => {
+    let set = subscribers.get(userId);
+    if (!set) {
+        set = new Set();
+        subscribers.set(userId, set);
+    }
+    set.add(listener);
+    return () => {
+        set.delete(listener);
+        if (set.size === 0) {
+            subscribers.delete(userId);
+        }
+    };
+};
+
+const publishEntitlements = (userId: string, next: Entitlements, requestSeq: number): void => {
+    const applied = latestAppliedSeq.get(userId) ?? 0;
+    if (requestSeq < applied) {
+        return;
+    }
+    latestAppliedSeq.set(userId, requestSeq);
+    const set = subscribers.get(userId);
+    if (!set) {
+        return;
+    }
+    for (const listener of set) {
+        listener(next);
+    }
+};
+
 /**
  * Loads entitlements alongside the session.
  *
@@ -47,15 +83,18 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         if (!userId) {
             return;
         }
+        const requestSeq = ++nextRequestSeq;
         if (viaBootstrap) {
             try {
-                setEntitlements((await fetchLibraryBootstrap(userId)).entitlements);
+                const next = (await fetchLibraryBootstrap(userId)).entitlements;
+                publishEntitlements(userId, next, requestSeq);
                 return;
             } catch {
                 // Fall through to the lean RPC.
             }
         }
-        setEntitlements(await loadEntitlements(userId));
+        const next = await loadEntitlements(userId);
+        publishEntitlements(userId, next, requestSeq);
     }, [userId, viaBootstrap]);
 
     useEffect(() => {
@@ -69,6 +108,14 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         // answer must not wait behind the cache read either. A fresh answer
         // that lands before the cached row is read makes the cached paint moot.
         let freshArrived = false;
+        const unsubscribe = subscribeEntitlements(userId, (next) => {
+            freshArrived = true;
+            if (mounted) {
+                setEntitlements(next);
+                setLoading(false);
+            }
+        });
+        const requestSeq = ++nextRequestSeq;
         const fresh: Promise<Entitlements> = viaBootstrap
             ? fetchLibraryBootstrap(userId).then((boot) => boot.entitlements)
             : loadEntitlements(userId);
@@ -100,17 +147,16 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
             }
             if (value) {
                 freshArrived = true;
+                publishEntitlements(userId, value, requestSeq);
             }
             if (mounted) {
-                if (value) {
-                    setEntitlements(value);
-                }
                 setLoading(false);
             }
         })();
 
         return () => {
             mounted = false;
+            unsubscribe();
         };
     }, [userId, viaBootstrap]);
 

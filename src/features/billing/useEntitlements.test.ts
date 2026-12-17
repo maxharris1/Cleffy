@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useEntitlements } from '@/features/billing/useEntitlements';
@@ -144,5 +144,79 @@ describe('useEntitlements', () => {
         expect(result.current.entitlements?.trial_eligible).toBe(false);
         expect(result.current.entitlements?.trial_end).toBe('2027-01-01T00:00:00Z');
         expect(loadEntitlements).not.toHaveBeenCalled();
+    });
+
+    it('shares fresh entitlements across mounted hooks for the same user', async () => {
+        const trialing: Entitlements = {
+            ...entitlements('teacher'),
+            status: 'trialing',
+            source: 'subscription',
+            current_period_end: '2027-01-01T00:00:00Z',
+            trial_end: '2027-01-01T00:00:00Z',
+        };
+        const active: Entitlements = {
+            ...entitlements('teacher'),
+            status: 'active',
+            source: 'subscription',
+            current_period_end: '2027-02-01T00:00:00Z',
+            trial_end: null,
+        };
+        loadEntitlements.mockResolvedValueOnce(trialing).mockResolvedValueOnce(active);
+
+        const shell = renderHook(() => useEntitlements('teacher-1', { viaLibraryBootstrap: false }));
+        await waitFor(() => expect(shell.result.current.entitlements?.status).toBe('trialing'));
+
+        const account = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(account.result.current.entitlements?.status).toBe('active'));
+        expect(shell.result.current.entitlements?.status).toBe('active');
+    });
+
+    it('shares refresh() results with sibling hooks for the same user without leaking across users', async () => {
+        const trialing: Entitlements = { ...entitlements('teacher'), status: 'trialing', source: 'subscription' };
+        const active: Entitlements = { ...entitlements('teacher'), status: 'active', source: 'subscription' };
+        const otherUser: Entitlements = {
+            ...entitlements('teacher'),
+            user_id: 'teacher-2',
+            status: 'trialing',
+            source: 'subscription',
+        };
+        loadEntitlements.mockImplementation(async (uid: string) => (uid === 'teacher-2' ? otherUser : trialing));
+
+        const shell = renderHook(() => useEntitlements('teacher-1'));
+        const account = renderHook(() => useEntitlements('teacher-1'));
+        const sibling = renderHook(() => useEntitlements('teacher-2'));
+        await waitFor(() => {
+            expect(shell.result.current.entitlements?.status).toBe('trialing');
+            expect(account.result.current.entitlements?.status).toBe('trialing');
+            expect(sibling.result.current.entitlements?.status).toBe('trialing');
+        });
+
+        loadEntitlements.mockResolvedValueOnce(active);
+        await act(async () => {
+            await account.result.current.refresh();
+        });
+
+        expect(account.result.current.entitlements?.status).toBe('active');
+        expect(shell.result.current.entitlements?.status).toBe('active');
+        expect(sibling.result.current.entitlements?.status).toBe('trialing');
+    });
+
+    it('does not let an older in-flight read overwrite a newer confirmed status', async () => {
+        const older = deferred<Entitlements>();
+        const newer = deferred<Entitlements>();
+        loadEntitlements.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+
+        const shell = renderHook(() => useEntitlements('teacher-1'));
+        const account = renderHook(() => useEntitlements('teacher-1'));
+
+        newer.resolve({ ...entitlements('teacher'), status: 'active', source: 'subscription' });
+        await waitFor(() => expect(shell.result.current.entitlements?.status).toBe('active'));
+
+        older.resolve({ ...entitlements('teacher'), status: 'trialing', source: 'subscription' });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(shell.result.current.entitlements?.status).toBe('active');
+        expect(account.result.current.entitlements?.status).toBe('active');
     });
 });
