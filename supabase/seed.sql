@@ -414,7 +414,7 @@ on conflict do nothing;
 with trials as (
     select
         user_id, 'test'::text as mode, customer_id, subscription_id, price_id, cancel_at_period_end,
-        trial_end - interval '14 days' as trial_start, trial_end
+        trial_end - interval '336 hours' as trial_start, trial_end
     from (values
         (
             'a0000000-0000-4000-8000-000000000017'::uuid, 'cus_qa_trial_near', 'sub_qa_trial_near',
@@ -422,7 +422,7 @@ with trials as (
         ),
         (
             'a0000000-0000-4000-8000-000000000018'::uuid, 'cus_qa_trial_later', 'sub_qa_trial_later',
-            'price_qa_teacher_annual', false, now() + interval '7 days'
+            'price_qa_teacher_annual', false, now() + interval '168 hours'
         ),
         (
             'a0000000-0000-4000-8000-000000000019'::uuid, 'cus_qa_trial_ending', 'sub_qa_trial_ending',
