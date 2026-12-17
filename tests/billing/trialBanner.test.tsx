@@ -220,11 +220,14 @@ describe('TrialEndingBanner', () => {
         );
     });
 
+    // get_entitlements sets trial_end only for a subscription in billing_trials;
+    // a first charge deferred to a grant's end is `trialing` with trial_end null.
     it.each<[string, Partial<Entitlements>]>([
-        ['a Personal plan whose first charge waits for a grant end', { tier: 'personal' }],
+        ['a Personal plan whose first charge waits for a grant end', { tier: 'personal', trial_end: null }],
         [
             'a Teacher plan whose first charge waits for a grant end',
             {
+                trial_end: null,
                 access_grant: {
                     tier: 'teacher',
                     starts_at: endsIn(-20 * DAY_MS),
@@ -236,6 +239,7 @@ describe('TrialEndingBanner', () => {
         [
             'a Personal grant kept on Teacher',
             {
+                trial_end: null,
                 access_grant: {
                     tier: 'personal',
                     starts_at: endsIn(-20 * DAY_MS),
@@ -244,13 +248,21 @@ describe('TrialEndingBanner', () => {
                 },
             },
         ],
+        ['a Teacher plan whose first charge waited for a grant since revoked', { trial_end: null, access_grant: null }],
+        ['a payload from before trial_end existed', { trial_end: undefined }],
     ])('hides for %s', (_label, overrides) => {
         renderBanner(entitlementsFor(overrides));
         expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
     });
 
-    it('still shows for a Teacher trial with no grant behind it', () => {
-        renderBanner(entitlementsFor({ access_grant: null }));
+    it.each<[string, Entitlements['access_grant']]>([
+        ['no grant behind it', null],
+        [
+            'a grant waiting for the trial to end',
+            { tier: 'teacher', starts_at: endsIn(2 * DAY_MS), ends_at: endsIn(32 * DAY_MS), state: 'waiting' },
+        ],
+    ])('still shows for a Teacher trial with %s', (_label, accessGrant) => {
+        renderBanner(entitlementsFor({ access_grant: accessGrant }));
         expect(screen.getByText(BANNER)).toBeInTheDocument();
     });
 

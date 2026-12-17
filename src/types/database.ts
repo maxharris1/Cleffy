@@ -423,7 +423,7 @@ export type Entitlements = {
     seat_read_only?: boolean;
     /** Whether Checkout may offer this account a free trial. Optional: servers before 20261218120100, and entitlements cached from them, lack it. */
     trial_eligible?: boolean;
-    /** When the trial ends, set only while status is 'trialing', else null. Optional for the same reason. */
+    /** When the trial ends: set only while the entitling subscription is a trial recorded in billing_trials, else null (a first charge deferred to a grant's end is `trialing` but no trial). Optional for the same reason. */
     trial_end?: string | null;
     /** Most recent non-revoked accepted grant within 30 days of ending, else null. Optional: servers before 20261222120000, and cached payloads from them, lack it. */
     access_grant?: AccessGrantSummary | null;

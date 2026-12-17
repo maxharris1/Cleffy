@@ -56,7 +56,8 @@ insert into auth.users (id, aud, role, email) values
     (pg_temp.u(4), 'authenticated', 'authenticated', 'te-ledger-test@trial-entitlements.test'),
     (pg_temp.u(6), 'authenticated', 'authenticated', 'te-academy-owner@trial-entitlements.test'),
     (pg_temp.u(7), 'authenticated', 'authenticated', 'te-academy-seat@trial-entitlements.test'),
-    (pg_temp.u(8), 'authenticated', 'authenticated', 'te-ledger-live@trial-entitlements.test');
+    (pg_temp.u(8), 'authenticated', 'authenticated', 'te-ledger-live@trial-entitlements.test'),
+    (pg_temp.u(9), 'authenticated', 'authenticated', 'te-grant-charge@trial-entitlements.test');
 
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
     (pg_temp.u(5), 'authenticated', 'authenticated', 'te-student@trial-entitlements.test', '{"user_type":"student"}'::jsonb);
@@ -64,11 +65,14 @@ insert into auth.users (id, aud, role, email, raw_app_meta_data) values
 insert into public.subscriptions (stripe_subscription_id, user_id, mode, tier, status, current_period_end) values
     ('sub_te_trialing', pg_temp.u(2), 'test', 'teacher', 'trialing', now() + interval '14 days'),
     ('sub_te_active', pg_temp.u(3), 'live', 'teacher', 'active', now() + interval '30 days'),
-    ('sub_te_academy', pg_temp.u(6), 'live', 'academy', 'active', now() + interval '30 days');
+    ('sub_te_academy', pg_temp.u(6), 'live', 'academy', 'active', now() + interval '30 days'),
+    ('sub_te_grant_charge', pg_temp.u(9), 'test', 'teacher', 'trialing', now() + interval '2 days');
 
 insert into public.billing_trials (user_id, mode, stripe_subscription_id, trial_start, trial_end) values
     (pg_temp.u(4), 'test', 'sub_te_prior_test', now() - interval '20 days', now() - interval '6 days'),
-    (pg_temp.u(8), 'live', 'sub_te_prior_live', now() - interval '20 days', now() - interval '6 days');
+    (pg_temp.u(2), 'test', 'sub_te_trialing', now(), now() + interval '14 days'),
+    (pg_temp.u(8), 'live', 'sub_te_prior_live', now() - interval '20 days', now() - interval '6 days'),
+    (pg_temp.u(9), 'test', 'sub_te_prior_trial', now() - interval '60 days', now() - interval '46 days');
 
 insert into public.studios (id, owner_id, name) values
     (pg_temp.u(20), pg_temp.u(6), 'Trial Entitlements Academy');
@@ -224,6 +228,15 @@ select pg_temp.chk('08b deployment_config live-only still disqualifies live-mode
 $q$);
 
 delete from public.deployment_config;
+
+select pg_temp.chk('08c trialing subscription absent from billing_trials (a first charge deferred to a grant end) gets null trial_end', $q$
+    with ent as (select public.get_entitlements(pg_temp.u(9)) as e)
+    select e ->> 'tier' = 'teacher'
+       and e ->> 'status' = 'trialing'
+       and e ? 'trial_end'
+       and jsonb_typeof(e -> 'trial_end') = 'null'
+    from ent
+$q$);
 
 select pg_temp.refused('09a service_role calling get_entitlements(null) raises 22023', $q$
     select public.get_entitlements(null)

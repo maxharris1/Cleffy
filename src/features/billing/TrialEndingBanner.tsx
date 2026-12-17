@@ -20,12 +20,12 @@ const dismissedInMemory = new Set<string>();
 const MAX_TIMER_MS = 2_147_483_647;
 
 /**
- * A 14-day Teacher trial. A first charge deferred to a free-access grant's end
- * is also `trialing` in Stripe, but the account has an accepted grant, which
- * a real trial never does (trial_eligible refuses one).
+ * A 14-day Teacher trial. trial_end is set only for a subscription recorded in
+ * billing_trials, so a first charge deferred to a grant's end, which Stripe
+ * also calls `trialing`, has none.
  */
 const teacherTrialEnd = (entitlements: Entitlements | null | undefined): string | null => {
-    if (entitlements?.tier !== 'teacher' || entitlements.access_grant) {
+    if (entitlements?.tier !== 'teacher' || !entitlements.trial_end) {
         return null;
     }
     const period = planPeriodOf(entitlements);
