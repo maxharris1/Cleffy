@@ -233,6 +233,7 @@ const ConfirmCancel = ({ token }: { token: string }) => {
 
     const periodEnd = formatWhen(summary.periodEnd);
     const plan = summary.plan ? `Cleffy ${summary.plan}` : 'Your Cleffy subscription';
+    const isTrial = summary.status === 'trialing';
     if (summary.deletionPending) {
         // Launch-fix item 16: the deletion cancels the subscription itself, so
         // the only thing left to ask for here is the refund.
@@ -245,10 +246,10 @@ const ConfirmCancel = ({ token }: { token: string }) => {
                         cancel here.
                     </p>
                 </section>
-                {summary.refundEligible ? (
+                {!isTrial && summary.refundEligible ? (
                     <>
                         <p className="mt-4 text-sm text-stone-700">
-                            You are within {REFUND_WINDOW_DAYS} days of your first purchase, so you can still ask for a
+                            You are within {REFUND_WINDOW_DAYS} days of your first charge, so you can still ask for a
                             full refund.
                         </p>
                         {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
@@ -272,6 +273,11 @@ const ConfirmCancel = ({ token }: { token: string }) => {
                 <p className="font-medium text-stone-900">{plan}</p>
                 {summary.alreadyCancelling ? (
                     <p className="mt-1">Already set to end{periodEnd ? ` on ${periodEnd}` : ''}. It will not renew.</p>
+                ) : isTrial ? (
+                    <p className="mt-1">
+                        {periodEnd ? `Free trial until ${periodEnd}. ` : 'Free trial. '}Cancel now and you will not be
+                        charged anything.
+                    </p>
                 ) : (
                     <p className="mt-1">
                         {periodEnd ? `Renews on ${periodEnd}. ` : ''}Cancelling stops the renewal; you keep access until
@@ -280,7 +286,7 @@ const ConfirmCancel = ({ token }: { token: string }) => {
                 )}
             </section>
 
-            {summary.refundEligible ? (
+            {!isTrial && summary.refundEligible ? (
                 <label htmlFor={refundId} className="mt-4 flex cursor-pointer items-start gap-3 text-sm text-stone-700">
                     <input
                         id={refundId}
@@ -290,7 +296,7 @@ const ConfirmCancel = ({ token }: { token: string }) => {
                         className="mt-0.5 size-4 shrink-0 accent-accent"
                     />
                     <span>
-                        Also request a full refund — you are within {REFUND_WINDOW_DAYS} days of your first purchase.
+                        Also request a full refund — you are within {REFUND_WINDOW_DAYS} days of your first charge.
                     </span>
                 </label>
             ) : null}

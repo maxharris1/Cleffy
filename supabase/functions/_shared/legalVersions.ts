@@ -12,8 +12,8 @@
 export const LEGAL_VERSIONS = {
     privacy: '2026-12-03',
     children: '2026-12-03',
-    terms: '2026-12-03',
-    refunds: '2026-10-20',
+    terms: '2026-12-15',
+    refunds: '2026-12-15',
     copyright: '2026-10-20',
 } as const;
 
