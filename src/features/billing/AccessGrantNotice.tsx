@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 
+import { countEndedGrantLeftovers, type EndedGrantCounts } from '@/features/billing/endedGrantCounts';
 import { formatShortPlanDate, grantDaysLeft, planPeriodOf } from '@/features/billing/planStatus';
 import { PLAN_LABELS } from '@/features/billing/pricing';
 import { localDateString } from '@/features/viewer/history/snapshotTypes';
 import type { Entitlements } from '@/types/database';
 import { Button } from '@/ui/Button';
+import { Dialog } from '@/ui/Dialog';
+import { dialogTitleClassName } from '@/ui/dialogTitle';
 
 type Dismissal = { until: 'window' } | { until: 'day'; day: string };
 
@@ -29,11 +32,30 @@ type NoticeProps = {
     entitlements: Entitlements | null;
     loading: boolean;
     onKeepPlan: () => void;
+    teacherName?: string;
 };
 
-export const AccessGrantNotice = ({ userId, entitlements, loading, onKeepPlan }: NoticeProps) => {
+export const AccessGrantNotice = ({ userId, entitlements, loading, onKeepPlan, teacherName = '' }: NoticeProps) => {
+    if (loading || entitlements?.user_id !== userId) return null;
+
+    const grant = entitlements.access_grant;
+    if (entitlements.tier === 'free' && grant?.state === 'ended') {
+        const storageKey = `cleffy:grant-ended:${userId}:${grant.starts_at}:${grant.ends_at}`;
+        return (
+            <EndedGrantDialog
+                key={storageKey}
+                storageKey={storageKey}
+                userId={userId}
+                plan={PLAN_LABELS[grant.tier]}
+                firstName={teacherName.trim().split(/\s+/)[0] ?? ''}
+                scoreCap={entitlements.limits.cloud_scores}
+                onKeepPlan={onKeepPlan}
+            />
+        );
+    }
+
     const period = planPeriodOf(entitlements);
-    if (loading || entitlements?.user_id !== userId || period?.kind !== 'grant') return null;
+    if (period?.kind !== 'grant') return null;
 
     const storageKey = `cleffy:grant-banner:${userId}:${period.endsAt}`;
     return (
@@ -41,9 +63,108 @@ export const AccessGrantNotice = ({ userId, entitlements, loading, onKeepPlan }:
             key={storageKey}
             storageKey={storageKey}
             endsAt={period.endsAt}
-            plan={PLAN_LABELS[entitlements.access_grant?.tier ?? entitlements.tier]}
+            plan={PLAN_LABELS[grant?.tier ?? entitlements.tier]}
             onKeepPlan={onKeepPlan}
         />
+    );
+};
+
+type EndedProps = {
+    storageKey: string;
+    userId: string;
+    plan: string;
+    firstName: string;
+    scoreCap: number;
+    onKeepPlan: () => void;
+};
+
+const readSeen = (key: string) => {
+    try {
+        return localStorage.getItem(key) === '1';
+    } catch {
+        return false;
+    }
+};
+
+const afterFreeArchival = ({ activeScores, archivedScores }: EndedGrantCounts, cap: number) => {
+    const active = cap >= 0 ? Math.min(activeScores, cap) : activeScores;
+    return { active, archived: archivedScores + activeScores - active };
+};
+
+const scoreSentence = (counts: EndedGrantCounts, cap: number) => {
+    const { active, archived } = afterFreeArchival(counts, cap);
+    if (active === 0 && archived === 0) return null;
+    const archivedPart =
+        archived === 1
+            ? 'is archived: you can still open and export it.'
+            : 'are archived: you can still open and export them.';
+    if (active === 0) return `Your ${archived} ${archived === 1 ? 'score' : 'scores'} ${archivedPart}`;
+    const kept = `Your ${active} most recent ${active === 1 ? 'score stays' : 'scores stay'} active.`;
+    return archived > 0 ? `${kept} The other ${archived} ${archivedPart}` : kept;
+};
+
+const studentSentence = (students: number) =>
+    students > 0
+        ? `Your ${students} ${students === 1 ? 'student stays linked and keeps' : 'students stay linked and keep'} what you've shared. Adding new students needs Teacher.`
+        : null;
+
+const EndedGrantDialog = ({ storageKey, userId, plan, firstName, scoreCap, onKeepPlan }: EndedProps) => {
+    const [open, setOpen] = useState(() => !readSeen(storageKey));
+    const [counts, setCounts] = useState<EndedGrantCounts | null>(null);
+
+    useEffect(() => {
+        if (!open) return;
+        let current = true;
+        countEndedGrantLeftovers(userId).then(
+            (next) => current && setCounts(next),
+            () => undefined,
+        );
+        return () => {
+            current = false;
+        };
+    }, [open, userId]);
+
+    if (!open) return null;
+
+    const dismiss = () => {
+        setOpen(false);
+        try {
+            localStorage.setItem(storageKey, '1');
+        } catch {
+            return;
+        }
+    };
+    const choosePlan = () => {
+        dismiss();
+        onKeepPlan();
+    };
+
+    const title = `Your free ${plan} access has ended`;
+    const bullets = counts ? [scoreSentence(counts, scoreCap), studentSentence(counts.students)].filter(Boolean) : [];
+
+    return (
+        <Dialog label={title} onClose={dismiss} withHeader={false} maxWidth={520}>
+            <div className="flex flex-col gap-3.5">
+                <h2 className={dialogTitleClassName}>{title}</h2>
+                <p className="text-[15px] leading-normal text-ink-soft">
+                    {firstName ? `Thanks for trying Cleffy, ${firstName}.` : 'Thanks for trying Cleffy.'} You're on Free
+                    now, and nothing was charged.
+                </p>
+                {bullets.length > 0 ? (
+                    <ul className="list-disc pl-5 text-[15px] leading-relaxed text-ink-soft">
+                        {bullets.map((bullet) => (
+                            <li key={bullet}>{bullet}</li>
+                        ))}
+                    </ul>
+                ) : null}
+                <div className="flex flex-wrap justify-end gap-2.5 border-t border-hairline pt-4">
+                    <Button variant="secondary" onClick={dismiss}>
+                        Stay on Free
+                    </Button>
+                    <Button onClick={choosePlan}>Choose a plan</Button>
+                </div>
+            </div>
+        </Dialog>
     );
 };
 
