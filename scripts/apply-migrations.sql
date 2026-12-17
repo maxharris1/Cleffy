@@ -34713,3 +34713,198 @@ with check (
     )
     and not public.document_is_archived (document_id)
 );
+
+-- ===== supabase/migrations/20261228120000_imslp_lookup_batch.sql =====
+-- Collapse sequential PostgREST reads. Only the Edge functions may call these.
+-- No new grants on the underlying tables, no cached authorization decisions.
+create or replace function public.imslp_work_snapshot(p_key text)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+    select jsonb_build_object(
+        'canonical_title', w.canonical_title, 'fetched_at', w.fetched_at, 'editions', w.editions,
+        'licenses', coalesce((
+            select jsonb_agg(jsonb_build_object(
+                'filename', l.filename, 'license_label', l.license_label,
+                'restriction', l.restriction, 'eu_hosted', l.eu_hosted, 'fetched_at', l.fetched_at
+            ))
+            from public.imslp_file_licenses l
+            where l.filename in (select e->>'filename' from jsonb_array_elements(w.editions) e)
+        ), '[]'::jsonb)
+    )
+    from public.imslp_work_editions_cache w where w.cache_key = p_key;
+$$;
+
+-- Use the canonical name from the immutable cache, never the file name
+-- supplied by the client. A sibling edition can have blocked the same hash.
+-- This is a read-only precheck. The caller still inserts under RLS, the cap
+-- trigger still applies, and the user client still signs the Storage URL.
+create or replace function public.imslp_import_snapshot(p_file_id text, p_user uuid, p_document uuid)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+    select jsonb_build_object(
+        'entry', to_jsonb(c),
+        'available', public.is_shared_imslp_pdf(c.storage_path),
+        'license', to_jsonb(l),
+        'taken', exists(select 1 from public.documents where id = p_document),
+        'entitlements', public.get_entitlements(p_user)
+    )
+    from public.imslp_pdf_cache c
+    left join public.imslp_file_licenses l on l.filename = c.filename
+    where c.imslp_file_id = p_file_id;
+$$;
+
+revoke all on function public.imslp_work_snapshot(text),
+    public.imslp_import_snapshot(text, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.imslp_work_snapshot(text),
+    public.imslp_import_snapshot(text, uuid, uuid) to service_role;
+
+-- Check category coverage and search the same MVCC snapshot. Never treat
+-- missing category data as a negative match or run FTS for an incomplete index.
+create or replace function public.imslp_search_snapshot(
+    p_categories text[], p_tokens text[], p_alias_titles text[], p_limit int
+)
+returns jsonb language plpgsql stable security invoker set search_path = '' as $$
+declare
+    missing text[] := public.imslp_index_ready(p_categories);
+    hits jsonb := '[]'::jsonb;
+begin
+    if cardinality(missing) = 0 then
+        select coalesce(jsonb_agg(to_jsonb(w) - 'ordinality' order by w.ordinality), '[]'::jsonb)
+        into hits from public.imslp_search_works(p_tokens, p_alias_titles, p_limit) with ordinality w;
+    end if;
+    return jsonb_build_object('missing', missing, 'hits', hits);
+end;
+$$;
+revoke all on function public.imslp_search_snapshot(text[], text[], text[], int) from public, anon, authenticated;
+grant execute on function public.imslp_search_snapshot(text[], text[], text[], int) to service_role;
+
+-- ===== supabase/migrations/20261228120100_imslp_stable_cutoff.sql =====
+-- A parallel scan can return equal ranks and lengths in any order. Break
+-- ties with the immutable primary key both before truncation and after the
+-- alias union. Keep the original scores, category data, limits and grants.
+create or replace function public.imslp_search_works (
+    p_tokens text[],
+    p_alias_titles text[] default '{}'::text[],
+    p_limit int default 150
+)
+returns table (
+    page_title text,
+    page_id int,
+    categories text[],
+    touched timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+    v_limit int := least(greatest(coalesce(p_limit, 150), 1), 300);
+    v_aliases text[] := coalesce(p_alias_titles, '{}'::text[]);
+    v_terms text[];
+    v_tsquery tsquery;
+begin
+    select coalesce(array_agg(part || ':*'), '{}'::text[])
+    into v_terms
+    from (
+        select distinct part
+        from unnest(coalesce(p_tokens, '{}'::text[])) as tok,
+             lateral regexp_split_to_table(
+                 translate(
+                     lower(coalesce(tok, '')),
+                     'áàâäãåāéèêëēíìîïīóòôöõøōúùûüūñçýÿžšřčďťňłźż',
+                     'aaaaaaaeeeeeiiiiiooooooouuuuuncyyzsrcdtnlzz'
+                 ),
+                 '[^a-z0-9]+'
+             ) as part
+        where char_length(part) > 0
+    ) cleaned;
+
+    if cardinality(v_terms) > 0 then
+        v_tsquery := to_tsquery('simple', array_to_string(v_terms, ' & '));
+    end if;
+
+    if v_tsquery is null and cardinality(v_aliases) = 0 then
+        return;
+    end if;
+
+    return query
+    with fts_matches as (
+        select
+            w.page_title,
+            w.page_id,
+            w.categories,
+            w.touched,
+            ts_rank_cd(
+                to_tsvector(
+                    'simple',
+                    regexp_replace(
+                        translate(
+                            lower(w.page_title),
+                            'áàâäãåāéèêëēíìîïīóòôöõøōúùûüūñçýÿžšřčďťňłźż',
+                            'aaaaaaaeeeeeiiiiiooooooouuuuuncyyzsrcdtnlzz'
+                        ),
+                        '[^a-z0-9]+',
+                        ' ',
+                        'g'
+                    )
+                ),
+                v_tsquery
+            ) as rank_score,
+            0 as source_priority
+        from public.imslp_works w
+        where v_tsquery is not null
+          and to_tsvector(
+              'simple',
+              regexp_replace(
+                  translate(
+                      lower(w.page_title),
+                      'áàâäãåāéèêëēíìîïīóòôöõøōúùûüūñçýÿžšřčďťňłźż',
+                      'aaaaaaaeeeeeiiiiiooooooouuuuuncyyzsrcdtnlzz'
+                  ),
+                  '[^a-z0-9]+',
+                  ' ',
+                  'g'
+              )
+          ) @@ v_tsquery
+        order by rank_score desc, char_length(w.page_title) asc, w.page_id asc
+        limit v_limit
+    ),
+    alias_matches as (
+        select
+            w.page_title,
+            w.page_id,
+            w.categories,
+            w.touched,
+            100.0::real as rank_score,
+            1 as source_priority
+        from public.imslp_works w
+        where cardinality(v_aliases) > 0
+          and w.page_title = any (v_aliases)
+    ),
+    combined as (
+        select distinct on (c.page_title)
+            c.page_title,
+            c.page_id,
+            c.categories,
+            c.touched,
+            c.rank_score,
+            c.source_priority
+        from (
+            select * from alias_matches
+            union all
+            select * from fts_matches
+        ) c
+        order by c.page_title, c.source_priority desc, c.rank_score desc
+    )
+    select
+        c.page_title,
+        c.page_id,
+        c.categories,
+        c.touched
+    from combined c
+    order by c.source_priority desc, c.rank_score desc, char_length(c.page_title) asc, c.page_id asc
+    limit v_limit;
+end;
+$$;
+
+revoke all on function public.imslp_search_works (text[], text[], int) from public, anon, authenticated;
+grant execute on function public.imslp_search_works (text[], text[], int) to service_role;

@@ -35,6 +35,24 @@ describe('PageView', () => {
         expect(classes).not.toContain(DESKTOP_SHADOW);
     });
 
+    it('keeps an in-progress raster and registered ink when a sibling page moves it', () => {
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
+        const getPage = vi.fn(() => new Promise(() => {}));
+        const doc = { getPage } as unknown as PDFDocumentProxy;
+        const register = vi.fn();
+        const registry = { register, unregister: vi.fn() } as unknown as CanvasRegistry;
+        const layout = { top: 16, left: 0, width: 612, height: 792 };
+        const props = { doc, registry, pageIndex: 0, scale: 1, pixelRatio: 1 };
+        const view = render(<PageView {...props} layout={layout} />);
+        view.rerender(<PageView {...props} layout={{ ...layout, left: 25 }} />);
+        expect(getPage).toHaveBeenCalledTimes(1);
+        expect(register).toHaveBeenCalledTimes(1);
+        expect(view.container.firstElementChild).toHaveStyle({ left: '25px' });
+        view.rerender(<PageView {...props} layout={{ ...layout, height: 900 }} />);
+        expect(getPage).toHaveBeenCalledTimes(2);
+        expect(register).toHaveBeenCalledTimes(2);
+    });
+
     it('marks page 1 painted a frame after its raster finishes, and no other page', async () => {
         vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
         const page = {

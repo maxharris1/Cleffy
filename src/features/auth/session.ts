@@ -1,3 +1,4 @@
+import { clearAccountMemory } from '@/lib/accountMemory';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 
@@ -129,6 +130,7 @@ export const __resetKnownSessionForTests = (): void => {
 
 const rememberSession = (session: Session | null): void => {
     const previousUserId = knownSession?.user.id ?? null;
+    if (knownSession && knownSession.user.id !== session?.user.id) clearAccountMemory();
     knownSession = session;
     if (session) {
         if (previousUserId && previousUserId !== session.user.id) {
@@ -817,6 +819,7 @@ export const clearAccountCachesFromDevice = async ({
     // Drop cached ScoreData so a later account on this browser can't replay it.
     const { getDb } = await import('@/sync/db');
     const { clearCloudAnnotationData } = await import('@/sync/signOutSync');
+    clearAccountMemory();
     const { cancelBackgroundPdfCache } = await import('@/sync/pdfCache');
     // A score download that outlived its viewer must not cache the PDF after the clear.
     cancelBackgroundPdfCache();

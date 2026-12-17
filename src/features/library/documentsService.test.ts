@@ -45,6 +45,7 @@ const cacheFailure = vi.hoisted(() => ({ put: null as Error | null, get: null as
 // never pull pdf.js in.
 vi.mock('@/features/library/thumbnailService', () => ({
     getThumbnail: vi.fn(() => Promise.resolve(null)),
+    forgetMemoryThumbnails: vi.fn(),
 }));
 vi.mock('@/sync/db', () => {
     const table = (impl: Record<string, unknown>) => impl;

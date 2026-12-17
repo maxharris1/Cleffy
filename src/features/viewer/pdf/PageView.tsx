@@ -49,6 +49,9 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         };
     }, []);
 
+    // Streaming discovers page sizes in batches. A sibling changing size
+    // can move this page without changing a single pixel of its raster or ink.
+    const { width, height } = layout;
     // pdf.js raster (instant blit from standPrerender if available; double-buffered
     // on resizes/zoom settles so the page never flashes white).
     useEffect(() => {
@@ -62,7 +65,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         let cancelled = false;
         setRenderFailed(false);
 
-        const dims = bitmapDims(layout, scale, pixelRatio);
+        const dims = bitmapDims({ width, height }, scale, pixelRatio);
         const initialCtx = canvas.getContext('2d');
         const pre = takePrerenderedCanvas(doc, pageIndex, dims.pxPerBase);
         if (pre && initialCtx && typeof initialCtx.drawImage === 'function') {
@@ -163,7 +166,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 offscreen = null;
             }
         };
-    }, [doc, pageIndex, layout, scale, pixelRatio]);
+    }, [doc, pageIndex, width, height, scale, pixelRatio]);
 
     // Annotation canvases: sized like the raster but at ink resolution, then
     // registered — the ink controller listens on the registry and paints
@@ -174,7 +177,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         if (!committed || !live) {
             return;
         }
-        const dims = bitmapDims(layout, scale, Math.min(pixelRatio, INK_MAX_DPR));
+        const dims = bitmapDims({ width, height }, scale, Math.min(pixelRatio, INK_MAX_DPR));
         committed.width = dims.width;
         committed.height = dims.height;
         live.width = dims.width;
@@ -188,7 +191,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
             live.width = 0;
             live.height = 0;
         };
-    }, [registry, pageIndex, layout, scale, pixelRatio]);
+    }, [registry, pageIndex, width, height, scale, pixelRatio]);
 
     return (
         <div
