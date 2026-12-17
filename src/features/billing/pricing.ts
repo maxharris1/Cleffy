@@ -4,10 +4,15 @@ import type { BillingTier, EffectiveTier } from '@/types/database';
 
 import {
     formatMoney,
+    formatTrialDate,
     PLAN_PRICES,
     TAX_INCLUSIVE,
+    TRIAL_DAYS,
+    trialEndsOnFor,
+    trialTaxPhrase,
     type Currency,
     type PlanSlot,
+    type PurchaseTerms,
 } from '../../../supabase/functions/_shared/billingTerms';
 
 export type { Currency, PlanSlot };
@@ -279,6 +284,13 @@ export const priceFor = (
     return monthly
         ? paid('teacherMonthly', prices.teacherMonthly, currency, 'per month')
         : paid('teacherAnnual', prices.teacherAnnual, currency, 'per year', 'Two months free');
+};
+
+export const trialSummary = (terms: PurchaseTerms) => {
+    const renewal = `${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}`;
+    return terms.interval === 'month'
+        ? `Free until ${formatTrialDate(trialEndsOnFor())}, then ${renewal}. Cancel before then and you pay nothing.`
+        : `Free for ${TRIAL_DAYS} days, then ${renewal}.`;
 };
 
 /** The Founding Teacher price -- a second annual price on the Teacher product. */
