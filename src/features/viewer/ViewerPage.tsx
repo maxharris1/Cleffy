@@ -63,6 +63,7 @@ import { ViewerHeader } from '@/features/viewer/ViewerHeader';
 import { backLinkFor, useCopyStudent, useScoreCopies } from '@/features/viewer/useScoreCopies';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
+import { recentPageKey } from '@/features/viewer/pdf/recentPage';
 import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { linkViewerCount, presenceLabel } from '@/lib/presenceName';
@@ -1200,6 +1201,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             onStoreReady={onStoreReady}
                             noticeInset={noticeInset}
                             previewSrc={previewSrc}
+                            recentKey={recentPageKey(resolvedUserId, state.doc)}
                             // Playhead, loop tint and tap-to-seek live only while
                             // the transport is on screen to drive them.
                             playback={playAlongEnabled && playAlongOpen ? playbackFeature : undefined}
