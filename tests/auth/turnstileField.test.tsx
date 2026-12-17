@@ -98,6 +98,9 @@ describe('with no site key — every build today', () => {
     it('leaves the sign-up form submittable with no token at all', async () => {
         const user = userEvent.setup();
         renderRegister();
+        // With a configured local project the guest gate resolves asynchronously.
+        // Check the absence of the challenge only once the actual form is mounted.
+        await screen.findByLabelText('Email');
         expect(screen.queryByTestId('turnstile-field')).not.toBeInTheDocument();
         await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');

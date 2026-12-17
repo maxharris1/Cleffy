@@ -113,6 +113,7 @@ const row = (overrides: Partial<AnnotationRow> = {}): AnnotationRow => ({
     updated_at: '2026-01-01T00:00:00.000Z',
     deleted_at: null,
     seq: 7,
+    lesson_page_id: null,
     ...overrides,
 });
 
@@ -510,6 +511,36 @@ describe('DocRealtimeChannel while doc:{id} is down', () => {
         drawStroke(rt);
 
         expect(live.send).toHaveBeenCalled();
+    });
+
+    it('carries a lesson page id through live ink and leaves score ink unscoped', () => {
+        const pageId = '6f1c2a3e-1111-4a5b-8c9d-000000000001';
+        const { rt, live, db, opts } = setup();
+        live.status('SUBSCRIBED');
+        db.status('SUBSCRIBED');
+        peerJoins(live);
+
+        rt.publisher.start({
+            strokeId: 'p1',
+            page: 0,
+            kind: 'stroke',
+            color: '#000000',
+            w: 0.01,
+            lessonPageId: pageId,
+        });
+        rt.publisher.append([0.5, 0.5, 1]);
+        rt.publisher.end();
+        drawStroke(rt);
+
+        const sent = inkSent(live);
+        expect(new Set(sent.map((m) => m.strokeId))).toEqual(new Set(['p1', 's1']));
+        expect(sent.filter((m) => m.strokeId === 'p1').every((m) => m.lessonPageId === pageId)).toBe(true);
+        expect(sent.filter((m) => m.strokeId === 's1').every((m) => !('lessonPageId' in m))).toBe(true);
+
+        live.broadcast(INK_PROGRESS_EVENT, { ...sent[0]!, userId: PEER });
+        expect(opts.onRemoteInk).toHaveBeenCalledWith(
+            expect.objectContaining({ strokeId: 'p1', lessonPageId: pageId }),
+        );
     });
 
     it('sends no live ink (no REST fallback burst) once the channel drops', () => {

@@ -251,7 +251,7 @@ describe('TrialEndingBanner', () => {
         ],
         ['a Teacher plan whose first charge waited for a grant since revoked', { trial_end: null, access_grant: null }],
         ['a payload from before trial_end existed', { trial_end: undefined }],
-        // The RPC before 20261228120000 set trial_end = current_period_end for
+        // The RPC before 20261228120200 set trial_end = current_period_end for
         // every `trialing` row, grant-deferred first charges included, and such
         // payloads live on in the localStorage and Dexie entitlement caches.
         [

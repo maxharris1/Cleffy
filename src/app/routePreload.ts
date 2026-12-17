@@ -1,14 +1,30 @@
+import type { SearchPage } from '@/features/library/SearchPage';
+import type { ViewerPage } from '@/features/viewer/ViewerPage';
+
 /**
  * Route chunk loaders shared by React.lazy in routes.tsx and cold-boot
  * preloadRouteChunk in main.tsx so the active lazy route downloads in parallel
  * with auth/session hydration instead of waiting for gates to settle.
  */
-export const loadViewerPage = () => import('@/features/viewer/ViewerPage');
+let readyViewer: typeof ViewerPage | undefined;
+
+export const getReadyViewer = () => readyViewer;
+export const loadViewerPage = async () => {
+    const module = await import('@/features/viewer/ViewerPage');
+    readyViewer = module.ViewerPage;
+    return module;
+};
 export const loadLandingPage = () => import('@/features/marketing/LandingPage');
 export const loadPricingPage = () => import('@/features/marketing/PricingPage');
 export const loadNotFoundPage = () => import('@/features/marketing/NotFoundPage');
 export const loadLoginPage = () => import('@/features/auth/LoginPage');
-export const loadSearchPage = () => import('@/features/library/SearchPage');
+let readySearch: typeof SearchPage | undefined;
+export const getReadySearch = () => readySearch;
+export const loadSearchPage = async () => {
+    const module = await import('@/features/library/SearchPage');
+    readySearch = module.SearchPage;
+    return module;
+};
 export const loadShareLinkPage = () => import('@/features/share/ShareLinkPage');
 export const loadDemoPage = () => import('@/features/demo/DemoPage');
 export const loadAccountPage = () => import('@/features/account/AccountPage');

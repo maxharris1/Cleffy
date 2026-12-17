@@ -22,6 +22,8 @@ vi.mock('@/features/library/LibraryShell', () => ({ LibraryShell: () => <div>she
 vi.mock('@/features/library/LibraryPage', () => ({ LibraryPage: () => <div>library</div> }));
 vi.mock('@/features/auth/AuthCallbackPage', () => ({ AuthCallbackPage: () => <div>callback</div> }));
 vi.mock('@/app/routePreload', () => ({
+    getReadyViewer: () => undefined,
+    getReadySearch: () => undefined,
     loadAccountPage: () => Promise.resolve({ AccountPage: () => <div>account</div> }),
     loadAssignmentsPage: () => Promise.resolve({ AssignmentsPage: () => <div>assignments</div> }),
     loadDemoPage: () => Promise.resolve({ DemoPage: () => <div>demo</div> }),
