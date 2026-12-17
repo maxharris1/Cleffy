@@ -72,6 +72,8 @@ export type DocumentRow = {
     copy_kind?: CopyKind | null;
     /** The original a copy was made from; null on an original, and on a copy whose original is gone. */
     copy_of?: string | null;
+    /** The student who added this original to their teacher's studio; set by the server only. */
+    added_by_student?: string | null;
 };
 
 export type CopyKind = 'student' | 'group';
