@@ -917,7 +917,10 @@ describe('lesson page scope mapping', () => {
 
     it('drains an offline page stroke with its lesson_page_id and a score stroke with null', async () => {
         api.offline = true;
-        await store.create({ ...makeStroke('page1'), lessonPageId: PAGE_ID });
+        const page = new AnnotationStore(db, DOC, PAGE_ID);
+        page.setAuthor(USER);
+        await page.load();
+        await page.create(makeStroke('page1'));
         await store.create(makeStroke('score1'));
         await engine.flush();
         expect(await db.ops.count()).toBe(2);
