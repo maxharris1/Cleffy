@@ -113,6 +113,7 @@ select pg_temp.chk('02a trialing teacher via authenticated get_entitlements() ge
        and (e ->> 'trial_eligible')::boolean is false
        and jsonb_typeof(e -> 'trial_end') = 'string'
        and (e -> 'trial_end') = (e -> 'current_period_end')
+       and e -> 'trial_recorded' = 'true'::jsonb
     from ent
 $q$);
 
@@ -126,6 +127,7 @@ select pg_temp.chk('02b trialing teacher via service_role get_entitlements(p_use
        and (e ->> 'trial_eligible')::boolean is false
        and jsonb_typeof(e -> 'trial_end') = 'string'
        and (e -> 'trial_end') = (e -> 'current_period_end')
+       and e -> 'trial_recorded' = 'true'::jsonb
     from ent
 $q$);
 
@@ -137,6 +139,7 @@ select pg_temp.chk('03 active teacher gets trial_eligible false and null trial_e
        and (e ->> 'trial_eligible')::boolean is false
        and e ? 'trial_end'
        and jsonb_typeof(e -> 'trial_end') = 'null'
+       and e -> 'trial_recorded' = 'false'::jsonb
     from ent
 $q$);
 
@@ -229,12 +232,13 @@ $q$);
 
 delete from public.deployment_config;
 
-select pg_temp.chk('08c trialing subscription absent from billing_trials (a first charge deferred to a grant end) gets null trial_end', $q$
+select pg_temp.chk('08c trialing subscription absent from billing_trials (a first charge deferred to a grant end) gets null trial_end and trial_recorded false', $q$
     with ent as (select public.get_entitlements(pg_temp.u(9)) as e)
     select e ->> 'tier' = 'teacher'
        and e ->> 'status' = 'trialing'
        and e ? 'trial_end'
        and jsonb_typeof(e -> 'trial_end') = 'null'
+       and e -> 'trial_recorded' = 'false'::jsonb
     from ent
 $q$);
 
@@ -251,6 +255,7 @@ select pg_temp.chk('09b entitlements_with_trial fails closed on missing tier and
        and jsonb_typeof(no_tier.e -> 'trial_end') = 'null'
        and no_end.e ? 'trial_end'
        and jsonb_typeof(no_end.e -> 'trial_end') = 'null'
+       and no_end.e -> 'trial_recorded' = 'false'::jsonb
     from no_tier, no_end
 $q$);
 

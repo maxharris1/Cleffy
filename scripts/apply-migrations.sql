@@ -34719,6 +34719,8 @@ with check (
 -- grant's end is also `trialing` in Stripe, but the webhook never records it in
 -- billing_trials (stripeEvents.recordTrial), so trial_end stays null for it and
 -- for an older trial's ledger row once that subscription has stopped trialing.
+-- trial_recorded marks this answer: payloads from the function before it, still
+-- in clients' entitlement caches, set trial_end for those deferred charges too.
 create or replace function public.entitlements_with_trial (
     p_ent jsonb
 ) returns jsonb
@@ -34736,21 +34738,11 @@ as $$
             ),
         'trial_end',
         case
-            when p_ent ->> 'status' = 'trialing'
-             and exists (
-                 select 1
-                 from public.billing_trials t
-                 join public.subscriptions s
-                   on s.stripe_subscription_id = t.stripe_subscription_id
-                  and s.user_id = t.user_id
-                  and s.mode = t.mode
-                 where t.user_id = (p_ent ->> 'user_id')::uuid
-                   and s.status = 'trialing'
-                   and s.mode = any (public.entitling_billing_modes ())
-             )
-                then coalesce(p_ent -> 'current_period_end', 'null'::jsonb)
+            when r.recorded then coalesce(p_ent -> 'current_period_end', 'null'::jsonb)
             else 'null'::jsonb
         end,
+        'trial_recorded',
+        r.recorded,
         'access_grant',
         case
             when coalesce((p_ent ->> 'tier') <> 'student', false)
@@ -34778,7 +34770,21 @@ as $$
                 )
             else 'null'::jsonb
         end
-    );
+    )
+    from (
+        select coalesce(p_ent ->> 'status' = 'trialing', false)
+           and exists (
+               select 1
+               from public.billing_trials t
+               join public.subscriptions s
+                 on s.stripe_subscription_id = t.stripe_subscription_id
+                and s.user_id = t.user_id
+                and s.mode = t.mode
+               where t.user_id = (p_ent ->> 'user_id')::uuid
+                 and s.status = 'trialing'
+                 and s.mode = any (public.entitling_billing_modes ())
+           ) as recorded
+    ) r;
 $$;
 
 revoke all on function public.entitlements_with_trial (jsonb) from public, anon, authenticated;

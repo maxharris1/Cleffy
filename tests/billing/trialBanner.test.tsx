@@ -39,6 +39,7 @@ const entitlementsFor = (overrides: Partial<Entitlements> = {}): Entitlements =>
     source: 'subscription',
     current_period_end: endsIn(2 * DAY_MS),
     trial_end: endsIn(2 * DAY_MS),
+    trial_recorded: true,
     cancel_at_period_end: false,
     limits: {
         cloud_scores: -1,
@@ -250,6 +251,14 @@ describe('TrialEndingBanner', () => {
         ],
         ['a Teacher plan whose first charge waited for a grant since revoked', { trial_end: null, access_grant: null }],
         ['a payload from before trial_end existed', { trial_end: undefined }],
+        // The RPC before 20261228120000 set trial_end = current_period_end for
+        // every `trialing` row, grant-deferred first charges included, and such
+        // payloads live on in the localStorage and Dexie entitlement caches.
+        [
+            'a cached payload from before trial_recorded existed, even with trial_end set',
+            { trial_recorded: undefined },
+        ],
+        ['a trial_end the server does not mark as a recorded trial', { trial_recorded: false }],
     ])('hides for %s', (_label, overrides) => {
         renderBanner(entitlementsFor(overrides));
         expect(screen.queryByText(BANNER)).not.toBeInTheDocument();

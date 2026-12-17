@@ -425,6 +425,8 @@ export type Entitlements = {
     trial_eligible?: boolean;
     /** When the trial ends: set only while the entitling subscription is a trial recorded in billing_trials, else null (a first charge deferred to a grant's end is `trialing` but no trial). Optional for the same reason. */
     trial_end?: string | null;
+    /** True only when trial_end names a trial recorded in billing_trials. Absent from payloads, live or cached, from servers before 20261228120000, whose trial_end also named a grant-deferred first charge. */
+    trial_recorded?: boolean;
     /** Most recent non-revoked accepted grant within 30 days of ending, else null. Optional: servers before 20261222120000, and cached payloads from them, lack it. */
     access_grant?: AccessGrantSummary | null;
     limits: EntitlementLimits;

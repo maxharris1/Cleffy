@@ -2037,6 +2037,7 @@ describe('trial ending banner', () => {
         status: 'trialing',
         source: 'subscription' as const,
         trial_end: new Date(Date.now() + endsInMs).toISOString(),
+        trial_recorded: true,
     });
 
     afterEach(() => {
@@ -2049,6 +2050,15 @@ describe('trial ending banner', () => {
 
         expect(await screen.findByText(/^Your Teacher trial ends/)).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
+    });
+
+    it('does not show for a grant-deferred first charge cached from the RPC before trial_recorded', async () => {
+        const { trial_recorded: _omitted, ...cached } = trialing(2 * 86_400_000);
+        outletContext.entitlements = cached;
+        renderLibrary();
+
+        await screen.findByRole('heading', { level: 1, name: 'Library' });
+        expect(screen.queryByText(/^Your Teacher trial ends/)).not.toBeInTheDocument();
     });
 
     it('does not show for an active subscription', async () => {
