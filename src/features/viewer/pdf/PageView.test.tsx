@@ -96,6 +96,32 @@ describe('PageView', () => {
         expect(perfReport()).toEqual([]);
     });
 
+    it('releases overscan after a page error without recording a paint', async () => {
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const settled = vi.fn();
+        const doc = {
+            getPage: async () => {
+                throw new Error('unreadable page');
+            },
+        } as unknown as PDFDocumentProxy;
+        const registry = { register: vi.fn(), unregister: vi.fn() } as unknown as CanvasRegistry;
+        const view = render(
+            <PageView
+                doc={doc}
+                registry={registry}
+                scale={1}
+                pixelRatio={1}
+                pageIndex={0}
+                layout={{ top: 16, left: 0, width: 612, height: 792 }}
+                onRasterSettled={settled}
+            />,
+        );
+        expect(await view.findByRole('alert')).toHaveTextContent("couldn't render");
+        expect(settled).toHaveBeenCalledTimes(1);
+        expect(perfReport()).toEqual([]);
+    });
+
     it('queues no paint frame when page 1 unmounts as its raster resolves', async () => {
         vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
         const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);

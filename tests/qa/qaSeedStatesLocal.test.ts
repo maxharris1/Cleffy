@@ -112,7 +112,7 @@ describe.skipIf(!CONFIGURED)('QA seeded states sign in', () => {
 
         const { data: sub, error: subError } = await user
             .from('subscriptions')
-            .select('user_id, price_id, mode, status, cancel_at_period_end, current_period_end')
+            .select('user_id, price_id, mode, status, cancel_at_period_end, current_period_end, created_at')
             .eq('user_id', auth.user!.id)
             .eq('status', 'trialing')
             .eq('mode', 'test')
@@ -126,5 +126,6 @@ describe.skipIf(!CONFIGURED)('QA seeded states sign in', () => {
             cancel_at_period_end: trial.cancels,
         });
         expect(Date.parse(sub!.current_period_end)).toBe(Date.parse(ent.current_period_end));
+        expect(Date.parse(sub!.current_period_end) - Date.parse(sub!.created_at)).toBe(336 * HOUR);
     });
 });

@@ -143,12 +143,12 @@ select pg_temp.refused('14 editions check constraint rejects non-array jsonb', $
 
 -- Batched reads must preserve the visibility boundary and license checks.
 select pg_temp.chk('15 snapshots are service-only invokers', $q$
-    select count(*) = 3 and bool_and(not p.prosecdef
+    select count(*) = 4 and bool_and(not p.prosecdef
         and has_function_privilege('service_role', p.oid, 'execute')
         and not has_function_privilege('authenticated', p.oid, 'execute')
         and not has_function_privilege('anon', p.oid, 'execute'))
     from pg_proc p where p.pronamespace = 'public'::regnamespace and
-        p.proname in ('imslp_search_snapshot','imslp_work_snapshot','imslp_import_snapshot')$q$);
+        p.proname in ('imslp_search_snapshot','imslp_work_snapshot','imslp_import_snapshot','imslp_import_preflight')$q$);
 
 select pg_temp.chk('16 no search candidates when any required category is missing', $q$
     select public.imslp_search_snapshot(array['__perf_missing'],array['perf'], '{}', 20)
@@ -191,6 +191,29 @@ select pg_temp.chk('23 aliases outrank ties without appearing twice', $q$
     select array_agg((item->>'page_id')::int order by ordinality) = array[9910040,9910001,9910002]
     from jsonb_array_elements(public.imslp_search_snapshot('{}', array['cleffytie'], array['cleffytie 00'],3)->'hits')
     with ordinality as t(item, ordinality)$q$);
+-- Service-role invocation against a blocked hit, a legacy reservation and
+-- an account whose deletion is underway. Every fixture is rolled back.
+select pg_temp.chk('24 preflight keeps the shared takedown and license lookup', $q$
+    select s #>> '{rate,ok}' = 'true' and s->>'pending' = 'false'
+        and s #>> '{snapshot,available}' = 'false' and s #>> '{snapshot,license,downloadable}' = 'false'
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000001',1,'__perf_id',gen_random_uuid()) s$q$);
+select pg_temp.chk('25 legacy path sees the same caller reservation', $q$
+    select public.check_edge_rate_limit('download:user:bb328f70-0000-4000-8000-000000000001',1,60000)->>'ok' = 'false'$q$);
+select pg_temp.chk('26 caller limit denies before reading deletion or cache', $q$
+    select s #>> '{rate,ok}' = 'false' and (s #>> '{rate,retryAfterSec}')::int > 0
+        and not (s ? 'pending') and not (s ? 'snapshot')
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000001',1,'__perf_id',gen_random_uuid()) s$q$);
+select pg_temp.chk('27 empty cache has an explicit null snapshot', $q$
+    select s #>> '{rate,ok}' = 'true' and s->>'pending' = 'false' and s->'snapshot' = 'null'::jsonb
+    from public.imslp_import_preflight(gen_random_uuid(),1,'__perf_absent',gen_random_uuid()) s$q$);
+reset role;
+insert into auth.users (id, email) values ('bb328f70-0000-4000-8000-000000000002','perf-deletion@example.invalid');
+insert into public.account_deletions(user_id,started_at,destructive_started_at)
+values ('bb328f70-0000-4000-8000-000000000002',now(),now());
+set local role service_role;
+select pg_temp.chk('28 pending deletion consumes the request and stops before snapshot', $q$
+    select s #>> '{rate,ok}' = 'true' and s->>'pending' = 'true' and not (s ? 'snapshot')
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000002',1,'__perf_id',gen_random_uuid()) s$q$);
 reset role;
 
 select name, ok, coalesce(detail, '') from t_results order by name;
