@@ -673,6 +673,7 @@ const LibraryFrame = ({
                 entitlements={entitlements}
                 loading={entitlementsState.loading}
                 onKeepPlan={() => setPricingTarget('plans')}
+                teacherName={teacherName}
             />
 
             <div className={`${SHELL_CONTAINER} shell-content py-8 lg:py-10`}>

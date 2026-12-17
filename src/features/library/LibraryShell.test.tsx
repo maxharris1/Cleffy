@@ -230,6 +230,7 @@ afterEach(() => {
     cleanup();
     vi.clearAllMocks();
     performance.clearMarks();
+    localStorage.clear();
 });
 
 describe('LibraryShell', () => {
@@ -250,6 +251,25 @@ describe('LibraryShell', () => {
         expect(notice).toAppearBefore(screen.getByText('library page'));
         await userEvent.click(screen.getByRole('button', { name: 'Keep Teacher' }));
         expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
+    });
+
+    it('tells a teacher by name that free access has ended and offers plans', async () => {
+        entitlementsState.current = {
+            ...freeEntitlements(),
+            access_grant: {
+                tier: 'teacher',
+                starts_at: '2026-06-01T00:00:00Z',
+                ends_at: '2026-12-01T00:00:00Z',
+                state: 'ended',
+            },
+        };
+        renderShell();
+
+        const ended = await screen.findByRole('dialog', { name: 'Your free Teacher access has ended' });
+        expect(ended).toHaveTextContent("Thanks for trying Cleffy, Ada. You're on Free now, and nothing was charged.");
+        await userEvent.click(within(ended).getByRole('button', { name: 'Choose a plan' }));
+        expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
+        expect(screen.queryByRole('dialog', { name: 'Your free Teacher access has ended' })).toBeNull();
     });
 
     it('puts an uploaded score at the top of the snapshot read before the upload cleared it', async () => {
