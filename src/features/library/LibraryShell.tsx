@@ -1,4 +1,13 @@
-import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
+import {
+    Suspense,
+    lazy,
+    startTransition,
+    useEffect,
+    useEffectEvent,
+    useRef,
+    useState,
+    type CSSProperties,
+} from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
@@ -17,6 +26,7 @@ import {
     readCachedLibraryList,
     type LibraryListSnapshot,
 } from '@/features/library/libraryBootstrap';
+import { takePendingPlan, type PendingPlan } from '@/features/marketing/pendingPlan';
 import { stageViewerHandoff, startPrefetchedScoreDownload } from '@/features/viewer/viewerHandoff';
 import { features } from '@/lib/features';
 import { perfMark } from '@/lib/perf';
@@ -201,12 +211,19 @@ const LibraryFrame = ({
     const [importOffer, setImportOffer] = useState<DocumentRow | null>(null);
     const [uploadLimit, setUploadLimit] = useState<LimitReachedError | null>(null);
     const [capReached, setCapReached] = useState(false);
-    const [pricingTarget, setPricingTarget] = useState<'plans' | 'teacherTrial' | null>(null);
+    const [pricingTarget, setPricingTarget] = useState<'plans' | 'teacherTrial' | { plan: PendingPlan } | null>(null);
     const { pathname } = useLocation();
     const libraryMatch = useMatch('/library');
     const entitlementsState = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
     const { entitlements } = entitlementsState;
     const trialEligible = trialEligibilityOf(entitlementsState);
+    const readyForPlan = Boolean(libraryMatch) && !entitlementsState.loading && entitlements?.user_id === userId;
+    useEffect(() => {
+        if (!readyForPlan) return;
+        const plan = takePendingPlan();
+        if (plan) startTransition(() => setPricingTarget({ plan }));
+    }, [readyForPlan]);
+
     const headerRef = useRef<HTMLElement | null>(null);
     const [barHeight, setBarHeight] = useState<number | null>(null);
 
@@ -703,6 +720,7 @@ const LibraryFrame = ({
                         subscription={ownSubscriptionOf(entitlements)}
                         trialEligible={trialEligible}
                         focusTeacherTrial={pricingTarget === 'teacherTrial'}
+                        initialPlan={typeof pricingTarget === 'object' ? pricingTarget.plan : undefined}
                         onClose={() => setPricingTarget(null)}
                     />
                 </Suspense>

@@ -9,6 +9,7 @@ import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntit
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import { hotEntitlementsKey } from '@/features/library/libraryHotCache';
 import { SignedOutLinks, StartFreeLink } from '@/features/marketing/landingLinks';
+import { savePendingPlan } from '@/features/marketing/pendingPlan';
 import { PlansBand } from '@/features/marketing/PlansBand';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import type { BillingTier } from '@/types/database';
@@ -49,15 +50,18 @@ const planAction = (registered: boolean, trialEligible: boolean | null) => (tier
     // No trial until the server answers, so the page never takes back a trial it offered.
     const trial = tier === 'teacher' && (!registered || trialEligible === true);
     const label = trial ? 'Start free trial' : LABELS[tier];
+    const choosePlan = () => savePendingPlan(tier);
     const className = `${PLAN_BUTTON} ${tier === 'teacher' ? 'bg-ink-cta text-white' : 'bg-ink text-paper'}`;
     return (
         <>
             {registered ? (
-                <Link to="/library" className={className}>
+                <Link to="/library" className={className} onClick={choosePlan}>
                     {label}
                 </Link>
             ) : (
-                <StartFreeLink className={className}>{label}</StartFreeLink>
+                <StartFreeLink className={className} onClick={choosePlan}>
+                    {label}
+                </StartFreeLink>
             )}
             {trial && (
                 <p className="mt-2 text-sm text-stone-300">

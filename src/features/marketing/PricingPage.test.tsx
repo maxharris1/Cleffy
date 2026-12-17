@@ -1,9 +1,10 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { isFoundingOfferEnabled, priceFor, tierCards, trialSummary } from '@/features/billing/pricing';
 import { PricingPage } from '@/features/marketing/PricingPage';
+import { takePendingPlan } from '@/features/marketing/pendingPlan';
 import type { Entitlements } from '@/types/database';
 
 import { formatMoney, purchaseTermsFor, type Currency } from '../../../supabase/functions/_shared/billingTerms';
@@ -49,6 +50,7 @@ vi.mock('@/features/billing/billingRegion', () => ({ initialBillingCountry: () =
 
 afterEach(() => {
     cleanup();
+    localStorage.clear();
     vi.unstubAllEnvs();
     auth.configured = true;
     auth.signedIn = false;
@@ -104,6 +106,27 @@ describe('PricingPage plans', () => {
         expect(isFoundingOfferEnabled()).toBe(true);
         renderPricing();
         expect(screen.queryByText(/Founding/i)).not.toBeInTheDocument();
+    });
+
+    it.each([false, true])(
+        'remembers each paid choice on the way to sign-up or the library (signed in %s)',
+        (signedIn) => {
+            auth.signedIn = signedIn;
+            renderPricing();
+            for (const tier of ['personal', 'teacher', 'academy'] as const) {
+                const link = within(card(tier)).getByRole('link');
+                expect(link).toHaveAttribute('href', signedIn ? '/library' : '/register?utm_source=newsletter');
+                fireEvent.click(link);
+                expect(takePendingPlan()).toBe(tier);
+            }
+        },
+    );
+
+    it('clears an abandoned paid choice when the visitor chooses Free instead', () => {
+        renderPricing();
+        fireEvent.click(within(card('teacher')).getByRole('link'));
+        fireEvent.click(within(card('free')).getByRole('link'));
+        expect(takePendingPlan()).toBeNull();
     });
 
     it('counts a signed-out plan button as a signup click', () => {

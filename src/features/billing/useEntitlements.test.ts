@@ -3,6 +3,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useEntitlements } from '@/features/billing/useEntitlements';
+import { writeHotEntitlements } from '@/features/library/libraryHotCache';
 import type { Entitlements } from '@/types/database';
 
 const readCachedEntitlements = vi.fn();
@@ -10,6 +11,7 @@ const loadEntitlements = vi.fn();
 const fetchLibraryBootstrap = vi.fn();
 
 vi.mock('@/features/billing/entitlementsService', () => ({
+    downgradeExpired: (value: Entitlements) => value,
     readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
     loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
 }));
@@ -39,6 +41,7 @@ const deferred = <T>() => {
 const order: string[] = [];
 
 beforeEach(() => {
+    localStorage.clear();
     vi.clearAllMocks();
     order.length = 0;
     readCachedEntitlements.mockImplementation(async () => {
@@ -56,6 +59,15 @@ beforeEach(() => {
 });
 
 describe('useEntitlements', () => {
+    it('keeps library billing loading until the bootstrap checks the cached plan', async () => {
+        writeHotEntitlements('teacher-1', entitlements('free'));
+        const { result } = renderHook(() => useEntitlements('teacher-1', { viaLibraryBootstrap: true }));
+        expect(result.current.entitlements?.tier).toBe('free');
+        expect(result.current.loading).toBe(true);
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(result.current.entitlements?.tier).toBe('teacher');
+    });
+
     it('dispatches the server request before waiting on the cache read', async () => {
         const { result } = renderHook(() => useEntitlements('teacher-1'));
         await waitFor(() => expect(result.current.loading).toBe(false));
