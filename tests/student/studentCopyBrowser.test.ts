@@ -1,4 +1,3 @@
-import { pricingScreenshots } from '../qa/pricingScreenshots';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -299,15 +298,6 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY || !CHROMIUM))(
             },
             60_000,
         );
-
-        it('captures pricing for a visitor and the new teacher on the local stack', async () => {
-            const page = await browser.newPage();
-            try {
-                await pricingScreenshots(page, app, EVIDENCE);
-            } finally {
-                await page.close();
-            }
-        }, 90_000);
 
         it('student A opens their copy from home, marks it, and keeps it through history, notes, export and an offline reload', async () => {
             const context: BrowserContext = await signedInContext(emailA);

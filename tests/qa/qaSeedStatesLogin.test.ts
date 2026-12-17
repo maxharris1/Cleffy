@@ -1,4 +1,3 @@
-import { loginSeededUser } from './pricingScreenshots';
 import { chromium, type Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -20,6 +19,8 @@ const REQUIRED = process.env.CLEFFY_REQUIRE_LOCAL_DB === '1';
 if (REQUIRED && !BASE) {
     throw new Error('CLEFFY_REQUIRE_LOCAL_DB=1 but CLEFFY_E2E_BASE is missing');
 }
+
+const PASSWORD = 'cleffy-local-test';
 
 type QaLibraryState = { email: string; plan: string; scores: readonly string[] };
 
@@ -50,7 +51,11 @@ describe.skipIf(!BASE)('QA seeded states sign in through the login form', () => 
             const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
             try {
                 const page = await context.newPage();
-                await loginSeededUser(page, BASE, state);
+                await page.goto(`${BASE}/login`);
+                await page.getByLabel('Email').fill(state.email);
+                await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
+                await page.getByRole('button', { name: 'Log in' }).click();
+                await page.waitForURL(/\/library$/, { timeout: 20_000 });
 
                 if (state.scores.length === 0) {
                     await page.getByText('No scores yet').waitFor({ timeout: 20_000 });
