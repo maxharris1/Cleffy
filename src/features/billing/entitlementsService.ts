@@ -76,18 +76,28 @@ const cacheEntitlements = async (userId: string, entitlements: Entitlements): Pr
     await getDb().entitlements.put({ userId, entitlements, cachedAt: new Date().toISOString() });
 };
 
+let requestCount = 0;
+const newestAnswers = new Map<string, { request: number; entitlements: Entitlements }>();
+
 /**
  * Fetch from the server and refresh the cache. Falls back to the last known
  * value when offline, and to free only when nothing has ever been cached —
  * never upgrade someone on a network failure, never strand a payer either.
  */
 export const loadEntitlements = async (userId: string): Promise<Entitlements> => {
+    const request = ++requestCount;
     try {
         const { data, error } = await getSupabase().rpc('get_entitlements', {});
         if (error || !data) {
             throw new Error(error?.message ?? 'no entitlements returned');
         }
+        // An answer to an older request must not replace a newer one, in the caches or for the caller.
+        const newest = newestAnswers.get(userId);
+        if (newest && newest.request > request) {
+            return newest.entitlements;
+        }
         const entitlements = { ...data, user_id: userId };
+        newestAnswers.set(userId, { request, entitlements });
         await cacheEntitlements(userId, entitlements);
         return entitlements;
     } catch {

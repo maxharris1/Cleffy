@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorBoundary } from '@/app/ErrorBoundary';
 import { __resetKnownSessionForTests } from '@/features/auth/session';
 import { freeEntitlements, loadEntitlements } from '@/features/billing/entitlementsService';
+import { readHotEntitlements } from '@/features/library/libraryHotCache';
 import { PricingPage } from '@/features/marketing/PricingPage';
+import { getDb } from '@/sync/db';
 import type * as Supabase from '@/lib/supabase';
 
 /** The real session and entitlement hooks, over a fake Supabase client. */
@@ -126,8 +128,8 @@ describe('PricingPage with the real session hook', () => {
         sb.userId = 'teacher-a';
         sb.rpc.mockResolvedValueOnce(eligibility('teacher-a', false));
         renderPricing();
+        await waitFor(() => expect(sb.rpc).toHaveBeenCalledTimes(1));
         await signedInTeacherSees('Choose Teacher');
-        expect(sb.rpc).toHaveBeenCalledTimes(1);
 
         sb.rpc.mockResolvedValueOnce(eligibility('teacher-b', true));
         act(() => {
@@ -153,5 +155,31 @@ describe('PricingPage with the real session hook', () => {
         await loadEntitlements('teacher-a');
         act(notify);
         await signedInTeacherSees('Choose Teacher');
+    });
+
+    it('keeps Choose Teacher when an older eligible answer lands after a newer ineligible one', async () => {
+        sb.userId = 'teacher-a';
+        sb.rpc.mockResolvedValue(eligibility('teacher-a', true));
+        renderPricing();
+        await signedInTeacherSees('Start free trial');
+
+        let answerOlder!: (value: unknown) => void;
+        sb.rpc.mockReturnValueOnce(new Promise((resolve) => (answerOlder = resolve)));
+        act(() => void window.dispatchEvent(new Event('focus')));
+
+        sb.rpc.mockResolvedValue(eligibility('teacher-a', false));
+        await loadEntitlements('teacher-a');
+        act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'cleffy:hot-ent:teacher-a' })));
+        await signedInTeacherSees('Choose Teacher');
+
+        await act(async () => {
+            answerOlder(eligibility('teacher-a', true));
+            // Let the older answer finish its cache writes and reach the hook.
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        });
+        expect(teacherButton()).toHaveTextContent('Choose Teacher');
+        expect(screen.queryByText(/^Free until/)).not.toBeInTheDocument();
+        expect(readHotEntitlements('teacher-a')?.trial_eligible).toBe(false);
+        expect((await getDb().entitlements.get('teacher-a'))?.entitlements.trial_eligible).toBe(false);
     });
 });
