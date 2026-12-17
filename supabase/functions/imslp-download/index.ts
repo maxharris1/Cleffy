@@ -672,9 +672,9 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
             try {
                 // Mint through userClient so Storage RLS (including imslp_private.can_read_pdf)
                 // authorizes the caller's read of the shared original.
-                const { data: signed } = await userClient.storage
-                    .from('scores')
-                    .createSignedUrl(path, IMPORT_SIGNED_URL_TTL_S);
+                const { data: signed } = await timing.time('url_sign', () =>
+                    userClient.storage.from('scores').createSignedUrl(path, IMPORT_SIGNED_URL_TTL_S),
+                );
                 if (signed?.signedUrl) {
                     signedUrl = signed.signedUrl;
                 }

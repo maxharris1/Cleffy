@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearAccountMemory } from '@/lib/accountMemory';
 
 const invokeMock = vi.hoisted(() => vi.fn());
+const project = vi.hoisted(() => ({ url: 'https://proj.supabase.co' }));
 
 vi.mock('@/lib/supabase', () => ({
     getSupabase: () => ({
@@ -13,7 +14,7 @@ vi.mock('@/lib/supabase', () => ({
         },
         functions: { invoke: invokeMock },
     }),
-    requireSupabaseConfig: () => ({ url: 'https://proj.supabase.co', anonKey: 'anon-key' }),
+    requireSupabaseConfig: () => ({ url: project.url, anonKey: 'anon-key' }),
 }));
 
 import {
@@ -67,6 +68,7 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
     });
 
     afterEach(() => {
+        project.url = 'https://proj.supabase.co';
         clearImslpWorkCache();
         vi.useRealTimers();
         vi.unstubAllGlobals();
@@ -310,6 +312,40 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
         vi.stubEnv('VITE_SUPABASE_PROD_URL', 'https://proj.supabase.co');
         await fetchImslpWork('ambiguous');
         expect(invokeMock.mock.calls[2]?.[0]).toBe('imslp-work');
+    });
+
+    it('routes only dev search and download near the database and never retries a lost write', async () => {
+        project.url = 'https://qdbnlrgylelelvwbkvnm.supabase.co';
+        vi.stubEnv('VITE_SUPABASE_DEV_URL', project.url);
+        vi.stubEnv('VITE_SUPABASE_PROD_URL', 'https://prod.supabase.co');
+        vi.stubEnv('VITE_IMSLP_DEV_REGION', undefined);
+        const request = vi.fn(async (_url: string) => Response.json({ results: [] }));
+        vi.stubGlobal('fetch', request);
+        invokeMock.mockResolvedValue({ data: WORK_RESPONSE, error: null });
+        await fetchImslpWork('regional-metadata');
+        expect(invokeMock.mock.calls[0]?.[0]).toBe('imslp-work');
+        await searchImslp('regional-search');
+        const base = project.url + '/functions/v1/';
+        expect(request.mock.calls[0]?.[0]).toBe(base + 'imslp-search?forceFunctionRegion=us-west-2');
+        const add = () =>
+            importImslpPdfToStorage({
+                filename: 'PMLP02312-Chopin.pdf',
+                documentId: 'doc-imslp-1',
+                title: 'Nocturne',
+                acceptedDisclaimer: true,
+                workTitle: POPULAR_TITLE,
+            });
+        request.mockRejectedValue(new TypeError('connection lost'));
+        await expect(add()).rejects.toThrow('connection lost');
+        expect(request.mock.calls[1]?.[0]).toBe(base + 'imslp-download?forceFunctionRegion=us-west-2');
+        vi.stubEnv('VITE_IMSLP_DEV_REGION', 'auto');
+        await expect(add()).rejects.toThrow('connection lost');
+        expect(request.mock.calls[2]?.[0]).toBe(base + 'imslp-download');
+        vi.stubEnv('VITE_IMSLP_DEV_REGION', undefined);
+        vi.stubEnv('VITE_SUPABASE_PROD_URL', project.url);
+        await expect(add()).rejects.toThrow('connection lost');
+        expect(request.mock.calls[3]?.[0]).toBe(base + 'imslp-download');
+        expect(request).toHaveBeenCalledTimes(4);
     });
 
     it('passes through document and signedUrl from imslp-download on 200 OK', async () => {

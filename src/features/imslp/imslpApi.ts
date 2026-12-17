@@ -14,7 +14,15 @@ const scoreFunction = (name: string, projectUrl: string): string => {
     const prod = projectUrl === import.meta.env.VITE_SUPABASE_PROD_URL;
     const dev = projectUrl === import.meta.env.VITE_SUPABASE_DEV_URL;
     if (prod === dev) return name;
-    const region = prod ? import.meta.env.VITE_IMSLP_PROD_REGION : import.meta.env.VITE_IMSLP_DEV_REGION;
+    // This specific dev database and Storage are in Oregon. Leave work
+    // metadata on automatic placement until it has its own measured cohort.
+    const nearDevDb =
+        dev &&
+        projectUrl === 'https://qdbnlrgylelelvwbkvnm.supabase.co' &&
+        (name === 'imslp-search' || name === 'imslp-download');
+    const region = prod
+        ? import.meta.env.VITE_IMSLP_PROD_REGION
+        : (import.meta.env.VITE_IMSLP_DEV_REGION ?? (nearDevDb ? 'us-west-2' : undefined));
     return region && region !== 'auto' ? `${name}?forceFunctionRegion=${encodeURIComponent(region)}` : name;
 };
 
