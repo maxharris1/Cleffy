@@ -806,7 +806,13 @@ export const PdfViewport = ({
         const measure = () => {
             const width = el.clientWidth;
             const height = el.clientHeight;
-            if (!width || !height) trialTiming('viewport-empty');
+            // A temporarily hidden container reports zero. Keep the last
+            // usable layout so this delivery cannot unmount painted pages.
+            // A viewer that starts hidden still waits for its first real size.
+            if (!width || !height) {
+                trialTiming('viewport-empty');
+                return;
+            }
             // Before the size reaches state, so the first fit already sees it.
             // Stand mode hides the pager and zoom row.
             controlsStripRef.current = standModeRef.current ? 0 : controlsStripFor(width);
