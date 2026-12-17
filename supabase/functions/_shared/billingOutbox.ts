@@ -168,6 +168,8 @@ export interface PurchaseMail extends PurchaseNotice {
     refundsVersion: string | null;
     /** The consent's amount_minor: the regular price each renewal charges. */
     recurringAmountMinor: number | null;
+    /** Absent on rows queued before grant-end checkout existed; read as null. */
+    firstChargeOn: string | null;
 }
 
 export interface TrialStartedMail extends PurchaseMail {
@@ -559,6 +561,7 @@ export const deliverPurchaseConfirmation = async (deps: ConfirmationDeps, row: O
             // may have discounted.
             recurringAmountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
             amountDiscountMinor: mail.amountDiscountMinor ?? null,
+            firstChargeOn: mail.firstChargeOn ?? null,
             renewsAtMs: mail.renewsAt ? Date.parse(mail.renewsAt) : null,
             purchasedAtMs: Date.parse(mail.purchasedAt),
             origin: deps.storefrontOrigin(row.mode),

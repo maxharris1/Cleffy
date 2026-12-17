@@ -491,7 +491,14 @@ export interface PurchaseEmailInput {
     origin: string;
     termsVersion: string;
     refundsVersion: string;
+    /** ISO YYYY-MM-DD of the first charge when nothing was charged today (grant-end checkout). */
+    firstChargeOn?: string | null;
 }
+
+const formatLongDateUtc = (iso: string): string => {
+    const date = new Date(parseIsoDateUtc(iso));
+    return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
+};
 
 /** Sent on checkout.session.completed: the durable-medium confirmation of the contract. */
 export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEmail => {
@@ -524,6 +531,9 @@ export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEma
             .join('\n'),
         `Your subscription renews automatically every ${input.interval} at ${renewalPrice}, charged to the ` +
             'payment method you used today, until you cancel. There is no minimum term.' +
+            (input.firstChargeOn
+                ? ` Your first charge of ${renewalPrice} is on ${formatLongDateUtc(input.firstChargeOn)}; nothing was charged today.`
+                : '') +
             // Codex minor 1 on #62: "at the same price" was wrong whenever a
             // promotion code discounted the first charge.
             (discounted

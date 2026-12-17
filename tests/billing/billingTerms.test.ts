@@ -589,6 +589,28 @@ describe('the purchase confirmation email', () => {
         expect(email.text).not.toContain('promotional discount');
     });
 
+    it('states the first charge date only when firstChargeOn is set', () => {
+        const grant = purchaseConfirmationEmail({
+            planName: 'Teacher',
+            interval: 'month',
+            currency: 'usd',
+            amountTotalMinor: 0,
+            amountTaxMinor: null,
+            recurringAmountMinor: 1900,
+            amountDiscountMinor: null,
+            renewsAtMs: null,
+            purchasedAtMs: Date.parse('2026-10-20T12:00:00Z'),
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+            firstChargeOn: '2027-01-09',
+        });
+        expect(grant.text).toContain(
+            'Your first charge of $19 per month (plus any applicable sales tax) is on Jan 9, 2027; nothing was charged today.',
+        );
+        expect(email.text).not.toContain('nothing was charged today');
+    });
+
     it('does not promise a discounted price will renew (Codex minor 1 on #62)', () => {
         const discounted = purchaseConfirmationEmail({
             planName: 'Teacher',
