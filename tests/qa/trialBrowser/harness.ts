@@ -1,7 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { PLAN_LABELS } from '@/features/billing/pricing';
 
 export type TrialStack = { base: URL; supabaseUrl: URL };
 
@@ -101,10 +102,19 @@ export function resolveTrialStack(env: Record<string, string | undefined>): Tria
     if (!base || !supabaseUrl) {
         throw new Error('missing required stack: set CLEFFY_E2E_BASE and CLEFFY_LOCAL_SUPABASE_URL');
     }
-    return {
+    const stack = {
         base: loopbackUrl('CLEFFY_E2E_BASE', base),
         supabaseUrl: loopbackUrl('CLEFFY_LOCAL_SUPABASE_URL', supabaseUrl),
     };
+    // Same port on loopback is one server: the app-origin allowance would admit edge functions.
+    if (portOf(stack.base) === portOf(stack.supabaseUrl)) {
+        throw new Error('CLEFFY_E2E_BASE and CLEFFY_LOCAL_SUPABASE_URL must be distinct loopback origins');
+    }
+    return stack;
+}
+
+function portOf(url: URL): string {
+    return url.port || '80';
 }
 
 export function createNetworkPolicy(opts: { stack: TrialStack; allowFunctions?: readonly string[] }): NetworkPolicy {
@@ -307,6 +317,26 @@ export type TrialDeps<P, C extends TrialContext<P>> = {
     env: Record<string, string | undefined>;
     launch: () => Promise<TrialBrowser<P, C>>;
 };
+
+export const LOCAL_PASSWORD = 'cleffy-local-test';
+
+export async function signIn(page: Page, stack: TrialStack, email: string) {
+    await page.goto(new URL('/login', stack.base).href);
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password', { exact: true }).fill(LOCAL_PASSWORD);
+    await page.getByRole('button', { name: 'Log in' }).click();
+    await page.waitForURL(/\/library$/, { timeout: 20_000 });
+}
+
+const PLAN_BADGE = new RegExp(`^(${Object.values(PLAN_LABELS).join('|')})( · trial)?$`);
+
+export async function expectAccountPlan(page: Page, email: string, plan: string) {
+    await page.getByRole('button', { name: `Account menu (${email})` }).click();
+    const menu = page.getByRole('menu');
+    await expect.poll(() => menu.getByText(PLAN_BADGE).allTextContents(), { timeout: 20_000 }).toEqual([plan]);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+}
 
 function launchChromium() {
     return chromium.launch(process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {});

@@ -8,11 +8,14 @@ import {
     checkOutcome,
     createNetworkPolicy,
     createTrialSession,
+    describeTrialBrowser,
     describeTrialSuite,
     evidencePath,
+    expectAccountPlan,
     guardRoute,
     guardWebSocket,
     resolveTrialStack,
+    signIn,
     type GuardedRoute,
     type GuardedWebSocket,
     type TrialBrowser,
@@ -20,6 +23,16 @@ import {
     type TrialEvidence,
     type TrialStack,
 } from './harness';
+
+/**
+ * Offline checks of the trial browser harness, plus one real Chromium control
+ * case that runs only against a reset and seeded local stack, with Vite started
+ * with VITE_STRIPE_PRICE_TEACHER_MONTHLY=price_qa_teacher_monthly and
+ * VITE_STRIPE_PRICE_TEACHER_ANNUAL=price_qa_teacher_annual:
+ *
+ *     CLEFFY_E2E_BASE=http://127.0.0.1:5174 CLEFFY_LOCAL_SUPABASE_URL=http://127.0.0.1:54321 \
+ *         npx vitest run tests/qa/trialBrowser
+ */
 
 const BASE = 'http://127.0.0.1:5173';
 const API = 'http://127.0.0.1:54321';
@@ -30,13 +43,14 @@ function stack(): TrialStack {
 
 type FakeRoute = GuardedRoute & { continued: number; aborts: (string | undefined)[] };
 
-function fakeRoute(url: string, method = 'GET'): FakeRoute {
+function fakeRoute(url: string, method = 'GET', transmit: 'record' | 'fail' = 'record'): FakeRoute {
     const route: FakeRoute = {
         continued: 0,
         aborts: [],
         request: () => ({ url: () => url, method: () => method }),
         continue: async () => {
             route.continued += 1;
+            if (transmit === 'fail') throw new Error(`fake transport would transmit ${url}`);
         },
         abort: async (code) => {
             route.aborts.push(code);
@@ -107,6 +121,16 @@ describe('resolveTrialStack', () => {
         );
     });
 
+    it.each([
+        [BASE, BASE],
+        ['http://localhost:54321', 'http://127.0.0.1:54321'],
+        ['http://127.0.0.1', 'http://[::1]:80'],
+    ])('refuses app %s and database API %s on one loopback port', (base, api) => {
+        expect(() => resolveTrialStack({ CLEFFY_E2E_BASE: base, CLEFFY_LOCAL_SUPABASE_URL: api })).toThrow(
+            /distinct loopback origins/,
+        );
+    });
+
     it.each(['http://127.0.0.1:5173', 'http://localhost:5173', 'http://[::1]:5173'])('accepts loopback %s', (url) => {
         const resolved = resolveTrialStack({
             CLEFFY_E2E_BASE: url,
@@ -117,24 +141,42 @@ describe('resolveTrialStack', () => {
     });
 });
 
-describe('network policy', () => {
-    it('denies and counts checkout, portal, billing and mail on local functions without calling continue', async () => {
-        const { policy, routes } = await drive([
-            [`${API}/functions/v1/stripe-checkout`, 'POST'],
-            [`${API}/functions/v1/stripe-portal`, 'POST'],
-            [`${API}/functions/v1/billing-cancel`, 'POST'],
-            [`${API}/functions/v1/billing-mail-outbox`, 'POST'],
-        ]);
+const ISOLATION_DESTINATIONS: readonly [string, string][] = [
+    [`${API}/functions/v1/stripe-checkout`, 'POST'],
+    [`${API}/functions/v1/stripe-portal`, 'POST'],
+    [`${API}/functions/v1/billing-cancel`, 'POST'],
+    [`${API}/functions/v1/billing-mail-outbox`, 'POST'],
+    [`${API}/auth/v1/recover`, 'POST'],
+    ['https://provider.invalid/v1/charges', 'POST'],
+];
+
+function failingTransport(): FakeRoute[] {
+    return ISOLATION_DESTINATIONS.map(([url, method]) => fakeRoute(url, method, 'fail'));
+}
+
+describe('isolation on a fake transport', () => {
+    it('route guard blocks every billing, mail and external destination with nothing forwarded', async () => {
+        const policy = createNetworkPolicy({ stack: stack() });
+        const guard = guardRoute(policy);
+        const routes = failingTransport();
+        for (const route of routes) await guard(route);
+
+        expect(policy.blocked()).toEqual({ checkout: 1, portal: 1, billing: 1, mail: 2, function: 0, external: 1 });
+        expect(routes.filter((route) => route.continued > 0)).toEqual([]);
         expectAborted(routes);
-        expect(policy.blocked()).toEqual({ checkout: 1, portal: 1, billing: 1, mail: 1, function: 0, external: 0 });
-        expect(policy.blockedNames()).toEqual([
-            'stripe-checkout',
-            'stripe-portal',
-            'billing-cancel',
-            'billing-mail-outbox',
-        ]);
     });
 
+    it('a broken guard fails on the fake transport and transmits nothing', async () => {
+        const broken = async (route: GuardedRoute) => route.continue();
+        const routes = failingTransport();
+        for (const route of routes) {
+            await expect(broken(route)).rejects.toThrow(`fake transport would transmit ${route.request().url()}`);
+        }
+        expect(routes.map((route) => route.continued)).toEqual(routes.map(() => 1));
+    });
+});
+
+describe('network policy', () => {
     it('denies GoTrue mail endpoints and allows password sign-in', async () => {
         const mail = await drive([
             [`${API}/auth/v1/recover`, 'POST'],
@@ -575,4 +617,33 @@ afterAll(() => {
     ) as TrialEvidence;
     rmSync(wiredEvidence, { recursive: true, force: true });
     expect(evidence).toMatchObject({ file: CASE.file, case: 'runs a case through vitest hooks', outcomes: ['wired'] });
+});
+
+const SUBSCRIBED = 'qa-subscribed@cleffy.test';
+// A string, so vitest's transform leaves the import() for the Vite dev server to resolve in the page.
+const STRIPE_PRICES = "import('/src/features/billing/pricing.ts').then((m) => m.stripePrices())";
+
+describeTrialBrowser('Trial control', (trial) => {
+    trial.case(
+        'qa-subscribed keeps Personal after reload in a fresh context',
+        async ({ page, context, stack, policy, outcome }) => {
+            expect(await context.storageState()).toEqual({ cookies: [], origins: [] });
+            await signIn(page, stack, SUBSCRIBED);
+            await expectAccountPlan(page, SUBSCRIBED, 'Personal');
+            outcome('Personal before reload');
+
+            await page.reload();
+            await page.waitForURL(/\/library$/);
+            await expectAccountPlan(page, SUBSCRIBED, 'Personal');
+            outcome('Personal after reload');
+
+            expect(await page.evaluate(STRIPE_PRICES)).toMatchObject({
+                teacherMonthly: 'price_qa_teacher_monthly',
+                teacherAnnual: 'price_qa_teacher_annual',
+            });
+            outcome('teacher prices bound');
+
+            expect(policy.blocked()).toEqual({ checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 0 });
+        },
+    );
 });
