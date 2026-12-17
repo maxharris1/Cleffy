@@ -1,11 +1,14 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ErrorBoundary } from '@/app/ErrorBoundary';
+import { RegisterPage } from '@/features/auth/RegisterPage';
 import { __resetKnownSessionForTests } from '@/features/auth/session';
 import { freeEntitlements, loadEntitlements } from '@/features/billing/entitlementsService';
 import { readHotEntitlements } from '@/features/library/libraryHotCache';
+import { LibraryShell } from '@/features/library/LibraryShell';
 import { PricingPage } from '@/features/marketing/PricingPage';
 import { getDb } from '@/sync/db';
 import type * as Supabase from '@/lib/supabase';
@@ -29,6 +32,12 @@ vi.mock('@/lib/supabase', async (importOriginal) => {
             }
             return {
                 auth: {
+                    signUp: async () => {
+                        sb.userId = 'new-teacher';
+                        const session = sessionFor(sb.userId);
+                        sb.authCallback!('SIGNED_IN', session);
+                        return { data: { session }, error: null };
+                    },
                     getSession: async () => ({ data: { session: sessionFor(sb.userId) }, error: null }),
                     onAuthStateChange: (cb: (event: string, session: unknown) => void) => {
                         sb.authCallback = cb;
@@ -88,6 +97,43 @@ afterEach(() => {
 });
 
 describe('PricingPage with the real session hook', () => {
+    it.each([
+        [null, 'Start free trial', 'Start your Teacher trial'],
+        ['existing-teacher', 'Choose Personal', 'Review your Personal subscription'],
+    ] as const)(
+        'continues from /pricing to the selected review (initial account %s)',
+        async (userId, choice, review) => {
+            const user = userEvent.setup();
+            sb.userId = userId;
+            for (const slot of ['PERSONAL_MONTHLY', 'PERSONAL_ANNUAL', 'TEACHER_MONTHLY', 'TEACHER_ANNUAL']) {
+                vi.stubEnv(`VITE_STRIPE_PRICE_${slot}`, `price_${slot}`);
+            }
+            sb.rpc.mockImplementation(async (rpc) => {
+                const entitlements = eligibility(sb.userId!, true).data;
+                return { data: rpc === 'library_bootstrap' ? { entitlements } : entitlements, error: null };
+            });
+            render(
+                <MemoryRouter initialEntries={['/pricing']}>
+                    <Routes>
+                        <Route path="/pricing" element={<PricingPage />} />
+                        <Route path="/register" element={<RegisterPage />} />
+                        <Route path="/library" element={<LibraryShell />} />
+                    </Routes>
+                </MemoryRouter>,
+            );
+            if (userId) await screen.findByRole('link', { name: 'Open library' });
+            await user.click(screen.getByRole('link', { name: choice }));
+            if (!userId) {
+                await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
+                await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
+                await user.type(screen.getByLabelText('Password'), 'letters4ever');
+                await user.click(screen.getByRole('button', { name: 'Create account' }));
+            }
+            expect(await screen.findByRole('heading', { name: review })).toBeVisible();
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+        },
+    );
+
     it('shows the four plans without account actions in a local-only build', () => {
         sb.configured = false;
         for (const key of ['URL', 'ANON_KEY', 'PROD_URL', 'PROD_ANON_KEY', 'DEV_URL', 'DEV_ANON_KEY']) {

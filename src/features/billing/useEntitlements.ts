@@ -41,7 +41,7 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         const hot = readHotEntitlements(userId);
         return hot ? downgradeExpired(hot, Date.now()) : null;
     });
-    const [loading, setLoading] = useState(userId !== null && entitlements === null);
+    const [loading, setLoading] = useState(userId !== null && (viaBootstrap || entitlements === null));
 
     const refresh = useCallback(async () => {
         if (!userId) {
