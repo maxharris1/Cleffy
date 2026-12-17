@@ -32,7 +32,7 @@ import { features } from '@/lib/features';
 import { perfMark } from '@/lib/perf';
 import { prefersReducedMotion } from '@/lib/motion';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import type { DocumentRow, EffectiveTier } from '@/types/database';
+import type { DocumentRow, EffectiveTier, Entitlements } from '@/types/database';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
 import { AccessGrantNotice } from '@/features/billing/AccessGrantNotice';
 import { PlanBadge } from '@/features/billing/PlanBadge';
@@ -112,6 +112,7 @@ export type LibraryOutletContext = {
     /** False on student (limit 0): disabled copy, no upgrade CTA. */
     quotaUpgradeHint?: boolean;
     tier: EffectiveTier;
+    entitlements?: Entitlements | null;
     /**
      * Whether this plan includes a student roster at all.
      *
@@ -599,6 +600,7 @@ const LibraryFrame = ({
         importLimit,
         quotaUpgradeHint,
         tier,
+        entitlements,
         canManageStudents,
         trialEligible,
         openPricing: () => setPricingTarget('plans'),
@@ -660,6 +662,7 @@ const LibraryFrame = ({
                             userLabel={userLabel}
                             userEmail={userEmail}
                             tier={tier}
+                            status={entitlements?.status ?? null}
                             signingOut={savingBeforeSignOut}
                             onSignOut={() => void requestSignOut()}
                         />
@@ -790,12 +793,14 @@ export const AccountMenu = ({
     userLabel,
     userEmail,
     tier,
+    status = null,
     signingOut = false,
     onSignOut,
 }: {
     userLabel: string;
     userEmail: string;
     tier: EffectiveTier;
+    status?: string | null;
     /** The pre-sign-out upload is running; a second click would only queue another. */
     signingOut?: boolean;
     onSignOut: () => void;
@@ -843,7 +848,7 @@ export const AccountMenu = ({
             <div className="px-3 py-2">
                 <p className="truncate text-sm font-medium text-stone-800">{userLabel}</p>
                 {secondary ? <p className="truncate text-xs text-stone-500">{secondary}</p> : null}
-                <PlanBadge tier={tier} className="mt-2" />
+                <PlanBadge tier={tier} status={status} className="mt-2" />
             </div>
             <MenuSeparator />
             <MenuItem render={<Link to="/account" />} onClick={close}>
