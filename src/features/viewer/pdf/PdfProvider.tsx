@@ -1,12 +1,16 @@
 import { getDocument, PDFDataRangeTransport, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import { pdfDocumentOptions } from '@/features/viewer/pdf/pdfDocumentOptions';
+import { pdfDocumentOptions as baseOptions } from '@/features/viewer/pdf/pdfDocumentOptions';
 import { LOADING_VALUE, PdfContext, type PdfContextValue } from '@/features/viewer/pdf/pdfContext';
 import { createPdfWorker } from '@/features/viewer/pdf/pdfWorker';
 import { PDF_RANGE_CHUNK, ProgressiveDownload } from '@/features/viewer/pdf/progressiveDownload';
 import { perfMark } from '@/lib/perf';
 import type { PageSize } from '@/types/models';
+
+// Only the interactive viewer draws large, display-only pages. Keep the
+// PDF.js defaults for thumbnails and exports that read pixels back.
+const pdfDocumentOptions = { ...baseOptions, enableHWA: true };
 
 /**
  * A score still on the server: pdf.js renders from it while it downloads
