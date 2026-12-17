@@ -174,7 +174,8 @@ describe('AccessGrantNotice when free access has ended', () => {
     });
 
     it('shows the mockup copy once, and not again for that grant after Stay on Free', async () => {
-        const first = render(<AccessGrantNotice {...endedProps} />);
+        const onKeepPlan = vi.fn();
+        const first = render(<AccessGrantNotice {...endedProps} onKeepPlan={onKeepPlan} />);
         const shown = await screen.findByRole('dialog', { name: 'Your free Teacher access has ended' });
         expect(shown).toHaveTextContent('Your free Teacher access has ended');
         expect(shown).toHaveTextContent("Thanks for trying Cleffy, Ana. You're on Free now, and nothing was charged.");
@@ -193,7 +194,7 @@ describe('AccessGrantNotice when free access has ended', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Stay on Free' }));
         expect(dialog()).toBeNull();
-        expect(props.onKeepPlan).not.toHaveBeenCalled();
+        expect(onKeepPlan).not.toHaveBeenCalled();
         first.unmount();
 
         render(<AccessGrantNotice {...endedProps} />);

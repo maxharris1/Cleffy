@@ -230,6 +230,7 @@ afterEach(() => {
     cleanup();
     vi.clearAllMocks();
     performance.clearMarks();
+    localStorage.clear();
 });
 
 describe('LibraryShell', () => {
@@ -269,7 +270,6 @@ describe('LibraryShell', () => {
         await userEvent.click(within(ended).getByRole('button', { name: 'Choose a plan' }));
         expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
         expect(screen.queryByRole('dialog', { name: 'Your free Teacher access has ended' })).toBeNull();
-        localStorage.clear();
     });
 
     it('puts an uploaded score at the top of the snapshot read before the upload cleared it', async () => {
