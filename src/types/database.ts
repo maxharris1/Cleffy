@@ -1176,6 +1176,12 @@ export type Database = {
                 };
                 Returns: string[];
             };
+            // A roster student adds a score: a teacher-owned original marked
+            // added_by_student and the student's edit copy. Upload to storage_path.
+            student_add_score: {
+                Args: { p_title: string };
+                Returns: Array<{ original_id: string; copy_id: string; storage_path: string }>;
+            };
             // Flips access on an existing assignment and its membership role,
             // leaving note and due date alone.
             set_assignment_access: {
