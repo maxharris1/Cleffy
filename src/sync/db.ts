@@ -413,6 +413,23 @@ export class ScribblerDb extends Dexie {
             rosterCache: 'userId',
             assignmentsCache: 'userId',
         });
+        // Score rows omit `lessonPageId`, so IndexedDB leaves them out of its
+        // index. v12 rewrites no record; undo it with a forward v13 (see v11).
+        this.version(12).stores({
+            annotations: 'id, docId, [docId+page], [docId+seq], lessonPageId',
+            ops: '++opId, docId, [docId+annotationId]',
+            syncState: 'docId',
+            pdfCache: 'docId',
+            pdfMeta: 'docId',
+            annotationSnapshots: 'id, docId, &[docId+capturedOn], capturedOn, pending',
+            scoreCache: 'docId',
+            fingeringRegions: 'id, docId, createdAt',
+            entitlements: 'userId',
+            thumbnails: 'docId',
+            libraryList: 'userId',
+            rosterCache: 'userId',
+            assignmentsCache: 'userId',
+        });
     }
 }
 

@@ -41,6 +41,8 @@ export const inkProgressSchema = z.object({
     done: z.literal(true).optional(),
     /** Present when the stroke was abandoned (pointercancel). */
     cancel: z.literal(true).optional(),
+    /** The lesson page the stroke is on; absent for score ink. */
+    lessonPageId: z.string().uuid().optional(),
 });
 
 export type InkProgressMsg = z.infer<typeof inkProgressSchema>;

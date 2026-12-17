@@ -904,6 +904,33 @@ describe('createSupabaseAnnotationsApi.fetchSignInEnded', () => {
     });
 });
 
+describe('lesson page scope mapping', () => {
+    const PAGE_ID = '6f1c2a3e-1111-4a5b-8c9d-000000000001';
+
+    it('fromServerRow carries lesson_page_id as lessonPageId', () => {
+        expect(fromServerRow(serverRow('p1', { lesson_page_id: PAGE_ID })).lessonPageId).toBe(PAGE_ID);
+    });
+
+    it('fromServerRow leaves lessonPageId out for a score row', () => {
+        expect('lessonPageId' in fromServerRow(serverRow('s1'))).toBe(false);
+    });
+
+    it('drains an offline page stroke with its lesson_page_id and a score stroke with null', async () => {
+        api.offline = true;
+        await store.create({ ...makeStroke('page1'), lessonPageId: PAGE_ID });
+        await store.create(makeStroke('score1'));
+        await engine.flush();
+        expect(await db.ops.count()).toBe(2);
+
+        api.offline = false;
+        await engine.flush();
+
+        expect(api.rows.get('page1')?.lesson_page_id).toBe(PAGE_ID);
+        expect(api.rows.get('score1')?.lesson_page_id).toBeNull();
+        expect(await db.ops.count()).toBe(0);
+    });
+});
+
 describe('SyncEngine holding refusals (headless)', () => {
     it('leaves a refused change queued and the mark as drawn, and reports the op', async () => {
         await store.create(makeStroke('h1'));

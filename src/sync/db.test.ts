@@ -230,10 +230,10 @@ describe('ScribblerDb v10 -> v11 upgrade (ops [docId+annotationId] and annotatio
         await v10.table('syncState').put({ docId: 'doc-1', watermarkSeq: 4, checkedSeq: 4 });
         v10.close();
 
-        // Reopen with current ScribblerDb (v11): all annotations, ops, snapshots, and syncState survive intact.
+        // Reopen with current ScribblerDb: all annotations, ops, snapshots, and syncState survive intact.
         const db = new ScribblerDb(name);
         await db.open();
-        expect(db.verno).toBe(11);
+        expect(db.verno).toBe(12);
 
         const anns = await db.annotations.where('docId').equals('doc-1').sortBy('id');
         expect(anns.map((a) => ({ id: a.id, color: a.color, pending: a.pending }))).toEqual([
@@ -255,6 +255,92 @@ describe('ScribblerDb v10 -> v11 upgrade (ops [docId+annotationId] and annotatio
         // tolerates it via versionless fallback (at idbdb.version 110).
         const downgradeError = await new Promise<DOMException | null>((resolve) => {
             const req = indexedDB.open(name, 100);
+            req.onerror = () => resolve(req.error);
+            req.onsuccess = () => {
+                req.result.close();
+                resolve(null);
+            };
+        });
+        expect(downgradeError?.name).toBe('VersionError');
+
+        await Dexie.delete(name);
+    });
+});
+
+describe('ScribblerDb v11 -> v12 upgrade (annotations lessonPageId)', () => {
+    it('keeps every v11 row and loads lesson page strokes by page id', async () => {
+        const name = `test-db-v11-v12-${crypto.randomUUID()}`;
+        const pageId = '6f1c2a3e-1111-4a5b-8c9d-000000000001';
+        const otherPageId = '6f1c2a3e-1111-4a5b-8c9d-000000000002';
+
+        const v11 = new Dexie(name);
+        v11.version(11).stores({
+            annotations: 'id, docId, [docId+page], [docId+seq]',
+            ops: '++opId, docId, [docId+annotationId]',
+            syncState: 'docId',
+            pdfCache: 'docId',
+            pdfMeta: 'docId',
+            annotationSnapshots: 'id, docId, &[docId+capturedOn], capturedOn, pending',
+            scoreCache: 'docId',
+            fingeringRegions: 'id, docId, createdAt',
+            entitlements: 'userId',
+            thumbnails: 'docId',
+            libraryList: 'userId',
+            rosterCache: 'userId',
+            assignmentsCache: 'userId',
+        });
+        await v11.open();
+
+        const row = (id: string, extra: Record<string, unknown>) => ({
+            id,
+            docId: 'doc-1',
+            page: 0,
+            kind: 'stroke',
+            color: '#111111',
+            payload: { pts: [0.1, 0.2, 0.5], w: 0.005 },
+            createdBy: 'u-1',
+            createdAt: '2026-12-01T10:00:00Z',
+            updatedAt: '2026-12-01T10:00:00Z',
+            deletedAt: null,
+            seq: 0,
+            pending: 0,
+            ...extra,
+        });
+        const seeded = [
+            row('score-synced', { seq: 4 }),
+            row('score-pending', { page: 2, pending: 1 }),
+            row('page-a', { seq: 5, lessonPageId: pageId }),
+            row('page-b', { seq: 6, lessonPageId: otherPageId }),
+        ];
+        await v11.table('annotations').bulkPut(seeded);
+        const op = {
+            docId: 'doc-1',
+            annotationId: 'score-pending',
+            type: 'create',
+            payload: { id: 'score-pending' },
+            createdAt: '2026-12-02T10:00:00Z',
+        };
+        await v11.table('ops').add(op);
+        await v11.table('syncState').put({ docId: 'doc-1', watermarkSeq: 6, checkedSeq: 6 });
+        v11.close();
+
+        const db = new ScribblerDb(name);
+        await db.open();
+        expect(db.verno).toBe(12);
+
+        expect(await db.annotations.orderBy('id').toArray()).toEqual([...seeded].sort((a, b) => a.id.localeCompare(b.id)));
+        expect(await db.ops.toArray()).toEqual([{ ...op, opId: 1 }]);
+        expect(await db.syncState.get('doc-1')).toEqual({ docId: 'doc-1', watermarkSeq: 6, checkedSeq: 6 });
+
+        const onPage = await db.annotations.where('lessonPageId').equals(pageId).toArray();
+        expect(onPage.map((a) => a.id)).toEqual(['page-a']);
+        const onPage2 = await db.annotations.where('[docId+page]').equals(['doc-1', 2]).toArray();
+        expect(onPage2.map((a) => a.id)).toEqual(['score-pending']);
+
+        db.close();
+
+        const downgradeError = await new Promise<DOMException | null>((resolve) => {
+            const req = indexedDB.open(name, 110);
             req.onerror = () => resolve(req.error);
             req.onsuccess = () => {
                 req.result.close();
