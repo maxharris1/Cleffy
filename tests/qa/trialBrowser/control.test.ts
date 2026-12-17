@@ -1,13 +1,19 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import type { Route } from 'playwright';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from 'playwright';
 import {
     FUNCTION_KINDS,
     createNetworkPolicy,
+    createTrialSession,
+    describeTrialSuite,
     guardRoute,
+    guardWebSocket,
     resolveTrialStack,
     type GuardedRoute,
+    type GuardedWebSocket,
+    type TrialBrowser,
+    type TrialContext,
     type TrialStack,
 } from './harness';
 
@@ -221,4 +227,196 @@ describe('function classification', () => {
         expect(flagged.filter((name) => !(name in FUNCTION_KINDS))).toEqual([]);
         expect(Object.keys(FUNCTION_KINDS).filter((name) => !flagged.includes(name))).toEqual([]);
     });
+});
+
+type FakePage = { id: number };
+
+function fakeBrowser() {
+    const log: string[] = [];
+    const contexts: { options: unknown }[] = [];
+    let launches = 0;
+    const browser: TrialBrowser<FakePage> = {
+        async newContext(options) {
+            const id = contexts.push({ options });
+            log.push(`newContext#${id}`);
+            const context: TrialContext<FakePage> = {
+                async route(url) {
+                    log.push(`route#${id} ${url}`);
+                },
+                async routeWebSocket(url) {
+                    log.push(`routeWebSocket#${id} ${url.source}`);
+                },
+                async newPage() {
+                    log.push(`newPage#${id}`);
+                    return { id };
+                },
+                async close() {
+                    log.push(`context.close#${id}`);
+                },
+            };
+            return context;
+        },
+        async close() {
+            log.push('browser.close');
+        },
+    };
+    return {
+        log,
+        contexts,
+        launches: () => launches,
+        launch: async () => {
+            launches += 1;
+            log.push('launch');
+            return browser;
+        },
+    };
+}
+
+type FakeSocket = GuardedWebSocket & { connected: number; closed: number };
+
+function fakeSocket(url: string): FakeSocket {
+    const ws: FakeSocket = {
+        connected: 0,
+        closed: 0,
+        url: () => url,
+        connectToServer: () => {
+            ws.connected += 1;
+        },
+        close: async () => {
+            ws.closed += 1;
+        },
+    };
+    return ws;
+}
+
+describe('trial session', () => {
+    it('opens a fresh context with service workers blocked and both guards before the first page', async () => {
+        const fake = fakeBrowser();
+        const session = createTrialSession({ stack: stack(), launch: fake.launch });
+        const tallies: number[] = [];
+
+        await session.run(async ({ page, context, policy }) => {
+            fake.log.push(`body page#${page.id}`);
+            expect(await context.newPage()).toEqual({ id: 1 });
+            policy.decide('https://example.com/', 'GET');
+            tallies.push(policy.blocked().external);
+        });
+        await session.run(async ({ page, policy }) => {
+            fake.log.push(`body page#${page.id}`);
+            tallies.push(policy.blocked().external);
+        });
+        await session.close();
+
+        expect(fake.log).toEqual([
+            'launch',
+            'newContext#1',
+            'route#1 **/*',
+            'routeWebSocket#1 .*',
+            'newPage#1',
+            'body page#1',
+            'newPage#1',
+            'context.close#1',
+            'newContext#2',
+            'route#2 **/*',
+            'routeWebSocket#2 .*',
+            'newPage#2',
+            'body page#2',
+            'context.close#2',
+            'browser.close',
+        ]);
+        expect(fake.launches()).toBe(1);
+        expect(tallies).toEqual([1, 0]);
+        for (const { options } of fake.contexts) {
+            expect(options).toEqual({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+            expect(options).not.toHaveProperty('storageState');
+        }
+    });
+
+    it('closes the context when the case body throws', async () => {
+        const fake = fakeBrowser();
+        const session = createTrialSession({ stack: stack(), launch: fake.launch });
+        await expect(
+            session.run(async () => {
+                throw new Error('case failed');
+            }),
+        ).rejects.toThrow('case failed');
+        expect(fake.log.at(-1)).toBe('context.close#1');
+    });
+
+    it('does not launch a browser that no case used', async () => {
+        const fake = fakeBrowser();
+        await createTrialSession({ stack: stack(), launch: fake.launch }).close();
+        expect(fake.log).toEqual([]);
+    });
+});
+
+describe('WebSocket guard', () => {
+    it('connects same-origin and realtime sockets and closes others', async () => {
+        const policy = createNetworkPolicy({ stack: stack() });
+        const guard = guardWebSocket(policy);
+        const allowed = ['ws://127.0.0.1:5173/?token=x', 'ws://127.0.0.1:54321/realtime/v1/websocket?apikey=x'];
+        const denied = [
+            'wss://stripe.example/ws',
+            'ws://127.0.0.1:54321/functions/v1/stripe-checkout',
+            'ws://127.0.0.1:9999/',
+            'wss://127.0.0.1:5173/',
+            'not a url',
+        ];
+        const sockets = [...allowed, ...denied].map(fakeSocket);
+        for (const ws of sockets) await guard(ws);
+
+        for (const ws of sockets.slice(0, allowed.length)) {
+            expect([ws.connected, ws.closed], ws.url()).toEqual([1, 0]);
+        }
+        for (const ws of sockets.slice(allowed.length)) {
+            expect([ws.connected, ws.closed], ws.url()).toEqual([0, 1]);
+        }
+        expect(policy.blocked()).toEqual({ checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 5 });
+        for (const name of policy.blockedNames()) {
+            expect(name).not.toContain('?');
+        }
+    });
+
+    it('accepts a real Playwright WebSocketRoute as a GuardedWebSocket', () => {
+        const asGuarded = (ws: WebSocketRoute): GuardedWebSocket => ws;
+        expect(asGuarded).toBeTypeOf('function');
+    });
+
+    it('accepts a real Playwright Browser as a TrialBrowser', () => {
+        const asTrial = (browser: Browser): TrialBrowser<Page, BrowserContext> => browser;
+        expect(asTrial).toBeTypeOf('function');
+    });
+});
+
+const wired = fakeBrowser();
+const ranCases: string[] = [];
+
+describeTrialSuite(
+    'describeTrialSuite with a stack',
+    (trial) => {
+        trial.case('runs a case through vitest hooks', async ({ page, stack }) => {
+            ranCases.push(`wired page#${page.id} ${stack.base.origin}`);
+        });
+    },
+    { env: { CLEFFY_E2E_BASE: BASE, CLEFFY_LOCAL_SUPABASE_URL: API }, launch: wired.launch },
+);
+
+const unset = fakeBrowser();
+
+describeTrialSuite(
+    'describeTrialSuite without CLEFFY_E2E_BASE',
+    (trial) => {
+        trial.case('skips its cases when CLEFFY_E2E_BASE is unset', async () => {
+            ranCases.push('unset');
+            throw new Error('skipped case ran');
+        });
+    },
+    { env: { CLEFFY_LOCAL_SUPABASE_URL: API }, launch: unset.launch },
+);
+
+afterAll(() => {
+    expect(ranCases).toEqual([`wired page#1 ${BASE}`]);
+    expect(wired.launches()).toBe(1);
+    expect(wired.log.at(-1)).toBe('browser.close');
+    expect(unset.log).toEqual([]);
 });
