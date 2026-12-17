@@ -1,3 +1,5 @@
+import type { Attest16Gate } from '@/features/auth/ageCheck';
+import { CAPTCHA_FAILED } from '@/features/auth/authErrors';
 import { getSupabase, requireSupabaseConfig } from '@/lib/supabase';
 
 export type GiftTier = 'teacher' | 'personal';
@@ -10,13 +12,24 @@ export type GiftPreview =
     | { kind: 'failed' };
 
 export type GiftAcceptResult =
-    | { kind: 'ok'; tier: GiftTier; startsAt: string; endsAt: string; waiting: boolean }
+    | { kind: 'ok'; tier: GiftTier; startsAt: string; endsAt: string; waiting: boolean; email?: string }
     | { kind: 'dead'; state: GiftDeadState }
     | { kind: 'wrong_account' }
     | { kind: 'not_eligible' }
     | { kind: 'sign_in_required' }
+    | { kind: 'signup_required' }
+    | { kind: 'refused'; message: string }
     | { kind: 'rate_limited'; retryAfterSec: number | null }
     | { kind: 'failed' };
+
+export interface GiftCreate {
+    password: string;
+    ageGate: Attest16Gate;
+    captchaToken: string | null;
+}
+
+export const BELOW_CONSENT_AGE = 'Sorry, you can’t make an account here. Nothing was saved.';
+export const GIFT_CREATE_ERROR = 'Could not create your account. Try again in a moment.';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -85,17 +98,29 @@ export const previewGift = async (token: string): Promise<GiftPreview> => {
     }
 };
 
-export const acceptGift = async (token: string): Promise<GiftAcceptResult> => {
+export const acceptGift = async (token: string, create?: GiftCreate): Promise<GiftAcceptResult> => {
     try {
-        const { data } = await getSupabase().auth.getSession();
-        const bearer = data.session?.access_token || null;
-        const { status, body } = await callGiftAccept({ action: 'accept', token }, bearer);
+        let bearer: string | null = null;
+        let payload: Record<string, unknown> = { action: 'accept', token };
+        if (create) {
+            payload = {
+                ...payload,
+                password: create.password,
+                age_gate: create.ageGate,
+                ...(create.captchaToken ? { captchaToken: create.captchaToken } : {}),
+            };
+        } else {
+            const { data } = await getSupabase().auth.getSession();
+            bearer = data.session?.access_token || null;
+        }
+        const { status, body } = await callGiftAccept(payload, bearer);
 
         if (status === 200) {
             const tier = body['tier'];
             const startsAt = body['starts_at'];
             const endsAt = body['ends_at'];
             const waiting = body['waiting'];
+            const email = body['email'];
             if (
                 isGiftTier(tier) &&
                 typeof startsAt === 'string' &&
@@ -104,7 +129,14 @@ export const acceptGift = async (token: string): Promise<GiftAcceptResult> => {
                 endsAt.length > 0 &&
                 typeof waiting === 'boolean'
             ) {
-                return { kind: 'ok', tier, startsAt, endsAt, waiting };
+                return {
+                    kind: 'ok',
+                    tier,
+                    startsAt,
+                    endsAt,
+                    waiting,
+                    ...(typeof email === 'string' && email.length > 0 ? { email } : {}),
+                };
             }
             return { kind: 'failed' };
         }
@@ -121,8 +153,29 @@ export const acceptGift = async (token: string): Promise<GiftAcceptResult> => {
         if (status === 403 && error === 'not_eligible') {
             return { kind: 'not_eligible' };
         }
-        if ((status === 401 || status === 409) && error === 'sign_in_required') {
-            return { kind: 'sign_in_required' };
+        if (error === 'sign_in_required') {
+            if (status === 401) {
+                return { kind: 'signup_required' };
+            }
+            if (status === 409) {
+                return { kind: 'sign_in_required' };
+            }
+        }
+        if (error === 'weak_password') {
+            const message = body['message'];
+            return {
+                kind: 'refused',
+                message: typeof message === 'string' && message.length > 0 ? message : GIFT_CREATE_ERROR,
+            };
+        }
+        if (error === 'below_consent_age') {
+            return { kind: 'refused', message: BELOW_CONSENT_AGE };
+        }
+        if (error === 'age_check_missing') {
+            return { kind: 'refused', message: GIFT_CREATE_ERROR };
+        }
+        if (typeof error === 'string' && error.startsWith('captcha_')) {
+            return { kind: 'refused', message: CAPTCHA_FAILED };
         }
         return { kind: 'failed' };
     } catch {

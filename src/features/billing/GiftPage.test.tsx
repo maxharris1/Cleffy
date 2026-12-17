@@ -1,26 +1,51 @@
 import type { Session } from '@supabase/supabase-js';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from 'react-router';
+import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { Attest16Gate } from '@/features/auth/ageCheck';
 import type { SignOutSyncResult } from '@/features/auth/session';
+import { resetTurnstileLoaderForTests, type TurnstileRenderOptions } from '@/features/auth/turnstile';
 import { GiftPage } from '@/features/billing/GiftPage';
-import type { GiftAcceptResult, GiftPreview } from '@/features/billing/giftApi';
+import type { GiftAcceptResult, GiftCreate, GiftPreview } from '@/features/billing/giftApi';
 
 import { formatGrantExpiryDate } from '../../../supabase/functions/_shared/billingOutbox';
 
 const previewGift = vi.hoisted(() => vi.fn<(token: string) => Promise<GiftPreview>>());
-const acceptGift = vi.hoisted(() => vi.fn<(token: string) => Promise<GiftAcceptResult>>());
+const acceptGift = vi.hoisted(() => vi.fn<(token: string, create?: GiftCreate) => Promise<GiftAcceptResult>>());
 const useSession = vi.hoisted(() => vi.fn<() => { session: Session | null; loading: boolean; lastEvent: null }>());
 const signOut = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const syncBeforeSignOut = vi.hoisted(() => vi.fn<() => Promise<SignOutSyncResult>>());
 const clearCachedEntitlements = vi.hoisted(() => vi.fn<(userId: string) => Promise<void>>());
 const toastSuccess = vi.hoisted(() => vi.fn<(message: string) => void>());
+const signInWithPassword = vi.hoisted(() =>
+    vi.fn<(email: string, password: string, captchaToken?: string | null) => Promise<void>>(),
+);
+const signUpWithPassword = vi.hoisted(() =>
+    vi.fn<
+        (
+            email: string,
+            password: string,
+            captchaToken: string | null | undefined,
+            ageGate: Attest16Gate,
+        ) => Promise<{ needsEmailConfirmation: boolean; userId: string | null }>
+    >(),
+);
+const billingCalls = vi.hoisted(() => vi.fn<(name: string) => void>());
 
 vi.mock('@/features/billing/giftApi', () => ({
     previewGift: (token: string) => previewGift(token),
-    acceptGift: (token: string) => acceptGift(token),
+    acceptGift: (token: string, create?: GiftCreate) => (create ? acceptGift(token, create) : acceptGift(token)),
+    GIFT_CREATE_ERROR: 'Could not create your account. Try again in a moment.',
+}));
+
+vi.mock('@/features/billing/billingApi', () => ({
+    callEdgeFunction: () => billingCalls('callEdgeFunction'),
+    createCheckoutSession: () => billingCalls('createCheckoutSession'),
+    createPortalSession: () => billingCalls('createPortalSession'),
+    redirectTo: () => billingCalls('redirectTo'),
 }));
 
 vi.mock('@/features/auth/session', () => ({
@@ -28,6 +53,14 @@ vi.mock('@/features/auth/session', () => ({
     isRegisteredSession: (session: Session | null) => Boolean(session && !session.user.is_anonymous),
     signOut: () => signOut(),
     syncBeforeSignOut: () => syncBeforeSignOut(),
+    signInWithPassword: (email: string, password: string, captchaToken?: string | null) =>
+        signInWithPassword(email, password, captchaToken),
+    signUpWithPassword: (
+        email: string,
+        password: string,
+        captchaToken: string | null | undefined,
+        ageGate: Attest16Gate,
+    ) => signUpWithPassword(email, password, captchaToken, ageGate),
 }));
 
 vi.mock('@/features/billing/entitlementsService', () => ({
@@ -78,6 +111,52 @@ const expectDeadScreen = async (title: string) => {
     expect(document.body.textContent).not.toMatch(PRICE_OR_CARD);
 };
 
+const withTurnstile = () => {
+    // Cloudflare's always-passes test key.
+    vi.stubEnv('VITE_TURNSTILE_SITE_KEY', '1x00000000000000000000AA');
+    const rendered: TurnstileRenderOptions[] = [];
+    Object.assign(window, {
+        turnstile: {
+            render: (_host: HTMLElement, options: TurnstileRenderOptions) => {
+                rendered.push(options);
+                return `widget-${rendered.length}`;
+            },
+            remove: () => undefined,
+            reset: () => undefined,
+        },
+    });
+    return rendered;
+};
+
+const reactiveSession = () => {
+    let current: Session | null = null;
+    const listeners = new Set<() => void>();
+    const subscribe = (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+    };
+    useSession.mockImplementation(() => ({
+        session: useSyncExternalStore(subscribe, () => current),
+        loading: false,
+        lastEvent: null,
+    }));
+    return (next: Session) => {
+        current = next;
+        for (const listener of listeners) {
+            listener();
+        }
+    };
+};
+
+const BOUND_EMAIL = 'qa-gift-invite@cleffy.test';
+const ACCEPTED: GiftAcceptResult = {
+    kind: 'ok',
+    tier: 'teacher',
+    startsAt: '2026-12-17T00:00:00Z',
+    endsAt: '2027-06-15T00:00:00Z',
+    waiting: false,
+};
+
 beforeEach(() => {
     useSession.mockReturnValue({ session: null, loading: false, lastEvent: null });
     signOut.mockResolvedValue(undefined);
@@ -89,6 +168,14 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    resetTurnstileLoaderForTests();
+    delete (window as { turnstile?: unknown }).turnstile;
+    document.getElementById('cf-turnstile-script')?.remove();
+    signInWithPassword.mockReset();
+    signUpWithPassword.mockReset();
+    billingCalls.mockReset();
     previewGift.mockReset();
     acceptGift.mockReset();
     useSession.mockReset();
@@ -699,6 +786,181 @@ describe('GiftPage', () => {
 
             await expectDeadScreen('This invite is no longer active.');
             expect(previewGift).toHaveBeenCalledTimes(calls);
+        });
+    });
+    describe('signed-out create', () => {
+        const fillAndSubmit = async (password: string, email?: string) => {
+            const user = userEvent.setup();
+            if (email) {
+                await user.type(await screen.findByLabelText('Email'), email);
+            }
+            await user.type(await screen.findByLabelText('Choose a password'), password);
+            await user.click(screen.getByRole('button', { name: 'Create account' }));
+        };
+
+        it('creates an account from an emailed 180-day invite and lands on /library with Teacher', async () => {
+            const rendered = withTurnstile();
+            const fetchSpy = vi.spyOn(globalThis, 'fetch');
+            const signIn = reactiveSession();
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift.mockResolvedValue({ ...ACCEPTED, email: BOUND_EMAIL });
+            signInWithPassword.mockImplementation(async (email) => {
+                act(() => signIn(makeSession(email, { id: 'new-teacher' })));
+            });
+            renderGift();
+
+            expect(await screen.findByRole('heading', { level: 1, name: '6 months of Teacher, free' })).toBeVisible();
+            expect(screen.getByText('From Max')).toBeVisible();
+            expect(
+                screen.getByText('Unlimited scores, a student roster, and live marking. No card needed.'),
+            ).toBeVisible();
+            const email = screen.getByLabelText('Email') as HTMLInputElement;
+            expect(email).toHaveValue(BOUND_EMAIL);
+            expect(email.readOnly).toBe(true);
+            expect(email).toHaveAccessibleDescription('This invite is for this address.');
+            expect(screen.getByRole('button', { name: 'Create account' })).toBeVisible();
+
+            await waitFor(() => expect(rendered).toHaveLength(1));
+            expect(rendered[0]).toMatchObject({ action: 'signup' });
+            act(() => rendered[0]!.callback('cf-token'));
+
+            await fillAndSubmit('Gift2026pass');
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(toastSuccess).toHaveBeenCalledWith('Teacher is on. Enjoy!');
+            expect(acceptGift).toHaveBeenCalledTimes(1);
+            expect(acceptGift).toHaveBeenCalledWith(TOKEN, {
+                password: 'Gift2026pass',
+                ageGate: expect.objectContaining({ method: 'attest_16', v: 1 }) as Attest16Gate,
+                captchaToken: 'cf-token',
+            });
+            expect(signInWithPassword).toHaveBeenCalledWith(BOUND_EMAIL, 'Gift2026pass', 'cf-token');
+            expect(signUpWithPassword).not.toHaveBeenCalled();
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(billingCalls).not.toHaveBeenCalled();
+        });
+
+        it('shows the 16-or-older note beneath Create account and rejects a short password on /gift', async () => {
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            renderGift();
+
+            const button = await screen.findByRole('button', { name: 'Create account' });
+            const note = screen.getByText(/^By continuing you confirm you're 16 or older/);
+            const footnote = screen.getByText(/Your free time starts now/);
+            expect(note).toBeVisible();
+            expect(button.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(note.compareDocumentPosition(footnote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms');
+            expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
+
+            await fillAndSubmit('short');
+
+            expect(await screen.findByText('Password must be at least 8 characters.')).toBeVisible();
+            expect(acceptGift).not.toHaveBeenCalled();
+            expect(signUpWithPassword).not.toHaveBeenCalled();
+            expect(screen.getByRole('button', { name: 'Create account' })).toBeVisible();
+            expect(screen.queryByText('library page')).toBeNull();
+            expect(screen.queryByText('login page')).toBeNull();
+            expectNoPriceOrCardField();
+        });
+
+        it.each([
+            [{ kind: 'sign_in_required' }, 'You already have an account. Sign in and the gift is added.'],
+            [
+                { kind: 'refused', message: 'That password was refused. Choose a different one.' },
+                'That password was refused. Choose a different one.',
+            ],
+            [{ kind: 'failed' }, 'Could not create your account. Try again in a moment.'],
+        ] satisfies [GiftAcceptResult, string][])('shows why %o refused the account', async (result, message) => {
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift.mockResolvedValue(result);
+            renderGift();
+
+            await fillAndSubmit('Gift2026pass');
+
+            expect(await screen.findByText(message)).toBeVisible();
+            expect(signInWithPassword).not.toHaveBeenCalled();
+            expect(signUpWithPassword).not.toHaveBeenCalled();
+            expect(screen.getByRole('button', { name: 'Create account' })).toBeEnabled();
+        });
+
+        it('sends the new account to /login when signing in after creating it fails', async () => {
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift.mockResolvedValue({ ...ACCEPTED, email: BOUND_EMAIL });
+            signInWithPassword.mockRejectedValue(new Error('captcha protection: request disallowed'));
+            renderGift();
+
+            await fillAndSubmit('Gift2026pass');
+
+            expect(await screen.findByText('login page')).toBeVisible();
+            expect(toastSuccess).toHaveBeenCalledWith('Your account is ready. Sign in to start your free Teacher.');
+        });
+
+        it('signs up a bound invite that was not emailed, then accepts it as the new account', async () => {
+            const rendered = withTurnstile();
+            const signIn = reactiveSession();
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift.mockResolvedValueOnce({ kind: 'signup_required' }).mockResolvedValueOnce(ACCEPTED);
+            signUpWithPassword.mockImplementation(async (email) => {
+                act(() => signIn(makeSession(email, { id: 'new-teacher' })));
+                return { needsEmailConfirmation: false, userId: 'new-teacher' };
+            });
+            renderGift();
+            await waitFor(() => expect(rendered).toHaveLength(1));
+            act(() => rendered[0]!.callback('cf-token'));
+
+            await fillAndSubmit('Gift2026pass');
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(signUpWithPassword).toHaveBeenCalledWith(
+                BOUND_EMAIL,
+                'Gift2026pass',
+                'cf-token',
+                expect.objectContaining({ method: 'attest_16' }),
+            );
+            expect(acceptGift).toHaveBeenLastCalledWith(TOKEN);
+            expect(clearCachedEntitlements).toHaveBeenCalledWith('new-teacher');
+            expect(toastSuccess).toHaveBeenCalledWith('Teacher is on. Enjoy!');
+        });
+
+        it('signs up with the typed email for an unbound invite', async () => {
+            const signIn = reactiveSession();
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
+            acceptGift.mockResolvedValue(ACCEPTED);
+            signUpWithPassword.mockImplementation(async (email) => {
+                act(() => signIn(makeSession(email, { id: 'typed-teacher' })));
+                return { needsEmailConfirmation: false, userId: 'typed-teacher' };
+            });
+            renderGift();
+
+            await fillAndSubmit('Gift2026pass', 'new.teacher@cleffy.test');
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(signUpWithPassword).toHaveBeenCalledWith(
+                'new.teacher@cleffy.test',
+                'Gift2026pass',
+                null,
+                expect.objectContaining({ method: 'attest_16' }),
+            );
+            expect(acceptGift).toHaveBeenCalledTimes(1);
+            expect(acceptGift).toHaveBeenCalledWith(TOKEN);
+            expect(clearCachedEntitlements).toHaveBeenCalledWith('typed-teacher');
+        });
+
+        it('asks the new account to confirm its email when sign-up returns no session', async () => {
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
+            signUpWithPassword.mockResolvedValue({ needsEmailConfirmation: true, userId: 'pending' });
+            renderGift();
+
+            await fillAndSubmit('Gift2026pass', 'new.teacher@cleffy.test');
+
+            expect(await screen.findByRole('heading', { level: 1, name: 'Check your email' })).toBeVisible();
+            expect(screen.getByText('We sent a confirmation link to new.teacher@cleffy.test.')).toBeVisible();
+            expect(
+                screen.getByText('After confirming, open this invite again and your free Teacher starts.'),
+            ).toBeVisible();
+            expect(acceptGift).not.toHaveBeenCalled();
+            expectNoPriceOrCardField();
         });
     });
 });
