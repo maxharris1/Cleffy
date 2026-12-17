@@ -559,6 +559,7 @@ export const deliverPurchaseConfirmation = async (deps: ConfirmationDeps, row: O
             // may have discounted.
             recurringAmountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
             amountDiscountMinor: mail.amountDiscountMinor ?? null,
+            firstChargeOn: mail.firstChargeOn ?? null,
             renewsAtMs: mail.renewsAt ? Date.parse(mail.renewsAt) : null,
             purchasedAtMs: Date.parse(mail.purchasedAt),
             origin: deps.storefrontOrigin(row.mode),

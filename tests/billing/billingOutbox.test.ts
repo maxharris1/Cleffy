@@ -161,6 +161,7 @@ const PURCHASE: PurchaseMail = {
     refundsVersion: '2026-10-01-refunds-consented',
     recurringAmountMinor: 55000,
     trialEnd: null,
+    firstChargeOn: null,
 };
 
 const TRIAL_STARTED: TrialStartedMail = {
@@ -180,6 +181,7 @@ const TRIAL_STARTED: TrialStartedMail = {
     refundsVersion: '2026-12-01-refunds-consented',
     recurringAmountMinor: 1900,
     trialEnd: '2027-01-02T15:00:00.000Z',
+    firstChargeOn: null,
 };
 
 const TRIAL_SUBSCRIPTION: TrialSubscriptionSnapshot = {
@@ -351,6 +353,25 @@ describe('the confirmations the outbox sends', () => {
         expect(h.sent[0]?.text).toContain('version 2026-10-01-consented');
         expect(h.sent[0]?.text).toContain('version 2026-10-01-refunds-consented');
         expect(h.sent[0]?.text).not.toContain(LEGAL_VERSIONS.terms);
+    });
+
+    it('states the first charge date for a grant-end purchase', async () => {
+        const h = confirmation();
+        await deliverPurchaseConfirmation(
+            h.deps,
+            row('purchase_confirmation', { ...PURCHASE, firstChargeOn: '2027-01-09' }),
+        );
+        expect(h.sent[0]?.text).toContain('nothing was charged today.');
+        expect(h.sent[0]?.text).toContain('is on Jan 9, 2027;');
+    });
+
+    it('reads a payload queued before firstChargeOn existed as null and still delivers', async () => {
+        const h = confirmation();
+        const { firstChargeOn: _omitted, ...legacy } = PURCHASE;
+        expect(await deliverPurchaseConfirmation(h.deps, row('purchase_confirmation', legacy))).toEqual({
+            outcome: 'sent',
+        });
+        expect(h.sent[0]?.text).not.toContain('nothing was charged today');
     });
 
     it('renews at the price the buyer consented to, whatever a promotion took off today', async () => {
@@ -1406,6 +1427,12 @@ describe('purchaseMailsFor', () => {
             },
         ]);
         expect('sendAt' in entries[0]!).toBe(false);
+    });
+
+    it('queues only purchase_confirmation for a grant-end purchase and carries firstChargeOn', () => {
+        const entries = purchaseMailsFor({ ...PURCHASE, firstChargeOn: '2027-01-09' });
+        expect(entries.map((entry) => entry.kind)).toEqual(['purchase_confirmation']);
+        expect(entries[0]?.payload.firstChargeOn).toBe('2027-01-09');
     });
 
     it('queues trial_started and one trial_ending_reminder 72h before trialEnd for a trial checkout', () => {

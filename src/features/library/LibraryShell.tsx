@@ -32,7 +32,7 @@ import { features } from '@/lib/features';
 import { perfMark } from '@/lib/perf';
 import { prefersReducedMotion } from '@/lib/motion';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import type { DocumentRow, EffectiveTier } from '@/types/database';
+import type { DocumentRow, EffectiveTier, Entitlements } from '@/types/database';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
 import { AccessGrantNotice } from '@/features/billing/AccessGrantNotice';
 import { PlanBadge } from '@/features/billing/PlanBadge';
@@ -44,7 +44,7 @@ import {
     parseLooseLimitError,
     type LimitReachedError,
 } from '@/features/billing/limitErrors';
-import { ownSubscriptionOf } from '@/features/billing/planStatus';
+import { ownSubscriptionOf, planPeriodOf } from '@/features/billing/planStatus';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { buttonClassName, menuLinkChipClassName } from '@/ui/classNames';
 import { ChevronDownIcon, LibraryIcon, SearchIcon, StudentsIcon, UploadIcon } from '@/ui/icons';
@@ -112,6 +112,7 @@ export type LibraryOutletContext = {
     /** False on student (limit 0): disabled copy, no upgrade CTA. */
     quotaUpgradeHint?: boolean;
     tier: EffectiveTier;
+    entitlements?: Entitlements | null;
     /**
      * Whether this plan includes a student roster at all.
      *
@@ -211,7 +212,9 @@ const LibraryFrame = ({
     const [importOffer, setImportOffer] = useState<DocumentRow | null>(null);
     const [uploadLimit, setUploadLimit] = useState<LimitReachedError | null>(null);
     const [capReached, setCapReached] = useState(false);
-    const [pricingTarget, setPricingTarget] = useState<'plans' | 'teacherTrial' | { plan: PendingPlan } | null>(null);
+    const [pricingTarget, setPricingTarget] = useState<
+        'plans' | 'teacherTrial' | 'keep' | { plan: PendingPlan } | null
+    >(null);
     const { pathname } = useLocation();
     const libraryMatch = useMatch('/library');
     const entitlementsState = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
@@ -243,6 +246,7 @@ const LibraryFrame = ({
         return () => observer.disconnect();
     }, []);
     const tier = entitlements?.tier ?? 'free';
+    const grantPeriod = planPeriodOf(entitlements);
     // Hidden until the plan is known rather than shown and withdrawn: entitlements
     // come back from the Dexie cache on any repeat visit, so the wait is a frame,
     // and offering a roster only to retract it is the worse of the two flickers.
@@ -599,6 +603,7 @@ const LibraryFrame = ({
         importLimit,
         quotaUpgradeHint,
         tier,
+        entitlements,
         canManageStudents,
         trialEligible,
         openPricing: () => setPricingTarget('plans'),
@@ -660,6 +665,7 @@ const LibraryFrame = ({
                             userLabel={userLabel}
                             userEmail={userEmail}
                             tier={tier}
+                            status={entitlements?.status ?? null}
                             signingOut={savingBeforeSignOut}
                             onSignOut={() => void requestSignOut()}
                         />
@@ -689,7 +695,7 @@ const LibraryFrame = ({
                 userId={userId}
                 entitlements={entitlements}
                 loading={entitlementsState.loading}
-                onKeepPlan={() => setPricingTarget('plans')}
+                onKeepPlan={() => setPricingTarget('keep')}
                 teacherName={teacherName}
             />
 
@@ -720,6 +726,8 @@ const LibraryFrame = ({
                         subscription={ownSubscriptionOf(entitlements)}
                         trialEligible={trialEligible}
                         focusTeacherTrial={pricingTarget === 'teacherTrial'}
+                        grantEndsAt={grantPeriod?.kind === 'grant' ? grantPeriod.endsAt : null}
+                        openKeep={pricingTarget === 'keep' && tier !== 'student' ? tier : undefined}
                         initialPlan={typeof pricingTarget === 'object' ? pricingTarget.plan : undefined}
                         onClose={() => setPricingTarget(null)}
                     />
@@ -790,12 +798,14 @@ export const AccountMenu = ({
     userLabel,
     userEmail,
     tier,
+    status = null,
     signingOut = false,
     onSignOut,
 }: {
     userLabel: string;
     userEmail: string;
     tier: EffectiveTier;
+    status?: string | null;
     /** The pre-sign-out upload is running; a second click would only queue another. */
     signingOut?: boolean;
     onSignOut: () => void;
@@ -843,7 +853,7 @@ export const AccountMenu = ({
             <div className="px-3 py-2">
                 <p className="truncate text-sm font-medium text-stone-800">{userLabel}</p>
                 {secondary ? <p className="truncate text-xs text-stone-500">{secondary}</p> : null}
-                <PlanBadge tier={tier} className="mt-2" />
+                <PlanBadge tier={tier} status={status} className="mt-2" />
             </div>
             <MenuSeparator />
             <MenuItem render={<Link to="/account" />} onClick={close}>

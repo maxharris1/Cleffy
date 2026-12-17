@@ -13,6 +13,8 @@ import { utilityStyleAt } from '@/test/tailwindStyle';
 
 import {
     autoRenewalConsentText,
+    grantConsentText,
+    localIsoDate,
     purchaseTermsFor,
     trialConsentText,
     type PlanSlot,
@@ -883,5 +885,97 @@ describe('PricingDialog terms', () => {
         expect(terms).toHaveAttribute('href', '/terms');
         expect(terms).toHaveAttribute('target', '_blank');
         expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
+    });
+});
+
+describe('PricingDialog for a free-access grant holder', () => {
+    const DAY = 86_400_000;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        configurePrices();
+        vi.stubEnv('VITE_STRIPE_FOUNDING_OFFER', 'false');
+        window.localStorage.clear();
+    });
+
+    afterEach(() => {
+        cleanup();
+        vi.unstubAllEnvs();
+    });
+
+    it('opens the Keep review from the banner and sends firstChargeOn for the grant end', async () => {
+        const user = userEvent.setup();
+        createCheckoutSession.mockResolvedValue('https://checkout.stripe.com/session');
+        const endsAtMs = Date.now() + 10 * DAY;
+        const chargeOn = localIsoDate(endsAtMs);
+        await renderPricing(
+            <PricingDialog
+                currentTier="teacher"
+                grantEndsAt={new Date(endsAtMs).toISOString()}
+                openKeep="teacher"
+                onClose={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByRole('heading', { name: 'Keep Teacher' })).toBeInTheDocument();
+        expect(screen.queryByText(/card number/i)).not.toBeInTheDocument();
+        await agreeAndContinue(user);
+
+        expect(createCheckoutSession).toHaveBeenCalledWith('price_teacher_monthly', {
+            accepted: true,
+            country: 'US',
+            text: grantConsentText(purchaseTermsFor('teacherMonthly', 'usd'), chargeOn),
+            firstChargeOn: chargeOn,
+        });
+    });
+
+    it('keeps the Monthly / Yearly choice locked while the Keep checkout opens (f-3)', async () => {
+        const user = userEvent.setup();
+        let resolve: (url: string) => void = () => {};
+        createCheckoutSession.mockReturnValue(new Promise<string>((done) => (resolve = done)));
+        const endsAtMs = Date.now() + 10 * DAY;
+        await renderPricing(
+            <PricingDialog
+                currentTier="teacher"
+                grantEndsAt={new Date(endsAtMs).toISOString()}
+                openKeep="teacher"
+                onClose={vi.fn()}
+            />,
+        );
+
+        await agreeAndContinue(user);
+        expect(screen.getByRole('button', { name: 'Opening secure checkout…' })).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'Yearly' }));
+
+        expect(screen.getByRole('button', { name: 'Monthly' })).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByText(/then monthly$/).nextSibling).toHaveTextContent(
+            purchaseTermsFor('teacherMonthly', 'usd').price,
+        );
+        expect(screen.getByRole('checkbox')).toBeChecked();
+        await act(async () => resolve('https://checkout.stripe.com/session'));
+        expect(createCheckoutSession).toHaveBeenCalledTimes(1);
+        expect(createCheckoutSession.mock.calls[0]?.[0]).toBe('price_teacher_monthly');
+    });
+
+    it('sells a plain paid checkout when the grant ends within 48 hours', async () => {
+        const user = userEvent.setup();
+        createCheckoutSession.mockResolvedValue('https://checkout.stripe.com/session');
+        await renderPricing(
+            <PricingDialog
+                currentTier="teacher"
+                grantEndsAt={new Date(Date.now() + DAY).toISOString()}
+                openKeep="teacher"
+                onClose={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByRole('heading', { name: 'Review your Teacher subscription' })).toBeInTheDocument();
+        await agreeAndContinue(user);
+
+        expect(createCheckoutSession).toHaveBeenCalledWith('price_teacher_monthly', {
+            accepted: true,
+            country: 'US',
+            text: autoRenewalConsentText(purchaseTermsFor('teacherMonthly', 'usd')),
+        });
     });
 });

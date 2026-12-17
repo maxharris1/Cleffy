@@ -12,6 +12,7 @@ import {
     CHECKOUT_DELETION_CHECK_UNAVAILABLE,
     CHECKOUT_DELETION_PENDING,
     checkoutIdempotencyKey,
+    CONSENT_OUTDATED,
     EDGE_FUNCTION_WALL_CLOCK_MS,
     handleCheckout,
     purchaseKey,
@@ -384,6 +385,9 @@ const harness = (
         consentFails?: boolean;
         trialEligible?: boolean;
         trialEligibleFails?: boolean;
+        /** The caller's live free-access grant end; absent means no grant. */
+        grantEndsAtMs?: number | null;
+        grantFails?: boolean;
     } = {},
 ) => {
     const stripe = new FakeStripe();
@@ -502,6 +506,11 @@ const harness = (
                 ? { ok: false as const, error: new Error('eligibility lookup failed') }
                 : { ok: true as const, eligible: options.trialEligible ?? false };
         }),
+        accessGrantEnd: vi.fn(async () =>
+            options.grantFails
+                ? { ok: false as const, error: new Error('entitlements read failed') }
+                : { ok: true as const, endsAtMs: options.grantEndsAtMs ?? null },
+        ),
         fetchSession: vi.fn(async (sessionId: string) => {
             calls.push('fetch-session');
             if (stripe.sessionReadFails) {
@@ -2181,5 +2190,133 @@ describe('stripe-checkout body cap', () => {
         const h = harness();
         expect((await handleCheckout(post(null), h.deps)).status).toBe(400);
         expect((await handleCheckout(post([1, 2]), h.deps)).status).toBe(400);
+    });
+});
+
+describe('Keep Teacher: a free-access grant charges first at its end', () => {
+    const DAY = 86_400_000;
+    const grantConsentFor = (endsAtMs: number, chargeOn = billingTerms.acceptedChargeDates(endsAtMs)[0]!) => ({
+        accepted: true,
+        country: 'US',
+        firstChargeOn: chargeOn,
+        text: billingTerms.grantConsentText(billingTerms.purchaseTermsFor('teacherMonthly', 'usd'), chargeOn),
+    });
+    const postGrant = (endsAtMs: number) =>
+        post({ priceId: 'price_teacher_monthly', consent: grantConsentFor(endsAtMs) });
+
+    it('grant holder with 30 days left: trial_end is the grant end, payment_method_collection always, no trial_period_days', async () => {
+        const endsAtMs = NOW + 30 * DAY;
+        const chargeOn = billingTerms.acceptedChargeDates(endsAtMs)[0]!;
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: endsAtMs });
+
+        const response = await handleCheckout(postGrant(endsAtMs), h.deps);
+
+        expect(response.status).toBe(200);
+        expect(h.params[0]?.subscription_data).toEqual({
+            metadata: { user_id: USER, consent_id: 'consent-1', first_charge: 'grant_end', first_charge_on: chargeOn },
+            trial_end: Math.floor(endsAtMs / 1000),
+        });
+        expect('trial_period_days' in (h.params[0]?.subscription_data ?? {})).toBe(false);
+        expect(h.params[0]?.payment_method_collection).toBe('always');
+        expect(h.params[0]?.custom_text.submit.message).toBe(
+            billingTerms.grantCheckoutSubmitMessage(billingTerms.purchaseTermsFor('teacherMonthly', 'usd'), chargeOn),
+        );
+        expect(h.deps.trialEligible).not.toHaveBeenCalled();
+        expect(h.consents[0]).toMatchObject({
+            wording: grantConsentFor(endsAtMs).text,
+            wordingVersion: billingTerms.GRANT_CONSENT_WORDING_VERSION,
+        });
+    });
+
+    it('grant holder with 1 day left: params carry neither trial_end nor trial_period_days', async () => {
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: NOW + DAY });
+
+        const response = await handleCheckout(
+            post({ priceId: 'price_teacher_monthly', consent: consentFor('teacherMonthly') }),
+            h.deps,
+        );
+
+        expect(response.status).toBe(200);
+        expect(h.params[0]?.subscription_data).toEqual({ metadata: { user_id: USER, consent_id: 'consent-1' } });
+        expect('payment_method_collection' in (h.params[0] ?? {})).toBe(false);
+        expect(h.consents[0]?.wordingVersion).toBe(billingTerms.CONSENT_WORDING_VERSION);
+    });
+
+    it('two attempts whose grant end dates differ stage different paramsHash values', async () => {
+        const first = NOW + 30 * DAY;
+        const second = NOW + 60 * DAY;
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: first });
+
+        expect((await handleCheckout(postGrant(first), h.deps)).status).toBe(200);
+        h.deps.accessGrantEnd = vi.fn(async () => ({ ok: true as const, endsAtMs: second }));
+        expect((await handleCheckout(postGrant(second), h.deps)).status).toBe(200);
+
+        const hashes = vi.mocked(h.deps.stageAttempt).mock.calls.map((call) => call[3].paramsHash);
+        expect(hashes).toHaveLength(2);
+        expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/);
+        expect(hashes[1]).not.toBe(hashes[0]);
+        expect(h.params.map((p) => p.subscription_data.trial_end)).toEqual([
+            Math.floor(first / 1000),
+            Math.floor(second / 1000),
+        ]);
+    });
+
+    it('opens a new checkout when a retry agrees to a different local charge date for the same grant end (f-2)', async () => {
+        const endsAtMs = NOW + 30 * DAY;
+        const [first, second] = billingTerms.acceptedChargeDates(endsAtMs);
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: endsAtMs });
+        const grantPost = (chargeOn: string) =>
+            post({ priceId: 'price_teacher_monthly', consent: grantConsentFor(endsAtMs, chargeOn) });
+
+        expect((await handleCheckout(grantPost(first!), h.deps)).status).toBe(200);
+        expect((await handleCheckout(grantPost(first!), h.deps)).status).toBe(200);
+        expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+
+        expect((await handleCheckout(grantPost(second!), h.deps)).status).toBe(200);
+        expect(h.deps.createSession).toHaveBeenCalledTimes(2);
+        expect(h.params[1]?.subscription_data.metadata.first_charge_on).toBe(second);
+        expect(h.params[1]?.custom_text.submit.message).toBe(
+            billingTerms.grantCheckoutSubmitMessage(billingTerms.purchaseTermsFor('teacherMonthly', 'usd'), second!),
+        );
+        expect(h.stripe.openSessions()).toHaveLength(1);
+    });
+
+    it('refuses a live grant holder whose consent is not the grant wording for the grant end', async () => {
+        const endsAtMs = NOW + 30 * DAY;
+        const wrongDay = billingTerms.acceptedChargeDates(endsAtMs + 3 * DAY)[0]!;
+        const refusals = [
+            consentFor('teacherMonthly'),
+            grantConsentFor(endsAtMs, wrongDay),
+            { ...grantConsentFor(endsAtMs), trial: true, trialEndsOn: billingTerms.acceptedTrialEndDates(NOW)[0] },
+        ];
+        for (const consent of refusals) {
+            const h = harness({ customerId: 'cus_1', grantEndsAtMs: endsAtMs, trialEligible: true });
+            const response = await handleCheckout(post({ priceId: 'price_teacher_monthly', consent }), h.deps);
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(CONSENT_OUTDATED);
+            expect(h.deps.createSession).not.toHaveBeenCalled();
+            expect(h.consents).toEqual([]);
+        }
+    });
+
+    it('refuses grant wording from a caller with no live grant', async () => {
+        const h = harness({ customerId: 'cus_1' });
+
+        const response = await handleCheckout(postGrant(NOW + 30 * DAY), h.deps);
+
+        expect(response.status).toBe(409);
+        expect(await body(response)).toEqual(CONSENT_OUTDATED);
+        expect(h.deps.beginAttempt).not.toHaveBeenCalled();
+    });
+
+    it('answers checkout_unavailable when the grant cannot be read', async () => {
+        const h = harness({ customerId: 'cus_1', grantFails: true });
+
+        const response = await handleCheckout(post(), h.deps);
+
+        expect(response.status).toBe(502);
+        expect(await body(response)).toMatchObject({ code: 'checkout_unavailable' });
+        expect(h.errors).toEqual(['access_grant_read_failed']);
+        expect(h.deps.beginAttempt).not.toHaveBeenCalled();
     });
 });

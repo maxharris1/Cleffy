@@ -7,6 +7,7 @@ import { CheckoutReview } from '@/features/billing/CheckoutReview';
 
 import {
     autoRenewalConsentText,
+    grantConsentText,
     preCheckoutFacts,
     purchaseTermsFor,
     trialConsentText,
@@ -189,4 +190,58 @@ describe('CheckoutReview', () => {
             expect(onConfirm).toHaveBeenCalledWith(expectedConsent);
         },
     );
+
+    it('keep mode shows Today $0, the end date then monthly with the real price, the free-time line and Continue to payment', async () => {
+        const user = userEvent.setup();
+        const onConfirm = vi.fn();
+        const chargeOn = '2027-06-15';
+
+        const KeepReview = () => {
+            const [slot, setSlot] = useState<PlanSlot>('teacherMonthly');
+            return (
+                <CheckoutReview
+                    slot={slot}
+                    country="US"
+                    onCountryChange={vi.fn()}
+                    keep={{
+                        chargeOn,
+                        onIntervalChange: (next) => setSlot(next === 'month' ? 'teacherMonthly' : 'teacherAnnual'),
+                    }}
+                    onConfirm={onConfirm}
+                    onBack={vi.fn()}
+                    busy={false}
+                    error={null}
+                />
+            );
+        };
+        render(<KeepReview />);
+
+        expect(screen.getByRole('heading', { name: 'Keep Teacher' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Monthly' })).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByRole('button', { name: 'Yearly' })).toBeInTheDocument();
+        expect(screen.getByText('Today').nextSibling).toHaveTextContent(/^\$0$/);
+        expect(screen.getByText('Jun 15, 2027, then monthly').nextSibling).toHaveTextContent(
+            purchaseTermsFor('teacherMonthly', 'usd').price,
+        );
+        expect(purchaseTermsFor('teacherMonthly', 'usd').price).toBe('$19');
+        expect(
+            screen.getByText(
+                "Your free time runs to the end. No extra 14-day trial, since you've had the free months. Cancel any time before Jun 15 and nothing is charged.",
+            ),
+        ).toBeInTheDocument();
+        expect(screen.queryByText(/14-day free trial|Free for 14 days/)).not.toBeInTheDocument();
+
+        const cta = screen.getByRole('button', { name: 'Continue to payment' });
+        expect(cta).toBeDisabled();
+        const monthlyConsent = grantConsentText(purchaseTermsFor('teacherMonthly', 'usd'), chargeOn);
+        await user.click(screen.getByRole('checkbox', { name: monthlyConsent }));
+        await user.click(cta);
+        expect(onConfirm).toHaveBeenCalledWith(monthlyConsent);
+
+        await user.click(screen.getByRole('button', { name: 'Yearly' }));
+        expect(screen.getByText('Jun 15, 2027, then yearly').nextSibling).toHaveTextContent(
+            purchaseTermsFor('teacherAnnual', 'usd').price,
+        );
+        expect(screen.getByRole('checkbox')).not.toBeChecked();
+    });
 });
