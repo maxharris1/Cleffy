@@ -56,4 +56,4 @@ alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_c
         'trial_ending_reminder',
         'access_grant_invite'
     )
-);
+) not valid;
