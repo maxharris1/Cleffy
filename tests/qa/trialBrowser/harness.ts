@@ -251,13 +251,19 @@ export function describeTrialSuite<P, C extends TrialContext<P>>(
     deps: TrialDeps<P, C>,
 ) {
     const stack = resolveTrialStack(deps.env);
-    if (!stack) {
-        describe.skip(title, () => define({ case: (name) => void it(name, () => {}) }));
-        return;
-    }
-    const session = createTrialSession({ stack, launch: deps.launch });
-    describe(title, () => {
-        afterAll(() => session.close());
-        define({ case: (name, body) => void it(name, () => session.run(body), 60_000) });
+    const session = stack && createTrialSession({ stack, launch: deps.launch });
+    describe.skipIf(!session)(title, () => {
+        afterAll(() => session?.close());
+        define({
+            case: (name, body) =>
+                void it(
+                    name,
+                    () => {
+                        if (!session) throw new Error(`${title}: no trial stack`);
+                        return session.run(body);
+                    },
+                    60_000,
+                ),
+        });
     });
 }
