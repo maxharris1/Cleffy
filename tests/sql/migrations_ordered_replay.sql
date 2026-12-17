@@ -318,6 +318,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261227120400_lesson_page_strokes_access.sql
 \ir ../../supabase/migrations/20261228120000_imslp_lookup_batch.sql
 \ir ../../supabase/migrations/20261228120100_imslp_stable_cutoff.sql
+\ir ../../supabase/migrations/20261228120200_entitlements_trial_end_recorded_trials.sql
 
 reset client_min_messages;
 

@@ -392,3 +392,55 @@ describe('useEntitlements', () => {
         expect(hook.result.current.entitlements?.tier).toBe('free');
     });
 });
+
+describe('useEntitlements on tab resume', () => {
+    const setVisibility = (state: DocumentVisibilityState) =>
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+
+    afterEach(() => {
+        setVisibility('visible');
+    });
+
+    it('rereads the library bootstrap when the tab comes back, so a cancel made elsewhere lands', async () => {
+        const trialing = { ...entitlements('teacher'), status: 'trialing', cancel_at_period_end: false };
+        fetchLibraryBootstrap.mockResolvedValue({ entitlements: trialing });
+        const { result } = renderHook(() => useEntitlements('teacher-1', { viaLibraryBootstrap: true }));
+        await waitFor(() => expect(result.current.entitlements?.cancel_at_period_end).toBe(false));
+        expect(fetchLibraryBootstrap).toHaveBeenCalledTimes(1);
+
+        fetchLibraryBootstrap.mockResolvedValue({ entitlements: { ...trialing, cancel_at_period_end: true } });
+        setVisibility('visible');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('focus'));
+        });
+
+        await waitFor(() => expect(result.current.entitlements?.cancel_at_period_end).toBe(true));
+        expect(fetchLibraryBootstrap).toHaveBeenCalledTimes(2);
+    });
+
+    it('rereads the lean RPC on focus for other surfaces', async () => {
+        const { result } = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(loadEntitlements).toHaveBeenCalledTimes(1);
+
+        loadEntitlements.mockResolvedValue(entitlements('teacher'));
+        act(() => {
+            window.dispatchEvent(new Event('focus'));
+        });
+        await waitFor(() => expect(result.current.entitlements?.tier).toBe('teacher'));
+        expect(loadEntitlements).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not reread while the tab is hidden', async () => {
+        const { result } = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+
+        setVisibility('hidden');
+        act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await Promise.resolve();
+        expect(loadEntitlements).toHaveBeenCalledTimes(1);
+    });
+});

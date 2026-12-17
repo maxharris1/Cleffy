@@ -2032,6 +2032,46 @@ describe('Home Screen banner', () => {
     });
 });
 
+describe('trial ending banner', () => {
+    const trialing = (endsInMs: number) => ({
+        ...FREE_ENTITLEMENTS,
+        tier: 'teacher' as const,
+        status: 'trialing',
+        source: 'subscription' as const,
+        trial_end: new Date(Date.now() + endsInMs).toISOString(),
+        trial_recorded: true,
+    });
+
+    afterEach(() => {
+        outletContext.entitlements = undefined;
+    });
+
+    it('shows above the library two days before a Teacher trial ends', async () => {
+        outletContext.entitlements = trialing(2 * 86_400_000 - 60_000);
+        renderLibrary();
+
+        expect(await screen.findByText(/^Your Teacher trial ends/)).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
+    });
+
+    it('does not show for a grant-deferred first charge cached from the RPC before trial_recorded', async () => {
+        const { trial_recorded: _omitted, ...cached } = trialing(2 * 86_400_000);
+        outletContext.entitlements = cached;
+        renderLibrary();
+
+        await screen.findByRole('heading', { level: 1, name: 'Library' });
+        expect(screen.queryByText(/^Your Teacher trial ends/)).not.toBeInTheDocument();
+    });
+
+    it('does not show for an active subscription', async () => {
+        outletContext.entitlements = { ...trialing(2 * 86_400_000), status: 'active' };
+        renderLibrary();
+
+        await screen.findByRole('heading', { level: 1, name: 'Library' });
+        expect(screen.queryByText(/^Your Teacher trial ends/)).not.toBeInTheDocument();
+    });
+});
+
 describe('LibraryPage student copies', () => {
     const student = (id: string, displayName: string): ManagedStudentRow => ({
         id,

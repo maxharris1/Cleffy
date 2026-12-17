@@ -255,9 +255,9 @@ describe('entitlements_with_trial keys stay in sync with TypeScript Entitlements
         'supabase/functions/_shared/entitlements.ts',
     );
 
-    it('extracts access_grant, trial_eligible and trial_end from entitlements_with_trial', () => {
+    it('extracts access_grant, trial_eligible, trial_end and trial_recorded from entitlements_with_trial', () => {
         expect(sqlKeys.size).toBeGreaterThan(0);
-        expect([...sqlKeys].sort()).toEqual(['access_grant', 'trial_eligible', 'trial_end']);
+        expect([...sqlKeys].sort()).toEqual(['access_grant', 'trial_eligible', 'trial_end', 'trial_recorded']);
     });
 
     it('declares every entitlements_with_trial key on src/types/database.ts Entitlements', () => {

@@ -67,8 +67,10 @@ export interface Entitlements {
     seat_read_only?: boolean;
     /** Whether Checkout may offer this account a free trial. Added by entitlements_with_trial(); absent from resolveEntitlements() and older cached payloads. */
     trial_eligible?: boolean;
-    /** When the trial ends, set only while status is 'trialing', else null. Optional for the same reason. */
+    /** When the trial ends: set only while the entitling subscription is a trial recorded in billing_trials, else null (a first charge deferred to a grant's end is `trialing` but no trial). Optional for the same reason. */
     trial_end?: string | null;
+    /** True only when trial_end names a trial recorded in billing_trials. Absent from payloads, live or cached, from servers before 20261228120200, whose trial_end also named a grant-deferred first charge. */
+    trial_recorded?: boolean;
     /** Most recent non-revoked accepted grant within 30 days of ending, else null. Added by entitlements_with_trial(); absent from resolveEntitlements() and older cached payloads. */
     access_grant?: AccessGrantSummary | null;
     limits: EntitlementLimits;
