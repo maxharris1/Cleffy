@@ -143,12 +143,12 @@ select pg_temp.refused('14 editions check constraint rejects non-array jsonb', $
 
 -- Batched reads must preserve the visibility boundary and license checks.
 select pg_temp.chk('15 snapshots are service-only invokers', $q$
-    select count(*) = 4 and bool_and(not p.prosecdef
+    select count(*) = 5 and bool_and(not p.prosecdef
         and has_function_privilege('service_role', p.oid, 'execute')
         and not has_function_privilege('authenticated', p.oid, 'execute')
         and not has_function_privilege('anon', p.oid, 'execute'))
     from pg_proc p where p.pronamespace = 'public'::regnamespace and
-        p.proname in ('imslp_search_snapshot','imslp_work_snapshot','imslp_import_snapshot','imslp_import_preflight')$q$);
+        p.proname in ('imslp_search_snapshot','imslp_work_snapshot','imslp_import_snapshot','imslp_import_preflight','imslp_search_preflight')$q$);
 
 select pg_temp.chk('16 no search candidates when any required category is missing', $q$
     select public.imslp_search_snapshot(array['__perf_missing'],array['perf'], '{}', 20)
@@ -215,6 +215,24 @@ select pg_temp.chk('28 pending deletion consumes the request and stops before sn
     select s #>> '{rate,ok}' = 'true' and s->>'pending' = 'true' and not (s ? 'snapshot')
     from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000002',1,'__perf_id',gen_random_uuid()) s$q$);
 reset role;
+
+select pg_temp.chk('29 search preflight preserves the ordered snapshot including alias tie breaks', $q$
+    select s #>> '{rate,ok}' = 'true' and s->'snapshot'
+        = public.imslp_search_snapshot('{}', array['cleffytie'], array['cleffytie 00'], 3)
+    from public.imslp_search_preflight('__perf_search', '{}', array['cleffytie'], array['cleffytie 00'], 3) s$q$);
+select pg_temp.chk('30 legacy gate observes exactly one search reservation', $q$
+    select (public.check_edge_rate_limit('search:__perf_search', 1, 60000)->>'ok') = 'false'$q$);
+select pg_temp.chk('31 incomplete coverage is a successful read with no hits', $q$
+    select s->'snapshot' = '{"missing":["__perf_missing"],"hits":[]}'::jsonb
+    from public.imslp_search_preflight('__perf_search', array['__perf_missing'], array['cleffytie'], '{}', 3) s$q$);
+-- Two reservations above. Fill the remaining 38 slots using the legacy path.
+select pg_temp.chk('32 old and new callers share the 40 request window', $q$
+    select bool_and((public.check_edge_rate_limit('search:__perf_search',40,60000)->>'ok')::boolean)
+    from generate_series(1,38)$q$);
+select pg_temp.chk('33 a full search bucket returns retry time and no catalog', $q$
+    select s #>> '{rate,ok}' = 'false' and (s #>> '{rate,retryAfterSec}')::int between 1 and 60
+        and not (s ? 'snapshot')
+    from public.imslp_search_preflight('__perf_search', '{}', array['cleffytie'], '{}', 3) s$q$);
 
 select name, ok, coalesce(detail, '') from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;

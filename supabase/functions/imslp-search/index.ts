@@ -1,3 +1,4 @@
+import { searchPreflight, type LocalSearchRow } from './preflight.ts';
 import { withServerTiming, type RequestTiming, type TelemetryFields } from '../_shared/serverTiming.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import { SEARCH_TIMEOUT_COPY } from '../_shared/scoreSearchCopy.ts';
@@ -316,13 +317,6 @@ const fillCachedMembership = async (
     }
 };
 
-interface LocalSearchRow {
-    page_title?: string;
-    page_id?: number;
-    categories?: string[];
-    touched?: string | null;
-}
-
 const LOCAL_SEARCH_MIN_HITS = 5;
 
 const searchLocalCatalog = async (
@@ -382,7 +376,7 @@ const searchSnapshot = async (categories: string[], tokens: string[], aliases: s
     return { missing, hits };
 };
 
-type SearchSpan = 'rl' | 'catalog' | 'mw_search' | 'browse';
+type SearchSpan = 'rl' | 'search_preflight' | 'catalog' | 'mw_search' | 'browse';
 const handleSearch = async (req: Request, timing: RequestTiming<SearchSpan>, fields: TelemetryFields) => {
     if (req.method === 'OPTIONS') {
         return optionsResponse(600);
@@ -391,12 +385,29 @@ const handleSearch = async (req: Request, timing: RequestTiming<SearchSpan>, fie
         return jsonResponse({ error: 'Method not allowed' }, 405);
     }
 
-    const rate = await timing.time('rl', () => checkRateLimit(`search:${clientKey(req)}`, 40, 60_000));
-    if (!rate.ok) {
-        return jsonResponse({ error: 'Too many requests', retryAfterSec: rate.retryAfterSec }, 429);
-    }
+    const client = clientKey(req);
+    const denied = (retryAfterSec: number) => jsonResponse({ error: 'Too many requests', retryAfterSec }, 429);
+    const reserve = async () => {
+        const rate = await timing.time('rl', () => checkRateLimit(`search:${client}`, 40, 60_000));
+        return rate.ok ? null : denied(rate.retryAfterSec);
+    };
 
     const read = await readCappedJson(req, CONTROL_BODY_MAX_BYTES);
+    const input = read.ok && isJsonObject(read.value) ? read.value : null;
+    const q = typeof input?.q === 'string' ? input.q.trim() : '';
+    const hasSearchableQuery = /[\p{L}\p{N}]/u.test(q);
+    // Only prepare ordinary, bounded queries before admission. Charge malformed,
+    // large, punctuation-only and browse requests through the original gate.
+    const batch =
+        q.length >= 2 &&
+        q.length <= 256 &&
+        hasSearchableQuery &&
+        (input?.limit === undefined || Number.isInteger(input.limit)) &&
+        (input?.offset === undefined || Number.isInteger(input.offset));
+    if (!batch) {
+        const refusal = await reserve();
+        if (refusal) return refusal;
+    }
     if (!read.ok) {
         return read.status === 413
             ? jsonResponse(PAYLOAD_TOO_LARGE, 413)
@@ -413,7 +424,6 @@ const handleSearch = async (req: Request, timing: RequestTiming<SearchSpan>, fie
         sort?: unknown;
     };
 
-    const q = typeof body.q === 'string' ? body.q.trim() : '';
     const filters = parseFilters(body.filters);
     const sort = parseSort(body.sort);
     const activeFilters = hasActiveFilters(filters);
@@ -424,7 +434,6 @@ const handleSearch = async (req: Request, timing: RequestTiming<SearchSpan>, fie
 
     const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 300);
     const offset = Math.min(Math.max(Number(body.offset) || 0, 0), 10_000);
-    const hasSearchableQuery = /[\p{L}\p{N}]/u.test(q);
 
     try {
         if (q.length >= 2 && !hasSearchableQuery) {
@@ -474,9 +483,21 @@ const handleSearch = async (req: Request, timing: RequestTiming<SearchSpan>, fie
         const labelTitles = labelTitlesForQuery(searchQ, POPULAR_WORKS);
         let aliasTitles = uniq([...labelTitles, ...aliasTitlesForQuery(q, WORK_ALIASES)]);
 
-        const { missing: missingSnapshots, hits: localRows } = await timing.time('catalog', () =>
-            searchSnapshot(hardCategories, tokens, aliasTitles, Math.min(300, Math.max(limit * 2, 150))),
-        );
+        const candidateLimit = Math.min(300, Math.max(limit * 2, 150));
+        const admin = batch && hardCategories.length && (tokens.length || aliasTitles.length) ? serviceClient() : null;
+        const result = admin
+            ? await timing.time('search_preflight', () =>
+                  searchPreflight(admin, client, hardCategories, tokens, aliasTitles, candidateLimit),
+              )
+            : undefined;
+        if (result?.kind === 'denied') return denied(result.retryAfterSec);
+        if (batch && result?.kind !== 'admitted') {
+            const refusal = await reserve();
+            if (refusal) return refusal;
+        }
+        const { missing: missingSnapshots, hits: localRows } =
+            (result?.kind === 'admitted' ? result.snapshot : undefined) ??
+            (await timing.time('catalog', () => searchSnapshot(hardCategories, tokens, aliasTitles, candidateLimit)));
         const liveCategories = hardCategories.filter((c) => missingSnapshots.includes(c));
         const cachedCategories = hardCategories.filter((c) => !missingSnapshots.includes(c));
         fields.missingCategories = missingSnapshots.length;
