@@ -183,6 +183,7 @@ export const fromServerRow = (row: AnnotationRow): Annotation => ({
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
     seq: row.seq,
+    ...(row.lesson_page_id ? { lessonPageId: row.lesson_page_id } : {}),
 });
 
 interface PushResult {
@@ -1506,7 +1507,7 @@ export class SyncEngine {
                     created_by: userId,
                     created_at: a.createdAt,
                     deleted_at: a.deletedAt,
-                    lesson_page_id: null,
+                    lesson_page_id: a.lessonPageId ?? null,
                 };
             });
             const { error } = await this.withAuth(() => this.deps.api.insertMany(rows));

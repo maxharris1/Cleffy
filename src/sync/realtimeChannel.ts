@@ -172,6 +172,7 @@ export interface StrokeMeta {
     kind: 'stroke' | 'highlight';
     color: string;
     w: number;
+    lessonPageId?: string;
 }
 
 /** Fed by InkController with local pen movement; batches over the channel. */
@@ -1367,4 +1368,5 @@ const metaToMsg = (meta: StrokeMeta, userId: string): InkProgressMsg => ({
     color: meta.color,
     w: meta.w,
     pts: [],
+    ...(meta.lessonPageId ? { lessonPageId: meta.lessonPageId } : {}),
 });

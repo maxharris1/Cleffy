@@ -129,6 +129,8 @@ export class AnnotationStore {
     constructor(
         private db: ScribblerDb,
         readonly docId: string,
+        /** The lesson page this store edits, or null for the score itself. */
+        readonly lessonPageId: string | null = null,
     ) {}
 
     /**

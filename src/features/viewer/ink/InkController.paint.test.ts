@@ -6,6 +6,8 @@ import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { InkController } from '@/features/viewer/ink/InkController';
 import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
+import type { LiveInkPublisher } from '@/sync/realtimeChannel';
+import type { InkProgressMsg } from '@/sync/wire';
 import { useViewerStore } from '@/state/store';
 import type { Annotation } from '@/types/models';
 
@@ -263,5 +265,54 @@ describe('InkController: committed canvas repaints only what changed', () => {
         expect(pathsBuilt).toBe(BUSY);
         expect(taller.shown).toHaveLength(BUSY);
         expect(taller.shown).not.toEqual(before);
+    });
+});
+
+describe('InkController: live ink is scoped to the store it draws on', () => {
+    const PAGE_ID = '6f1c2a3e-1111-4a5b-8c9d-000000000001';
+    const remoteInk = (strokeId: string, lessonPageId?: string): InkProgressMsg => ({
+        strokeId,
+        userId: 'peer',
+        page: 0,
+        kind: 'stroke',
+        color: '#dc2626',
+        w: 0.003,
+        pts: [0.1, 0.1, 0.5, 0.2, 0.2, 0.5],
+        ...(lessonPageId ? { lessonPageId } : {}),
+    });
+
+    it('a score controller ignores page ink and draws score ink', () => {
+        const liveRegistry = new CanvasRegistry();
+        const scoreInk = makeController(liveRegistry);
+        const live = fakeCanvas(PAGE_W, PAGE_H);
+        liveRegistry.register(0, { committed: fakeCanvas(PAGE_W, PAGE_H).canvas, live: live.canvas });
+
+        scoreInk.applyRemoteInk(remoteInk('page-stroke', PAGE_ID));
+        expect(live.shown).toHaveLength(0);
+
+        scoreInk.applyRemoteInk(remoteInk('score-stroke'));
+        expect(live.shown).toHaveLength(1);
+        scoreInk.destroy();
+    });
+
+    it('a page controller publishes its page id and draws only that page ink', () => {
+        store = new AnnotationStore(new ScribblerDb(`test-${crypto.randomUUID()}`), DOC, PAGE_ID);
+        const liveRegistry = new CanvasRegistry();
+        const pageInk = makeController(liveRegistry);
+        const live = fakeCanvas(PAGE_W, PAGE_H);
+        liveRegistry.register(0, { committed: fakeCanvas(PAGE_W, PAGE_H).canvas, live: live.canvas });
+        const publisher: LiveInkPublisher = { start: vi.fn(), append: vi.fn(), end: vi.fn(), cancel: vi.fn() };
+        pageInk.setLivePublisher(publisher);
+
+        pageInk.delegate.onInkDown(pointer(300, 300));
+        expect(publisher.start).toHaveBeenCalledWith(expect.objectContaining({ lessonPageId: PAGE_ID }));
+        pageInk.delegate.onInkUp(pointer(300, 300));
+
+        live.ctx.clearRect();
+        pageInk.applyRemoteInk(remoteInk('score-stroke'));
+        expect(live.shown).toHaveLength(0);
+        pageInk.applyRemoteInk(remoteInk('page-stroke', PAGE_ID));
+        expect(live.shown).toHaveLength(1);
+        pageInk.destroy();
     });
 });

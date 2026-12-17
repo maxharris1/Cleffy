@@ -266,6 +266,9 @@ export class InkController {
 
     /** A collaborator's live ink batch arrived — buffer and repaint its page. */
     applyRemoteInk(msg: InkProgressMsg): void {
+        if ((msg.lessonPageId ?? null) !== this.opts.store.lessonPageId) {
+            return;
+        }
         const page = this.remote.apply(msg);
         if (page !== null) {
             this.renderPageLive(page);
@@ -504,12 +507,14 @@ export class InkController {
             predicted: [],
             simulatePressure: e.pointerType !== 'pen',
         };
+        const { lessonPageId } = this.opts.store;
         this.publisher?.start({
             strokeId: this.live.strokeId,
             page: point.pageIndex,
             kind: this.live.kind,
             color,
             w: baseWidth,
+            ...(lessonPageId ? { lessonPageId } : {}),
         });
         this.publisher?.append(this.live.pts);
         this.scheduleLiveRender();
