@@ -311,6 +311,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261226120300_pricing_route_pattern.sql
 \ir ../../supabase/migrations/20261227120001_lesson_page_strokes.sql
 \ir ../../supabase/migrations/20261227120100_lesson_page_strokes_batch.sql
+\ir ../../supabase/migrations/20261227120200_lesson_page_strokes_readers.sql
 
 reset client_min_messages;
 
