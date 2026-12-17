@@ -9,6 +9,7 @@ import { perfReport } from '@/lib/perf';
 /** A 3-page document whose last page is landscape; records which pages were asked for. */
 const pdfjs = vi.hoisted(() => ({
     getPageCalls: [] as number[],
+    opening: null as Promise<void> | null,
     params: [] as Array<Record<string, unknown>>,
     /** When set, pages after the first resolve only once it does (pdf.js still reading them). */
     laterPages: null as Promise<void> | null,
@@ -39,7 +40,10 @@ vi.mock('pdfjs-dist', () => {
         PDFDataRangeTransport,
         getDocument: (params: Record<string, unknown>) => {
             pdfjs.params.push(params);
-            return { promise: Promise.resolve(doc), destroy: () => Promise.resolve() };
+            return {
+                promise: pdfjs.opening ? pdfjs.opening.then(() => doc) : Promise.resolve(doc),
+                destroy: () => Promise.resolve(),
+            };
         },
     };
 });
@@ -82,6 +86,7 @@ const Probe = () => {
 beforeEach(() => {
     pdfjs.getPageCalls = [];
     pdfjs.params = [];
+    pdfjs.opening = null;
     pdfjs.laterPages = null;
 });
 
@@ -126,6 +131,7 @@ describe('PdfProvider streaming a score', () => {
         await waitFor(() => expect(onStreamComplete).toHaveBeenCalledTimes(1));
         const [calledWith, bytes] = onStreamComplete.mock.calls[0] as [unknown, ArrayBuffer];
         expect(calledWith).toBe(source);
+        await expect(onStreamComplete.mock.calls[0]?.[2]).resolves.toBe(3);
         expect(new Uint8Array(bytes)).toEqual(FILE);
         expect(screen.getByTestId('probe')).toHaveTextContent('600x800,600x800,800x600');
         expect(storage.fetchMock).toHaveBeenCalledTimes(1);
@@ -198,6 +204,31 @@ describe('PdfProvider streaming a score', () => {
         );
         await waitFor(() => expect(screen.getByTestId('probe')).toHaveAttribute('data-status', 'error'));
         expect(screen.getByTestId('probe')).toHaveAttribute('data-error', expect.stringMatching(/HTTP 400/));
+    });
+
+    it.each([false, true])('caches bytes before opening and settles the count (cancel=%s)', async (cancel) => {
+        let open = () => {};
+        pdfjs.opening = new Promise<void>((resolve) => {
+            open = resolve;
+        });
+        const bytes = FILE.slice().buffer;
+        const source = { url: 'https://storage.example/signed', claimDownload: async () => bytes };
+        const complete = vi.fn();
+        const view = render(
+            <PdfProvider data={source} onStreamComplete={complete}>
+                <Probe />
+            </PdfProvider>,
+        );
+        await waitFor(() => expect(complete).toHaveBeenCalledWith(source, bytes, expect.any(Promise)));
+        const count = complete.mock.calls[0]?.[2];
+        expect(screen.getByTestId('probe')).toHaveAttribute('data-status', 'loading');
+        if (cancel) view.unmount();
+        await act(async () => {
+            open();
+            await pdfjs.opening;
+        });
+        await expect(count).resolves.toBe(cancel ? undefined : 3);
+        expect(pdfjs.params).toHaveLength(1);
     });
 
     it('adopts a prefetched in-flight download without issuing a second fetch', async () => {

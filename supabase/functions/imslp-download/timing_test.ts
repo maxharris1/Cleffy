@@ -317,6 +317,7 @@ const supabaseRoutes = (overrides: Record<string, Route>): Record<string, Route>
     'POST /rest/v1/rpc/check_edge_rate_limit': () => ({ ok: true }),
     'GET /auth/v1/user': () => ({ id: USER_ID, aud: 'authenticated', app_metadata: {}, user_metadata: {} }),
     'POST /rest/v1/rpc/can_import_imslp': () => true,
+    'POST /rest/v1/rpc/imslp_import_preflight': () => ({ rate: { ok: true }, pending: false, snapshot: null }),
     'POST /rest/v1/rpc/account_deletion_pending': () => false,
     'GET /rest/v1/imslp_pdf_cache': () => [],
     'GET /rest/v1/imslp_work_editions_cache': () => [],
