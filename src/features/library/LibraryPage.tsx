@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 
+import { TrialEndingBanner } from '@/features/billing/TrialEndingBanner';
 import { HomeScreenPromptBanner } from '@/features/install/HomeScreenPromptBanner';
 import {
     LIBRARY_PAGE_SIZE,
@@ -179,6 +180,7 @@ export const LibraryPage = () => {
         quotaExhausted = false,
         quotaUpgradeHint = true,
         openPricing,
+        entitlements,
     } = useOutletContext<LibraryOutletContext>();
     const [initialHot] = useState(() => readHotLibraryList(userId));
     const [documents, setDocuments] = useState<DocumentRow[] | null>(() => initialHot?.documents ?? null);
@@ -1253,6 +1255,7 @@ export const LibraryPage = () => {
             onFile={(file) => void onUpload(file).catch(() => undefined)}
         >
             <div className="mx-auto max-w-[1280px]">
+                <TrialEndingBanner userId={userId} entitlements={entitlements} />
                 <HomeScreenPromptBanner />
                 {/*
                   No upload button in the header: the shell's top bar carries a
