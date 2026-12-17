@@ -616,6 +616,28 @@ describe('the purchase confirmation email', () => {
         expect(email.text).not.toContain('nothing was charged today');
     });
 
+    it('gives a grant purchase the agreed first charge date, not the UTC renewal date (f-1)', () => {
+        const grant = purchaseConfirmationEmail({
+            planName: 'Teacher',
+            interval: 'month',
+            currency: 'usd',
+            amountTotalMinor: 0,
+            amountTaxMinor: null,
+            recurringAmountMinor: 1900,
+            amountDiscountMinor: null,
+            renewsAtMs: Date.parse('2027-01-10T01:00:00Z'),
+            purchasedAtMs: Date.parse('2026-12-31T12:00:00Z'),
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+            firstChargeOn: '2027-01-09',
+        });
+        expect(grant.text).toContain('First charge: Jan 9, 2027');
+        expect(grant.text).not.toContain('10 January 2027');
+        expect(grant.text).not.toContain('Next renewal');
+        expect(email.text).toContain('Next renewal:');
+    });
+
     it('does not promise a discounted price will renew (Codex minor 1 on #62)', () => {
         const discounted = purchaseConfirmationEmail({
             planName: 'Teacher',

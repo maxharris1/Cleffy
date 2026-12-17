@@ -104,6 +104,7 @@ export const CheckoutReview = ({
                     label="Billing"
                     value={terms.interval}
                     options={KEEP_INTERVALS}
+                    disabled={busy}
                     onChange={(next) => {
                         keep.onIntervalChange?.(next);
                         setAgreedText(null);

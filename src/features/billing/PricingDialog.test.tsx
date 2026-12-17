@@ -884,6 +884,34 @@ describe('PricingDialog for a free-access grant holder', () => {
         });
     });
 
+    it('keeps the Monthly / Yearly choice locked while the Keep checkout opens (f-3)', async () => {
+        const user = userEvent.setup();
+        let resolve: (url: string) => void = () => {};
+        createCheckoutSession.mockReturnValue(new Promise<string>((done) => (resolve = done)));
+        const endsAtMs = Date.now() + 10 * DAY;
+        await renderPricing(
+            <PricingDialog
+                currentTier="teacher"
+                grantEndsAt={new Date(endsAtMs).toISOString()}
+                openKeep="teacher"
+                onClose={vi.fn()}
+            />,
+        );
+
+        await agreeAndContinue(user);
+        expect(screen.getByRole('button', { name: 'Opening secure checkout…' })).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'Yearly' }));
+
+        expect(screen.getByRole('button', { name: 'Monthly' })).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByText(/then monthly$/).nextSibling).toHaveTextContent(
+            purchaseTermsFor('teacherMonthly', 'usd').price,
+        );
+        expect(screen.getByRole('checkbox')).toBeChecked();
+        await act(async () => resolve('https://checkout.stripe.com/session'));
+        expect(createCheckoutSession).toHaveBeenCalledTimes(1);
+        expect(createCheckoutSession.mock.calls[0]?.[0]).toBe('price_teacher_monthly');
+    });
+
     it('sells a plain paid checkout when the grant ends within 48 hours', async () => {
         const user = userEvent.setup();
         createCheckoutSession.mockResolvedValue('https://checkout.stripe.com/session');

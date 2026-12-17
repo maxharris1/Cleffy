@@ -417,18 +417,22 @@ export type CheckoutTermsDeps = Pick<
     | 'grantCheckoutSubmitMessage'
 >;
 
-/** `price_…|eur`, `price_…|eur|trial:YYYY-MM-DD` or `price_…|eur|grant:<unix seconds>` -- see Purchase.key. */
+/**
+ * `price_…|eur`, `price_…|eur|trial:YYYY-MM-DD` or `price_…|eur|grant:<unix seconds>:YYYY-MM-DD` -- see
+ * Purchase.key. A grant key carries the agreed charge date too: one end instant is a different local date in
+ * another timezone, and an open session must not be handed back under a consent naming another day.
+ */
 export const purchaseKey = (
     priceId: string,
     currency: BillingTerms.Currency,
     trialEndsOn?: string,
-    grantEndSec?: number,
+    grant?: { endsAtMs: number; chargeOn: string },
 ): string => {
     const base = `${priceId}|${currency}`;
     if (trialEndsOn) {
         return `${base}|trial:${trialEndsOn}`;
     }
-    return grantEndSec === undefined ? base : `${base}|grant:${grantEndSec}`;
+    return grant ? `${base}|grant:${Math.floor(grant.endsAtMs / 1000)}:${grant.chargeOn}` : base;
 };
 
 export type AccessGrantLookup = { ok: true; endsAtMs: number | null } | { ok: false; error: unknown };
@@ -1154,7 +1158,7 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
     }
     const purchase: Purchase = {
         priceId,
-        key: purchaseKey(priceId, currency, trial?.endsOn, grant ? Math.floor(grant.endsAtMs / 1000) : undefined),
+        key: purchaseKey(priceId, currency, trial?.endsOn, grant ?? undefined),
         terms,
         consentText,
         country,

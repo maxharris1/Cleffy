@@ -553,7 +553,11 @@ export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEma
                 ? `Discount applied today: ${formatMoney(input.amountDiscountMinor ?? 0, input.currency)}`
                 : null,
             `Purchased: ${formatUtc(input.purchasedAtMs)}`,
-            input.renewsAtMs !== null ? `Next renewal: ${formatUtcDate(input.renewsAtMs)}` : null,
+            input.firstChargeOn
+                ? `First charge: ${formatChargeDate(input.firstChargeOn)}`
+                : input.renewsAtMs !== null
+                  ? `Next renewal: ${formatUtcDate(input.renewsAtMs)}`
+                  : null,
         ]
             .filter((line): line is string => line !== null)
             .join('\n'),

@@ -2261,6 +2261,26 @@ describe('Keep Teacher: a free-access grant charges first at its end', () => {
         ]);
     });
 
+    it('opens a new checkout when a retry agrees to a different local charge date for the same grant end (f-2)', async () => {
+        const endsAtMs = NOW + 30 * DAY;
+        const [first, second] = billingTerms.acceptedChargeDates(endsAtMs);
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: endsAtMs });
+        const grantPost = (chargeOn: string) =>
+            post({ priceId: 'price_teacher_monthly', consent: grantConsentFor(endsAtMs, chargeOn) });
+
+        expect((await handleCheckout(grantPost(first!), h.deps)).status).toBe(200);
+        expect((await handleCheckout(grantPost(first!), h.deps)).status).toBe(200);
+        expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+
+        expect((await handleCheckout(grantPost(second!), h.deps)).status).toBe(200);
+        expect(h.deps.createSession).toHaveBeenCalledTimes(2);
+        expect(h.params[1]?.subscription_data.metadata.first_charge_on).toBe(second);
+        expect(h.params[1]?.custom_text.submit.message).toBe(
+            billingTerms.grantCheckoutSubmitMessage(billingTerms.purchaseTermsFor('teacherMonthly', 'usd'), second!),
+        );
+        expect(h.stripe.openSessions()).toHaveLength(1);
+    });
+
     it('refuses a live grant holder whose consent is not the grant wording for the grant end', async () => {
         const endsAtMs = NOW + 30 * DAY;
         const wrongDay = billingTerms.acceptedChargeDates(endsAtMs + 3 * DAY)[0]!;
