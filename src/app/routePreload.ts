@@ -5,6 +5,7 @@
  */
 export const loadViewerPage = () => import('@/features/viewer/ViewerPage');
 export const loadLandingPage = () => import('@/features/marketing/LandingPage');
+export const loadPricingPage = () => import('@/features/marketing/PricingPage');
 export const loadNotFoundPage = () => import('@/features/marketing/NotFoundPage');
 export const loadLoginPage = () => import('@/features/auth/LoginPage');
 export const loadSearchPage = () => import('@/features/library/SearchPage');
@@ -37,6 +38,8 @@ export const preloadRouteChunk = (pathname: string): void => {
         start(loadDemoPage);
     } else if (pathname === '/login') {
         start(loadLoginPage);
+    } else if (pathname === '/pricing') {
+        start(loadPricingPage);
     } else if (pathname === '/') {
         start(loadLandingPage);
     }

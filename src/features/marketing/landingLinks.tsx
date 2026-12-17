@@ -53,11 +53,26 @@ export const TryLink = ({
  * A Start free link: on to sign-up with this page's utm_ tags, counted as a
  * first-party signup_click (lib/webEvents).
  */
-export const StartFreeLink = ({ className }: { className: string }) => {
+export const StartFreeLink = ({ className, children = 'Start free' }: { className: string; children?: ReactNode }) => {
     const { search } = useLocation();
     return (
         <Link to={`/register${utmQuery(search)}`} onClick={() => track('signup_click')} className={className}>
-            Start free
+            {children}
         </Link>
     );
 };
+
+const NAV_START_BUTTON =
+    'ink-button ink-button-line ink-button-nav inline-flex min-h-11 items-center whitespace-nowrap rounded-[10px] px-4 text-[15px] font-semibold text-paper sm:px-[18px]';
+
+export const SignedOutLinks = () => (
+    <>
+        <Link
+            to="/login"
+            className="inline-flex min-h-11 items-center whitespace-nowrap text-[15px] font-medium text-paper hover:underline"
+        >
+            Log in
+        </Link>
+        <StartFreeLink className={NAV_START_BUTTON} />
+    </>
+);

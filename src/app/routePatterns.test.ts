@@ -48,6 +48,7 @@ describe('routePatternOf', () => {
         expect(routePatternOf('/gift')).toBe('/gift');
         expect(routePatternOf('/try')).toBe('/try');
         expect(routePatternOf('/try/')).toBe('/try');
+        expect(routePatternOf('/pricing')).toBe('/pricing');
         expect(routePatternOf('/')).toBe('/');
     });
 

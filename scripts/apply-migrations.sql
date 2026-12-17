@@ -34131,6 +34131,53 @@ revoke all on function public.web_route_patterns () from public, anon, authentic
 
 grant execute on function public.web_route_patterns () to service_role;
 
+-- ===== supabase/migrations/20261226120300_pricing_route_pattern.sql =====
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/pricing',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/students/:studentId',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/s',
+        '/invite',
+        '/gift',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;
+
 -- ===== supabase/migrations/20261227120000_access_grant_reminders.sql =====
 -- Free-access ending reminders: two outbox rows per accepted grant, sent
 -- 14 and 3 days before ends_at, written at accept and backfilled here for
@@ -34278,3 +34325,104 @@ begin
     where g.accepted_at is not null and g.revoked_at is null and g.ended_processed_at is null and g.ends_at > now();
 end;
 $$;
+
+-- ===== supabase/migrations/20261227120001_lesson_page_strokes.sql =====
+alter table public.annotations add column if not exists lesson_page_id uuid;
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conrelid = 'public.lesson_pages'::regclass and conname = 'lesson_pages_id_document_key'
+    ) then
+        alter table public.lesson_pages add constraint lesson_pages_id_document_key unique (id, document_id);
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conrelid = 'public.annotations'::regclass and conname = 'annotations_lesson_page_fk'
+    ) then
+        alter table public.annotations add constraint annotations_lesson_page_fk
+            foreign key (lesson_page_id, document_id) references public.lesson_pages (id, document_id) on delete cascade;
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conrelid = 'public.annotations'::regclass and conname = 'annotations_lesson_page_on_page_zero'
+    ) then
+        alter table public.annotations add constraint annotations_lesson_page_on_page_zero
+            check (lesson_page_id is null or page = 0);
+    end if;
+end;
+$$;
+
+create index if not exists annotations_lesson_page_seq on public.annotations (lesson_page_id, seq)
+where lesson_page_id is not null;
+
+drop policy if exists annotations_lesson_page_owner_select on public.annotations;
+create policy annotations_lesson_page_owner_select on public.annotations as restrictive for select to authenticated
+using (lesson_page_id is null or public.document_role (document_id) = 'owner');
+
+drop policy if exists annotations_lesson_page_owner_insert on public.annotations;
+create policy annotations_lesson_page_owner_insert on public.annotations as restrictive for insert to authenticated
+with check (lesson_page_id is null or public.document_role (document_id) = 'owner');
+
+drop policy if exists annotations_lesson_page_owner_update on public.annotations;
+create policy annotations_lesson_page_owner_update on public.annotations as restrictive for update to authenticated
+using (lesson_page_id is null or public.document_role (document_id) = 'owner')
+with check (lesson_page_id is null or public.document_role (document_id) = 'owner');
+
+-- ===== supabase/migrations/20261227120100_lesson_page_strokes_batch.sql =====
+create or replace function public.annotations_lesson_page_fixed () returns trigger language plpgsql
+set search_path = '' as $$
+begin
+    raise exception 'annotations.lesson_page_id cannot be changed' using errcode = '42501';
+end;
+$$;
+
+revoke all on function public.annotations_lesson_page_fixed () from public, anon, authenticated;
+
+drop trigger if exists annotations_lesson_page_fixed on public.annotations;
+
+create trigger annotations_lesson_page_fixed before update on public.annotations
+for each row when (new.lesson_page_id is distinct from old.lesson_page_id)
+execute function public.annotations_lesson_page_fixed ();
+
+create or replace function public.insert_annotations_batch (p_rows jsonb) returns void language plpgsql security invoker
+set search_path = public as $$
+begin
+    if jsonb_typeof(p_rows) is distinct from 'array' then
+        raise exception 'p_rows must be a JSON array';
+    end if;
+
+    insert into public.annotations (
+        id,
+        document_id,
+        lesson_page_id,
+        page,
+        kind,
+        color,
+        payload,
+        created_by,
+        created_at,
+        deleted_at
+    )
+    select
+        (elem ->> 'id')::uuid,
+        (elem ->> 'document_id')::uuid,
+        (elem ->> 'lesson_page_id')::uuid,
+        (elem ->> 'page')::int,
+        elem ->> 'kind',
+        elem ->> 'color',
+        elem -> 'payload',
+        (elem ->> 'created_by')::uuid,
+        coalesce((elem ->> 'created_at')::timestamptz, now()),
+        (elem ->> 'deleted_at')::timestamptz
+    from jsonb_array_elements(p_rows) as elem
+    on conflict (id) do nothing;
+end;
+$$;
+
+revoke all on function public.insert_annotations_batch (jsonb) from public;
+revoke all on function public.insert_annotations_batch (jsonb) from anon;
+grant execute on function public.insert_annotations_batch (jsonb) to authenticated;

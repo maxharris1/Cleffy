@@ -27,11 +27,13 @@ const isCatalogSql = (name: string): boolean => /^\d+_imslp_works_catalog\.sql$/
 
 const read = (...segments: string[]): string => readFileSync(resolve(process.cwd(), ...segments), 'utf8');
 
-/** Lexicographic order is timestamp order, which is the order Postgres ran them in. */
+const migrationFiles = readdirSync(resolve(process.cwd(), MIGRATIONS_DIR))
+    .filter((name) => name.endsWith('.sql'))
+    .sort();
+
 const migrations = (): string =>
-    readdirSync(resolve(process.cwd(), MIGRATIONS_DIR))
-        .filter((name) => name.endsWith('.sql') && !isCatalogSql(name))
-        .sort()
+    migrationFiles
+        .filter((name) => !isCatalogSql(name))
         .map((name) => read(MIGRATIONS_DIR, name))
         .join('\n');
 
@@ -50,6 +52,11 @@ const statements = (sql: string): string =>
         .map((line) => line.trim().replace(/\s+/g, ' '))
         .filter((line) => line !== '')
         .join('\n');
+
+it('gives every Supabase migration a unique version', () => {
+    const versions = migrationFiles.map((name) => name.split('_')[0]);
+    expect(versions.filter((version, index) => versions.indexOf(version) !== index)).toEqual([]);
+});
 
 describe('scripts/apply-migrations.sql', () => {
     it('runs the same SQL as supabase/migrations, in the same order', () => {

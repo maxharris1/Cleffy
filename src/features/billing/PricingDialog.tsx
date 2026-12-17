@@ -12,6 +12,7 @@ import {
     foundingPrice,
     isBillingConfigured,
     priceFor,
+    trialSummary,
     type BillingInterval,
     type PlanSlot,
 } from '@/features/billing/pricing';
@@ -28,26 +29,16 @@ import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 
 import {
     currencyForCountry,
-    formatTrialDate,
     isTrialSlot,
     purchaseTermsFor,
     TRIAL_DAYS,
     trialEndsOnFor,
-    trialTaxPhrase,
-    type PurchaseTerms,
 } from '../../../supabase/functions/_shared/billingTerms';
 
 const INTERVAL_OPTIONS = [
     { value: 'monthly', label: 'Monthly' },
     { value: 'annual', label: 'Annual' },
 ] as const satisfies readonly SegmentedOption<BillingInterval>[];
-
-const trialSummary = (terms: PurchaseTerms) => {
-    const renewal = `${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}`;
-    return terms.interval === 'month'
-        ? `Free until ${formatTrialDate(trialEndsOnFor())}, then ${renewal}. Cancel before then and you pay nothing.`
-        : `Free for ${TRIAL_DAYS} days, then ${renewal}.`;
-};
 
 const scrollToTrial = (button: HTMLButtonElement | null) => {
     button?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
@@ -332,7 +323,7 @@ export const PricingDialog = ({
 
                 <p className="mt-6 text-sm text-ink-muted">
                     Plans renew automatically until you cancel, which you can do at any time from your Account page or
-                    at cleffy.io/cancel. Full refund within 14 days of your first purchase.
+                    at cleffy.io/cancel. Full refund within 14 days of your first charge.
                 </p>
                 <AgreementNote action="subscribing" className="mt-1" />
 

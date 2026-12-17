@@ -24,6 +24,7 @@ import { prefersReducedMotion } from '@/lib/motion';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import type { DocumentRow, EffectiveTier } from '@/types/database';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
+import { AccessGrantNotice } from '@/features/billing/AccessGrantNotice';
 import { PlanBadge } from '@/features/billing/PlanBadge';
 import { clearCachedEntitlements, isUnlimited } from '@/features/billing/entitlementsService';
 import {
@@ -666,6 +667,14 @@ const LibraryFrame = ({
                     <ProgressBar indeterminate label="Saving changes before signing out" className={SHELL_PROGRESS} />
                 ) : null}
             </header>
+
+            <AccessGrantNotice
+                userId={userId}
+                entitlements={entitlements}
+                loading={entitlementsState.loading}
+                onKeepPlan={() => setPricingTarget('plans')}
+                teacherName={teacherName}
+            />
 
             <div className={`${SHELL_CONTAINER} shell-content py-8 lg:py-10`}>
                 <div
