@@ -39,7 +39,7 @@ qa:
   enabled: true
   gate: report
   visual_hold: true
-  runners: [claude-cloud, cursor-cloud]
+  runners: [cursor-cloud, claude-cloud]
   claude_cloud:
     environment: qa-cleffy
   cursor_cloud:
