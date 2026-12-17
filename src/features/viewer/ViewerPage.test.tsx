@@ -89,7 +89,7 @@ const viewportSync: {
 const pdfProps = vi.hoisted(() => ({
     current: null as null | {
         data: ArrayBuffer | { url: string };
-        onStreamComplete?: (source: { url: string }, bytes: ArrayBuffer) => void;
+        onStreamComplete?: (source: { url: string }, bytes: ArrayBuffer, count: Promise<number | undefined>) => void;
         onStreamError?: (source: { url: string }, err: unknown) => void;
         onStreamAbandoned?: (source: { url: string }, download: unknown) => void;
     },
@@ -624,7 +624,7 @@ describe('CloudViewer warm open', () => {
         expect(cacheDocumentBytes).not.toHaveBeenCalled();
 
         const bytes = new ArrayBuffer(32);
-        act(() => pdfProps.current!.onStreamComplete!(stream, bytes));
+        act(() => pdfProps.current!.onStreamComplete!(stream, bytes, Promise.resolve(3)));
 
         expect(cacheDocumentBytes).toHaveBeenCalledWith(
             expect.objectContaining({ id: DOC_ID }),
@@ -633,6 +633,32 @@ describe('CloudViewer warm open', () => {
         );
         // Same source: the finished download does not reload the document.
         expect(pdfProps.current!.data).toBe(stream);
+    });
+
+    it('persists the viewer count without reparsing the downloaded score', async () => {
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc({ page_count: null }));
+        loadDocumentSource.mockImplementation(async (doc: DocumentRow) => ({
+            doc,
+            url: 'https://storage.example/signed',
+        }));
+        renderViewer();
+        await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('url'));
+        const stream = pdfProps.current!.data as { url: string };
+        const bytes = new ArrayBuffer(64);
+        let parsed = (_n: number) => {};
+        const count = new Promise<number>((resolve) => {
+            parsed = resolve;
+        });
+        act(() => pdfProps.current!.onStreamComplete!(stream, bytes, count));
+        expect(cacheDocumentBytes).toHaveBeenCalled();
+        expect(ensureDocumentPageCount).not.toHaveBeenCalled();
+        await act(async () => {
+            parsed(15);
+            await count;
+        });
+        expect(ensureDocumentPageCount).toHaveBeenCalledWith(expect.objectContaining({ id: DOC_ID }), bytes, 15);
+        expect(ensureDocumentPageCount).toHaveBeenCalledTimes(1);
     });
 
     it('still caches a first open left before its download ended', async () => {
@@ -669,7 +695,7 @@ describe('CloudViewer warm open', () => {
         await waitFor(() => expect(pdfProps.current).not.toBeNull());
         const data = pdfProps.current!.data;
         if ('url' in data) {
-            act(() => pdfProps.current!.onStreamComplete!(data, server.fetch(data.url)));
+            act(() => pdfProps.current!.onStreamComplete!(data, server.fetch(data.url), Promise.resolve(3)));
         }
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
 
@@ -987,7 +1013,7 @@ describe('CloudViewer stored role and reconnects', () => {
         const current = pdfProps.current!;
         const stream = current.data;
         if ('url' in stream) {
-            act(() => current.onStreamComplete!(stream, server.fetch(stream.url)));
+            act(() => current.onStreamComplete!(stream, server.fetch(stream.url), Promise.resolve(3)));
         }
         await waitFor(async () => expect((await getDb().pdfMeta.get(DOC_ID))?.contentRev).toBe(1));
         second.unmount();
@@ -1032,7 +1058,7 @@ describe('CloudViewer stored role and reconnects', () => {
             const onlinePages = await server.pageCountHandedToViewer();
             if ('url' in stream) {
                 if (end === 'completed') {
-                    act(() => opened.onStreamComplete!(stream, server.fetch(stream.url)));
+                    act(() => opened.onStreamComplete!(stream, server.fetch(stream.url), Promise.resolve(3)));
                 } else {
                     unmount();
                     opened.onStreamAbandoned!(stream, {
