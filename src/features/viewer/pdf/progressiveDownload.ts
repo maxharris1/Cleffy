@@ -1,3 +1,4 @@
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 /**
  * One download of a score that pdf.js can render from before it finishes.
  *
@@ -165,7 +166,7 @@ export class ProgressiveDownload {
         // pdf.js's first question is always the end of the file (where the
         // cross-reference table starts). Asked now, the answer is on its way
         // while the pdf.js worker is still starting up.
-        if (length - TAIL_FETCH >= STREAM_LOOKAHEAD) {
+        if (length - TAIL_FETCH >= STREAM_LOOKAHEAD && !(scoreTrial === 'transfer' && length <= 8 * 1024 * 1024)) {
             this.fetchRange(...this.window(length - 1, length));
         }
     }
@@ -177,7 +178,12 @@ export class ProgressiveDownload {
      */
     static async start(url: string, fetchImpl: typeof fetch = fetch): Promise<ProgressiveDownload | ArrayBuffer> {
         const streamAbort = new AbortController();
-        const response = await fetchImpl(url, { signal: streamAbort.signal, priority: 'low' });
+        trialTiming('get-start');
+        const response = await fetchImpl(url, {
+            signal: streamAbort.signal,
+            priority: scoreTrial === 'transfer' ? 'high' : 'low',
+        });
+        trialTiming('get-headers');
         if (!response.ok) {
             throw new Error(`Could not download score: HTTP ${response.status}`);
         }
@@ -185,7 +191,9 @@ export class ProgressiveDownload {
         if (!response.body || !Number.isInteger(length) || length <= 0) {
             // Visible in the field: page 1 now waits for the whole file again.
             console.warn('Score response has no readable Content-Length; reading it whole before page 1');
-            return response.arrayBuffer();
+            const bytes = await response.arrayBuffer();
+            trialTiming('get-buffer');
+            return bytes;
         }
         // Called unbound later: window.fetch with another `this` throws.
         const fetchRange: typeof fetch = (input, init) => fetchImpl(input, init);
@@ -316,6 +324,7 @@ export class ProgressiveDownload {
 
     /** Send a Range request for [begin, end); what it brings answers the reads waiting on it. */
     private fetchRange(begin: number, end: number): RangeFetch {
+        trialTiming('range');
         const inFlight: RangeFetch = { begin, end, controller: new AbortController(), failed: false };
         this.fetches.add(inFlight);
         this.sizeEndingAt.set(end, end - begin);
@@ -482,6 +491,7 @@ export class ProgressiveDownload {
             if (this.loaded !== this.length) {
                 throw new Error('Score download ended early');
             }
+            trialTiming('get-stream');
             this.resolveComplete(this.buffer.buffer as ArrayBuffer);
         } catch (err) {
             // The real reason first; abort()'s own rejection is then a no-op.

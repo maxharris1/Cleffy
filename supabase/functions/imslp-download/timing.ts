@@ -16,6 +16,7 @@ export type ImslpDownloadSpan =
     | 'imslp_credits'
     | 'hash_upload_pub'
     | 'db_doc_write'
+    | 'url_sign'
     | 'cache_release';
 
 export type ImslpDownloadTiming = RequestTiming<ImslpDownloadSpan>;

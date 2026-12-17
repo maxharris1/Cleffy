@@ -116,6 +116,7 @@ describe('PdfProvider streaming a score', () => {
         expect(screen.getByTestId('probe')).toHaveTextContent('600x800,600x800,600x800');
         expect(perfReport().map((row) => row.mark)).toEqual(['pdf-doc-open', 'pdf-sizes-ready']);
         expect(pdfjs.params[0]).toHaveProperty('range');
+        expect(pdfjs.params[0]).toMatchObject({ enableHWA: true, enableXfa: false, useWorkerFetch: true });
         expect(pdfjs.params[0]).not.toHaveProperty('data');
 
         // The landscape page is corrected as soon as pdf.js has read it,
@@ -283,6 +284,7 @@ describe('PdfProvider streaming a score', () => {
         await waitFor(() => expect(screen.getByTestId('probe')).toHaveAttribute('data-status', 'ready'));
         expect(storage.fetchMock).toHaveBeenCalledTimes(1);
         expect(pdfjs.params[0]).toHaveProperty('data');
+        expect(pdfjs.params[0]).toMatchObject({ enableHWA: true, enableXfa: false, useWorkerFetch: true });
         expect(pdfjs.params[0]).not.toHaveProperty('range');
         expect(onStreamComplete).toHaveBeenCalledTimes(1);
     });
@@ -299,6 +301,7 @@ describe('PdfProvider with bytes', () => {
         expect(pdfjs.getPageCalls).toEqual([1, 2, 3]);
         expect(screen.getByTestId('probe')).toHaveTextContent('600x800,600x800,800x600');
         expect(pdfjs.params[0]).toHaveProperty('data');
+        expect(pdfjs.params[0]).toMatchObject({ enableHWA: true, enableXfa: false, useWorkerFetch: true });
         expect(perfReport().map((row) => row.mark)).toEqual(['pdf-doc-open', 'pdf-sizes-ready']);
     });
 });

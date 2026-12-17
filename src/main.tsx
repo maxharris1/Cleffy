@@ -1,4 +1,5 @@
 import '@/lib/polyfills';
+import { scoreTrial } from '@/lib/scoreTrial';
 
 import React from 'react';
 import ReactDOM from 'react-dom/client';
@@ -23,6 +24,10 @@ installStaleChunkRecovery();
 
 // Start fetching the active lazy route chunk in parallel with auth hydration.
 preloadRouteChunk(window.location.pathname);
+if (scoreTrial === 'library' && window.location.pathname === '/library') {
+    // Overlap opening IndexedDB with the route. No account data is read here.
+    void import('@/sync/db').then(({ getDb }) => getDb().open()).catch(() => undefined);
+}
 
 // Before the Supabase client reads the URL and before any gate can redirect
 // away from it: an expired email link's reason travels in the URL only.

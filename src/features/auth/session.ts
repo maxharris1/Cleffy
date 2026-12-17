@@ -274,7 +274,7 @@ export const signUpWithPassword = async (
     password: string,
     captchaToken: string | null | undefined,
     ageGate: Attest16Gate,
-): Promise<{ needsEmailConfirmation: boolean }> => {
+): Promise<{ needsEmailConfirmation: boolean; userId: string | null }> => {
     const { data, error } = await getSupabase().auth.signUp({
         email,
         password,
@@ -289,7 +289,7 @@ export const signUpWithPassword = async (
     }
     track('signup_completed');
     // When confirmations are enabled, session is null until the user clicks the email link.
-    return { needsEmailConfirmation: !data.session };
+    return { needsEmailConfirmation: !data.session, userId: data.user?.id ?? null };
 };
 
 /**

@@ -7,6 +7,7 @@ import { prepareUploadFile } from '@/features/import/prepareUpload';
 import { forgetMemoryThumbnails, getThumbnail } from '@/features/library/thumbnailService';
 import { purgeSupersededThumbnails } from '@/features/library/thumbnailRemote';
 import { uploadPdfToStorage, type UploadProgress } from '@/lib/storageUpload';
+import { trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { getSupabase } from '@/lib/supabase';
 import { noteLibraryMutationCommitted, noteLibraryMutation } from '@/features/library/libraryCache';
@@ -160,7 +161,10 @@ export const fetchMyRole = async (docId: string, userId: string): Promise<Member
     if (error) {
         throw new Error(`Could not load membership: ${error.message}`);
     }
-    const role = data?.role ?? null;
+    return rememberRole(docId, userId, data?.role ?? null);
+};
+
+const rememberRole = async (docId: string, userId: string, role: MemberRole | null) => {
     if (role) {
         // Remember the role so an offline open gets the right editing mode.
         const cached = await getCachedPdfMeta(docId);
@@ -169,6 +173,49 @@ export const fetchMyRole = async (docId: string, userId: string): Promise<Member
         }
     }
     return role;
+};
+
+// PostgREST left embedding applies the same RLS policies and gives the
+// document and this member's role from one snapshot. Keep independent
+// settled results so a failed local cache write never hides a server denial.
+export const fetchDocumentAndRole = async (docId: string, userId: string) => {
+    try {
+        const { data, error } = await getSupabase()
+            .from('documents')
+            .select('*,document_members(user_id,role)')
+            .eq('id', docId)
+            .eq('document_members.user_id', userId)
+            .maybeSingle()
+            .overrideTypes<
+                (DocumentRow & { document_members: { user_id: string; role: MemberRole }[] }) | null,
+                { merge: false }
+            >();
+        if (!error) {
+            if (!data) {
+                trialTiming('joined-denied');
+                return Promise.allSettled([Promise.resolve(null), Promise.resolve(null)] as const);
+            }
+            const { document_members: members, ...document } = data;
+            const member = members?.[0];
+            if (
+                Array.isArray(members) &&
+                (members.length === 0 ||
+                    (members.length === 1 &&
+                        member?.user_id === userId &&
+                        ['owner', 'editor', 'viewer'].includes(member.role)))
+            ) {
+                trialTiming('joined');
+                return Promise.allSettled([
+                    Promise.resolve(document),
+                    rememberRole(docId, userId, member?.role ?? null),
+                ] as const);
+            }
+        }
+    } catch {
+        // The shared request failed. Preserve the existing independent reads.
+    }
+    trialTiming('join-fallback');
+    return Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)] as const);
 };
 
 /**

@@ -56,7 +56,7 @@ jobs:
                   else
                       echo "run_db=false" >> "$GITHUB_OUTPUT"
                   fi
-                  if has '^(supabase/|tests/(billing|storage|auth|analytics|student|qa)/|src/features/(billing|auth|student|account)|src/lib/supabase|src/services/|scripts/ci/reserve-supabase-ports|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
+                  if has '^(supabase/|tests/(billing|storage|auth|analytics|student|qa)/|src/features/(billing|auth|student|account)|src/features/library/Library(Page|Shell)|src/lib/supabase|src/services/|scripts/ci/reserve-supabase-ports|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
                       echo "run_stack=true" >> "$GITHUB_OUTPUT"
                   else
                       echo "run_stack=false" >> "$GITHUB_OUTPUT"
@@ -403,6 +403,49 @@ jobs:
                   for _ in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; sleep 1; done
                   CLEFFY_REQUIRE_LOCAL_DB=1 CLEFFY_E2E_BASE=http://127.0.0.1:5173 \
                       npx vitest run tests/qa/qaSeedStatesLogin.test.ts || { cat /tmp/vite.log; exit 1; }
+            - name: Trial browser checks (tests/qa/trialBrowser/ against Vite on 5174)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
+                  VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_ANON_KEY="$ANON_KEY" \
+                  VITE_STRIPE_PRICE_TEACHER_MONTHLY=price_qa_teacher_monthly \
+                  VITE_STRIPE_PRICE_TEACHER_ANNUAL=price_qa_teacher_annual \
+                      npx vite --host 127.0.0.1 --port 5174 --strictPort >/tmp/vite-trial.log 2>&1 &
+                  for _ in $(seq 60); do curl -sf http://127.0.0.1:5174/ >/dev/null && break; sleep 1; done
+                  curl -sf http://127.0.0.1:5174/ >/dev/null || { echo "::error::Vite on 5174 never answered"; cat /tmp/vite-trial.log; exit 1; }
+                  CLEFFY_REQUIRE_LOCAL_DB=1 CLEFFY_E2E_BASE=http://127.0.0.1:5174 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_E2E_EVIDENCE_DIR="$RUNNER_TEMP/trial-evidence" \
+                      npx vitest run --maxWorkers=2 --reporter=default --reporter=json \
+                          --outputFile.json="$RUNNER_TEMP/trial.json" tests/qa/trialBrowser/ ||
+                      { cat /tmp/vite-trial.log; exit 1; }
+            - name: No trial browser case was skipped and at least one ran
+              run: |
+                  jq -r '.testResults[] | select(any(.assertionResults[]; .status != "passed" and .status != "failed")) | .name' "$RUNNER_TEMP/trial.json" | while read -r file; do echo "::error file=${file#"$GITHUB_WORKSPACE/"}::tests skipped in this file"; done
+                  jq -e '.success and .numTotalTests > 0 and .numPendingTests == 0 and .numTodoTests == 0' "$RUNNER_TEMP/trial.json"
+            - name: Trial browser report
+              if: always()
+              run: |
+                  json="$RUNNER_TEMP/trial.json"
+                  [ -f "$json" ] || { echo "No trial browser report: the run did not finish." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+                  shopt -s nullglob
+                  files=("$RUNNER_TEMP"/trial-evidence/trial-browser/*.json)
+                  evidence="$(jq -s . "${files[@]}" </dev/null)"
+                  {
+                      echo "### Trial browser checks"
+                      jq -r '"Passed \(.numPassedTests), failed \(.numFailedTests), skipped \(.numPendingTests + .numTodoTests), total \(.numTotalTests)."' "$json"
+                      jq -r '[.testResults[].assertionResults[] | select(.status != "passed" and .status != "failed") | .fullName] | if length > 0 then "Skipped: " + join("; ") else empty end' "$json"
+                      echo
+                      echo "| Case | Status | Outcomes | Blocked |"
+                      echo "| --- | --- | --- | --- |"
+                      jq -r --argjson evidence "$evidence" '[.testResults[].assertionResults[]] as $tests | $evidence[] | .case as $case | "| \($case) | \([$tests[] | select(.title == $case) | .status] | first // "unknown") | \(.outcomes | join(", ")) | \(.blocked | to_entries | map("\(.key) \(.value)") | join(", ")) |"' "$json"
+                  } >> "$GITHUB_STEP_SUMMARY"
+            - name: Upload the trial browser evidence
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: trial-browser-evidence
+                  path: ${{ runner.temp }}/trial-evidence
+                  if-no-files-found: warn
 
     # Required status check context in protect-main ruleset. Fast pass-through
     # on PRs to dev that do not touch services/omr-service; always runs in full
