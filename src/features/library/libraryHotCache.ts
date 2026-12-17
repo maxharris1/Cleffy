@@ -27,9 +27,11 @@ interface StoredHotLibrary {
     documentTags: Array<[string, string[]]>;
 }
 
+export const hotEntitlementsKey = (userId: string): string => `${HOT_ENTITLEMENTS_PREFIX}${userId}`;
+
 export const writeHotEntitlements = (userId: string, entitlements: Entitlements): void => {
     try {
-        globalThis.localStorage?.setItem(`${HOT_ENTITLEMENTS_PREFIX}${userId}`, JSON.stringify(entitlements));
+        globalThis.localStorage?.setItem(hotEntitlementsKey(userId), JSON.stringify(entitlements));
     } catch {
         // Private browsing or quota — Dexie remains the fallback.
     }
@@ -37,7 +39,7 @@ export const writeHotEntitlements = (userId: string, entitlements: Entitlements)
 
 export const readHotEntitlements = (userId: string): Entitlements | null => {
     try {
-        const raw = globalThis.localStorage?.getItem(`${HOT_ENTITLEMENTS_PREFIX}${userId}`);
+        const raw = globalThis.localStorage?.getItem(hotEntitlementsKey(userId));
         if (!raw) {
             return null;
         }

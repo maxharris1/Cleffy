@@ -1,11 +1,13 @@
 import '@/features/marketing/landing.css';
 
+import { useEffect } from 'react';
 import { Link } from 'react-router';
 
 import { isRegisteredSession, userTypeOf, useSession } from '@/features/auth/session';
 import { trialSummary } from '@/features/billing/pricing';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { LegalLinks } from '@/features/legal/LegalLinks';
+import { hotEntitlementsKey } from '@/features/library/libraryHotCache';
 import { SignedOutLinks, StartFreeLink } from '@/features/marketing/landingLinks';
 import { PlansBand } from '@/features/marketing/PlansBand';
 import { isSupabaseConfigured } from '@/lib/supabase';
@@ -40,42 +42,71 @@ const LABELS: Record<BillingTier, string> = {
     academy: 'Choose Academy',
 };
 
-const usePlanAction = () => {
-    const { session } = useSession();
-    const registered = isRegisteredSession(session);
-    const student = registered && userTypeOf(session) === 'student';
-    const trialEligible = trialEligibilityOf(useEntitlements(registered && !student ? session.user.id : null));
-    if (!isSupabaseConfigured() || student) {
-        return undefined;
+const planAction = (registered: boolean, trialEligible: boolean | null) => (tier: BillingTier, currency: Currency) => {
+    if (registered && tier === 'free') {
+        return null;
     }
-    return (tier: BillingTier, currency: Currency) => {
-        if (registered && tier === 'free') {
-            return null;
-        }
-        // No trial until the server answers, so the page never takes back a trial it offered.
-        const trial = tier === 'teacher' && (!registered || trialEligible === true);
-        const label = trial ? 'Start free trial' : LABELS[tier];
-        const className = `${PLAN_BUTTON} ${tier === 'teacher' ? 'bg-ink-cta text-white' : 'bg-ink text-paper'}`;
-        return (
-            <>
-                {registered ? (
-                    <Link to="/library" className={className}>
-                        {label}
-                    </Link>
-                ) : (
-                    <StartFreeLink className={className}>{label}</StartFreeLink>
-                )}
-                {trial && (
-                    <p className="mt-2 text-sm text-stone-300">
-                        {trialSummary(purchaseTermsFor('teacherMonthly', currency))}
-                    </p>
-                )}
-            </>
-        );
-    };
+    // No trial until the server answers, so the page never takes back a trial it offered.
+    const trial = tier === 'teacher' && (!registered || trialEligible === true);
+    const label = trial ? 'Start free trial' : LABELS[tier];
+    const className = `${PLAN_BUTTON} ${tier === 'teacher' ? 'bg-ink-cta text-white' : 'bg-ink text-paper'}`;
+    return (
+        <>
+            {registered ? (
+                <Link to="/library" className={className}>
+                    {label}
+                </Link>
+            ) : (
+                <StartFreeLink className={className}>{label}</StartFreeLink>
+            )}
+            {trial && (
+                <p className="mt-2 text-sm text-stone-300">
+                    {trialSummary(purchaseTermsFor('teacherMonthly', currency))}
+                </p>
+            )}
+        </>
+    );
 };
 
-const Plans = () => <PlansBand headingLevel={1} variant="pricing" action={usePlanAction()} />;
+const PricingBand = ({ action }: { action?: ReturnType<typeof planAction> }) => (
+    <PlansBand headingLevel={1} variant="pricing" action={action} />
+);
+
+/** Mounted per teacher, so one account's answer never labels another's button. */
+const TeacherPlans = ({ userId }: { userId: string }) => {
+    const state = useEntitlements(userId);
+    const { refresh } = state;
+
+    // A trial started in another tab ends this teacher's eligibility.
+    useEffect(() => {
+        const recheck = () => void refresh().catch(() => {});
+        const onVisible = () => document.visibilityState === 'visible' && recheck();
+        const onStorage = (event: StorageEvent) => event.key === hotEntitlementsKey(userId) && recheck();
+        window.addEventListener('focus', recheck);
+        window.addEventListener('storage', onStorage);
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            window.removeEventListener('focus', recheck);
+            window.removeEventListener('storage', onStorage);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    }, [userId, refresh]);
+
+    return <PricingBand action={planAction(true, trialEligibilityOf(state))} />;
+};
+
+const AccountPlans = () => {
+    const { session } = useSession();
+    if (!isRegisteredSession(session)) {
+        return <PricingBand action={planAction(false, null)} />;
+    }
+    if (userTypeOf(session) === 'student') {
+        return <PricingBand />;
+    }
+    return <TeacherPlans key={session.user.id} userId={session.user.id} />;
+};
+
+const Plans = () => (isSupabaseConfigured() ? <AccountPlans /> : <PricingBand />);
 
 export const PricingPage = () => (
     <div className="display-opsz flex min-h-full flex-col bg-paper text-ink">
