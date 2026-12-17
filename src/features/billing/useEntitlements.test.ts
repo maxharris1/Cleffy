@@ -9,11 +9,18 @@ import type { Entitlements } from '@/types/database';
 const readCachedEntitlements = vi.fn();
 const loadEntitlements = vi.fn();
 const fetchLibraryBootstrap = vi.fn();
+const fallbackValues = new WeakSet<Entitlements>();
+
+const markFallback = (value: Entitlements): Entitlements => {
+    fallbackValues.add(value);
+    return value;
+};
 
 vi.mock('@/features/billing/entitlementsService', () => ({
     downgradeExpired: (value: Entitlements) => value,
     readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
     loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
+    isFallbackEntitlements: (value: Entitlements) => fallbackValues.has(value),
 }));
 
 vi.mock('@/features/library/libraryBootstrap', () => ({
@@ -218,5 +225,79 @@ describe('useEntitlements', () => {
         });
         expect(shell.result.current.entitlements?.status).toBe('active');
         expect(account.result.current.entitlements?.status).toBe('active');
+    });
+
+    it('does not let a later fallback read block an earlier successful read', async () => {
+        const older = deferred<Entitlements>();
+        const newer = deferred<Entitlements>();
+        loadEntitlements.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+
+        const shell = renderHook(() => useEntitlements('teacher-1'));
+        const account = renderHook(() => useEntitlements('teacher-1'));
+
+        newer.resolve(markFallback(entitlements('free')));
+        await waitFor(() => expect(account.result.current.entitlements?.tier).toBe('free'));
+
+        older.resolve({ ...entitlements('teacher'), status: 'active', source: 'subscription' });
+        await waitFor(() => {
+            expect(shell.result.current.entitlements?.tier).toBe('teacher');
+            expect(shell.result.current.entitlements?.status).toBe('active');
+            expect(account.result.current.entitlements?.tier).toBe('teacher');
+            expect(account.result.current.entitlements?.status).toBe('active');
+        });
+    });
+
+    it('does not let a failing bootstrap-to-lean fallback block an earlier successful read', async () => {
+        const older = deferred<Entitlements>();
+        loadEntitlements.mockReturnValueOnce(older.promise).mockResolvedValueOnce(markFallback(entitlements('free')));
+        fetchLibraryBootstrap.mockRejectedValueOnce(new Error('network error'));
+
+        const account = renderHook(() => useEntitlements('teacher-1'));
+        const shell = renderHook(() => useEntitlements('teacher-1', { viaLibraryBootstrap: true }));
+
+        await waitFor(() => expect(shell.result.current.entitlements?.tier).toBe('free'));
+
+        older.resolve({ ...entitlements('teacher'), status: 'active', source: 'subscription' });
+        await waitFor(() => {
+            expect(shell.result.current.entitlements?.tier).toBe('teacher');
+            expect(account.result.current.entitlements?.tier).toBe('teacher');
+        });
+    });
+
+    it('does not let a failing refresh() fallback block an earlier read or clobber a confirmed plan', async () => {
+        const initial = deferred<Entitlements>();
+        loadEntitlements.mockReturnValueOnce(initial.promise);
+
+        const shell = renderHook(() => useEntitlements('teacher-1'));
+
+        loadEntitlements.mockResolvedValueOnce(markFallback(entitlements('free')));
+        await act(async () => {
+            await shell.result.current.refresh();
+        });
+        expect(shell.result.current.entitlements?.tier).toBe('free');
+
+        initial.resolve({ ...entitlements('teacher'), status: 'active', source: 'subscription' });
+        await waitFor(() => expect(shell.result.current.entitlements?.tier).toBe('teacher'));
+
+        loadEntitlements.mockResolvedValueOnce(markFallback(entitlements('free')));
+        await act(async () => {
+            await shell.result.current.refresh();
+        });
+        expect(shell.result.current.entitlements?.tier).toBe('teacher');
+        expect(shell.result.current.entitlements?.status).toBe('active');
+    });
+
+    it('keeps a sibling hook on the already-confirmed plan when its own read falls back', async () => {
+        loadEntitlements
+            .mockResolvedValueOnce({ ...entitlements('teacher'), status: 'active', source: 'subscription' })
+            .mockResolvedValueOnce(markFallback(entitlements('free')));
+
+        const shell = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(shell.result.current.entitlements?.tier).toBe('teacher'));
+
+        const account = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(account.result.current.loading).toBe(false));
+        expect(account.result.current.entitlements?.tier).toBe('teacher');
+        expect(shell.result.current.entitlements?.tier).toBe('teacher');
     });
 });

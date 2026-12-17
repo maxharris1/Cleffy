@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { downgradeExpired, loadEntitlements, readCachedEntitlements } from '@/features/billing/entitlementsService';
+import {
+    downgradeExpired,
+    isFallbackEntitlements,
+    loadEntitlements,
+    readCachedEntitlements,
+} from '@/features/billing/entitlementsService';
 import { fetchLibraryBootstrap } from '@/features/library/libraryBootstrap';
 import { readHotEntitlements } from '@/features/library/libraryHotCache';
 import type { Entitlements } from '@/types/database';
@@ -29,6 +34,7 @@ type EntitlementsListener = (next: Entitlements) => void;
 const subscribers = new Map<string, Set<EntitlementsListener>>();
 let nextRequestSeq = 0;
 const latestAppliedSeq = new Map<string, number>();
+const latestConfirmedValue = new Map<string, Entitlements>();
 
 const subscribeEntitlements = (userId: string, listener: EntitlementsListener): (() => void) => {
     let set = subscribers.get(userId);
@@ -41,6 +47,7 @@ const subscribeEntitlements = (userId: string, listener: EntitlementsListener): 
         set.delete(listener);
         if (set.size === 0) {
             subscribers.delete(userId);
+            latestConfirmedValue.delete(userId);
         }
     };
 };
@@ -55,10 +62,14 @@ const publishEntitlements = (userId: string, next: Entitlements, requestSeq: num
     if (!set) {
         return;
     }
+    latestConfirmedValue.set(userId, next);
     for (const listener of set) {
         listener(next);
     }
 };
+
+const resolveFallback = (userId: string, current: Entitlements | null, fallback: Entitlements): Entitlements =>
+    latestConfirmedValue.get(userId) ?? (current?.user_id === userId ? current : null) ?? fallback;
 
 /**
  * Loads entitlements alongside the session.
@@ -94,6 +105,12 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
             }
         }
         const next = await loadEntitlements(userId);
+        if (isFallbackEntitlements(next)) {
+            if (subscribers.has(userId)) {
+                setEntitlements((current) => resolveFallback(userId, current, next));
+            }
+            return;
+        }
         publishEntitlements(userId, next, requestSeq);
     }, [userId, viaBootstrap]);
 
@@ -146,8 +163,14 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
                 }
             }
             if (value) {
-                freshArrived = true;
-                publishEntitlements(userId, value, requestSeq);
+                if (isFallbackEntitlements(value)) {
+                    if (mounted && !freshArrived) {
+                        setEntitlements((current) => resolveFallback(userId, current, value));
+                    }
+                } else {
+                    freshArrived = true;
+                    publishEntitlements(userId, value, requestSeq);
+                }
             }
             if (mounted) {
                 setLoading(false);

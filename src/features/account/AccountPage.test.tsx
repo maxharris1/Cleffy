@@ -63,6 +63,7 @@ vi.mock('@/features/billing/entitlementsService', async () => {
     const actual = await vi.importActual<typeof EntitlementsServiceModule>('@/features/billing/entitlementsService');
     return {
         downgradeExpired: actual.downgradeExpired,
+        isFallbackEntitlements: actual.isFallbackEntitlements,
         isUnlimited: actual.isUnlimited,
         loadUsage: (...args: unknown[]) => loadUsage(...args),
         clearCachedEntitlements: (...args: unknown[]) => clearCachedEntitlements(...args),
