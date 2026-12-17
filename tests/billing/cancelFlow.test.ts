@@ -891,6 +891,7 @@ describe('billing-cancel: using the link', () => {
             refundRequested: false,
             refundRequestFailed: false,
         });
+        expect(h.deps.cancelAtPeriodEnd).toHaveBeenCalledWith('sub_trial', 'live');
         expect(h.sent.filter((mail) => mail.to === 'support@cleffy.io')).toEqual([]);
     });
 

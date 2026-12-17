@@ -9,6 +9,7 @@ import type * as OfflineStorageModule from '@/features/account/offlineStorage';
 import type * as InstallSurfaceModule from '@/features/install/installSurface';
 import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
 import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
+import { loadTrialPriceId } from '@/features/billing/planStatus';
 import type { EntitlementLimits, Entitlements } from '@/types/database';
 
 const updateDisplayName = vi.fn();
@@ -71,6 +72,11 @@ vi.mock('@/features/billing/entitlementsService', async () => {
         readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
     };
 });
+
+vi.mock(import('@/features/billing/planStatus'), async (importOriginal) => ({
+    ...(await importOriginal()),
+    loadTrialPriceId: vi.fn().mockResolvedValue(null),
+}));
 
 vi.mock('@/features/billing/billingApi', () => ({
     NoBillingAccountError: class NoBillingAccountError extends Error {},
@@ -512,31 +518,78 @@ describe('AccountPage', () => {
             expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
         });
 
-        it('preserves the cancellation end date and nonrenewal notice for a cancelling trial', async () => {
-            const user = userEvent.setup();
-            createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
-            loadEntitlements.mockResolvedValue(
-                paid({ tier: 'teacher', status: 'trialing', trial_end: endsAt, cancel_at_period_end: true }),
-            );
-            await renderSettled();
+        describe('Teacher trial', () => {
+            const trialEnd = '2026-11-03T12:00:00Z';
+            const date = new Date(trialEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
-            expect(await screen.findByText(/^Ends .* your plan won’t renew/)).toBeInTheDocument();
-            expect(screen.queryByText(/^Renews/)).not.toBeInTheDocument();
+            beforeEach(() => {
+                vi.setSystemTime(new Date('2026-10-29T12:00:00Z'));
+                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_monthly');
+                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_annual');
+                loadEntitlements.mockResolvedValue(paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd }));
+            });
 
-            await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
-            expect(createPortalSession).toHaveBeenCalledTimes(1);
-            expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
-        });
+            afterEach(() => {
+                vi.useRealTimers();
+                vi.unstubAllEnvs();
+                localStorage.removeItem('cleffy.billingCountry');
+            });
 
-        it('does not show a cancellation notice for an active non-cancelling trial', async () => {
-            loadEntitlements.mockResolvedValue(
-                paid({ tier: 'teacher', status: 'trialing', trial_end: endsAt, cancel_at_period_end: false }),
-            );
-            await renderSettled();
+            it.each([
+                ['US', 'price_monthly', '$19 a month + tax'],
+                ['US', 'price_annual', '$190 a year + tax'],
+                ['DE', 'price_monthly', '€21 a month (VAT included)'],
+                ['GB', 'price_annual', '£180 a year (VAT included)'],
+                ['US', 'price_unknown', 'your plan price'],
+            ])('shows the end date and charge for %s %s', async (country, price, charge) => {
+                localStorage.setItem('cleffy.billingCountry', country);
+                vi.mocked(loadTrialPriceId).mockResolvedValueOnce(price);
+                await renderSettled();
 
-            expect(screen.queryByText(/^Ends .* your plan won’t renew/)).not.toBeInTheDocument();
-            expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
-            expect(screen.queryByRole('button', { name: 'Resume subscription' })).not.toBeInTheDocument();
+                expect(
+                    await screen.findByText(
+                        `Your free trial ends on ${date}. We’ll charge ${charge} that day, unless you cancel first.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
+                expect(screen.queryByText('Current plan')).not.toBeInTheDocument();
+                expect(screen.queryByText(/^Ends .* your plan won’t renew/)).not.toBeInTheDocument();
+            });
+
+            it('shows the last day, links to cancellation and opens the billing portal', async () => {
+                vi.setSystemTime(new Date('2026-11-02T12:00:00Z'));
+                const user = userEvent.setup();
+                createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
+                await renderSettled();
+
+                expect(await screen.findByText('Trial · 1 day left')).toBeInTheDocument();
+                expect(screen.getByRole('link', { name: 'Cancel trial' })).toHaveAttribute('href', '/cancel');
+                expect(screen.queryByRole('button', { name: 'Resume subscription' })).not.toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: 'Manage billing' }));
+                expect(createPortalSession).toHaveBeenCalledTimes(1);
+                expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+            });
+
+            it('explains the move to Free after cancellation and offers to resume in the portal', async () => {
+                const user = userEvent.setup();
+                createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
+                loadEntitlements.mockResolvedValue(
+                    paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd, cancel_at_period_end: true }),
+                );
+                await renderSettled();
+
+                expect(
+                    await screen.findByText(
+                        `Your trial ends on ${date}. You won’t be charged, and your account moves to Free that day.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
+                expect(screen.queryByText(/^Ends|^Renews/)).not.toBeInTheDocument();
+                expect(screen.queryByText('Cancel trial')).not.toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
+                expect(createPortalSession).toHaveBeenCalledTimes(1);
+                expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+            });
         });
 
         it('updates the LibraryShell account-menu badge when AccountPage confirms a trial converted to active', async () => {

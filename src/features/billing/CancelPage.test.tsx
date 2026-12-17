@@ -66,6 +66,8 @@ describe('CancelPage', () => {
 
         expect(confirmCancel).toHaveBeenCalledWith('tok-123', true);
         expect(await screen.findByRole('heading', { name: 'Your subscription is cancelled' })).toBeInTheDocument();
+        expect(screen.getByText(/You won’t be charged again/)).toBeInTheDocument();
+        expect(screen.getByText(/You keep full access until/)).toBeInTheDocument();
         expect(screen.getByText(/passed your refund request/)).toBeInTheDocument();
     });
 
@@ -82,7 +84,7 @@ describe('CancelPage', () => {
 
         expect(await screen.findByText('Cleffy Teacher')).toBeInTheDocument();
         expect(screen.getByText(/Free trial until/)).toBeInTheDocument();
-        expect(screen.getByText(/will not be charged/)).toBeInTheDocument();
+        expect(screen.getByText(/nothing will be charged/)).toBeInTheDocument();
         expect(screen.queryByText(/Renews on/)).not.toBeInTheDocument();
         expect(screen.queryByText(/period you have paid for/)).not.toBeInTheDocument();
         expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
@@ -99,7 +101,7 @@ describe('CancelPage', () => {
         });
         renderAt('/cancel?token=tok-trial-bad-flag');
 
-        expect(await screen.findByText(/will not be charged/)).toBeInTheDocument();
+        expect(await screen.findByText(/nothing will be charged/)).toBeInTheDocument();
         expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     });
 

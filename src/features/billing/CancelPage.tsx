@@ -205,14 +205,20 @@ const ConfirmCancel = ({ token }: { token: string }) => {
         );
     }
 
+    const isTrial = summary?.status === 'trialing';
     if (result) {
         const ends = formatWhen(result.endsAt);
+        const chargeNotice = isTrial ? 'You won’t be charged.' : 'You won’t be charged again.';
         return (
             <BrandShell
                 title="Your subscription is cancelled"
-                subtitle={`Cancelled ${formatWhen(result.cancelledAt) ?? 'just now'}. You won’t be charged again.`}
+                subtitle={`Cancelled ${formatWhen(result.cancelledAt) ?? 'just now'}. ${chargeNotice}`}
             >
-                {ends ? <p className="text-center text-sm text-stone-700">You keep full access until {ends}.</p> : null}
+                {ends ? (
+                    <p className="text-center text-sm text-stone-700">
+                        {isTrial ? `Your account moves to Free on ${ends}.` : `You keep full access until ${ends}.`}
+                    </p>
+                ) : null}
                 <RefundOutcome result={result} />
                 <p className="mt-3 text-center text-sm text-stone-600">
                     A confirmation is on its way to your email. Changed your mind? Resume from your Account page before
@@ -233,7 +239,6 @@ const ConfirmCancel = ({ token }: { token: string }) => {
 
     const periodEnd = formatWhen(summary.periodEnd);
     const plan = summary.plan ? `Cleffy ${summary.plan}` : 'Your Cleffy subscription';
-    const isTrial = summary.status === 'trialing';
     if (summary.deletionPending) {
         // Launch-fix item 16: the deletion cancels the subscription itself, so
         // the only thing left to ask for here is the refund.
@@ -271,13 +276,15 @@ const ConfirmCancel = ({ token }: { token: string }) => {
         <BrandShell title="Cancel your subscription" subtitle={summary.email ? `For ${summary.email}` : undefined}>
             <section className="rounded-2xl border border-stone-200 bg-white p-4 text-sm text-stone-700">
                 <p className="font-medium text-stone-900">{plan}</p>
-                {summary.alreadyCancelling ? (
-                    <p className="mt-1">Already set to end{periodEnd ? ` on ${periodEnd}` : ''}. It will not renew.</p>
-                ) : isTrial ? (
+                {isTrial ? (
                     <p className="mt-1">
-                        {periodEnd ? `Free trial until ${periodEnd}. ` : 'Free trial. '}Cancel now and you will not be
-                        charged anything.
+                        {summary.alreadyCancelling
+                            ? 'Your trial is already set to end. Nothing will be charged.'
+                            : `Free trial${periodEnd ? ` until ${periodEnd}` : ''}. Cancel now and nothing will be charged.`}
+                        {periodEnd ? ` Your account returns to Free on ${periodEnd}.` : null}
                     </p>
+                ) : summary.alreadyCancelling ? (
+                    <p className="mt-1">Already set to end{periodEnd ? ` on ${periodEnd}` : ''}. It will not renew.</p>
                 ) : (
                     <p className="mt-1">
                         {periodEnd ? `Renews on ${periodEnd}. ` : ''}Cancelling stops the renewal; you keep access until

@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
 import { useEffect, useState } from 'react';
-import { useOutletContext, useSearchParams } from 'react-router';
+import { Link, useOutletContext, useSearchParams } from 'react-router';
 
 import {
     ACCOUNT_BODY,
@@ -26,17 +26,27 @@ import {
     useSession,
 } from '@/features/auth/session';
 import { NoBillingAccountError, createPortalSession, redirectTo } from '@/features/billing/billingApi';
+import { initialBillingCountry } from '@/features/billing/billingRegion';
 import { PricingDialog } from '@/features/billing/PricingDialog';
 import { StudioSeats } from '@/features/billing/StudioSeats';
 import { clearCachedEntitlements, loadUsage } from '@/features/billing/entitlementsService';
 import {
     formatPlanDate,
     formatShortPlanDate,
+    formatTrialDaysLeft,
     grantDaysLeft,
+    loadTrialPriceId,
     ownSubscriptionOf,
     planPeriodOf,
+    trialDaysLeft,
 } from '@/features/billing/planStatus';
-import { PLAN_LABELS, TIER_LABELS } from '@/features/billing/pricing';
+import {
+    billingIntervalForPriceId,
+    formatTrialCharge,
+    PLAN_LABELS,
+    TIER_LABELS,
+    type BillingInterval,
+} from '@/features/billing/pricing';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { CancelSubscriptionLink } from '@/features/billing/CancelSubscriptionLink';
 import { LegalLinks } from '@/features/legal/LegalLinks';
@@ -46,6 +56,7 @@ import { features } from '@/lib/features';
 import type { UsageMetric } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
+import { buttonClassName } from '@/ui/classNames';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
@@ -54,6 +65,7 @@ import { ProgressBar } from '@/ui/ProgressBar';
 import { SwapLabel } from '@/ui/SwapLabel';
 import { TextField } from '@/ui/TextField';
 
+import { currencyForCountry } from '../../../supabase/functions/_shared/billingTerms';
 import {
     PASSWORD_HINT,
     passwordProblem,
@@ -127,6 +139,18 @@ const useTransientFlag = (): [boolean, (shown: boolean) => void] => {
         return () => window.clearTimeout(timer);
     }, [shown]);
     return [shown, setShown];
+};
+
+const ActiveTrialNotice = ({ userId, endsAt }: { userId: string; endsAt: string }) => {
+    const [interval, setBillingInterval] = useState<BillingInterval | null>(null);
+    useEffect(() => {
+        void loadTrialPriceId(userId).then((priceId) => setBillingInterval(billingIntervalForPriceId(priceId)));
+    }, [userId]);
+
+    const charge = interval
+        ? formatTrialCharge(interval, currencyForCountry(initialBillingCountry()))
+        : 'your plan price';
+    return `Your free trial ends on ${formatShortPlanDate(endsAt)}. We’ll charge ${charge} that day, unless you cancel first.`;
 };
 
 const GrantPlanCard = ({ plan, endsAt, onKeep }: { plan: string; endsAt: string; onKeep: () => void }) => {
@@ -373,7 +397,11 @@ export const AccountPage = () => {
     const period = planPeriodOf(entitlements);
     const grant = entitlements?.access_grant;
     const subscription = ownSubscriptionOf(entitlements);
-    const resumable = subscription?.cancelling === true;
+    const portalLabel = subscription?.cancelling
+        ? 'Resume subscription'
+        : period?.kind === 'trial'
+          ? 'Manage billing'
+          : 'Manage subscription';
     const label = displayNameOf(session);
     const email = session.user.email ?? '';
     const joined = formatJoined(session.user.created_at);
@@ -552,7 +580,13 @@ export const AccountPage = () => {
                                     <p className="display-opsz font-display text-[30px] leading-tight font-semibold text-ink">
                                         {PLAN_LABELS[tier]}
                                     </p>
-                                    <Badge tone="accent">Current plan</Badge>
+                                    {period?.kind === 'trial' ? (
+                                        <Badge className="bg-rose-100! text-rose-800!">
+                                            {formatTrialDaysLeft(trialDaysLeft(period.endsAt))}
+                                        </Badge>
+                                    ) : (
+                                        <Badge tone="accent">Current plan</Badge>
+                                    )}
                                     {entitlements?.seat_read_only ? (
                                         <span className="text-sm text-due">read-only academy seat</span>
                                     ) : entitlements?.source === 'studio_member' ? (
@@ -563,9 +597,17 @@ export const AccountPage = () => {
                                     <p className="mt-1.5 text-[15px] text-ink-muted">
                                         Renews {formatPlanDate(period.endsAt)}
                                     </p>
-                                ) : period?.kind === 'ends' || (period?.kind === 'trial' && period.cancelling) ? (
+                                ) : period?.kind === 'trial' ? (
+                                    <p className="mt-1.5 text-[15px] text-ink-muted">
+                                        {period.cancelling ? (
+                                            `Your trial ends on ${formatShortPlanDate(period.endsAt)}. You won’t be charged, and your account moves to Free that day.`
+                                        ) : (
+                                            <ActiveTrialNotice key={userId} userId={userId} endsAt={period.endsAt} />
+                                        )}
+                                    </p>
+                                ) : period?.kind === 'ends' ? (
                                     <p className="mt-1.5 text-[15px] text-due">
-                                        {period.kind === 'ends' && period.viaAcademy
+                                        {period.viaAcademy
                                             ? `Your academy’s plan ends ${formatPlanDate(period.endsAt)} — ask its owner if you need it longer.`
                                             : `Ends ${formatPlanDate(period.endsAt)} — your plan won’t renew. Resume it any time before then.`}
                                     </p>
@@ -588,12 +630,13 @@ export const AccountPage = () => {
                                 )}
                                 {entitlements?.source !== 'studio_member' && entitlements?.source !== 'grant' ? (
                                     <Button variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
-                                        {portalBusy
-                                            ? 'Opening…'
-                                            : resumable
-                                              ? 'Resume subscription'
-                                              : 'Manage subscription'}
+                                        {portalBusy ? 'Opening…' : portalLabel}
                                     </Button>
+                                ) : null}
+                                {period?.kind === 'trial' && !period.cancelling ? (
+                                    <Link to="/cancel" className={buttonClassName('secondary')}>
+                                        Cancel trial
+                                    </Link>
                                 ) : null}
                             </div>
                         </div>
