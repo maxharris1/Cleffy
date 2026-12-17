@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { SignOutSyncResult } from '@/features/auth/session';
 import { GiftPage } from '@/features/billing/GiftPage';
 import type { GiftAcceptResult, GiftPreview } from '@/features/billing/giftApi';
 
@@ -13,6 +14,7 @@ const previewGift = vi.hoisted(() => vi.fn<(token: string) => Promise<GiftPrevie
 const acceptGift = vi.hoisted(() => vi.fn<(token: string) => Promise<GiftAcceptResult>>());
 const useSession = vi.hoisted(() => vi.fn<() => { session: Session | null; loading: boolean; lastEvent: null }>());
 const signOut = vi.hoisted(() => vi.fn<() => Promise<void>>());
+const syncBeforeSignOut = vi.hoisted(() => vi.fn<() => Promise<SignOutSyncResult>>());
 const clearCachedEntitlements = vi.hoisted(() => vi.fn<(userId: string) => Promise<void>>());
 const toastSuccess = vi.hoisted(() => vi.fn<(message: string) => void>());
 
@@ -25,6 +27,7 @@ vi.mock('@/features/auth/session', () => ({
     useSession: () => useSession(),
     isRegisteredSession: (session: Session | null) => Boolean(session && !session.user.is_anonymous),
     signOut: () => signOut(),
+    syncBeforeSignOut: () => syncBeforeSignOut(),
 }));
 
 vi.mock('@/features/billing/entitlementsService', () => ({
@@ -78,6 +81,7 @@ const expectDeadScreen = async (title: string) => {
 beforeEach(() => {
     useSession.mockReturnValue({ session: null, loading: false, lastEvent: null });
     signOut.mockResolvedValue(undefined);
+    syncBeforeSignOut.mockResolvedValue({ pending: 0, refused: 0 });
     clearCachedEntitlements.mockResolvedValue(undefined);
     previewGift.mockResolvedValue({ kind: 'dead', state: 'invalid' });
     acceptGift.mockResolvedValue({ kind: 'failed' });
@@ -89,6 +93,7 @@ afterEach(() => {
     acceptGift.mockReset();
     useSession.mockReset();
     signOut.mockReset();
+    syncBeforeSignOut.mockReset();
     clearCachedEntitlements.mockReset();
     toastSuccess.mockReset();
 });
@@ -364,9 +369,69 @@ describe('GiftPage', () => {
 
         await userEvent.click(await screen.findByRole('button', { name: 'Sign out and switch account' }));
 
+        expect(syncBeforeSignOut).toHaveBeenCalledTimes(1);
         expect(signOut).toHaveBeenCalledTimes(1);
         expect(await screen.findByRole('button', { name: 'Create account' })).toBeVisible();
         expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
+    });
+
+    it('shows saving progress while syncing edits before switching accounts', async () => {
+        let finishSync!: (result: SignOutSyncResult) => void;
+        syncBeforeSignOut.mockReturnValue(
+            new Promise<SignOutSyncResult>((resolve) => {
+                finishSync = resolve;
+            }),
+        );
+        useSession.mockReturnValue({
+            session: makeSession('qa-new@cleffy.test'),
+            loading: false,
+            lastEvent: null,
+        });
+        previewGift.mockResolvedValue({
+            kind: 'valid',
+            tier: 'teacher',
+            days: 180,
+            email: 'qa-gift-invite@cleffy.test',
+        });
+        renderGift();
+
+        await userEvent.click(await screen.findByRole('button', { name: 'Sign out and switch account' }));
+
+        const savingButton = screen.getByRole('button', { name: 'Saving changes…' });
+        expect(savingButton).toBeDisabled();
+        expect(signOut).not.toHaveBeenCalled();
+
+        await act(async () => {
+            finishSync({ pending: 0, refused: 0 });
+        });
+
+        expect(signOut).toHaveBeenCalledTimes(1);
+        expect(await screen.findByRole('button', { name: 'Create account' })).toBeVisible();
+    });
+
+    it('warns on unsynced changes from the wrong-account screen and stays signed in on cancel', async () => {
+        syncBeforeSignOut.mockResolvedValue({ pending: 1, refused: 0 });
+        useSession.mockReturnValue({
+            session: makeSession('qa-new@cleffy.test'),
+            loading: false,
+            lastEvent: null,
+        });
+        previewGift.mockResolvedValue({
+            kind: 'valid',
+            tier: 'teacher',
+            days: 180,
+            email: 'qa-gift-invite@cleffy.test',
+        });
+        renderGift();
+
+        await userEvent.click(await screen.findByRole('button', { name: 'Sign out and switch account' }));
+
+        const dialog = await screen.findByRole('alertdialog', { name: 'Sign out with unsynced changes?' });
+        expect(dialog).toHaveTextContent('You have 1 unsynced change');
+        await userEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));
+
+        expect(signOut).not.toHaveBeenCalled();
+        expect(screen.getByText('This invite is for q•••@cleffy.test.')).toBeVisible();
     });
 
     describe('signed-in accept', () => {
@@ -487,8 +552,31 @@ describe('GiftPage', () => {
             expect(screen.queryByText(/This invite is for/)).toBeNull();
 
             await userEvent.click(switchButton);
+            expect(syncBeforeSignOut).toHaveBeenCalledTimes(1);
             expect(signOut).toHaveBeenCalledTimes(1);
             expect(await screen.findByRole('button', { name: 'Create account' })).toBeVisible();
+        });
+
+        it('warns on unsynced changes after not_eligible and keeps the session on Stay signed in', async () => {
+            syncBeforeSignOut.mockResolvedValue({ pending: 1, refused: 0 });
+            useSession.mockReturnValue({
+                session: makeSession('student@cleffy.test'),
+                loading: false,
+                lastEvent: null,
+            });
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
+            acceptGift.mockResolvedValue({ kind: 'not_eligible' });
+            renderGift();
+
+            await userEvent.click(await screen.findByRole('button', { name: 'Start my free Teacher' }));
+            await userEvent.click(await screen.findByRole('button', { name: 'Sign out and switch account' }));
+
+            const dialog = await screen.findByRole('alertdialog', { name: 'Sign out with unsynced changes?' });
+            expect(dialog).toHaveTextContent('You have 1 unsynced change');
+            await userEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));
+
+            expect(signOut).not.toHaveBeenCalled();
+            expect(screen.getByRole('button', { name: 'Sign out and switch account' })).toBeVisible();
         });
 
         it('falls back to the signed-out form on sign_in_required', async () => {

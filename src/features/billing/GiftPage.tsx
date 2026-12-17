@@ -5,6 +5,7 @@ import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { DEFAULT_AUTH_NEXT } from '@/features/auth/authRedirect';
 import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
 import { isRegisteredSession, signOut, useSession } from '@/features/auth/session';
+import { useGuardedSignOut } from '@/features/auth/useGuardedSignOut';
 import { clearCachedEntitlements } from '@/features/billing/entitlementsService';
 import {
     acceptGift,
@@ -40,7 +41,6 @@ type ValidStep =
     | { kind: 'start'; busy: boolean; error?: string }
     | { kind: 'wrong' }
     | { kind: 'not_eligible' }
-    | { kind: 'switching'; from: 'wrong' | 'not_eligible' }
     | { kind: 'waiting'; tier: GiftTier; startsAt: string };
 
 const DEAD_COPY: Record<GiftDeadState, { title: string; line?: string }> = {
@@ -183,6 +183,7 @@ const ValidGift = ({
     const navigate = useNavigate();
     const [openedAt] = useState(() => Date.now());
     const [step, setStep] = useState<ValidStep>(() => initialValidStep(registered, preview.email, userEmail));
+    const [signingOut, setSigningOut] = useState(false);
     const mountedRef = useRef(true);
     const acceptingRef = useRef(false);
     const switchingRef = useRef(false);
@@ -239,25 +240,28 @@ const ValidGift = ({
         }
     };
 
-    const handleSignOut = async (from: 'wrong' | 'not_eligible') => {
-        if (step.kind === 'switching' || switchingRef.current) {
+    const handleSignOut = async () => {
+        if (!mountedRef.current || switchingRef.current) {
             return;
         }
         switchingRef.current = true;
-        setStep({ kind: 'switching', from });
+        setSigningOut(true);
         try {
             await signOut();
             if (mountedRef.current) {
                 setStep({ kind: 'form' });
             }
         } catch {
-            if (mountedRef.current) {
-                setStep({ kind: from });
-            }
+            // Stay on the current screen so the user can retry.
         } finally {
             switchingRef.current = false;
+            if (mountedRef.current) {
+                setSigningOut(false);
+            }
         }
     };
+
+    const guardedSignOut = useGuardedSignOut(handleSignOut);
 
     if (step.kind === 'waiting') {
         return (
@@ -272,19 +276,24 @@ const ValidGift = ({
 
     const headerCard = <GiftHeaderCard tier={preview.tier} days={preview.days} />;
 
-    if (step.kind === 'wrong' || step.kind === 'not_eligible' || step.kind === 'switching') {
-        const mode = step.kind === 'switching' ? step.from : step.kind;
-        const busy = step.kind === 'switching';
+    if (step.kind === 'wrong' || step.kind === 'not_eligible') {
+        const busy = guardedSignOut.checking || signingOut;
         return (
             <SplitBrandShell art={<SignInArt />} aboveTitle={headerCard}>
-                {mode === 'wrong' && preview.email ? (
+                {step.kind === 'wrong' && preview.email ? (
                     <p className="mb-4 text-[15px] leading-normal text-ink-soft">
                         This invite is for {maskEmail(preview.email)}.
                     </p>
                 ) : null}
-                <Button size="lg" className="w-full" disabled={busy} onClick={() => void handleSignOut(mode)}>
-                    Sign out and switch account
+                <Button
+                    size="lg"
+                    className="w-full"
+                    disabled={busy}
+                    onClick={() => void guardedSignOut.requestSignOut()}
+                >
+                    {guardedSignOut.checking ? 'Saving changes…' : 'Sign out and switch account'}
                 </Button>
+                {guardedSignOut.dialog}
             </SplitBrandShell>
         );
     }
