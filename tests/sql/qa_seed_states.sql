@@ -24,12 +24,14 @@ create function pg_temp.seeded_rows() returns table (tbl text, row_xmin text, ro
     union all select 'public.billing_customers', xmin::text, t::text from public.billing_customers t
     union all select 'public.subscriptions', xmin::text, t::text from public.subscriptions t
     union all select 'public.access_grants', xmin::text, t::text from public.access_grants t
+    union all select 'public.billing_trials', xmin::text, t::text from public.billing_trials t
     union all select 'vault.secrets', xmin::text, t.name from vault.secrets t $f$;
 
 select pg_temp.chk('01 each QA account signs in with the documented password and has its email identity', $q$
-    select count(distinct u.email) = 6 from auth.users u
+    select count(distinct u.email) = 9 from auth.users u
     where u.email in ('qa-new@cleffy.test', 'qa-one-score@cleffy.test', 'qa-subscribed@cleffy.test',
-                      'qa-lapsed@cleffy.test', 'qa-gift@cleffy.test', 'qa-gift-ending@cleffy.test')
+                      'qa-lapsed@cleffy.test', 'qa-gift@cleffy.test', 'qa-gift-ending@cleffy.test',
+                      'qa-trial-near@cleffy.test', 'qa-trial-later@cleffy.test', 'qa-trial-ending@cleffy.test')
       and u.email_confirmed_at is not null
       and u.encrypted_password = extensions.crypt('cleffy-local-test', u.encrypted_password)
       and exists (select 1 from auth.identities i where i.user_id = u.id and i.provider = 'email')$q$);
@@ -83,6 +85,60 @@ select pg_temp.chk('08 qa-free-access-invite: valid unopened Teacher invite for 
           and g.email = 'qa-gift-invite@cleffy.test'
           and not exists (select 1 from auth.users u where u.email = g.email)
     )$q$);
+
+create temp table t_trials (email text, customer_id text, subscription_id text, price_id text, cancels boolean);
+insert into t_trials values
+    ('qa-trial-near@cleffy.test', 'cus_qa_trial_near', 'sub_qa_trial_near', 'price_qa_teacher_monthly', false),
+    ('qa-trial-later@cleffy.test', 'cus_qa_trial_later', 'sub_qa_trial_later', 'price_qa_teacher_annual', false),
+    ('qa-trial-ending@cleffy.test', 'cus_qa_trial_ending', 'sub_qa_trial_ending', 'price_qa_teacher_monthly', true);
+
+select pg_temp.chk('10 qa-trial-*: one customer, trialing Teacher subscription and ledger row each, ids and term dates matching, no grant', $q$
+    select count(distinct u.id) = 3 and count(distinct c.stripe_customer_id) = 3 and count(distinct s.stripe_subscription_id) = 3
+       and bool_and(c.stripe_customer_id = e.customer_id and s.stripe_subscription_id = e.subscription_id
+                    and s.tier = 'teacher' and s.status = 'trialing' and s.price_id = e.price_id
+                    and s.cancel_at_period_end = e.cancels and s.ended_at is null
+                    and s.created_at = b.trial_start and s.updated_at = b.trial_start
+                    and b.stripe_subscription_id = s.stripe_subscription_id
+                    and b.trial_end = s.current_period_end
+                    and b.trial_end - b.trial_start = interval '14 days'
+                    and b.recorded_at = b.trial_start)
+       and bool_and((select count(*) from public.billing_customers where user_id = u.id) = 1
+                    and (select count(*) from public.subscriptions where user_id = u.id) = 1
+                    and (select count(*) from public.billing_trials where user_id = u.id) = 1
+                    and not exists (select 1 from public.access_grants where user_id = u.id))
+    from t_trials e
+    join auth.users u on u.email = e.email
+    join public.billing_customers c on c.user_id = u.id and c.mode = 'test'
+    join public.subscriptions s on s.user_id = u.id and s.mode = 'test'
+    join public.billing_trials b on b.user_id = u.id and b.mode = 'test'$q$);
+
+select pg_temp.chk('11 qa-trial-near and qa-trial-ending: Teacher trial ends in 24 to 48 hours; only qa-trial-ending cancels', $q$
+    select count(*) = 2 and bool_and(
+           ent @> '{"tier":"teacher","source":"subscription","status":"trialing"}'
+       and (ent ->> 'current_period_end')::timestamptz > now() + interval '24 hours'
+       and (ent ->> 'current_period_end')::timestamptz <= now() + interval '48 hours'
+       and (ent ->> 'cancel_at_period_end')::boolean = e.cancels)
+    from t_trials e, pg_temp.ent(e.email) ent
+    where e.email in ('qa-trial-near@cleffy.test', 'qa-trial-ending@cleffy.test')$q$);
+
+select pg_temp.chk('12 qa-trial-later: annual Teacher trial ends in 6 to 7 days, not canceling', $q$
+    select ent @> '{"tier":"teacher","source":"subscription","status":"trialing","cancel_at_period_end":false}'
+       and (ent ->> 'current_period_end')::timestamptz > now() + interval '6 days'
+       and (ent ->> 'current_period_end')::timestamptz <= now() + interval '7 days'
+       and exists (select 1 from public.subscriptions
+                   where user_id = pg_temp.uid('qa-trial-later@cleffy.test') and price_id = 'price_qa_teacher_annual')
+    from pg_temp.ent('qa-trial-later@cleffy.test') ent$q$);
+
+select pg_temp.chk('13 qa-trial-*: each trial is recorded (#837 predicate) and spends trial eligibility', $q$
+    select count(*) = 3 and bool_and(
+           exists (select 1 from public.billing_trials b
+                   join public.subscriptions s
+                     on s.stripe_subscription_id = b.stripe_subscription_id
+                    and s.user_id = b.user_id and s.mode = b.mode and s.status = 'trialing'
+                   where b.user_id = pg_temp.uid(e.email)
+                     and b.mode = any (public.entitling_billing_modes ()))
+       and not public.trial_eligible (pg_temp.uid(e.email), public.entitling_billing_modes ()))
+    from t_trials e$q$);
 
 create temp table t_before as select * from pg_temp.seeded_rows();
 \ir ../../supabase/seed.sql
