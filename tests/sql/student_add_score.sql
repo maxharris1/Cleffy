@@ -23,7 +23,6 @@ execute p_sql;
 return false;
 exception when sqlstate '42501' then return sqlerrm = p_message;
 end $f$;
--- sqlstate, message and detail of a refused statement; null when it ran.
 create function pg_temp.error_of(p_sql text) returns jsonb language plpgsql as $f$
 declare v_state text; v_message text; v_detail text;
 begin

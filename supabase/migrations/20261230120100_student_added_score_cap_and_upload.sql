@@ -1,5 +1,4 @@
--- A student may have at most 20 active originals they added. The teacher's own
--- score cap (documents_enforce_score_cap) still counts each one, unchanged.
+-- Added scores still count toward the teacher's documents_enforce_score_cap.
 create or replace function public.documents_enforce_student_add_cap () returns trigger language plpgsql security definer
 set search_path = public as $$
 declare
@@ -36,9 +35,7 @@ drop trigger if exists documents_student_add_cap on public.documents;
 create trigger documents_student_add_cap before insert on public.documents
 for each row execute function public.documents_enforce_student_add_cap ();
 
--- The one upload a student makes for a score they added: the PDF at the
--- original's own path, while nothing is stored there yet. Without update and
--- delete policies of their own, that first write is also their last.
+-- No student update or delete policy exists, so the first write is the only one.
 -- VOLATILE, because student_write_allowed() locks the roster row.
 create or replace function public.student_can_upload_added_score (p_name text) returns boolean language plpgsql volatile
 security definer
