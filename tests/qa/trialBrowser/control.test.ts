@@ -1,12 +1,15 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from 'playwright';
 import {
     FUNCTION_KINDS,
+    checkOutcome,
     createNetworkPolicy,
     createTrialSession,
     describeTrialSuite,
+    evidencePath,
     guardRoute,
     guardWebSocket,
     resolveTrialStack,
@@ -14,6 +17,7 @@ import {
     type GuardedWebSocket,
     type TrialBrowser,
     type TrialContext,
+    type TrialEvidence,
     type TrialStack,
 } from './harness';
 
@@ -231,7 +235,11 @@ describe('function classification', () => {
 
 type FakePage = { id: number };
 
-function fakeBrowser() {
+const CASE = { file: 'tests/qa/trialBrowser/control.test.ts', name: 'fake case' };
+
+type FakeFailure = 'launch' | 'routeWebSocket' | 'context.close';
+
+function fakeBrowser(fail?: FakeFailure) {
     const log: string[] = [];
     const contexts: { options: unknown }[] = [];
     let launches = 0;
@@ -245,6 +253,7 @@ function fakeBrowser() {
                 },
                 async routeWebSocket(url) {
                     log.push(`routeWebSocket#${id} ${url.source}`);
+                    if (fail === 'routeWebSocket') throw new Error('routeWebSocket failed');
                 },
                 async newPage() {
                     log.push(`newPage#${id}`);
@@ -252,6 +261,7 @@ function fakeBrowser() {
                 },
                 async close() {
                     log.push(`context.close#${id}`);
+                    if (fail === 'context.close') throw new Error('context.close failed');
                 },
             };
             return context;
@@ -267,6 +277,7 @@ function fakeBrowser() {
         launch: async () => {
             launches += 1;
             log.push('launch');
+            if (fail === 'launch') throw new Error('launch failed');
             return browser;
         },
     };
@@ -295,13 +306,13 @@ describe('trial session', () => {
         const session = createTrialSession({ stack: stack(), launch: fake.launch });
         const tallies: number[] = [];
 
-        await session.run(async ({ page, context, policy }) => {
+        await session.run(CASE, async ({ page, context, policy }) => {
             fake.log.push(`body page#${page.id}`);
             expect(await context.newPage()).toEqual({ id: 1 });
             policy.decide('https://example.com/', 'GET');
             tallies.push(policy.blocked().external);
         });
-        await session.run(async ({ page, policy }) => {
+        await session.run(CASE, async ({ page, policy }) => {
             fake.log.push(`body page#${page.id}`);
             tallies.push(policy.blocked().external);
         });
@@ -332,21 +343,156 @@ describe('trial session', () => {
         }
     });
 
-    it('closes the context when the case body throws', async () => {
+    it('closes the context when a case throws and the browser on session close', async () => {
         const fake = fakeBrowser();
         const session = createTrialSession({ stack: stack(), launch: fake.launch });
         await expect(
-            session.run(async () => {
+            session.run(CASE, async () => {
                 throw new Error('case failed');
             }),
         ).rejects.toThrow('case failed');
         expect(fake.log.at(-1)).toBe('context.close#1');
+        await session.close();
+        expect(fake.log.at(-1)).toBe('browser.close');
+    });
+
+    it('closes the context when installing a guard throws, before any page opens', async () => {
+        const fake = fakeBrowser('routeWebSocket');
+        const session = createTrialSession({ stack: stack(), launch: fake.launch });
+        let ran = false;
+        await expect(
+            session.run(CASE, async () => {
+                ran = true;
+            }),
+        ).rejects.toThrow('routeWebSocket failed');
+        await session.close();
+        expect(ran).toBe(false);
+        expect(fake.log).toEqual([
+            'launch',
+            'newContext#1',
+            'route#1 **/*',
+            'routeWebSocket#1 .*',
+            'context.close#1',
+            'browser.close',
+        ]);
+    });
+
+    it('keeps the case error when closing the context also throws', async () => {
+        const fake = fakeBrowser('context.close');
+        const session = createTrialSession({ stack: stack(), launch: fake.launch });
+        await expect(
+            session.run(CASE, async () => {
+                throw new Error('case failed');
+            }),
+        ).rejects.toThrow('case failed');
+        await session.close();
+        expect(fake.log.slice(-2)).toEqual(['context.close#1', 'browser.close']);
+    });
+
+    it('fails the case when the launch throws and close stays safe', async () => {
+        const fake = fakeBrowser('launch');
+        const session = createTrialSession({ stack: stack(), launch: fake.launch });
+        let ran = false;
+        await expect(
+            session.run(CASE, async () => {
+                ran = true;
+            }),
+        ).rejects.toThrow('launch failed');
+        await expect(session.close()).resolves.toBeUndefined();
+        expect(ran).toBe(false);
+        expect(fake.contexts).toEqual([]);
+        expect(fake.log).toEqual(['launch']);
     });
 
     it('does not launch a browser that no case used', async () => {
         const fake = fakeBrowser();
         await createTrialSession({ stack: stack(), launch: fake.launch }).close();
         expect(fake.log).toEqual([]);
+    });
+});
+
+describe('outcome', () => {
+    it.each([
+        'a@b.test',
+        'access_token',
+        'eyJhbGciOiJIUzI1NiJ9',
+        'Bearer abc',
+        'anon key',
+        'service secret',
+        'sk_test_123',
+        'http://127.0.0.1:5173/library',
+        'ws://127.0.0.1:54321',
+        'www.stripe.com',
+        'Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFy',
+    ])('rejects %s without echoing it', (text) => {
+        expect(() => checkOutcome(text)).toThrow(
+            new Error('outcome() refused text that looks like an email, token, key or URL'),
+        );
+    });
+
+    it('accepts plain outcome text', () => {
+        expect(checkOutcome('plan Personal after reload')).toBe('plan Personal after reload');
+    });
+});
+
+describe('per-case evidence', () => {
+    let dir = '';
+    beforeEach(() => {
+        dir = mkdtempSync(path.join(tmpdir(), 'trial-evidence-'));
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    function readEvidence(file: string, name: string): { raw: string; json: TrialEvidence } {
+        const raw = readFileSync(evidencePath(dir, file, name), 'utf8');
+        return { raw, json: JSON.parse(raw) as TrialEvidence };
+    }
+
+    it('holds only file, case, outcomes and blocked counts by kind, one file per case', async () => {
+        const fake = fakeBrowser();
+        const session = createTrialSession({ stack: stack(), launch: fake.launch, evidenceDir: dir });
+        await session.run(CASE, async ({ policy, outcome }) => {
+            policy.decideSocket('wss://evil.example/?k=a@b.test');
+            policy.decide(`${API}/functions/v1/stripe-checkout?email=a@b.test`, 'POST');
+            expect(() => outcome('signed in as a@b.test')).toThrow();
+            outcome('plan Personal after reload');
+        });
+        await session.run({ file: CASE.file, name: 'second case' }, async () => {});
+        await session.close();
+
+        const { raw, json } = readEvidence(CASE.file, CASE.name);
+        expect(Object.keys(json)).toEqual(['file', 'case', 'outcomes', 'blocked']);
+        expect(json).toEqual({
+            file: CASE.file,
+            case: CASE.name,
+            outcomes: ['plan Personal after reload'],
+            blocked: { checkout: 1, portal: 0, billing: 0, mail: 0, function: 0, external: 1 },
+        });
+        expect(raw).not.toMatch(/@|\?|:\/\/|evil|stripe-checkout/);
+
+        expect(readEvidence(CASE.file, 'second case').json).toMatchObject({ case: 'second case', outcomes: [] });
+        expect(readdirSync(path.join(dir, 'trial-browser'))).toHaveLength(2);
+    });
+
+    it('is written before the context closes when the case throws', async () => {
+        const fake = fakeBrowser();
+        const session = createTrialSession({ stack: stack(), launch: fake.launch, evidenceDir: dir });
+        await expect(
+            session.run(CASE, async ({ outcome }) => {
+                outcome('reached library');
+                throw new Error('case failed');
+            }),
+        ).rejects.toThrow('case failed');
+        await session.close();
+        expect(readEvidence(CASE.file, CASE.name).json.outcomes).toEqual(['reached library']);
+        expect(fake.log.slice(-2)).toEqual(['context.close#1', 'browser.close']);
+    });
+
+    it('writes nothing without an evidence directory', async () => {
+        const fake = fakeBrowser();
+        const session = createTrialSession({ stack: stack(), launch: fake.launch });
+        await session.run(CASE, async ({ outcome }) => outcome('done'));
+        await session.close();
+        expect(readdirSync(dir)).toEqual([]);
     });
 });
 
@@ -389,16 +535,21 @@ describe('WebSocket guard', () => {
 });
 
 const wired = fakeBrowser();
+const wiredEvidence = mkdtempSync(path.join(tmpdir(), 'trial-evidence-'));
 const ranCases: string[] = [];
 
 describeTrialSuite(
     'describeTrialSuite with a stack',
     (trial) => {
-        trial.case('runs a case through vitest hooks', async ({ page, stack }) => {
+        trial.case('runs a case through vitest hooks', async ({ page, stack, outcome }) => {
             ranCases.push(`wired page#${page.id} ${stack.base.origin}`);
+            outcome('wired');
         });
     },
-    { env: { CLEFFY_E2E_BASE: BASE, CLEFFY_LOCAL_SUPABASE_URL: API }, launch: wired.launch },
+    {
+        env: { CLEFFY_E2E_BASE: BASE, CLEFFY_LOCAL_SUPABASE_URL: API, CLEFFY_E2E_EVIDENCE_DIR: wiredEvidence },
+        launch: wired.launch,
+    },
 );
 
 const unset = fakeBrowser();
@@ -419,4 +570,9 @@ afterAll(() => {
     expect(wired.launches()).toBe(1);
     expect(wired.log.at(-1)).toBe('browser.close');
     expect(unset.log).toEqual([]);
+    const evidence = JSON.parse(
+        readFileSync(evidencePath(wiredEvidence, CASE.file, 'runs a case through vitest hooks'), 'utf8'),
+    ) as TrialEvidence;
+    rmSync(wiredEvidence, { recursive: true, force: true });
+    expect(evidence).toMatchObject({ file: CASE.file, case: 'runs a case through vitest hooks', outcomes: ['wired'] });
 });

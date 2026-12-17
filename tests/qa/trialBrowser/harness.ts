@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { afterAll, describe, it } from 'vitest';
 
@@ -41,7 +43,13 @@ export type TrialBrowser<P = unknown, C extends TrialContext<P> = TrialContext<P
     close(): Promise<void>;
 };
 
-export type TrialCaseArgs<P, C> = { page: P; context: C; stack: TrialStack; policy: NetworkPolicy };
+export type TrialCaseArgs<P, C> = {
+    page: P;
+    context: C;
+    stack: TrialStack;
+    policy: NetworkPolicy;
+    outcome(text: string): void;
+};
 
 export type TrialCaseBody<P, C> = (args: TrialCaseArgs<P, C>) => Promise<void>;
 
@@ -199,8 +207,46 @@ export function guardWebSocket(policy: NetworkPolicy): (ws: GuardedWebSocket) =>
 
 const VIEWPORT = { width: 1280, height: 800 };
 
+const SECRET_LIKE = [
+    /@/,
+    /token|eyJ|bearer|jwt/i,
+    /key|secret|password|sk_|pk_/i,
+    /:\/\/|https?:|www\./i,
+    /[A-Za-z0-9_-]{32,}/,
+];
+
+export function checkOutcome(text: string): string {
+    if (SECRET_LIKE.some((pattern) => pattern.test(text))) {
+        throw new Error('outcome() refused text that looks like an email, token, key or URL');
+    }
+    return text;
+}
+
+export type TrialEvidence = {
+    file: string;
+    case: string;
+    outcomes: string[];
+    blocked: Record<BlockedKind, number>;
+};
+
+function slug(text: string): string {
+    return text.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+export function evidencePath(dir: string, file: string, name: string): string {
+    return path.join(dir, 'trial-browser', `${slug(file)}--${slug(name)}.json`);
+}
+
+async function writeEvidence(dir: string, evidence: TrialEvidence) {
+    const target = evidencePath(dir, evidence.file, evidence.case);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, `${JSON.stringify(evidence, null, 2)}\n`);
+}
+
+export type TrialCaseId = { file: string; name: string };
+
 export type TrialSession<P, C> = {
-    run(body: TrialCaseBody<P, C>): Promise<void>;
+    run(id: TrialCaseId, body: TrialCaseBody<P, C>): Promise<void>;
     close(): Promise<void>;
 };
 
@@ -208,24 +254,49 @@ export function createTrialSession<P, C extends TrialContext<P>>(opts: {
     stack: TrialStack;
     launch: () => Promise<TrialBrowser<P, C>>;
     allowFunctions?: readonly string[];
+    evidenceDir?: string;
 }): TrialSession<P, C> {
     let browser: Promise<TrialBrowser<P, C>> | undefined;
     return {
-        async run(body) {
+        async run(id, body) {
+            const policy = createNetworkPolicy({ stack: opts.stack, allowFunctions: opts.allowFunctions });
             browser ??= opts.launch();
             const context = await (await browser).newContext({ serviceWorkers: 'block', viewport: VIEWPORT });
+            const outcomes: string[] = [];
+            const teardown = async () => {
+                try {
+                    if (opts.evidenceDir) {
+                        await writeEvidence(opts.evidenceDir, {
+                            file: id.file,
+                            case: id.name,
+                            outcomes,
+                            blocked: policy.blocked(),
+                        });
+                    }
+                } finally {
+                    await context.close();
+                }
+            };
             try {
-                const policy = createNetworkPolicy({ stack: opts.stack, allowFunctions: opts.allowFunctions });
                 await context.route('**/*', guardRoute(policy));
                 await context.routeWebSocket(/.*/, guardWebSocket(policy));
                 const page = await context.newPage();
-                await body({ page, context, stack: opts.stack, policy });
-            } finally {
-                await context.close();
+                await body({
+                    page,
+                    context,
+                    stack: opts.stack,
+                    policy,
+                    outcome: (text) => void outcomes.push(checkOutcome(text)),
+                });
+            } catch (error) {
+                await teardown().catch(() => {});
+                throw error;
             }
+            await teardown();
         },
         async close() {
-            if (browser) await (await browser).close();
+            const launched = await browser?.catch(() => undefined);
+            await launched?.close();
         },
     };
 }
@@ -251,16 +322,17 @@ export function describeTrialSuite<P, C extends TrialContext<P>>(
     deps: TrialDeps<P, C>,
 ) {
     const stack = resolveTrialStack(deps.env);
-    const session = stack && createTrialSession({ stack, launch: deps.launch });
+    const session =
+        stack && createTrialSession({ stack, launch: deps.launch, evidenceDir: deps.env.CLEFFY_E2E_EVIDENCE_DIR });
     describe.skipIf(!session)(title, () => {
         afterAll(() => session?.close());
         define({
             case: (name, body) =>
                 void it(
                     name,
-                    () => {
+                    ({ task }) => {
                         if (!session) throw new Error(`${title}: no trial stack`);
-                        return session.run(body);
+                        return session.run({ file: task.file.name, name }, body);
                     },
                     60_000,
                 ),
