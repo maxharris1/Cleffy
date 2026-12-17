@@ -117,8 +117,8 @@ export const GiftPage = () => {
 const GiftView = ({ token }: { token: string | null }) => {
     const { session, loading: sessionLoading } = useSession();
     const [view, setView] = useState<View>(() => (token ? { kind: 'loading' } : { kind: 'dead', state: 'invalid' }));
-    // Creating an account signs the visitor in mid-submit; keep the form mounted so the submit can finish.
-    const [creating, setCreating] = useState(false);
+    // Creating an account signs the visitor in mid-submit; pin the form's key so the submit can finish.
+    const [pinnedKey, setPinnedKey] = useState<string | null>(null);
 
     useEffect(() => {
         if (!token) {
@@ -154,7 +154,7 @@ const GiftView = ({ token }: { token: string | null }) => {
             return <DeadGift state={view.state} />;
         case 'valid': {
             const registered = isRegisteredSession(session);
-            const sessionKey = registered && !creating ? `${session.user.id}:${session.user.email ?? ''}` : 'guest';
+            const sessionKey = pinnedKey ?? (registered ? `${session.user.id}:${session.user.email ?? ''}` : 'guest');
             return (
                 <ValidGift
                     key={sessionKey}
@@ -163,7 +163,7 @@ const GiftView = ({ token }: { token: string | null }) => {
                     userId={registered ? session.user.id : null}
                     userEmail={registered ? session.user.email : undefined}
                     onDead={(state) => setView({ kind: 'dead', state })}
-                    onCreating={setCreating}
+                    onCreating={(creating) => setPinnedKey(creating ? sessionKey : null)}
                 />
             );
         }
@@ -272,6 +272,7 @@ const ValidGift = ({
             }
             const signUp = await signUpWithPassword(email, password, captchaToken, attest16Gate());
             if (signUp.needsEmailConfirmation) {
+                onCreating(false);
                 setStep({ kind: 'check_email', email });
                 return;
             }

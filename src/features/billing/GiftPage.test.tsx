@@ -962,5 +962,39 @@ describe('GiftPage', () => {
             expect(acceptGift).not.toHaveBeenCalled();
             expectNoPriceOrCardField();
         });
+
+        it('offers the start button once the emailed confirmation signs this tab in', async () => {
+            const signIn = reactiveSession();
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
+            signUpWithPassword.mockResolvedValue({ needsEmailConfirmation: true, userId: 'pending' });
+            renderGift();
+
+            await fillAndSubmit('Gift2026pass', 'new.teacher@cleffy.test');
+            expect(await screen.findByRole('heading', { level: 1, name: 'Check your email' })).toBeVisible();
+
+            act(() => signIn(makeSession('new.teacher@cleffy.test', { id: 'confirmed-teacher' })));
+
+            expect(await screen.findByRole('button', { name: 'Start my free Teacher' })).toBeVisible();
+        });
+
+        it('finishes creating an account from the fallback form a signed-in visitor reached', async () => {
+            const signIn = reactiveSession();
+            signIn(makeSession(BOUND_EMAIL, { id: 'old-user' }));
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift
+                .mockResolvedValueOnce({ kind: 'sign_in_required' })
+                .mockResolvedValueOnce({ ...ACCEPTED, email: BOUND_EMAIL });
+            signInWithPassword.mockImplementation(async (email) => {
+                act(() => signIn(makeSession(email, { id: 'new-teacher' })));
+            });
+            renderGift();
+
+            await userEvent.click(await screen.findByRole('button', { name: 'Start my free Teacher' }));
+            await fillAndSubmit('Gift2026pass');
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(toastSuccess).toHaveBeenCalledWith('Teacher is on. Enjoy!');
+            expect(acceptGift).toHaveBeenCalledTimes(2);
+        });
     });
 });
