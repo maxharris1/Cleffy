@@ -53,11 +53,11 @@ export const TryLink = ({
  * A Start free link: on to sign-up with this page's utm_ tags, counted as a
  * first-party signup_click (lib/webEvents).
  */
-export const StartFreeLink = ({ className }: { className: string }) => {
+export const StartFreeLink = ({ className, children = 'Start free' }: { className: string; children?: ReactNode }) => {
     const { search } = useLocation();
     return (
         <Link to={`/register${utmQuery(search)}`} onClick={() => track('signup_click')} className={className}>
-            Start free
+            {children}
         </Link>
     );
 };

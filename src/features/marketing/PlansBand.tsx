@@ -1,11 +1,12 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 import { initialBillingCountry } from '@/features/billing/billingRegion';
 import { priceFor, tierCards } from '@/features/billing/pricing';
 import { useInViewOnce } from '@/features/marketing/useInViewOnce';
 import { features } from '@/lib/features';
+import type { BillingTier } from '@/types/database';
 
-import { currencyForCountry } from '../../../supabase/functions/_shared/billingTerms';
+import { currencyForCountry, formatMoney, type Currency } from '../../../supabase/functions/_shared/billingTerms';
 
 /**
  * The plans, as the pricing dialog and checkout see them: names and taglines
@@ -13,14 +14,42 @@ import { currencyForCountry } from '../../../supabase/functions/_shared/billingT
  * priceFor in the visitor's currency. Nothing here is typed in, so the page
  * cannot name a different price. The cards' feature lists stay in the dialog.
  */
-export const PlansBand = ({ headingLevel = 2 }: { headingLevel?: 1 | 2 }) => {
+const PRICING_LINES: Record<BillingTier, string> = {
+    free: '3 cloud scores',
+    personal: 'For one player',
+    teacher: 'Adds your students',
+    academy: 'Up to 5 teachers',
+};
+
+export const PlansBand = ({
+    headingLevel = 2,
+    variant = 'landing',
+    action,
+}: {
+    headingLevel?: 1 | 2;
+    variant?: 'landing' | 'pricing';
+    action?: (tier: BillingTier, currency: Currency) => ReactNode;
+}) => {
     const Heading = headingLevel === 1 ? 'h1' : 'h2';
     const CardHeading = headingLevel === 1 ? 'h2' : 'h3';
     const { ref, inView } = useInViewOnce<HTMLElement>(0.15);
     const currency = currencyForCountry(initialBillingCountry());
+    const pricing = variant === 'pricing';
     const cards = tierCards(features).flatMap((card) => {
         const price = priceFor(card.tier, 'monthly', currency);
-        return price ? [{ ...card, price }] : [];
+        if (!price) {
+            return [];
+        }
+        return [
+            {
+                ...card,
+                tagline: pricing ? PRICING_LINES[card.tier] : card.tagline,
+                price:
+                    pricing && card.tier === 'free'
+                        ? { ...price, amount: formatMoney(0, currency), caption: 'per month' }
+                        : price,
+            },
+        ];
     });
     return (
         <section
@@ -76,6 +105,7 @@ export const PlansBand = ({ headingLevel = 2 }: { headingLevel?: 1 | 2 }) => {
                             >
                                 {card.tagline}
                             </p>
+                            {action?.(card.tier, currency)}
                         </li>
                     );
                 })}

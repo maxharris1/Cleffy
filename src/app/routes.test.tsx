@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +21,11 @@ vi.mock('@/features/auth/session', () => ({
         Boolean(session && !session.user?.is_anonymous),
     userTypeOf: () => (auth.student ? 'student' : null),
     displayNameOf: () => 'Teacher',
+}));
+
+vi.mock('@/features/billing/useEntitlements', () => ({
+    useEntitlements: () => ({ entitlements: null, loading: true, refresh: async () => {} }),
+    trialEligibilityOf: () => null,
 }));
 
 vi.mock('@/features/library/LibraryShell', () => ({
@@ -127,8 +132,9 @@ describe('AppRoutes /pricing', () => {
     it('offers login and carries campaign tags to registration when signed out', async () => {
         auth.signedOut = true;
         await openPricing();
-        expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
-        expect(screen.getByRole('link', { name: 'Start free' })).toHaveAttribute(
+        const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+        expect(nav.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
+        expect(nav.getByRole('link', { name: 'Start free' })).toHaveAttribute(
             'href',
             '/register?utm_source=newsletter',
         );
