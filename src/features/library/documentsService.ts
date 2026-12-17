@@ -7,6 +7,7 @@ import { prepareUploadFile } from '@/features/import/prepareUpload';
 import { forgetMemoryThumbnails, getThumbnail } from '@/features/library/thumbnailService';
 import { purgeSupersededThumbnails } from '@/features/library/thumbnailRemote';
 import { uploadPdfToStorage, type UploadProgress } from '@/lib/storageUpload';
+import { originalPath } from '@/lib/sharedOriginalPath';
 import { trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { getSupabase } from '@/lib/supabase';
@@ -979,13 +980,10 @@ const cachedRow = (doc: DocumentRow, cached: CachedFile): DocumentRow => ({
 const readFromSamePath = (cached: CachedFile, doc: DocumentRow): boolean =>
     cached.storagePath === undefined || cached.storagePath === doc.storage_path;
 
-/** The shared IMSLP cache: content-addressed, and storage refuses to update or delete it. */
-const IMMUTABLE_PDF_PATH = /^00000000-0000-0000-0000-000000000000\/[a-f0-9]{64}\.pdf$/;
-
 const readsSharedPdf = (doc: DocumentRow): boolean => !!doc.copy_kind && !doc.storage_path.startsWith(`${doc.id}/`);
 
 const readsMutableSharedPdf = (doc: DocumentRow): boolean =>
-    readsSharedPdf(doc) && !IMMUTABLE_PDF_PATH.test(doc.storage_path);
+    readsSharedPdf(doc) && !originalPath.test(doc.storage_path);
 
 /**
  * A copy still on its original's PDF is moved onto its own file before that

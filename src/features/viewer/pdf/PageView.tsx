@@ -4,6 +4,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { bitmapDims, INK_MAX_DPR, type PageLayout } from '@/features/viewer/geometry';
 import type { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { takePrerenderedCanvas } from '@/features/viewer/pdf/standPrerender';
+import { rememberPage, restorePage } from './recentPage';
 import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfImportSummaryIfDev, perfMark } from '@/lib/perf';
 
@@ -21,6 +22,7 @@ export interface PageViewProps {
     registry: CanvasRegistry;
     /** Already-decoded cover image URL shown beneath Page 1 until the first PDF raster finishes. */
     previewSrc?: string;
+    recentKey?: string;
     /** Let the viewport start offscreen work after a visible page settles. */
     onRasterSettled?: () => void;
 }
@@ -33,7 +35,7 @@ export interface PageViewProps {
  * Positioned absolutely by the parent in scaled CSS px.
  */
 export const PageView = memo((props: PageViewProps) => {
-    const { doc, pageIndex, layout, scale, pixelRatio, registry, previewSrc, onRasterSettled } = props;
+    const { doc, pageIndex, layout, scale, pixelRatio, registry, previewSrc, recentKey, onRasterSettled } = props;
     const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -76,6 +78,20 @@ export const PageView = memo((props: PageViewProps) => {
         // canvas starts black so keep it behind the existing paper/preview
         // until the first raster is complete, including asynchronous scans.
         const initialCtx = opaque ? canvas.getContext('2d', { alpha: false }) : canvas.getContext('2d');
+        if (
+            pageIndex === 0 &&
+            recentKey &&
+            initialCtx &&
+            !hasPaintedRef.current &&
+            restorePage(recentKey, dims.pxPerBase, canvas, initialCtx)
+        ) {
+            trialTiming('page-restored');
+            hasPaintedRef.current = true;
+            setPainted(true);
+            onRasterSettled?.();
+            const frame = requestAnimationFrame(() => perfMark('pdf-page1-painted'));
+            return () => cancelAnimationFrame(frame);
+        }
         const pre = takePrerenderedCanvas(doc, pageIndex, dims.pxPerBase);
         if (pre && initialCtx && typeof initialCtx.drawImage === 'function') {
             canvas.width = pre.width;
@@ -157,6 +173,7 @@ export const PageView = memo((props: PageViewProps) => {
                     paintFrame = requestAnimationFrame(() => {
                         perfMark('pdf-page1-painted');
                         perfImportSummaryIfDev();
+                        if (recentKey) rememberPage(recentKey, dims.pxPerBase, canvas);
                     });
                 }
             } catch (err) {
@@ -181,7 +198,7 @@ export const PageView = memo((props: PageViewProps) => {
                 offscreen = null;
             }
         };
-    }, [doc, pageIndex, width, height, scale, pixelRatio, onRasterSettled, opaque]);
+    }, [doc, pageIndex, width, height, scale, pixelRatio, onRasterSettled, opaque, recentKey]);
 
     // Annotation canvases: sized like the raster but at ink resolution, then
     // registered — the ink controller listens on the registry and paints

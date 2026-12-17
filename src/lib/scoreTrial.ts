@@ -1,6 +1,6 @@
 /** Opt in for one page load on remote dev. SPA navigation retains that arm.
  * Export only milestone names and relative times. No identifiers or URLs. */
-const arms = ['control', 'transfer', 'raster', 'join', 'library'] as const;
+const arms = ['control', 'transfer', 'raster', 'join', 'library', 'bytes', 'page'] as const;
 export const selectScoreTrial = (origin: string, search: string) => {
     if (origin !== 'https://dev.cleffy.io') return undefined;
     const values = new URLSearchParams(search).getAll('scoreTrial');

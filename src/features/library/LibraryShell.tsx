@@ -29,6 +29,8 @@ import {
 import { takePendingPlan, type PendingPlan } from '@/features/marketing/pendingPlan';
 import { stageViewerHandoff, startPrefetchedScoreDownload } from '@/features/viewer/viewerHandoff';
 import { features } from '@/lib/features';
+import { recentImport, reuseOrDownload } from '@/features/library/recentImport';
+import { scoreTrial } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { prefersReducedMotion } from '@/lib/motion';
 import { isSupabaseConfigured } from '@/lib/supabase';
@@ -537,8 +539,18 @@ const LibraryFrame = ({
                 };
             }
             const willNavigate = !signal?.aborted && stillOn(startedAt);
+            const url = result.signedUrl;
             const prefetchedDownload =
-                willNavigate && result.signedUrl ? startPrefetchedScoreDownload(result.signedUrl) : undefined;
+                willNavigate && url
+                    ? scoreTrial === 'bytes'
+                        ? startPrefetchedScoreDownload(url, () =>
+                              reuseOrDownload(
+                                  () => recentImport(userId, result.document, beforeSnap?.documents ?? []),
+                                  () => startPrefetchedScoreDownload(url),
+                              ),
+                          )
+                        : startPrefetchedScoreDownload(url)
+                    : undefined;
             rememberNewScore(before, result.document);
             refreshCap([result.document, ...(beforeSnap?.documents ?? [])]);
             // The user cancelled or moved on while this was in flight: the
