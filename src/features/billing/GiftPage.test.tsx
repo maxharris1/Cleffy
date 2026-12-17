@@ -1,15 +1,17 @@
 import type { Session } from '@supabase/supabase-js';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from 'react-router';
-import { useSyncExternalStore } from 'react';
+import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter, useLocation } from 'react-router';
+import { StrictMode, useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Attest16Gate } from '@/features/auth/ageCheck';
+import type * as GoogleSignIn from '@/features/auth/googleSignIn';
 import type { SignOutSyncResult } from '@/features/auth/session';
 import { resetTurnstileLoaderForTests, type TurnstileRenderOptions } from '@/features/auth/turnstile';
 import { GiftPage } from '@/features/billing/GiftPage';
 import type { GiftAcceptResult, GiftCreate, GiftPreview } from '@/features/billing/giftApi';
+import { pendingGiftToken, rememberPendingGift } from '@/features/billing/giftPending';
 
 import { formatGrantExpiryDate } from '../../../supabase/functions/_shared/billingOutbox';
 
@@ -34,6 +36,12 @@ const signUpWithPassword = vi.hoisted(() =>
     >(),
 );
 const billingCalls = vi.hoisted(() => vi.fn<(name: string) => void>());
+const startGoogleSignIn = vi.hoisted(() => vi.fn<(next: string) => Promise<void>>());
+
+vi.mock('@/features/auth/googleSignIn', async (importOriginal) => ({
+    ...(await importOriginal<typeof GoogleSignIn>()),
+    startGoogleSignIn: (next: string) => startGoogleSignIn(next),
+}));
 
 vi.mock('@/features/billing/giftApi', () => ({
     previewGift: (token: string) => previewGift(token),
@@ -86,16 +94,37 @@ const makeSession = (email: string, opts: { id?: string; anonymous?: boolean } =
         },
     }) as Session;
 
-const renderGift = (hash = `#${TOKEN}`) =>
-    render(
-        <MemoryRouter initialEntries={[`/gift${hash}`]}>
-            <Routes>
-                <Route path="/gift" element={<GiftPage />} />
-                <Route path="/login" element={<p>login page</p>} />
-                <Route path="/library" element={<p>library page</p>} />
-            </Routes>
-        </MemoryRouter>,
-    );
+const LoginEcho = () => (
+    <>
+        <p>login page</p>
+        <p data-testid="login-search">{useLocation().search}</p>
+    </>
+);
+
+const GiftLocationEcho = () => {
+    const { hash, search } = useLocation();
+    return <p data-testid="gift-location">{`${search}${hash}`}</p>;
+};
+
+const giftRoutes = (hash: string) => (
+    <MemoryRouter initialEntries={[`/gift${hash}`]}>
+        <Routes>
+            <Route
+                path="/gift"
+                element={
+                    <>
+                        <GiftPage />
+                        <GiftLocationEcho />
+                    </>
+                }
+            />
+            <Route path="/login" element={<LoginEcho />} />
+            <Route path="/library" element={<p>library page</p>} />
+        </Routes>
+    </MemoryRouter>
+);
+
+const renderGift = (hash = `#${TOKEN}`) => render(giftRoutes(hash));
 
 const expectNoPriceOrCardField = () => {
     expect(document.body.textContent).not.toMatch(PRICE);
@@ -183,6 +212,8 @@ afterEach(() => {
     syncBeforeSignOut.mockReset();
     clearCachedEntitlements.mockReset();
     toastSuccess.mockReset();
+    startGoogleSignIn.mockReset();
+    sessionStorage.clear();
 });
 
 describe('GiftPage', () => {
@@ -286,7 +317,7 @@ describe('GiftPage', () => {
             ),
         ).toBeVisible();
         expect(screen.getByText(/Already have an account\?/)).toBeVisible();
-        expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+        expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?next=%2Fgift');
         expectNoPriceOrCardField();
     });
 
@@ -312,7 +343,7 @@ describe('GiftPage', () => {
                 `Your free time starts now and ends ${expectedEnd}. Afterwards you can subscribe or stay on Free, and keep every score either way.`,
             ),
         ).toBeVisible();
-        expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+        expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?next=%2Fgift');
         expectNoPriceOrCardField();
     });
 
@@ -333,12 +364,94 @@ describe('GiftPage', () => {
         expect(divider.compareDocumentPosition(emailField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it('sends the footer Sign in link to /login', async () => {
+    it('stores the pending token and sends footer Sign in to /login?next=%2Fgift', async () => {
         previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
         renderGift();
 
-        await userEvent.click(await screen.findByRole('link', { name: 'Sign in' }));
+        const link = await screen.findByRole('link', { name: 'Sign in' });
+        expect(pendingGiftToken()).toBeNull();
+        await userEvent.click(link);
         expect(await screen.findByText('login page')).toBeVisible();
+        expect(screen.getByTestId('login-search')).toHaveTextContent(/^\?next=%2Fgift$/);
+        expect(pendingGiftToken()).toBe(TOKEN);
+    });
+
+    describe('returning from sign-in', () => {
+        const boundPreview: GiftPreview = { kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL };
+
+        it('resumes after Google sign-in and accepts the pending token once', async () => {
+            previewGift.mockResolvedValue(boundPreview);
+            startGoogleSignIn.mockReturnValue(new Promise<void>(() => undefined));
+            const signedOut = renderGift();
+
+            await userEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }));
+            expect(startGoogleSignIn).toHaveBeenCalledWith('/gift');
+            expect(pendingGiftToken()).toBe(TOKEN);
+            signedOut.unmount();
+
+            useSession.mockReturnValue({
+                session: makeSession(BOUND_EMAIL, { id: 'teacher-42' }),
+                loading: false,
+                lastEvent: null,
+            });
+            acceptGift.mockResolvedValue(ACCEPTED);
+            render(<StrictMode>{giftRoutes('')}</StrictMode>);
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(acceptGift).toHaveBeenCalledTimes(1);
+            expect(acceptGift).toHaveBeenCalledWith(TOKEN);
+            expect(previewGift).toHaveBeenLastCalledWith(TOKEN);
+            expect(toastSuccess).toHaveBeenCalledTimes(1);
+            expect(toastSuccess).toHaveBeenCalledWith('Teacher is on. Enjoy!');
+            expect(clearCachedEntitlements).toHaveBeenCalledWith('teacher-42');
+            expect(pendingGiftToken()).toBeNull();
+        });
+
+        it('lets the visitor retry by hand when the automatic accept fails', async () => {
+            previewGift.mockResolvedValue(boundPreview);
+            useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
+            acceptGift.mockResolvedValue({ kind: 'failed' });
+            rememberPendingGift(TOKEN);
+            renderGift('');
+
+            expect(await screen.findByText('Could not open this invite. Try again in a moment.')).toBeVisible();
+            expect(screen.getByRole('button', { name: 'Start my free Teacher' })).toBeEnabled();
+            expect(acceptGift).toHaveBeenCalledTimes(1);
+            expect(pendingGiftToken()).toBeNull();
+        });
+
+        it('does not auto-accept a signed-in visit with no pending token', async () => {
+            previewGift.mockResolvedValue(boundPreview);
+            useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
+            renderGift();
+
+            expect(await screen.findByRole('button', { name: 'Start my free Teacher' })).toBeEnabled();
+            expect(acceptGift).not.toHaveBeenCalled();
+        });
+
+        it('ignores a pending token for a different invite', async () => {
+            previewGift.mockResolvedValue(boundPreview);
+            useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
+            rememberPendingGift('some-other-invite');
+            renderGift();
+
+            expect(await screen.findByRole('button', { name: 'Start my free Teacher' })).toBeEnabled();
+            expect(acceptGift).not.toHaveBeenCalled();
+        });
+
+        it('returns to /gift as a different account and shows the wrong-account screen without accepting', async () => {
+            previewGift.mockResolvedValue(boundPreview);
+            useSession.mockReturnValue({ session: makeSession('qa-new@cleffy.test'), loading: false, lastEvent: null });
+            rememberPendingGift(TOKEN);
+            renderGift('');
+
+            expect(await screen.findByText('This invite is for q•••@cleffy.test.')).toBeVisible();
+            expect(screen.getByRole('button', { name: 'Sign out and switch account' })).toBeVisible();
+            expect(screen.queryByRole('button', { name: /Start my free/i })).toBeNull();
+            expect(screen.getByTestId('gift-location')).toHaveTextContent(new RegExp(`^#${TOKEN}$`));
+            expect(previewGift).toHaveBeenCalledWith(TOKEN);
+            expect(acceptGift).not.toHaveBeenCalled();
+        });
     });
 
     it('treats an anonymous session as signed out', async () => {
