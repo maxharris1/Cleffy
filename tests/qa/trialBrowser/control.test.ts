@@ -640,6 +640,19 @@ describeTrialSuite(
     },
 );
 
+const ORDERED_CASES = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'];
+const orderedRuns: string[] = [];
+
+describeTrialSuite(
+    'describeTrialSuite case order',
+    (trial) => {
+        for (const name of ORDERED_CASES) {
+            trial.case(name, async () => void orderedRuns.push(name));
+        }
+    },
+    { env: { CLEFFY_E2E_BASE: BASE, CLEFFY_LOCAL_SUPABASE_URL: API }, launch: fakeBrowser().launch },
+);
+
 describe('describeTrialSuite without CLEFFY_E2E_BASE', () => {
     it('registers its suite as skipped and never launches a browser', async () => {
         const unset = fakeBrowser();
@@ -675,6 +688,7 @@ describe('describeTrialSuite without CLEFFY_E2E_BASE', () => {
 });
 
 afterAll(() => {
+    expect(orderedRuns).toEqual(ORDERED_CASES);
     expect(ranCases).toEqual([`wired page#1 ${BASE}`]);
     expect(wired.launches()).toBe(1);
     expect(wired.log.at(-1)).toBe('browser.close');

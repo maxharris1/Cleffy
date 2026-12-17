@@ -331,7 +331,7 @@ export type TrialRegistrar = {
 };
 
 const VITEST_REGISTRAR: TrialRegistrar = {
-    suite: (title, skip, body) => describe.skipIf(skip)(title, body),
+    suite: (title, skip, body) => describe.skipIf(skip)(title, { shuffle: false }, body),
     test: (name, fn, timeout) => void it(name, ({ task }) => fn(task.file.name), timeout),
     afterAll: (fn) => afterAll(fn),
 };
