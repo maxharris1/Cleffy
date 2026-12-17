@@ -1,7 +1,9 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 
 import {
+    getReadySearch,
+    getReadyViewer,
     loadAccountPage,
     loadAssignmentsPage,
     loadDemoPage,
@@ -27,7 +29,13 @@ import { BrandLoading } from '@/ui/BrandShell';
 import { LoadingText } from '@/ui/Loading';
 
 // Lazy: keeps pdf.js (large, browser-only) out of the app-shell bundle.
-const ViewerPage = lazy(() => loadViewerPage().then((m) => ({ default: m.ViewerPage })));
+const LazyViewer = lazy(() => loadViewerPage().then((m) => ({ default: m.ViewerPage })));
+// Even an already-downloaded import() suspends on first render. Pick once
+// per mount so a later preload cannot remount an open score.
+const ViewerPage = () => {
+    const [Viewer] = useState(() => getReadyViewer() ?? LazyViewer);
+    return <Viewer />;
+};
 
 // Lazy: a signed-in teacher lands on /library and never sees the storefront
 // or the sign-in forms again — the hero demo and product showcase alone are
@@ -44,7 +52,11 @@ const UpdatePasswordPage = lazy(() =>
     import('@/features/auth/UpdatePasswordPage').then((m) => ({ default: m.UpdatePasswordPage })),
 );
 // Lazy: IMSLP search is its own surface with its own API module.
-const SearchPage = lazy(() => loadSearchPage().then((m) => ({ default: m.SearchPage })));
+const LazySearch = lazy(() => loadSearchPage().then((m) => ({ default: m.SearchPage })));
+const SearchPage = () => {
+    const [Search] = useState(() => getReadySearch() ?? LazySearch);
+    return <Search />;
+};
 // Lazy: the invite landing is reached once per share link, by a guest.
 const JoinPage = lazy(() => import('@/features/share/JoinPage').then((m) => ({ default: m.JoinPage })));
 const ShareLinkPage = lazy(() => loadShareLinkPage().then((m) => ({ default: m.ShareLinkPage })));

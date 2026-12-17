@@ -7,8 +7,8 @@ import { CoverImage } from '@/features/library/CoverImage';
 import { composerOf, displayTitleOf } from '@/features/library/libraryView';
 import { formatUpdated } from '@/features/library/libraryFormat';
 import { RowMenu, SharedScoreMenu } from '@/features/library/RowMenu';
-import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/library/scoreRow';
-import { useNearViewport, useScoreThumbnail } from '@/features/library/useScoreThumbnail';
+import { sameDocRow, type ScoreActions } from '@/features/library/scoreRow';
+import { useScoreThumbnail } from '@/features/library/useScoreThumbnail';
 import { copiesInMenuOrder, type ScoreCopy } from '@/features/roster/copyIndex';
 import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
 import * as documentsService from '@/features/library/documentsService';
@@ -38,8 +38,6 @@ const REVEAL =
 
 interface ScoreCardProps {
     doc: DocumentRow;
-    /** Position in the list when the card mounted — only the entrance stagger reads it. */
-    index: number;
     stripComposer: boolean;
     isFavorite: boolean;
     isOwner: boolean;
@@ -101,6 +99,31 @@ const TileCopies = ({ doc, copies }: { doc: DocumentRow; copies: ScoreCopy[] }) 
     );
 };
 
+// Thumbnail updates do not need to rerender the title, favorite or menu.
+const ScoreCover = ({ doc, title, composer }: { doc: DocumentRow; title: string; composer: string | null }) => {
+    const ref = useRef<HTMLDivElement | null>(null);
+    const url = useScoreThumbnail(doc.id, doc.content_rev ?? 0, doc.thumb_rev ?? null, ref);
+    return (
+        <div
+            ref={ref}
+            aria-hidden="true"
+            className="library-card-cover relative aspect-[1275/1650] overflow-hidden rounded-[4px] bg-white shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_16px_30px_-20px_rgba(28,25,23,0.5)]"
+        >
+            {url ? (
+                <CoverImage
+                    src={url}
+                    cacheKey={`${doc.id}:${doc.content_rev ?? 0}:${doc.thumb_rev ?? ''}`}
+                    placeholder={<TypesetCover title={title} composer={composer} />}
+                    className="absolute inset-0 h-full w-full object-cover object-top"
+                />
+            ) : url === null ? (
+                /* Keep the plate below the favorite button. */
+                <TypesetCover title={title} composer={composer} />
+            ) : null}
+        </div>
+    );
+};
+
 /**
  * One score on the shelf: its engraved first page as the cover, with title,
  * composer and meta beneath.
@@ -116,10 +139,7 @@ const TileCopies = ({ doc, copies }: { doc: DocumentRow; copies: ScoreCopy[] }) 
  * filter them; the visible title (line-clamp-2) is the card's name.
  */
 export const ScoreCard = memo(
-    ({ doc, index, stripComposer, isFavorite, isOwner, actions, copy, copies }: ScoreCardProps) => {
-        const rootRef = useRef<HTMLDivElement | null>(null);
-        const near = useNearViewport(rootRef);
-        const url = useScoreThumbnail(doc.id, doc.content_rev ?? 0, { thumbRev: doc.thumb_rev ?? null, enabled: near });
+    ({ doc, stripComposer, isFavorite, isOwner, actions, copy, copies }: ScoreCardProps) => {
         // Suppressed under a composer group header, which already says it — five
         // cards in a row repeating "Bach, Johann Sebastian" is noise, not context.
         const composer = stripComposer ? null : composerOf(doc.title);
@@ -127,42 +147,15 @@ export const ScoreCard = memo(
         // "(Chopin)" — printing both turns every card into an echo.
         const title = stripComposer || composer ? displayTitleOf(doc.title) : doc.title;
         const pages = doc.page_count ? `${doc.page_count} ${doc.page_count === 1 ? 'page' : 'pages'} · ` : '';
-        const entranceDelay = useEntranceDelay(index);
 
         return (
-            <div
-                ref={rootRef}
-                className={`library-card group relative has-[[aria-expanded=true]]:z-20${
-                    entranceDelay === null ? ' library-card-settled' : ''
-                }`}
-                style={entranceDelay === null ? undefined : { animationDelay: `${entranceDelay}ms` }}
-            >
+            <div className="library-card library-card-settled group relative has-[[aria-expanded=true]]:z-20">
                 {/*
                   The clipped cover and the star are siblings on purpose: the
                   cover's `overflow-hidden` would clip the star's touch ring.
                 */}
                 <div className="relative">
-                    <div
-                        aria-hidden="true"
-                        className="library-card-cover relative aspect-[1275/1650] overflow-hidden rounded-[4px] bg-white shadow-[0_0_0_1px_rgba(28,25,23,0.1),0_16px_30px_-20px_rgba(28,25,23,0.5)]"
-                    >
-                        {url ? (
-                            <CoverImage
-                                src={url}
-                                cacheKey={`${doc.id}:${doc.content_rev ?? 0}:${doc.thumb_rev ?? ''}`}
-                                placeholder={<TypesetCover title={title} composer={composer} />}
-                                className="absolute inset-0 h-full w-full object-cover object-top"
-                            />
-                        ) : near ? (
-                            /* Default pt-10 clears the favourite star pinned to the
-                               cover's top-right corner — on a favourited score it is
-                               always lit, and a centred title ran under it. Drawn
-                               only once the card comes near the screen: a page of a
-                               hundred cards would otherwise build a hundred engraved
-                               plates nobody has scrolled to. */
-                            <TypesetCover title={title} composer={composer} />
-                        ) : null}
-                    </div>
+                    <ScoreCover doc={doc} title={title} composer={composer} />
 
                     <div className={`absolute right-2 top-2 z-10 ${isFavorite ? '' : REVEAL}`}>
                         <button

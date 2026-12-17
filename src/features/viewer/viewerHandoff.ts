@@ -1,5 +1,6 @@
 import type { ScoreUrlPrefetch } from '@/features/library/documentsService';
 import { ProgressiveDownload } from '@/features/viewer/pdf/progressiveDownload';
+import { onAccountChange } from '@/lib/accountMemory';
 import type { DocumentRow, MemberRole } from '@/types/database';
 
 export type PrefetchedScoreDownload = Promise<ProgressiveDownload | ArrayBuffer>;
@@ -152,3 +153,5 @@ export const stagedViewerHandoffCount = (): number => handoffs.size;
 export const resetViewerHandoff = (): void => {
     clearViewerHandoffsExcept(null);
 };
+
+onAccountChange(resetViewerHandoff);

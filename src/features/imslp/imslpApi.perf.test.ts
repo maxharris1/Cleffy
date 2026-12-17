@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearAccountMemory } from '@/lib/accountMemory';
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
@@ -17,6 +18,9 @@ vi.mock('@/lib/supabase', () => ({
 
 import {
     canPrefetchImslpWork,
+    cachedSearch,
+    cachedWork,
+    searchImslp,
     clearImslpWorkCache,
     fetchImslpWork,
     importImslpPdfToStorage,
@@ -66,6 +70,7 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
         clearImslpWorkCache();
         vi.useRealTimers();
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
     });
 
     it('workCacheKey uses MediaWiki canonical normalization without collapsing post-initial case', () => {
@@ -217,6 +222,94 @@ describe('imslpApi work cache, prefetch, and import handoff', () => {
         expect(invokeMock).toHaveBeenNthCalledWith(2, 'imslp-work', {
             body: { title: POPULAR_TITLE },
         });
+    });
+
+    it('does not publish late work or evict the next account’s request for the same title', async () => {
+        const releases: Array<() => void> = [];
+        invokeMock.mockImplementation(
+            () => new Promise((resolve) => releases.push(() => resolve({ data: WORK_RESPONSE, error: null }))),
+        );
+        const previous = fetchImslpWork('same');
+        clearAccountMemory();
+        const fresh = fetchImslpWork('same');
+        releases[0]!();
+        await expect(previous).rejects.toMatchObject({ name: 'AbortError' });
+        expect(cachedWork('same')).toBeNull();
+        const duplicate = fetchImslpWork('same');
+        releases[1]!();
+        await Promise.all([fresh, duplicate]);
+        expect(invokeMock).toHaveBeenCalledTimes(2);
+        expect(cachedWork('same')).toEqual(WORK_RESPONSE);
+        clearAccountMemory();
+        expect(cachedWork('same')).toBeNull();
+    });
+
+    it('stops a superseded search before sending it after an asynchronous session read', async () => {
+        const request = vi.fn();
+        vi.stubGlobal('fetch', request);
+        const controller = new AbortController();
+        const pending = searchImslp('old', { signal: controller.signal });
+        controller.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(request).not.toHaveBeenCalled();
+        expect(cachedSearch('old', {})).toBeNull();
+    });
+
+    it('skips speculative requests on data saver and forgets a stale prefetch', async () => {
+        vi.stubGlobal('navigator', { connection: { saveData: true } });
+        prefetchImslpWork(POPULAR_TITLE);
+        expect(invokeMock).not.toHaveBeenCalled();
+        vi.stubGlobal('navigator', {});
+        invokeMock.mockResolvedValue({ data: WORK_RESPONSE, error: null });
+        prefetchImslpWork(POPULAR_TITLE);
+        const click = fetchImslpWork(POPULAR_TITLE);
+        clearAccountMemory();
+        await expect(click).rejects.toMatchObject({ name: 'AbortError' });
+        expect(invokeMock).toHaveBeenCalledTimes(1);
+        expect(cachedWork(POPULAR_TITLE)).toBeNull();
+    });
+
+    it('only routes the configured project, and synchronous hits respect filters and expiry', async () => {
+        vi.useFakeTimers();
+        vi.stubEnv('VITE_SUPABASE_PROD_URL', 'https://proj.supabase.co');
+        vi.stubEnv('VITE_IMSLP_PROD_REGION', 'us-west-2');
+        invokeMock.mockResolvedValue({ data: WORK_RESPONSE, error: null });
+        await fetchImslpWork('regional');
+        expect(invokeMock.mock.calls[0]?.[0]).toBe('imslp-work?forceFunctionRegion=us-west-2');
+        expect(cachedWork('regional')).toEqual(WORK_RESPONSE);
+        const search = vi.fn(async (_url: string) => Response.json({ results: [] }));
+        vi.stubGlobal('fetch', search);
+        const response = await searchImslp('regional');
+        expect(search.mock.calls[0]?.[0]).toContain('imslp-search?forceFunctionRegion=us-west-2');
+        expect(cachedSearch('regional', {})).toBe(response);
+        expect(cachedSearch('regional', { filters: { instruments: ['piano'] } })).toBeNull();
+        vi.stubEnv('VITE_SUPABASE_PROD_URL', 'https://other.supabase.co');
+        await fetchImslpWork('development');
+        expect(invokeMock.mock.calls[1]?.[0]).toBe('imslp-work');
+        vi.stubEnv('VITE_SUPABASE_PROD_URL', 'https://proj.supabase.co');
+        vi.stubEnv('VITE_IMSLP_PROD_REGION', 'auto');
+        await fetchImslpWork('automatic');
+        expect(invokeMock.mock.calls[2]?.[0]).toBe('imslp-work');
+        vi.advanceTimersByTime(300_000);
+        expect(cachedSearch('regional', {})).toBeNull();
+        expect(cachedWork('regional')).toBeNull();
+    });
+
+    it('isolates dev placement from production, local overrides and ambiguous URLs', async () => {
+        vi.stubEnv('VITE_SUPABASE_PROD_URL', 'https://prod.supabase.co');
+        vi.stubEnv('VITE_IMSLP_PROD_REGION', 'us-west-2');
+        vi.stubEnv('VITE_SUPABASE_DEV_URL', 'https://proj.supabase.co');
+        vi.stubEnv('VITE_IMSLP_DEV_REGION', 'us-east-1');
+        invokeMock.mockResolvedValue({ data: WORK_RESPONSE, error: null });
+        await fetchImslpWork('dev');
+        expect(invokeMock.mock.calls[0]?.[0]).toBe('imslp-work?forceFunctionRegion=us-east-1');
+        vi.stubEnv('VITE_SUPABASE_DEV_URL', 'https://other.supabase.co');
+        await fetchImslpWork('local');
+        expect(invokeMock.mock.calls[1]?.[0]).toBe('imslp-work');
+        vi.stubEnv('VITE_SUPABASE_DEV_URL', 'https://proj.supabase.co');
+        vi.stubEnv('VITE_SUPABASE_PROD_URL', 'https://proj.supabase.co');
+        await fetchImslpWork('ambiguous');
+        expect(invokeMock.mock.calls[2]?.[0]).toBe('imslp-work');
     });
 
     it('passes through document and signedUrl from imslp-download on 200 OK', async () => {

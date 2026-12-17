@@ -4,7 +4,7 @@ import {
     type ImslpDownloadStage,
 } from '@/features/imslp/imslpApi';
 import { prepareUploadFile } from '@/features/import/prepareUpload';
-import { getThumbnail } from '@/features/library/thumbnailService';
+import { forgetMemoryThumbnails, getThumbnail } from '@/features/library/thumbnailService';
 import { purgeSupersededThumbnails } from '@/features/library/thumbnailRemote';
 import { uploadPdfToStorage, type UploadProgress } from '@/lib/storageUpload';
 import { perfMark } from '@/lib/perf';
@@ -757,6 +757,7 @@ export const purgeLocalDocument = async (
 ): Promise<void> => {
     // A first open's download still finishing would put the PDF back.
     cancelBackgroundPdfCache(docId);
+    forgetMemoryThumbnails(docId);
     // The score is closed for good here, so nothing may draw or retry its
     // held ink: closed for the notice's Export or Discard, or gone with it.
     if (heldInk === 'discard') {

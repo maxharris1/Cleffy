@@ -59,7 +59,6 @@ const row = (isOwner: boolean) =>
         null,
         createElement(ScoreRow, {
             doc,
-            index: 0,
             stripComposer: false,
             assignedTags: [],
             isFavorite: false,

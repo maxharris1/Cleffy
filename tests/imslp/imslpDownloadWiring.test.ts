@@ -45,7 +45,7 @@ describe('IMSLP entry point security wiring', () => {
         expect(order).toEqual([...order].sort((a, b) => a - b));
         expect(source).toContain('const fields = downloadFields(telemetry);');
         expect(source).toContain('tryDownloadPdf(canonicalFilename, (phase, run) =>');
-        expect(source).toContain("timing.time('imslp_credits', () =>");
+        expect(source).toMatch(/timing\s*\.time\('imslp_credits', \(\) =>/);
         expect(source).toContain("Deno.serve(withServerTiming('imslp-download', handle));");
     });
 
@@ -57,6 +57,6 @@ describe('IMSLP entry point security wiring', () => {
             "userClient.storage\n                    .from('scores')\n                    .createSignedUrl(",
         );
         expect(source).not.toMatch(/admin\.storage\s*\.\s*from\([^)]*\)\s*\.\s*createSignedUrl/);
-        expect(source).toContain('() => downloadQueued(30)');
+        expect(source).toContain('() => downloadQueued(1)');
     });
 });

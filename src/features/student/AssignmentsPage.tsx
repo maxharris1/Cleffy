@@ -1,3 +1,4 @@
+import { loadViewerPage } from '@/app/routePreload';
 import type { Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -201,7 +202,7 @@ const AssignmentsView = ({ session }: { session: Session }) => {
         if (!hasScores) {
             return;
         }
-        prefetchWhenIdle('viewer', () => import('@/features/viewer/ViewerPage'));
+        prefetchWhenIdle('viewer', loadViewerPage);
     }, [hasScores]);
 
     const handleSignOut = async () => {

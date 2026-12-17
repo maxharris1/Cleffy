@@ -8,7 +8,7 @@ import {
 } from './imslpLicense.ts';
 import type { RequestTiming } from './serverTiming.ts';
 
-interface LicenseRow {
+export interface LicenseRow {
     filename: string;
     license_label: string | null;
     restriction: string | null;
@@ -37,6 +37,7 @@ export const resolveLicenses = async (
     workTitle: string,
     pdfTitles: string[],
     options: { cacheOnly?: boolean } = {},
+    snapshot?: LicenseRow[],
 ): Promise<{ licenses: Map<string, FileLicense>; source: 'cache' | 'live' | 'unavailable' }> => {
     const licenses = new Map<string, FileLicense>();
     if (pdfTitles.length === 0) {
@@ -46,12 +47,14 @@ export const resolveLicenses = async (
     const admin = io.admin;
     if (admin) {
         try {
-            const { data } = await io.timing.time('lic_db', async () =>
-                admin
-                    .from('imslp_file_licenses')
-                    .select('filename, license_label, restriction, eu_hosted, fetched_at')
-                    .in('filename', pdfTitles),
-            );
+            const { data } = snapshot
+                ? { data: snapshot }
+                : await io.timing.time('lic_db', async () =>
+                      admin
+                          .from('imslp_file_licenses')
+                          .select('filename, license_label, restriction, eu_hosted, fetched_at')
+                          .in('filename', pdfTitles),
+                  );
             const rows = (data ?? []) as LicenseRow[];
             const fresh = rows.filter((r) => Date.now() - new Date(r.fetched_at).getTime() < LICENSE_TTL_MS);
             // Seeded before the coverage check so a known restriction is never
@@ -64,7 +67,7 @@ export const resolveLicenses = async (
                     euHosted: row.eu_hosted,
                 });
             }
-            if (fresh.length === pdfTitles.length) {
+            if (pdfTitles.every((title) => licenses.has(title))) {
                 return { licenses, source: 'cache' };
             }
         } catch {

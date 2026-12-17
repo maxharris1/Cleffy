@@ -104,6 +104,8 @@ vi.mock('@/features/library/tagsService', () => ({
 // a time (ROWS_PER_TASK), and make the hundred-row tests crawl.
 vi.mock('@/features/library/thumbnailService', () => ({
     getThumbnail: vi.fn(() => Promise.resolve(null)),
+    readyCoverUrl: () => undefined,
+    primeLibraryCovers: vi.fn(),
 }));
 vi.mock('@/features/share/shareService', async (importActual) => ({
     ...(await importActual<typeof shareServiceModule>()),

@@ -88,6 +88,9 @@ Deno.test('imslp-work serves warm cache hits before rate-limit check (25+ hits f
         globalThis.fetch = (input: string | URL | Request) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
             if (url.hostname === 'supabase.test') {
+                if (url.pathname.endsWith('/rpc/imslp_work_snapshot')) {
+                    return Promise.resolve(Response.json({ ...CACHED_ROW, licenses: [LICENSE_ROW] }));
+                }
                 if (url.pathname.includes('/rest/v1/rpc/')) {
                     rlRpcCalls += 1;
                     return Promise.resolve(
@@ -158,6 +161,9 @@ Deno.test(
             globalThis.fetch = (input: string | URL | Request) => {
                 const url = new URL(input instanceof Request ? input.url : String(input));
                 if (url.hostname === 'supabase.test') {
+                    if (url.pathname.endsWith('/rpc/imslp_work_snapshot')) {
+                        return Promise.resolve(Response.json(null));
+                    }
                     if (url.pathname.includes('/rest/v1/rpc/')) {
                         rlRpcCalls += 1;
                     }

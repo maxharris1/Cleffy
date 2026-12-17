@@ -518,7 +518,7 @@ input[type='search'].library-search-input::-webkit-search-cancel-button {
 }
 
 /*
- * Library: rows enter once per session (useEntranceDelay), short and close.
+ * Shared row entrance for the roster and empty library.
  * The page shell itself does not animate — it is the frame every visit
  * returns to, and a frame that fades in on each navigation reads as loading.
  */
@@ -657,8 +657,8 @@ input[type='search'].library-search-input::-webkit-search-cancel-button {
     animation: library-row-in var(--duration-enter) var(--ease-out) backwards;
 }
 
-/* Rows that mounted below the first screens, or arrived with a "load more"
-   page: shown at once (see useEntranceDelay). */
+/* Library titles and search results should be readable on their first frame.
+   The Popular shelf and the roster can still opt into the entrance. */
 .library-card.library-card-settled,
 .library-list-item.library-card-settled {
     animation: none;
@@ -794,6 +794,11 @@ input[type='search'].library-search-input::-webkit-search-cancel-button {
 
 .imslp-panel-view {
     animation: imslp-view-in 0.28s var(--ease-out) backwards;
+}
+
+/* Results and edition controls should be legible on the first frame. */
+.imslp-panel-view.imslp-immediate {
+    animation: none;
 }
 
 @keyframes imslp-view-in {

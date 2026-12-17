@@ -78,6 +78,9 @@ export const ImslpScoreCard = ({
                     cancelPrefetch();
                     onClick();
                 }}
+                onFocus={schedulePrefetch}
+                onBlur={cancelPrefetch}
+                onPointerDown={onPrefetch}
                 onPointerEnter={schedulePrefetch}
                 onPointerLeave={cancelPrefetch}
                 disabled={disabled}
