@@ -78,6 +78,9 @@ const cacheEntitlements = async (userId: string, entitlements: Entitlements): Pr
 
 let requestCount = 0;
 const newestAnswers = new Map<string, { request: number; entitlements: Entitlements }>();
+const fallbackEntitlements = new WeakSet<Entitlements>();
+
+export const isFallbackEntitlements = (entitlements: Entitlements): boolean => fallbackEntitlements.has(entitlements);
 
 /**
  * Fetch from the server and refresh the cache. Falls back to the last known
@@ -102,7 +105,9 @@ export const loadEntitlements = async (userId: string): Promise<Entitlements> =>
         return entitlements;
     } catch {
         const cached = await readCachedEntitlements(userId);
-        return cached ?? freeEntitlements(userId);
+        const fallback = cached ? { ...cached } : freeEntitlements(userId);
+        fallbackEntitlements.add(fallback);
+        return fallback;
     }
 };
 

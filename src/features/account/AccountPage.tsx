@@ -563,9 +563,9 @@ export const AccountPage = () => {
                                     <p className="mt-1.5 text-[15px] text-ink-muted">
                                         Renews {formatPlanDate(period.endsAt)}
                                     </p>
-                                ) : period?.kind === 'ends' ? (
+                                ) : period?.kind === 'ends' || (period?.kind === 'trial' && period.cancelling) ? (
                                     <p className="mt-1.5 text-[15px] text-due">
-                                        {period.viaAcademy
+                                        {period.kind === 'ends' && period.viaAcademy
                                             ? `Your academy’s plan ends ${formatPlanDate(period.endsAt)} — ask its owner if you need it longer.`
                                             : `Ends ${formatPlanDate(period.endsAt)} — your plan won’t renew. Resume it any time before then.`}
                                     </p>

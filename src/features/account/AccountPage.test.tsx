@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountPage } from '@/features/account/AccountPage';
 import type * as OfflineStorageModule from '@/features/account/offlineStorage';
 import type * as InstallSurfaceModule from '@/features/install/installSurface';
-import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
+import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
 import type { EntitlementLimits, Entitlements } from '@/types/database';
 
 const updateDisplayName = vi.fn();
@@ -32,11 +33,16 @@ const resolveInstallSurface = vi.fn((_canPromptInstall = false): InstallSurfaceM
 const flags = vi.hoisted(() => ({ playalong: false, fingering: false, printHandwriting: false }));
 vi.mock('@/lib/features', () => ({ features: flags }));
 
+vi.mock('@/lib/supabase', () => ({
+    isSupabaseConfigured: () => true,
+}));
+
 // The real session module reaches for a Supabase client at import time of its
 // callers; only the pieces this page uses are stubbed, with displayNameOf and
 // storedDisplayNameOf kept faithful so the avatar/initials assertions are real.
 vi.mock('@/features/auth/session', () => ({
     useSession: () => useSession(),
+    isRegisteredSession: (session: unknown) => Boolean(session),
     displayNameOf: (session: { user?: { email?: string; user_metadata?: Record<string, unknown> } } | null) => {
         const name = session?.user?.user_metadata?.['display_name'];
         return typeof name === 'string' ? name : (session?.user?.email ?? 'Guest');
@@ -53,12 +59,18 @@ vi.mock('@/features/auth/session', () => ({
         session?.user?.app_metadata?.['user_type'] === 'student' ? 'student' : null,
 }));
 
-vi.mock('@/features/billing/entitlementsService', () => ({
-    loadUsage: (...args: unknown[]) => loadUsage(...args),
-    clearCachedEntitlements: (...args: unknown[]) => clearCachedEntitlements(...args),
-    loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
-    readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
-}));
+vi.mock('@/features/billing/entitlementsService', async () => {
+    const actual = await vi.importActual<typeof EntitlementsServiceModule>('@/features/billing/entitlementsService');
+    return {
+        downgradeExpired: actual.downgradeExpired,
+        isFallbackEntitlements: actual.isFallbackEntitlements,
+        isUnlimited: actual.isUnlimited,
+        loadUsage: (...args: unknown[]) => loadUsage(...args),
+        clearCachedEntitlements: (...args: unknown[]) => clearCachedEntitlements(...args),
+        loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
+        readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
+    };
+});
 
 vi.mock('@/features/billing/billingApi', () => ({
     NoBillingAccountError: class NoBillingAccountError extends Error {},
@@ -498,6 +510,144 @@ describe('AccountPage', () => {
             await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
             expect(createPortalSession).toHaveBeenCalledTimes(1);
             expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+        });
+
+        it('preserves the cancellation end date and nonrenewal notice for a cancelling trial', async () => {
+            const user = userEvent.setup();
+            createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
+            loadEntitlements.mockResolvedValue(
+                paid({ tier: 'teacher', status: 'trialing', trial_end: endsAt, cancel_at_period_end: true }),
+            );
+            await renderSettled();
+
+            expect(await screen.findByText(/^Ends .* your plan won’t renew/)).toBeInTheDocument();
+            expect(screen.queryByText(/^Renews/)).not.toBeInTheDocument();
+
+            await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
+            expect(createPortalSession).toHaveBeenCalledTimes(1);
+            expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+        });
+
+        it('does not show a cancellation notice for an active non-cancelling trial', async () => {
+            loadEntitlements.mockResolvedValue(
+                paid({ tier: 'teacher', status: 'trialing', trial_end: endsAt, cancel_at_period_end: false }),
+            );
+            await renderSettled();
+
+            expect(screen.queryByText(/^Ends .* your plan won’t renew/)).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Resume subscription' })).not.toBeInTheDocument();
+        });
+
+        it('updates the LibraryShell account-menu badge when AccountPage confirms a trial converted to active', async () => {
+            const user = userEvent.setup();
+            const trialEnd = '2026-10-01T12:00:00Z';
+            const nextRenewal = '2026-11-01T12:00:00Z';
+            const unlimitedLimits: EntitlementLimits = {
+                cloud_scores: -1,
+                omr_runs: -1,
+                vision_reads: -1,
+                smart_imports: -1,
+                pdf_exports: -1,
+                students: -1,
+            };
+            const trialingTeacher = paid({
+                tier: 'teacher',
+                status: 'trialing',
+                trial_end: trialEnd,
+                current_period_end: trialEnd,
+                cancel_at_period_end: false,
+                limits: unlimitedLimits,
+            });
+            const activeTeacher = paid({
+                tier: 'teacher',
+                status: 'active',
+                trial_end: null,
+                current_period_end: nextRenewal,
+                cancel_at_period_end: false,
+                limits: unlimitedLimits,
+            });
+
+            const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-25T12:00:00Z'));
+            loadEntitlements.mockResolvedValueOnce(trialingTeacher).mockResolvedValueOnce(activeTeacher);
+
+            try {
+                render(
+                    <MemoryRouter initialEntries={['/students']}>
+                        <Routes>
+                            <Route element={<LibraryShell />}>
+                                <Route path="/students" element={<div>students page</div>} />
+                                <Route path="/account" element={<AccountPage />} />
+                            </Route>
+                        </Routes>
+                    </MemoryRouter>,
+                );
+
+                expect(await screen.findByText('students page')).toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: /Account menu/ }));
+                const initialBadge = await screen.findByText('Teacher · trial');
+                expect(initialBadge).toHaveClass('bg-rose-100!', 'text-rose-800!');
+
+                nowSpy.mockReturnValue(Date.parse('2026-10-02T12:00:00Z'));
+                await user.click(screen.getByRole('menuitem', { name: 'Account' }));
+
+                expect(
+                    await screen.findByText(`Renews ${new Date(nextRenewal).toLocaleDateString()}`),
+                ).toBeInTheDocument();
+
+                await user.click(screen.getByRole('button', { name: /Account menu/ }));
+                const menu = await screen.findByRole('menu', { name: 'Account' });
+                expect(within(menu).queryByText('Teacher · trial')).not.toBeInTheDocument();
+                const updatedBadge = within(menu).getByText('Teacher');
+                expect(updatedBadge).toHaveClass('bg-accent-soft', 'text-accent');
+                expect(updatedBadge).not.toHaveClass('bg-rose-100!');
+            } finally {
+                nowSpy.mockRestore();
+            }
+        });
+
+        it('keeps the trial badge in LibraryShell when AccountPage confirms the subscription is still trialing', async () => {
+            const user = userEvent.setup();
+            const trialEnd = '2026-10-15T12:00:00Z';
+            const trialingTeacher = paid({
+                tier: 'teacher',
+                status: 'trialing',
+                trial_end: trialEnd,
+                current_period_end: trialEnd,
+                cancel_at_period_end: false,
+                limits: {
+                    cloud_scores: -1,
+                    omr_runs: -1,
+                    vision_reads: -1,
+                    smart_imports: -1,
+                    pdf_exports: -1,
+                    students: -1,
+                },
+            });
+            loadEntitlements.mockResolvedValue(trialingTeacher);
+
+            render(
+                <MemoryRouter initialEntries={['/students']}>
+                    <Routes>
+                        <Route element={<LibraryShell />}>
+                            <Route path="/students" element={<div>students page</div>} />
+                            <Route path="/account" element={<AccountPage />} />
+                        </Route>
+                    </Routes>
+                </MemoryRouter>,
+            );
+
+            expect(await screen.findByText('students page')).toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: /Account menu/ }));
+            expect(await screen.findByText('Teacher · trial')).toBeInTheDocument();
+
+            await user.click(screen.getByRole('menuitem', { name: 'Account' }));
+            expect(await screen.findByRole('heading', { name: 'Account' })).toBeInTheDocument();
+
+            await user.click(screen.getByRole('button', { name: /Account menu/ }));
+            const menu = await screen.findByRole('menu', { name: 'Account' });
+            const badge = within(menu).getByText('Teacher · trial');
+            expect(badge).toHaveClass('bg-rose-100!', 'text-rose-800!');
         });
 
         it("tells a seated teacher their academy's plan is ending, with nothing of theirs to resume", async () => {

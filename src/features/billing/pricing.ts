@@ -6,6 +6,7 @@ import {
     formatMoney,
     formatTrialDate,
     PLAN_PRICES,
+    purchaseTermsFor,
     TAX_INCLUSIVE,
     TRIAL_DAYS,
     trialEndsOnFor,
@@ -320,3 +321,45 @@ export const TIER_LABELS: Record<BillingTier, string> = {
 };
 
 export const PLAN_LABELS: Record<EffectiveTier, string> = { ...TIER_LABELS, student: 'Student' };
+
+const teacherSlotFor = (interval: BillingInterval): PlanSlot =>
+    interval === 'monthly' ? 'teacherMonthly' : 'teacherAnnual';
+
+export const billingIntervalForPriceId = (priceId: string | null | undefined): BillingInterval | null => {
+    if (!priceId) {
+        return null;
+    }
+    const prices = stripePrices();
+    if (priceId === prices.teacherMonthly) {
+        return 'monthly';
+    }
+    if (priceId === prices.teacherAnnual) {
+        return 'annual';
+    }
+    const vars = priceVars();
+    const matches = (entry: PriceVars) =>
+        nonEmpty(entry.explicit) === priceId || nonEmpty(entry.live) === priceId || nonEmpty(entry.test) === priceId;
+    if (matches(vars.TEACHER_MONTHLY)) {
+        return 'monthly';
+    }
+    if (matches(vars.TEACHER_ANNUAL)) {
+        return 'annual';
+    }
+    return null;
+};
+
+export const formatTrialCharge = (
+    interval: BillingInterval,
+    currency: Currency = 'usd',
+    cardLast4?: string | null,
+): string => {
+    const terms = purchaseTermsFor(teacherSlotFor(interval), currency);
+    const last4 = cardLast4?.trim() ?? '';
+    const cardSuffix = /^\d{4}$/.test(last4) ? ` to the card ending ${last4}` : '';
+    return `${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}${cardSuffix}`;
+};
+
+export const formatTrialBannerPrice = (interval: BillingInterval, currency: Currency = 'usd'): string => {
+    const terms = purchaseTermsFor(teacherSlotFor(interval), currency);
+    return `${terms.price} ${trialTaxPhrase(terms)}`;
+};
