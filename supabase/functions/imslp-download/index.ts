@@ -49,7 +49,7 @@ import { wikitextFromMwPage } from '../_shared/imslpWorkPage.ts';
 import { enforce, refund } from '../_shared/quota.ts';
 import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedJson } from '../_shared/readCappedJson.ts';
 import { withServerTiming, type TelemetryFields } from '../_shared/serverTiming.ts';
-import { importPreflight } from './preflight.ts';
+import { canBatchAdmission, importPreflight } from './preflight.ts';
 import { downloadFields, timedCacheDeps, timedImportDeps, type ImslpDownloadTiming } from './timing.ts';
 
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -267,36 +267,45 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
     if (isAnonymous || userType === 'student') {
         return jsonResponse({ error: 'This account cannot add scores' }, 403);
     }
-    const { data: canImport, error: eligibilityError } = await timing.time('elig_rl_del', () =>
-        userClient.rpc('can_import_imslp'),
-    );
-    if (eligibilityError) {
-        return jsonResponse({ error: 'Could not check import permissions' }, 503);
-    }
-    if (canImport !== true) {
-        return jsonResponse({ error: 'This account cannot add scores' }, 403);
-    }
-
     const admin = serviceClient();
     if (!admin) {
         return jsonResponse({ error: 'Server misconfigured' }, 500);
     }
 
-    // Parse the capped control body to identify current create requests.
-    // Malformed and legacy requests still consume the same caller bucket.
     const input = await readImportRequest(req);
-    const preflight =
-        !(input instanceof Response) && input.creating
-            ? await timing.time('import_preflight', () =>
+    const create = !(input instanceof Response) && input.creating ? input : null;
+    const reserve = (batch: boolean) =>
+        create
+            ? timing.time('import_preflight', () =>
                   importPreflight(
                       admin,
                       userId,
                       PER_USER_LIMIT,
-                      imslpFileId(input.canonicalFilename),
-                      input.documentId,
+                      imslpFileId(create.canonicalFilename),
+                      create.documentId,
+                      batch,
                   ),
               )
             : undefined;
+    // One attempt. Only a missing routine (PGRST202) permits the old
+    // sequence after a batched dispatch. Never retry an ambiguous write.
+    let preflight =
+        create && canBatchAdmission(req, userId, Deno.env.get('SUPABASE_URL')) ? await reserve(true) : undefined;
+    if (!preflight) {
+        const { data: canImport, error: eligibilityError } = await timing.time('elig_rl_del', () =>
+            userClient.rpc('can_import_imslp'),
+        );
+        if (eligibilityError) {
+            return jsonResponse({ error: 'Could not check import permissions' }, 503);
+        }
+        if (canImport !== true) {
+            return jsonResponse({ error: 'This account cannot add scores' }, 403);
+        }
+        preflight = await reserve(false);
+    }
+    if (preflight?.kind === 'denied') {
+        return jsonResponse({ error: 'This account cannot add scores' }, 403);
+    }
     if (preflight?.kind === 'unavailable') {
         logError('imslp-download', new Error('Import preflight unavailable'), { code: 'preflight_failed' });
         return jsonResponse(DELETION_CHECK_UNAVAILABLE, 503);
