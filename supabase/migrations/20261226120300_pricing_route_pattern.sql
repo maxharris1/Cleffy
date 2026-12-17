@@ -27,6 +27,7 @@ as $$
         '/join/:token',
         '/s',
         '/invite',
+        '/gift',
         '/auth/callback',
         '/privacy',
         '/children-privacy',

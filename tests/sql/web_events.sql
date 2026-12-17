@@ -201,6 +201,7 @@ select pg_temp.runs('33 a batch mixing raw, unlisted and listed paths raises not
         pg_temp.ev(pg_temp.k(14), '{"path":"/reset/some-secret"}'),
         pg_temp.ev(pg_temp.k(14), '{"path":"/join/:token"}'),
         pg_temp.ev(pg_temp.k(14), '{"path":"/doc/:documentId"}'),
+        pg_temp.ev(pg_temp.k(14), '{"path":"/gift"}'),
         pg_temp.ev(pg_temp.k(14), '{"path":"/pricing"}'),
         pg_temp.ev(pg_temp.k(14), '{"path":"*"}'),
         pg_temp.ev(pg_temp.k(14), '{"path":null}')))$q$);
@@ -212,9 +213,10 @@ select pg_temp.chk('35 ... the raw document id is not stored', $q$
 select pg_temp.chk('36 ... the unlisted path is not stored', $q$
     select not exists (select 1 from public.web_events where path = '/reset/some-secret')$q$);
 select pg_temp.chk('37 ... the listed patterns, * and a null path are stored', $q$
-    select count(*) = 5
+    select count(*) = 6
        and count(*) filter (where path = '/join/:token') = 1
        and count(*) filter (where path = '/doc/:documentId') = 1
+       and count(*) filter (where path = '/gift') = 1
        and count(*) filter (where path = '/pricing') = 1
        and count(*) filter (where path = '*') = 1
        and count(*) filter (where path is null) = 1
