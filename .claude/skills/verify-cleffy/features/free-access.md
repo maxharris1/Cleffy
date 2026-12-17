@@ -1,6 +1,6 @@
 # Free access
 
-Open a teacher’s free-access invite, check the invalid-link screen, the signed-out valid invite view, and the wrong-account screen without accepting the seeded invite.
+Open a teacher’s free-access invite, check the invalid-link screen, the signed-out valid invite view, the 16-or-older note and password check, and the wrong-account screen, then create an account from the seeded invite as the last step.
 
 ## Sub-features
 
@@ -35,6 +35,7 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
    - The **Email** field (`page.getByLabel('Email', { exact: true })`) has value `qa-gift-invite@cleffy.test`, has the `readonly` attribute (not disabled), and `page.getByText('This invite is for this address.', { exact: true })` is visible.
    - The **Choose a password** field (`page.getByLabel('Choose a password', { exact: true })`) and **Create account** button (`page.getByRole('button', { name: 'Create account', exact: true })`) are visible.
    - The footer line `Already have an account? Sign in and the gift is added.` is visible, with **Sign in** as a link to `/login`.
+   - The note starting `By continuing you confirm you're 16 or older` (`page.getByText(/^By continuing you confirm you're 16 or older/)`) is visible. Its bounding box is below **Create account** and above the line starting `Your free time starts now`. Inside it, `getByRole('link', { name: 'Terms of Service' })` has `href="/terms"` and `getByRole('link', { name: 'Privacy Policy' })` has `href="/privacy"`.
    - No price appears (`/[$€£]\s*\d|\/month|per month/gi` has zero matches in visible body text), and no card field or Stripe frame appears (`iframe[src*="stripe"]`, `input[autocomplete^="cc-"]`, `page.getByLabel(/card/i)` all have zero matches).
    - No horizontal scroll: after fonts load, `document.documentElement.scrollWidth <= document.documentElement.clientWidth`.
 3. In a fresh context at 390x844, sign in at `/login` as `qa-new@cleffy.test` with the seeded QA password, then open `/gift#qa-free-access-invite`. Leave the invite unaccepted (do not click **Sign out and switch account** unless verifying sign-out). Wait for the heading and check all of the following.
@@ -43,12 +44,22 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
    - `page.getByRole('button', { name: 'Sign out and switch account', exact: true })` is visible.
    - `page.getByRole('button', { name: 'Start my free Teacher' })` has count `0`.
    - No price appears, no card field or Stripe frame appears, and `document.documentElement.scrollWidth <= document.documentElement.clientWidth`.
-4. Probe `access-grant-accept` with `OPTIONS` and check that the printed status is 2xx.
+4. In a fresh signed-out context at 390x844, open `/gift#qa-free-access-invite`. Wait for **Create account**, then check all of the following.
+   - The 16-or-older note (`page.getByText(/^By continuing you confirm you're 16 or older/)`) is visible, and its bounding box top is at or below the bottom of the **Create account** button.
+   - Fill `page.getByLabel('Choose a password', { exact: true })` with `short` and click **Create account**. `page.getByText('Password must be at least 8 characters.', { exact: true })` becomes visible.
+   - `page.evaluate(() => location.pathname)` is `/gift`.
+   - No price appears and no card field or Stripe frame appears (the same checks as step 1).
+5. Probe `access-grant-accept` with `OPTIONS` and check that the printed status is 2xx.
 
 ```sh
 functions_url=$(cat "${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}/functions.url")
 curl -sS --max-time 10 -o /dev/null -w 'access-grant-accept %{http_code}\n' -X OPTIONS "$functions_url/functions/v1/access-grant-accept"
 ```
+
+6. Run this step last: it accepts the seeded invite. In a fresh signed-out context at 390x844, open `/gift#qa-free-access-invite`, fill **Choose a password** with `Gift2026pass` and click **Create account**. Wait for `/library`, then check all of the following.
+   - `page.getByText('Teacher is on. Enjoy!', { exact: true })` is visible.
+   - No price appears and no card field or Stripe frame appears (the same checks as step 1).
+   - If the Turnstile widget asks for a human check on the lane, stop and report this step as "needs a human check".
 
 ### Proof
 
@@ -56,4 +67,4 @@ Follow the [skill’s evidence convention](../SKILL.md#evidence). Capture `befor
 
 ## Gotchas
 
-Accepting the seeded invite consumes it. Only a lane reset restores it. Never click **Keep Teacher** or start checkout.
+Accepting the seeded invite consumes it. Only a lane reset restores it, so step 6 runs last. Steps 2 and 4 never accept it: the `short` password fails in the browser before any request. Never click **Keep Teacher** or start checkout.

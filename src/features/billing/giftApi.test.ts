@@ -156,14 +156,14 @@ describe('giftApi', () => {
             expect(JSON.parse(String(init?.body))).toEqual({ action: 'accept', token: 'gift-tok' });
         });
 
-        it('falls back to the anon key when signed out and maps sign_in_required', async () => {
+        it('falls back to the anon key when signed out and maps 401 to signup_required and 409 to sign_in_required', async () => {
             getSessionMock.mockResolvedValue({ data: { session: null } });
             const fetchSpy = vi
                 .spyOn(globalThis, 'fetch')
                 .mockResolvedValueOnce(jsonResponse({ error: 'sign_in_required' }, 401))
                 .mockResolvedValueOnce(jsonResponse({ error: 'sign_in_required' }, 409));
 
-            await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'sign_in_required' });
+            await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'signup_required' });
             await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'sign_in_required' });
 
             const [, init] = fetchSpy.mock.calls[0] ?? [];
@@ -181,14 +181,84 @@ describe('giftApi', () => {
             [404, { error: 'invalid' }, { kind: 'dead', state: 'invalid' }],
             [409, { error: 'wrong_account' }, { kind: 'wrong_account' }],
             [403, { error: 'not_eligible' }, { kind: 'not_eligible' }],
-            [401, { error: 'sign_in_required' }, { kind: 'sign_in_required' }],
+            [401, { error: 'sign_in_required' }, { kind: 'signup_required' }],
             [409, { error: 'sign_in_required' }, { kind: 'sign_in_required' }],
+            [
+                400,
+                { error: 'weak_password', message: 'Password must be at least 8 characters.' },
+                { kind: 'refused', message: 'Password must be at least 8 characters.' },
+            ],
+            [
+                403,
+                { error: 'below_consent_age' },
+                { kind: 'refused', message: 'Sorry, you can’t make an account here. Nothing was saved.' },
+            ],
+            [
+                400,
+                { error: 'age_check_missing' },
+                { kind: 'refused', message: 'Could not create your account. Try again in a moment.' },
+            ],
+            [
+                400,
+                { error: 'captcha_failed' },
+                { kind: 'refused', message: 'That “I’m human” check didn’t go through. Try it again.' },
+            ],
+            [
+                400,
+                { error: 'captcha_missing' },
+                { kind: 'refused', message: 'That “I’m human” check didn’t go through. Try it again.' },
+            ],
             [429, { error: 'rate_limited', retry_after: 45 }, { kind: 'rate_limited', retryAfterSec: 45 }],
         ] as const)('maps HTTP %i %o to %o', async (status, body, expected) => {
             getSessionMock.mockResolvedValue({ data: { session: { access_token: 'tok-abc' } } });
             vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(body, status));
 
             await expect(acceptGift('gift-tok')).resolves.toEqual(expected);
+        });
+
+        it('creates the bound account with the anon bearer, the password, the age gate and the captcha token', async () => {
+            const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+                jsonResponse(
+                    {
+                        tier: 'teacher',
+                        starts_at: '2026-12-16T12:00:00.000Z',
+                        ends_at: '2027-06-14T12:00:00.000Z',
+                        waiting: false,
+                        email: 'qa-gift-invite@cleffy.test',
+                    },
+                    200,
+                ),
+            );
+            const ageGate = { method: 'attest_16', at: '2026-12-16T12:00:00.000Z', v: 1 } as const;
+
+            await expect(
+                acceptGift('gift-tok', { password: 'Gift2026pass', ageGate, captchaToken: 'cf-token' }),
+            ).resolves.toEqual({
+                kind: 'ok',
+                tier: 'teacher',
+                startsAt: '2026-12-16T12:00:00.000Z',
+                endsAt: '2027-06-14T12:00:00.000Z',
+                waiting: false,
+                email: 'qa-gift-invite@cleffy.test',
+            });
+            await acceptGift('gift-tok', { password: 'Gift2026pass', ageGate, captchaToken: null });
+
+            expect(getSessionMock).not.toHaveBeenCalled();
+            const [, init] = fetchSpy.mock.calls[0] ?? [];
+            expect(init?.headers).toEqual({
+                'Content-Type': 'application/json',
+                apikey: 'anon-key',
+                Authorization: 'Bearer anon-key',
+            });
+            expect(JSON.parse(String(init?.body))).toEqual({
+                action: 'accept',
+                token: 'gift-tok',
+                password: 'Gift2026pass',
+                age_gate: ageGate,
+                captchaToken: 'cf-token',
+            });
+            const [, withoutCaptcha] = fetchSpy.mock.calls[1] ?? [];
+            expect(JSON.parse(String(withoutCaptcha?.body))).not.toHaveProperty('captchaToken');
         });
 
         it('maps unknown errors, malformed 200 bodies and network throws to failed', async () => {

@@ -1,19 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 
-import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
+import { attest16Gate } from '@/features/auth/ageCheck';
+import { AuthCredentialsForm, type AuthCredentials } from '@/features/auth/AuthCredentialsForm';
+import { mapAuthError } from '@/features/auth/authErrors';
 import { DEFAULT_AUTH_NEXT } from '@/features/auth/authRedirect';
 import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
-import { isRegisteredSession, signOut, useSession } from '@/features/auth/session';
+import {
+    isRegisteredSession,
+    signInWithPassword,
+    signOut,
+    signUpWithPassword,
+    useSession,
+} from '@/features/auth/session';
 import { useGuardedSignOut } from '@/features/auth/useGuardedSignOut';
 import { clearCachedEntitlements } from '@/features/billing/entitlementsService';
 import {
     acceptGift,
+    GIFT_CREATE_ERROR,
     previewGift,
+    type GiftAcceptResult,
     type GiftDeadState,
     type GiftPreview,
     type GiftTier,
 } from '@/features/billing/giftApi';
+import { AgreementNote } from '@/features/legal/AgreementNote';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { tokenFromHash } from '@/features/share/shareLinkText';
 import { SplitBrandShell } from '@/ui/BrandShell';
@@ -29,6 +40,7 @@ import { formatGrantExpiryDate, formatGrantLength } from '../../../supabase/func
 import { maskEmail } from '../../../supabase/functions/_shared/cancelFlow';
 
 type ValidPreview = Extract<GiftPreview, { kind: 'valid' }>;
+type AcceptedGift = Extract<GiftAcceptResult, { kind: 'ok' }>;
 
 type View =
     | { kind: 'loading' }
@@ -41,7 +53,8 @@ type ValidStep =
     | { kind: 'start'; busy: boolean; error?: string }
     | { kind: 'wrong' }
     | { kind: 'not_eligible' }
-    | { kind: 'waiting'; tier: GiftTier; startsAt: string };
+    | { kind: 'waiting'; tier: GiftTier; startsAt: string }
+    | { kind: 'check_email'; email: string };
 
 const DEAD_COPY: Record<GiftDeadState, { title: string; line?: string }> = {
     used: {
@@ -56,6 +69,12 @@ const DEAD_COPY: Record<GiftDeadState, { title: string; line?: string }> = {
 const TIER_NAME: Record<GiftTier, string> = { teacher: 'Teacher', personal: 'Personal' };
 const GIFT_ERROR = 'Could not open this invite. Try again in a moment.';
 const MS_PER_DAY = 86_400_000;
+const ACCOUNT_EXISTS = 'You already have an account. Sign in and the gift is added.';
+
+class CreateRefused extends Error {}
+
+const describeCreateError = (err: unknown): string =>
+    err instanceof CreateRefused ? err.message : mapAuthError(err, GIFT_CREATE_ERROR);
 
 const viewOf = (preview: GiftPreview, token: string): View => {
     switch (preview.kind) {
@@ -98,6 +117,8 @@ export const GiftPage = () => {
 const GiftView = ({ token }: { token: string | null }) => {
     const { session, loading: sessionLoading } = useSession();
     const [view, setView] = useState<View>(() => (token ? { kind: 'loading' } : { kind: 'dead', state: 'invalid' }));
+    // Creating an account signs the visitor in mid-submit; pin the form's key so the submit can finish.
+    const [pinnedKey, setPinnedKey] = useState<string | null>(null);
 
     useEffect(() => {
         if (!token) {
@@ -133,7 +154,7 @@ const GiftView = ({ token }: { token: string | null }) => {
             return <DeadGift state={view.state} />;
         case 'valid': {
             const registered = isRegisteredSession(session);
-            const sessionKey = registered ? `${session.user.id}:${session.user.email ?? ''}` : 'guest';
+            const sessionKey = pinnedKey ?? (registered ? `${session.user.id}:${session.user.email ?? ''}` : 'guest');
             return (
                 <ValidGift
                     key={sessionKey}
@@ -142,6 +163,7 @@ const GiftView = ({ token }: { token: string | null }) => {
                     userId={registered ? session.user.id : null}
                     userEmail={registered ? session.user.email : undefined}
                     onDead={(state) => setView({ kind: 'dead', state })}
+                    onCreating={(creating) => setPinnedKey(creating ? sessionKey : null)}
                 />
             );
         }
@@ -173,12 +195,14 @@ const ValidGift = ({
     userId,
     userEmail,
     onDead,
+    onCreating,
 }: {
     preview: ValidPreview & { token: string };
     registered: boolean;
     userId: string | null;
     userEmail: string | undefined;
     onDead: (state: GiftDeadState) => void;
+    onCreating: (creating: boolean) => void;
 }) => {
     const navigate = useNavigate();
     const [openedAt] = useState(() => Date.now());
@@ -195,6 +219,74 @@ const ValidGift = ({
         };
     }, []);
 
+    const finishAccepted = async (result: AcceptedGift, clearFor: string | null) => {
+        if (result.waiting) {
+            setStep({ kind: 'waiting', tier: result.tier, startsAt: result.startsAt });
+            return;
+        }
+        if (clearFor) {
+            await clearCachedEntitlements(clearFor).catch(() => undefined);
+        }
+        if (!mountedRef.current) {
+            return;
+        }
+        toast.success(`${TIER_NAME[result.tier]} is on. Enjoy!`);
+        navigate('/library', { replace: true });
+    };
+
+    const createRefusal = (result: Exclude<GiftAcceptResult, AcceptedGift>): CreateRefused => {
+        switch (result.kind) {
+            case 'dead':
+                onDead(result.state);
+                return new CreateRefused(GIFT_CREATE_ERROR);
+            case 'sign_in_required':
+                return new CreateRefused(ACCOUNT_EXISTS);
+            case 'refused':
+                return new CreateRefused(result.message);
+            default:
+                return new CreateRefused(GIFT_CREATE_ERROR);
+        }
+    };
+
+    const handleCreate = async ({ email: typedEmail, password, captchaToken = null }: AuthCredentials) => {
+        const email = preview.email ?? typedEmail;
+        onCreating(true);
+        try {
+            if (preview.email) {
+                const created = await acceptGift(preview.token, { password, ageGate: attest16Gate(), captchaToken });
+                if (created.kind === 'ok') {
+                    try {
+                        await signInWithPassword(created.email ?? email, password, captchaToken);
+                    } catch {
+                        toast.success(`Your account is ready. Sign in to start your free ${TIER_NAME[created.tier]}.`);
+                        navigate('/login', { replace: true });
+                        return;
+                    }
+                    await finishAccepted(created, null);
+                    return;
+                }
+                // The server only creates accounts for invites it emailed; a pasted link signs up instead.
+                if (created.kind !== 'signup_required') {
+                    throw createRefusal(created);
+                }
+            }
+            const signUp = await signUpWithPassword(email, password, captchaToken, attest16Gate());
+            if (signUp.needsEmailConfirmation) {
+                onCreating(false);
+                setStep({ kind: 'check_email', email });
+                return;
+            }
+            const accepted = await acceptGift(preview.token);
+            if (accepted.kind !== 'ok') {
+                throw createRefusal(accepted);
+            }
+            await finishAccepted(accepted, signUp.userId);
+        } catch (err) {
+            onCreating(false);
+            throw err;
+        }
+    };
+
     const handleAccept = async () => {
         if (step.kind !== 'start' || step.busy || acceptingRef.current) {
             return;
@@ -208,18 +300,7 @@ const ValidGift = ({
         }
         switch (result.kind) {
             case 'ok':
-                if (result.waiting) {
-                    setStep({ kind: 'waiting', tier: result.tier, startsAt: result.startsAt });
-                    return;
-                }
-                if (userId) {
-                    await clearCachedEntitlements(userId).catch(() => undefined);
-                }
-                if (!mountedRef.current) {
-                    return;
-                }
-                toast.success(`${TIER_NAME[result.tier]} is on. Enjoy!`);
-                navigate('/library', { replace: true });
+                await finishAccepted(result, userId);
                 return;
             case 'dead':
                 onDead(result.state);
@@ -231,10 +312,12 @@ const ValidGift = ({
                 setStep({ kind: 'not_eligible' });
                 return;
             case 'sign_in_required':
+            case 'signup_required':
                 setStep({ kind: 'form' });
                 return;
             case 'failed':
             case 'rate_limited':
+            case 'refused':
                 setStep({ kind: 'start', busy: false, error: GIFT_ERROR });
                 return;
         }
@@ -262,6 +345,17 @@ const ValidGift = ({
     };
 
     const guardedSignOut = useGuardedSignOut(handleSignOut);
+
+    if (step.kind === 'check_email') {
+        return (
+            <SplitBrandShell art={<SignInArt />} titleKind="sentence" title="Check your email">
+                <p className="text-[15px] leading-normal text-ink-soft">We sent a confirmation link to {step.email}.</p>
+                <p className="mt-3 text-[15px] leading-normal text-ink-soft">
+                    After confirming, open this invite again and your free {TIER_NAME[preview.tier]} starts.
+                </p>
+            </SplitBrandShell>
+        );
+    }
 
     if (step.kind === 'waiting') {
         return (
@@ -313,6 +407,15 @@ const ValidGift = ({
         );
     }
 
+    const createFormProps = {
+        submitLabel: 'Create account',
+        busyLabel: 'Creating…',
+        captchaAction: 'signup',
+        describeError: describeCreateError,
+        footer: <AgreementNote variant="attest16" tone="form-note" className="mt-4" />,
+        onSubmit: handleCreate,
+    };
+
     return (
         <SplitBrandShell
             art={<SignInArt />}
@@ -347,9 +450,7 @@ const ValidGift = ({
                             newPassword
                             passwordId="gift-password"
                             passwordLabel="Choose a password"
-                            submitLabel="Create account"
-                            busyLabel="Creating…"
-                            onSubmit={async () => undefined}
+                            {...createFormProps}
                         />
                     </div>
                 </>
@@ -361,9 +462,7 @@ const ValidGift = ({
                     emailId="gift-email"
                     passwordId="gift-password"
                     passwordLabel="Choose a password"
-                    submitLabel="Create account"
-                    busyLabel="Creating…"
-                    onSubmit={async () => undefined}
+                    {...createFormProps}
                 />
             )}
             <GiftFootnote days={preview.days} openedAt={openedAt} />

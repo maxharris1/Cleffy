@@ -24,7 +24,7 @@ const SAME_PASSWORD = 'Choose a password different from your current one.';
  * Every form that renders a widget remounts it on a failed submit, so the
  * challenge they are being asked to redo is already waiting.
  */
-const CAPTCHA_FAILED = 'That “I’m human” check didn’t go through. Try it again.';
+export const CAPTCHA_FAILED = 'That “I’m human” check didn’t go through. Try it again.';
 /**
  * The error a brand-new account hits, and the reason it needed its own copy.
  *
