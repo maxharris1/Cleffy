@@ -1,6 +1,7 @@
-import { requireUser } from './auth.ts';
+import { type AuthedCaller, requireUser } from './auth.ts';
 import {
     type CallIceDeps,
+    callsAllowed,
     CALL_ICE_TTL_SEC,
     callIceEnabled,
     CLOUDFLARE_TIMEOUT_MS,
@@ -10,6 +11,7 @@ import {
     STUN_FALLBACK,
 } from './callIce.ts';
 import { jsonResponse, optionsResponse } from './cors.ts';
+import { type Entitlements, resolveEntitlements, type SubscriptionLike } from './entitlements.ts';
 import { createErrorLogger } from './errorLog.ts';
 import { checkRateLimit } from './rateLimit.ts';
 import { readCappedJson } from './readCappedJson.ts';
@@ -18,7 +20,7 @@ const assert = (condition: unknown, message = 'assertion failed'): void => {
     if (!condition) throw new Error(message);
 };
 
-const wire: CallIceDeps['authenticate'] = requireUser;
+const wire: CallIceDeps<AuthedCaller>['authenticate'] = requireUser;
 void wire;
 
 const SCORE = '5c0e0000-0000-4000-8000-000000000001';
@@ -29,10 +31,35 @@ const ANSWER: IceAnswer = {
     relay: false,
 };
 
-type Spies = { authenticate: number; checkRateLimit: number; iceServers: number };
+const NOW = Date.parse('2026-12-18T12:00:00Z');
+const live = (user_id: string, tier: SubscriptionLike['tier']): SubscriptionLike => ({
+    user_id,
+    tier,
+    status: 'active',
+    current_period_end: '2027-01-18T12:00:00Z',
+});
+const entitlementsOf = (userId: string, own: SubscriptionLike[], studioOwnerSubs: SubscriptionLike[] = []) =>
+    resolveEntitlements(
+        {
+            userId,
+            subscriptions: own,
+            studioOwnerIds: studioOwnerSubs.map((sub) => sub.user_id),
+            ownerSubscriptions: studioOwnerSubs,
+        },
+        NOW,
+    );
+const TEACHER_ENT = entitlementsOf('owner', [live('owner', 'teacher')]);
+
+type Spies = {
+    authenticate: number;
+    checkRateLimit: number;
+    scoreAccess: number;
+    ownerEntitlements: number;
+    iceServers: number;
+};
 
 const harness = (userId: string, overrides: Partial<CallIceDeps> = {}) => {
-    const calls: Spies = { authenticate: 0, checkRateLimit: 0, iceServers: 0 };
+    const calls: Spies = { authenticate: 0, checkRateLimit: 0, scoreAccess: 0, ownerEntitlements: 0, iceServers: 0 };
     const deps: CallIceDeps = {
         enabled: () => true,
         json: jsonResponse,
@@ -45,6 +72,14 @@ const harness = (userId: string, overrides: Partial<CallIceDeps> = {}) => {
         checkRateLimit: (key, limit, windowMs) => {
             calls.checkRateLimit += 1;
             return checkRateLimit(key, limit, windowMs);
+        },
+        scoreAccess: () => {
+            calls.scoreAccess += 1;
+            return Promise.resolve({ role: 'owner', ownerId: userId });
+        },
+        ownerEntitlements: () => {
+            calls.ownerEntitlements += 1;
+            return Promise.resolve(TEACHER_ENT);
         },
         iceServers: (_body) => {
             calls.iceServers += 1;
@@ -318,4 +353,143 @@ Deno.test('#941 relay: a Cloudflare 201 returns its iceServers with relay true',
         assert(run.lines.length === 0, run.lines.join('\n'));
         assertNoToken(shape, run);
     }
+});
+
+const id = (n: number) => `ca11e000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const TEACHER = id(1);
+const SEAT_HOLDER = id(2);
+const STUDIO_OWNER = id(3);
+const FREE_OWNER = id(4);
+const PERSONAL_OWNER = id(5);
+const PUPIL = id(10);
+const OTHER_MEMBER = id(11);
+const REVOKED = id(12);
+const STRANGER = id(13);
+
+const OWNER_ENT: Record<string, Entitlements> = {
+    [TEACHER]: entitlementsOf(TEACHER, [live(TEACHER, 'teacher')]),
+    [SEAT_HOLDER]: entitlementsOf(SEAT_HOLDER, [], [live(STUDIO_OWNER, 'academy')]),
+    [FREE_OWNER]: entitlementsOf(FREE_OWNER, []),
+    [PERSONAL_OWNER]: entitlementsOf(PERSONAL_OWNER, [live(PERSONAL_OWNER, 'personal')]),
+};
+
+const SCORES: Record<string, { owner: string; members: Record<string, string> }> = {
+    [id(100)]: { owner: TEACHER, members: { [PUPIL]: 'viewer', [OTHER_MEMBER]: 'viewer', [REVOKED]: 'viewer' } },
+    [id(101)]: { owner: SEAT_HOLDER, members: { [PUPIL]: 'viewer' } },
+    [id(102)]: { owner: FREE_OWNER, members: { [PUPIL]: 'viewer' } },
+    [id(103)]: { owner: PERSONAL_OWNER, members: { [PUPIL]: 'viewer' } },
+};
+const [TEACHER_SCORE, SEAT_SCORE, FREE_SCORE, PERSONAL_SCORE] = Object.keys(SCORES);
+
+/** Fake of document_role(): a revoked managed student reads null. */
+const REVOKED_STUDENTS = new Set([REVOKED]);
+const documentRole = (userId: string, scoreId: string): string | null => {
+    const score = SCORES[scoreId];
+    if (!score || REVOKED_STUDENTS.has(userId)) return null;
+    return score.owner === userId ? 'owner' : (score.members[userId] ?? null);
+};
+
+const TURN = { urls: ['turn:turn.cloudflare.com:3478?transport=udp'], username: 'cf-user', credential: 'cf-cred' };
+
+const lessonCall = async (callerId: string, scoreId: string, studentId: string) => {
+    const counts = { ownerEntitlements: 0, fetch: 0 };
+    const { deps } = harness(callerId, {
+        scoreAccess: (caller, score) => {
+            const role = documentRole(caller.userId, score);
+            return Promise.resolve({ role, ownerId: role ? SCORES[score].owner : null });
+        },
+        ownerEntitlements: (ownerId) => {
+            counts.ownerEntitlements += 1;
+            return Promise.resolve(OWNER_ENT[ownerId] ?? null);
+        },
+        iceServers: () =>
+            iceServersFor({
+                env: (name) => SECRETS[name],
+                fetch: () => {
+                    counts.fetch += 1;
+                    return Promise.resolve(new Response(JSON.stringify({ iceServers: [TURN] }), { status: 201 }));
+                },
+                log: (err) => {
+                    throw err;
+                },
+            }),
+    });
+    const res = await handleCallIce(post({ scoreId, studentId }), deps);
+    return { status: res.status, body: await res.json(), counts };
+};
+
+Deno.test(
+    'ac-1: owner on Teacher, owner on an Academy seat and the named student of a Teacher owner get relay iceServers',
+    async () => {
+        assert(OWNER_ENT[SEAT_HOLDER].tier === 'academy' && OWNER_ENT[SEAT_HOLDER].source === 'studio_member');
+        assert(OWNER_ENT[TEACHER].tier === 'teacher' && OWNER_ENT[TEACHER].source === 'subscription');
+        const want = JSON.stringify({ iceServers: [TURN], ttlSeconds: CALL_ICE_TTL_SEC, relay: true });
+        for (const [label, caller, score] of [
+            ['owner on Teacher', TEACHER, TEACHER_SCORE],
+            ['owner on an Academy seat', SEAT_HOLDER, SEAT_SCORE],
+            ['named student of a Teacher owner', PUPIL, TEACHER_SCORE],
+        ]) {
+            const run = await lessonCall(caller, score, PUPIL);
+            assert(run.status === 200, `${label}: got ${run.status} ${JSON.stringify(run.body)}`);
+            assert(JSON.stringify(run.body) === want, `${label}: ${JSON.stringify(run.body)}`);
+            assert(run.counts.fetch === 1, `${label}: ${run.counts.fetch} Cloudflare calls`);
+        }
+    },
+);
+
+Deno.test(
+    "ac-2: a non-member, another member and a revoked student get 403; a Free or Personal owner's score gets 402 for owner and student",
+    async () => {
+        for (const [label, caller] of [
+            ['non-member', STRANGER],
+            ['another member who is not the named student', OTHER_MEMBER],
+            ['revoked student', REVOKED],
+        ]) {
+            const studentId = caller === OTHER_MEMBER ? PUPIL : caller;
+            const run = await lessonCall(caller, TEACHER_SCORE, studentId);
+            assert(run.status === 403, `${label}: got ${run.status}`);
+            assert(run.body.error === 'forbidden', `${label}: ${JSON.stringify(run.body)}`);
+            assert(
+                run.counts.ownerEntitlements === 0 && run.counts.fetch === 0,
+                `${label}: ${JSON.stringify(run.counts)}`,
+            );
+        }
+        assert(documentRole(OTHER_MEMBER, TEACHER_SCORE) === 'viewer', 'the other member does hold a role');
+
+        for (const [label, score, owner] of [
+            ['Free', FREE_SCORE, FREE_OWNER],
+            ['Personal', PERSONAL_SCORE, PERSONAL_OWNER],
+        ]) {
+            assert(OWNER_ENT[owner].tier === label.toLowerCase(), `${label}: tier ${OWNER_ENT[owner].tier}`);
+            for (const [who, caller] of [
+                ['owner', owner],
+                ['student', PUPIL],
+            ]) {
+                const run = await lessonCall(caller, score, PUPIL);
+                assert(run.status === 402, `${label} ${who}: got ${run.status}`);
+                assert(run.body.error === 'plan', `${label} ${who}: ${JSON.stringify(run.body)}`);
+                assert(run.counts.fetch === 0, `${label} ${who}: Cloudflare called`);
+            }
+        }
+    },
+);
+
+Deno.test('a failed score access or owner plan read returns 503 without minting', async () => {
+    for (const overrides of [
+        { scoreAccess: () => Promise.resolve(null) },
+        { ownerEntitlements: () => Promise.resolve(null) },
+    ] as Partial<CallIceDeps>[]) {
+        const { deps, calls } = harness('gate-read-failed', overrides);
+        const res = await handleCallIce(post(), deps);
+        assert(res.status === 503, `got ${res.status}`);
+        assert((await res.json()).error === 'unavailable');
+        assert(calls.iceServers === 0);
+    }
+});
+
+Deno.test('callsAllowed admits only the Teacher and Academy tiers', () => {
+    const allowed = (['free', 'personal', 'teacher', 'academy', 'student'] as const).filter((tier) =>
+        callsAllowed({ tier }),
+    );
+    assert(JSON.stringify(allowed) === JSON.stringify(['teacher', 'academy']), JSON.stringify(allowed));
 });

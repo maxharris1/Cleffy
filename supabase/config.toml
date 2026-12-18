@@ -646,6 +646,11 @@ verify_jwt = false
 [functions.access-grant-accept]
 verify_jwt = false
 
+# Lesson calls (#917): answers 404 until LESSON_CALL_ENABLED=1. Mints TURN
+# credentials with CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_TURN_API_TOKEN.
+[functions.call-ice]
+verify_jwt = true
+
 [analytics]
 enabled = true
 port = 54427

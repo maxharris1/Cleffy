@@ -1,3 +1,4 @@
+import type { Entitlements } from './entitlements.ts';
 import type { readCappedJson } from './readCappedJson.ts';
 import type { RateLimitGate } from './rateLimit.ts';
 
@@ -6,6 +7,8 @@ import type { RateLimitGate } from './rateLimit.ts';
 export type IceServer = { urls: string | string[]; username?: string; credential?: string };
 export type IceAnswer = { iceServers: IceServer[]; ttlSeconds: number; relay: boolean };
 export type CallIceRequest = { scoreId: string; studentId: string };
+/** The caller's document_role() on the score and the owner_id they can read; both null for a non-member. */
+export type ScoreAccess = { role: string | null; ownerId: string | null };
 
 export const CALL_ICE_TTL_SEC = 14400;
 export const CALL_ICE_RATE = { limit: 20, windowMs: 600_000 };
@@ -13,22 +16,31 @@ export const CALL_ICE_BODY_MAX_BYTES = 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export interface CallIceDeps {
+export interface CallIceDeps<C extends { userId: string } = { userId: string }> {
     enabled: () => boolean;
     json: (body: unknown, status?: number) => Response;
     options: () => Response;
     readJson: typeof readCappedJson;
-    authenticate: (
-        req: Request,
-    ) => Promise<{ ok: true; caller: { userId: string } } | { ok: false; response: Response }>;
+    authenticate: (req: Request) => Promise<{ ok: true; caller: C } | { ok: false; response: Response }>;
     checkRateLimit: (key: string, limit: number, windowMs: number) => Promise<RateLimitGate>;
+    /** null: the read failed (503). A non-member is a ScoreAccess with null fields. */
+    scoreAccess: (caller: C, scoreId: string) => Promise<ScoreAccess | null>;
+    /** null: the read failed. */
+    ownerEntitlements: (ownerId: string) => Promise<Entitlements | null>;
     iceServers: (req: CallIceRequest) => Promise<IceAnswer>;
 }
 
 export const callIceEnabled = (env: (name: string) => string | undefined): boolean =>
     env('LESSON_CALL_ENABLED') === '1';
 
-export const handleCallIce = async (req: Request, deps: CallIceDeps): Promise<Response> => {
+/** An Academy seat resolves to tier 'academy', so it counts the same as Teacher. */
+export const callsAllowed = (ent: Pick<Entitlements, 'tier'>): boolean =>
+    ent.tier === 'teacher' || ent.tier === 'academy';
+
+export const handleCallIce = async <C extends { userId: string }>(
+    req: Request,
+    deps: CallIceDeps<C>,
+): Promise<Response> => {
     const { json } = deps;
     if (!deps.enabled()) {
         return json({ error: 'disabled' }, 404);
@@ -66,6 +78,22 @@ export const handleCallIce = async (req: Request, deps: CallIceDeps): Promise<Re
     const { scoreId, studentId } = body;
     if (typeof scoreId !== 'string' || !UUID.test(scoreId) || typeof studentId !== 'string' || !UUID.test(studentId)) {
         return json({ error: 'bad_request' }, 400);
+    }
+
+    const access = await deps.scoreAccess(auth.caller, scoreId);
+    if (!access) {
+        return json({ error: 'unavailable' }, 503);
+    }
+    const allowed = access.role === 'owner' || (access.role !== null && auth.caller.userId === studentId);
+    if (!allowed || !access.ownerId) {
+        return json({ error: 'forbidden' }, 403);
+    }
+    const ent = await deps.ownerEntitlements(access.ownerId);
+    if (!ent) {
+        return json({ error: 'unavailable' }, 503);
+    }
+    if (!callsAllowed(ent)) {
+        return json({ error: 'plan' }, 402);
     }
 
     return json(await deps.iceServers({ scoreId, studentId }));

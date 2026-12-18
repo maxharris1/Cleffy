@@ -60,6 +60,7 @@ export const FUNCTION_CONTRACTS: readonly FunctionContract[] = [
         signedOutRoutes: [{ route: '/cancel', texts: ['Cancel your subscription', 'Email me a cancel link'] }],
     },
     { name: 'billing-mail-outbox', probes: [{ method: 'GET', status: 405 }] },
+    { name: 'call-ice', probes: [{ method: 'GET', status: 404 }] },
     { name: 'content-moderation', probes: [] },
     { name: 'content-notices', probes: [{ method: 'GET', status: 405 }] },
     { name: 'content-report', probes: [] },
