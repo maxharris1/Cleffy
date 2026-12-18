@@ -68,14 +68,29 @@ perform set_config('request.jwt.claims', '', true);
 end $f$;
 grant execute on all functions in schema pg_temp to anon, authenticated, service_role;
 
-\ir ../../supabase/migrations/20261230120000_student_add_score.sql
+\ir ../../supabase/migrations/20261229120000_documents_added_by_student.sql
 \ir ../../supabase/migrations/20261230120000_student_add_score.sql
 \ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
+\ir ../../supabase/migrations/20261230120300_student_added_score_finish.sql
+\ir ../../supabase/migrations/20261230120400_student_add_score_upload.sql
+\ir ../../supabase/migrations/20261229120000_documents_added_by_student.sql
+\ir ../../supabase/migrations/20261230120000_student_add_score.sql
 \ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
 \ir ../../supabase/migrations/20261230120300_student_added_score_finish.sql
-\ir ../../supabase/migrations/20261230120300_student_added_score_finish.sql
 \ir ../../supabase/migrations/20261230120400_student_add_score_upload.sql
-\ir ../../supabase/migrations/20261230120400_student_add_score_upload.sql
+
+select pg_temp.chk('00 the feature''s migrations applied twice in order leave one column, trigger and policy each, and anon no execute', $q$
+    select (select count(*) from information_schema.columns
+            where table_schema = 'public' and table_name = 'documents' and column_name = 'added_by_student') = 1
+       and (select count(*) from pg_trigger where tgrelid = 'public.documents'::regclass
+            and tgname in ('documents_student_add_cap', 'documents_guard_added_by_student')) = 2
+       and (select count(*) from pg_trigger where tgrelid = 'storage.objects'::regclass
+            and tgname = 'scores_require_live_document') = 1
+       and (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
+            and policyname = 'scores_student_added_insert') = 1
+       and not has_function_privilege('anon', 'public.student_add_score(text)', 'execute')
+       and not has_function_privilege('anon', 'public.student_finish_added_score(uuid, int)', 'execute')
+       and not has_function_privilege('anon', 'public.student_cancel_added_score(uuid)', 'execute')$q$);
 
 -- 1 teacher, 2 student, 3 signed-in user with no roster row, 4 roster row but
 -- no user_type student, 5 student whose roster row is archived, 6 student
