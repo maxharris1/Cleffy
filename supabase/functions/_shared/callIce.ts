@@ -15,7 +15,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface CallIceDeps {
     enabled: () => boolean;
-    json: (body: unknown, status?: number, headers?: Record<string, string>) => Response;
+    json: (body: unknown, status?: number) => Response;
     options: () => Response;
     readJson: typeof readCappedJson;
     authenticate: (
@@ -51,7 +51,9 @@ export const handleCallIce = async (req: Request, deps: CallIceDeps): Promise<Re
         CALL_ICE_RATE.windowMs,
     );
     if (!gate.ok) {
-        return json({ error: 'rate_limited' }, 429, { 'Retry-After': String(gate.retryAfterSec) });
+        const res = json({ error: 'rate_limited' }, 429);
+        res.headers.set('Retry-After', String(gate.retryAfterSec));
+        return res;
     }
 
     const read = await deps.readJson(req, CALL_ICE_BODY_MAX_BYTES);

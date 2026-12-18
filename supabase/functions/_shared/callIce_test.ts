@@ -19,19 +19,13 @@ const ANSWER: IceAnswer = {
     relay: false,
 };
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}): Response => {
-    const res = jsonResponse(body, status);
-    for (const [name, value] of Object.entries(headers)) res.headers.set(name, value);
-    return res;
-};
-
 type Spies = { authenticate: number; checkRateLimit: number; iceServers: number };
 
 const harness = (userId: string, overrides: Partial<CallIceDeps> = {}) => {
     const calls: Spies = { authenticate: 0, checkRateLimit: 0, iceServers: 0 };
     const deps: CallIceDeps = {
         enabled: () => true,
-        json,
+        json: jsonResponse,
         options: () => optionsResponse(),
         readJson: readCappedJson,
         authenticate: (_req) => {
