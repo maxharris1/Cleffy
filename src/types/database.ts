@@ -1182,6 +1182,14 @@ export type Database = {
                 Args: { p_title: string };
                 Returns: Array<{ original_id: string; copy_id: string; storage_path: string }>;
             };
+            student_finish_added_score: {
+                Args: { p_original: string; p_pages: number };
+                Returns: undefined;
+            };
+            student_cancel_added_score: {
+                Args: { p_original: string };
+                Returns: undefined;
+            };
             // Flips access on an existing assignment and its membership role,
             // leaving note and due date alone.
             set_assignment_access: {
