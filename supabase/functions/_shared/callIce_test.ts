@@ -381,7 +381,7 @@ const SCORES: Record<string, { owner: string; members: Record<string, string> }>
 };
 const [TEACHER_SCORE, SEAT_SCORE, FREE_SCORE, PERSONAL_SCORE] = Object.keys(SCORES);
 
-/** Models document_role() and documents_select: a revoked managed student reads null, like student_access_revoked(). */
+/** Fake of document_role(): a revoked managed student reads null. */
 const REVOKED_STUDENTS = new Set([REVOKED]);
 const documentRole = (userId: string, scoreId: string): string | null => {
     const score = SCORES[scoreId];

@@ -6,7 +6,7 @@ import { supabaseQuotaBackend } from '../_shared/quota.ts';
 import { checkRateLimit, serviceClient } from '../_shared/rateLimit.ts';
 import { readCappedJson } from '../_shared/readCappedJson.ts';
 
-/** Wiring for _shared/callIce.ts. Roles are read with the caller's token; only the owner's plan uses the service role. */
+/** Roles are read with the caller's token; only the owner's plan uses the service role. */
 
 const env = (name: string): string | undefined => Deno.env.get(name);
 

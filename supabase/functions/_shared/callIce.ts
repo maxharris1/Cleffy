@@ -23,7 +23,7 @@ export interface CallIceDeps<C extends { userId: string } = { userId: string }> 
     readJson: typeof readCappedJson;
     authenticate: (req: Request) => Promise<{ ok: true; caller: C } | { ok: false; response: Response }>;
     checkRateLimit: (key: string, limit: number, windowMs: number) => Promise<RateLimitGate>;
-    /** null: the read failed. */
+    /** null: the read failed (503). A non-member is a ScoreAccess with null fields. */
     scoreAccess: (caller: C, scoreId: string) => Promise<ScoreAccess | null>;
     /** null: the read failed. */
     ownerEntitlements: (ownerId: string) => Promise<Entitlements | null>;
