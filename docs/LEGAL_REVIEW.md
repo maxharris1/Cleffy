@@ -395,6 +395,11 @@ New placeholders for counsel:
   Share v2 on): "Counsel: link guests skip the 16+ confirmation. Confirm the
   internal-operations exception and a general-audience reading with an
   optional nickname hold."
+- Children's Privacy Notice, "Children under 13 don't have Cleffy accounts"
+  (only shown with `VITE_FEATURE_LESSON_CALL` on): "Counsel to confirm the
+  lesson-call wording …". The Privacy Policy's lesson-call text (collection,
+  who can see, Cloudflare Realtime TURN, retention) is shown under the same
+  flag and needs the same review.
 - Children's Privacy Notice: "Counsel to confirm the internal-operations basis
   (16 CFR 312.5(c)(7)) and the notice contents (312.4(d))."
 - Privacy Policy, "Children and student accounts": "DRAFT — under-13 wording
@@ -420,3 +425,9 @@ Privacy Policy and the Children's Privacy Notice as `2026-12-03` (`3 December
 mirrored in `supabase/functions/_shared/legalVersions.ts`). Nothing asks anyone
 to agree again. The server records only the Terms and Refund Policy versions,
 which the flag does not change.
+
+Lesson call versions: a build with `VITE_FEATURE_LESSON_CALL` on shows the
+Privacy Policy and the Children's Privacy Notice as `2026-12-17` (`17 December
+2026`) (`LESSON_CALL_LEGAL_VERSIONS`), and these win over the Share v2 stamps
+when both flags are on. The Edge Function mirror is unchanged, for the same
+reason as Share v2.

@@ -17,6 +17,9 @@
  * SHARE_V2_LEGAL_VERSIONS stamps instead. Nothing asks anyone to agree again
  * when a stamp changes. The server records only terms and refunds, which the
  * flag never changes, so the Edge Function mirror keeps the base stamps.
+ *
+ * VITE_FEATURE_LESSON_CALL does the same with LESSON_CALL_LEGAL_VERSIONS, and
+ * wins over Share v2 when both flags are on.
  */
 
 import { features } from '@/lib/features';
@@ -51,14 +54,28 @@ const SHARE_V2_LEGAL_LAST_UPDATED = {
     children: '3 December 2026',
 } as const satisfies Record<keyof typeof SHARE_V2_LEGAL_VERSIONS, string>;
 
-export const LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = features.shareV2
-    ? { ...BASE_LEGAL_VERSIONS, ...SHARE_V2_LEGAL_VERSIONS }
-    : BASE_LEGAL_VERSIONS;
+export const LESSON_CALL_LEGAL_VERSIONS = {
+    privacy: '2026-12-17',
+    children: '2026-12-17',
+} as const satisfies Partial<Record<LegalDocumentId, string>>;
+
+const LESSON_CALL_LEGAL_LAST_UPDATED = {
+    privacy: '17 December 2026',
+    children: '17 December 2026',
+} as const satisfies Record<keyof typeof LESSON_CALL_LEGAL_VERSIONS, string>;
+
+export const LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = {
+    ...BASE_LEGAL_VERSIONS,
+    ...(features.shareV2 ? SHARE_V2_LEGAL_VERSIONS : {}),
+    ...(features.lessonCall ? LESSON_CALL_LEGAL_VERSIONS : {}),
+};
 
 /** Shown at the top of each document as "Last updated …". */
-export const LEGAL_LAST_UPDATED: Readonly<Record<LegalDocumentId, string>> = features.shareV2
-    ? { ...BASE_LEGAL_LAST_UPDATED, ...SHARE_V2_LEGAL_LAST_UPDATED }
-    : BASE_LEGAL_LAST_UPDATED;
+export const LEGAL_LAST_UPDATED: Readonly<Record<LegalDocumentId, string>> = {
+    ...BASE_LEGAL_LAST_UPDATED,
+    ...(features.shareV2 ? SHARE_V2_LEGAL_LAST_UPDATED : {}),
+    ...(features.lessonCall ? LESSON_CALL_LEGAL_LAST_UPDATED : {}),
+};
 
 /** Where each document is published. */
 export const LEGAL_PATHS: Readonly<Record<LegalDocumentId, string>> = {
