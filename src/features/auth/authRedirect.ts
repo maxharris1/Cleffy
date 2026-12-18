@@ -1,13 +1,13 @@
 import { isStandaloneDisplay } from '@/features/install/installSurface';
 
 /** In-app destinations LoginPage will honor after a successful sign-in. */
-export type AuthNextPath = '/library' | '/assignments';
+export type AuthNextPath = '/library' | '/assignments' | '/gift';
 
 export const DEFAULT_AUTH_NEXT: AuthNextPath = '/library';
 
 export const parseAuthNext = (raw: string | null | undefined): AuthNextPath => {
-    if (raw === '/assignments') {
-        return '/assignments';
+    if (raw === '/assignments' || raw === '/gift') {
+        return raw;
     }
     return DEFAULT_AUTH_NEXT;
 };
@@ -18,6 +18,8 @@ export const loginPathWithNext = (next: AuthNextPath): string => {
             return '/login?next=%2Flibrary';
         case '/assignments':
             return '/login?next=%2Fassignments';
+        case '/gift':
+            return '/login?next=%2Fgift';
         default: {
             const _never: never = next;
             return _never;

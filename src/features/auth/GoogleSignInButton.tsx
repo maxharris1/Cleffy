@@ -36,9 +36,11 @@ const GoogleMark = () => (
 export const GoogleSignInButton = ({
     next,
     divider = 'above',
+    onStart,
 }: {
     next: AuthNextPath;
     divider?: 'above' | 'below';
+    onStart?: () => void;
 }) => {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -52,6 +54,7 @@ export const GoogleSignInButton = ({
     const onClick = async () => {
         setError(null);
         setBusy(true);
+        onStart?.();
         try {
             await startGoogleSignIn(next);
         } catch (err) {

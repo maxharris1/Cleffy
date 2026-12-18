@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 
 import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm, type AuthCredentials } from '@/features/auth/AuthCredentialsForm';
 import { mapAuthError } from '@/features/auth/authErrors';
-import { DEFAULT_AUTH_NEXT } from '@/features/auth/authRedirect';
+import { loginPathWithNext } from '@/features/auth/authRedirect';
 import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
 import {
     isRegisteredSession,
@@ -24,6 +24,7 @@ import {
     type GiftPreview,
     type GiftTier,
 } from '@/features/billing/giftApi';
+import { clearPendingGift, pendingGiftToken, rememberPendingGift } from '@/features/billing/giftPending';
 import { AgreementNote } from '@/features/legal/AgreementNote';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { tokenFromHash } from '@/features/share/shareLinkText';
@@ -111,6 +112,10 @@ const initialValidStep = (
 
 export const GiftPage = () => {
     const token = tokenFromHash(useLocation().hash);
+    const pending = token ? null : pendingGiftToken();
+    if (pending) {
+        return <Navigate to={{ pathname: '/gift', hash: `#${pending}` }} replace />;
+    }
     return <GiftView key={token ?? ''} token={token} />;
 };
 
@@ -206,7 +211,13 @@ const ValidGift = ({
 }) => {
     const navigate = useNavigate();
     const [openedAt] = useState(() => Date.now());
-    const [step, setStep] = useState<ValidStep>(() => initialValidStep(registered, preview.email, userEmail));
+    const [step, setStep] = useState<ValidStep>(() => {
+        const initial = initialValidStep(registered, preview.email, userEmail);
+        // Back from sign-in with this invite pending: accept it without another click.
+        return initial.kind === 'start' && pendingGiftToken() === preview.token
+            ? { kind: 'start', busy: true }
+            : initial;
+    });
     const [signingOut, setSigningOut] = useState(false);
     const mountedRef = useRef(true);
     const acceptingRef = useRef(false);
@@ -220,6 +231,7 @@ const ValidGift = ({
     }, []);
 
     const finishAccepted = async (result: AcceptedGift, clearFor: string | null) => {
+        clearPendingGift();
         if (result.waiting) {
             setStep({ kind: 'waiting', tier: result.tier, startsAt: result.startsAt });
             return;
@@ -291,8 +303,12 @@ const ValidGift = ({
         if (step.kind !== 'start' || step.busy || acceptingRef.current) {
             return;
         }
-        acceptingRef.current = true;
         setStep({ kind: 'start', busy: true });
+        await runAccept();
+    };
+
+    const runAccept = async () => {
+        acceptingRef.current = true;
         const result = await acceptGift(preview.token);
         acceptingRef.current = false;
         if (!mountedRef.current) {
@@ -322,6 +338,17 @@ const ValidGift = ({
                 return;
         }
     };
+
+    const acceptPendingGift = useEffectEvent(() => {
+        if (step.kind === 'start' && step.busy && !acceptingRef.current) {
+            clearPendingGift();
+            void runAccept();
+        }
+    });
+
+    useEffect(() => {
+        acceptPendingGift();
+    }, []);
 
     const handleSignOut = async () => {
         if (!mountedRef.current || switchingRef.current) {
@@ -423,14 +450,18 @@ const ValidGift = ({
             footer={
                 <p className="mx-auto w-full max-w-[400px] text-[13px] text-ink-muted lg:mx-0">
                     Already have an account?{' '}
-                    <Link to="/login" className={formNoteLinkClassName}>
+                    <Link
+                        to={loginPathWithNext('/gift')}
+                        className={formNoteLinkClassName}
+                        onClick={() => rememberPendingGift(preview.token)}
+                    >
                         Sign in
                     </Link>{' '}
                     and the gift is added.
                 </p>
             }
         >
-            <GoogleSignInButton next={DEFAULT_AUTH_NEXT} divider="below" />
+            <GoogleSignInButton next="/gift" divider="below" onStart={() => rememberPendingGift(preview.token)} />
             {preview.email ? (
                 <>
                     <TextField
