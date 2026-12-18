@@ -391,13 +391,17 @@ select pg_temp.chk('56 Storage''s signed-in probe of the third add''s upload pas
     select pg_temp.probe(pg_temp.put((select v from t_kv where k = 'third_path'), 99, 2, false))$q$);
 select pg_temp.chk('57 the student cancels the third add after that probe', $q$
     select pg_temp.error_of(format('select public.student_cancel_added_score(%L)', (select v from t_kv where k = 'third'))) is null$q$);
+-- Each write runs in its own statement: a statement does not see rows that a
+-- function it calls writes, so the checks read storage.objects afterwards.
 select pg_temp.as_server();
+insert into t_kv select 'put_third', coalesce(pg_temp.error_of(pg_temp.put((select v from t_kv where k = 'third_path'), 99, 2, false))::text, 'ok');
+insert into t_kv select 'put_p6', coalesce(pg_temp.error_of(pg_temp.put((select v from t_kv where k = 'p6'), 99, 6, false))::text, 'ok');
 select pg_temp.chk('58 Storage''s own write of that upload, with no caller, is refused (storage_folder_gone) and lands nothing', $q$
     select e ->> 'state' = '42501' and e ->> 'message' = 'storage_folder_gone'
        and not exists (select 1 from storage.objects where bucket_id = 'scores' and name = (select v from t_kv where k = 'third_path'))
-    from (select pg_temp.error_of(pg_temp.put((select v from t_kv where k = 'third_path'), 99, 2, false))) x(e)$q$);
+    from (select v::jsonb from t_kv where k = 'put_third' and v <> 'ok') x(e)$q$);
 select pg_temp.chk('59 Storage''s own write of a live pending add''s upload still lands', $q$
-    select pg_temp.error_of(pg_temp.put((select v from t_kv where k = 'p6'), 99, 6, false)) is null
+    select (select v from t_kv where k = 'put_p6') = 'ok'
        and exists (select 1 from storage.objects where bucket_id = 'scores' and name = (select v from t_kv where k = 'p6'))$q$);
 
 select name, ok, detail from t_results order by name;
