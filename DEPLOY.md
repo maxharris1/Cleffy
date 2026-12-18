@@ -1941,6 +1941,43 @@ supabase functions deploy guest-email-confirm   # link-guest age step
 rotate the signing secret; outstanding viewer tokens die within 10 minutes
 anyway. The migrations can stay: with no general links, nothing reads them.
 
+## Lesson calls — off until Max turns them on
+
+One-to-one video lesson calls on a score (#915 and the tickets after it). A
+teacher on the Teacher or Academy plan starts a call with one student; nothing
+is recorded. Calls are peer-to-peer WebRTC, signalled over a private Supabase
+Realtime `call:` topic, with Cloudflare TURN relay credentials from the
+`call-ice` Edge Function. Everything ships inert behind two switches. The
+global `Permissions-Policy` already allows `camera=(self)` and
+`microphone=(self)`, so only our own pages can ask for them.
+
+**Switches.** Both default off; turn on the backend first.
+
+| Where                       | Name                       | Value                                         |
+| --------------------------- | -------------------------- | --------------------------------------------- |
+| Edge secret                 | `LESSON_CALL_ENABLED`      | `1` turns on `call-ice`                       |
+| Vercel (Production/Preview) | `VITE_FEATURE_LESSON_CALL` | `1` shows the call button and the call window |
+
+**Secrets** (`supabase secrets set …`, per project; never in the repo):
+
+- `CLOUDFLARE_TURN_KEY_ID`: the Cloudflare Realtime TURN key's id.
+- `CLOUDFLARE_TURN_API_TOKEN`: that key's API token.
+
+**Rollout, by a human or Grokbot (never an agent):**
+
+1. In the Cloudflare dashboard, create a Realtime TURN key. Keep its key id
+   and API token.
+2. Set both as Edge Function secrets:
+   `supabase secrets set CLOUDFLARE_TURN_KEY_ID=… CLOUDFLARE_TURN_API_TOKEN=…`.
+3. Confirm Dashboard → Realtime → Settings → "Allow public access" is off, so
+   only the `call:` topic policy decides who joins a call's channel.
+4. Apply the `call:` topic policy migration and deploy the function:
+   `supabase functions deploy call-ice`.
+5. Set `LESSON_CALL_ENABLED=1` in Supabase, then `VITE_FEATURE_LESSON_CALL=1`
+   in Vercel: Preview first, then Production.
+
+**Rollback.** Unset `VITE_FEATURE_LESSON_CALL` and `LESSON_CALL_ENABLED`.
+
 ## Admin activity alerts — off until Max turns them on
 
 A demo visit or a new teacher account mails Max one short alert. Everything

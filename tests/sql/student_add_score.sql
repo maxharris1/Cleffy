@@ -62,8 +62,8 @@ grant execute on all functions in schema pg_temp to anon, authenticated, service
 
 \ir ../../supabase/migrations/20261230120000_student_add_score.sql
 \ir ../../supabase/migrations/20261230120000_student_add_score.sql
-\ir ../../supabase/migrations/20261230120100_student_added_score_cap_and_upload.sql
-\ir ../../supabase/migrations/20261230120100_student_added_score_cap_and_upload.sql
+\ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
+\ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
 
 -- 1 teacher, 2 student, 3 signed-in user with no roster row, 4 roster row but
 -- no user_type student, 5 student whose roster row is archived, 6 student

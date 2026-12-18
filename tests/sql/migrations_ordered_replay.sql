@@ -323,7 +323,8 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261229120000_documents_added_by_student.sql
 \ir ../../supabase/migrations/20261229120100_imslp_search_preflight.sql
 \ir ../../supabase/migrations/20261230120000_student_add_score.sql
-\ir ../../supabase/migrations/20261230120100_student_added_score_cap_and_upload.sql
+\ir ../../supabase/migrations/20261230120100_imslp_import_admission.sql
+\ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
 
 reset client_min_messages;
 

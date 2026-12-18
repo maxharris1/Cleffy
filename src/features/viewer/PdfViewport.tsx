@@ -58,6 +58,7 @@ import {
     type InsetSettleState,
 } from '@/features/viewer/insetSettle';
 import { PageLayoutMenu } from '@/features/viewer/PageLayoutMenu';
+import { trialTiming } from '@/lib/scoreTrial';
 import { PageView } from '@/features/viewer/pdf/PageView';
 import { clearPrerenderedPages, prerenderPdfPage } from '@/features/viewer/pdf/standPrerender';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
@@ -267,6 +268,7 @@ export interface PdfViewportProps {
     };
     /** Optional already-decoded cover URL from Library for instant <16 ms visual handoff before PDF raster finishes. */
     previewSrc?: string;
+    recentKey?: string;
 }
 
 /**
@@ -283,6 +285,7 @@ export const PdfViewport = ({
     authorId,
     sync,
     previewSrc,
+    recentKey,
 }: PdfViewportProps) => {
     const { doc, pageSizes, status, error } = usePdf();
     const backend = useViewerBackend();
@@ -803,6 +806,13 @@ export const PdfViewport = ({
         const measure = () => {
             const width = el.clientWidth;
             const height = el.clientHeight;
+            // A temporarily hidden container reports zero. Keep the last
+            // usable layout so this delivery cannot unmount painted pages.
+            // A viewer that starts hidden still waits for its first real size.
+            if (!width || !height) {
+                trialTiming('viewport-empty');
+                return;
+            }
             // Before the size reaches state, so the first fit already sees it.
             // Stand mode hides the pager and zoom row.
             controlsStripRef.current = standModeRef.current ? 0 : controlsStripFor(width);
@@ -1706,6 +1716,7 @@ export const PdfViewport = ({
                         pixelRatio={pixelRatio}
                         registry={registry}
                         previewSrc={i === 0 ? previewSrc : undefined}
+                        recentKey={i === 0 ? recentKey : undefined}
                         onRasterSettled={enableOverscan}
                     />,
                 );

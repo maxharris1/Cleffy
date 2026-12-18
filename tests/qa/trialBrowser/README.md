@@ -54,7 +54,7 @@ describeTrialBrowser('Teacher trial', (trial) => {
 });
 ```
 
-Each case gets a fresh browser context with service workers blocked and the network guard installed before the first page opens. The context is closed after the case, even when the case throws, and the browser is closed after the file.
+Each case gets a fresh browser context with service workers blocked and the network guard installed before the first page opens. The context is closed after the case, even when the case throws, and the browser is closed after the file. Cases in a file run in the order they are declared, even under the repo's shuffled `sequence`, so a case may rely on an earlier one (the `qa-trial-near` clean-context case runs after the dismissal case).
 
 | Argument          | Use                                                                                                       |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
