@@ -35256,8 +35256,9 @@ create policy scores_student_added_insert on storage.objects for insert to authe
 with check (bucket_id = 'scores' and public.student_can_upload_added_score (name));
 
 -- ===== supabase/migrations/20261230120300_student_added_score_finish.sql =====
--- FOR UPDATE on the original: a cancel waits for an in-flight upload (which
--- holds it FOR SHARE), then sees its object.
+-- FOR UPDATE on the original: a cancel waits for an in-flight upload (whose
+-- write row-locks it, see scores_require_live_document), then sees its
+-- object.
 create or replace function public.student_lock_added_score (p_original uuid) returns public.documents
 language plpgsql security definer
 set search_path = public as $$
@@ -35358,49 +35359,47 @@ $$;
 revoke all on function public.student_cancel_added_score (uuid) from public, anon, authenticated;
 grant execute on function public.student_cancel_added_score (uuid) to authenticated, service_role;
 
--- FOR SHARE on the original, held until the upload commits, so a cancel cannot
--- delete the pair under an in-flight upload.
-create or replace function public.student_can_upload_added_score (p_name text) returns boolean language plpgsql volatile
-security definer
+-- Storage writes an upload's object on its own connection, with no caller and
+-- no RLS, after the caller's policy probe has rolled back. So the guard that a
+-- score PDF still has its score runs here, on the write itself. It row-locks
+-- the document as scores_keep_copied_pdf does (an upsert's update takes the
+-- same lock, so it never upgrades). A cancel holds it FOR UPDATE, so it either
+-- sees the committed object and is refused, or deletes the score first and
+-- this write is refused. Named to fire before storage_objects_enforce_quota, keeping
+-- documents before the quota lock.
+create or replace function public.scores_require_live_document () returns trigger language plpgsql security definer
 set search_path = public as $$
 declare
-    v_folder text := split_part(p_name, '/', 1);
-    v_owner uuid;
+    v_folder text := split_part(new.name, '/', 1);
 begin
-    if v_folder !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
-        return false;
+    if new.bucket_id is distinct from 'scores'
+       or new.name !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+       or v_folder = '00000000-0000-0000-0000-000000000000' then
+        return new;
     end if;
-
-    select d.owner_id into v_owner
-    from public.documents d
-    where d.id = v_folder::uuid
-      and d.storage_path = p_name
-      and d.added_by_student = auth.uid ()
-      and d.copy_kind is null
-      and d.archived_at is null
-    for share;
-
-    if v_owner is null
-       or not exists (
-           select 1 from public.managed_students ms
-           where ms.student_user_id = auth.uid ()
-             and ms.teacher_id = v_owner
-             and ms.archived_at is null
-       ) then
-        return false;
+    -- A caller's probe takes the locks its policy check will take, in
+    -- student_lock_added_score's order: roster row, deletion locks, then the
+    -- document.
+    if auth.uid () is not null then
+        perform public.student_write_allowed ();
+        perform public.account_deletion_pending (auth.uid ());
+        perform public.account_deletion_pending (
+            (select d.owner_id from public.documents d where d.id = v_folder::uuid)
+        );
     end if;
-
-    if not public.student_write_allowed ()
-       or public.account_deletion_pending (v_owner)
-       or public.seat_read_only (v_owner) then
-        return false;
+    perform 1 from public.documents d where d.id = v_folder::uuid for no key update;
+    if not found then
+        raise exception 'storage_folder_gone'
+            using errcode = '42501',
+                  detail = json_build_object('code', 'storage_folder_gone')::text,
+                  hint = 'The score this file belongs to was deleted.';
     end if;
-
-    return not exists (
-        select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = p_name
-    );
+    return new;
 end;
 $$;
 
-revoke all on function public.student_can_upload_added_score (text) from public, anon, authenticated;
-grant execute on function public.student_can_upload_added_score (text) to authenticated, service_role;
+revoke all on function public.scores_require_live_document () from public, anon, authenticated;
+
+drop trigger if exists scores_require_live_document on storage.objects;
+create trigger scores_require_live_document before insert on storage.objects
+for each row execute function public.scores_require_live_document ();

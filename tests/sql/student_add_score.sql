@@ -53,6 +53,14 @@ begin
 perform set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
 perform set_config('role', 'anon', true);
 end $f$;
+-- Storage's signed-in policy probe: the insert runs as the caller, passes or
+-- not, and is rolled back.
+create function pg_temp.probe(p_sql text) returns boolean language plpgsql as $f$
+begin
+execute p_sql;
+raise exception 'probe passed' using errcode = 'P0001';
+exception when others then return sqlstate = 'P0001' and sqlerrm = 'probe passed';
+end $f$;
 create function pg_temp.as_server() returns void language plpgsql as $f$
 begin
 perform set_config('role', 'postgres', true);
@@ -373,6 +381,24 @@ select pg_temp.chk('55 anon has no execute on finish or cancel; authenticated an
        and has_function_privilege('service_role', 'public.student_cancel_added_score(uuid)', 'execute')
        and not has_function_privilege('anon', 'public.student_lock_added_score(uuid)', 'execute')
        and not has_function_privilege('authenticated', 'public.student_lock_added_score(uuid)', 'execute')$q$);
+
+-- The order Storage persists an upload in: the student's probe passes and is
+-- rolled back, the student cancels the add, and only then does Storage write
+-- the object on its own connection, with no caller.
+insert into t_kv select 'third_path', storage_path from public.documents where id = (select v::uuid from t_kv where k = 'third');
+select pg_temp.as_user(2);
+select pg_temp.chk('56 Storage''s signed-in probe of the third add''s upload passes', $q$
+    select pg_temp.probe(pg_temp.put((select v from t_kv where k = 'third_path'), 99, 2, false))$q$);
+select pg_temp.chk('57 the student cancels the third add after that probe', $q$
+    select pg_temp.error_of(format('select public.student_cancel_added_score(%L)', (select v from t_kv where k = 'third'))) is null$q$);
+select pg_temp.as_server();
+select pg_temp.chk('58 Storage''s own write of that upload, with no caller, is refused (storage_folder_gone) and lands nothing', $q$
+    select e ->> 'state' = '42501' and e ->> 'message' = 'storage_folder_gone'
+       and not exists (select 1 from storage.objects where bucket_id = 'scores' and name = (select v from t_kv where k = 'third_path'))
+    from (select pg_temp.error_of(pg_temp.put((select v from t_kv where k = 'third_path'), 99, 2, false))) x(e)$q$);
+select pg_temp.chk('59 Storage''s own write of a live pending add''s upload still lands', $q$
+    select pg_temp.error_of(pg_temp.put((select v from t_kv where k = 'p6'), 99, 6, false)) is null
+       and exists (select 1 from storage.objects where bucket_id = 'scores' and name = (select v from t_kv where k = 'p6'))$q$);
 
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
