@@ -58,7 +58,8 @@ import {
     type InsetSettleState,
 } from '@/features/viewer/insetSettle';
 import { PageLayoutMenu } from '@/features/viewer/PageLayoutMenu';
-import { trialTiming } from '@/lib/scoreTrial';
+import { observePreview } from './pdf/firstPagePreview';
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { PageView } from '@/features/viewer/pdf/PageView';
 import { clearPrerenderedPages, prerenderPdfPage } from '@/features/viewer/pdf/standPrerender';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
@@ -268,6 +269,7 @@ export interface PdfViewportProps {
     };
     /** Optional already-decoded cover URL from Library for instant <16 ms visual handoff before PDF raster finishes. */
     previewSrc?: string;
+    draft?: boolean;
     recentKey?: string;
 }
 
@@ -285,6 +287,7 @@ export const PdfViewport = ({
     authorId,
     sync,
     previewSrc,
+    draft,
     recentKey,
 }: PdfViewportProps) => {
     const { doc, pageSizes, status, error } = usePdf();
@@ -1716,6 +1719,7 @@ export const PdfViewport = ({
                         pixelRatio={pixelRatio}
                         registry={registry}
                         previewSrc={i === 0 ? previewSrc : undefined}
+                        draft={i === 0 && draft}
                         recentKey={i === 0 ? recentKey : undefined}
                         onRasterSettled={enableOverscan}
                     />,
@@ -1777,6 +1781,7 @@ export const PdfViewport = ({
                     <div className="flex h-full items-start justify-center overflow-hidden p-4">
                         <img
                             src={previewSrc}
+                            onLoad={scoreTrial === 'cover' ? (event) => observePreview(event.currentTarget) : undefined}
                             alt=""
                             aria-hidden="true"
                             className="max-h-full max-w-full bg-white object-contain shadow-[0_0_0_1px_rgba(28,25,23,0.08),0_20px_40px_-24px_rgba(28,25,23,0.5)]"

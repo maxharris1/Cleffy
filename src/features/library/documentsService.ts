@@ -1214,14 +1214,16 @@ export type DocumentSource = { doc: DocumentRow } & (
  */
 export const loadDocumentSource = async (
     doc: DocumentRow,
-    options: CacheStamp & { preloaded?: PreloadedBytes; prefetch?: ScoreUrlPrefetch } = {},
+    options: CacheStamp & { preloaded?: PreloadedBytes; prefetch?: ScoreUrlPrefetch; simulateColdOpen?: boolean } = {},
 ): Promise<DocumentSource> => {
     const stamp = { userId: options.userId, role: options.role };
     const moved = await movedCopyRow(doc);
     if (moved) {
         return loadDocumentSource(moved, stamp);
     }
-    const local = await currentLocalBytes(doc, options.preloaded, options.role ?? undefined);
+    const local = options.simulateColdOpen
+        ? null
+        : await currentLocalBytes(doc, options.preloaded, options.role ?? undefined);
     if (local) {
         return local;
     }

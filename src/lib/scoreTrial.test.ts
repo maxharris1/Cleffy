@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { selectScoreTrial, trialWorkingSet } from './scoreTrial';
 
 describe('a single opt-in dev experiment per page load', () => {
-    it.each(['control', 'transfer', 'raster', 'join', 'library', 'bytes', 'page'])(
+    it.each(['control', 'transfer', 'raster', 'join', 'library', 'bytes', 'page', 'remote', 'cover', 'draft'])(
         'recognizes %s only on dev',
         (arm) => {
             const query = '?scoreTrial=' + arm;

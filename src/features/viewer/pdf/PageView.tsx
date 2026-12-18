@@ -4,6 +4,8 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { bitmapDims, INK_MAX_DPR, type PageLayout } from '@/features/viewer/geometry';
 import type { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { takePrerenderedCanvas } from '@/features/viewer/pdf/standPrerender';
+import { PageDraft } from './PageDraft';
+import { observePreview } from './firstPagePreview';
 import { rememberPage, restorePage } from './recentPage';
 import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfImportSummaryIfDev, perfMark } from '@/lib/perf';
@@ -22,6 +24,7 @@ export interface PageViewProps {
     registry: CanvasRegistry;
     /** Already-decoded cover image URL shown beneath Page 1 until the first PDF raster finishes. */
     previewSrc?: string;
+    draft?: boolean;
     recentKey?: string;
     /** Let the viewport start offscreen work after a visible page settles. */
     onRasterSettled?: () => void;
@@ -238,6 +241,7 @@ export const PageView = memo((props: PageViewProps) => {
             {previewSrc && !painted ? (
                 <img
                     src={previewSrc}
+                    onLoad={scoreTrial === 'cover' ? (event) => observePreview(event.currentTarget) : undefined}
                     alt=""
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-0 h-full w-full object-cover object-top"
@@ -245,10 +249,15 @@ export const PageView = memo((props: PageViewProps) => {
             ) : null}
             <canvas
                 ref={pdfCanvasRef}
-                style={opaque && !painted ? { visibility: 'hidden' } : undefined}
+                style={
+                    (opaque || (scoreTrial === 'cover' && previewSrc)) && !painted && !renderFailed
+                        ? { visibility: 'hidden' }
+                        : undefined
+                }
                 className="absolute inset-0 h-full w-full"
                 data-page-index={pageIndex}
             />
+            {props.draft && pageIndex === 0 && !painted && !renderFailed ? <PageDraft doc={doc} /> : null}
             <canvas ref={committedCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="committed" />
             <canvas ref={liveCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="live" />
             {renderFailed ? (

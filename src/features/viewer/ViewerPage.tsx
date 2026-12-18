@@ -49,6 +49,7 @@ import { LessonHistoryButton } from '@/features/viewer/history/LessonHistoryButt
 import { PlayAlongButton } from '@/features/viewer/PlayAlongButton';
 import { LinkViewerCount, PresenceBar } from '@/features/viewer/presence/PresenceBar';
 import { usePresenceMembers } from '@/features/viewer/presence/usePresenceMembers';
+import { previewAllowed, usePublishedPreview } from './pdf/firstPagePreview';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
 import { PdfProvider, type PdfSource, type StreamedPdfSource } from '@/features/viewer/pdf/PdfProvider';
 import { warmPdfWorker } from '@/features/viewer/pdf/pdfWorker';
@@ -226,7 +227,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, []);
     const [handoff] = useState<ViewerHandoff | null>(() => consumeViewerHandoff(docId));
     const activeHandoff = handoff?.doc.id === docId ? handoff : null;
-    const previewSrc = getMemoryThumbnailUrl(docId);
+    // Two matched dev settings model a device without a local copy. Neither
+    // deletes local data or changes the ordinary viewer's offline behavior.
+    const simulateColdOpen = scoreTrial === 'remote' || scoreTrial === 'cover';
+    const previewSrc = simulateColdOpen ? undefined : getMemoryThumbnailUrl(docId);
 
     /**
      * CloudViewer is not keyed by docId: on a switch to another score, the
@@ -339,6 +343,19 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, [docId, sourceTitle, sourceBytes]);
 
     const userId = session?.user.id;
+    const previewStream =
+        state && !(state.pdf instanceof ArrayBuffer) && state.pdf.url ? (state.pdf as ScoreStream).doc : undefined;
+    const canPreview =
+        (scoreTrial === 'cover' || scoreTrial === 'draft') &&
+        state &&
+        previewAllowed(
+            userId,
+            state.role,
+            !state.provisional && !state.unconfirmed && !accessLoss && !staleBytes,
+            state.doc,
+            previewStream,
+        );
+    const publishedPreview = usePublishedPreview(scoreTrial === 'cover' && canPreview ? state.doc : null);
 
     /**
      * Re-read this account's role after the server said it may have changed
@@ -579,7 +596,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 scoreTrial === 'join'
                     ? fetchDocumentAndRole(docId, userId)
                     : Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)]);
-            const offline = current ? null : await loadDocumentOffline(docId, userId).catch(() => null);
+            const offline =
+                current || simulateColdOpen ? null : await loadDocumentOffline(docId, userId).catch(() => null);
             if (!cancelled && offline) {
                 setState({
                     doc: offline.doc,
@@ -683,6 +701,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                                     }
                                   : undefined,
                               prefetch: held ? undefined : prefetch,
+                              ...(simulateColdOpen ? { simulateColdOpen: true } : {}),
                               userId,
                               role: cacheRole,
                           });
@@ -776,7 +795,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return () => {
             cancelled = true;
         };
-    }, [docId, userId, confirmAttempt, activeHandoff?.doc.storage_path, activeHandoff?.scoreUrlPrefetch]);
+    }, [
+        docId,
+        userId,
+        confirmAttempt,
+        simulateColdOpen,
+        activeHandoff?.doc.storage_path,
+        activeHandoff?.scoreUrlPrefetch,
+    ]);
 
     // Back online before the server confirmed this score: ask it now. A role
     // read from the cache (or none at all) is re-verified, a provisional paint
@@ -1200,7 +1226,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             readOnly={readOnly}
                             onStoreReady={onStoreReady}
                             noticeInset={noticeInset}
-                            previewSrc={previewSrc}
+                            previewSrc={publishedPreview ?? previewSrc}
+                            draft={Boolean(canPreview && scoreTrial === 'draft' && !previewSrc)}
                             recentKey={recentPageKey(resolvedUserId, state.doc)}
                             // Playhead, loop tint and tap-to-seek live only while
                             // the transport is on screen to drive them.
