@@ -41,12 +41,14 @@ insert into public.subscriptions (stripe_subscription_id, user_id, tier, status,
 values ('sub_added_by_1', pg_temp.u(1), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically');
 
 drop trigger documents_guard_added_by_student on public.documents;
+drop trigger documents_student_add_cap on public.documents;
 alter table public.documents drop column added_by_student;
 insert into public.documents (id, owner_id, title, storage_path) values
 (pg_temp.u(10), pg_temp.u(1), 'Sonata', pg_temp.u(10)::text || '/original.pdf'),
 (pg_temp.u(11), pg_temp.u(1), 'Etude', pg_temp.u(11)::text || '/original.pdf');
 \ir ../../supabase/migrations/20261229120000_documents_added_by_student.sql
 \ir ../../supabase/migrations/20261229120000_documents_added_by_student.sql
+\ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
 
 select pg_temp.chk('00 added_by_student is a nullable uuid, set null when the account is deleted, guarded by a plain trigger', $q$
     select exists (

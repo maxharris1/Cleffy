@@ -260,6 +260,7 @@ select pg_temp.chk('33 an upload is refused (42501) to the teacher''s score, ano
        and pg_temp.refused_with(pg_temp.put((select v from t_kv where k = 'p7'), 99, 2, true), '42501')
        and pg_temp.refused_with(pg_temp.put((select original_id::text || '/pre-import-original.pdf' from t_add), 99, 2, true), '42501')
        and pg_temp.refused_with(pg_temp.put((select copy_id::text || '/original.pdf' from t_add), 99, 2, true), '42501')$q$);
+select set_config('storage.allow_delete_query', 'true', true);
 select pg_temp.chk('34 the student''s update and delete of the uploaded object change no row', $q$
     with upd as (
         update storage.objects set metadata = '{"size":1}'::jsonb
@@ -268,6 +269,7 @@ select pg_temp.chk('34 the student''s update and delete of the uploaded object c
         delete from storage.objects
         where bucket_id = 'scores' and name = (select storage_path from t_add) returning 1)
     select (select count(*) from upd) = 0 and (select count(*) from del) = 0$q$);
+select set_config('storage.allow_delete_query', '', true);
 
 select pg_temp.as_user_at(6, floor(extract(epoch from now()))::bigint - 3600);
 select pg_temp.chk('35 a student whose token predates the end of their sessions cannot upload to their added score (42501)', $q$
