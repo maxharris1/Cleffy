@@ -10,7 +10,7 @@
 
 -- Nulls for any topic that is not current-generation; never throws on a
 -- foreign topic.
-create or replace function public.realtime_call_topic (topic text, out score_id uuid, out student_id uuid) language plpgsql stable security definer
+create or replace function public.realtime_call_topic (topic text, out score_id uuid, out student_id uuid) returns record language plpgsql stable security definer
 set search_path = public as $$
 declare
     v_parts text[];
