@@ -74,6 +74,8 @@ grant execute on all functions in schema pg_temp to anon, authenticated, service
 \ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
 \ir ../../supabase/migrations/20261230120300_student_added_score_finish.sql
 \ir ../../supabase/migrations/20261230120300_student_added_score_finish.sql
+\ir ../../supabase/migrations/20261230120400_student_add_score_upload.sql
+\ir ../../supabase/migrations/20261230120400_student_add_score_upload.sql
 
 -- 1 teacher, 2 student, 3 signed-in user with no roster row, 4 roster row but
 -- no user_type student, 5 student whose roster row is archived, 6 student
@@ -403,6 +405,38 @@ select pg_temp.chk('58 Storage''s own write of that upload, with no caller, is r
 select pg_temp.chk('59 Storage''s own write of a live pending add''s upload still lands', $q$
     select (select v from t_kv where k = 'put_p6') = 'ok'
        and exists (select 1 from storage.objects where bucket_id = 'scores' and name = (select v from t_kv where k = 'p6'))$q$);
+
+insert into t_kv values ('no_doc_path', gen_random_uuid()::text || '/original.pdf');
+select pg_temp.as_user(2);
+-- A non-UUID folder may fail scores_insert's uuid cast (22P02) before the
+-- name policy refuses it: policy order is not fixed.
+select pg_temp.chk('60 an upload is refused to a folder with no document (42501), the student''s own id (42501) and a non-UUID folder', $q$
+    select pg_temp.refused_with(pg_temp.put((select v from t_kv where k = 'no_doc_path'), 99, 2, true), '42501')
+       and pg_temp.refused_with(pg_temp.put(pg_temp.u(2)::text || '/original.pdf', 99, 2, true), '42501')
+       and pg_temp.error_of(pg_temp.put('not-a-uuid/original.pdf', 99, 2, true)) is not null$q$);
+
+select pg_temp.as_server();
+insert into storage.objects (bucket_id, name, owner, metadata)
+values ('scores', pg_temp.u(30)::text || '/original.pdf', pg_temp.u(1), '{"size":500}'::jsonb);
+
+select pg_temp.as_user(2);
+select set_config('storage.allow_delete_query', 'true', true);
+select pg_temp.chk('61 the student''s upsert onto the teacher''s uploaded score is refused (42501); their update and delete of it change no row', $q$
+    with upd as (
+        update storage.objects set metadata = '{"size":1}'::jsonb
+        where bucket_id = 'scores' and name = pg_temp.u(30)::text || '/original.pdf' returning 1),
+    del as (
+        delete from storage.objects
+        where bucket_id = 'scores' and name = pg_temp.u(30)::text || '/original.pdf' returning 1)
+    select pg_temp.refused_with(pg_temp.put(pg_temp.u(30)::text || '/original.pdf', 99, 2, true), '42501')
+       and (select count(*) from upd) = 0 and (select count(*) from del) = 0$q$);
+select set_config('storage.allow_delete_query', '', true);
+
+select pg_temp.as_server();
+select pg_temp.chk('62 the refused writes landed nothing and left the teacher''s object at 500 bytes', $q$
+    select not exists (select 1 from storage.objects where bucket_id = 'scores'
+                       and name in ((select v from t_kv where k = 'no_doc_path'), pg_temp.u(2)::text || '/original.pdf', 'not-a-uuid/original.pdf'))
+       and (select metadata ->> 'size' from storage.objects where bucket_id = 'scores' and name = pg_temp.u(30)::text || '/original.pdf') = '500'$q$);
 
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
