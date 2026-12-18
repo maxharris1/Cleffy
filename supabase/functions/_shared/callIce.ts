@@ -70,3 +70,87 @@ export const handleCallIce = async (req: Request, deps: CallIceDeps): Promise<Re
 
     return json(await deps.iceServers({ scoreId, studentId }));
 };
+
+export const CLOUDFLARE_TIMEOUT_MS = 5000;
+
+export const STUN_FALLBACK: IceAnswer = {
+    iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+    ttlSeconds: CALL_ICE_TTL_SEC,
+    relay: false,
+};
+
+type IceSourceCode =
+    'call_ice_turn_unconfigured' | 'call_ice_turn_http' | 'call_ice_turn_failed' | 'call_ice_turn_malformed';
+
+export interface IceSourceDeps {
+    env: (name: string) => string | undefined;
+    fetch: typeof fetch;
+    log: (err: Error, ctx: { code: IceSourceCode; status?: number; reason?: 'timeout' | 'network' }) => void;
+    timeoutMs?: number;
+}
+
+const isUrls = (urls: unknown): boolean =>
+    typeof urls === 'string' ||
+    (Array.isArray(urls) && urls.length > 0 && urls.every((url) => typeof url === 'string'));
+
+const isIceServer = (entry: unknown): entry is IceServer => {
+    if (!entry || typeof entry !== 'object') return false;
+    const { urls, username, credential } = entry as Record<string, unknown>;
+    return (
+        isUrls(urls) &&
+        (username === undefined || typeof username === 'string') &&
+        (credential === undefined || typeof credential === 'string')
+    );
+};
+
+const relayServers = (body: unknown): IceServer[] | null => {
+    const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).iceServers : undefined;
+    const list = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
+    if (!list.length || !list.every(isIceServer)) return null;
+    return list.some((s) => s.username !== undefined && s.credential !== undefined) ? list : null;
+};
+
+/** Never throws: handleCallIce awaits it without a catch, so every failure becomes the STUN fallback. */
+export const iceServersFor = async (deps: IceSourceDeps): Promise<IceAnswer> => {
+    const fallback = (code: IceSourceCode, extra: { status?: number; reason?: 'timeout' | 'network' } = {}) => {
+        deps.log(new Error(code), { code, ...extra });
+        return structuredClone(STUN_FALLBACK);
+    };
+    const keyId = deps.env('CLOUDFLARE_TURN_KEY_ID')?.trim();
+    const token = deps.env('CLOUDFLARE_TURN_API_TOKEN')?.trim();
+    if (!keyId || !token) return fallback('call_ice_turn_unconfigured');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? CLOUDFLARE_TIMEOUT_MS);
+    let text: string;
+    try {
+        const res = await deps.fetch(
+            `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
+            {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ttl: CALL_ICE_TTL_SEC }),
+                signal: controller.signal,
+            },
+        );
+        if (!res.ok) {
+            await res.body?.cancel().catch(() => {});
+            return fallback('call_ice_turn_http', { status: res.status });
+        }
+        text = await res.text();
+    } catch {
+        return fallback('call_ice_turn_failed', { reason: controller.signal.aborted ? 'timeout' : 'network' });
+    } finally {
+        clearTimeout(timer);
+    }
+
+    let body: unknown;
+    try {
+        body = JSON.parse(text);
+    } catch {
+        body = null;
+    }
+    const iceServers = relayServers(body);
+    if (!iceServers) return fallback('call_ice_turn_malformed');
+    return { iceServers, ttlSeconds: CALL_ICE_TTL_SEC, relay: true };
+};
