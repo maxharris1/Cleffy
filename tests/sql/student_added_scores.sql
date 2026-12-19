@@ -4,7 +4,8 @@
 begin;
 create temp table t_results (name text, ok boolean, detail text);
 create temp table t_kv (k text primary key, v uuid);
-grant all on t_results, t_kv to anon, authenticated, service_role;
+create temp table t_added_at (copy_id uuid primary key, added_at timestamptz not null);
+grant all on t_results, t_kv, t_added_at to anon, authenticated, service_role;
 create function pg_temp.u(n int) returns uuid language sql immutable as $f$ select ('5ad0a000-11c0-4000-8000-' || lpad(n::text, 12, '0'))::uuid $f$;
 create function pg_temp.kv(p_k text) returns uuid language sql stable as $f$ select v from t_kv where k = p_k $f$;
 create function pg_temp.chk(p_name text, p_sql text) returns void language plpgsql as $f$
@@ -75,8 +76,11 @@ insert into t_kv select 'other_students_copy', x from public.assign_copies(pg_te
 
 select pg_temp.as_server();
 update public.documents set archived_at = now() where id = pg_temp.kv('archived_original');
+-- Read as the server: the student cannot see the teacher-owned original.
+insert into t_added_at select pg_temp.kv('added_copy'), created_at from public.documents where id = pg_temp.kv('added_original');
 select pg_temp.chk('fixture: student 2 holds their added copy, their archived added copy and the teacher''s copy; student 3 holds a copy of student 2''s added score', $q$
     select (select count(*) from t_kv) = 6
+       and (select count(*) from t_added_at) = 1
        and (select count(*) from public.assignments where student_user_id = pg_temp.u(2)
             and document_id in (pg_temp.kv('added_copy'), pg_temp.kv('archived_copy'), pg_temp.kv('teacher_copy'))) = 3
        and (select count(*) from public.assignments where student_user_id = pg_temp.u(3)
@@ -85,7 +89,7 @@ select pg_temp.chk('fixture: student 2 holds their added copy, their archived ad
 select pg_temp.as_user(2);
 select pg_temp.chk('01 student 2 gets exactly one row: their added copy, at its original''s created_at', $q$
     select array_agg(s.copy_id::text || '@' || s.added_at::text)
-           = array[pg_temp.kv('added_copy')::text || '@' || (select created_at from public.documents where id = pg_temp.kv('added_original'))::text]
+           = (select array_agg(e.copy_id::text || '@' || e.added_at::text) from t_added_at e)
     from public.student_added_scores() s$q$);
 select pg_temp.chk('02 student 2 does not get the copy the teacher assigned them', $q$
     select not exists (select 1 from public.student_added_scores() where copy_id = pg_temp.kv('teacher_copy'))$q$);
