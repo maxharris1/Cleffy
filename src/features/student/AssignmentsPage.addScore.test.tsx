@@ -153,4 +153,51 @@ describe('AssignmentsPage › Add a score', () => {
         await expectAddedRow();
         expect(fetchMyAssignments).toHaveBeenCalledTimes(3);
     });
+
+    it('a failed upload leaves no deleted copy on the list once the sheet closes', async () => {
+        const user = userEvent.setup();
+        renderPage();
+        await screen.findByText('Nothing here yet');
+
+        let failUpload: () => void = () => undefined;
+        addMyScore.mockImplementationOnce(async () => {
+            fetchMyAssignments.mockResolvedValue([addedCopy]);
+            fetchMyAddedScores.mockResolvedValue(new Map([['copy-1', new Date().toISOString()]]));
+            await new Promise<void>((resolve) => {
+                failUpload = resolve;
+            });
+            fetchMyAssignments.mockResolvedValue([]);
+            fetchMyAddedScores.mockResolvedValue(new Map());
+            throw new Error('Upload failed');
+        });
+
+        await addThroughSheet(user);
+        fireEvent.focus(window);
+        await waitFor(() => expect(fetchMyAssignments).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(screen.getAllByText('You added').length).toBeGreaterThan(0));
+
+        failUpload();
+        await screen.findByText('Upload failed');
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+        await screen.findByText('Nothing here yet');
+        expect(screen.queryByText('You added')).not.toBeInTheDocument();
+        expect(fetchMyAssignments).toHaveBeenCalledTimes(3);
+    });
+
+    it('closing the sheet without adding keeps the list as it was', async () => {
+        const user = userEvent.setup();
+        fetchMyAssignments.mockResolvedValue([addedCopy]);
+        fetchMyAddedScores.mockResolvedValue(new Map([['copy-1', new Date().toISOString()]]));
+        renderPage();
+        await screen.findByRole('link', { name: /Arabesque/ });
+
+        await user.click(screen.getByRole('button', { name: 'Add a score' }));
+        await screen.findByRole('dialog', { name: 'Add a score' });
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a score' })).not.toBeInTheDocument());
+        expect(screen.getByRole('link', { name: /Arabesque/ })).toHaveTextContent('You added');
+        expect(addMyScore).not.toHaveBeenCalled();
+    });
 });

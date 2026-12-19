@@ -325,7 +325,10 @@ const AssignmentsView = ({ session }: { session: Session }) => {
             {adding ? (
                 <Suspense fallback={null}>
                     <AddScoreSheet
-                        onClose={() => setAdding(false)}
+                        onClose={() => {
+                            setAdding(false);
+                            reloadRef.current();
+                        }}
                         onAdded={() => {
                             setAdding(false);
                             reloadRef.current();
