@@ -261,18 +261,34 @@ describe('giftApi', () => {
             expect(JSON.parse(String(withoutCaptcha?.body))).not.toHaveProperty('captchaToken');
         });
 
-        it('maps unknown errors, malformed 200 bodies and network throws to failed', async () => {
-            getSessionMock.mockResolvedValue({ data: { session: { access_token: 'tok-abc' } } });
+        it.each([
+            [503, { error: 'unavailable' }, 'unavailable'],
+            [502, { error: 'weak_password' }, 'unavailable'],
+            [500, {}, 'unavailable'],
+            [400, { error: 'unavailable' }, 'unavailable'],
+            [401, { error: 'unauthorized' }, 'malformed'],
+            [404, { error: 'not_found' }, 'malformed'],
+            [200, { tier: 'teacher', starts_at: '2026-12-16T12:00:00Z' }, 'malformed'],
+            [200, { error: 'weak_password' }, 'malformed'],
+            [200, { tier: 'teacher', starts_at: 'bad', ends_at: 'bad', waiting: false }, 'malformed'],
+            [201, { error: 'below_consent_age' }, 'malformed'],
+        ] as const)('treats HTTP %i %o as unknown (%s)', async (status, body, cause) => {
+            getSessionMock.mockResolvedValue({ data: { session: null } });
+            vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(body, status));
+
+            await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'unknown', cause });
+        });
+
+        it('distinguishes unreadable JSON from a lost connection or session lookup failure', async () => {
+            getSessionMock.mockResolvedValue({ data: { session: null } });
             vi.spyOn(globalThis, 'fetch')
-                .mockResolvedValueOnce(jsonResponse({ error: 'unavailable' }, 503))
-                .mockResolvedValueOnce(jsonResponse({ error: 'unauthorized' }, 401))
-                .mockResolvedValueOnce(jsonResponse({ error: 'not_found' }, 404))
-                .mockResolvedValueOnce(jsonResponse({ tier: 'teacher', starts_at: '2026-12-16T12:00:00Z' }, 200))
+                .mockResolvedValueOnce(new Response('not-json'))
                 .mockRejectedValueOnce(new TypeError('Network error'));
 
-            for (let i = 0; i < 5; i++) {
-                await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'failed' });
-            }
+            await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'unknown', cause: 'malformed' });
+            await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'unknown', cause: 'network' });
+            getSessionMock.mockRejectedValueOnce(new Error('Offline'));
+            await expect(acceptGift('gift-tok')).resolves.toEqual({ kind: 'unknown', cause: 'network' });
         });
     });
 });

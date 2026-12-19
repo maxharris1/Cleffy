@@ -1,4 +1,4 @@
-import type { Session } from '@supabase/supabase-js';
+import { AuthRetryableFetchError, type Session } from '@supabase/supabase-js';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter, useLocation } from 'react-router';
@@ -12,6 +12,7 @@ import type * as GoogleSignIn from '@/features/auth/googleSignIn';
 import type { SignOutSyncResult } from '@/features/auth/session';
 import { resetTurnstileLoaderForTests, type TurnstileRenderOptions } from '@/features/auth/turnstile';
 import { GiftPage } from '@/features/billing/GiftPage';
+import type * as GiftApi from '@/features/billing/giftApi';
 import type { GiftAcceptResult, GiftCreate, GiftPreview } from '@/features/billing/giftApi';
 import { pendingGiftToken, rememberPendingGift } from '@/features/billing/giftPending';
 
@@ -46,10 +47,10 @@ vi.mock('@/features/auth/googleSignIn', async (importOriginal) => ({
     startGoogleSignIn: (next: string) => startGoogleSignIn(next),
 }));
 
-vi.mock('@/features/billing/giftApi', () => ({
+vi.mock('@/features/billing/giftApi', async (importOriginal) => ({
+    ...(await importOriginal<typeof GiftApi>()),
     previewGift: (token: string) => previewGift(token),
     acceptGift: (token: string, create?: GiftCreate) => (create ? acceptGift(token, create) : acceptGift(token)),
-    GIFT_CREATE_ERROR: 'Could not create your account. Try again in a moment.',
 }));
 
 vi.mock('@/features/billing/billingApi', () => ({
@@ -196,7 +197,7 @@ beforeEach(() => {
     syncBeforeSignOut.mockResolvedValue({ pending: 0, refused: 0 });
     clearCachedEntitlements.mockResolvedValue(undefined);
     previewGift.mockResolvedValue({ kind: 'dead', state: 'invalid' });
-    acceptGift.mockResolvedValue({ kind: 'failed' });
+    acceptGift.mockResolvedValue({ kind: 'unknown', cause: 'network' });
 });
 
 afterEach(() => {
@@ -251,6 +252,50 @@ describe('GiftPage', () => {
         expect(
             screen.getByText('If you set up your account with it, sign in and your free access is there.'),
         ).toBeVisible();
+    });
+
+    it('carries a used invite through sign-in but never confirms access for another account', async () => {
+        previewGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+        const signedOut = renderGift();
+        await userEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+        expect(screen.getByTestId('login-search')).toHaveTextContent(/^\?next=%2Fgift$/);
+        expect(pendingGiftToken()).toBe(TOKEN);
+        signedOut.unmount();
+
+        useSession.mockReturnValue({ session: makeSession('other@cleffy.test'), loading: false, lastEvent: null });
+        acceptGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+        render(<StrictMode>{giftRoutes('')}</StrictMode>);
+
+        await expectDeadScreen('This invite has already been used');
+        expect(acceptGift).toHaveBeenCalledExactlyOnceWith(TOKEN);
+        expect(pendingGiftToken()).toBeNull();
+        expect(clearCachedEntitlements).not.toHaveBeenCalled();
+        expect(toastSuccess).not.toHaveBeenCalled();
+        expect(screen.queryByText('library page')).toBeNull();
+    });
+
+    it('shows the saved start date instead of active access when the recovered gift is waiting', async () => {
+        useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
+        previewGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+        acceptGift.mockResolvedValue({ ...ACCEPTED, waiting: true });
+        rememberPendingGift(TOKEN);
+        renderGift('');
+
+        expect(await screen.findByText(/Your gift is saved and starts on/)).toBeVisible();
+        expect(acceptGift).toHaveBeenCalledExactlyOnceWith(TOKEN);
+        expect(pendingGiftToken()).toBeNull();
+        expect(toastSuccess).not.toHaveBeenCalled();
+    });
+
+    it('does not recheck a used invite when a different invite is pending', async () => {
+        useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
+        previewGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+        rememberPendingGift('another-invite');
+        renderGift();
+
+        await expectDeadScreen('This invite has already been used');
+        expect(acceptGift).not.toHaveBeenCalled();
+        expect(pendingGiftToken()).toBe('another-invite');
     });
 
     it('shows an expired invite with no extra line', async () => {
@@ -451,7 +496,7 @@ describe('GiftPage', () => {
         it('lets the visitor retry by hand when the automatic accept fails', async () => {
             previewGift.mockResolvedValue(boundPreview);
             useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
-            acceptGift.mockResolvedValue({ kind: 'failed' });
+            acceptGift.mockResolvedValue({ kind: 'unknown', cause: 'network' });
             rememberPendingGift(TOKEN);
             renderGift('');
 
@@ -861,7 +906,10 @@ describe('GiftPage', () => {
             await expectDeadScreen('This invite has already been used');
         });
 
-        it.each([{ kind: 'failed' }, { kind: 'rate_limited', retryAfterSec: 30 }] satisfies GiftAcceptResult[])(
+        it.each([
+            { kind: 'unknown', cause: 'network' },
+            { kind: 'rate_limited', retryAfterSec: 30 },
+        ] satisfies GiftAcceptResult[])(
             'keeps the start button and shows error text when accept returns $kind',
             async (result) => {
                 useSession.mockReturnValue({
@@ -952,6 +1000,64 @@ describe('GiftPage', () => {
             await user.click(screen.getByRole('button', { name: 'Create account' }));
         };
 
+        it.each(['pending', 'used'] as const)('recovers a %s gift after Create returns 503', async (state) => {
+            const signIn = reactiveSession();
+            const api = await vi.importActual<typeof GiftApi>('@/features/billing/giftApi');
+            vi.stubEnv('VITE_SUPABASE_URL', 'http://127.0.0.1');
+            vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon-key');
+            const fetchSpy = vi
+                .spyOn(globalThis, 'fetch')
+                .mockResolvedValue(Response.json({ error: 'unavailable' }, { status: 503 }));
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift.mockImplementationOnce(api.acceptGift).mockResolvedValue(ACCEPTED);
+            signInWithPassword.mockImplementation(async (email) => {
+                act(() => signIn(makeSession(email)));
+            });
+            render(
+                <StrictMode>
+                    <MemoryRouter initialEntries={[`/gift#${TOKEN}`]}>
+                        <Routes>
+                            <Route path="/gift" element={<GiftPage />} />
+                            <Route path="/login" element={<LoginPage />} />
+                            <Route path="/library" element={<p>library page</p>} />
+                        </Routes>
+                    </MemoryRouter>
+                </StrictMode>,
+            );
+
+            await fillAndSubmit('Gift2026pass');
+
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(await screen.findByRole('status')).not.toHaveTextContent('Could not create your account');
+            expect(screen.getByRole('status')).toHaveTextContent(/your account may already exist/i);
+            expect(screen.getByText(/password you just chose/i)).toBeVisible();
+            expect(screen.getByRole('button', { name: 'Create account' })).toBeEnabled();
+            expect(toastSuccess).not.toHaveBeenCalled();
+            expect(signInWithPassword).not.toHaveBeenCalled();
+            expect(signUpWithPassword).not.toHaveBeenCalled();
+            const check = screen.getByRole('link', { name: 'Sign in to check' });
+            expect(check).toHaveAttribute('href', '/login?next=%2Fgift');
+            check.focus();
+            await userEvent.keyboard('{Enter}');
+            expect(pendingGiftToken()).toBe(TOKEN);
+            expect(acceptGift).toHaveBeenCalledTimes(1);
+            if (state === 'used') {
+                previewGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+            }
+            await userEvent.type(await screen.findByLabelText('Email'), BOUND_EMAIL);
+            await userEvent.type(screen.getByLabelText('Password'), 'Gift2026pass');
+            await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(acceptGift).toHaveBeenCalledTimes(2);
+            expect(acceptGift).toHaveBeenLastCalledWith(TOKEN);
+            expect(clearCachedEntitlements).toHaveBeenCalledWith('user-1');
+            expect(toastSuccess).toHaveBeenCalledTimes(1);
+            expect(toastSuccess).toHaveBeenCalledWith('Teacher is on. Enjoy!');
+            expect(pendingGiftToken()).toBeNull();
+            expect(billingCalls).not.toHaveBeenCalled();
+        });
+
         it('creates an account from an emailed 180-day invite and lands on /library with Teacher', async () => {
             const rendered = withTurnstile();
             const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -1024,7 +1130,15 @@ describe('GiftPage', () => {
                 { kind: 'refused', message: 'That password was refused. Choose a different one.' },
                 'That password was refused. Choose a different one.',
             ],
-            [{ kind: 'failed' }, 'Could not create your account. Try again in a moment.'],
+            [
+                { kind: 'refused', message: 'Sorry, you can’t make an account here. Nothing was saved.' },
+                'Sorry, you can’t make an account here. Nothing was saved.',
+            ],
+            [
+                { kind: 'refused', message: 'That “I’m human” check didn’t go through. Try it again.' },
+                'That “I’m human” check didn’t go through. Try it again.',
+            ],
+            [{ kind: 'rate_limited', retryAfterSec: 30 }, 'Could not create your account. Try again in a moment.'],
         ] satisfies [GiftAcceptResult, string][])('shows why %o refused the account', async (result, message) => {
             previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
             acceptGift.mockResolvedValue(result);
@@ -1033,9 +1147,40 @@ describe('GiftPage', () => {
             await fillAndSubmit('Gift2026pass');
 
             expect(await screen.findByText(message)).toBeVisible();
+            expect(screen.queryByRole('link', { name: 'Sign in to check' })).toBeNull();
             expect(signInWithPassword).not.toHaveBeenCalled();
             expect(signUpWithPassword).not.toHaveBeenCalled();
             expect(screen.getByRole('button', { name: 'Create account' })).toBeEnabled();
+        });
+
+        it('replaces uncertain guidance with the definite refusal on a manual retry', async () => {
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift
+                .mockResolvedValueOnce({ kind: 'unknown', cause: 'network' })
+                .mockResolvedValueOnce({ kind: 'dead', state: 'expired' });
+            renderGift();
+
+            await fillAndSubmit('Gift2026pass');
+            expect(await screen.findByRole('link', { name: 'Sign in to check' })).toBeVisible();
+            expect(acceptGift).toHaveBeenCalledTimes(1);
+            await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+
+            await expectDeadScreen('This invite has expired.');
+            expect(screen.queryByRole('link', { name: 'Sign in to check' })).toBeNull();
+            expect(acceptGift).toHaveBeenCalledTimes(2);
+        });
+
+        it('offers sign-in if the fallback sign-up loses the response', async () => {
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
+            signUpWithPassword.mockRejectedValue(new AuthRetryableFetchError('Offline', 0));
+            renderGift();
+
+            await fillAndSubmit('Gift2026pass', BOUND_EMAIL);
+
+            expect(await screen.findByRole('status')).toHaveTextContent(/your account may already exist/i);
+            expect(screen.getByRole('link', { name: 'Sign in to check' })).toBeVisible();
+            expect(signUpWithPassword).toHaveBeenCalledTimes(1);
+            expect(acceptGift).not.toHaveBeenCalled();
         });
 
         it('sends the new account to /login when signing in after creating it fails', async () => {
