@@ -1,0 +1,132 @@
+import { act, cleanup, render, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { InkController } from '@/features/viewer/ink/InkController';
+import { LessonPageSurface } from '@/features/viewer/lessonPage/LessonPageSurface';
+import {
+    ViewerBackendProvider,
+    type ViewerBackend,
+    type ViewerSyncHandle,
+} from '@/features/viewer/ViewerBackendContext';
+import type { TypedSupabaseClient } from '@/lib/supabase';
+import { useViewerStore } from '@/state/store';
+import { AnnotationStore } from '@/sync/annotationStore';
+import { ScribblerDb } from '@/sync/db';
+import type { LessonPageRow } from '@/types/database';
+
+// pdf.js does not run in jsdom: the paper is laid out, never drawn.
+vi.mock('@/features/viewer/pdf/pdfContext', () => ({
+    usePdf: () => ({ doc: {}, pageSizes: [{ width: 612, height: 792 }], status: 'ready', error: null }),
+}));
+vi.mock('@/features/viewer/pdf/PdfProvider', () => ({
+    PdfProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => <div data-testid="paper" /> }));
+
+const VIEWPORT = { width: 800, height: 600 };
+
+beforeEach(() => {
+    vi.stubGlobal(
+        'ResizeObserver',
+        class {
+            constructor(private readonly callback: () => void) {}
+            observe() {
+                this.callback();
+            }
+            unobserve() {}
+            disconnect() {}
+        },
+    );
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => VIEWPORT.width);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => VIEWPORT.height);
+    // Only the surface has a size: the toolbar then covers none of it.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute('data-lesson-page-surface')
+            ? DOMRect.fromRect({ x: 0, y: 0, ...VIEWPORT })
+            : DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+    });
+});
+
+afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+const lessonPage = (docId: string): LessonPageRow => ({
+    id: crypto.randomUUID(),
+    document_id: docId,
+    student_user_id: 'student-1',
+    author_id: 'teacher-1',
+    noted_on: '2026-12-15',
+    position: 1,
+    paper: 'staff',
+    student_can_draw: false,
+    shared: true,
+    title: null,
+    last_written_at: null,
+    created_at: new Date(0).toISOString(),
+    updated_at: new Date(0).toISOString(),
+});
+
+const setup = (handle: ViewerSyncHandle | null = null) => {
+    const db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`);
+    const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
+    const docId = crypto.randomUUID();
+    const page = lessonPage(docId);
+    const view = render(
+        <ViewerBackendProvider value={backend}>
+            <LessonPageSurface key={page.id} page={page} authorId="teacher-1" handle={handle} />
+        </ViewerBackendProvider>,
+    );
+    return { db, docId, page, ...view };
+};
+
+const pen = (type: string, x: number, y: number) =>
+    act(() => {
+        document
+            .querySelector('[data-lesson-page-surface]')!
+            .dispatchEvent(
+                new PointerEvent(type, { pointerId: 3, pointerType: 'pen', clientX: x, clientY: y, bubbles: true }),
+            );
+    });
+
+describe('LessonPageSurface', () => {
+    it("saves a stroke drawn on the page with the page's id and never on the score", async () => {
+        const { db, docId, page, findByTestId } = setup();
+        await findByTestId('paper');
+        act(() => useViewerStore.getState().setTool('pen'));
+
+        pen('pointerdown', 350, 200);
+        for (const x of [370, 390, 410, 430]) {
+            pen('pointermove', x, 220);
+        }
+        pen('pointerup', 430, 220);
+
+        await waitFor(async () => expect(await db.annotations.count()).toBe(1));
+        const [row] = await db.annotations.toArray();
+        expect(row).toMatchObject({ docId, lessonPageId: page.id, page: 0, kind: 'stroke' });
+        const score = new AnnotationStore(db, docId);
+        await score.load();
+        expect(score.liveAnnotations()).toEqual([]);
+        expect(score.get(row!.id)).toBeUndefined();
+        db.close();
+    });
+
+    it('attaches the page to a given sync handle and detaches on unmount', async () => {
+        const detach = vi.fn();
+        const handle: ViewerSyncHandle = { setPage: vi.fn(), stop: vi.fn(), attachPage: vi.fn(() => detach) };
+        const { db, page, findByTestId, unmount } = setup(handle);
+        await findByTestId('paper');
+
+        expect(handle.attachPage).toHaveBeenCalledTimes(1);
+        const [store, ink] = vi.mocked(handle.attachPage).mock.calls[0]!;
+        expect(store.lessonPageId).toBe(page.id);
+        expect(ink).toBeInstanceOf(InkController);
+
+        unmount();
+        expect(detach).toHaveBeenCalledTimes(1);
+        db.close();
+    });
+});
