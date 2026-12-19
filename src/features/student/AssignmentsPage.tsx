@@ -74,7 +74,7 @@ const AssignmentsView = ({ session }: { session: Session }) => {
     useEffect(() => {
         let mounted = true;
         let inFlight = false;
-        let again = false;
+        let reloadAfterRead = false;
         let hasScores = false;
 
         /**
@@ -85,9 +85,7 @@ const AssignmentsView = ({ session }: { session: Session }) => {
          */
         const load = async (first: boolean) => {
             if (inFlight) {
-                // A load asked for mid-read (an add just finished) may need
-                // answers the read in flight started too early to see.
-                again = true;
+                reloadAfterRead = true;
                 return;
             }
             inFlight = true;
@@ -198,8 +196,8 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                 setLoading(false);
             } finally {
                 inFlight = false;
-                if (again && mounted) {
-                    again = false;
+                if (reloadAfterRead && mounted) {
+                    reloadAfterRead = false;
                     void load(false);
                 }
             }
@@ -436,7 +434,6 @@ const AssignmentRow = ({
     );
 };
 
-/** formatUpdated's Today and Yesterday read mid-sentence; its dates keep their capital. */
 const addedDay = (iso: string): string => {
     const day = formatUpdated(iso);
     return day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day;
