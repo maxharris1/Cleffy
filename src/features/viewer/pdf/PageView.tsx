@@ -4,6 +4,10 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { bitmapDims, INK_MAX_DPR, type PageLayout } from '@/features/viewer/geometry';
 import type { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { takePrerenderedCanvas } from '@/features/viewer/pdf/standPrerender';
+import { PageDraft } from './PageDraft';
+import { observePreview } from './firstPagePreview';
+import { rememberPage, restorePage } from './recentPage';
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfImportSummaryIfDev, perfMark } from '@/lib/perf';
 
 export interface PageViewProps {
@@ -20,6 +24,10 @@ export interface PageViewProps {
     registry: CanvasRegistry;
     /** Already-decoded cover image URL shown beneath Page 1 until the first PDF raster finishes. */
     previewSrc?: string;
+    draft?: boolean;
+    recentKey?: string;
+    /** Let the viewport start offscreen work after a visible page settles. */
+    onRasterSettled?: () => void;
 }
 
 /**
@@ -29,11 +37,13 @@ export interface PageViewProps {
  * 3. live canvas: the in-flight stroke (local or remote), cleared per frame.
  * Positioned absolutely by the parent in scaled CSS px.
  */
-export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, registry, previewSrc }: PageViewProps) => {
+export const PageView = memo((props: PageViewProps) => {
+    const { doc, pageIndex, layout, scale, pixelRatio, registry, previewSrc, recentKey, onRasterSettled } = props;
     const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const hasPaintedRef = useRef(false);
+    const opaque = scoreTrial === 'raster' && pageIndex === 0;
     const [painted, setPainted] = useState(false);
     const [renderFailed, setRenderFailed] = useState(false);
 
@@ -42,6 +52,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         const canvas = pdfCanvasRef.current;
         return () => {
             if (canvas) {
+                if (canvas.dataset.pageIndex === '0') trialTiming('canvas-detach');
                 canvas.width = 0;
                 canvas.height = 0;
             }
@@ -49,6 +60,9 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         };
     }, []);
 
+    // Streaming discovers page sizes in batches. A sibling changing size
+    // can move this page without changing a single pixel of its raster or ink.
+    const { width, height } = layout;
     // pdf.js raster (instant blit from standPrerender if available; double-buffered
     // on resizes/zoom settles so the page never flashes white).
     useEffect(() => {
@@ -62,8 +76,25 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         let cancelled = false;
         setRenderFailed(false);
 
-        const dims = bitmapDims(layout, scale, pixelRatio);
-        const initialCtx = canvas.getContext('2d');
+        const dims = bitmapDims({ width, height }, scale, pixelRatio);
+        // The first context creation controls the backing store. An opaque
+        // canvas starts black so keep it behind the existing paper/preview
+        // until the first raster is complete, including asynchronous scans.
+        const initialCtx = opaque ? canvas.getContext('2d', { alpha: false }) : canvas.getContext('2d');
+        if (
+            pageIndex === 0 &&
+            recentKey &&
+            initialCtx &&
+            !hasPaintedRef.current &&
+            restorePage(recentKey, dims.pxPerBase, canvas, initialCtx)
+        ) {
+            trialTiming('page-restored');
+            hasPaintedRef.current = true;
+            setPainted(true);
+            onRasterSettled?.();
+            const frame = requestAnimationFrame(() => perfMark('pdf-page1-painted'));
+            return () => cancelAnimationFrame(frame);
+        }
         const pre = takePrerenderedCanvas(doc, pageIndex, dims.pxPerBase);
         if (pre && initialCtx && typeof initialCtx.drawImage === 'function') {
             canvas.width = pre.width;
@@ -73,6 +104,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
             pre.height = 0;
             hasPaintedRef.current = true;
             setPainted(true);
+            onRasterSettled?.();
             return;
         }
         if (pre) {
@@ -91,6 +123,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 const targetHeight = Math.floor(viewport.height);
                 const visibleCtx = canvas.getContext('2d');
                 if (!visibleCtx) {
+                    onRasterSettled?.();
                     return;
                 }
                 const canDoubleBuffer = hasPaintedRef.current && typeof visibleCtx.drawImage === 'function';
@@ -116,6 +149,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 }
                 // PDFs without an explicit background are transparent — paint the
                 // paper white ourselves so scans and vector pages look the same.
+                if (pageIndex === 0) trialTiming('raster-start');
                 renderTask = page.render({
                     canvasContext: drawCtx,
                     viewport,
@@ -136,10 +170,13 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 }
                 hasPaintedRef.current = true;
                 setPainted(true);
+                onRasterSettled?.();
                 if (pageIndex === 0) {
+                    trialTiming('raster-done');
                     paintFrame = requestAnimationFrame(() => {
                         perfMark('pdf-page1-painted');
                         perfImportSummaryIfDev();
+                        if (recentKey) rememberPage(recentKey, dims.pxPerBase, canvas);
                     });
                 }
             } catch (err) {
@@ -147,6 +184,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                     // Leave the canvas blank but surface a product-level failure.
                     console.warn(`PDF page ${pageIndex + 1} failed to render`, err);
                     setRenderFailed(true);
+                    onRasterSettled?.();
                 }
             }
         })();
@@ -163,7 +201,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
                 offscreen = null;
             }
         };
-    }, [doc, pageIndex, layout, scale, pixelRatio]);
+    }, [doc, pageIndex, width, height, scale, pixelRatio, onRasterSettled, opaque, recentKey]);
 
     // Annotation canvases: sized like the raster but at ink resolution, then
     // registered — the ink controller listens on the registry and paints
@@ -174,7 +212,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
         if (!committed || !live) {
             return;
         }
-        const dims = bitmapDims(layout, scale, Math.min(pixelRatio, INK_MAX_DPR));
+        const dims = bitmapDims({ width, height }, scale, Math.min(pixelRatio, INK_MAX_DPR));
         committed.width = dims.width;
         committed.height = dims.height;
         live.width = dims.width;
@@ -188,7 +226,7 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
             live.width = 0;
             live.height = 0;
         };
-    }, [registry, pageIndex, layout, scale, pixelRatio]);
+    }, [registry, pageIndex, width, height, scale, pixelRatio]);
 
     return (
         <div
@@ -203,12 +241,23 @@ export const PageView = memo(({ doc, pageIndex, layout, scale, pixelRatio, regis
             {previewSrc && !painted ? (
                 <img
                     src={previewSrc}
+                    onLoad={scoreTrial === 'cover' ? (event) => observePreview(event.currentTarget) : undefined}
                     alt=""
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-0 h-full w-full object-cover object-top"
                 />
             ) : null}
-            <canvas ref={pdfCanvasRef} className="absolute inset-0 h-full w-full" data-page-index={pageIndex} />
+            <canvas
+                ref={pdfCanvasRef}
+                style={
+                    (opaque || (scoreTrial === 'cover' && previewSrc)) && !painted && !renderFailed
+                        ? { visibility: 'hidden' }
+                        : undefined
+                }
+                className="absolute inset-0 h-full w-full"
+                data-page-index={pageIndex}
+            />
+            {props.draft && pageIndex === 0 && !painted && !renderFailed ? <PageDraft doc={doc} /> : null}
             <canvas ref={committedCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="committed" />
             <canvas ref={liveCanvasRef} className="absolute inset-0 h-full w-full" data-ink-layer="live" />
             {renderFailed ? (

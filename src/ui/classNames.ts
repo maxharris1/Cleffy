@@ -79,7 +79,7 @@ export type FieldWidth = 'full' | 'auto';
  */
 export const fieldClassName = (size: FieldSize = 'md', extra = '', opts: { width?: FieldWidth } = {}): string => {
     const width = size === 'inline' ? '' : (opts.width ?? 'full') === 'full' ? 'w-full ' : 'w-auto ';
-    return `landing-input border-[1.5px] border-field-line bg-white text-ink outline-none transition-colors placeholder:text-ink-muted ${width}${FIELD_SIZE_CLASSES[size]}${extra ? ` ${extra}` : ''}`;
+    return `landing-input border-[1.5px] border-field-line bg-white text-ink outline-none transition-colors placeholder:text-ink-muted read-only:bg-paper-deep read-only:text-ink-soft ${width}${FIELD_SIZE_CLASSES[size]}${extra ? ` ${extra}` : ''}`;
 };
 
 /**

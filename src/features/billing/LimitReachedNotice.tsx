@@ -1,10 +1,18 @@
-import { limitAction, limitHeadline, type LimitReachedError } from '@/features/billing/limitErrors';
+import {
+    limitAction,
+    limitHeadline,
+    TEACHER_TRIAL_CTA,
+    trialOfferFor,
+    type LimitReachedError,
+} from '@/features/billing/limitErrors';
 import { Button } from '@/ui/Button';
 
 export interface LimitReachedNoticeProps {
     limit: LimitReachedError;
     /** Opens the pricing dialog. Omitted when there is nothing to upgrade to. */
     onUpgrade?: () => void;
+    trialEligible?: boolean | null;
+    onDismiss?: () => void;
     className?: string;
     /** amber: the inline status. panel: an outlined paper panel, as the library shows it. */
     surface?: 'amber' | 'panel';
@@ -33,17 +41,30 @@ const SURFACE_CLASSES = {
 export const LimitReachedNotice = ({
     limit,
     onUpgrade,
+    trialEligible,
+    onDismiss,
     className = '',
     surface = 'amber',
 }: LimitReachedNoticeProps) => {
-    const isFairUse = limit.code === 'fair_use_cap';
+    const trial = trialEligible === true && onUpgrade ? trialOfferFor(limit) : null;
     const look = SURFACE_CLASSES[surface];
 
     return (
         <div role="status" className={`${look.box} px-4 py-3${className ? ` ${className}` : ''}`}>
             <p className={`text-sm ${look.headline}`}>{limitHeadline(limit)}</p>
-            <p className={`mt-0.5 text-sm ${look.action}`}>{limitAction(limit)}</p>
-            {onUpgrade && !isFairUse ? (
+            <p className={`mt-0.5 text-sm ${look.action}`}>{trial?.line ?? limitAction(limit)}</p>
+            {trial ? (
+                <div className="mt-3 flex flex-wrap gap-2">
+                    <Button size="sm" onClick={onUpgrade}>
+                        {TEACHER_TRIAL_CTA}
+                    </Button>
+                    {onDismiss && (
+                        <Button size="sm" variant="ghost" onClick={onDismiss}>
+                            Not now
+                        </Button>
+                    )}
+                </div>
+            ) : onUpgrade && limit.code !== 'fair_use_cap' ? (
                 <Button size="sm" className="mt-3" onClick={onUpgrade}>
                     See plans
                 </Button>

@@ -588,6 +588,44 @@ describe('ImslpBrowser', () => {
         expect(screen.getByText((_, el) => el?.textContent === 'Piano Sonata No.14, Op.27 No.2')).toBeInTheDocument();
     });
 
+    it('lets a reader open a Popular match while search is still pending', async () => {
+        const { screen, fireEvent } = await import('@testing-library/react');
+        const api = await import('@/features/imslp/imslpApi');
+        vi.spyOn(api, 'searchImslp').mockImplementation(() => new Promise(() => {}));
+        vi.spyOn(api, 'prefetchImslpWork').mockImplementation(() => {});
+        const load = vi.spyOn(api, 'fetchImslpWork').mockImplementation(() => new Promise(() => {}));
+        await renderBrowser();
+        fireEvent.change(screen.getByPlaceholderText(/Beethoven moonlight/), { target: { value: 'moonlight' } });
+        expect(screen.getByText('Popular matches')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Piano Sonata No.14/ }));
+        expect(load).toHaveBeenCalledWith('Piano Sonata No.14, Op.27 No.2 (Beethoven, Ludwig van)');
+    });
+
+    it('does not restart a pasted query on Enter or display its late results after editing', async () => {
+        const { screen, fireEvent, waitFor, act } = await import('@testing-library/react');
+        const api = await import('@/features/imslp/imslpApi');
+        let finish!: (value: ImslpSearchResponse) => void;
+        const search = vi
+            .spyOn(api, 'searchImslp')
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        finish = resolve;
+                    }),
+            )
+            .mockImplementation(() => new Promise(() => {}));
+        await renderBrowser();
+        const input = screen.getByPlaceholderText(/Beethoven moonlight/);
+        fireEvent.change(input, { target: { value: 'schumann' } });
+        await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.change(input, { target: { value: 'schumanna' } });
+        await act(async () => finish(searchOk({ results: [hit('Wrong title', 50)] })));
+        expect(screen.queryByText('Wrong title')).not.toBeInTheDocument();
+        await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+        expect(search.mock.calls[1]?.[0]).toBe('schumanna');
+    });
+
     it('says it is searching — never "unavailable" — while the debounce is still armed', async () => {
         const { screen } = await import('@testing-library/react');
         const userEvent = (await import('@testing-library/user-event')).default;

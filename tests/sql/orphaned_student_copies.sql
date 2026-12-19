@@ -10,7 +10,7 @@
 --
 --     bash scripts/ci/sql-proof.sh "$DB_URL" tests/sql/orphaned_student_copies.sql
 --
--- Proves 20261217120000_delete_orphaned_student_copies.sql. The migration is
+-- Proves 20270102120000_delete_orphaned_student_copies.sql. The migration is
 -- included twice: once up front (and again, so a rerun is the same), and once
 -- after the fixtures that stand in for copies already left behind.
 --
@@ -18,8 +18,8 @@
 \set ON_ERROR_STOP on
 begin;
 set local client_min_messages = warning;
-\ir ../../supabase/migrations/20261217120000_delete_orphaned_student_copies.sql
-\ir ../../supabase/migrations/20261217120000_delete_orphaned_student_copies.sql
+\ir ../../supabase/migrations/20270102120000_delete_orphaned_student_copies.sql
+\ir ../../supabase/migrations/20270102120000_delete_orphaned_student_copies.sql
 reset client_min_messages;
 create temp table t_results (name text, ok boolean, detail text);
 grant all on t_results to anon, authenticated, service_role, supabase_auth_admin;
@@ -278,7 +278,7 @@ insert into public.document_members (document_id, user_id, role) values
 delete from public.documents where id in (pg_temp.u(70), pg_temp.u(80));
 
 set local client_min_messages = warning;
-\ir ../../supabase/migrations/20261217120000_delete_orphaned_student_copies.sql
+\ir ../../supabase/migrations/20270102120000_delete_orphaned_student_copies.sql
 reset client_min_messages;
 
 select pg_temp.chk('19 cleanup removes a copy whose original is gone and that nobody holds', $q$

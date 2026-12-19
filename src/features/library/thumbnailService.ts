@@ -1,3 +1,4 @@
+import { onAccountChange } from '@/lib/accountMemory';
 import {
     fetchPublishedThumbnail,
     noteThumbnailObjectMissing,
@@ -6,14 +7,15 @@ import {
     shouldPublishThumbnail,
 } from '@/features/library/thumbnailRemote';
 import { THUMB_MAX_SIDE } from '@/features/library/thumbnailSize';
-import { getDb } from '@/sync/db';
+import { getDb, type CachedThumbnail } from '@/sync/db';
 import { getCachedPdf, getCachedPdfMeta, readCachedPdfBytes } from '@/sync/pdfCache';
 
 /**
  * Renders in flight, keyed by docId — concurrent rows asking for the same
  * score share one render instead of racing each other into Dexie.
  */
-const inFlight = new Map<string, Promise<Blob | null>>();
+const inFlight = new Map<string, { contentRev: number; thumbRev: number | null; pending: Promise<Blob | null> }>();
+type IsCurrent = () => boolean;
 
 /**
  * `${docId}:${contentRev}` pairs whose render already failed. Session-scoped
@@ -72,6 +74,9 @@ let queue: Promise<unknown> = Promise.resolve();
 /** Recent cover Blobs & object URLs kept in RAM (capped) so clicking a card or returning to Library paints synchronously. */
 const recentBlobs = new Map<string, { blob: Blob; revKey: string }>();
 const recentUrls = new Map<string, { url: string; revKey: string }>();
+// Only confirmed full-size covers qualify for a synchronous return. A fallback
+// can be an older JPEG, even when the caller requested the newest revision.
+const coverRevisions = new WeakMap<Blob, number>();
 const RECENT_BLOBS_LIMIT = 32;
 
 export const thumbnailRevKey = (contentRev: number, thumbRev: number | null = null): string =>
@@ -137,6 +142,58 @@ export const getMemoryThumbnailUrl = (docId: string, revKey?: string): string | 
     return url;
 };
 
+// Reuse the browser's decoded image on a return from Search. A cover whose
+// publication is pending still goes through the normal check and repair path.
+export const readyCoverUrl = (docId: string, contentRev: number, thumbRev: number | null): string | undefined => {
+    const blob = recentBlobs.get(docId)?.blob;
+    if (!blob || thumbRev !== contentRev || coverRevisions.get(blob) !== contentRev) return undefined;
+    const entry = recentUrls.get(docId);
+    return entry?.revKey === thumbnailRevKey(contentRev, thumbRev) ? entry.url : undefined;
+};
+
+// Overlap the first grid row's local reads with React mounting the list.
+// Consume a row only once and only on the normal near-viewport path. Never
+// prefetch a remote object or a PDF for an offscreen card.
+const primed = new Map<string, Promise<CachedThumbnail | undefined>>();
+export const primeLibraryCovers = (docs: readonly { id: string }[]): void => {
+    const ids = docs
+        .slice(0, 8)
+        .map((doc) => doc.id)
+        .filter((id) => !recentBlobs.has(id) && !inFlight.has(id));
+    primed.clear();
+    if (!ids.length) return;
+    const batch = getDb()
+        .thumbnails.bulkGet(ids)
+        .catch(() => []);
+    ids.forEach((id, i) =>
+        primed.set(
+            id,
+            batch.then((rows) => rows[i]),
+        ),
+    );
+};
+
+export const forgetMemoryThumbnails = (docId?: string): void => {
+    if (docId !== undefined) {
+        revokeRecentUrl(docId);
+        recentBlobs.delete(docId);
+        primed.delete(docId);
+        inFlight.delete(docId);
+        for (const cache of [unstored, failed, publishedProbed]) {
+            for (const key of cache.keys()) if (key.startsWith(docId + ':')) cache.delete(key);
+        }
+        return;
+    }
+    for (const id of recentUrls.keys()) revokeRecentUrl(id);
+    primed.clear();
+    recentBlobs.clear();
+    inFlight.clear();
+    unstored.clear();
+    failed.clear();
+    publishedProbed.clear();
+};
+onAccountChange(forgetMemoryThumbnails);
+
 export const getThumbnail = (
     docId: string,
     contentRev: number,
@@ -145,22 +202,35 @@ export const getThumbnail = (
     // Synchronous, before any await: two rows mounting in the same tick must
     // find each other here, not both fall through to a render.
     const existing = inFlight.get(docId);
-    if (existing) {
-        return existing;
+    if (existing && existing.contentRev === contentRev && existing.thumbRev === thumbRev) {
+        return existing.pending;
     }
     const revKey = thumbnailRevKey(contentRev, thumbRev);
-    const pending = resolveThumbnail(docId, contentRev, thumbRev)
-        .then((blob) => rememberRecentBlob(docId, revKey, blob))
+    // A purge or a replacement invalidates the old work before its next write.
+    const current: IsCurrent = () => inFlight.get(docId)?.pending === pending;
+    const pending: Promise<Blob | null> = resolveThumbnail(docId, contentRev, thumbRev, current)
+        .then((blob) => {
+            if (!current()) return null;
+            return rememberRecentBlob(docId, revKey, blob);
+        })
         .finally(() => {
-            inFlight.delete(docId);
+            if (current()) inFlight.delete(docId);
         });
-    inFlight.set(docId, pending);
+    inFlight.set(docId, { contentRev, thumbRev, pending });
     return pending;
 };
 
-const resolveThumbnail = async (docId: string, contentRev: number, thumbRev: number | null): Promise<Blob | null> => {
+const resolveThumbnail = async (
+    docId: string,
+    contentRev: number,
+    thumbRev: number | null,
+    current: IsCurrent,
+): Promise<Blob | null> => {
     const db = getDb();
-    const thumb = await db.thumbnails.get(docId).catch(() => undefined);
+    const localRead = primed.get(docId);
+    primed.delete(docId);
+    const thumb = (localRead && (await localRead)) ?? (await db.thumbnails.get(docId).catch(() => undefined));
+    if (!current()) return null;
     // `?? 0` is load-bearing: rows cached before the shelf existed have no
     // maxSide at all, and `undefined < THUMB_MAX_SIDE` is false — reading the
     // field raw would keep serving 256px renders into a 208px cover forever.
@@ -175,7 +245,7 @@ const resolveThumbnail = async (docId: string, contentRev: number, thumbRev: num
                 // A PNG from before the JPEG encoder; the bucket takes JPEG only.
                 // Fall through to render it again from the bytes, once — the
                 // publish attempt is remembered whether or not it succeeds.
-                return renderAndStore(docId, contentRev, thumbRev, thumb, true);
+                return renderAndStore(docId, contentRev, thumbRev, current, thumb, true);
             }
         } else if (thumbRev === thumb.contentRev && thumb.blob.type === 'image/jpeg') {
             // Row says this revision is published, but the object may be gone.
@@ -183,6 +253,7 @@ const resolveThumbnail = async (docId: string, contentRev: number, thumbRev: num
             // not replay N sequential HEAD probes for already-verified covers.
             void verifyPublishedOrRepublish(docId, thumb.contentRev, thumb.blob);
         }
+        coverRevisions.set(thumb.blob, thumb.contentRev);
         return thumb.blob;
     }
 
@@ -192,17 +263,18 @@ const resolveThumbnail = async (docId: string, contentRev: number, thumbRev: num
     }
 
     const cached = await getCachedPdfMeta(docId);
+    if (!current()) return null;
     if (!cached) {
         // Not on this device. The published copy, if there is one newer than
         // what we hold — else a stale thumbnail beats an empty box: the title
         // has not changed.
         const haveRev = thumb && !tooSmall ? thumb.contentRev : -1;
         if (thumbRev !== null && thumbRev > haveRev) {
-            return fetchAndStore(docId, thumbRev, thumb);
+            return fetchAndStore(docId, thumbRev, thumb, current);
         }
         return thumb?.blob ?? null;
     }
-    return renderAndStore(docId, contentRev, thumbRev, thumb);
+    return renderAndStore(docId, contentRev, thumbRev, current, thumb);
 };
 
 const PROBED_STORAGE_KEY = 'cleffy:thumb-probed';
@@ -272,12 +344,14 @@ const fetchAndStore = async (
     docId: string,
     thumbRev: number,
     fallback: { blob: Blob; contentRev?: number } | undefined,
+    current: IsCurrent,
 ): Promise<Blob | null> => {
     const key = `${docId}:remote:${thumbRev}`;
     if (failed.has(key)) {
         return fallback?.blob ?? null;
     }
     const result = await fetchPublishedThumbnail(docId, thumbRev);
+    if (!current()) return null;
     switch (result.status) {
         case 'found':
             publishedProbed.add(`${docId}:${thumbRev}`);
@@ -302,6 +376,7 @@ const fetchAndStore = async (
         }
     }
     const blob = result.blob;
+    coverRevisions.set(blob, thumbRev);
     try {
         await getDb().thumbnails.put({
             docId,
@@ -315,7 +390,7 @@ const fetchAndStore = async (
             createdAt: new Date().toISOString(),
         });
     } catch {
-        rememberUnstored(`${docId}:${thumbRev}:${THUMB_MAX_SIDE}`, blob);
+        if (current()) rememberUnstored(`${docId}:${thumbRev}:${THUMB_MAX_SIDE}`, blob);
     }
     return blob;
 };
@@ -324,6 +399,7 @@ const renderAndStore = async (
     docId: string,
     contentRev: number,
     thumbRev: number | null,
+    current: IsCurrent,
     thumb: { blob: Blob; contentRev: number; maxSide?: number } | undefined,
     /** Re-encode even though the stored render is current (legacy PNG → publishable JPEG). */
     reencode = false,
@@ -334,6 +410,7 @@ const renderAndStore = async (
     // Metadata only: the file itself is read inside the render queue, and only
     // when a render actually runs.
     const cached = await getCachedPdfMeta(docId);
+    if (!current()) return null;
     if (!cached) {
         return thumb?.blob ?? null;
     }
@@ -359,6 +436,7 @@ const renderAndStore = async (
     }
 
     const render = queue.then(async (): Promise<Blob | null> => {
+        if (!current()) return null;
         let png: { blob: Blob; width: number; height: number };
         try {
             // Dynamic: this is the boundary that keeps pdf.js out of the shell.
@@ -372,9 +450,10 @@ const renderAndStore = async (
             png = await renderFirstPageJpeg(await readCachedPdfBytes(row.bytes));
         } catch {
             // Best-effort decoration: a thumbnail is never worth an error state.
-            failed.add(key);
+            if (current()) failed.add(key);
             return thumb?.blob ?? null;
         }
+        if (!current()) return null;
         try {
             await db.thumbnails.put({
                 docId,
@@ -390,17 +469,20 @@ const renderAndStore = async (
                 createdAt: new Date().toISOString(),
             });
         } catch (err) {
+            if (!current()) return null;
             // Storing the PNG is the only part that failed, and the render is a
             // decoration — show it. Discarding it here left private browsing
             // with a library of blank covers.
             console.warn('Could not cache the thumbnail', err);
             rememberUnstored(`${docId}:${bytesRev}:${THUMB_MAX_SIDE}`, png.blob);
         }
+        if (!current()) return null;
         // Publish for every other device, detached: the render is on screen
         // already, and Storage RLS turns a member's attempt into a quiet no.
         if (shouldPublishThumbnail(docId, bytesRev, thumbRev)) {
             void publishThumbnail(docId, bytesRev, png.blob);
         }
+        coverRevisions.set(png.blob, bytesRev);
         return png.blob;
     });
     queue = render.catch(() => undefined);

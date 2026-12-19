@@ -33,6 +33,29 @@ const STATES = [
     { email: 'qa-lapsed@cleffy.test', tier: 'free', source: 'none', scores: [] },
 ] as const;
 
+const HOUR = 3_600_000;
+
+const TRIALS = [
+    {
+        email: 'qa-trial-near@cleffy.test',
+        price: 'price_qa_teacher_monthly',
+        cancels: false,
+        endsWithinHours: [24, 48],
+    },
+    {
+        email: 'qa-trial-later@cleffy.test',
+        price: 'price_qa_teacher_annual',
+        cancels: false,
+        endsWithinHours: [6 * 24, 7 * 24],
+    },
+    {
+        email: 'qa-trial-ending@cleffy.test',
+        price: 'price_qa_teacher_monthly',
+        cancels: true,
+        endsWithinHours: [24, 48],
+    },
+] as const;
+
 const client = (): SupabaseClient =>
     createClient(URL, ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
 
@@ -48,7 +71,7 @@ describe.skipIf(!CONFIGURED)('QA seeded states sign in', () => {
 
         const { data: ent, error: entError } = await user.rpc('get_entitlements');
         expect(entError).toBeNull();
-        expect(ent).toMatchObject({ tier: state.tier, source: state.source });
+        expect(ent).toMatchObject({ tier: state.tier, source: state.source, trial_end: null });
 
         const { data: docs, error: docsError } = await user
             .from('documents')
@@ -60,5 +83,49 @@ describe.skipIf(!CONFIGURED)('QA seeded states sign in', () => {
             expect(doc.page_count).toBeGreaterThan(0);
             expect(doc.archived_at).toBeNull();
         }
+    });
+
+    it.each(TRIALS)('$email reads its own recorded Teacher trial', async (trial) => {
+        const user = client();
+        const { data: auth, error: authError } = await user.auth.signInWithPassword({
+            email: trial.email,
+            password: PASSWORD,
+        });
+        expect(authError).toBeNull();
+        expect(auth.user?.email).toBe(trial.email);
+
+        const { data: ent, error: entError } = await user.rpc('get_entitlements');
+        expect(entError).toBeNull();
+        expect(ent).toMatchObject({
+            user_id: auth.user!.id,
+            tier: 'teacher',
+            source: 'subscription',
+            status: 'trialing',
+            cancel_at_period_end: trial.cancels,
+            trial_eligible: false,
+        });
+        expect(ent.trial_end).toBe(ent.current_period_end);
+        expect([undefined, true]).toContain(ent.trial_recorded);
+        const hoursLeft = (Date.parse(ent.current_period_end) - Date.now()) / HOUR;
+        expect(hoursLeft).toBeGreaterThan(trial.endsWithinHours[0]);
+        expect(hoursLeft).toBeLessThanOrEqual(trial.endsWithinHours[1]);
+
+        const { data: sub, error: subError } = await user
+            .from('subscriptions')
+            .select('user_id, price_id, mode, status, cancel_at_period_end, current_period_end, created_at')
+            .eq('user_id', auth.user!.id)
+            .eq('status', 'trialing')
+            .eq('mode', 'test')
+            .maybeSingle();
+        expect(subError).toBeNull();
+        expect(sub).toMatchObject({
+            user_id: auth.user!.id,
+            price_id: trial.price,
+            mode: 'test',
+            status: 'trialing',
+            cancel_at_period_end: trial.cancels,
+        });
+        expect(Date.parse(sub!.current_period_end)).toBe(Date.parse(ent.current_period_end));
+        expect(Date.parse(sub!.current_period_end) - Date.parse(sub!.created_at)).toBe(336 * HOUR);
     });
 });

@@ -125,6 +125,8 @@ export interface StripeSubscriptionLike {
     /** Set by Stripe once the subscription has ended. */
     ended_at?: number | null;
     current_period_end?: number | null;
+    trial_start?: number | null;
+    trial_end?: number | null;
     customer?: string | { id?: string } | null;
     collection_method?: string | null;
     metadata?: Record<string, string> | null;
@@ -304,6 +306,9 @@ export interface PurchaseNotice {
     /** When it next renews -- the end of the period just paid for. */
     renewsAt: string | null;
     purchasedAt: string;
+    trialEnd: string | null;
+    /** ISO date of the first charge on a grant-end subscription (no trial), else null. */
+    firstChargeOn: string | null;
 }
 
 /** A subscription that has just been set to end instead of renewing. */
@@ -340,6 +345,13 @@ export interface WebhookStore {
     markEventDone: (id: string) => Promise<void>;
     userIdForCustomer: (customerId: string) => Promise<string | null>;
     linkCustomer: (customerId: string, userId: string) => Promise<void>;
+    /** Insert-once record in `billing_trials` for `(userId, mode)`. */
+    recordTrialUse: (
+        userId: string,
+        subscriptionId: string,
+        trialStartIso: string,
+        trialEndIso: string,
+    ) => Promise<void>;
     /**
      * Writes the row, but only while `holder` is still the lease on this
      * subscription's writes -- one statement, so there is no gap between the
@@ -613,6 +625,18 @@ export const endedAtOf = (sub: StripeSubscriptionLike): string | null => {
     return secondsToIso(sub.ended_at) ?? secondsToIso(sub.cancel_at);
 };
 
+export const trialPeriodOf = (sub: StripeSubscriptionLike): { startIso: string; endIso: string } | null => {
+    if (sub.status === 'incomplete' || sub.status === 'incomplete_expired') {
+        return null;
+    }
+    const startIso = secondsToIso(sub.trial_start);
+    if (!startIso) {
+        return null;
+    }
+    const endIso = secondsToIso(sub.trial_end) ?? secondsToIso(periodEndSecondsOf(sub)) ?? startIso;
+    return { startIso, endIso };
+};
+
 /**
  * What /cancel's "Cancel now" needs of Stripe's live subscription
  * (cancelFlow.ts LiveSubscription), by the same rule the mirror is written
@@ -688,6 +712,8 @@ export const cancellationNoticeFrom = (
     cancelledAt: eventStampOf(event) ?? new Date().toISOString(),
 });
 
+export const isGrantFirstCharge = (sub: StripeSubscriptionLike): boolean => sub.metadata?.first_charge === 'grant_end';
+
 export const purchaseNoticeFrom = (
     event: StripeEventLike,
     session: StripeCheckoutSessionLike,
@@ -699,6 +725,8 @@ export const purchaseNoticeFrom = (
     }
     const country = session.customer_details?.address?.country?.trim().toUpperCase() ?? '';
     const periodEnd = periodEndSecondsOf(sub);
+    const grant = isGrantFirstCharge(sub);
+    const firstChargeOn = grant ? (sub.metadata?.first_charge_on ?? '') : '';
     return {
         userId,
         sessionId: session.id,
@@ -716,6 +744,8 @@ export const purchaseNoticeFrom = (
             eventStampOf(event) ??
             (typeof session.created === 'number' ? new Date(session.created * 1000).toISOString() : null) ??
             new Date().toISOString(),
+        trialEnd: grant ? null : (trialPeriodOf(sub)?.endIso ?? null),
+        firstChargeOn: /^\d{4}-\d{2}-\d{2}$/.test(firstChargeOn) ? firstChargeOn : null,
     };
 };
 
@@ -952,6 +982,32 @@ const linkDistrictCustomer = async (
     return null;
 };
 
+const recordTrial = async (
+    store: WebhookStore,
+    event: StripeEventLike,
+    sub: StripeSubscriptionLike,
+    userId: string,
+): Promise<WebhookResult | null> => {
+    const trial = isGrantFirstCharge(sub) ? null : trialPeriodOf(sub);
+    if (!trial) {
+        return null;
+    }
+    const beforeTrial = await deletionRefusal(store, event, [userId]);
+    if (beforeTrial) {
+        return beforeTrial;
+    }
+    try {
+        await store.recordTrialUse(userId, sub.id, trial.startIso, trial.endIso);
+        return null;
+    } catch (err) {
+        store.log(
+            `ALERT ${event.type} ${event.id}: trial use not recorded for ${sub.id}, asking Stripe to redeliver: ` +
+                (err instanceof Error ? err.message : String(err)),
+        );
+        return await retryLater(store, event, 'trial_not_recorded');
+    }
+};
+
 /**
  * Writes the row, then brings the score archive in line with it. Both halves
  * read the user's entitlements AFTER the upsert, so they act on every
@@ -998,6 +1054,10 @@ const applySubscription = async (
     const beforeLink = await linkDistrictCustomer(store, event, sub, userId);
     if (beforeLink) {
         return beforeLink;
+    }
+    const beforeTrial = await recordTrial(store, event, sub, userId);
+    if (beforeTrial) {
+        return beforeTrial;
     }
     const beforeScores = await deletionRefusal(store, event, [userId]);
     if (beforeScores) {

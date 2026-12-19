@@ -14,7 +14,7 @@ import type { PdfExportClaim } from '@/types/database';
  * itself runs on this device, so the only way to keep that decision is to hand
  * nothing over until the claim says yes -- and to treat every other outcome (a
  * refusal, an error, a malformed answer, no network) as no. Failing open here
- * would make "1 PDF export a month" mean "unlimited whenever the meter is
+ * would make "10 PDF exports a month" mean "unlimited whenever the meter is
  * unreachable", which is a promise to the paying plans we cannot keep.
  *
  * The one exception is an UNLIMITED plan. Its claim never counts anything, so a
@@ -27,7 +27,7 @@ import type { PdfExportClaim } from '@/types/database';
  * A share-link guest (an anonymous session) has no plan of their own, so their
  * export is drawn from the allowance of the score's OWNER -- the server resolves
  * the owner from the score id, which is why a guest's claim names it. Exempting
- * guests instead would let any free owner multiply their one export a month by
+ * guests instead would let any free owner multiply their monthly allowance by
  * opening their own share link in a private window. The guest cannot know the
  * owner's plan offline, so a guest's export always needs a connection.
  *
@@ -62,7 +62,7 @@ export const EXPORT_GUEST_OFFLINE_MESSAGE =
 
 /** A guest cannot upgrade someone else's plan, so this names no plans and offers none. */
 export const EXPORT_GUEST_LIMIT_MESSAGE =
-    'The owner of this score has used this month’s PDF export on their plan. Ask them for a copy, or try again next month.';
+    'The owner of this score has used this month’s PDF exports on their plan. Ask them for a copy, or try again next month.';
 
 export const EXPORT_GUEST_CLAIM_FAILED_MESSAGE =
     'We couldn’t check this score’s PDF export allowance, so nothing was exported. Please try again — it won’t be counted twice.';

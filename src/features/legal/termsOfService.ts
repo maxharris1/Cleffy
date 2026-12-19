@@ -119,7 +119,7 @@ export const TERMS_OF_SERVICE: LegalDocument = {
                 list(
                     'Paid plans are billed in advance, monthly, through Stripe, and renew automatically until you cancel. There is no minimum term. Prices in euros and pounds include VAT; prices in US dollars do not include sales tax, which is added at checkout where it applies. The total, including any tax, is shown before you pay.',
                     'You can cancel at any time from Manage subscription on the Account page. A cancelled plan stays active until the end of the period you have paid for, and is not charged again.',
-                    `If you are not happy, you can ask for a full refund within 14 days of your first purchase. If you live in the EU, the EEA or the UK you also have a legal right to withdraw within 14 days. Our Refund Policy explains both, and includes a model withdrawal form.`,
+                    `If you are not happy, you can ask for a full refund within 14 days of your first charge. If you live in the EU, the EEA or the UK you also have a legal right to withdraw within 14 days. Our Refund Policy explains both, and includes a model withdrawal form.`,
                     // apply_free_tier_archival / restore_plan_archived_scores (20261007120300). Only a new
                     // entitlement un-archives (the Stripe webhook, or an Academy seat via
                     // studio_members_restore_plan_archived); the app has no owner unarchive action.

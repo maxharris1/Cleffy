@@ -1,9 +1,9 @@
-import type { ButtonHTMLAttributes } from 'react';
+import type { ComponentPropsWithRef } from 'react';
 
 import { buttonClassName } from '@/ui/classNames';
 import type { ButtonSize, ButtonVariant } from '@/ui/classNames';
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends ComponentPropsWithRef<'button'> {
     variant?: ButtonVariant;
     size?: ButtonSize;
 }

@@ -1,3 +1,4 @@
+import { onAccountChange } from '@/lib/accountMemory';
 import { parseLimitResponse } from '@/features/billing/limitErrors';
 import { genericScoreMessage } from '@/features/imslp/imslpDisplay';
 import { POPULAR_WORKS } from '@/features/imslp/popularWorks';
@@ -5,6 +6,25 @@ import type { EraId, RelaxedConstraint, SearchFilters, SearchSort } from '@/feat
 import { perfMark } from '@/lib/perf';
 import { getSupabase, requireSupabaseConfig } from '@/lib/supabase';
 import type { DocumentRow } from '@/types/database';
+
+// Test regional placement independently on each hosted project. The query
+// form works with older CORS policies. Never retry an ambiguous import on a
+// different route, since the first request may have created the document.
+const scoreFunction = (name: string, projectUrl: string): string => {
+    const prod = projectUrl === import.meta.env.VITE_SUPABASE_PROD_URL;
+    const dev = projectUrl === import.meta.env.VITE_SUPABASE_DEV_URL;
+    if (prod === dev) return name;
+    // This specific dev database and Storage are in Oregon. Leave work
+    // metadata on automatic placement until it has its own measured cohort.
+    const nearDevDb =
+        dev &&
+        projectUrl === 'https://qdbnlrgylelelvwbkvnm.supabase.co' &&
+        (name === 'imslp-search' || name === 'imslp-download');
+    const region = prod
+        ? import.meta.env.VITE_IMSLP_PROD_REGION
+        : (import.meta.env.VITE_IMSLP_DEV_REGION ?? (nearDevDb ? 'us-west-2' : undefined));
+    return region && region !== 'auto' ? `${name}?forceFunctionRegion=${encodeURIComponent(region)}` : name;
+};
 
 export interface ImslpSearchHit {
     title: string;
@@ -149,6 +169,7 @@ const parseDownloadFallback = (body: unknown): ImslpDownloadFallback | null => {
 };
 
 /** Completed searches, so repeated queries don't re-fan-out against IMSLP. */
+let cacheGeneration = 0;
 const SEARCH_CACHE = new Map<string, { at: number; response: ImslpSearchResponse }>();
 const SEARCH_CACHE_MAX = 30;
 const SEARCH_CACHE_TTL_MS = 5 * 60_000;
@@ -174,6 +195,12 @@ const searchCacheKey = (
         sort ?? 'relevance',
     ]);
 
+/** A repeat search should not have to wait out the typing debounce. */
+export const cachedSearch = (q: string, opts: ImslpSearchOptions): ImslpSearchResponse | null => {
+    const entry = SEARCH_CACHE.get(searchCacheKey(q, opts.limit ?? 100, opts.offset ?? 0, opts.filters, opts.sort));
+    return entry && Date.now() - entry.at < SEARCH_CACHE_TTL_MS ? entry.response : null;
+};
+
 export const searchImslp = async (
     q: string,
     options: ImslpSearchOptions | number = 100,
@@ -191,8 +218,10 @@ export const searchImslp = async (
         return cached.response;
     }
 
+    const generation = cacheGeneration;
     const supabase = getSupabase();
     const { data: sessionData } = await supabase.auth.getSession();
+    if (generation !== cacheGeneration || opts.signal?.aborted) throw new DOMException('Search ended', 'AbortError');
     const accessToken = sessionData.session?.access_token;
     if (!accessToken) {
         throw new Error('Not signed in');
@@ -200,7 +229,7 @@ export const searchImslp = async (
     const { url: projectUrl, anonKey } = requireSupabaseConfig();
 
     const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
-    const response = await fetch(`${projectUrl}/functions/v1/imslp-search`, {
+    const response = await fetch(`${projectUrl}/functions/v1/${scoreFunction('imslp-search', projectUrl)}`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -238,6 +267,7 @@ export const searchImslp = async (
         mode: body.mode,
         notReady: Array.isArray(body.notReady) ? body.notReady : [],
     };
+    if (generation !== cacheGeneration || opts.signal?.aborted) throw new DOMException('Search ended', 'AbortError');
     if (result.indexReady) {
         SEARCH_CACHE.set(key, { at: Date.now(), response: result });
         if (SEARCH_CACHE.size > SEARCH_CACHE_MAX) {
@@ -308,6 +338,8 @@ export const canPrefetchImslpWork = (title: string): boolean => {
 };
 
 export const clearImslpWorkCache = (): void => {
+    cacheGeneration++;
+    SEARCH_CACHE.clear();
     WORK_CACHE.clear();
     WORK_IN_FLIGHT.clear();
     PREFETCH_IN_FLIGHT.clear();
@@ -326,6 +358,13 @@ const rememberWorkDetail = (key: string, detail: ImslpWorkDetail): void => {
     }
 };
 
+onAccountChange(clearImslpWorkCache);
+
+export const cachedWork = (title: string): ImslpWorkDetail | null => {
+    const entry = WORK_CACHE.get(workCacheKey(title));
+    return entry && Date.now() - entry.at < WORK_CACHE_TTL_MS ? entry.detail : null;
+};
+
 export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> => {
     const key = workCacheKey(title);
     const cached = WORK_CACHE.get(key);
@@ -338,27 +377,33 @@ export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> =>
     if (existing) {
         return existing;
     }
-    // If a hover prefetch for this exact work is currently in flight, wait for
-    // it safely: on a cache hit we reuse it (1 HTTP call total); on a cache
-    // miss, 429, or any error it resolves to null and we seamlessly run the
-    // real live fetch below without poisoning the click.
-    const inFlightPrefetch = PREFETCH_IN_FLIGHT.get(key);
-    if (inFlightPrefetch) {
-        const prefetched = await inFlightPrefetch.catch(() => null);
-        if (prefetched) {
-            return prefetched;
-        }
-    }
+    const generation = cacheGeneration;
     const request = (async () => {
-        const { data, error } = await getSupabase().functions.invoke<ImslpWorkDetail>('imslp-work', {
-            body: { title },
-        });
+        // If a hover prefetch for this exact work is currently in flight, wait for
+        // it safely: on a cache hit we reuse it (1 HTTP call total); on a cache
+        // miss, 429, or any error it resolves to null and we seamlessly run the
+        // real live fetch below without poisoning the click.
+        const inFlightPrefetch = PREFETCH_IN_FLIGHT.get(key);
+        if (inFlightPrefetch) {
+            const prefetched = await inFlightPrefetch.catch(() => null);
+            if (generation !== cacheGeneration) throw new DOMException('Account changed', 'AbortError');
+            if (prefetched) {
+                return prefetched;
+            }
+        }
+        const { data, error } = await getSupabase().functions.invoke<ImslpWorkDetail>(
+            scoreFunction('imslp-work', requireSupabaseConfig().url),
+            {
+                body: { title },
+            },
+        );
         if (error) {
             throw new Error(await functionErrorMessage(error));
         }
         if (!data) {
             throw new Error("Couldn't load this work. Try again.");
         }
+        if (generation !== cacheGeneration) throw new DOMException('Account changed', 'AbortError');
         rememberWorkDetail(key, data);
         return data;
     })();
@@ -366,7 +411,7 @@ export const fetchImslpWork = async (title: string): Promise<ImslpWorkDetail> =>
     try {
         return await request;
     } finally {
-        WORK_IN_FLIGHT.delete(key);
+        if (WORK_IN_FLIGHT.get(key) === request) WORK_IN_FLIGHT.delete(key);
     }
 };
 
@@ -388,6 +433,9 @@ export const prefetchImslpWork = (title: string): void => {
     if (cached && now - cached.at < WORK_CACHE_TTL_MS) {
         return;
     }
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (connection?.saveData || (typeof document !== 'undefined' && document.hidden) || WORK_IN_FLIGHT.size > 0) return;
+    const generation = cacheGeneration;
     if (!isPopularImslpWork(trimmed)) {
         return;
     }
@@ -410,10 +458,10 @@ export const prefetchImslpWork = (title: string): void => {
     const request = (async (): Promise<ImslpWorkDetail | null> => {
         try {
             const { data, error } = await getSupabase().functions.invoke<ImslpWorkDetail | { cached: false }>(
-                'imslp-work',
+                scoreFunction('imslp-work', requireSupabaseConfig().url),
                 { body: { title: trimmed, cacheOnly: true } },
             );
-            if (error || !data) {
+            if (generation !== cacheGeneration || error || !data) {
                 return null;
             }
             if ('cached' in data && data.cached === false) {
@@ -608,7 +656,7 @@ export const importImslpPdfToStorage = async ({
     const request = async (): Promise<Response> => {
         perfMark('imslp-edge-start');
         try {
-            const response = await fetch(`${projectUrl}/functions/v1/imslp-download`, {
+            const response = await fetch(`${projectUrl}/functions/v1/${scoreFunction('imslp-download', projectUrl)}`, {
                 method: 'POST',
                 headers: {
                     Authorization: `Bearer ${accessToken}`,

@@ -24,6 +24,7 @@ import {
     ensureDocumentPageCount,
     fetchDocument,
     fetchMyRole,
+    fetchDocumentAndRole,
     fetchSeatReadOnly,
     isCloudDocId,
     loadDocumentFile,
@@ -48,6 +49,7 @@ import { LessonHistoryButton } from '@/features/viewer/history/LessonHistoryButt
 import { PlayAlongButton } from '@/features/viewer/PlayAlongButton';
 import { LinkViewerCount, PresenceBar } from '@/features/viewer/presence/PresenceBar';
 import { usePresenceMembers } from '@/features/viewer/presence/usePresenceMembers';
+import { previewAllowed, usePublishedPreview } from './pdf/firstPagePreview';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
 import { PdfProvider, type PdfSource, type StreamedPdfSource } from '@/features/viewer/pdf/PdfProvider';
 import { warmPdfWorker } from '@/features/viewer/pdf/pdfWorker';
@@ -62,6 +64,8 @@ import { ViewerHeader } from '@/features/viewer/ViewerHeader';
 import { backLinkFor, useCopyStudent, useScoreCopies } from '@/features/viewer/useScoreCopies';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
+import { recentPageKey } from '@/features/viewer/pdf/recentPage';
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { linkViewerCount, presenceLabel } from '@/lib/presenceName';
 import { useDelayedFlag } from '@/lib/useDelayedFlag';
@@ -223,8 +227,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, []);
     const [handoff] = useState<ViewerHandoff | null>(() => consumeViewerHandoff(docId));
     const activeHandoff = handoff?.doc.id === docId ? handoff : null;
-    const knownPageCountRef = useRef<{ docId: string; count: number } | null>(null);
-    const previewSrc = getMemoryThumbnailUrl(docId);
+    // Two matched dev settings model a device without a local copy. Neither
+    // deletes local data or changes the ordinary viewer's offline behavior.
+    const simulateColdOpen = scoreTrial === 'remote' || scoreTrial === 'cover';
+    const previewSrc = simulateColdOpen ? undefined : getMemoryThumbnailUrl(docId);
 
     /**
      * CloudViewer is not keyed by docId: on a switch to another score, the
@@ -337,6 +343,19 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, [docId, sourceTitle, sourceBytes]);
 
     const userId = session?.user.id;
+    const previewStream =
+        state && !(state.pdf instanceof ArrayBuffer) && state.pdf.url ? (state.pdf as ScoreStream).doc : undefined;
+    const canPreview =
+        (scoreTrial === 'cover' || scoreTrial === 'draft') &&
+        state &&
+        previewAllowed(
+            userId,
+            state.role,
+            !state.provisional && !state.unconfirmed && !accessLoss && !staleBytes,
+            state.doc,
+            previewStream,
+        );
+    const publishedPreview = usePublishedPreview(scoreTrial === 'cover' && canPreview ? state.doc : null);
 
     /**
      * Re-read this account's role after the server said it may have changed
@@ -572,8 +591,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 // Its script loads alongside these lookups, not after them.
                 warmPdfWorker();
             }
-            const networkPromise = Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)]);
-            const offline = current ? null : await loadDocumentOffline(docId, userId).catch(() => null);
+            trialTiming('confirm-start');
+            const networkPromise =
+                scoreTrial === 'join'
+                    ? fetchDocumentAndRole(docId, userId)
+                    : Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)]);
+            const offline =
+                current || simulateColdOpen ? null : await loadDocumentOffline(docId, userId).catch(() => null);
             if (!cancelled && offline) {
                 setState({
                     doc: offline.doc,
@@ -677,6 +701,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                                     }
                                   : undefined,
                               prefetch: held ? undefined : prefetch,
+                              ...(simulateColdOpen ? { simulateColdOpen: true } : {}),
                               userId,
                               role: cacheRole,
                           });
@@ -770,7 +795,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return () => {
             cancelled = true;
         };
-    }, [docId, userId, confirmAttempt, activeHandoff?.doc.storage_path, activeHandoff?.scoreUrlPrefetch]);
+    }, [
+        docId,
+        userId,
+        confirmAttempt,
+        simulateColdOpen,
+        activeHandoff?.doc.storage_path,
+        activeHandoff?.scoreUrlPrefetch,
+    ]);
 
     // Back online before the server confirmed this score: ask it now. A role
     // read from the cache (or none at all) is re-verified, a provisional paint
@@ -816,25 +848,18 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return { doc, role };
     }, []);
 
-    const onDocumentLoaded = useCallback(
-        (numPages: number) => {
-            knownPageCountRef.current = { docId, count: numPages };
-        },
-        [docId],
-    );
-
     /**
      * A first open finished streaming: this is the offline copy (and the
      * bytes the import tools need).
      */
     const onStreamComplete = useCallback(
-        (source: StreamedPdfSource, bytes: ArrayBuffer) => {
+        (source: StreamedPdfSource, bytes: ArrayBuffer, count: Promise<number | undefined>) => {
             const { doc, role } = streamStamp(source);
             void cacheDocumentBytes(doc, bytes, { userId, role });
             setState((prev) => (prev?.pdf === source ? { ...prev, bytes } : prev));
-            const knownCount =
-                knownPageCountRef.current?.docId === doc.id ? knownPageCountRef.current.count : undefined;
-            void ensureDocumentPageCount(doc, bytes, knownCount)
+            if (doc.page_count && doc.page_count > 0) return;
+            void count
+                .then((knownCount) => ensureDocumentPageCount(doc, bytes, knownCount))
                 .then((withPages) => {
                     if (withPages.page_count !== doc.page_count) {
                         setState((prev) =>
@@ -1194,7 +1219,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         onStreamComplete={onStreamComplete}
                         onStreamError={onStreamError}
                         onStreamAbandoned={onStreamAbandoned}
-                        onDocumentLoaded={onDocumentLoaded}
                     >
                         <PdfViewport
                             key={docId}
@@ -1202,7 +1226,9 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             readOnly={readOnly}
                             onStoreReady={onStoreReady}
                             noticeInset={noticeInset}
-                            previewSrc={previewSrc}
+                            previewSrc={publishedPreview ?? previewSrc}
+                            draft={Boolean(canPreview && scoreTrial === 'draft' && !previewSrc)}
+                            recentKey={recentPageKey(resolvedUserId, state.doc)}
                             // Playhead, loop tint and tap-to-seek live only while
                             // the transport is on screen to drive them.
                             playback={playAlongEnabled && playAlongOpen ? playbackFeature : undefined}

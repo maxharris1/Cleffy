@@ -72,6 +72,8 @@ export type DocumentRow = {
     copy_kind?: CopyKind | null;
     /** The original a copy was made from; null on an original, and on a copy whose original is gone. */
     copy_of?: string | null;
+    /** The student who added this original to their teacher's studio; set by the server only. */
+    added_by_student?: string | null;
 };
 
 export type CopyKind = 'student' | 'group';
@@ -286,6 +288,8 @@ export type AnnotationRow = {
     updated_at: string;
     deleted_at: string | null;
     seq: number;
+    /** Set on a stroke drawn on a lesson page rather than on the score (page is then 0). */
+    lesson_page_id: string | null;
 };
 
 /**
@@ -303,6 +307,7 @@ export type AnnotationInsert = {
     created_by: string;
     created_at?: string;
     deleted_at?: string | null;
+    lesson_page_id: string | null;
 };
 
 /**
@@ -365,10 +370,22 @@ export type EntitlementLimits = Record<UsageMetric, number>;
 
 /**
  * How the tier was reached: own subscription, a seat in someone's Academy, a
- * teacher-provisioned student account, or nothing. The 'studio_member' value
- * keeps the SQL table's name — 'studio' in the database is 'Academy' in the UI.
+ * free-access grant, a teacher-provisioned student account, or nothing. The
+ * 'studio_member' value keeps the SQL table's name — 'studio' in the database
+ * is 'Academy' in the UI.
  */
-export type EntitlementSource = 'subscription' | 'studio_member' | 'managed' | 'none';
+export type EntitlementSource = 'subscription' | 'studio_member' | 'grant' | 'managed' | 'none';
+
+export type AccessGrantTier = 'teacher' | 'personal';
+
+export type AccessGrantState = 'waiting' | 'active' | 'ended';
+
+export type AccessGrantSummary = {
+    tier: AccessGrantTier;
+    starts_at: string;
+    ends_at: string;
+    state: AccessGrantState;
+};
 
 /** What claim_pdf_export() answers. */
 export type PdfExportClaim = {
@@ -409,6 +426,14 @@ export type Entitlements = {
      * 20261020180500, and entitlements cached from them, do not carry it.
      */
     seat_read_only?: boolean;
+    /** Whether Checkout may offer this account a free trial. Optional: servers before 20261218120100, and entitlements cached from them, lack it. */
+    trial_eligible?: boolean;
+    /** When the trial ends: set only while the entitling subscription is a trial recorded in billing_trials, else null (a first charge deferred to a grant's end is `trialing` but no trial). Optional for the same reason. */
+    trial_end?: string | null;
+    /** True only when trial_end names a trial recorded in billing_trials. Absent from payloads, live or cached, from servers before 20261228120200, whose trial_end also named a grant-deferred first charge. */
+    trial_recorded?: boolean;
+    /** Most recent non-revoked accepted grant within 30 days of ending, else null. Optional: servers before 20261222120000, and cached payloads from them, lack it. */
+    access_grant?: AccessGrantSummary | null;
     limits: EntitlementLimits;
 };
 
@@ -606,6 +631,48 @@ export type PracticeNoteInsert = {
 /** The fields a note's author edits after the fact — never who it is about. */
 export type PracticeNoteUpdate = Partial<Pick<PracticeNoteRow, 'body' | 'shared' | 'noted_on'>>;
 
+export type LessonPagePaper = 'blank' | 'staff';
+
+/** A handwritten page on a score copy, filed under a lesson day. */
+export type LessonPageRow = {
+    id: string;
+    document_id: string;
+    /** Null on a solo player's page. */
+    student_user_id: string | null;
+    author_id: string;
+    /** ISO date, no time: the lesson day the page belongs to. */
+    noted_on: string;
+    /** 1-based order within the lesson day. */
+    position: number;
+    paper: LessonPagePaper;
+    student_can_draw: boolean;
+    /** A private page (false) never lets the student draw (lesson_pages_private_no_drawing). */
+    shared: boolean;
+    title: string | null;
+    /** Server-stamped when a stroke lands on the page. */
+    last_written_at: string | null;
+    created_at: string;
+    updated_at: string;
+};
+
+export type LessonPageInsert = {
+    id: string;
+    document_id: string;
+    student_user_id?: string | null;
+    author_id: string;
+    noted_on?: string;
+    position: number;
+    paper?: LessonPagePaper;
+    student_can_draw?: boolean;
+    shared?: boolean;
+    title?: string | null;
+};
+
+/** The client update grant; document_id, student_user_id, author_id and noted_on are fixed after insert. */
+export type LessonPageUpdate = Partial<
+    Pick<LessonPageRow, 'paper' | 'student_can_draw' | 'shared' | 'title' | 'position'>
+>;
+
 export type UsageCounterRow = {
     user_id: string;
     /** Flow metrics only — the stocks (`cloud_scores`, `students`) are counted live. */
@@ -771,6 +838,12 @@ export type Database = {
                 Row: PracticeNoteRow;
                 Insert: PracticeNoteInsert;
                 Update: PracticeNoteUpdate;
+                Relationships: [];
+            };
+            lesson_pages: {
+                Row: LessonPageRow;
+                Insert: LessonPageInsert;
+                Update: LessonPageUpdate;
                 Relationships: [];
             };
             score_analyses: {
@@ -1028,6 +1101,20 @@ export type Database = {
              * last row the client holds: (updated_at, id) for 'recent',
              * (title, id) for 'title' — passed back exactly as received.
              */
+            /**
+             * Empty-library starter (20261217183000). `noop` means this account
+             * will not receive one. `seed` means upload the bundled PDF to
+             * `document.storage_path`, then finish_library_starter.
+             */
+            claim_library_starter: {
+                Args: Record<string, never>;
+                Returns: { action: 'noop' } | { action: 'seed'; document: DocumentRow };
+            };
+            /** Records the starter grant once its PDF is in storage. */
+            finish_library_starter: {
+                Args: { p_document_id: string };
+                Returns: boolean;
+            };
             library_documents: {
                 Args: {
                     p_sort?: 'recent' | 'title';
@@ -1088,6 +1175,24 @@ export type Database = {
                     p_include_marks?: boolean;
                 };
                 Returns: string[];
+            };
+            // A roster student adds a score: a teacher-owned original marked
+            // added_by_student and the student's edit copy. Upload to storage_path.
+            student_add_score: {
+                Args: { p_title: string };
+                Returns: Array<{ original_id: string; copy_id: string; storage_path: string }>;
+            };
+            student_finish_added_score: {
+                Args: { p_original: string; p_pages: number };
+                Returns: undefined;
+            };
+            student_cancel_added_score: {
+                Args: { p_original: string };
+                Returns: undefined;
+            };
+            student_added_scores: {
+                Args: Record<string, never>;
+                Returns: Array<{ copy_id: string; added_at: string }>;
             };
             // Flips access on an existing assignment and its membership role,
             // leaving note and due date alone.

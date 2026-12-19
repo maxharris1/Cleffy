@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountPage } from '@/features/account/AccountPage';
 import type * as OfflineStorageModule from '@/features/account/offlineStorage';
 import type * as InstallSurfaceModule from '@/features/install/installSurface';
-import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
+import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
+import { loadTrialPriceId } from '@/features/billing/planStatus';
 import type { EntitlementLimits, Entitlements } from '@/types/database';
 
 const updateDisplayName = vi.fn();
@@ -32,11 +34,16 @@ const resolveInstallSurface = vi.fn((_canPromptInstall = false): InstallSurfaceM
 const flags = vi.hoisted(() => ({ playalong: false, fingering: false, printHandwriting: false }));
 vi.mock('@/lib/features', () => ({ features: flags }));
 
+vi.mock('@/lib/supabase', () => ({
+    isSupabaseConfigured: () => true,
+}));
+
 // The real session module reaches for a Supabase client at import time of its
 // callers; only the pieces this page uses are stubbed, with displayNameOf and
 // storedDisplayNameOf kept faithful so the avatar/initials assertions are real.
 vi.mock('@/features/auth/session', () => ({
     useSession: () => useSession(),
+    isRegisteredSession: (session: unknown) => Boolean(session),
     displayNameOf: (session: { user?: { email?: string; user_metadata?: Record<string, unknown> } } | null) => {
         const name = session?.user?.user_metadata?.['display_name'];
         return typeof name === 'string' ? name : (session?.user?.email ?? 'Guest');
@@ -53,11 +60,22 @@ vi.mock('@/features/auth/session', () => ({
         session?.user?.app_metadata?.['user_type'] === 'student' ? 'student' : null,
 }));
 
-vi.mock('@/features/billing/entitlementsService', () => ({
-    loadUsage: (...args: unknown[]) => loadUsage(...args),
-    clearCachedEntitlements: (...args: unknown[]) => clearCachedEntitlements(...args),
-    loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
-    readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
+vi.mock('@/features/billing/entitlementsService', async () => {
+    const actual = await vi.importActual<typeof EntitlementsServiceModule>('@/features/billing/entitlementsService');
+    return {
+        downgradeExpired: actual.downgradeExpired,
+        isFallbackEntitlements: actual.isFallbackEntitlements,
+        isUnlimited: actual.isUnlimited,
+        loadUsage: (...args: unknown[]) => loadUsage(...args),
+        clearCachedEntitlements: (...args: unknown[]) => clearCachedEntitlements(...args),
+        loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
+        readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
+    };
+});
+
+vi.mock(import('@/features/billing/planStatus'), async (importOriginal) => ({
+    ...(await importOriginal()),
+    loadTrialPriceId: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('@/features/billing/billingApi', () => ({
@@ -410,6 +428,80 @@ describe('AccountPage', () => {
 
             expect(await screen.findByText(`Renews ${new Date(endsAt).toLocaleDateString()}`)).toBeInTheDocument();
             expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
+            expect(screen.queryByText(/time from Max starts on/)).not.toBeInTheDocument();
+        });
+
+        it('shows 100 days of free Teacher access and opens pricing without subscription controls', async () => {
+            const user = userEvent.setup();
+            const now = Date.now();
+            const end = new Date(now + 100 * 86_400_000);
+            const date = end.toLocaleDateString();
+            const shortDate = end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            loadEntitlements.mockResolvedValue(
+                paid({
+                    tier: 'teacher',
+                    source: 'grant',
+                    status: 'granted',
+                    current_period_end: end.toISOString(),
+                    access_grant: {
+                        tier: 'teacher',
+                        state: 'active',
+                        starts_at: new Date(now).toISOString(),
+                        ends_at: end.toISOString(),
+                    },
+                }),
+            );
+            await renderSettled();
+
+            expect(screen.getByRole('heading', { name: 'Teacher Free access' })).toBeInTheDocument();
+            expect(screen.getByText('Free access')).toBeInTheDocument();
+            expect(screen.getByText(/\$/)).toHaveTextContent(/^\$0$/);
+            expect(screen.getByText(`until ${date} · a gift from Max`)).toBeInTheDocument();
+            expect(
+                screen.getByText('Everything in Teacher. No card on file, and nothing will be charged.'),
+            ).toBeInTheDocument();
+            expect(screen.getByText('100 days left')).toBeInTheDocument();
+            expect(
+                screen.getByText(
+                    `If you add a card now, the first charge is on ${date}, when your free time ends. Without a card, you move to Free then and keep every score: anything over the Free limit is archived, still viewable and exportable.`,
+                ),
+            ).toBeInTheDocument();
+            expect(screen.queryByText(/^Renews/)).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /^(Manage|Resume) subscription$/ })).not.toBeInTheDocument();
+            expect(screen.queryByRole('link', { name: 'Cancel subscription' })).not.toBeInTheDocument();
+
+            await user.click(screen.getByRole('button', { name: `Keep Teacher after ${shortDate}` }));
+            expect(screen.getByTestId('pricing-dialog')).toBeInTheDocument();
+            expect(createPortalSession).not.toHaveBeenCalled();
+        });
+
+        it('shows a waiting grant start date under the unchanged paid plan', async () => {
+            const startsAt = '2026-11-09T12:00:00Z';
+            loadEntitlements.mockResolvedValue(
+                paid({
+                    tier: 'teacher',
+                    access_grant: {
+                        tier: 'teacher',
+                        state: 'waiting',
+                        starts_at: startsAt,
+                        ends_at: '2027-05-09T12:00:00Z',
+                    },
+                }),
+            );
+            await renderSettled();
+
+            expect(
+                screen.getByText(
+                    `Free Teacher time from Max starts on ${new Date(startsAt).toLocaleDateString()}, when this plan ends.`,
+                ),
+            ).toBeInTheDocument();
+            expect(screen.getByText('Teacher')).toBeInTheDocument();
+            expect(screen.getByText(`Renews ${new Date(endsAt).toLocaleDateString()}`)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Change plan' })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
+            expect(screen.getByRole('link', { name: 'Cancel subscription' })).toBeInTheDocument();
+            expect(screen.queryByText('Free access')).not.toBeInTheDocument();
+            expect(screen.queryByText('$0')).not.toBeInTheDocument();
         });
 
         it('says a plan cancelled at period end ends then, and offers to resume it in the portal', async () => {
@@ -424,6 +516,191 @@ describe('AccountPage', () => {
             await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
             expect(createPortalSession).toHaveBeenCalledTimes(1);
             expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+        });
+
+        describe('Teacher trial', () => {
+            const trialEnd = '2026-11-03T12:00:00Z';
+            const date = new Date(trialEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+            beforeEach(() => {
+                vi.setSystemTime(new Date('2026-10-29T12:00:00Z'));
+                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_monthly');
+                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_annual');
+                loadEntitlements.mockResolvedValue(paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd }));
+            });
+
+            afterEach(() => {
+                vi.useRealTimers();
+                vi.unstubAllEnvs();
+                localStorage.removeItem('cleffy.billingCountry');
+            });
+
+            it.each([
+                ['US', 'price_monthly', '$19 a month + tax'],
+                ['US', 'price_annual', '$190 a year + tax'],
+                ['DE', 'price_monthly', '€21 a month (VAT included)'],
+                ['GB', 'price_annual', '£180 a year (VAT included)'],
+                ['US', 'price_unknown', 'your plan price'],
+            ])('shows the end date and charge for %s %s', async (country, price, charge) => {
+                localStorage.setItem('cleffy.billingCountry', country);
+                vi.mocked(loadTrialPriceId).mockResolvedValueOnce(price);
+                await renderSettled();
+
+                expect(
+                    await screen.findByText(
+                        `Your free trial ends on ${date}. We’ll charge ${charge} that day, unless you cancel first.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
+                expect(screen.queryByText('Current plan')).not.toBeInTheDocument();
+                expect(screen.queryByText(/^Ends .* your plan won’t renew/)).not.toBeInTheDocument();
+            });
+
+            it('shows the last day, links to cancellation and opens the billing portal', async () => {
+                vi.setSystemTime(new Date('2026-11-02T12:00:00Z'));
+                const user = userEvent.setup();
+                createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
+                await renderSettled();
+
+                expect(await screen.findByText('Trial · 1 day left')).toBeInTheDocument();
+                expect(screen.getByRole('link', { name: 'Cancel trial' })).toHaveAttribute('href', '/cancel');
+                expect(screen.queryByRole('button', { name: 'Resume subscription' })).not.toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: 'Manage billing' }));
+                expect(createPortalSession).toHaveBeenCalledTimes(1);
+                expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+            });
+
+            it('explains the move to Free after cancellation and offers to resume in the portal', async () => {
+                const user = userEvent.setup();
+                createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
+                loadEntitlements.mockResolvedValue(
+                    paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd, cancel_at_period_end: true }),
+                );
+                await renderSettled();
+
+                expect(
+                    await screen.findByText(
+                        `Your trial ends on ${date}. You won’t be charged, and your account moves to Free that day.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
+                expect(screen.queryByText(/^Ends|^Renews/)).not.toBeInTheDocument();
+                expect(screen.queryByText('Cancel trial')).not.toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
+                expect(createPortalSession).toHaveBeenCalledTimes(1);
+                expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+            });
+        });
+
+        it('updates the LibraryShell account-menu badge when AccountPage confirms a trial converted to active', async () => {
+            const user = userEvent.setup();
+            const trialEnd = '2026-10-01T12:00:00Z';
+            const nextRenewal = '2026-11-01T12:00:00Z';
+            const unlimitedLimits: EntitlementLimits = {
+                cloud_scores: -1,
+                omr_runs: -1,
+                vision_reads: -1,
+                smart_imports: -1,
+                pdf_exports: -1,
+                students: -1,
+            };
+            const trialingTeacher = paid({
+                tier: 'teacher',
+                status: 'trialing',
+                trial_end: trialEnd,
+                current_period_end: trialEnd,
+                cancel_at_period_end: false,
+                limits: unlimitedLimits,
+            });
+            const activeTeacher = paid({
+                tier: 'teacher',
+                status: 'active',
+                trial_end: null,
+                current_period_end: nextRenewal,
+                cancel_at_period_end: false,
+                limits: unlimitedLimits,
+            });
+
+            const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-25T12:00:00Z'));
+            loadEntitlements.mockResolvedValueOnce(trialingTeacher).mockResolvedValueOnce(activeTeacher);
+
+            try {
+                render(
+                    <MemoryRouter initialEntries={['/students']}>
+                        <Routes>
+                            <Route element={<LibraryShell />}>
+                                <Route path="/students" element={<div>students page</div>} />
+                                <Route path="/account" element={<AccountPage />} />
+                            </Route>
+                        </Routes>
+                    </MemoryRouter>,
+                );
+
+                expect(await screen.findByText('students page')).toBeInTheDocument();
+                await user.click(screen.getByRole('button', { name: /Account menu/ }));
+                const initialBadge = await screen.findByText('Teacher · trial');
+                expect(initialBadge).toHaveClass('bg-rose-100!', 'text-rose-800!');
+
+                nowSpy.mockReturnValue(Date.parse('2026-10-02T12:00:00Z'));
+                await user.click(screen.getByRole('menuitem', { name: 'Account' }));
+
+                expect(
+                    await screen.findByText(`Renews ${new Date(nextRenewal).toLocaleDateString()}`),
+                ).toBeInTheDocument();
+
+                await user.click(screen.getByRole('button', { name: /Account menu/ }));
+                const menu = await screen.findByRole('menu', { name: 'Account' });
+                expect(within(menu).queryByText('Teacher · trial')).not.toBeInTheDocument();
+                const updatedBadge = within(menu).getByText('Teacher');
+                expect(updatedBadge).toHaveClass('bg-accent-soft', 'text-accent');
+                expect(updatedBadge).not.toHaveClass('bg-rose-100!');
+            } finally {
+                nowSpy.mockRestore();
+            }
+        });
+
+        it('keeps the trial badge in LibraryShell when AccountPage confirms the subscription is still trialing', async () => {
+            const user = userEvent.setup();
+            const trialEnd = '2026-10-15T12:00:00Z';
+            const trialingTeacher = paid({
+                tier: 'teacher',
+                status: 'trialing',
+                trial_end: trialEnd,
+                current_period_end: trialEnd,
+                cancel_at_period_end: false,
+                limits: {
+                    cloud_scores: -1,
+                    omr_runs: -1,
+                    vision_reads: -1,
+                    smart_imports: -1,
+                    pdf_exports: -1,
+                    students: -1,
+                },
+            });
+            loadEntitlements.mockResolvedValue(trialingTeacher);
+
+            render(
+                <MemoryRouter initialEntries={['/students']}>
+                    <Routes>
+                        <Route element={<LibraryShell />}>
+                            <Route path="/students" element={<div>students page</div>} />
+                            <Route path="/account" element={<AccountPage />} />
+                        </Route>
+                    </Routes>
+                </MemoryRouter>,
+            );
+
+            expect(await screen.findByText('students page')).toBeInTheDocument();
+            await user.click(screen.getByRole('button', { name: /Account menu/ }));
+            expect(await screen.findByText('Teacher · trial')).toBeInTheDocument();
+
+            await user.click(screen.getByRole('menuitem', { name: 'Account' }));
+            expect(await screen.findByRole('heading', { name: 'Account' })).toBeInTheDocument();
+
+            await user.click(screen.getByRole('button', { name: /Account menu/ }));
+            const menu = await screen.findByRole('menu', { name: 'Account' });
+            const badge = within(menu).getByText('Teacher · trial');
+            expect(badge).toHaveClass('bg-rose-100!', 'text-rose-800!');
         });
 
         it("tells a seated teacher their academy's plan is ending, with nothing of theirs to resume", async () => {

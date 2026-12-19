@@ -10,12 +10,17 @@ import { getSupabase, requireSupabaseConfig } from '@/lib/supabase';
  * 402 responses is that the client can read and render them.
  */
 
-const messageFromJsonBody = async (res: Response): Promise<string> => {
+const errorFromJsonBody = async (res: Response): Promise<{ message: string; code: string | null }> => {
     try {
-        const body = (await res.json()) as { error?: string; message?: string };
-        return body.message || body.error || `Request failed (${res.status})`;
+        const body = (await res.json()) as { error?: unknown; message?: unknown; code?: unknown };
+        const message =
+            (typeof body.message === 'string' && body.message) ||
+            (typeof body.error === 'string' && body.error) ||
+            `Request failed (${res.status})`;
+        const code = typeof body.code === 'string' && body.code ? body.code : null;
+        return { message, code };
     } catch {
-        return `Request failed (${res.status})`;
+        return { message: `Request failed (${res.status})`, code: null };
     }
 };
 
@@ -60,13 +65,28 @@ export interface CheckoutConsent {
     accepted: true;
     country: string;
     text: string;
+    trial?: true;
+    trialEndsOn?: string;
+    /** A free-access holder's grant end, as the buyer's local date: the first charge falls on it. */
+    firstChargeOn?: string;
+}
+
+export class CheckoutError extends Error {
+    constructor(
+        message: string,
+        public readonly code: string | null,
+    ) {
+        super(message);
+        this.name = 'CheckoutError';
+    }
 }
 
 /** Starts Checkout for a price and returns the hosted URL to send the teacher to. */
 export const createCheckoutSession = async (priceId: string, consent: CheckoutConsent): Promise<string> => {
     const response = await callEdgeFunction('stripe-checkout', { priceId, consent });
     if (!response.ok) {
-        throw new Error(await messageFromJsonBody(response));
+        const { message, code } = await errorFromJsonBody(response);
+        throw new CheckoutError(message, code);
     }
     return urlFrom(response);
 };
@@ -85,7 +105,7 @@ export const createPortalSession = async (): Promise<string> => {
         throw new NoBillingAccountError();
     }
     if (!response.ok) {
-        throw new Error(await messageFromJsonBody(response));
+        throw new Error((await errorFromJsonBody(response)).message);
     }
     return urlFrom(response);
 };

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
+import type { LicenseRow } from './imslpWorkLicenses.ts';
 import { fileBlockKey, type ImslpFileCredits, type ImslpFileMeta } from './imslpFileBlocks.ts';
 
 /** Freshness window for cached IMSLP work editions & parsed file credits. */
@@ -50,7 +51,8 @@ export const readWorkEditionsCache = async (
     admin: SupabaseClient | null,
     title: string,
     nowMs = Date.now(),
-): Promise<CachedWorkPage | null> => {
+    withLicenses = false,
+): Promise<(CachedWorkPage & { licenses?: LicenseRow[] }) | null> => {
     if (!admin) {
         return null;
     }
@@ -59,11 +61,18 @@ export const readWorkEditionsCache = async (
         return null;
     }
     try {
-        const { data, error } = await admin
-            .from('imslp_work_editions_cache')
-            .select('canonical_title, editions, credits, fetched_at')
-            .eq('cache_key', key)
-            .maybeSingle();
+        // Return only edition metadata and the current license records to the
+        // picker. POST avoids very large .in(filename, ...) URLs on anthologies.
+        // During rolling deployment the existing table read still works.
+        const snapshot = withLicenses ? await admin.rpc('imslp_work_snapshot', { p_key: key }) : null;
+        const { data, error } =
+            snapshot && !snapshot.error
+                ? snapshot
+                : await admin
+                      .from('imslp_work_editions_cache')
+                      .select('canonical_title, editions, credits, fetched_at')
+                      .eq('cache_key', key)
+                      .maybeSingle();
         if (error || !data) {
             return null;
         }
@@ -89,6 +98,7 @@ export const readWorkEditionsCache = async (
         }
         return {
             canonicalTitle: data.canonical_title,
+            ...(Array.isArray(data.licenses) ? { licenses: data.licenses as LicenseRow[] } : {}),
             editions: data.editions as CachedWorkEdition[],
             credits:
                 data.credits && typeof data.credits === 'object'

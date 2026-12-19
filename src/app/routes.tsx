@@ -1,13 +1,16 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 
 import {
+    getReadySearch,
+    getReadyViewer,
     loadAccountPage,
     loadAssignmentsPage,
     loadDemoPage,
     loadLandingPage,
     loadLoginPage,
     loadNotFoundPage,
+    loadPricingPage,
     loadRosterPage,
     loadSearchPage,
     loadShareLinkPage,
@@ -26,12 +29,19 @@ import { BrandLoading } from '@/ui/BrandShell';
 import { LoadingText } from '@/ui/Loading';
 
 // Lazy: keeps pdf.js (large, browser-only) out of the app-shell bundle.
-const ViewerPage = lazy(() => loadViewerPage().then((m) => ({ default: m.ViewerPage })));
+const LazyViewer = lazy(() => loadViewerPage().then((m) => ({ default: m.ViewerPage })));
+// Even an already-downloaded import() suspends on first render. Pick once
+// per mount so a later preload cannot remount an open score.
+const ViewerPage = () => {
+    const [Viewer] = useState(() => getReadyViewer() ?? LazyViewer);
+    return <Viewer />;
+};
 
 // Lazy: a signed-in teacher lands on /library and never sees the storefront
 // or the sign-in forms again — the hero demo and product showcase alone are
 // a good slice of the shell bundle that every session used to download.
 const LandingPage = lazy(() => loadLandingPage().then((m) => ({ default: m.LandingPage })));
+const PricingPage = lazy(() => loadPricingPage().then((m) => ({ default: m.PricingPage })));
 const NotFoundPage = lazy(() => loadNotFoundPage().then((m) => ({ default: m.NotFoundPage })));
 const LoginPage = lazy(() => loadLoginPage().then((m) => ({ default: m.LoginPage })));
 const RegisterPage = lazy(() => import('@/features/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
@@ -42,12 +52,17 @@ const UpdatePasswordPage = lazy(() =>
     import('@/features/auth/UpdatePasswordPage').then((m) => ({ default: m.UpdatePasswordPage })),
 );
 // Lazy: IMSLP search is its own surface with its own API module.
-const SearchPage = lazy(() => loadSearchPage().then((m) => ({ default: m.SearchPage })));
+const LazySearch = lazy(() => loadSearchPage().then((m) => ({ default: m.SearchPage })));
+const SearchPage = () => {
+    const [Search] = useState(() => getReadySearch() ?? LazySearch);
+    return <Search />;
+};
 // Lazy: the invite landing is reached once per share link, by a guest.
 const JoinPage = lazy(() => import('@/features/share/JoinPage').then((m) => ({ default: m.JoinPage })));
 const ShareLinkPage = lazy(() => loadShareLinkPage().then((m) => ({ default: m.ShareLinkPage })));
 const LinkUnavailable = lazy(() => loadShareLinkPage().then((m) => ({ default: m.LinkUnavailable })));
 const InvitePage = lazy(() => import('@/features/share/InvitePage').then((m) => ({ default: m.InvitePage })));
+const GiftPage = lazy(() => import('@/features/billing/GiftPage').then((m) => ({ default: m.GiftPage })));
 
 // Lazy: the /try demo is where the ads land. Its viewer (pdf.js and the ink
 // stack) is a further chunk the page requests itself (features/demo/DemoPage).
@@ -152,6 +167,14 @@ export const AppRoutes = () => {
                             <LandingPage />
                         </Suspense>
                     </RequireGuest>
+                }
+            />
+            <Route
+                path="/pricing"
+                element={
+                    <Suspense fallback={<PageFallback label="Loading plans…" />}>
+                        <PricingPage />
+                    </Suspense>
                 }
             />
             <Route
@@ -311,6 +334,14 @@ export const AppRoutes = () => {
                 element={
                     <Suspense fallback={<PageFallback label="Opening invite…" />}>
                         {features.shareV2 ? <InvitePage /> : <LinkUnavailable />}
+                    </Suspense>
+                }
+            />
+            <Route
+                path="/gift"
+                element={
+                    <Suspense fallback={<PageFallback label="Opening your invite…" />}>
+                        <GiftPage />
                     </Suspense>
                 }
             />

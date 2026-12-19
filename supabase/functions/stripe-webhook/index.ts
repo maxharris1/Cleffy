@@ -1,6 +1,6 @@
 import { enqueueBillingMail } from '../_shared/billingMail.ts';
-import { drainInBackground } from '../_shared/billingMailWorker.ts';
-import { cancellationMailKey, type PurchaseMail } from '../_shared/billingOutbox.ts';
+import { drainInBackground, scheduleBillingMail } from '../_shared/billingMailWorker.ts';
+import { cancellationMailKey, type PurchaseMail, purchaseMailsFor } from '../_shared/billingOutbox.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import {
     type DeletedAccountStripe,
@@ -270,6 +270,25 @@ Deno.serve(async (req) => {
                 throw new Error(`could not link customer ${customerId}: ${error.message}`);
             }
         },
+        recordTrialUse: async (userId, subscriptionId, trialStartIso, trialEndIso) => {
+            const { error } = await admin.from('billing_trials').upsert(
+                {
+                    user_id: userId,
+                    mode,
+                    stripe_subscription_id: subscriptionId,
+                    trial_start: trialStartIso,
+                    trial_end: trialEndIso,
+                },
+                { onConflict: 'user_id,mode', ignoreDuplicates: true },
+            );
+            if (error) {
+                if (error.code === FOREIGN_KEY_VIOLATION) {
+                    console.log(`trial subscription ${subscriptionId} belongs to a deleted account; not recorded`);
+                    return;
+                }
+                throw new Error(`could not record trial use for ${subscriptionId}: ${error.message}`);
+            }
+        },
         // The row is written by an RPC rather than by PostgREST's upsert because
         // the write has to be CONDITIONAL on this delivery still holding the
         // subscription's write lease, in the same statement (QA round 4 review of
@@ -500,16 +519,19 @@ Deno.serve(async (req) => {
                 console.log(`ALERT no checkout consent matched ${notice.sessionId} (consent ${notice.consentId})`);
             }
 
-            // Then the confirmation, written down rather than sent: the worker
-            // sends it after this response and retries it until it goes out.
-            // Keyed on the session, so a redelivery queues nothing new.
             const mail: PurchaseMail = {
                 ...notice,
                 termsVersion: consent?.terms_version ?? null,
                 refundsVersion: consent?.refund_policy_version ?? null,
                 recurringAmountMinor: typeof consent?.amount_minor === 'number' ? consent.amount_minor : null,
             };
-            await enqueueBillingMail('purchase_confirmation', notice.sessionId, mode, { ...mail });
+            for (const entry of purchaseMailsFor(mail)) {
+                if (entry.sendAt) {
+                    await scheduleBillingMail(entry.kind, entry.dedupeKey, mode, entry.payload, entry.sendAt);
+                } else {
+                    await enqueueBillingMail(entry.kind, entry.dedupeKey, mode, entry.payload);
+                }
+            }
         },
         recordCancellationNotice: async (notice) => {
             await enqueueBillingMail('cancellation_confirmation', cancellationMailKey(notice), mode, { ...notice });

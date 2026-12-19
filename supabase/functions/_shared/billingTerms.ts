@@ -85,6 +85,18 @@ export const traderAddress = (): string => TRADER.addressLines.join(', ');
 /** Bumped whenever autoRenewalConsentText changes shape, so old records stay interpretable. */
 export const CONSENT_WORDING_VERSION = 'auto-renewal-v1';
 
+/** Bumped whenever trialConsentText changes shape, independent of paid CONSENT_WORDING_VERSION. */
+export const TRIAL_CONSENT_WORDING_VERSION = 'auto-renewal-trial-v1';
+
+/** Bumped whenever grantConsentText changes shape. */
+export const GRANT_CONSENT_WORDING_VERSION = 'auto-renewal-grant-v1';
+
+export const TRIAL_DAYS = 14;
+
+export const TRIAL_SLOTS: readonly PlanSlot[] = ['teacherMonthly', 'teacherAnnual'];
+
+export const isTrialSlot = (slot: PlanSlot): boolean => TRIAL_SLOTS.includes(slot);
+
 /** Public paths on the storefront, named once so the dialog, emails and tests agree. */
 export const BILLING_PATHS = {
     cancel: '/cancel',
@@ -93,7 +105,7 @@ export const BILLING_PATHS = {
     account: '/account',
 } as const;
 
-/** The full-refund window every buyer gets, worldwide, on their first purchase. */
+/** The full-refund window every buyer gets, worldwide, on their first charge. */
 export const REFUND_WINDOW_DAYS = 14;
 
 /**
@@ -277,7 +289,7 @@ export const autoRenewalConsentText = (terms: PurchaseTerms): string => {
 /** The refund promise, as one sentence for the dialog, Checkout and the emails. */
 export const REFUND_SUMMARY =
     `Changed your mind? You get a full refund if you ask within ${REFUND_WINDOW_DAYS} days of your first ` +
-    `purchase — just email ${TRADER.supportEmail} or tick the refund box when you cancel.`;
+    `charge — just email ${TRADER.supportEmail} or tick the refund box when you cancel.`;
 
 /**
  * The statutory withdrawal right, for buyers in the EU and UK. Placeholder text:
@@ -325,7 +337,119 @@ export const preCheckoutFacts = (terms: PurchaseTerms): string[] => [
 export const checkoutSubmitMessage = (terms: PurchaseTerms): string =>
     `Renews automatically every ${terms.interval} at ${terms.price} (${taxPhrase(terms.currency)}) until you ` +
     `cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your Account page. Full refund within ` +
-    `${REFUND_WINDOW_DAYS} days of your first purchase.`;
+    `${REFUND_WINDOW_DAYS} days of your first charge.`;
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+const parseIsoDateUtc = (iso: string): number => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (!match) {
+        throw new RangeError(`Invalid ISO date: ${iso}`);
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const ms = Date.UTC(year, month - 1, day);
+    const date = new Date(ms);
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+        throw new RangeError(`Invalid calendar date: ${iso}`);
+    }
+    return ms;
+};
+
+const formatIsoDateUtc = (epochMs: number): string => {
+    const date = new Date(epochMs);
+    const year = String(date.getUTCFullYear()).padStart(4, '0');
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(date.getUTCDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+/** UTC calendar dates spanning UTC-12..UTC+14 at `targetMs`, covering every civil timezone. */
+export const acceptedChargeDates = (targetMs: number): string[] => [
+    ...new Set([targetMs - 12 * HOUR_MS, targetMs, targetMs + 14 * HOUR_MS].map(formatIsoDateUtc)),
+];
+
+export const acceptedTrialEndDates = (nowMs: number): string[] => acceptedChargeDates(nowMs + TRIAL_DAYS * DAY_MS);
+
+/** The calendar date of `epochMs` in the runtime's own timezone: the buyer's, in the browser. */
+export const localIsoDate = (epochMs: number): string => {
+    const date = new Date(epochMs);
+    const year = String(date.getFullYear()).padStart(4, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+export const trialEndsOnFor = (now: Date = new Date()): string => localIsoDate(now.getTime() + TRIAL_DAYS * DAY_MS);
+
+/** Stripe refuses a `trial_end` less than 48 hours away, so a grant ending sooner is a plain paid checkout. */
+export const GRANT_TRIAL_END_MIN_MS = 48 * HOUR_MS;
+
+export const trialRemindOn = (endsOn: string): string => formatIsoDateUtc(parseIsoDateUtc(endsOn) - 3 * DAY_MS);
+
+export const formatTrialDate = (iso: string): string => {
+    const date = new Date(parseIsoDateUtc(iso));
+    return `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
+};
+
+export const formatTrialWeekdayDate = (epochMs: number): string => {
+    const iso = formatIsoDateUtc(epochMs);
+    const day = new Date(epochMs).getUTCDay();
+    return `${WEEKDAYS[day]}, ${formatTrialDate(iso)}`;
+};
+
+export const trialTaxPhrase = (input: Currency | PurchaseTerms): string => {
+    const taxInclusive = typeof input === 'string' ? TAX_INCLUSIVE[input] : input.taxInclusive;
+    return taxInclusive ? '(VAT included)' : '+ tax';
+};
+
+export const trialConsentText = (terms: PurchaseTerms, endsOn: string): string =>
+    `I agree that my ${terms.planName} plan starts free today and renews at ${terms.price} a ${terms.interval} ` +
+    `${trialTaxPhrase(terms.currency)} from ${formatTrialDate(endsOn)} until I cancel.`;
+
+export const trialCheckoutSubmitMessage = (terms: PurchaseTerms, endsOn: string): string =>
+    `Free for ${TRIAL_DAYS} days, then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms.currency)} from ` +
+    `${formatTrialDate(endsOn)} until you cancel at ${TRADER.website}${BILLING_PATHS.cancel} or from your ` +
+    `Account page. Full refund within ${REFUND_WINDOW_DAYS} days of your first charge.`;
+
+/** `Jan 9, 2027` */
+export const formatChargeDate = (iso: string): string =>
+    `${formatTrialDate(iso)}, ${new Date(parseIsoDateUtc(iso)).getUTCFullYear()}`;
+
+/** The consent for a free-access holder keeping their plan: nothing today, the first charge on the grant's end. */
+export const grantConsentText = (terms: PurchaseTerms, chargeOn: string): string => {
+    const every = terms.interval === 'month' ? 'month' : 'year';
+    const tax = terms.taxInclusive ? '(VAT included)' : '(plus any applicable sales tax, shown before you pay)';
+    const date = formatChargeDate(chargeOn);
+    return (
+        `I agree that nothing is charged before ${date}, that ${TRADER.name} will then charge ${terms.price} ${tax} ` +
+        `to my payment method on ${date}, and that my Cleffy ${terms.planName} subscription renews automatically ` +
+        `every ${every} at that price until I cancel. There is no minimum term. I can cancel at any time from my ` +
+        `Account page or at ${TRADER.website}${BILLING_PATHS.cancel}; cancelling before ${date} means I am not charged.`
+    );
+};
+
+export const grantCheckoutSubmitMessage = (terms: PurchaseTerms, chargeOn: string): string =>
+    `Nothing is charged today. First charge of ${terms.price} (${taxPhrase(terms.currency)}) on ` +
+    `${formatChargeDate(chargeOn)}, then every ${terms.interval} until you cancel at ` +
+    `${TRADER.website}${BILLING_PATHS.cancel} or from your Account page. Full refund within ` +
+    `${REFUND_WINDOW_DAYS} days of your first charge.`;
+
+export const trialPreCheckoutFacts = (terms: PurchaseTerms, endsOn: string): string[] => {
+    const end = formatTrialDate(endsOn);
+    return [
+        `Free for ${TRIAL_DAYS} days, today until ${end}.`,
+        `Then ${terms.price} a ${terms.interval} ${trialTaxPhrase(terms.currency)}, charged on ${end} and every ${terms.interval} after until you cancel.`,
+        `We email you on ${formatTrialDate(trialRemindOn(endsOn))}, 3 days before the first charge.`,
+        `Cancel any time before ${end} from your Account page or ${TRADER.website}${BILLING_PATHS.cancel}, and you pay nothing.`,
+        `Full refund if you ask within ${REFUND_WINDOW_DAYS} days of your first charge.`,
+        `Sold by ${TRADER.name}. Card details are collected by Stripe.`,
+    ];
+};
 
 // ---------------------------------------------------------------------------
 // Emails
@@ -400,6 +524,8 @@ export interface PurchaseEmailInput {
     origin: string;
     termsVersion: string;
     refundsVersion: string;
+    /** ISO YYYY-MM-DD of the first charge when nothing was charged today (grant-end checkout). */
+    firstChargeOn?: string | null;
 }
 
 /** Sent on checkout.session.completed: the durable-medium confirmation of the contract. */
@@ -427,12 +553,19 @@ export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEma
                 ? `Discount applied today: ${formatMoney(input.amountDiscountMinor ?? 0, input.currency)}`
                 : null,
             `Purchased: ${formatUtc(input.purchasedAtMs)}`,
-            input.renewsAtMs !== null ? `Next renewal: ${formatUtcDate(input.renewsAtMs)}` : null,
+            input.firstChargeOn
+                ? `First charge: ${formatChargeDate(input.firstChargeOn)}`
+                : input.renewsAtMs !== null
+                  ? `Next renewal: ${formatUtcDate(input.renewsAtMs)}`
+                  : null,
         ]
             .filter((line): line is string => line !== null)
             .join('\n'),
         `Your subscription renews automatically every ${input.interval} at ${renewalPrice}, charged to the ` +
             'payment method you used today, until you cancel. There is no minimum term.' +
+            (input.firstChargeOn
+                ? ` Your first charge of ${renewalPrice} is on ${formatChargeDate(input.firstChargeOn)}; nothing was charged today.`
+                : '') +
             // Codex minor 1 on #62: "at the same price" was wrong whenever a
             // promotion code discounted the first charge.
             (discounted
@@ -450,6 +583,91 @@ export const purchaseConfirmationEmail = (input: PurchaseEmailInput): BillingEma
     ];
     return {
         subject: `Your Cleffy ${input.planName} subscription`,
+        text: paragraphs.join('\n\n'),
+        html: htmlFrom(paragraphs),
+    };
+};
+
+const cardEndingPhrase = (cardLast4: string | null): string => {
+    const last4 = cardLast4?.trim() ?? '';
+    return /^\d{4}$/.test(last4) ? ` to your card ending ${last4}` : '';
+};
+
+export interface TrialStartedEmailInput {
+    planName: string;
+    interval: RenewalInterval;
+    currency: Currency;
+    recurringAmountMinor: number;
+    trialEndMs: number;
+    startedAtMs: number;
+    cardLast4: string | null;
+    origin: string;
+    termsVersion: string;
+    refundsVersion: string;
+}
+
+export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail => {
+    const endIso = formatIsoDateUtc(input.trialEndMs);
+    const endDate = formatTrialDate(endIso);
+    const remindDate = formatTrialDate(trialRemindOn(endIso));
+    const price = formatMoney(input.recurringAmountMinor, input.currency);
+    const tax = trialTaxPhrase(input.currency);
+    const cardPhrase = cardEndingPhrase(input.cardLast4);
+    const cancelUrl = `${input.origin}${BILLING_PATHS.cancel}`;
+    const paragraphs = [
+        `Your Cleffy ${input.planName} trial is free for ${TRIAL_DAYS} days and ends on ${endDate}.`,
+        [
+            `Plan: ${input.planName}, billed ${input.interval === 'month' ? 'monthly' : 'yearly'}`,
+            `Started: ${formatUtc(input.startedAtMs)}`,
+            `Trial ends: ${formatUtcDate(input.trialEndMs)}`,
+        ].join('\n'),
+        `On ${endDate}, ${TRADER.name} will charge ${price} ${tax} a ${input.interval}${cardPhrase}, ` +
+            `and then the same every ${input.interval} until you cancel. There is no minimum term.`,
+        `Cancel any time before ${endDate} from your Account page or at ${cancelUrl} (no sign-in needed), ` +
+            'and you pay nothing.',
+        `We will email you a reminder on ${remindDate}, 3 days before the first charge. ` +
+            `Full refund if you ask within ${REFUND_WINDOW_DAYS} days of your first charge.`,
+        WITHDRAWAL_SUMMARY,
+        MODEL_WITHDRAWAL_FORM,
+        `You agreed to our Terms of Service (version ${input.termsVersion}) and Refund Policy (version ` +
+            `${input.refundsVersion}): ${input.origin}${BILLING_PATHS.terms} and ${input.origin}${BILLING_PATHS.refunds}.`,
+        traderBlock(),
+    ];
+    return {
+        subject: `Your Cleffy ${input.planName} trial has started`,
+        text: paragraphs.join('\n\n'),
+        html: htmlFrom(paragraphs),
+    };
+};
+
+export interface TrialReminderEmailInput {
+    firstName: string | null;
+    trialEndMs: number;
+    interval: RenewalInterval;
+    currency: Currency;
+    amountMinor: number;
+    cardLast4: string | null;
+}
+
+export const trialReminderEmail = (input: TrialReminderEmailInput): BillingEmail => {
+    const shortDate = formatTrialDate(formatIsoDateUtc(input.trialEndMs));
+    const weekday = formatTrialWeekdayDate(input.trialEndMs);
+    const firstName = input.firstName?.trim() ?? '';
+    const cardPhrase = cardEndingPhrase(input.cardLast4);
+    const price = formatMoney(input.amountMinor, input.currency);
+    const tax = trialTaxPhrase(input.currency);
+    const paragraphs = [
+        firstName ? `Hi ${firstName},` : 'Hi,',
+        `Your free Teacher trial ends on ${weekday}. On that day we'll charge ${price} ${tax}${cardPhrase}, ` +
+            `then the same each ${input.interval} until you cancel.`,
+        "If you'd like to keep your roster, there's nothing to do.",
+        `If not, cancel before ${shortDate} at ${TRADER.website}${BILLING_PATHS.cancel} or from your Account page ` +
+            "and you won't be charged. Your scores stay in your library either way.",
+        'Questions? Just reply to this email.',
+        'Cleffy',
+    ];
+    return {
+        subject: `Your Cleffy trial ends on ${shortDate}`,
         text: paragraphs.join('\n\n'),
         html: htmlFrom(paragraphs),
     };
@@ -509,7 +727,7 @@ export interface RefundRequestInput {
     subscriptionId: string;
     planName: string | null;
     mode: string;
-    firstPurchaseAtMs: number | null;
+    firstChargeAtMs: number | null;
 }
 
 /**
@@ -532,7 +750,7 @@ export const refundRequestEmail = (input: RefundRequestInput): BillingEmail => {
             `User id: ${input.userId}`,
             `Subscription: ${input.subscriptionId} (${input.mode})`,
             `Plan: ${input.planName ?? 'unknown'}`,
-            `First purchase: ${input.firstPurchaseAtMs !== null ? formatUtc(input.firstPurchaseAtMs) : 'unknown'}`,
+            `First charge: ${input.firstChargeAtMs !== null ? formatUtc(input.firstChargeAtMs) : 'unknown'}`,
             'Requested: when this email was sent (asking again with the same link never sends a second one).',
         ].join('\n'),
         'The subscription may be set to end at its period end, or already cancelled -- for example by the account being deleted, which cancels it at once. Check it in Stripe before refunding.',
@@ -545,6 +763,6 @@ export const refundRequestEmail = (input: RefundRequestInput): BillingEmail => {
     };
 };
 
-/** Whether a first purchase at `firstPurchaseAtMs` is still inside the refund window at `nowMs`. */
-export const withinRefundWindow = (firstPurchaseAtMs: number | null, nowMs: number): boolean =>
-    firstPurchaseAtMs !== null && nowMs - firstPurchaseAtMs <= REFUND_WINDOW_DAYS * 24 * 60 * 60_000;
+/** Whether a first charge at `firstChargeAtMs` is still inside the refund window at `nowMs`. */
+export const withinRefundWindow = (firstChargeAtMs: number | null, nowMs: number): boolean =>
+    firstChargeAtMs !== null && nowMs - firstChargeAtMs <= REFUND_WINDOW_DAYS * 24 * 60 * 60_000;

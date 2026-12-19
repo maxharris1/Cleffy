@@ -9,6 +9,7 @@ Open a teacher’s roster, then the signed-out student sign-in and claim forms.
 - `supabase/functions/student-provision` creates student accounts from `/students`.
 - `supabase/functions/student-login` signs a student in at `/student`.
 - `supabase/functions/student-claim` claims an account at `/student/claim`.
+- `supabase/functions/call-ice` gives a lesson call's owner or named student short-lived ICE servers.
 - `supabase/functions/district-retention-notices` sends scheduled data-retention notices to districts.
 
 ## How to get to it (user POV)
@@ -34,10 +35,17 @@ functions_url=$(cat "${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}/functions.url")
 curl -sS --max-time 10 -o /dev/null -w 'district-retention-notices %{http_code}\n' -X OPTIONS "$functions_url/functions/v1/district-retention-notices"
 ```
 
+For `call-ice`, `GET` on the function answers `404` while `LESSON_CALL_ENABLED` is unset. Run this probe and check that the printed status is 404.
+
+```sh
+functions_url=$(cat "${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}/functions.url")
+curl -sS --max-time 10 -o /dev/null -w 'call-ice %{http_code}\n' -X GET "$functions_url/functions/v1/call-ice"
+```
+
 ### Proof
 
 Use the [skill’s evidence convention](../SKILL.md#evidence). Settle each page before capturing `before.png` and `after.png`. Record the sign-in attempt on video and close the context to finish recording. Save the roster heading or plan notice, the sign-in error text, whether the claim form rendered, and the probe status in the relevant scenario’s `result.json`.
 
 ## Gotchas
 
-The scheduled retention mail needs a human check. The probe only shows that the handler answers preflight. A full claim, welcome and assignments path needs a teacher with a provisioned student, which the seed does not create. `qa-subscribed` is the Personal plan, so the roster names the plan instead of adding a student.
+The scheduled retention mail needs a human check. A real `call-ice` answer needs lesson calls switched on and a Teacher or Academy owner, which the lane does not have. The probe only shows that the handler answers preflight. A full claim, welcome and assignments path needs a teacher with a provisioned student, which the seed does not create. `qa-subscribed` is the Personal plan, so the roster names the plan instead of adding a student.

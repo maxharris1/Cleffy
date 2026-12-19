@@ -58,6 +58,8 @@ import {
     type InsetSettleState,
 } from '@/features/viewer/insetSettle';
 import { PageLayoutMenu } from '@/features/viewer/PageLayoutMenu';
+import { observePreview } from './pdf/firstPagePreview';
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { PageView } from '@/features/viewer/pdf/PageView';
 import { clearPrerenderedPages, prerenderPdfPage } from '@/features/viewer/pdf/standPrerender';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
@@ -226,6 +228,8 @@ export interface PdfViewportProps {
     readOnly?: boolean;
     /** Expose the live AnnotationStore to the parent (share/history chrome). */
     onStoreReady?: (store: AnnotationStore) => void;
+    /** Reports whether the editing toolbar is currently rendered over the score. */
+    onToolbarVisibleChange?: (visible: boolean) => void;
     /** Present when play-along is available: playhead + tap-to-seek + loop tint. */
     playback?: PlaybackFeature;
     /**
@@ -265,6 +269,8 @@ export interface PdfViewportProps {
     };
     /** Optional already-decoded cover URL from Library for instant <16 ms visual handoff before PDF raster finishes. */
     previewSrc?: string;
+    draft?: boolean;
+    recentKey?: string;
 }
 
 /**
@@ -275,11 +281,14 @@ export const PdfViewport = ({
     docId,
     readOnly = false,
     onStoreReady,
+    onToolbarVisibleChange,
     playback,
     noticeInset = 0,
     authorId,
     sync,
     previewSrc,
+    draft,
+    recentKey,
 }: PdfViewportProps) => {
     const { doc, pageSizes, status, error } = usePdf();
     const backend = useViewerBackend();
@@ -293,6 +302,11 @@ export const PdfViewport = ({
     const [view, setSettledView] = useState(() => useViewerStore.getState().view);
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const mountedKeyRef = useRef('');
+    // Don't put an offscreen scan in the pdf.js worker's queue while the
+    // first visible row is still decoding. The viewport is keyed by document.
+    const [overscan, setOverscan] = useState(false);
+    const overscanRef = useRef(false);
+    const enableOverscan = useCallback(() => setOverscan(true), []);
     const preferredColumns = useViewerStore((s) => s.pageColumns);
     const spreadCover = useViewerStore((s) => s.spreadCover);
     const standMode = useViewerStore((s) => s.standMode);
@@ -795,6 +809,13 @@ export const PdfViewport = ({
         const measure = () => {
             const width = el.clientWidth;
             const height = el.clientHeight;
+            // A temporarily hidden container reports zero. Keep the last
+            // usable layout so this delivery cannot unmount painted pages.
+            // A viewer that starts hidden still waits for its first real size.
+            if (!width || !height) {
+                trialTiming('viewport-empty');
+                return;
+            }
             // Before the size reaches state, so the first fit already sees it.
             // Stand mode hides the pager and zoom row.
             controlsStripRef.current = standModeRef.current ? 0 : controlsStripFor(width);
@@ -840,6 +861,7 @@ export const PdfViewport = ({
             edges,
         );
         useViewerStore.getState().resetView(fitted);
+        setSettledView(fitted);
         setRenderScale(scale);
     }, [status, viewportSize, layout, pageColumns]);
 
@@ -1143,7 +1165,14 @@ export const PdfViewport = ({
                 }
             }
             const { width, height } = viewportSizeRef.current;
-            if (mountedPageIndices(state.view, layoutRef.current, width, height).join(',') !== mountedKeyRef.current) {
+            const indices = mountedPageIndices(
+                state.view,
+                layoutRef.current,
+                width,
+                height,
+                overscanRef.current ? undefined : 0,
+            );
+            if (indices.join(',') !== mountedKeyRef.current) {
                 // A page is scrolling into (or out of) the mounted window: render now.
                 settle();
                 return;
@@ -1628,14 +1657,25 @@ export const PdfViewport = ({
     // row into an offscreen bitmap cache so Bluetooth pedal / tap page turns
     // blit onto the visible canvas in <1 ms without mounting extra PageViews.
     const standRow = pageRow(layout.layouts, Math.min(standPage, layout.layouts.length - 1));
+    // Select the same row the first fit will show. A stale zoom from the
+    // previous score can otherwise start extra decodes before that effect.
+    const initialView =
+        renderScale === null
+            ? {
+                  scale: effectiveRenderScale,
+                  scrollX: 0,
+                  scrollY: rowTopScrollY(PAGE_GAP, effectiveRenderScale, viewportSize.width, obscured),
+              }
+            : view;
     const mounted = standMode
         ? Array.from({ length: standRow.last - standRow.first + 1 }, (_, i) => standRow.first + i)
-        : mountedPageIndices(view, layout, viewportSize.width, viewportSize.height);
+        : mountedPageIndices(initialView, layout, viewportSize.width, viewportSize.height, overscan ? undefined : 0);
     const mountedKey = mounted.join(',');
     // What the live-view subscription compares against to decide it must render.
     useLayoutEffect(() => {
         mountedKeyRef.current = mountedKey;
-    }, [mountedKey]);
+        overscanRef.current = overscan;
+    }, [mountedKey, overscan]);
 
     useEffect(() => {
         if (!standMode || !doc || status !== 'ready' || layout.layouts.length === 0) {
@@ -1665,7 +1705,7 @@ export const PdfViewport = ({
     }, [standMode, doc, status, layout, standPage, standRow.first, standRow.last, effectiveRenderScale, pixelRatio]);
 
     const pages = [];
-    if (doc) {
+    if (doc && viewportSize.width > 0 && viewportSize.height > 0) {
         for (const i of mounted) {
             const pageLayout = layout.layouts[i];
             if (pageLayout) {
@@ -1679,6 +1719,9 @@ export const PdfViewport = ({
                         pixelRatio={pixelRatio}
                         registry={registry}
                         previewSrc={i === 0 ? previewSrc : undefined}
+                        draft={i === 0 && draft}
+                        recentKey={i === 0 ? recentKey : undefined}
+                        onRasterSettled={enableOverscan}
                     />,
                 );
             }
@@ -1704,6 +1747,16 @@ export const PdfViewport = ({
     const fingeringLayout = fingeringSel ? layout.layouts[fingeringSel.pageIndex] : undefined;
 
     const scoreShown = status === 'ready' && doc !== null;
+    const toolbarShown = scoreShown && !effectiveReadOnly && !standMode;
+
+    useLayoutEffect(() => {
+        onToolbarVisibleChange?.(toolbarShown);
+        return () => {
+            if (toolbarShown) {
+                onToolbarVisibleChange?.(false);
+            }
+        };
+    }, [toolbarShown, onToolbarVisibleChange]);
 
     // NOTE: the ref'd container must render in every state — the ResizeObserver
     // and GestureController bind once and would otherwise attach to nothing.
@@ -1728,6 +1781,7 @@ export const PdfViewport = ({
                     <div className="flex h-full items-start justify-center overflow-hidden p-4">
                         <img
                             src={previewSrc}
+                            onLoad={scoreTrial === 'cover' ? (event) => observePreview(event.currentTarget) : undefined}
                             alt=""
                             aria-hidden="true"
                             className="max-h-full max-w-full bg-white object-contain shadow-[0_0_0_1px_rgba(28,25,23,0.08),0_20px_40px_-24px_rgba(28,25,23,0.5)]"
@@ -1794,9 +1848,7 @@ export const PdfViewport = ({
                             </div>
                         </div>
                     ) : null}
-                    {effectiveReadOnly || standMode ? null : (
-                        <Toolbar store={annotationStore} onObscuredChange={reportObscured} />
-                    )}
+                    {toolbarShown ? <Toolbar store={annotationStore} onObscuredChange={reportObscured} /> : null}
                     {features.fingering && readOnly && overlayMode === null && !standMode ? (
                         <ReadOnlyFingeringToggle />
                     ) : null}

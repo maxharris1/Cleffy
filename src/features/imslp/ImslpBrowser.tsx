@@ -1,7 +1,9 @@
+import { loadViewerPage } from '@/app/routePreload';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
 import {
+    cachedWork,
     fetchImslpWork,
     type ImslpDownloadStage,
     type ImslpEdition,
@@ -127,6 +129,29 @@ export const ImslpBrowser = ({
     const importAbortRef = useRef<AbortController | null>(null);
     useEffect(() => () => importAbortRef.current?.abort(), []);
 
+    const showWork = (title: string, work: ImslpWorkDetail) => {
+        perfMark('imslp-work-ready');
+        loadedTitleRef.current = title;
+        dispatch({ type: 'workLoaded', work });
+        prefetchNow('viewer', loadViewerPage);
+        prefetchNow('pdf-worker', () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()), {
+            repeat: true,
+        });
+    };
+
+    const openWork = (title: string) => {
+        // A settled prefetch can display the picker in the tap's own render.
+        // Back, forward, reload and misses all use the URL effect below.
+        const ready = cachedWork(title);
+        if (ready) {
+            workSeqRef.current++;
+            setError(null);
+            perfMark('imslp-work-click');
+            showWork(title, ready);
+        }
+        setSearchParams({ work: title });
+    };
+
     useEffect(() => {
         if (!workParam) {
             workSeqRef.current++;
@@ -146,17 +171,7 @@ export const ImslpBrowser = ({
                 if (seq !== workSeqRef.current) {
                     return;
                 }
-                perfMark('imslp-work-ready');
-                loadedTitleRef.current = workParam;
-                dispatch({ type: 'workLoaded', work });
-                // Warm the viewer chunk and a spare PDF worker while the user inspects
-                // editions so clicking "Add to my library" opens the score hot.
-                prefetchNow('viewer', () => import('@/features/viewer/ViewerPage'));
-                prefetchNow(
-                    'pdf-worker',
-                    () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()),
-                    { repeat: true },
-                );
+                showWork(workParam, work);
             },
             (err: unknown) => {
                 if (seq !== workSeqRef.current) {
@@ -271,7 +286,7 @@ export const ImslpBrowser = ({
 
             {/* Kept mounted so query, facets and results survive opening a work. */}
             <div hidden={flow.phase !== 'search'}>
-                <ImslpSearchPanel disabled={blocked} onSelectTitle={(title) => setSearchParams({ work: title })} />
+                <ImslpSearchPanel disabled={blocked || flow.phase !== 'search'} onSelectTitle={openWork} />
             </div>
 
             {flow.phase === 'work' ? (

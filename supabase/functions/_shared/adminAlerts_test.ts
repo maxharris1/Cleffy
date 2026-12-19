@@ -14,6 +14,7 @@ import {
     renderAdminAlertEmail,
     shouldAlertEvent,
 } from './adminAlerts.ts';
+import type { AdminAlertReservationResult } from './adminAlertReservation.ts';
 import { mailLimit, type MailWindow } from './mailBudget.ts';
 import { rpcRateLimiter } from './rateLimit.ts';
 
@@ -142,7 +143,7 @@ const fakeLimiterRpc = (clock: { now: number }) => {
         }
         return count;
     };
-    const reserve = (args: ReserveArgs): string => {
+    const reserve = (args: ReserveArgs): AdminAlertReservationResult => {
         if (leaseLost(args)) return 'lease_lost';
         const held = reserved.get(args.p_id);
         if (held && delivered.has(args.p_id)) return 'already_reserved';

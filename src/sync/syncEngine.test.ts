@@ -69,6 +69,7 @@ const serverRow = (id: string, overrides: Partial<AnnotationRow> = {}): Annotati
     updated_at: '2026-01-01T00:00:00Z',
     deleted_at: null,
     seq: 7,
+    lesson_page_id: null,
     ...overrides,
 });
 
@@ -903,6 +904,36 @@ describe('createSupabaseAnnotationsApi.fetchSignInEnded', () => {
     });
 });
 
+describe('lesson page scope mapping', () => {
+    const PAGE_ID = '6f1c2a3e-1111-4a5b-8c9d-000000000001';
+
+    it('fromServerRow carries lesson_page_id as lessonPageId', () => {
+        expect(fromServerRow(serverRow('p1', { lesson_page_id: PAGE_ID })).lessonPageId).toBe(PAGE_ID);
+    });
+
+    it('fromServerRow leaves lessonPageId out for a score row', () => {
+        expect('lessonPageId' in fromServerRow(serverRow('s1'))).toBe(false);
+    });
+
+    it('drains an offline page stroke with its lesson_page_id and a score stroke with null', async () => {
+        api.offline = true;
+        const page = new AnnotationStore(db, DOC, PAGE_ID);
+        page.setAuthor(USER);
+        await page.load();
+        await page.create(makeStroke('page1'));
+        await store.create(makeStroke('score1'));
+        await engine.flush();
+        expect(await db.ops.count()).toBe(2);
+
+        api.offline = false;
+        await engine.flush();
+
+        expect(api.rows.get('page1')?.lesson_page_id).toBe(PAGE_ID);
+        expect(api.rows.get('score1')?.lesson_page_id).toBeNull();
+        expect(await db.ops.count()).toBe(0);
+    });
+});
+
 describe('SyncEngine holding refusals (headless)', () => {
     it('leaves a refused change queued and the mark as drawn, and reports the op', async () => {
         await store.create(makeStroke('h1'));
@@ -984,6 +1015,7 @@ describe('SyncEngine.pullSince', () => {
             color: '#ff0000',
             payload: { pts: [0.1, 0.1, 0.5], w: 0.005 },
             created_by: 'other',
+            lesson_page_id: null,
         });
         await engine.pullSince();
 
@@ -1104,6 +1136,7 @@ describe('SyncEngine.stop during an in-flight pull', () => {
             color: '#ff0000',
             payload: { pts: [0.1, 0.1, 0.5], w: 0.005 },
             created_by: 'other',
+            lesson_page_id: null,
         });
         // Hold the fetch open, the way a slow network would, and stop the
         // engine while it is pending — what the viewer does when the account

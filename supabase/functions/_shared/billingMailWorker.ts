@@ -10,17 +10,28 @@ import {
 } from './billingCancelStore.ts';
 import { emailOfUser, sendBillingEmail, storefrontOrigin } from './billingMail.ts';
 import {
+    type AccessGrantInviteDeps,
+    type AccessGrantReminderDeps,
+    type AccessGrantReminderGrant,
     type BudgetedSendDeps,
+    cardLast4Of,
+    deliverAccessGrantInvite,
+    deliverAccessGrantReminder,
     deliverCancellationConfirmation,
     deliverPurchaseConfirmation,
+    deliverTrialReminder,
+    deliverTrialStarted,
     type ConfirmationDeps,
     type Delivery,
     drainBillingMail,
     type DrainSummary,
     OUTBOX_LEASE,
+    type OutboxKind,
     type OutboxRow,
     sendRequestMailWithinBudget,
     type SendResult,
+    type TrialReminderDeps,
+    type TrialSubscriptionSnapshot,
 } from './billingOutbox.ts';
 import * as billingTerms from './billingTerms.ts';
 import { LEGAL_VERSIONS } from './legalVersions.ts';
@@ -28,7 +39,9 @@ import { type CancelLinkDeps, type CancelLinkRequest, deliverCancelLink } from '
 import { logError } from './errorReporting.ts';
 import { checkRateLimit, refundRateLimit, serviceClient } from './rateLimit.ts';
 import { resendIdempotencyKey } from './resendDelivery.ts';
-import { slotForPrice } from './stripe.ts';
+import { retryDelayMs } from './retryDelay.ts';
+import { slotForPrice, stripeClient, type StripeMode } from './stripe.ts';
+import { liveSubscriptionOf, trialPeriodOf } from './stripeEvents.ts';
 
 /**
  * The Deno wiring of the billing mail outbox (billingOutbox.ts holds the
@@ -81,14 +94,103 @@ export const sendBillingEmailWithinBudget = (
     options: { replyTo?: string; tag: string; idempotencyKey: string },
 ): Promise<SendResult> => sendRequestMailWithinBudget(budgetedSendDeps(), to, message, options);
 
+const readTrialSubscription = async (
+    mode: StripeMode,
+    subscriptionId: string,
+): Promise<TrialSubscriptionSnapshot | 'missing'> => {
+    const stripe = stripeClient(mode);
+    if (!stripe) {
+        throw new Error(`Stripe is not configured for ${mode}`);
+    }
+    try {
+        const sub = await stripe.subscriptions.retrieve(subscriptionId, {
+            expand: ['default_payment_method', 'customer.invoice_settings.default_payment_method'],
+        });
+        const live = liveSubscriptionOf(sub);
+        return {
+            status: live.status,
+            cancelling: live.cancelling,
+            trialEnd: trialPeriodOf(sub)?.endIso ?? null,
+            cardLast4: cardLast4Of(sub),
+        };
+    } catch (err) {
+        if ((err as { code?: unknown } | null)?.code === 'resource_missing') {
+            return 'missing';
+        }
+        throw err;
+    }
+};
+
+const saveOutboxPayload = async (row: OutboxRow, payload: Record<string, unknown>): Promise<boolean> => {
+    const { data, error } = await admin()
+        .from('billing_mail_outbox')
+        .update({ payload })
+        .eq('id', row.id)
+        .eq('claim_token', row.claimToken)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle();
+    if (error) {
+        throw new Error(`could not save billing mail payload ${row.id}: ${error.message}`);
+    }
+    return data !== null;
+};
+
 const confirmationDeps = (): ConfirmationDeps => ({
     ...budgetedSendDeps(),
     emailOfUser,
     slotForPrice,
     storefrontOrigin,
+    readTrialSubscription,
+    savePayload: saveOutboxPayload,
     terms: billingTerms,
     legalVersions: LEGAL_VERSIONS,
     log: (message) => console.log(message),
+});
+
+export const scheduleBillingMail = async (
+    kind: OutboxKind,
+    dedupeKey: string,
+    mode: StripeMode,
+    payload: Record<string, unknown>,
+    sendAt: string,
+): Promise<string> => {
+    const { data, error } = await admin().rpc('schedule_billing_mail', {
+        p_kind: kind,
+        p_dedupe_key: dedupeKey,
+        p_mode: mode,
+        p_payload: payload,
+        p_send_at: sendAt,
+    });
+    if (error || !data) {
+        throw new Error(`could not schedule the ${kind} mail: ${error?.message ?? 'no row id'}`);
+    }
+    return data;
+};
+
+const recipientOfUser = async (userId: string): Promise<{ email: string | null; firstName: string | null } | null> => {
+    const { data, error } = await admin().auth.admin.getUserById(userId);
+    if (error) {
+        if (error.code === 'user_not_found') {
+            return null;
+        }
+        throw new Error(`could not read the reminder recipient: ${error.message}`);
+    }
+    if (!data.user) {
+        return null;
+    }
+    const metadata = data.user.user_metadata ?? {};
+    const name = metadata.display_name ?? metadata.full_name ?? metadata.name;
+    return {
+        email: data.user.email ?? null,
+        firstName: typeof name === 'string' ? (name.match(/\S+/)?.[0] ?? null) : null,
+    };
+};
+
+const trialReminderDeps = (): TrialReminderDeps => ({
+    ...confirmationDeps(),
+    recipientOfUser,
+    scheduleMail: scheduleBillingMail,
 });
 
 const cancelLinkDeps = (): CancelLinkDeps => ({
@@ -107,10 +209,71 @@ const cancelLinkDeps = (): CancelLinkDeps => ({
     logError: (code, err) => logError('billing-cancel', err, { code }),
 });
 
+const accessGrantInviteDeps = (): AccessGrantInviteDeps => ({
+    ...budgetedSendDeps(),
+    replyTo: Deno.env.get('ACCESS_GRANT_REPLY_TO')?.trim() || undefined,
+    scrubPayload: saveOutboxPayload,
+    log: (message) => console.log(message),
+});
+
+interface AccessGrantReminderRow {
+    user_id: string | null;
+    tier: string;
+    first_name: string | null;
+    ends_at: string | null;
+    revoked_at: string | null;
+    ended_processed_at: string | null;
+}
+
+const readAccessGrant = async (grantId: string): Promise<AccessGrantReminderGrant | null> => {
+    const { data, error } = await admin()
+        .from('access_grants')
+        .select('user_id, tier, first_name, ends_at, revoked_at, ended_processed_at')
+        .eq('id', grantId)
+        .maybeSingle();
+    if (error) {
+        throw new Error(`could not read access grant ${grantId}: ${error.message}`);
+    }
+    const row = data as AccessGrantReminderRow | null;
+    if (!row || !row.user_id || !row.ends_at || (row.tier !== 'teacher' && row.tier !== 'personal')) {
+        return null;
+    }
+    return {
+        userId: row.user_id,
+        tier: row.tier,
+        firstName: row.first_name ?? null,
+        endsAt: row.ends_at,
+        revokedAt: row.revoked_at ?? null,
+        endedProcessedAt: row.ended_processed_at ?? null,
+    };
+};
+
+const hasLiveSubscription = async (userId: string): Promise<boolean> => {
+    const { data, error } = await admin().rpc('resolve_entitlements', { p_user: userId });
+    if (error || !data || typeof data !== 'object') {
+        throw new Error(`could not resolve entitlements for ${userId}: ${error?.message ?? 'empty response'}`);
+    }
+    return (data as { source?: unknown }).source === 'subscription';
+};
+
+const accessGrantReminderDeps = (mode: StripeMode): AccessGrantReminderDeps => ({
+    ...budgetedSendDeps(),
+    readGrant: readAccessGrant,
+    hasLiveSubscription,
+    recipientOfUser,
+    appUrl: storefrontOrigin(mode),
+    replyTo: Deno.env.get('ACCESS_GRANT_REPLY_TO')?.trim() || undefined,
+    log: (message) => console.log(message),
+});
+
 const deliver = async (row: OutboxRow): Promise<Delivery> => {
     switch (row.kind) {
         case 'purchase_confirmation':
             return deliverPurchaseConfirmation(confirmationDeps(), row);
+        case 'trial_started':
+            return deliverTrialStarted(confirmationDeps(), row);
+        case 'trial_ending_reminder':
+            return deliverTrialReminder(trialReminderDeps(), row);
         case 'cancellation_confirmation':
             return deliverCancellationConfirmation(confirmationDeps(), row);
         case 'cancel_link':
@@ -118,6 +281,10 @@ const deliver = async (row: OutboxRow): Promise<Delivery> => {
                 claimToken: row.claimToken,
                 linkExpiresAt: row.linkExpiresAt,
             });
+        case 'access_grant_invite':
+            return deliverAccessGrantInvite(accessGrantInviteDeps(), row);
+        case 'access_ending_reminder':
+            return deliverAccessGrantReminder(accessGrantReminderDeps(row.mode), row);
         default:
             return { outcome: 'retry', reason: `no deliverer for ${row.kind as string}` };
     }
@@ -125,6 +292,7 @@ const deliver = async (row: OutboxRow): Promise<Delivery> => {
 
 export const drainBillingMailNow = (): Promise<DrainSummary> =>
     drainBillingMail({
+        retryDelayMs,
         claim: async (limit) => {
             const { data, error } = await admin().rpc('claim_billing_mail', {
                 p_limit: limit,

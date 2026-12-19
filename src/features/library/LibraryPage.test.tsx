@@ -41,6 +41,8 @@ const setDocumentTag = vi.fn();
 const fetchLibraryBootstrap = vi.fn();
 const readCachedLibraryList = vi.fn();
 const writeCachedLibraryList = vi.fn();
+const prependCachedLibraryDocument = vi.fn();
+const applyLibraryStarter = vi.fn();
 const fetchDocumentsByIds = vi.fn();
 const fetchCopyIndex = vi.fn();
 const listRoster = vi.fn();
@@ -81,6 +83,11 @@ vi.mock('@/features/library/libraryBootstrap', () => ({
     fetchLibraryBootstrap: (...args: unknown[]) => fetchLibraryBootstrap(...args),
     readCachedLibraryList: (...args: unknown[]) => readCachedLibraryList(...args),
     writeCachedLibraryList: (...args: unknown[]) => writeCachedLibraryList(...args),
+    prependCachedLibraryDocument: (...args: unknown[]) => prependCachedLibraryDocument(...args),
+}));
+
+vi.mock('@/features/library/libraryStarter', () => ({
+    applyLibraryStarter: (...args: unknown[]) => applyLibraryStarter(...args),
 }));
 
 vi.mock('@/features/library/tagsService', () => ({
@@ -97,6 +104,8 @@ vi.mock('@/features/library/tagsService', () => ({
 // a time (ROWS_PER_TASK), and make the hundred-row tests crawl.
 vi.mock('@/features/library/thumbnailService', () => ({
     getThumbnail: vi.fn(() => Promise.resolve(null)),
+    readyCoverUrl: () => undefined,
+    primeLibraryCovers: vi.fn(),
 }));
 vi.mock('@/features/share/shareService', async (importActual) => ({
     ...(await importActual<typeof shareServiceModule>()),
@@ -269,6 +278,8 @@ beforeEach(() => {
     });
     readCachedLibraryList.mockResolvedValue(null);
     writeCachedLibraryList.mockResolvedValue(undefined);
+    prependCachedLibraryDocument.mockResolvedValue(undefined);
+    applyLibraryStarter.mockImplementation(async (_userId: string, documents: unknown[]) => documents);
     mockBootstrap();
     listFavoriteDocumentIds.mockResolvedValue(new Set());
     setDocumentFavorite.mockResolvedValue(undefined);
@@ -836,6 +847,25 @@ describe('LibraryPage', () => {
         const saving = await screen.findByRole('button', { name: 'Saving…' });
         expect(saving).toBeDisabled();
         expect(within(saving).getByText('Save changes')).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('shows the starter score in place of an empty library', async () => {
+        mockBootstrap({ documents: [] });
+        const starter = doc('starter-1', 'Für Elise (Beethoven, Ludwig van)');
+        applyLibraryStarter.mockResolvedValue([starter]);
+        renderLibrary();
+
+        expect(await screen.findByRole('link', { name: 'Für Elise (Beethoven, Ludwig van)' })).toBeInTheDocument();
+        expect(screen.queryByText('No scores yet')).not.toBeInTheDocument();
+        expect(screen.getByText('Ada Teacher · 1 score')).toBeInTheDocument();
+        expect(applyLibraryStarter).toHaveBeenCalledWith('teacher-1', [], false);
+        await waitFor(() =>
+            expect(prependCachedLibraryDocument).toHaveBeenCalledWith(
+                'teacher-1',
+                expect.objectContaining({ documents: [] }),
+                starter,
+            ),
+        );
     });
 
     it('swaps the empty library’s Upload score caption in place while a score uploads', async () => {
@@ -1999,6 +2029,46 @@ describe('Home Screen banner', () => {
         renderLibrary();
         await screen.findByRole('heading', { level: 1, name: 'Library' });
         expect(screen.queryByText(/Put your library on this Home Screen like an app/)).not.toBeInTheDocument();
+    });
+});
+
+describe('trial ending banner', () => {
+    const trialing = (endsInMs: number) => ({
+        ...FREE_ENTITLEMENTS,
+        tier: 'teacher' as const,
+        status: 'trialing',
+        source: 'subscription' as const,
+        trial_end: new Date(Date.now() + endsInMs).toISOString(),
+        trial_recorded: true,
+    });
+
+    afterEach(() => {
+        outletContext.entitlements = undefined;
+    });
+
+    it('shows above the library two days before a Teacher trial ends', async () => {
+        outletContext.entitlements = trialing(2 * 86_400_000 - 60_000);
+        renderLibrary();
+
+        expect(await screen.findByText(/^Your Teacher trial ends/)).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
+    });
+
+    it('does not show for a grant-deferred first charge cached from the RPC before trial_recorded', async () => {
+        const { trial_recorded: _omitted, ...cached } = trialing(2 * 86_400_000);
+        outletContext.entitlements = cached;
+        renderLibrary();
+
+        await screen.findByRole('heading', { level: 1, name: 'Library' });
+        expect(screen.queryByText(/^Your Teacher trial ends/)).not.toBeInTheDocument();
+    });
+
+    it('does not show for an active subscription', async () => {
+        outletContext.entitlements = { ...trialing(2 * 86_400_000), status: 'active' };
+        renderLibrary();
+
+        await screen.findByRole('heading', { level: 1, name: 'Library' });
+        expect(screen.queryByText(/^Your Teacher trial ends/)).not.toBeInTheDocument();
     });
 });
 

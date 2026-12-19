@@ -55,6 +55,25 @@ afterEach(() => {
 const quotaError = () => new DOMException('The quota has been exceeded.', 'QuotaExceededError');
 
 describe('loadExportAnnotations', () => {
+    it('excludes lesson page ink from the mirror and skips page stores during export fallback', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        await db.annotations.put({ ...stroke('page'), lessonPageId: 'A', pending: 0 });
+        const score = await drawAs(USER, stroke('score'));
+        const page = new AnnotationStore(db, DOC, 'A');
+        page.setAuthor(USER);
+        await page.load();
+        const detachPage = page.attach();
+        const detachScore = score.attach();
+        try {
+            expect(await loadExportAnnotations(DOC, USER)).toEqual([stroke('score')]);
+            db.close();
+            expect(await loadExportAnnotations(DOC, USER)).toEqual([stroke('score')]);
+        } finally {
+            detachPage();
+            detachScore();
+        }
+    });
+
     it('leaves out the marks another account queued on this device, as the viewer does', async () => {
         await drawAs(OTHER, stroke('theirs'));
         await drawAs(USER, stroke('mine'), stroke('mine-p2', 1));

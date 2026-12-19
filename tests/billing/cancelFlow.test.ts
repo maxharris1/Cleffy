@@ -11,6 +11,7 @@ import {
     CANCEL_LINK_SEND_MARGIN_S,
     CANCEL_LINK_TTL_MS,
     deliverCancelLink,
+    firstChargeAtOf,
     handleCancel,
     maskEmail,
     type CancelDeps,
@@ -63,7 +64,7 @@ interface StoredToken {
 const harness = (
     options: {
         subscription?: CancellableSubscription | null;
-        firstPurchaseAt?: number | null;
+        firstChargeAt?: number | null;
         sendFails?: boolean;
         /** What every send answers instead of `sent` (sendFails is a definite rejection). */
         sendResult?: SendResult;
@@ -218,7 +219,7 @@ const harness = (
         }),
         emailOfUser: async () => EMAIL,
         cancellableSubscription,
-        firstPurchaseAt: async () => (options.firstPurchaseAt === undefined ? NOW - 3 * DAY : options.firstPurchaseAt),
+        firstChargeAt: async () => (options.firstChargeAt === undefined ? NOW - 3 * DAY : options.firstChargeAt),
         // read_cancel_link_token, modelled: the database answers only for a
         // link that is unused and unexpired on ITS clock, with the refund
         // request kept for it as it stood at that read.
@@ -863,8 +864,71 @@ describe('billing-cancel: using the link', () => {
         expect(toSupport[0]?.replyTo).toBe(EMAIL);
         expect(toSupport[0]?.subject).toContain('[support]');
         expect(toSupport[0]?.text).toContain('sub_1');
+        expect(toSupport[0]?.text).toContain('First charge:');
+        expect(toSupport[0]?.text).not.toContain('First purchase:');
         // One request per spent link, keyed by the link's stored hash -- never the address.
         expect(toSupport[0]?.idempotencyKey).toBe(`billing-refund-request-${await sha256Hex(h.token)}`);
+    });
+
+    it('trialing: no refund offered and a forged refund request is ignored', async () => {
+        const h = await linked({
+            subscription: {
+                subscriptionId: 'sub_trial',
+                priceId: 'price_teacher_monthly',
+                status: 'trialing',
+                periodEnd: '2026-11-03T20:00:00.000Z',
+                cancelAtPeriodEnd: false,
+            },
+            firstChargeAt: null,
+        });
+
+        const peek = await body(await handleCancel(post({ action: 'peek', token: h.token }), h.deps));
+        expect(peek).toMatchObject({ status: 'trialing', refundEligible: false });
+
+        const response = await handleCancel(post({ action: 'cancel', token: h.token, requestRefund: true }), h.deps);
+        expect(await body(response)).toMatchObject({
+            cancelled: true,
+            refundRequested: false,
+            refundRequestFailed: false,
+        });
+        expect(h.deps.cancelAtPeriodEnd).toHaveBeenCalledWith('sub_trial', 'live');
+        expect(h.sent.filter((mail) => mail.to === 'support@cleffy.io')).toEqual([]);
+    });
+
+    describe('trial converted on day 14', () => {
+        it('allows a refund until 14 days after the first charge', async () => {
+            const h = await linked({ firstChargeAt: NOW - 13 * DAY });
+
+            const peek = await body(await handleCancel(post({ action: 'peek', token: h.token }), h.deps));
+            expect(peek.refundEligible).toBe(true);
+
+            const response = await handleCancel(
+                post({ action: 'cancel', token: h.token, requestRefund: true }),
+                h.deps,
+            );
+            expect(await body(response)).toMatchObject({ cancelled: true, refundRequested: true });
+            const toSupport = h.sent.filter((mail) => mail.to === 'support@cleffy.io');
+            expect(toSupport).toHaveLength(1);
+            expect(toSupport[0]?.text).toContain('First charge:');
+        });
+
+        it('refuses a refund 1 ms past 14 days after the first charge', async () => {
+            const h = await linked({ firstChargeAt: NOW - 14 * DAY - 1 });
+
+            const peek = await body(await handleCancel(post({ action: 'peek', token: h.token }), h.deps));
+            expect(peek.refundEligible).toBe(false);
+
+            const response = await handleCancel(
+                post({ action: 'cancel', token: h.token, requestRefund: true }),
+                h.deps,
+            );
+            expect(await body(response)).toMatchObject({
+                cancelled: true,
+                refundRequested: false,
+                refundRequestFailed: false,
+            });
+            expect(h.sent.filter((mail) => mail.to === 'support@cleffy.io')).toEqual([]);
+        });
     });
 
     it('tells the buyer to write in when Resend may or may not have passed the refund request on', async () => {
@@ -876,7 +940,7 @@ describe('billing-cancel: using the link', () => {
     });
 
     it('sends no refund request once the 14 days are over', async () => {
-        const h = await linked({ firstPurchaseAt: NOW - 20 * DAY });
+        const h = await linked({ firstChargeAt: NOW - 20 * DAY });
         const peek = await body(await handleCancel(post({ action: 'peek', token: h.token }), h.deps));
         expect(peek.refundEligible).toBe(false);
 
@@ -948,9 +1012,9 @@ describe('billing-cancel: using the link', () => {
         };
         /** Something happening to the link between the read that opened it and the spend. */
         const meanwhile = (h: Awaited<ReturnType<typeof linked>>, change: () => void) => {
-            const firstPurchaseAt = h.deps.firstPurchaseAt;
-            h.deps.firstPurchaseAt = async (...args) => {
-                const answer = await firstPurchaseAt(...args);
+            const firstChargeAt = h.deps.firstChargeAt;
+            h.deps.firstChargeAt = async (...args) => {
+                const answer = await firstChargeAt(...args);
                 change();
                 return answer;
             };
@@ -1297,7 +1361,7 @@ describe('billing-cancel: while the account is being deleted', () => {
     });
 
     it('sends no refund request once the 14 days are over', async () => {
-        const h = await linked({ firstPurchaseAt: NOW - 20 * DAY });
+        const h = await linked({ firstChargeAt: NOW - 20 * DAY });
         h.account.deletion = 'pending';
         const response = await handleCancel(post({ action: 'cancel', token: h.token, requestRefund: true }), h.deps);
         expect(await body(response)).toMatchObject({ deletionPending: true, refundRequested: false });
@@ -1868,6 +1932,14 @@ describe('billing-cancel/index.ts is wiring only', () => {
         expect(source).toContain('subscriptions.retrieve(subscriptionId)');
     });
 
+    it('reads the first charge from paid Stripe invoices rather than subscriptions.created_at', () => {
+        expect(source).toContain('firstChargeAt:');
+        expect(source).toContain('firstChargeAtOf(');
+        expect(source).toContain("stripe.invoices.list({ subscription, status: 'paid', limit: 100 })");
+        expect(source).not.toContain('firstPurchaseAt');
+        expect(source).not.toContain(".select('created_at')");
+    });
+
     it('is reachable without signing in', () => {
         expect(config).toMatch(/\[functions\.billing-cancel\]\s*\nverify_jwt = false/);
     });
@@ -1911,6 +1983,83 @@ describe("reading Stripe's subscription for the cancel page (stripeEvents.ts liv
         const fn = readFileSync(resolve(process.cwd(), 'supabase/functions/billing-cancel/index.ts'), 'utf8');
         expect(fn).toContain('liveSubscriptionOf(sub)');
         expect(fn).not.toMatch(/cancelAt !== null/);
+    });
+});
+
+describe('firstChargeAtOf', () => {
+    const T0 = Math.floor(Date.parse('2026-10-01T12:00:00Z') / 1000);
+    const DAY_S = 24 * 60 * 60;
+
+    it('returns null for a trial $0 invoice paid at trial start', () => {
+        expect(
+            firstChargeAtOf([{ status: 'paid', amount_paid: 0, created: T0, status_transitions: { paid_at: T0 } }]),
+        ).toBeNull();
+    });
+
+    it('ignores a $0 coupon invoice and picks the first non-zero paid charge', () => {
+        expect(
+            firstChargeAtOf([{ status: 'paid', amount_paid: 0, created: T0, status_transitions: { paid_at: T0 } }]),
+        ).toBeNull();
+        expect(
+            firstChargeAtOf([
+                { status: 'paid', amount_paid: 0, created: T0, status_transitions: { paid_at: T0 } },
+                {
+                    status: 'paid',
+                    amount_paid: 1900,
+                    created: T0 + 30 * DAY_S,
+                    status_transitions: { paid_at: T0 + 30 * DAY_S + 15 },
+                },
+            ]),
+        ).toBe((T0 + 30 * DAY_S + 15) * 1000);
+    });
+
+    it('ignores draft, open, uncollectible, and void invoices', () => {
+        expect(
+            firstChargeAtOf([
+                { status: 'draft', amount_paid: 1900, created: T0, status_transitions: { paid_at: T0 } },
+                { status: 'open', amount_paid: 1900, created: T0, status_transitions: { paid_at: null } },
+                { status: 'uncollectible', amount_paid: 1900, created: T0, status_transitions: { paid_at: T0 } },
+                { status: 'void', amount_paid: 1900, created: T0, status_transitions: { paid_at: T0 } },
+                { status: 'paid', amount_paid: 1900, created: T0, status_transitions: { paid_at: null } },
+            ]),
+        ).toBeNull();
+    });
+
+    it('returns the earliest paid_at across multiple paid non-zero invoices', () => {
+        expect(
+            firstChargeAtOf([
+                {
+                    status: 'paid',
+                    amount_paid: 1900,
+                    created: T0 + 44 * DAY_S,
+                    status_transitions: { paid_at: T0 + 44 * DAY_S + 60 },
+                },
+                {
+                    status: 'paid',
+                    amount_paid: 1900,
+                    created: T0 + 14 * DAY_S,
+                    status_transitions: { paid_at: T0 + 14 * DAY_S + 30 },
+                },
+            ]),
+        ).toBe((T0 + 14 * DAY_S + 30) * 1000);
+    });
+
+    it('uses status_transitions.paid_at rather than invoice created time', () => {
+        const created = T0 + 14 * DAY_S;
+        const paidAt = T0 + 17 * DAY_S;
+        expect(
+            firstChargeAtOf([{ status: 'paid', amount_paid: 1900, created, status_transitions: { paid_at: paidAt } }]),
+        ).toBe(paidAt * 1000);
+    });
+
+    it('matches a no-trial buyer whose first invoice is paid seconds after subscription start', () => {
+        const paidAt = T0 + 2;
+        const result = firstChargeAtOf([
+            { status: 'paid', amount_paid: 1900, created: T0, status_transitions: { paid_at: paidAt } },
+        ]);
+        expect(result).toBe(paidAt * 1000);
+        expect(billingTerms.withinRefundWindow(result, result! + 14 * DAY)).toBe(true);
+        expect(billingTerms.withinRefundWindow(result, result! + 14 * DAY + 1)).toBe(false);
     });
 });
 

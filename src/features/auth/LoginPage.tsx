@@ -3,7 +3,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { isEmailNotConfirmed } from '@/features/auth/authErrors';
-import { parseAuthNext } from '@/features/auth/authRedirect';
+import { type AuthNextPath, parseAuthNext } from '@/features/auth/authRedirect';
+import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { ResendConfirmation } from '@/features/auth/ResendConfirmation';
 import { signInWithPassword } from '@/features/auth/session';
@@ -13,16 +14,18 @@ import { SignInArt } from '@/features/marketing/SignInArt';
 import { SplitBrandShell } from '@/ui/BrandShell';
 import { formNoteClassName, formNoteLinkClassName, linkClassName } from '@/ui/classNames';
 
-export const LoginPage = () => (
-    <RequireGuest>
-        <LoginForm />
-    </RequireGuest>
-);
-
-const LoginForm = () => {
-    const navigate = useNavigate();
+export const LoginPage = () => {
     const [params] = useSearchParams();
     const next = parseAuthNext(params.get('next'));
+    return (
+        <RequireGuest next={params.has('next') ? next : undefined}>
+            <LoginForm next={next} />
+        </RequireGuest>
+    );
+};
+
+const LoginForm = ({ next }: { next: AuthNextPath }) => {
+    const navigate = useNavigate();
     /**
      * The address GoTrue answered `email_not_confirmed` for, so the one failure
      * a resend can actually fix offers one.
@@ -72,6 +75,7 @@ const LoginForm = () => {
                         {unconfirmed ? (
                             <ResendConfirmation key={unconfirmed} email={unconfirmed} className="mt-4" />
                         ) : null}
+                        <GoogleSignInButton next={next} />
                         <p className={`mt-6 ${formNoteClassName}`}>
                             No account yet?{' '}
                             <Link to="/register" className={formNoteLinkClassName}>

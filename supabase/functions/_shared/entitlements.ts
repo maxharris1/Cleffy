@@ -33,7 +33,18 @@ export type UsageMetric = 'cloud_scores' | 'omr_runs' | 'vision_reads' | 'smart_
 export type EntitlementLimits = Record<UsageMetric, number>;
 
 /** 'managed' is a provisioned student: entitled by their teacher, billed to nobody. */
-export type EntitlementSource = 'subscription' | 'studio_member' | 'managed' | 'none';
+export type EntitlementSource = 'subscription' | 'studio_member' | 'grant' | 'managed' | 'none';
+
+export type AccessGrantTier = 'teacher' | 'personal';
+
+export type AccessGrantState = 'waiting' | 'active' | 'ended';
+
+export type AccessGrantSummary = {
+    tier: AccessGrantTier;
+    starts_at: string;
+    ends_at: string;
+    state: AccessGrantState;
+};
 
 export interface Entitlements {
     user_id: string;
@@ -54,6 +65,14 @@ export interface Entitlements {
      * Optional only because entitlements cached before it existed lack it.
      */
     seat_read_only?: boolean;
+    /** Whether Checkout may offer this account a free trial. Added by entitlements_with_trial(); absent from resolveEntitlements() and older cached payloads. */
+    trial_eligible?: boolean;
+    /** When the trial ends: set only while the entitling subscription is a trial recorded in billing_trials, else null (a first charge deferred to a grant's end is `trialing` but no trial). Optional for the same reason. */
+    trial_end?: string | null;
+    /** True only when trial_end names a trial recorded in billing_trials. Absent from payloads, live or cached, from servers before 20261228120200, whose trial_end also named a grant-deferred first charge. */
+    trial_recorded?: boolean;
+    /** Most recent non-revoked accepted grant within 30 days of ending, else null. Added by entitlements_with_trial(); absent from resolveEntitlements() and older cached payloads. */
+    access_grant?: AccessGrantSummary | null;
     limits: EntitlementLimits;
 }
 
@@ -63,7 +82,7 @@ export const UNLIMITED = -1;
 export const TIER_LIMITS: Record<BillingTier, EntitlementLimits> = {
     // students: 0 — Free is a taste of Personal, the individual licence, so the
     // roster starts at Teacher.
-    free: { cloud_scores: 3, omr_runs: 3, vision_reads: 5, smart_imports: 2, pdf_exports: 1, students: 0 },
+    free: { cloud_scores: 3, omr_runs: 3, vision_reads: 5, smart_imports: 2, pdf_exports: 10, students: 0 },
     personal: {
         cloud_scores: UNLIMITED,
         omr_runs: UNLIMITED,

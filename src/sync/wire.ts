@@ -41,6 +41,8 @@ export const inkProgressSchema = z.object({
     done: z.literal(true).optional(),
     /** Present when the stroke was abandoned (pointercancel). */
     cancel: z.literal(true).optional(),
+    /** The lesson page the stroke is on; absent for score ink. */
+    lessonPageId: z.string().uuid().optional(),
 });
 
 export type InkProgressMsg = z.infer<typeof inkProgressSchema>;
@@ -99,6 +101,7 @@ const annotationRowSchema = z.object({
     updated_at: z.string(),
     deleted_at: z.string().nullable(),
     seq: z.number(),
+    lesson_page_id: z.string().nullable().default(null),
 });
 
 export const dbChangeSchema = z.object({

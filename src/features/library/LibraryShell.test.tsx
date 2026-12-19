@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreLimitNotice } from '@/features/library/ScoreLimitNotice';
+import { savePendingPlan, takePendingPlan } from '@/features/marketing/pendingPlan';
 import { features } from '@/lib/features';
 import { perfReport } from '@/lib/perf';
 import { dialogPanelModule } from '@/ui/lazyPrimitives';
@@ -54,7 +55,7 @@ const entitlementsState = vi.hoisted(() => {
         current_period_end: null,
         limits: { cloud_scores: -1, omr_runs: -1, vision_reads: -1, smart_imports: -1, pdf_exports: -1, students: -1 },
     };
-    return { current: unlimited, unlimited };
+    return { current: unlimited, unlimited, loading: false };
 });
 
 const freeEntitlements = (): Entitlements => ({
@@ -75,8 +76,13 @@ const studentEntitlements = (): Entitlements => ({
     limits: { cloud_scores: 0, omr_runs: 0, vision_reads: 0, smart_imports: 0, pdf_exports: 0, students: 0 },
 });
 
-vi.mock('@/features/billing/useEntitlements', () => ({
-    useEntitlements: () => ({ entitlements: entitlementsState.current, loading: false, refresh: vi.fn() }),
+vi.mock('@/features/billing/useEntitlements', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useEntitlements: () => ({
+        entitlements: entitlementsState.current,
+        loading: entitlementsState.loading,
+        refresh: vi.fn(),
+    }),
 }));
 
 vi.mock('@/features/billing/entitlementsService', () => ({
@@ -209,34 +215,91 @@ const listSnapshot = (documents: Array<{ id: string; owner_id: string; archived_
 
 const ownedDoc = (id: string, ownerId = 'teacher-1') => ({ id, owner_id: ownerId, archived_at: null });
 
-const renderShell = (initialEntry = '/library') =>
-    render(
-        <MemoryRouter initialEntries={[initialEntry]}>
-            <Routes>
-                <Route element={<LibraryShell />}>
-                    <Route path="/library" element={<ShellPage name="library page" />} />
-                    <Route path="/students" element={<ShellPage name="students page" />} />
-                    <Route path="/students/:studentId" element={<ShellPage name="student page" />} />
-                    <Route path="/search" element={<ImportPage />} />
-                </Route>
-                <Route path="/doc/:id" element={<DocPage />} />
-                <Route path="/terms" element={<Page name="terms page" />} />
-            </Routes>
-        </MemoryRouter>,
-    );
+const shell = (initialEntry = '/library') => (
+    <MemoryRouter initialEntries={[initialEntry]}>
+        <Routes>
+            <Route element={<LibraryShell />}>
+                <Route path="/library" element={<ShellPage name="library page" />} />
+                <Route path="/students" element={<ShellPage name="students page" />} />
+                <Route path="/students/:studentId" element={<ShellPage name="student page" />} />
+                <Route path="/search" element={<ImportPage />} />
+            </Route>
+            <Route path="/doc/:id" element={<DocPage />} />
+            <Route path="/terms" element={<Page name="terms page" />} />
+        </Routes>
+    </MemoryRouter>
+);
+
+const renderShell = (initialEntry = '/library') => render(shell(initialEntry));
 
 afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
     performance.clearMarks();
+    localStorage.clear();
 });
 
 describe('LibraryShell', () => {
     beforeEach(() => {
         entitlementsState.current = entitlementsState.unlimited;
+        entitlementsState.loading = false;
         fetchLibraryBootstrap.mockResolvedValue(listSnapshot([]));
         readCachedLibraryList.mockResolvedValue(null);
     });
+    it('opens the /pricing choice once, after library entitlements load', async () => {
+        for (const slot of ['PERSONAL_MONTHLY', 'PERSONAL_ANNUAL', 'TEACHER_MONTHLY', 'TEACHER_ANNUAL']) {
+            vi.stubEnv(`VITE_STRIPE_PRICE_${slot}`, `price_${slot}`);
+        }
+        savePendingPlan('teacher');
+        entitlementsState.loading = true;
+        const view = renderShell();
+        expect(localStorage.getItem('cleffy.pendingPlan')).not.toBeNull();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+        entitlementsState.current = { ...freeEntitlements(), trial_eligible: true };
+        entitlementsState.loading = false;
+        view.rerender(shell());
+        expect(await screen.findByRole('heading', { name: 'Start your Teacher trial' })).toBeVisible();
+        expect(takePendingPlan()).toBeNull();
+        view.unmount();
+        renderShell();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('offers plans above the library when free Teacher access is ending soon', async () => {
+        entitlementsState.current = {
+            ...entitlementsState.unlimited,
+            source: 'grant',
+            current_period_end: new Date(Date.now() + 10 * 86_400_000).toISOString(),
+        };
+        renderShell();
+
+        const notice = screen.getByText(/Your free Teacher access ends/);
+        expect(notice).toAppearBefore(screen.getByText('library page'));
+        await userEvent.click(screen.getByRole('button', { name: 'Keep Teacher' }));
+        expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
+    });
+
+    it('tells a teacher by name that free access has ended and offers plans', async () => {
+        entitlementsState.current = {
+            ...freeEntitlements(),
+            access_grant: {
+                tier: 'teacher',
+                starts_at: '2026-06-01T00:00:00Z',
+                ends_at: '2026-12-01T00:00:00Z',
+                state: 'ended',
+            },
+        };
+        renderShell();
+
+        const ended = await screen.findByRole('dialog', { name: 'Your free Teacher access has ended' });
+        expect(ended).toHaveTextContent("Thanks for trying Cleffy, Ada. You're on Free now, and nothing was charged.");
+        await userEvent.click(within(ended).getByRole('button', { name: 'Choose a plan' }));
+        expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
+        expect(screen.queryByRole('dialog', { name: 'Your free Teacher access has ended' })).toBeNull();
+    });
+
     it('puts an uploaded score at the top of the snapshot read before the upload cleared it', async () => {
         const user = userEvent.setup();
         const before = {
