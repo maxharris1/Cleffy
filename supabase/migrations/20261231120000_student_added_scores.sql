@@ -1,5 +1,3 @@
--- The student's copies of the scores they added. student_add_score marks only
--- the original, which the student cannot read, so their copy carries no sign of it.
 create or replace function public.student_added_scores () returns table (copy_id uuid, added_at timestamptz)
 language sql stable security definer
 set search_path = public as $$

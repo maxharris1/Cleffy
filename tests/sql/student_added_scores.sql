@@ -48,55 +48,52 @@ select pg_temp.chk('00 applied twice there is one security definer student_added
        and has_function_privilege('authenticated', 'public.student_added_scores()', 'execute')
        and has_function_privilege('service_role', 'public.student_added_scores()', 'execute')$q$);
 
--- 1 teacher, 2 and 3 students on the teacher's roster.
 insert into auth.users (id, email) values
 (pg_temp.u(1), 'added-scores-1@teachers.test');
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
 (pg_temp.u(2), 'authenticated', 'authenticated', 'added-scores-2@students.cleffy.app', '{"user_type":"student"}'),
 (pg_temp.u(3), 'authenticated', 'authenticated', 'added-scores-3@students.cleffy.app', '{"user_type":"student"}');
 insert into public.managed_students (id, teacher_id, student_user_id, display_name, login_code_hash, auth_method, username, claimed_at, archived_at) values
-(pg_temp.u(102), pg_temp.u(1), pg_temp.u(2), 'Student 2', null, 'code', 'added_scores_student_2', now(), null),
-(pg_temp.u(103), pg_temp.u(1), pg_temp.u(3), 'Student 3', null, 'code', 'added_scores_student_3', now(), null);
+(pg_temp.u(102), pg_temp.u(1), pg_temp.u(2), 'Student 2', null, 'code', 'added_scores_s2', now(), null),
+(pg_temp.u(103), pg_temp.u(1), pg_temp.u(3), 'Student 3', null, 'code', 'added_scores_s3', now(), null);
 insert into public.subscriptions (stripe_subscription_id, user_id, tier, status, current_period_end, mode, collection_method)
 values ('sub_added_scores_1', pg_temp.u(1), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically');
 
--- Student 2 adds A (copy A2) and B; the teacher assigns their own T (copy T2)
--- to student 2 and student 2's A to student 3 (copy A3); then B is archived.
 select pg_temp.as_user(2);
 insert into t_kv select k, v from public.student_add_score('Minuet') s,
-    lateral (values ('A', s.original_id), ('A2', s.copy_id)) x(k, v);
+    lateral (values ('added_original', s.original_id), ('added_copy', s.copy_id)) x(k, v);
 insert into t_kv select k, v from public.student_add_score('Gavotte') s,
-    lateral (values ('B', s.original_id), ('B2', s.copy_id)) x(k, v);
+    lateral (values ('archived_original', s.original_id), ('archived_copy', s.copy_id)) x(k, v);
 
 select pg_temp.as_server();
 insert into public.documents (id, owner_id, title, storage_path) values
 (pg_temp.u(10), pg_temp.u(1), 'Sonata', pg_temp.u(10)::text || '/original.pdf');
 
 select pg_temp.as_user(1);
-insert into t_kv select 'T2', x from public.assign_copies(pg_temp.u(10), array[pg_temp.u(2)]) x;
-insert into t_kv select 'A3', x from public.assign_copies(pg_temp.kv('A'), array[pg_temp.u(3)]) x;
+insert into t_kv select 'teacher_copy', x from public.assign_copies(pg_temp.u(10), array[pg_temp.u(2)]) x;
+insert into t_kv select 'other_students_copy', x from public.assign_copies(pg_temp.kv('added_original'), array[pg_temp.u(3)]) x;
 
 select pg_temp.as_server();
-update public.documents set archived_at = now() where id = pg_temp.kv('B');
-select pg_temp.chk('fixture: A2, B2, T2 and A3 all exist, with student 2 holding A2, B2 and T2, and student 3 A3', $q$
+update public.documents set archived_at = now() where id = pg_temp.kv('archived_original');
+select pg_temp.chk('fixture: student 2 holds their added copy, their archived added copy and the teacher''s copy; student 3 holds a copy of student 2''s added score', $q$
     select (select count(*) from t_kv) = 6
        and (select count(*) from public.assignments where student_user_id = pg_temp.u(2)
-            and document_id in (pg_temp.kv('A2'), pg_temp.kv('B2'), pg_temp.kv('T2'))) = 3
+            and document_id in (pg_temp.kv('added_copy'), pg_temp.kv('archived_copy'), pg_temp.kv('teacher_copy'))) = 3
        and (select count(*) from public.assignments where student_user_id = pg_temp.u(3)
-            and document_id = pg_temp.kv('A3')) = 1$q$);
+            and document_id = pg_temp.kv('other_students_copy')) = 1$q$);
 
 select pg_temp.as_user(2);
-select pg_temp.chk('01 student 2 gets exactly one row: their copy A2, added when A was created', $q$
+select pg_temp.chk('01 student 2 gets exactly one row: their added copy, at its original''s created_at', $q$
     select array_agg(s.copy_id::text || '@' || s.added_at::text)
-           = array[pg_temp.kv('A2')::text || '@' || (select created_at from public.documents where id = pg_temp.kv('A'))::text]
+           = array[pg_temp.kv('added_copy')::text || '@' || (select created_at from public.documents where id = pg_temp.kv('added_original'))::text]
     from public.student_added_scores() s$q$);
-select pg_temp.chk('02 student 2 does not get T2, the copy the teacher assigned them', $q$
-    select not exists (select 1 from public.student_added_scores() where copy_id = pg_temp.kv('T2'))$q$);
-select pg_temp.chk('06 the archived added original B is not returned', $q$
-    select not exists (select 1 from public.student_added_scores() where copy_id = pg_temp.kv('B2'))$q$);
+select pg_temp.chk('02 student 2 does not get the copy the teacher assigned them', $q$
+    select not exists (select 1 from public.student_added_scores() where copy_id = pg_temp.kv('teacher_copy'))$q$);
+select pg_temp.chk('06 the copy of an archived added original is not returned', $q$
+    select not exists (select 1 from public.student_added_scores() where copy_id = pg_temp.kv('archived_copy'))$q$);
 
 select pg_temp.as_user(3);
-select pg_temp.chk('03 student 3 gets no rows, though they hold A3, a copy of student 2''s added score', $q$
+select pg_temp.chk('03 student 3 gets no rows, though they hold a copy of student 2''s added score', $q$
     select not exists (select 1 from public.student_added_scores())$q$);
 
 select pg_temp.as_user(1);

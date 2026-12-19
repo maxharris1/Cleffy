@@ -35416,8 +35416,6 @@ create policy scores_student_added_insert on storage.objects for insert to authe
 with check (bucket_id = 'scores' and public.student_can_upload_added_score (name));
 
 -- ===== supabase/migrations/20261231120000_student_added_scores.sql =====
--- The student's copies of the scores they added. student_add_score marks only
--- the original, which the student cannot read, so their copy carries no sign of it.
 create or replace function public.student_added_scores () returns table (copy_id uuid, added_at timestamptz)
 language sql stable security definer
 set search_path = public as $$
