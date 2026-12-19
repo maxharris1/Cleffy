@@ -271,6 +271,52 @@ export type CustomerLookup = { ok: true; customerId: string | null } | { ok: fal
 /** The customer's subscriptions as STRIPE holds them, which is layer 3. */
 export type StripeSubscriptionsLookup = { ok: true; statuses: string[] } | { ok: false; error: unknown };
 
+export interface SubscriptionPage {
+    statuses: string[];
+    lastId: string | null;
+    hasMore: boolean;
+}
+
+export type SubscriptionPageLookup = ({ ok: true } & SubscriptionPage) | { ok: false; error: unknown };
+
+export const SUBSCRIPTION_HISTORY_MAX_PAGES = 10;
+
+export type SubscriptionHistory =
+    | { complete: true; statuses: string[]; pages: number }
+    | { complete: false; reason: 'page_failed' | 'repeated_cursor' | 'page_limit'; pages: number; error?: unknown };
+
+/** The page budget includes the initial lookup. Partial history cannot establish trial eligibility. */
+export const readSubscriptionHistory = async (
+    first: SubscriptionPage,
+    next: (startingAfter: string) => Promise<SubscriptionPageLookup>,
+    maxPages = SUBSCRIPTION_HISTORY_MAX_PAGES,
+): Promise<SubscriptionHistory> => {
+    let page = first;
+    let pages = 1;
+    const statuses = [...first.statuses];
+    const cursors = new Set<string>();
+
+    while (page.hasMore) {
+        const cursor = page.lastId;
+        if (!cursor || cursors.has(cursor)) {
+            return { complete: false, reason: 'repeated_cursor', pages };
+        }
+        if (pages >= maxPages) {
+            return { complete: false, reason: 'page_limit', pages };
+        }
+
+        cursors.add(cursor);
+        const result = await next(cursor);
+        if (!result.ok) {
+            return { complete: false, reason: 'page_failed', pages, error: result.error };
+        }
+        page = result;
+        statuses.push(...page.statuses);
+        pages++;
+    }
+    return { complete: true, statuses, pages };
+};
+
 /** One subscription's status as Stripe holds it; null when Stripe has no such id. */
 export type StripeStatusLookup = { ok: true; status: string | null } | { ok: false; error: unknown };
 
