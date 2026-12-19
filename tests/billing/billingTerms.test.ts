@@ -291,11 +291,55 @@ describe('14-day Teacher trial terms', () => {
     });
 });
 
+describe('the consented trial charge date', () => {
+    const startedAtMs = Date.parse('2026-12-20T01:00Z');
+    const trialEndMs = startedAtMs + 14 * 86_400_000;
+    const terms = purchaseTermsFor('teacherMonthly', 'usd');
+    const chargeOn = '2027-01-02';
+
+    it('uses Saturday, Jan 2 throughout the reminder for a Los Angeles evening checkout', () => {
+        expect(trialConsentText(terms, chargeOn)).toContain('from Jan 2');
+        const email = trialReminderEmail({ ...terms, trialEndMs, chargeOn, firstName: null, cardLast4: null });
+        expect(email.subject).toBe('Your Cleffy trial ends on Jan 2');
+        for (const body of [email.text, email.html]) {
+            expect(body).toContain('ends on Saturday, Jan 2');
+            expect(body).toContain('cancel before Jan 2');
+            expect(body).not.toContain('Jan 3');
+        }
+    });
+
+    it('dates the trial-started email and its reminder promise from the same calendar day', () => {
+        const email = trialStartedEmail({
+            ...terms,
+            trialEndMs,
+            chargeOn,
+            startedAtMs,
+            recurringAmountMinor: terms.amountMinor,
+            cardLast4: null,
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+        expect(email.text).toContain('ends on Jan 2');
+        expect(email.text).toContain('Trial ends: Jan 2, 2027');
+        expect(email.text).toContain('Cancel any time before Jan 2');
+        expect(email.text).toContain('a reminder on Dec 30');
+    });
+
+    it('retains the UTC date for a legacy trial without a consented charge date', () => {
+        const email = trialReminderEmail({ ...terms, trialEndMs, chargeOn: null, firstName: null, cardLast4: null });
+        expect(email.subject).toBe('Your Cleffy trial ends on Jan 3');
+        expect(email.text).toContain('ends on Sunday, Jan 3');
+    });
+});
+
 describe('the trial reminder email', () => {
     const jan2 = Date.UTC(2027, 0, 2, 15);
 
     it('renders the exact mockup subject and six-paragraph body for monthly USD', () => {
         const email = trialReminderEmail({
+            planName: 'Teacher',
+            chargeOn: null,
             firstName: 'Ana',
             trialEndMs: jan2,
             interval: 'month',
@@ -321,6 +365,8 @@ describe('the trial reminder email', () => {
 
     it('renders annual USD and VAT-inclusive EUR and GBP prices', () => {
         const annualUsd = trialReminderEmail({
+            planName: 'Teacher',
+            chargeOn: null,
             firstName: 'Ana',
             trialEndMs: jan2,
             interval: 'year',
@@ -333,6 +379,8 @@ describe('the trial reminder email', () => {
         );
 
         const monthlyEur = trialReminderEmail({
+            planName: 'Teacher',
+            chargeOn: null,
             firstName: 'Ana',
             trialEndMs: jan2,
             interval: 'month',
@@ -345,6 +393,8 @@ describe('the trial reminder email', () => {
         );
 
         const annualGbp = trialReminderEmail({
+            planName: 'Teacher',
+            chargeOn: null,
             firstName: 'Ana',
             trialEndMs: jan2,
             interval: 'year',
@@ -360,6 +410,8 @@ describe('the trial reminder email', () => {
     it('omits the card phrase unless a 4-digit last4 is given', () => {
         for (const cardLast4 of [null, '', '  ', '42', '42424', 'abcd']) {
             const email = trialReminderEmail({
+                planName: 'Teacher',
+                chargeOn: null,
                 firstName: 'Ana',
                 trialEndMs: jan2,
                 interval: 'month',
@@ -377,6 +429,8 @@ describe('the trial reminder email', () => {
     it('falls back to "Hi," for missing or blank names and escapes HTML in firstName', () => {
         for (const firstName of [null, '', '  ']) {
             const email = trialReminderEmail({
+                planName: 'Teacher',
+                chargeOn: null,
                 firstName,
                 trialEndMs: jan2,
                 interval: 'month',
@@ -388,6 +442,8 @@ describe('the trial reminder email', () => {
         }
 
         const trimmed = trialReminderEmail({
+            planName: 'Teacher',
+            chargeOn: null,
             firstName: '  Ana  ',
             trialEndMs: jan2,
             interval: 'month',
@@ -398,6 +454,8 @@ describe('the trial reminder email', () => {
         expect(trimmed.text.startsWith('Hi Ana,\n\n')).toBe(true);
 
         const hostile = trialReminderEmail({
+            planName: 'Teacher',
+            chargeOn: null,
             firstName: '<b>',
             trialEndMs: jan2,
             interval: 'month',
@@ -430,6 +488,7 @@ describe('the trial-started email', () => {
 
     it('includes trial end date, first charge, cancel routes, reminder promise, refund line and legal footer without Charged today', () => {
         const email = trialStartedEmail({
+            chargeOn: null,
             planName: 'Teacher',
             interval: 'month',
             currency: 'usd',
@@ -472,6 +531,7 @@ describe('the trial-started email', () => {
 
     it('renders annual USD and VAT-inclusive EUR and GBP prices', () => {
         const annualUsd = trialStartedEmail({
+            chargeOn: null,
             planName: 'Teacher',
             interval: 'year',
             currency: 'usd',
@@ -488,6 +548,7 @@ describe('the trial-started email', () => {
         expect(annualUsd.text).toContain('every year until you cancel');
 
         const monthlyEur = trialStartedEmail({
+            chargeOn: null,
             planName: 'Teacher',
             interval: 'month',
             currency: 'eur',
@@ -502,6 +563,7 @@ describe('the trial-started email', () => {
         expect(monthlyEur.text).toContain('€21 (VAT included) a month to your card ending 4242');
 
         const annualGbp = trialStartedEmail({
+            chargeOn: null,
             planName: 'Teacher',
             interval: 'year',
             currency: 'gbp',
@@ -519,6 +581,7 @@ describe('the trial-started email', () => {
     it('omits the card phrase unless a 4-digit last4 is given', () => {
         for (const cardLast4 of [null, '', '  ', '42', '42424', 'abcd']) {
             const email = trialStartedEmail({
+                chargeOn: null,
                 planName: 'Teacher',
                 interval: 'month',
                 currency: 'usd',
@@ -537,6 +600,7 @@ describe('the trial-started email', () => {
         }
 
         const trimmed = trialStartedEmail({
+            chargeOn: null,
             planName: 'Teacher',
             interval: 'month',
             currency: 'usd',
@@ -553,6 +617,7 @@ describe('the trial-started email', () => {
 
     it('escapes interpolated values in HTML', () => {
         const hostile = trialStartedEmail({
+            chargeOn: null,
             planName: '<script>x</script>',
             interval: 'month',
             currency: 'usd',

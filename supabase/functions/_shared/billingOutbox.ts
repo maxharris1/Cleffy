@@ -176,7 +176,7 @@ export interface TrialStartedMail extends PurchaseMail {
 
 export type TrialReminderMail = Pick<
     TrialStartedMail,
-    'userId' | 'subscriptionId' | 'priceId' | 'currency' | 'recurringAmountMinor' | 'trialEnd'
+    'userId' | 'subscriptionId' | 'priceId' | 'currency' | 'recurringAmountMinor' | 'trialEnd' | 'firstChargeOn'
 >;
 
 export interface PurchaseMailEntry {
@@ -190,6 +190,8 @@ export interface TrialSubscriptionSnapshot {
     status: string;
     cancelling: boolean;
     trialEnd: string | null;
+    priceId: string | null;
+    amountMinor: number | null;
     cardLast4: string | null;
 }
 
@@ -606,6 +608,7 @@ export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow
             currency,
             recurringAmountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
             trialEndMs,
+            chargeOn: mail.firstChargeOn ?? null,
             startedAtMs,
             cardLast4,
             origin: deps.storefrontOrigin(row.mode),
@@ -617,8 +620,10 @@ export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow
 
 export const trialReminderKey = (subscriptionId: string, trialEnd: string): string => `${subscriptionId}:${trialEnd}`;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export const trialReminderSendAt = (trialEnd: string): string =>
-    new Date(Date.parse(trialEnd) - 72 * 60 * 60 * 1000).toISOString();
+    new Date(Date.parse(trialEnd) - 3 * DAY_MS).toISOString();
 
 export const purchaseMailsFor = (mail: PurchaseMail): PurchaseMailEntry[] => {
     const { trialEnd } = mail;
@@ -632,6 +637,7 @@ export const purchaseMailsFor = (mail: PurchaseMail): PurchaseMailEntry[] => {
         priceId: mail.priceId,
         currency: mail.currency,
         recurringAmountMinor: mail.recurringAmountMinor,
+        firstChargeOn: mail.firstChargeOn,
         trialEnd,
     };
     return [
@@ -665,12 +671,17 @@ export const deliverTrialReminder = async (deps: TrialReminderDeps, row: OutboxR
     if (!sub.trialEnd) {
         return { outcome: 'done', reason: 'no_trial_end' };
     }
-    if (Date.parse(sub.trialEnd) !== trialEndMs) {
+    const shiftMs = Date.parse(sub.trialEnd) - trialEndMs;
+    if (shiftMs !== 0) {
+        const firstChargeOn =
+            mail.firstChargeOn && shiftMs % DAY_MS === 0
+                ? new Date(Date.parse(mail.firstChargeOn) + shiftMs).toISOString().slice(0, 10)
+                : null;
         await deps.scheduleMail(
             'trial_ending_reminder',
             trialReminderKey(mail.subscriptionId, sub.trialEnd),
             row.mode,
-            { ...withoutRenderedMessage(row.payload), trialEnd: sub.trialEnd },
+            { ...withoutRenderedMessage(row.payload), trialEnd: sub.trialEnd, firstChargeOn },
             trialReminderSendAt(sub.trialEnd),
         );
         return { outcome: 'done', reason: 'rescheduled' };
@@ -681,17 +692,21 @@ export const deliverTrialReminder = async (deps: TrialReminderDeps, row: OutboxR
         return noAddress(deps, row, mail.userId);
     }
     return deliverConfirmation(deps, row, user.email, 'trial_ending_reminder', () => {
-        const slot = mail.priceId ? deps.slotForPrice(mail.priceId) : null;
+        const priceId = sub.priceId ?? mail.priceId;
+        const slot = priceId ? deps.slotForPrice(priceId) : null;
         const currency = deps.terms.CURRENCIES.find((code) => code === mail.currency);
         if (!slot || !currency) {
             return { outcome: 'retry', reason: !slot ? 'lacks a known price' : 'lacks a known currency' };
         }
+        const amountMinor = priceId === mail.priceId ? mail.recurringAmountMinor : sub.amountMinor;
         return deps.terms.trialReminderEmail({
             firstName: user.firstName,
+            planName: deps.terms.PLAN_NAMES[slot],
             trialEndMs,
+            chargeOn: mail.firstChargeOn ?? null,
             interval: deps.terms.PLAN_INTERVALS[slot],
             currency,
-            amountMinor: mail.recurringAmountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
+            amountMinor: amountMinor ?? deps.terms.PLAN_PRICES[slot][currency],
             cardLast4: sub.cardLast4,
         });
     });

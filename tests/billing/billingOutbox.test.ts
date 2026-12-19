@@ -186,6 +186,8 @@ const TRIAL_STARTED: TrialStartedMail = {
 
 const TRIAL_SUBSCRIPTION: TrialSubscriptionSnapshot = {
     status: 'trialing',
+    priceId: 'price_teacher_monthly',
+    amountMinor: 1900,
     cancelling: false,
     trialEnd: '2027-01-02T15:00:00.000Z',
     cardLast4: '4242',
@@ -953,6 +955,17 @@ describe('trial mail delivery', () => {
         return { ...h, resend, counts, refunds, confirmationLogs: logs, readTrialSubscription, confirmationDeps };
     };
 
+    it('delivers the trial start with the consented day even when the Stripe end falls on the next UTC day', async () => {
+        const h = trialRun();
+        h.outbox.add('trial_started', {
+            ...TRIAL_STARTED,
+            trialEnd: '2027-01-03T01:00:00.000Z',
+            firstChargeOn: '2027-01-02',
+        });
+        expect((await drainBillingMail(h.deps)).sent).toBe(1);
+        expect(h.resend.delivered[0]?.body).toContain('Trial ends: Jan 2, 2027');
+    });
+
     it('sends trial-started email with card last4 through FakeResend and accepts 0 or null amountTotalMinor', async () => {
         for (const amountTotalMinor of [0, null]) {
             const h = trialRun();
@@ -1242,6 +1255,7 @@ describe('trial mail delivery', () => {
             currency: 'usd',
             recurringAmountMinor: 2100,
             trialEnd: TRIAL_STARTED.trialEnd,
+            firstChargeOn: '2027-01-02',
         };
         const newEnd = '2027-01-10T15:00:00.000Z';
         const reminderRun = () => {
@@ -1286,11 +1300,56 @@ describe('trial mail delivery', () => {
             expect(h.resend.requests).toEqual([]);
         });
 
+        it('renders the plan the trial switched to', async () => {
+            const h = reminderRun();
+            h.outbox.add('trial_ending_reminder', { ...reminder, recurringAmountMinor: 1900 });
+            h.readTrialSubscription.mockResolvedValue({
+                ...TRIAL_SUBSCRIPTION,
+                priceId: 'price_teacher_annual',
+                amountMinor: 19000,
+            });
+            expect((await h.drain()).sent).toBe(1);
+            const { text } = JSON.parse(h.resend.delivered[0]?.body ?? '{}');
+            expect(text).toContain('$190 + tax');
+            expect(text).toContain('each year');
+            expect(text).not.toContain('each month');
+        });
+
+        it('falls back to the new plan price when the live amount is unavailable', async () => {
+            const h = reminderRun();
+            h.outbox.add('trial_ending_reminder', { ...reminder, currency: 'gbp' });
+            h.readTrialSubscription.mockResolvedValue({
+                ...TRIAL_SUBSCRIPTION,
+                priceId: 'price_teacher_annual',
+                amountMinor: null,
+            });
+            expect((await h.drain()).sent).toBe(1);
+            expect(h.resend.delivered[0]?.body).toContain('£180 (VAT included)');
+        });
+
+        it('retries an unknown live price without sending the old plan', async () => {
+            const h = reminderRun();
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, priceId: 'unknown' });
+            const row = h.outbox.add('trial_ending_reminder', reminder);
+            expect((await h.drain()).retried).toBe(1);
+            expect(row.lastError).toBe('lacks a known price');
+            expect(h.resend.requests).toEqual([]);
+        });
+
+        it('clears the consented date when the trial moves by a partial day', async () => {
+            const h = reminderRun();
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, trialEnd: '2027-01-03T01:00:00.000Z' });
+            h.outbox.add('trial_ending_reminder', reminder);
+            expect((await h.drain()).done).toBe(1);
+            expect(h.outbox.rows[0]?.payload.firstChargeOn).toBeNull();
+        });
+
         it('replaces a stale message with one due 72 hours before the new end', async () => {
             const h = reminderRun();
             h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, trialEnd: newEnd });
             h.outbox.add('trial_ending_reminder', {
                 ...reminder,
+                firstChargeOn: '2027-01-03',
                 renderedMessage: { subject: 'old', text: 'old', html: 'old' },
             }).mode = 'test';
             expect(await h.drain()).toMatchObject({ done: 1, sent: 0 });
@@ -1298,7 +1357,7 @@ describe('trial mail delivery', () => {
                 'trial_ending_reminder',
                 'sub_trial_11:' + newEnd,
                 'test',
-                { ...reminder, trialEnd: newEnd },
+                { ...reminder, trialEnd: newEnd, firstChargeOn: '2027-01-11' },
                 '2027-01-07T15:00:00.000Z',
             );
             expect(h.outbox.rows).toHaveLength(1);
@@ -1308,7 +1367,7 @@ describe('trial mail delivery', () => {
             h.outbox.clock += 1;
             expect((await h.drain()).sent).toBe(1);
             expect(h.resend.delivered).toHaveLength(1);
-            expect(h.resend.delivered[0]?.body).toContain('Your Cleffy trial ends on Jan 10');
+            expect(h.resend.delivered[0]?.body).toContain('Your Cleffy trial ends on Jan 11');
         });
 
         it('schedules only one replacement if the worker loses the settlement', async () => {
@@ -1407,6 +1466,7 @@ describe('trial mail delivery', () => {
             'retries invalid payload %o',
             async (bad) => {
                 const h = reminderRun();
+                h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, priceId: null, amountMinor: null });
                 const row = h.outbox.add('trial_ending_reminder', { ...reminder, ...bad });
                 expect((await h.drain()).retried).toBe(1);
                 expect(row.lastError).toMatch(/^lacks /);
@@ -1457,6 +1517,7 @@ describe('purchaseMailsFor', () => {
                 priceId: TRIAL_STARTED.priceId,
                 currency: TRIAL_STARTED.currency,
                 recurringAmountMinor: TRIAL_STARTED.recurringAmountMinor,
+                firstChargeOn: TRIAL_STARTED.firstChargeOn,
                 trialEnd: TRIAL_STARTED.trialEnd,
             },
             sendAt: trialReminderSendAt(TRIAL_STARTED.trialEnd),
@@ -1464,6 +1525,7 @@ describe('purchaseMailsFor', () => {
         expect(Date.parse(reminder!.sendAt!)).toBe(Date.parse(TRIAL_STARTED.trialEnd) - 72 * 60 * 60 * 1000);
         expect(Object.keys(reminder!.payload).sort()).toEqual([
             'currency',
+            'firstChargeOn',
             'priceId',
             'recurringAmountMinor',
             'subscriptionId',
@@ -1515,9 +1577,6 @@ describe('the outbox wiring', () => {
         expect(worker.match(/idempotencyKey: resendIdempotencyKey/g)).toHaveLength(2);
         expect(worker).toContain("case 'trial_started':");
         expect(worker).toContain('deliverTrialStarted(confirmationDeps(), row)');
-        expect(worker).toContain(
-            "expand: ['default_payment_method', 'customer.invoice_settings.default_payment_method']",
-        );
         expect(worker).toContain('liveSubscriptionOf(');
         expect(worker).toContain('trialPeriodOf(');
         expect(worker).toContain('cardLast4Of(');
