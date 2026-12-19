@@ -21,7 +21,7 @@ export const SetupCardDialog = ({
 }) => {
     const { subject, body } = setupCardMessage({ card, teacherName, origin: window.location.origin });
     const canShare = typeof navigator.share === 'function';
-    const [copied, flashCopied] = useFlash<CodeCard>(2000);
+    const [copied, flashCopied, clearCopied] = useFlash<CodeCard>(2000);
     const [shareFailedFor, setShareFailedFor] = useState<CodeCard | null>(null);
     const [failure, setFailure] = useState<{ card: CodeCard; message: string } | null>(null);
     const offerCopy = !canShare || shareFailedFor === card;
@@ -45,6 +45,7 @@ export const SetupCardDialog = ({
             setFailure(null);
             flashCopied(card);
         } catch {
+            clearCopied();
             setFailure({ card, message: 'Could not copy. Write the code down instead.' });
         }
     };

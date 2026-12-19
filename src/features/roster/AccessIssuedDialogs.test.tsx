@@ -189,6 +189,51 @@ describe('SetupCardDialog', () => {
         });
     });
 
+    describe.each([
+        ['creation', { displayName: 'Leo Martin', loginCode: 'K7QM-2HXP-9RTD', username: null }],
+        ['reset', card],
+    ])('when a repeat Copy is denied on a %s card', (_kind, issued) => {
+        const copyThenDeny = () =>
+            vi
+                .spyOn(navigator.clipboard, 'writeText')
+                .mockResolvedValueOnce(undefined)
+                .mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'));
+
+        it.each(['DataError', 'NotAllowedError'])(
+            'after Share fails with %s, drops the earlier Copied',
+            async (errorName) => {
+                const user = userEvent.setup();
+                stubShare(vi.fn().mockRejectedValue(new DOMException('Share failed', errorName)));
+                const writeText = copyThenDeny();
+                render(<SetupCardDialog card={issued} teacherName="Ms. Davis" onClose={vi.fn()} />);
+                const dialog = await screen.findByRole('dialog', { name: 'Setup card' });
+
+                await user.click(within(dialog).getByRole('button', { name: 'Share' }));
+                await user.dblClick(await within(dialog).findByRole('button', { name: 'Copy' }));
+
+                expect(writeText).toHaveBeenCalledTimes(2);
+                expect(
+                    await within(dialog).findByText('Could not copy. Write the code down instead.'),
+                ).toBeInTheDocument();
+                expect(within(dialog).queryByRole('button', { name: 'Copied' })).not.toBeInTheDocument();
+                expect(within(dialog).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+            },
+        );
+
+        it('without a share sheet, drops the earlier Copied', async () => {
+            const user = userEvent.setup();
+            const writeText = copyThenDeny();
+            render(<SetupCardDialog card={issued} teacherName="Ms. Davis" onClose={vi.fn()} />);
+            const dialog = await screen.findByRole('dialog', { name: 'Setup card' });
+
+            await user.dblClick(within(dialog).getByRole('button', { name: 'Copy' }));
+
+            expect(writeText).toHaveBeenCalledTimes(2);
+            expect(await within(dialog).findByText('Could not copy. Write the code down instead.')).toBeInTheDocument();
+            expect(within(dialog).queryByRole('button', { name: 'Copied' })).not.toBeInTheDocument();
+        });
+    });
+
     it('clears a share failure when a retried share succeeds', async () => {
         const user = userEvent.setup();
         const share = vi
