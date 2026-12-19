@@ -71,6 +71,7 @@ export interface AuthoredOp {
 /** What export reads from an open viewer when the database cannot be read (see registerOpenStore). */
 export interface OpenStore {
     readonly docId: string;
+    readonly lessonPageId: string | null;
     readonly authorId: string | null;
     liveAnnotations(): Annotation[];
     /** Its account signed out (here or in another tab): forget what it drew for it. */
@@ -1622,7 +1623,7 @@ export const rememberScoreSource = (docId: string, title: string, bytes?: ArrayB
  */
 export const openMarksFor = (userId: string | null, docId: string): Annotation[] | null => {
     for (const store of openStores) {
-        if (store.docId === docId && store.authorId === userId) {
+        if (store.docId === docId && store.authorId === userId && store.lessonPageId === null) {
             return store.liveAnnotations();
         }
     }
