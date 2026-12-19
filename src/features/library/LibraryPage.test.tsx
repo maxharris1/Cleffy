@@ -2828,6 +2828,18 @@ describe('LibraryPage student copies', () => {
             await expectTicked(dialog, /Chloe Park/, true);
         });
 
+        it('picks for the student while the copy index is still loading', async () => {
+            fetchCopyIndex.mockReturnValue(new Promise(() => {}));
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            const dialog = await assignDialog();
+            expect(location()).toBe('/library?assign=s-chloe');
+            await expectTicked(dialog, /Chloe Park/, true);
+        });
+
         it('opens a score shared with the teacher as usual', async () => {
             const user = userEvent.setup();
             renderLibrary('/library?assign=s-chloe');

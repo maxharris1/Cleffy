@@ -140,7 +140,7 @@ interface RemoteResults {
 
 type CopyBook = { generation: number } & (
     | { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex }
-    | { status: 'failed'; message: string; students: ManagedStudentRow[] | null }
+    | { status: 'failed'; message: string }
 );
 
 type CopyRows = { rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
@@ -197,6 +197,7 @@ export const LibraryPage = () => {
     const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
     const [copyRows, setCopyRows] = useState<CopyRows | null>(null);
     const [copyBookGeneration, setCopyBookGeneration] = useState(0);
+    const [roster, setRoster] = useState<ManagedStudentRow[] | null>(null);
     const [favorites, setFavorites] = useState<Set<string>>(() => initialHot?.favoriteIds ?? new Set());
     const [tags, setTags] = useState<LibraryTagRow[]>(() => initialHot?.tags ?? []);
     const [assignments, setAssignments] = useState<Map<string, string[]>>(() => initialHot?.documentTags ?? new Map());
@@ -548,6 +549,14 @@ export const LibraryPage = () => {
         let cancelled = false;
         const generation = copyBookGeneration;
         const students = listRoster();
+        students.then(
+            (list) => {
+                if (!cancelled) {
+                    setRoster(list);
+                }
+            },
+            () => {},
+        );
         void Promise.allSettled([students, fetchCopyIndex(students)]).then(([roster, index]) => {
             if (cancelled) {
                 return;
@@ -564,7 +573,6 @@ export const LibraryPage = () => {
                           generation,
                           status: 'failed',
                           message: err instanceof Error ? err.message : 'Could not load student copies.',
-                          students: roster.status === 'fulfilled' ? roster.value : null,
                       },
             );
         });
@@ -589,7 +597,7 @@ export const LibraryPage = () => {
         readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
     const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
     const copiesStudentId = copiesStudent?.id ?? null;
-    const rosterStudents = readyBook?.students ?? (copyBook?.status === 'failed' ? copyBook.students : null);
+    const rosterStudents = readyBook?.students ?? roster;
     const assignStudent =
         rosterStudents?.find((student) => student.id === assignParam && student.archived_at === null) ?? null;
     const assignStudentId = assignStudent?.id;
