@@ -1010,6 +1010,11 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             { replace: true },
         );
     }, [setSearchParams]);
+    const revealScore = useCallback(() => {
+        if (lessonPageId) {
+            setPhoneChoice({ pageId: lessonPageId, pane: 'score' });
+        }
+    }, [lessonPageId]);
     const [autoOpenImport] = useState(() => features.smartImport && searchParams.get('import') === '1');
     useEffect(() => {
         if (searchParams.get('import') === '1') {
@@ -1091,12 +1096,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     // Dropping to view only restarts sync without the live-ink publisher, and
     // rejoins the channel -- which is when Realtime asks again what it may send.
     const seatReadOnly = seat?.userId === resolvedUserId && seat.readOnly;
-    const readOnly =
-        archived ||
-        seatReadOnly ||
-        (state.role !== 'owner' && state.role !== 'editor') ||
-        !resolvedUserId ||
-        state.provisional === true;
+    const viewerReadOnly = archived || seatReadOnly || !resolvedUserId || state.provisional === true;
+    const readOnly = viewerReadOnly || (state.role !== 'owner' && state.role !== 'editor');
     // Owner and export chrome waits for the server (or, offline, for the
     // stored role standing in for it); drawing and sync do not — see
     // CloudDocState.unconfirmed.
@@ -1185,7 +1186,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         autoOpen={autoOpenImport}
                     />
                 ) : null}
-                {annotationStore ? <LessonHistoryButton store={annotationStore} canRestore={!readOnly} /> : null}
+                {annotationStore ? (
+                    <LessonHistoryButton
+                        store={annotationStore}
+                        canRestore={!readOnly}
+                        onRevealScore={pageOpen ? revealScore : undefined}
+                        onRestore={pageOpen ? closeLessonPage : undefined}
+                    />
+                ) : null}
                 {/*
                   Shown to everyone on the score, not just the owner. Whether a
                   member has anything to read would take a query to know, and
@@ -1250,10 +1258,40 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 <div
                     className={
                         pageOpen
-                            ? 'flex min-h-0 flex-1 flex-col sm:flex-row sm:gap-5 sm:px-5 sm:pt-4 sm:pb-[5.5rem]'
-                            : 'flex min-h-0 flex-1 flex-col'
+                            ? 'relative flex min-h-0 flex-1 flex-col sm:flex-row sm:gap-5 sm:px-5 sm:pt-4 sm:pb-[5.5rem]'
+                            : 'relative flex min-h-0 flex-1 flex-col'
                     }
                 >
+                    {/* Every notice floats over the active pane in one region, so one
+                        coming or going never moves the music (ViewerNotice), and stays
+                        visible on phones even while the score pane is hidden. */}
+                    <ViewerNoticeRegion onInsetChange={setNoticeInset}>
+                        <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
+                        {accessNotice ? (
+                            <ViewerNotice>
+                                <p className="min-w-0 flex-1">{accessNotice}</p>
+                                <Button size="sm" variant="ghost" onClick={() => setAccessNotice(null)}>
+                                    Dismiss
+                                </Button>
+                            </ViewerNotice>
+                        ) : null}
+                        <SyncRejectedNotice count={rejectedCount} onDismiss={() => setRejected(null)} />
+                        <SyncHeldNotice count={heldCount} reason={held?.reason} />
+                        <InkSaveFailedNotice
+                            store={annotationStore}
+                            onExport={confirmed ? () => setExportSignal((n) => n + 1) : undefined}
+                        />
+                        {staleBytes ? (
+                            <ViewerNotice>
+                                <p className="min-w-0 flex-1">
+                                    The score file was updated (existing marks were made editable).
+                                </p>
+                                <Button size="sm" variant="secondary" onClick={() => void refreshBytes()}>
+                                    Show the cleaned pages
+                                </Button>
+                            </ViewerNotice>
+                        ) : null}
+                    </ViewerNoticeRegion>
                     <section
                         aria-label="Score"
                         hidden={hideScore}
@@ -1269,35 +1307,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             </p>
                         ) : null}
                         <div className="relative min-h-0 flex-1">
-                            {/* Every notice floats over the score in one region, so one
-                                coming or going never moves the music (ViewerNotice). */}
-                            <ViewerNoticeRegion onInsetChange={setNoticeInset}>
-                                <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
-                                {accessNotice ? (
-                                    <ViewerNotice>
-                                        <p className="min-w-0 flex-1">{accessNotice}</p>
-                                        <Button size="sm" variant="ghost" onClick={() => setAccessNotice(null)}>
-                                            Dismiss
-                                        </Button>
-                                    </ViewerNotice>
-                                ) : null}
-                                <SyncRejectedNotice count={rejectedCount} onDismiss={() => setRejected(null)} />
-                                <SyncHeldNotice count={heldCount} reason={held?.reason} />
-                                <InkSaveFailedNotice
-                                    store={annotationStore}
-                                    onExport={confirmed ? () => setExportSignal((n) => n + 1) : undefined}
-                                />
-                                {staleBytes ? (
-                                    <ViewerNotice>
-                                        <p className="min-w-0 flex-1">
-                                            The score file was updated (existing marks were made editable).
-                                        </p>
-                                        <Button size="sm" variant="secondary" onClick={() => void refreshBytes()}>
-                                            Show the cleaned pages
-                                        </Button>
-                                    </ViewerNotice>
-                                ) : null}
-                            </ViewerNoticeRegion>
                             <PdfProvider
                                 data={state.pdf}
                                 onStreamComplete={onStreamComplete}
@@ -1366,6 +1375,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                                 handle={connection}
                                 peers={peers}
                                 authorId={resolvedUserId || null}
+                                role={state.role}
+                                readOnly={viewerReadOnly}
                             />
                         </div>
                     ) : null}

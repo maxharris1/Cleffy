@@ -48,7 +48,8 @@ import { HandwritingController } from '@/features/viewer/ink/handwriting/handwri
 import { recognizeOnDevice } from '@/features/viewer/ink/handwriting/recognizer';
 import { warmPrintPipeline } from '@/features/viewer/ink/handwriting/warmup';
 import { InkController, type FingeringSelection, type TextIntent } from '@/features/viewer/ink/InkController';
-import { editedTextPayload, MIN_TEXT_NOTE_WIDTH, TEXT_NOTE_EDGE } from '@/features/viewer/ink/musicFont';
+import { MIN_TEXT_NOTE_WIDTH, TEXT_NOTE_EDGE } from '@/features/viewer/ink/musicFont';
+import { commitTextIntent } from '@/features/viewer/ink/commitTextIntent';
 import { TextEditorOverlay } from '@/features/viewer/ink/TextEditorOverlay';
 import {
     onInsetFrame,
@@ -84,7 +85,7 @@ import { AnnotationStore, settleEdit } from '@/sync/annotationStore';
 import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
 import type { PresencePeer, ScoreAnalysisBroadcast } from '@/sync/wire';
 import { useViewerStore } from '@/state/store';
-import { clampTextNote, isTextPayload, type ViewState } from '@/types/models';
+import type { ViewState } from '@/types/models';
 import type { ScoreData } from '@/types/scoreData';
 import { isDialogOpen } from '@/ui/dialogStack';
 import { ErrorText } from '@/ui/ErrorText';
@@ -120,9 +121,6 @@ const VIEW_SETTLE_MS = 120;
 /** The page wrapper's transform: live scroll, plus the CSS stretch while bitmaps lag the zoom. */
 const wrapperTransform = (view: ViewState, renderScale: number): string =>
     `translate(${-view.scrollX}px, ${-view.scrollY}px) scale(${view.scale / renderScale})`;
-
-/** Default text-note size as a fraction of page width. */
-const DEFAULT_TEXT_SIZE = 0.018;
 
 /**
  * Phones: the strip (px) the pager and zoom row cover above the bottom
@@ -422,6 +420,8 @@ export const PdfViewport = ({
         /** The zoom as a multiple of fit-width. */
         relative: number;
         size: ViewportSize;
+        /** False when full screen started before the viewport had ever been fitted (e.g. hidden phone score). */
+        fitted: boolean;
     } | null>(null);
     /**
      * Just left stand mode: the page it was showing, put back at the top of
@@ -939,8 +939,15 @@ export const PdfViewport = ({
             const v = useViewerStore.getState().view;
             const before = layoutRef.current;
             const size = viewportSizeRef.current;
-            const page = focusedPageIndex(v, size.height, before.layouts, obscuredRef.current, size.width);
-            standEntryRef.current = { view: v, page, relative: v.scale / fitPageWidthScale(before, size.width), size };
+            const fitted = didFitRef.current && size.width > 0 && size.height > 0 && before.layouts.length > 0;
+            const page = fitted ? focusedPageIndex(v, size.height, before.layouts, obscuredRef.current, size.width) : 0;
+            standEntryRef.current = {
+                view: v,
+                page,
+                relative: fitted ? v.scale / fitPageWidthScale(before, size.width) : 1,
+                size,
+                fitted,
+            };
             standReturnRef.current = null;
             // Nothing else moves the view while stand mode has it: a settle
             // under way stops here (a follow glide, on its next frame).
@@ -992,7 +999,7 @@ export const PdfViewport = ({
         }
         const { entry } = back;
         const next =
-            back.page === entry.page && entry.size.width === width && entry.size.height === height
+            entry.fitted && back.page === entry.page && entry.size.width === width && entry.size.height === height
                 ? clampScroll(entry.view, layout, width, height, obscuredRef.current)
                 : pageTopView(layout, back.page, entry.relative, width, height, obscuredRef.current);
         setView(next);
@@ -1605,53 +1612,16 @@ export const PdfViewport = ({
         }
         textIntentHandled.current = true;
         setTextIntent(null);
-        // maxLength stops typing and pasting past the server's cap; this is the
-        // backstop for anything that reaches the textarea some other way.
-        const trimmed = clampTextNote(text.trim());
-        const { existing } = textIntent;
-        if (existing) {
-            const live = annotationStore.get(existing.id);
-            const base = live && isTextPayload(live.payload) ? live.payload : existing.payload;
-            if (!isTextPayload(base)) {
-                return;
-            }
-            // Live payload keeps a font change made while this editor is open.
-            const edited = editedTextPayload(base, trimmed);
-            // Typed in an editor moved in from the edge: the note goes where it was typed.
-            const next = at && typeof edited === 'object' ? { ...edited, x: at.nx, y: at.ny } : edited;
-            if (next === 'delete') {
-                settleEdit(annotationStore.delete(existing.id));
-            } else if (next !== 'unchanged') {
-                settleEdit(annotationStore.update(existing.id, { payload: next }));
-            }
-            return;
+        const createdId = commitTextIntent({
+            store: annotationStore,
+            intent: textIntent,
+            text,
+            at,
+            color: useViewerStore.getState().color,
+        });
+        if (createdId) {
+            inkRef.current?.selectTextNote(createdId, textIntent.pageIndex);
         }
-        if (trimmed === '') {
-            return;
-        }
-        const now = new Date().toISOString();
-        const id = crypto.randomUUID();
-        settleEdit(
-            annotationStore.create({
-                id,
-                docId,
-                page: textIntent.pageIndex,
-                kind: 'text',
-                color: useViewerStore.getState().color,
-                payload: {
-                    x: at?.nx ?? textIntent.nx,
-                    y: at?.ny ?? textIntent.ny,
-                    text: trimmed,
-                    size: DEFAULT_TEXT_SIZE,
-                },
-                createdBy: null,
-                createdAt: now,
-                updatedAt: now,
-                deletedAt: null,
-                seq: 0,
-            }),
-        );
-        inkRef.current?.selectTextNote(id, textIntent.pageIndex);
     };
 
     // Device pixels per CSS pixel for page bitmaps, reduced when everything

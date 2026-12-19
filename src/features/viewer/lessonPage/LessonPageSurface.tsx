@@ -3,13 +3,16 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { computeDocumentLayout, type DocumentLayout } from '@/features/viewer/geometry';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
-import { InkController } from '@/features/viewer/ink/InkController';
+import { InkController, type TextIntent } from '@/features/viewer/ink/InkController';
+import { commitTextIntent } from '@/features/viewer/ink/commitTextIntent';
+import { TextEditorOverlay } from '@/features/viewer/ink/TextEditorOverlay';
 import { paperPdf } from '@/features/viewer/lessonPage/paperPdf';
 import { PageView } from '@/features/viewer/pdf/PageView';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
 import { PdfProvider } from '@/features/viewer/pdf/PdfProvider';
 import { Toolbar } from '@/features/viewer/toolbar/Toolbar';
 import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
+import { useViewerStore } from '@/state/store';
 import type { AnnotationStore } from '@/sync/annotationStore';
 import type { LessonPageRow } from '@/types/database';
 import type { ViewState } from '@/types/models';
@@ -20,6 +23,7 @@ export interface LessonPageSurfaceProps {
     /** The page's own store, owned by the caller so it can show the store's save errors. */
     store: AnnotationStore;
     handle: ViewerSyncHandle | null;
+    readOnly?: boolean;
 }
 
 const noop = () => undefined;
@@ -38,18 +42,30 @@ const containView = (layout: DocumentLayout, width: number, height: number): Vie
     };
 };
 
-const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHandle | null }) => {
+const Sheet = ({
+    store,
+    handle,
+    readOnly,
+}: {
+    store: AnnotationStore;
+    handle: ViewerSyncHandle | null;
+    readOnly: boolean;
+}) => {
     const { doc, pageSizes } = usePdf();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inkRef = useRef<InkController | null>(null);
     const [registry] = useState(() => new CanvasRegistry());
     const [size, setSize] = useState({ width: 0, height: 0 });
+    const [textIntent, setTextIntent] = useState<TextIntent | null>(null);
+    const textIntentHandled = useRef(false);
     const layout = useMemo(() => computeDocumentLayout(pageSizes), [pageSizes]);
     const view = containView(layout, size.width, size.height);
     const viewRef = useRef<ViewState>({ scale: 1, scrollX: 0, scrollY: 0 });
     const layoutRef = useRef(layout);
+    const readOnlyRef = useRef(readOnly);
     useLayoutEffect(() => {
         layoutRef.current = layout;
+        readOnlyRef.current = readOnly;
         if (view) {
             viewRef.current = view;
         }
@@ -73,7 +89,7 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
         const ink = new InkController({
             store,
             registry,
-            isReadOnly: () => false,
+            isReadOnly: () => readOnlyRef.current,
             panKeyHeld: () => false,
             getView: () => viewRef.current,
             getLayout: () => layoutRef.current,
@@ -81,8 +97,10 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
                 const rect = el.getBoundingClientRect();
                 return { x: e.clientX - rect.left, y: e.clientY - rect.top };
             },
-            // Typed notes on a page are a follow-up: they need PdfViewport's text commit pulled out.
-            onTextIntent: noop,
+            onTextIntent: (intent) => {
+                textIntentHandled.current = false;
+                setTextIntent(intent);
+            },
             onFingeringSelect: noop,
         });
         const gestures = new GestureController(el, {
@@ -109,6 +127,24 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
         return detach;
     }, [handle, store]);
 
+    const commitText = (text: string, at?: { nx: number; ny: number }) => {
+        if (!textIntent || textIntentHandled.current) {
+            return;
+        }
+        textIntentHandled.current = true;
+        setTextIntent(null);
+        const createdId = commitTextIntent({
+            store,
+            intent: textIntent,
+            text,
+            at,
+            color: useViewerStore.getState().color,
+        });
+        if (createdId) {
+            inkRef.current?.selectTextNote(createdId, textIntent.pageIndex);
+        }
+    };
+
     const pageLayout = layout.layouts[0];
     return (
         <div ref={containerRef} data-lesson-page-surface="" className="relative h-full touch-none overflow-clip">
@@ -127,7 +163,22 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
                     />
                 </div>
             ) : null}
-            <Toolbar store={store} dock="bottom" />
+            {!readOnly && textIntent && view && pageLayout ? (
+                <TextEditorOverlay
+                    intent={textIntent}
+                    layout={pageLayout}
+                    view={view}
+                    store={store}
+                    viewportWidth={size.width}
+                    viewportHeight={size.height}
+                    onCommit={commitText}
+                    onCancel={() => {
+                        textIntentHandled.current = true;
+                        setTextIntent(null);
+                    }}
+                />
+            ) : null}
+            {!readOnly ? <Toolbar store={store} dock="bottom" /> : null}
         </div>
     );
 };
@@ -137,7 +188,7 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
  * through the PDF pipeline and its marks go to the page's store.
  * Key it by the page's id.
  */
-export const LessonPageSurface = ({ page, store, handle }: LessonPageSurfaceProps) => {
+export const LessonPageSurface = ({ page, store, handle, readOnly = false }: LessonPageSurfaceProps) => {
     const [paper, setPaper] = useState<{ kind: LessonPageRow['paper']; bytes: ArrayBuffer } | null>(null);
 
     useEffect(() => {
@@ -157,7 +208,7 @@ export const LessonPageSurface = ({ page, store, handle }: LessonPageSurfaceProp
     }
     return (
         <PdfProvider data={paper.bytes}>
-            <Sheet store={store} handle={handle} />
+            <Sheet store={store} handle={handle} readOnly={readOnly} />
         </PdfProvider>
     );
 };

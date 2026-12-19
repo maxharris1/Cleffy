@@ -1,4 +1,5 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -77,20 +78,29 @@ const lessonPage = (docId: string): LessonPageRow => ({
     updated_at: new Date(0).toISOString(),
 });
 
-const Surface = ({ page, handle }: { page: LessonPageRow; handle: ViewerSyncHandle | null }) => (
-    <LessonPageSurface page={page} store={useLessonPageStore(page, 'teacher-1')} handle={handle} />
+const Surface = ({
+    page,
+    handle,
+    readOnly = false,
+}: {
+    page: LessonPageRow;
+    handle: ViewerSyncHandle | null;
+    readOnly?: boolean;
+}) => (
+    <LessonPageSurface page={page} store={useLessonPageStore(page, 'teacher-1')} handle={handle} readOnly={readOnly} />
 );
 
 const setup = (
     handle: ViewerSyncHandle | null = null,
     db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`),
     docId = crypto.randomUUID(),
+    readOnly = false,
 ) => {
     const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
     const page = lessonPage(docId);
     const view = render(
         <ViewerBackendProvider value={backend}>
-            <Surface key={page.id} page={page} handle={handle} />
+            <Surface key={page.id} page={page} handle={handle} readOnly={readOnly} />
         </ViewerBackendProvider>,
     );
     return { db, docId, page, ...view };
@@ -204,5 +214,57 @@ describe('LessonPageSurface', { timeout: 20_000 }, () => {
         await waitFor(() =>
             expect(warn).toHaveBeenCalledWith('Could not load the marks on this page', expect.anything()),
         );
+    });
+
+    it('refuses pen strokes and hides the toolbar when readOnly is true', async () => {
+        const { db, findByTestId } = setup(null, undefined, undefined, true);
+        await findByTestId('paper', undefined, { timeout: 15_000 });
+        expect(screen.queryByRole('button', { name: 'Pen' })).not.toBeInTheDocument();
+        act(() => useViewerStore.getState().setTool('pen'));
+
+        pen('pointerdown', 350, 200);
+        for (const x of [370, 390, 410, 430]) {
+            pen('pointermove', x, 220);
+        }
+        pen('pointerup', 430, 220);
+
+        act(() => useViewerStore.getState().setTool('text'));
+        pen('pointerdown', 350, 200);
+        pen('pointerup', 350, 200);
+        expect(screen.queryByRole('textbox', { name: 'Text note' })).not.toBeInTheDocument();
+
+        expect(await db.annotations.count()).toBe(0);
+        db.close();
+    });
+
+    it('opens the Text note editor on tap and saves a text note to the page store', async () => {
+        const { db, docId, page, findByTestId } = setup();
+        await findByTestId('paper', undefined, { timeout: 15_000 });
+        act(() => useViewerStore.getState().setTool(null));
+
+        const textButton = screen.getByRole('button', { name: 'Text note' });
+        await userEvent.click(textButton);
+        expect(textButton).toHaveAttribute('aria-pressed', 'true');
+
+        pen('pointerdown', 350, 200);
+        pen('pointerup', 350, 200);
+
+        const editor = await screen.findByRole('textbox', { name: 'Text note' });
+        fireEvent.change(editor, { target: { value: 'Dolce' } });
+        fireEvent.keyDown(editor, { key: 'Enter' });
+
+        await waitFor(async () => expect(await db.annotations.count()).toBe(1));
+        const [row] = await db.annotations.toArray();
+        expect(row).toMatchObject({
+            docId,
+            lessonPageId: page.id,
+            page: 0,
+            kind: 'text',
+            payload: expect.objectContaining({ text: 'Dolce' }),
+        });
+        const score = new AnnotationStore(db, docId);
+        await score.load();
+        expect(score.liveAnnotations()).toEqual([]);
+        db.close();
     });
 });

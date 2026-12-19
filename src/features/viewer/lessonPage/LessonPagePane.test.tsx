@@ -290,4 +290,53 @@ describe('LessonPagePane', () => {
         expect(screen.getByText('Lesson page · Today, Tue Dec 15 · page 1 of 1')).toBeInTheDocument();
         expect(onOpenPage).not.toHaveBeenCalled();
     });
+
+    it('hides drawing controls when read-only or when student_can_draw is false, and allows a permitted student to draw', async () => {
+        const locked = lessonPage({ student_user_id: 'ana', student_can_draw: false, shared: true });
+        vi.mocked(listLessonPages).mockResolvedValue([locked]);
+        vi.mocked(listNoteRecipients).mockResolvedValue([]);
+        const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
+        const view = render(
+            <ViewerBackendProvider value={backend}>
+                <LessonPagePane
+                    documentId={DOC}
+                    lessonPageId={locked.id}
+                    onOpenPage={vi.fn()}
+                    onClose={vi.fn()}
+                    handle={null}
+                    peers={[]}
+                    authorId="ana"
+                    role="viewer"
+                />
+            </ViewerBackendProvider>,
+        );
+
+        await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1');
+        expect(screen.queryByText('Drawing here')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Pen' })).not.toBeInTheDocument();
+        view.unmount();
+
+        const writable = lessonPage({ student_user_id: 'ana', student_can_draw: true, shared: true });
+        vi.mocked(listLessonPages).mockResolvedValue([writable]);
+        render(
+            <ViewerBackendProvider value={backend}>
+                <LessonPagePane
+                    documentId={DOC}
+                    lessonPageId={writable.id}
+                    onOpenPage={vi.fn()}
+                    onClose={vi.fn()}
+                    handle={null}
+                    peers={[]}
+                    authorId="ana"
+                    role="viewer"
+                />
+            </ViewerBackendProvider>,
+        );
+
+        await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1');
+        expect(screen.getByText('Drawing here')).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Pen' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
+    });
 });

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { computeDocumentLayout, focusedPageIndex, pageFitView } from '@/features/viewer/geometry';
+import { computeDocumentLayout, fitPageWidthScale, focusedPageIndex, pageFitView } from '@/features/viewer/geometry';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
 import { exitStandMode } from '@/features/viewer/stand/standMode';
 import { StandModeButton } from '@/features/viewer/stand/StandOverlay';
@@ -283,5 +283,68 @@ describe('stand mode', () => {
         enter();
         cleanup();
         expect(useViewerStore.getState().standMode).toBe(false);
+    });
+
+    it('preserves fit-width zoom when entering and exiting full screen before the score is ever visible', async () => {
+        const observers: Array<() => void> = [];
+        vi.stubGlobal(
+            'ResizeObserver',
+            class {
+                constructor(callback: () => void) {
+                    observers.push(callback);
+                }
+                observe() {}
+                unobserve() {}
+                disconnect() {}
+            },
+        );
+        let box = { width: 0, height: 0 };
+        vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => box.width);
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => box.height);
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() =>
+            DOMRect.fromRect({ x: 0, y: 0, ...box }),
+        );
+        const fireResize = () => act(() => observers.forEach((cb) => cb()));
+
+        render(
+            <>
+                <StandModeButton />
+                <PdfViewport docId="doc-hidden-stand" readOnly />
+            </>,
+        );
+
+        // Score is hidden (0x0) like opening directly on the phone Lesson page tab.
+        enter();
+        box = { width: 390, height: 844 };
+        fireResize();
+        await waitFor(() => expect(useViewerStore.getState().view).toEqual(pageFitView(LAYOUT, 0, 390, 844)));
+
+        // Exit full screen while returning to the hidden score (0x0), then reveal Score at 390x844.
+        box = { width: 0, height: 0 };
+        key('Escape');
+        fireResize();
+        box = { width: 390, height: 844 };
+        fireResize();
+
+        await waitFor(() =>
+            expect(useViewerStore.getState().view.scale).toBeCloseTo(fitPageWidthScale(LAYOUT, 390), 4),
+        );
+    });
+
+    it('still preserves a custom zoom after full screen when the score was already fitted', async () => {
+        await renderViewer();
+        const customScale = fitPageWidthScale(LAYOUT, VIEWPORT.width) * 1.5;
+        act(() =>
+            useViewerStore.getState().setView({
+                ...useViewerStore.getState().view,
+                scale: customScale,
+            }),
+        );
+        enter();
+        await waitFor(() =>
+            expect(useViewerStore.getState().view).toEqual(pageFitView(LAYOUT, 0, VIEWPORT.width, VIEWPORT.height)),
+        );
+        key('Escape');
+        await waitFor(() => expect(useViewerStore.getState().view.scale).toBeCloseTo(customScale, 4));
     });
 });

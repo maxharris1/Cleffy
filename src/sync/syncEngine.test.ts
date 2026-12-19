@@ -1095,6 +1095,60 @@ describe('SyncEngine lesson page routing', () => {
         expect(page.get('ink')).toBeUndefined();
         expect(await db.annotations.get('ink')).toBeUndefined();
     });
+
+    it('flushes a page stroke whose local write finishes after detach', async () => {
+        let releaseWrite!: () => void;
+        let writeStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+            writeStarted = resolve;
+        });
+        const target = page as unknown as { persistMany: (...args: unknown[]) => Promise<void> };
+        const origPersist = target.persistMany.bind(page);
+        vi.spyOn(target, 'persistMany').mockImplementation(async (...args: unknown[]) => {
+            writeStarted();
+            await new Promise<void>((resolve) => {
+                releaseWrite = resolve;
+            });
+            return origPersist(...args);
+        });
+
+        const pendingCreate = page.create(makeStroke('ink'));
+        await started;
+        detach();
+        releaseWrite();
+        await pendingCreate;
+
+        await vi.waitFor(() => expect(api.rows.get('ink')).toMatchObject({ lesson_page_id: PAGE_ID, page: 0 }));
+        expect(await db.ops.count()).toBe(0);
+    });
+
+    it('does not flush on a stopped engine when a detached write finishes later', async () => {
+        let releaseWrite!: () => void;
+        let writeStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+            writeStarted = resolve;
+        });
+        const target = page as unknown as { persistMany: (...args: unknown[]) => Promise<void> };
+        const origPersist = target.persistMany.bind(page);
+        vi.spyOn(target, 'persistMany').mockImplementation(async (...args: unknown[]) => {
+            writeStarted();
+            await new Promise<void>((resolve) => {
+                releaseWrite = resolve;
+            });
+            return origPersist(...args);
+        });
+
+        const pendingCreate = page.create(makeStroke('ink'));
+        await started;
+        detach();
+        engine.stop();
+        releaseWrite();
+        await pendingCreate;
+        await Promise.resolve();
+
+        expect(api.rows.get('ink')).toBeUndefined();
+        expect(await db.ops.count()).toBe(1);
+    });
 });
 
 describe('SyncEngine holding refusals (headless)', () => {

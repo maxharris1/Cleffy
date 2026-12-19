@@ -128,8 +128,21 @@ vi.mock('@/features/notes/lessonPagesService', async (importOriginal) => {
 });
 
 vi.mock('@/features/viewer/lessonPage/LessonPageSurface', () => ({
-    LessonPageSurface: ({ page, handle }: { page: LessonPageRow; handle: ViewerSyncHandle | null }) => (
-        <div data-testid="lesson-page-surface" data-page-id={page.id} data-has-handle={String(Boolean(handle))} />
+    LessonPageSurface: ({
+        page,
+        handle,
+        readOnly,
+    }: {
+        page: LessonPageRow;
+        handle: ViewerSyncHandle | null;
+        readOnly?: boolean;
+    }) => (
+        <div
+            data-testid="lesson-page-surface"
+            data-page-id={page.id}
+            data-has-handle={String(Boolean(handle))}
+            data-readonly={String(Boolean(readOnly))}
+        />
     ),
 }));
 
@@ -200,7 +213,15 @@ vi.mock('@/features/viewer/presence/PresenceBar', () => ({
         </div>
     ),
 }));
-vi.mock('@/features/viewer/history/LessonHistoryButton', () => ({ LessonHistoryButton: () => null }));
+const historyCallbacks = vi.hoisted(() => ({
+    current: null as null | { onRevealScore?: () => void; onRestore?: () => void },
+}));
+vi.mock('@/features/viewer/history/LessonHistoryButton', () => ({
+    LessonHistoryButton: ({ onRevealScore, onRestore }: { onRevealScore?: () => void; onRestore?: () => void }) => {
+        historyCallbacks.current = { onRevealScore, onRestore };
+        return null;
+    },
+}));
 vi.mock('@/features/export/ShareExportMenu', () => ({
     ShareExportMenu: ({
         openSignal = 0,
@@ -2413,6 +2434,97 @@ describe('CloudViewer lesson page beside the score', () => {
             expect(screen.getByRole('region', { name: 'Lesson page' })).toBeVisible();
             expect(screen.queryByRole('region', { name: 'Score' })).not.toBeInTheDocument();
         } finally {
+            restoreMatchMedia();
+        }
+    });
+
+    it('propagates read-only state to the lesson page when seat is read-only, score is archived, or student_can_draw is false', async () => {
+        // 1. Read-only Academy seat
+        fetchSeatReadOnly.mockResolvedValueOnce(true);
+        installLessonPageSupabase([lessonPageRow()]);
+        const seatView = renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+        const seatSurface = await screen.findByTestId('lesson-page-surface');
+        await waitFor(() => expect(viewport()).toHaveAttribute('data-sync-can-write', 'false'));
+        expect(seatSurface).toHaveAttribute('data-readonly', 'true');
+        expect(screen.queryByText('Drawing here')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
+        seatView.unmount();
+
+        // 2. Archived score
+        fetchDocument.mockResolvedValueOnce(serverDoc({ page_count: 2, archived_at: '2026-12-01T00:00:00Z' }));
+        installLessonPageSupabase([lessonPageRow()]);
+        const archivedView = renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+        const archivedSurface = await screen.findByTestId('lesson-page-surface');
+        expect(viewport()).toHaveAttribute('data-sync-can-write', 'false');
+        expect(archivedSurface).toHaveAttribute('data-readonly', 'true');
+        expect(screen.queryByText('Drawing here')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
+        archivedView.unmount();
+
+        // 3. Student on a shared page with student_can_draw=false cannot draw
+        fetchMyRole.mockResolvedValueOnce('editor');
+        installLessonPageSupabase([lessonPageRow({ student_user_id: SESSION.user.id, student_can_draw: false })]);
+        const lockedStudentView = renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+        const lockedSurface = await screen.findByTestId('lesson-page-surface');
+        expect(lockedSurface).toHaveAttribute('data-readonly', 'true');
+        expect(screen.queryByText('Drawing here')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
+        lockedStudentView.unmount();
+
+        // 4. Nearby case: student on a shared page with student_can_draw=true CAN draw, still cannot Add page
+        fetchMyRole.mockResolvedValueOnce('viewer');
+        installLessonPageSupabase([lessonPageRow({ student_user_id: SESSION.user.id, student_can_draw: true })]);
+        renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+        const drawableSurface = await screen.findByTestId('lesson-page-surface');
+        expect(drawableSurface).toHaveAttribute('data-readonly', 'false');
+        expect(screen.getByText('Drawing here')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
+    });
+
+    it('shows rejected and held sync notices while the phone lesson page tab is active', async () => {
+        const restoreMatchMedia = mockPhoneViewport(true);
+        try {
+            installLessonPageSupabase([lessonPageRow()]);
+            renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+            await screen.findByTestId('lesson-page-surface');
+            expect(screen.getByRole('region', { name: 'Lesson page' })).toBeVisible();
+
+            act(() => {
+                lastSync.current?.onRejected?.({ annotationId: 'p-1', opType: 'create', reason: 'no draw rights' });
+                lastSync.current?.onHeld?.({ reason: 'archived', pendingMarks: 1 });
+            });
+
+            expect(screen.getByText(/One of your changes couldn’t be saved and was undone/i)).toBeVisible();
+            expect(screen.getByText(/This score is archived: 1 change is saved only on this device/i)).toBeVisible();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Score' }));
+            expect(screen.getByText(/One of your changes couldn’t be saved and was undone/i)).toBeVisible();
+            expect(screen.getByText(/This score is archived: 1 change is saved only on this device/i)).toBeVisible();
+        } finally {
+            restoreMatchMedia();
+        }
+    });
+
+    it('reveals the score on phone when acting on history and leaves the score editable after restore', async () => {
+        const restoreMatchMedia = mockPhoneViewport(true);
+        storeReady.enabled = true;
+        try {
+            installLessonPageSupabase([lessonPageRow()]);
+            renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+            await screen.findByTestId('lesson-page-surface');
+            await waitFor(() => expect(historyCallbacks.current).not.toBeNull());
+            expect(screen.getByRole('region', { name: 'Lesson page' })).toBeVisible();
+
+            act(() => historyCallbacks.current?.onRevealScore?.());
+            expect(screen.getByRole('region', { name: 'Score' })).toBeVisible();
+            expect(screen.queryByRole('region', { name: 'Lesson page' })).not.toBeInTheDocument();
+
+            act(() => historyCallbacks.current?.onRestore?.());
+            expect(screen.getByTestId('search').textContent).toBe('');
+            expect(screen.getByRole('region', { name: 'Score' })).toBeVisible();
+            expect(viewport()).toHaveAttribute('data-readonly', 'false');
+        } finally {
+            storeReady.enabled = false;
             restoreMatchMedia();
         }
     });
