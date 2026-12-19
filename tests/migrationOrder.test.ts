@@ -211,3 +211,72 @@ describe('check-migration-order on the pre-review path', () => {
         expect(pkg.scripts['migrations:order']).toBe('node scripts/check-migration-order.mjs');
     });
 });
+
+describe('check-migration-order on paths Git would quote', () => {
+    it('rejects a stale migration with a non-ASCII name', () => {
+        const repo = devThenFeature([mig('20260109120000', 'peak')], [mig('20260108110000', 'café')]);
+        const { status, out } = repo.check('--base', 'dev');
+        expect(status).toBe(1);
+        expect(out).toContain(`stale ${mig('20260108110000', 'café')}`);
+    });
+
+    it('flags a duplicate pair with non-ASCII names', () => {
+        const repo = devThenFeature(
+            [mig('20260109120000', 'peak')],
+            [mig('20260110120000', 'résumé'), mig('20260110120000', 'mine')],
+        );
+        const { status, out } = repo.check('--base', 'dev');
+        expect(status).toBe(1);
+        expect(out).toContain(
+            `duplicate version 20260110120000: ${mig('20260110120000', 'mine')}, ${mig('20260110120000', 'résumé')}`,
+        );
+    });
+
+    it('finds the newly stale version when only dev gains a non-ASCII migration', () => {
+        const repo = devThenFeature([mig('20260109120000', 'peak')], [mig('20260110120000', 'mine')]);
+        expect(repo.check('--base', 'dev').status).toBe(0);
+        repo.git('switch', '-q', 'dev');
+        repo.commit([mig('20260111120000', 'résumé')], 'dev advances');
+        repo.git('switch', '-q', 'feature');
+        const { status, out } = repo.check('--base', 'dev');
+        expect(status).toBe(1);
+        expect(out).toContain(
+            `stale ${mig('20260110120000', 'mine')}: version 20260110120000 is not after the newest base version 20260111120000`,
+        );
+    });
+
+    it('accepts a strictly later non-ASCII migration', () => {
+        const repo = devThenFeature([mig('20260109120000', 'peak')], [mig('20260110120000', 'café')]);
+        const { status, out } = repo.check('--base', 'dev');
+        expect(status).toBe(0);
+        expect(out).toContain('ok: 1 new migration(s) after 20260109120000');
+    });
+});
+
+describe('check-migration-order when a tree cannot be read', () => {
+    const partialClone = () => {
+        const source = devThenFeature([mig('20260109120000', 'peak')], [mig('20260107120000', 'normal')]);
+        source.git('config', 'uploadpack.allowFilter', 'true');
+        const repo = makeRepo();
+        repo.git('remote', 'add', 'origin', `file://${source.dir}`);
+        repo.git('fetch', '-q', 'origin', 'dev:refs/remotes/origin/dev');
+        repo.git('fetch', '-q', '--filter=tree:0', 'origin', 'feature:refs/remotes/origin/stale');
+        return repo;
+    };
+
+    it('reports unknown when the candidate tree is missing', () => {
+        const repo = partialClone();
+        const { status, out } = repo.check('--candidate', 'origin/stale');
+        expect(status).toBe(2);
+        expect(out).toContain('unknown: cannot read');
+        expect(out).not.toContain('ok:');
+    });
+
+    it('finds the stale migration once the candidate tree is fetched', () => {
+        const repo = partialClone();
+        repo.git('fetch', '-q', '--refetch', '--no-filter', 'origin', 'feature:refs/remotes/origin/stale');
+        const { status, out } = repo.check('--candidate', 'origin/stale');
+        expect(status).toBe(1);
+        expect(out).toContain(`stale ${mig('20260107120000', 'normal')}`);
+    });
+});

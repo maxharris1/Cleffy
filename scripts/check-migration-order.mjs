@@ -7,7 +7,7 @@
  *   npm run migrations:order -- [--base origin/dev] [--candidate HEAD]
  *
  * Reads committed trees only: never the working tree, never the network.
- * Exit 0 ok, 1 stale or duplicate, 2 unknown (the base cannot be read).
+ * Exit 0 ok, 1 stale or duplicate, 2 unknown (the base or a migrations tree cannot be read).
  */
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
@@ -28,15 +28,18 @@ const git = (...args) => {
 
 const resolveCommit = (rev) => git('rev-parse', '--verify', '--quiet', `${rev}^{commit}`)?.trim() ?? null;
 
-const migrations = (sha) =>
-    (git('ls-tree', '--name-only', sha, '--', `${DIR}/`) ?? '')
-        .split('\n')
-        .filter((path) => path.endsWith('.sql'))
-        .map((path) => ({ path, version: BigInt(path.slice(DIR.length + 1).split('_')[0]) }));
-
 const unknown = (reason) => {
     console.log(`unknown: ${reason}`);
     process.exit(2);
+};
+
+const migrations = (label, sha) => {
+    const listing = git('ls-tree', '-z', '--name-only', sha, '--', `${DIR}/`);
+    if (listing === null) unknown(`cannot read the ${DIR} tree of ${label} ${sha}; fetch it in full and re-run`);
+    return listing
+        .split('\0')
+        .filter((path) => path.endsWith('.sql'))
+        .map((path) => ({ path, version: BigInt(path.slice(DIR.length + 1).split('_')[0]) }));
 };
 
 const baseSha = resolveCommit(values.base);
@@ -47,11 +50,11 @@ if (!candidateSha) unknown(`candidate ${values.candidate} does not resolve to a 
 console.log(`base ${values.base} ${baseSha}`);
 console.log(`candidate ${values.candidate} ${candidateSha}`);
 
-const base = migrations(baseSha);
+const base = migrations(`base ${values.base}`, baseSha);
 if (base.length === 0) unknown(`base ${values.base} has no ${DIR}/*.sql`);
 const newestBase = base.reduce((max, { version }) => (version > max ? version : max), 0n);
 const basePaths = new Set(base.map(({ path }) => path));
-const added = migrations(candidateSha).filter(({ path }) => !basePaths.has(path));
+const added = migrations(`candidate ${values.candidate}`, candidateSha).filter(({ path }) => !basePaths.has(path));
 
 const problems = [];
 for (const { path, version } of added) {
