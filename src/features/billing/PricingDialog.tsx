@@ -48,10 +48,10 @@ const scrollToTrial = (button: HTMLButtonElement | null) => {
     button?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
 };
 
-const reviewFor = (price: PriceDisplay | null, trialIntent: boolean) => {
+const reviewFor = (price: PriceDisplay | null) => {
     if (!price?.slot || !price.priceId) return null;
     const { slot, priceId } = price;
-    return { slot, priceId, trialIntent, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null };
+    return { slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null };
 };
 
 export interface PricingDialogProps {
@@ -101,7 +101,7 @@ export const PricingDialog = ({
     currentTier,
     reason,
     subscription = null,
-    trialEligible = false,
+    trialEligible,
     eligibilityFailed = false,
     onRetryEligibility,
     focusTeacherTrial = false,
@@ -121,7 +121,7 @@ export const PricingDialog = ({
     const keepPrice = openKeep && keepInterval ? priceFor(openKeep, keepInterval, currency) : null;
     const [chosen, setChosen] = useState(() =>
         initialPlan && initialPlan !== currentTier && !subscription
-            ? reviewFor(priceFor(initialPlan, interval, currency), true)
+            ? reviewFor(priceFor(initialPlan, interval, currency))
             : null,
     );
     /** The plan being reviewed before Checkout; null while the cards are shown. */
@@ -138,8 +138,7 @@ export const PricingDialog = ({
     const reviewTrialEndsOn =
         sentTrialEndsOn !== undefined ? sentTrialEndsOn : trialEligible ? offeredTrialEndsOn : null;
     const checkingTrial = sentTrialEndsOn === undefined && offeredTrialEndsOn !== null && trialEligible === null;
-    const explainPaid =
-        chosen?.trialIntent && offeredTrialEndsOn !== null && trialEligible === false && !reviewTrialEndsOn;
+    const explainPaid = offeredTrialEndsOn !== null && trialEligible === false && !reviewTrialEndsOn;
     // The portal cannot switch anyone onto the Founding price (DEPLOY.md §1), so
     // for a subscriber it would only be reachable as a second subscription.
     const founding = subscription ? null : foundingPrice(currency);
@@ -147,7 +146,7 @@ export const PricingDialog = ({
     /** Choosing a plan opens the review step; only its Continue button reaches Stripe. */
     const reviewPlan = (price: PriceDisplay) => {
         setError(null);
-        setChosen(reviewFor(price, trialEligible === true));
+        setChosen(reviewFor(price));
     };
 
     const startCheckout = async (priceId: string, consentText: string) => {

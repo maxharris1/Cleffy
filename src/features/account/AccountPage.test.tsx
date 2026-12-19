@@ -1,5 +1,5 @@
 import type { UserIdentity } from '@supabase/supabase-js';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountPage } from '@/features/account/AccountPage';
 import type * as OfflineStorageModule from '@/features/account/offlineStorage';
 import type * as InstallSurfaceModule from '@/features/install/installSurface';
+import { clearHotCaches, writeHotEntitlements } from '@/features/library/libraryHotCache';
 import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
 import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
 import { loadTrialPriceId } from '@/features/billing/planStatus';
@@ -23,6 +24,7 @@ const clearCachedEntitlements = vi.fn();
 const loadEntitlements = vi.fn();
 const readCachedEntitlements = vi.fn();
 
+const createCheckoutSession = vi.fn();
 const createPortalSession = vi.fn();
 const redirectTo = vi.fn();
 
@@ -63,6 +65,7 @@ vi.mock('@/features/auth/session', () => ({
 vi.mock('@/features/billing/entitlementsService', async () => {
     const actual = await vi.importActual<typeof EntitlementsServiceModule>('@/features/billing/entitlementsService');
     return {
+        freeEntitlements: actual.freeEntitlements,
         downgradeExpired: actual.downgradeExpired,
         isFallbackEntitlements: actual.isFallbackEntitlements,
         isUnlimited: actual.isUnlimited,
@@ -80,6 +83,7 @@ vi.mock(import('@/features/billing/planStatus'), async (importOriginal) => ({
 
 vi.mock('@/features/billing/billingApi', () => ({
     NoBillingAccountError: class NoBillingAccountError extends Error {},
+    createCheckoutSession: (...args: unknown[]) => createCheckoutSession(...args),
     createPortalSession: (...args: unknown[]) => createPortalSession(...args),
     redirectTo: (...args: unknown[]) => redirectTo(...args),
 }));
@@ -96,10 +100,6 @@ vi.mock('@/features/account/offlineStorage', async () => {
 
 vi.mock('@/features/billing/StudioSeats', () => ({
     StudioSeats: () => <div data-testid="studio-seats" />,
-}));
-
-vi.mock('@/features/billing/PricingDialog', () => ({
-    PricingDialog: () => <div data-testid="pricing-dialog" />,
 }));
 
 vi.mock('@/features/install/installSurface', async () => {
@@ -205,6 +205,160 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AccountPage', () => {
+    describe('Teacher checkout', () => {
+        beforeEach(() => {
+            vi.stubEnv('VITE_STRIPE_PRICE_PERSONAL_MONTHLY', 'price_personal_monthly');
+            vi.stubEnv('VITE_STRIPE_PRICE_PERSONAL_ANNUAL', 'price_personal_annual');
+            vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_teacher_monthly');
+            vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_teacher_annual');
+        });
+
+        afterEach(() => {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+            clearHotCaches('teacher-2');
+        });
+
+        const deferRead = () => {
+            let resolve!: (value: Entitlements) => void;
+            const pending = new Promise<Entitlements>((done) => {
+                resolve = done;
+            });
+            loadEntitlements.mockClear().mockReturnValue(pending);
+            return (value: Entitlements) => act(async () => resolve(value));
+        };
+
+        const chooseTeacher = async () => {
+            await userEvent.click(
+                await screen.findByRole('button', { name: /Choose Teacher|Start 14-day free trial/ }),
+            );
+        };
+
+        const accountInLibrary = () => (
+            <MemoryRouter initialEntries={['/account']}>
+                <Routes>
+                    <Route element={<LibraryShell />}>
+                        <Route path="/account" element={<AccountPage />} />
+                    </Route>
+                </Routes>
+            </MemoryRouter>
+        );
+
+        const openTeacher = async () => {
+            const view = render(accountInLibrary());
+            await userEvent.click(await screen.findByRole('button', { name: 'Upgrade' }));
+            await chooseTeacher();
+            return view;
+        };
+
+        const expectHeld = async () => {
+            const consent = screen.queryByRole('checkbox');
+            if (consent) await userEvent.click(consent);
+            const submit = screen.getByRole('button', { name: 'Continue to payment' });
+            await userEvent.click(submit);
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+            expect(consent).toBeNull();
+            expect(submit).toBeDisabled();
+        };
+
+        const expectFreshReview = async (eligible: boolean) => {
+            const name = eligible ? 'Start your Teacher trial' : 'Review your Teacher subscription';
+            expect(await screen.findByRole('heading', { name })).toBeVisible();
+            if (!eligible) expect(screen.getByText(/isn’t eligible for a free trial/)).toHaveTextContent(/pay today/);
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(screen.getByRole('button', { name: /^Continue to/ })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        };
+
+        it('holds payment on a failed check and offers a fresh trial after retry', async () => {
+            loadEntitlements.mockRejectedValue(new Error('offline'));
+            await openTeacher();
+            await expectHeld();
+            expect(screen.getByRole('alert')).toHaveTextContent('Nothing was charged');
+
+            loadEntitlements.mockResolvedValue({ ...entitlements(), trial_eligible: true });
+            await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+            await expectFreshReview(true);
+        });
+
+        it.each([390, 1366])('holds payment throughout a delayed focus retry at %ipx', async (width) => {
+            vi.stubGlobal('innerWidth', width);
+            fireEvent.resize(window);
+            loadEntitlements.mockRejectedValue(new Error('offline'));
+            await openTeacher();
+            await expectHeld();
+            const release = deferRead();
+            fireEvent.focus(window);
+            expect(screen.getByText('Checking for a free trial…')).toBeVisible();
+            await expectHeld();
+            await release({ ...entitlements(), trial_eligible: true });
+            await expectFreshReview(true);
+        });
+
+        it('explains a confirmed paid offer before asking for consent', async () => {
+            loadEntitlements.mockResolvedValue({ ...entitlements(), trial_eligible: false });
+            await openTeacher();
+            await expectFreshReview(false);
+        });
+
+        const switchBuyer = (view: ReturnType<typeof render>) => {
+            const session = sessionFor();
+            session.user.id = 'teacher-2';
+            useSession.mockReturnValue({ session, loading: false, lastEvent: null });
+            view.rerender(accountInLibrary());
+        };
+
+        it.each([false, true])(
+            'discards the previous buyer’s consent and late answer (%s) on a cache miss',
+            async (firstEligible) => {
+                const first = { ...entitlements(), trial_eligible: firstEligible };
+                const second = { ...entitlements(), user_id: 'teacher-2', trial_eligible: !firstEligible };
+                loadEntitlements.mockResolvedValue(first);
+                const view = await openTeacher();
+                await userEvent.click(screen.getByRole('checkbox'));
+                expect(screen.getByRole('button', { name: /^Continue to/ })).toBeEnabled();
+                const releaseFirst = deferRead();
+                fireEvent.focus(window);
+                expect(loadEntitlements).toHaveBeenCalledWith(first.user_id);
+
+                const releaseSecond = deferRead();
+                switchBuyer(view);
+                expect(loadEntitlements).toHaveBeenCalledWith(second.user_id);
+                expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+                await releaseFirst(first);
+                expect(screen.getByText('Loading your account…')).toBeVisible();
+                expect(screen.queryByRole('button', { name: /^Continue to/ })).not.toBeInTheDocument();
+                expect(createCheckoutSession).not.toHaveBeenCalled();
+
+                await releaseSecond(second);
+                await chooseTeacher();
+                await expectFreshReview(second.trial_eligible);
+                await userEvent.click(screen.getByRole('checkbox'));
+                await userEvent.click(screen.getByRole('button', { name: /^Continue to/ }));
+                expect(createCheckoutSession).toHaveBeenCalledTimes(1);
+                const [price, consent] = createCheckoutSession.mock.calls[0]!;
+                expect(price).toBe('price_teacher_annual');
+                expect(consent.trial).toBe(second.trial_eligible ? true : undefined);
+            },
+        );
+
+        it('requires fresh consent even when both buyers have the same trial offer', async () => {
+            const trial = { ...entitlements(), trial_eligible: true };
+            loadEntitlements.mockResolvedValue(trial);
+            const view = await openTeacher();
+            await userEvent.click(screen.getByRole('checkbox'));
+            expect(screen.getByRole('checkbox')).toBeChecked();
+
+            const second = { ...trial, user_id: 'teacher-2' };
+            writeHotEntitlements(second.user_id, second);
+            loadEntitlements.mockResolvedValue(second);
+            switchBuyer(view);
+            expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+            await chooseTeacher();
+            await expectFreshReview(true);
+        });
+    });
+
     it('shows the email and an avatar built from it when no name is set', async () => {
         await renderSettled();
 
@@ -471,7 +625,7 @@ describe('AccountPage', () => {
             expect(screen.queryByRole('link', { name: 'Cancel subscription' })).not.toBeInTheDocument();
 
             await user.click(screen.getByRole('button', { name: `Keep Teacher after ${shortDate}` }));
-            expect(screen.getByTestId('pricing-dialog')).toBeInTheDocument();
+            expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
             expect(createPortalSession).not.toHaveBeenCalled();
         });
 
