@@ -1043,7 +1043,12 @@ export const LibraryPage = () => {
             toggleFavorite,
             rename: setRenameTarget,
             share: setShareTarget,
-            assign: canManageStudents ? (doc) => setAssignTarget({ doc }) : undefined,
+            assign: canManageStudents
+                ? (doc) => {
+                      setPendingPick(null);
+                      setAssignTarget({ doc });
+                  }
+                : undefined,
             pick: assignStudentId
                 ? (doc) => setAssignTarget({ doc, preselect: assignStudentId })
                 : assignParam !== null && (assignLookup === 'resolving' || assignLookup === 'failed')

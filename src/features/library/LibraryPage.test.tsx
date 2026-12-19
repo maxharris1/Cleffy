@@ -2962,6 +2962,59 @@ describe('LibraryPage student copies', () => {
             expect(location()).toBe('/library?assign=s-chloe');
         });
 
+        it.each(['grid', 'list'])(
+            'lets the %s score menu replace a pending pick while the roster loads',
+            async (view) => {
+                window.localStorage.setItem('cleffy:library-view', view);
+                const rosterGate = holdRoster();
+                const user = userEvent.setup();
+                renderLibrary('/library?assign=s-chloe');
+                await user.click(await screen.findByRole('link', { name: chloeTitle }));
+                await waitingStatus();
+
+                await openScoreMenu(user, 0);
+                await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+                const dialog = await assignDialog();
+                expect(dialog).toHaveTextContent(`“${preludeTitle}”`);
+                await user.click(await within(dialog).findByRole('checkbox', { name: /Leo Martin/ }));
+                await act(async () => {
+                    rosterGate.resolve(roster);
+                    await rosterGate.promise;
+                });
+
+                expect(screen.getAllByRole('dialog')).toHaveLength(1);
+                expect(dialog).toHaveTextContent(`“${preludeTitle}”`);
+                await expectTicked(dialog, /Leo Martin/, true);
+                await expectTicked(dialog, /Chloe Park/, false);
+                await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+                await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+                expect(assignCopies).toHaveBeenCalledTimes(1);
+                expect(assignCopies).toHaveBeenCalledWith('d1', ['s-leo-user'], expect.any(Object));
+            },
+        );
+
+        it('opens nothing when the score menu’s dialog is cancelled before the roster lands', async () => {
+            const rosterGate = holdRoster();
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            await waitingStatus();
+
+            await openScoreMenu(user, 0);
+            await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+            const dialog = await assignDialog();
+            await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            await act(async () => {
+                rosterGate.resolve(roster);
+                await rosterGate.promise;
+            });
+
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(assignCopies).not.toHaveBeenCalled();
+        });
+
         it('offers Retry when the roster read fails, then picks for the student', async () => {
             const rosterGate = holdRoster();
             const user = userEvent.setup();
