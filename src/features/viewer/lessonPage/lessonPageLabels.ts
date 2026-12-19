@@ -42,6 +42,9 @@ export const audienceName = (page: LessonPageRow, recipients: NoteRecipient[]): 
     if (recipients.length === 0) {
         return null;
     }
+    if (page.student_user_id !== null) {
+        return 'the student';
+    }
     return recipients.length === 1 ? recipients[0]!.displayName : 'your students';
 };
 

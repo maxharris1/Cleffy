@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
 import { InkSaveFailedNotice } from '@/features/viewer/InkSaveFailedNotice';
@@ -50,11 +50,23 @@ const OpenPage = ({
     const store = useLessonPageStore(page, authorId);
     const [adding, setAdding] = useState(false);
     const watching = watchingLine(recipients, peers);
+    // The page still open here, or null once closed: a create that finishes later must not navigate.
+    const openPageId = useRef<string | null>(page.id);
+    useEffect(() => {
+        openPageId.current = page.id;
+        return () => {
+            openPageId.current = null;
+        };
+    }, [page.id]);
 
     const add = async () => {
+        const from = page.id;
         setAdding(true);
         try {
-            onOpenPage((await addPage()).id);
+            const added = await addPage();
+            if (openPageId.current === from) {
+                onOpenPage(added.id);
+            }
         } catch (err) {
             toast.error(err instanceof Error ? err.message : 'Could not add that page.');
         } finally {

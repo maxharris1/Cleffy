@@ -217,4 +217,77 @@ describe('LessonPagePane', () => {
 
         expect(onClose).toHaveBeenCalledTimes(1);
     });
+
+    it('stays closed when Add page finishes after the ×', async () => {
+        const first = lessonPage();
+        const second = lessonPage({ position: 2 });
+        let finish: (row: LessonPageRow) => void = () => undefined;
+        vi.mocked(createLessonPage).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+        vi.mocked(listLessonPages).mockResolvedValueOnce([first]).mockResolvedValue([first, second]);
+        vi.mocked(listNoteRecipients).mockResolvedValue([{ studentUserId: 'ana', displayName: 'Ana' }]);
+        const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
+        const Parent = () => {
+            const [open, setOpen] = useState<string | null>(first.id);
+            return open ? (
+                <LessonPagePane
+                    documentId={DOC}
+                    lessonPageId={open}
+                    onOpenPage={setOpen}
+                    onClose={() => setOpen(null)}
+                    handle={null}
+                    peers={[]}
+                    authorId="teacher-1"
+                />
+            ) : null;
+        };
+        render(
+            <ViewerBackendProvider value={backend}>
+                <Parent />
+            </ViewerBackendProvider>,
+        );
+        await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1');
+
+        await userEvent.click(screen.getByRole('button', { name: '+ Add page' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Close lesson page' }));
+        expect(screen.queryByRole('region', { name: 'Lesson page' })).not.toBeInTheDocument();
+        await act(async () => finish(second));
+
+        expect(screen.queryByRole('region', { name: 'Lesson page' })).not.toBeInTheDocument();
+    });
+
+    it("keeps another document's new page out of the open document", async () => {
+        const pageA = lessonPage();
+        const pageB = lessonPage({ document_id: 'doc-2' });
+        const addedToA = lessonPage({ position: 2 });
+        let finish: (row: LessonPageRow) => void = () => undefined;
+        vi.mocked(createLessonPage).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+        vi.mocked(listLessonPages).mockImplementation(async (documentId) => (documentId === DOC ? [pageA] : [pageB]));
+        vi.mocked(listNoteRecipients).mockResolvedValue([{ studentUserId: 'ana', displayName: 'Ana' }]);
+        const onOpenPage = vi.fn();
+        const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
+        const pane = (page: LessonPageRow) => (
+            <ViewerBackendProvider value={backend}>
+                <LessonPagePane
+                    documentId={page.document_id}
+                    lessonPageId={page.id}
+                    onOpenPage={onOpenPage}
+                    onClose={vi.fn()}
+                    handle={null}
+                    peers={[]}
+                    authorId="teacher-1"
+                />
+            </ViewerBackendProvider>
+        );
+        const { rerender } = render(pane(pageA));
+        await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1');
+        await userEvent.click(screen.getByRole('button', { name: '+ Add page' }));
+
+        rerender(pane(pageB));
+        await waitFor(() => expect(listLessonPages).toHaveBeenCalledWith('doc-2'));
+        await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1');
+        await act(async () => finish(addedToA));
+
+        expect(screen.getByText('Lesson page · Today, Tue Dec 15 · page 1 of 1')).toBeInTheDocument();
+        expect(onOpenPage).not.toHaveBeenCalled();
+    });
 });

@@ -64,6 +64,15 @@ describe('pageChips', () => {
     });
 });
 
+describe('pageChips for a student no longer on the roster', () => {
+    it('never names another student', () => {
+        expect(pageChips(row({ student_user_id: 'ben', student_can_draw: true }), [ana])).toEqual([
+            { text: 'The student can draw', tone: 'neutral' },
+            { text: 'Visible to the student', tone: 'ok' },
+        ]);
+    });
+});
+
 describe('watchingLine', () => {
     it('says nobody is watching when no student is present', () => {
         expect(watchingLine([ana], [peer('teacher-1', 'You')])).toBeNull();

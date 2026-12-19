@@ -65,7 +65,9 @@ export const useLessonPage = (documentId: string, lessonPageId: string): LessonP
             notedOn: page.noted_on,
         });
         setLoaded((current) =>
-            current?.status === 'ready' ? { ...current, rows: [...current.rows, added] } : current,
+            current?.status === 'ready' && current.documentId === added.document_id
+                ? { ...current, rows: [...current.rows, added] }
+                : current,
         );
         return added;
     }, [page]);
