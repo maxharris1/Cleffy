@@ -6,6 +6,8 @@ import { StrictMode, useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Attest16Gate } from '@/features/auth/ageCheck';
+import { LoginPage } from '@/features/auth/LoginPage';
+import { RegisterPage } from '@/features/auth/RegisterPage';
 import type * as GoogleSignIn from '@/features/auth/googleSignIn';
 import type { SignOutSyncResult } from '@/features/auth/session';
 import { resetTurnstileLoaderForTests, type TurnstileRenderOptions } from '@/features/auth/turnstile';
@@ -35,6 +37,7 @@ const signUpWithPassword = vi.hoisted(() =>
         ) => Promise<{ needsEmailConfirmation: boolean; userId: string | null }>
     >(),
 );
+const requestEmailSignUpCode = vi.hoisted(() => vi.fn<(email: string) => Promise<{ sessionReady: boolean }>>());
 const billingCalls = vi.hoisted(() => vi.fn<(name: string) => void>());
 const startGoogleSignIn = vi.hoisted(() => vi.fn<(next: string) => Promise<void>>());
 
@@ -69,6 +72,7 @@ vi.mock('@/features/auth/session', () => ({
         captchaToken: string | null | undefined,
         ageGate: Attest16Gate,
     ) => signUpWithPassword(email, password, captchaToken, ageGate),
+    requestEmailSignUpCode: (email: string) => requestEmailSignUpCode(email),
 }));
 
 vi.mock('@/features/billing/entitlementsService', () => ({
@@ -204,6 +208,7 @@ afterEach(() => {
     document.getElementById('cf-turnstile-script')?.remove();
     signInWithPassword.mockReset();
     signUpWithPassword.mockReset();
+    requestEmailSignUpCode.mockReset();
     billingCalls.mockReset();
     previewGift.mockReset();
     acceptGift.mockReset();
@@ -374,6 +379,42 @@ describe('GiftPage', () => {
         expect(await screen.findByText('login page')).toBeVisible();
         expect(screen.getByTestId('login-search')).toHaveTextContent(/^\?next=%2Fgift$/);
         expect(pendingGiftToken()).toBe(TOKEN);
+    });
+
+    it('keeps the invite through Sign in, Create one and a code sign-up, then accepts it', async () => {
+        const signIn = reactiveSession();
+        previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
+        acceptGift.mockResolvedValue(ACCEPTED);
+        requestEmailSignUpCode.mockImplementation(async (email) => {
+            act(() => signIn(makeSession(email, { id: 'new-teacher' })));
+            return { sessionReady: true };
+        });
+        render(
+            <MemoryRouter initialEntries={[`/gift#${TOKEN}`]}>
+                <Routes>
+                    <Route path="/gift" element={<GiftPage />} />
+                    <Route path="/login" element={<LoginPage />} />
+                    <Route path="/register" element={<RegisterPage />} />
+                    <Route path="/library" element={<p>library page</p>} />
+                </Routes>
+            </MemoryRouter>,
+        );
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('link', { name: 'Sign in' }));
+        await user.click(await screen.findByRole('link', { name: 'Create one' }));
+        expect(await screen.findByRole('heading', { name: 'Create account' })).toBeVisible();
+        expect(pendingGiftToken()).toBe(TOKEN);
+
+        await user.type(screen.getByLabelText('Email'), 'new.teacher@cleffy.test');
+        await user.click(screen.getByRole('button', { name: 'Email me a code' }));
+
+        expect(await screen.findByText('library page')).toBeVisible();
+        expect(acceptGift).toHaveBeenCalledTimes(1);
+        expect(acceptGift).toHaveBeenCalledWith(TOKEN);
+        expect(toastSuccess).toHaveBeenCalledWith('Teacher is on. Enjoy!');
+        expect(clearCachedEntitlements).toHaveBeenCalledWith('new-teacher');
+        expect(pendingGiftToken()).toBeNull();
     });
 
     describe('returning from sign-in', () => {
