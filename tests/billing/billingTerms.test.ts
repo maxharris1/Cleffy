@@ -17,6 +17,8 @@ import {
     formatTrialWeekdayDate,
     hasStatutoryWithdrawalRight,
     isTrialSlot,
+    isValidTimeZone,
+    isoDateInZone,
     MODEL_WITHDRAWAL_FORM,
     PLAN_PRICES,
     PLAN_SLOTS,
@@ -32,6 +34,7 @@ import {
     trialCheckoutSubmitMessage,
     trialConsentText,
     trialEndsOnFor,
+    trialEndsOnInZone,
     formatChargeDate,
     grantCheckoutSubmitMessage,
     grantConsentText,
@@ -43,6 +46,7 @@ import {
     trialTaxPhrase,
     WITHDRAWAL_SUMMARY,
     withinRefundWindow,
+    zonedInstant,
 } from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_OPERATOR, LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
 import { CATALOG_KEYS } from '../../supabase/functions/_shared/stripeMode';
@@ -858,5 +862,73 @@ describe('free-access grant first-charge terms', () => {
         expect(consent).toContain('cleffy.io/cancel');
         expect(grantConsentText(terms, '2027-06-16')).not.toBe(consent);
         expect(grantCheckoutSubmitMessage(terms, '2027-06-15')).toContain(`First charge of ${terms.price}`);
+    });
+});
+
+describe('isoDateInZone / zonedInstant', () => {
+    const DAY_MS = 86_400_000;
+
+    it('reads the right local date across UTC, LA and Auckland, including instants spanning calendar dates', () => {
+        const dec19La = Date.parse('2026-12-20T07:50:00Z');
+        expect(isoDateInZone(dec19La, 'America/Los_Angeles')).toBe('2026-12-19');
+        expect(isoDateInZone(dec19La, 'UTC')).toBe('2026-12-20');
+        expect(isoDateInZone(dec19La, 'Pacific/Auckland')).toBe('2026-12-20');
+
+        const dec21Nz = Date.parse('2026-12-20T11:30:00Z');
+        expect(isoDateInZone(dec21Nz, 'America/Los_Angeles')).toBe('2026-12-20');
+        expect(isoDateInZone(dec21Nz, 'UTC')).toBe('2026-12-20');
+        expect(isoDateInZone(dec21Nz, 'Pacific/Auckland')).toBe('2026-12-21');
+
+        const threeDates = Date.parse('2026-12-20T10:30:00Z');
+        expect(isoDateInZone(threeDates, 'Pacific/Pago_Pago')).toBe('2026-12-19');
+        expect(isoDateInZone(threeDates, 'UTC')).toBe('2026-12-20');
+        expect(isoDateInZone(threeDates, 'Pacific/Kiritimati')).toBe('2026-12-21');
+    });
+
+    it.each([
+        ['2027-01-02', 'UTC'],
+        ['2027-01-02', 'America/Los_Angeles'],
+        ['2027-01-02', 'Pacific/Auckland'],
+        ['2027-03-14', 'America/Los_Angeles'],
+        ['2027-03-16', 'America/Los_Angeles'],
+    ])('round-trips zonedInstant(%s, %s, 23:59:59) back to the same local date', (isoDate, zone) => {
+        const instant = zonedInstant(isoDate, zone, '23:59:59');
+        expect(isoDateInZone(instant, zone)).toBe(isoDate);
+    });
+
+    it('resolves a spring-forward gap time forward and a fall-back overlap to the earlier instant', () => {
+        expect(zonedInstant('2027-03-14', 'America/Los_Angeles', '02:30:00')).toBe(Date.parse('2027-03-14T10:30:00Z'));
+        expect(zonedInstant('2027-11-07', 'America/Los_Angeles', '01:30:00')).toBe(Date.parse('2027-11-07T08:30:00Z'));
+        expect(zonedInstant('2027-04-04', 'Pacific/Auckland', '02:30:00')).toBe(Date.parse('2027-04-03T13:30:00Z'));
+    });
+
+    it('validates IANA time zones with isValidTimeZone', () => {
+        expect(isValidTimeZone('UTC')).toBe(true);
+        expect(isValidTimeZone('America/Los_Angeles')).toBe(true);
+        expect(isValidTimeZone('Pacific/Auckland')).toBe(true);
+        expect(isValidTimeZone('Not/AZone')).toBe(false);
+        expect(isValidTimeZone('')).toBe(false);
+        expect(isValidTimeZone(' UTC ')).toBe(false);
+    });
+
+    it.each([
+        ['UTC', Date.parse('2026-12-19T23:50:00Z'), '2027-01-02'],
+        ['America/Los_Angeles', Date.parse('2026-12-20T07:50:00Z'), '2027-01-02'],
+        ['Pacific/Auckland', Date.parse('2026-12-19T10:50:00Z'), '2027-01-02'],
+        ['America/Los_Angeles', Date.parse('2027-03-02T07:50:00Z'), '2027-03-16'],
+    ])('trialEndsOnInZone matches elapsed now + 14d in %s', (zone, nowMs, expectedDate) => {
+        expect(trialEndsOnInZone(nowMs, zone)).toBe(expectedDate);
+        expect(trialEndsOnInZone(nowMs, zone)).toBe(isoDateInZone(nowMs + TRIAL_DAYS * DAY_MS, zone));
+    });
+
+    it('matches trialEndsOnFor in the runtime zone', () => {
+        const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        for (const nowMs of [
+            Date.parse('2026-12-20T07:50:00Z'),
+            Date.parse('2027-03-02T07:50:00Z'),
+            Date.parse('2027-11-01T07:50:00Z'),
+        ]) {
+            expect(trialEndsOnInZone(nowMs, runtimeZone)).toBe(trialEndsOnFor(new Date(nowMs)));
+        }
     });
 });

@@ -27,6 +27,7 @@ import {
 import {
     EDGE_FUNCTION_WALL_CLOCK_MS as WEBHOOK_WALL_CLOCK_MS,
     holdsRunningSubscription,
+    purchaseNoticeFrom,
 } from '../../supabase/functions/_shared/stripeEvents';
 import { readCappedJson } from '../../supabase/functions/_shared/readCappedJson';
 import { chunkedJson } from '../security/chunkedBody';
@@ -1745,6 +1746,274 @@ describe('14-day Teacher trial', () => {
             expect(h.calls.indexOf('trial-eligible')).toBeLessThan(h.calls.indexOf('create-session'));
         },
     );
+
+    it('pins trial_end on the consented local date when consent carries timeZone', async () => {
+        const nowMs = Date.parse('2026-12-20T07:50:00Z');
+        const zone = 'America/Los_Angeles';
+        const endsOn = '2027-01-02';
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => nowMs });
+
+        const response = await handleCheckout(
+            post({
+                priceId: 'price_teacher_annual',
+                consent: { ...trialConsentFor('teacherAnnual', 'US', endsOn), timeZone: zone },
+            }),
+            h.deps,
+        );
+
+        expect(response.status).toBe(200);
+        const expectedTrialEnd = Math.floor(billingTerms.zonedInstant(endsOn, zone, '23:59:59') / 1000);
+        expect(h.params[0]?.subscription_data).toEqual({
+            metadata: {
+                user_id: USER,
+                consent_id: 'consent-1',
+                first_charge_on: endsOn,
+                buyer_time_zone: zone,
+            },
+            trial_end: expectedTrialEnd,
+        });
+        expect('trial_period_days' in (h.params[0]?.subscription_data ?? {})).toBe(false);
+        expect(billingTerms.isoDateInZone(expectedTrialEnd * 1000, zone)).toBe(endsOn);
+        expect(expectedTrialEnd * 1000).toBeGreaterThanOrEqual(nowMs + billingTerms.TRIAL_DAYS * 86_400_000);
+        expect(h.attempts.priceId).toBe(`${PRICE}|usd|trial:${endsOn}@${zone}`);
+    });
+
+    it('refuses a zoned consent whose date no longer matches now + 14d as 409 consent_outdated and records nothing', async () => {
+        const cases: Array<{ label: string; nowMs: number; endsOn: string; timeZone: unknown }> = [
+            {
+                label: 'clock moved past LA local midnight',
+                nowMs: Date.parse('2026-12-20T08:10:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: 'America/Los_Angeles',
+            },
+            {
+                label: 'date matches LA but not UTC',
+                nowMs: Date.parse('2026-12-20T07:50:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: 'UTC',
+            },
+            {
+                label: 'invalid IANA zone',
+                nowMs: Date.parse('2026-12-20T07:50:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: 'Not/AZone',
+            },
+            {
+                label: 'empty zone string',
+                nowMs: Date.parse('2026-12-20T07:50:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: '',
+            },
+        ];
+
+        for (const testCase of cases) {
+            const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => testCase.nowMs });
+            const response = await handleCheckout(
+                post({
+                    priceId: 'price_teacher_annual',
+                    consent: {
+                        ...trialConsentFor('teacherAnnual', 'US', testCase.endsOn),
+                        timeZone: testCase.timeZone,
+                    },
+                }),
+                h.deps,
+            );
+            expect(response.status, testCase.label).toBe(409);
+            expect(await body(response), testCase.label).toMatchObject({ code: 'consent_outdated' });
+            expect(h.deps.recordConsent, testCase.label).not.toHaveBeenCalled();
+            expect(h.deps.createSession, testCase.label).not.toHaveBeenCalled();
+            expect(h.deps.beginAttempt, testCase.label).not.toHaveBeenCalled();
+            expect(h.consents, testCase.label).toEqual([]);
+        }
+    });
+
+    it('purchaseNoticeFrom exposes buyerTimeZone', async () => {
+        const nowMs = Date.parse('2026-12-20T07:50:00Z');
+        const zone = 'America/Los_Angeles';
+        const endsOn = '2027-01-02';
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => nowMs });
+
+        expect(
+            (
+                await handleCheckout(
+                    post({
+                        priceId: 'price_teacher_annual',
+                        consent: { ...trialConsentFor('teacherAnnual', 'US', endsOn), timeZone: zone },
+                    }),
+                    h.deps,
+                )
+            ).status,
+        ).toBe(200);
+
+        const subData = h.params[0]!.subscription_data;
+        const event = {
+            id: 'evt_trial_1',
+            type: 'checkout.session.completed',
+            created: Math.floor(nowMs / 1000),
+            data: { object: {} },
+        };
+        const session = { id: 'cs_1', metadata: subData.metadata, currency: 'usd', amount_total: 0 };
+        const notice = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_1',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                metadata: subData.metadata,
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+
+        expect(notice?.buyerTimeZone).toBe(zone);
+        expect(notice?.firstChargeOn).toBe(endsOn);
+
+        const withoutMeta = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_2',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+        expect(withoutMeta).not.toBeNull();
+        expect('buyerTimeZone' in withoutMeta!).toBe(false);
+
+        const invalidMeta = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_3',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                metadata: { ...subData.metadata, buyer_time_zone: 'Not/AZone' },
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+        expect(invalidMeta).not.toBeNull();
+        expect('buyerTimeZone' in invalidMeta!).toBe(false);
+
+        const grantNotice = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_4',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                metadata: { ...subData.metadata, first_charge: 'grant_end' },
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+        expect(grantNotice).not.toBeNull();
+        expect('buyerTimeZone' in grantNotice!).toBe(false);
+    });
+
+    it.each(['paid', 'grant'] as const)(
+        'session params are byte-identical with or without consent.timeZone for %s',
+        async (kind) => {
+            const grantEndsAtMs = NOW + 10 * 86_400_000;
+            const chargeOn = billingTerms.acceptedChargeDates(grantEndsAtMs)[0]!;
+            const baseConsent =
+                kind === 'paid'
+                    ? consentFor('teacherAnnual', 'US')
+                    : {
+                          accepted: true,
+                          country: 'US',
+                          firstChargeOn: chargeOn,
+                          text: billingTerms.grantConsentText(
+                              billingTerms.purchaseTermsFor('teacherAnnual', 'usd'),
+                              chargeOn,
+                          ),
+                      };
+
+            const withoutZone = harness({
+                customerId: 'cus_1',
+                grantEndsAtMs: kind === 'grant' ? grantEndsAtMs : null,
+            });
+            const withZone = harness({
+                customerId: 'cus_1',
+                grantEndsAtMs: kind === 'grant' ? grantEndsAtMs : null,
+            });
+
+            expect(
+                (
+                    await handleCheckout(
+                        post({ priceId: 'price_teacher_annual', consent: baseConsent }),
+                        withoutZone.deps,
+                    )
+                ).status,
+            ).toBe(200);
+            expect(
+                (
+                    await handleCheckout(
+                        post({
+                            priceId: 'price_teacher_annual',
+                            consent: { ...baseConsent, timeZone: 'America/Los_Angeles' },
+                        }),
+                        withZone.deps,
+                    )
+                ).status,
+            ).toBe(200);
+
+            expect(JSON.stringify(withZone.params[0])).toBe(JSON.stringify(withoutZone.params[0]));
+            const expectedSubscriptionData =
+                kind === 'paid'
+                    ? { metadata: { user_id: USER, consent_id: 'consent-1' } }
+                    : {
+                          metadata: {
+                              user_id: USER,
+                              consent_id: 'consent-1',
+                              first_charge: 'grant_end',
+                              first_charge_on: chargeOn,
+                          },
+                          trial_end: Math.floor(grantEndsAtMs / 1000),
+                      };
+            expect(withZone.params[0]?.subscription_data).toEqual(expectedSubscriptionData);
+        },
+    );
+
+    it.each([
+        ['UTC', 'UTC', Date.parse('2026-12-19T23:50:00Z'), '2027-01-02'],
+        ['America/Los_Angeles', 'America/Los_Angeles', Date.parse('2026-12-20T07:50:00Z'), '2027-01-02'],
+        ['Pacific/Auckland', 'Pacific/Auckland', Date.parse('2026-12-19T10:50:00Z'), '2027-01-02'],
+        [
+            'America/Los_Angeles across 2027-03-14 DST',
+            'America/Los_Angeles',
+            Date.parse('2027-03-02T07:50:00Z'),
+            '2027-03-16',
+        ],
+    ])('pins trial_end on the consented date in %s', async (_label, zone, nowMs, endsOn) => {
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => nowMs });
+
+        const response = await handleCheckout(
+            post({
+                priceId: 'price_teacher_annual',
+                consent: { ...trialConsentFor('teacherAnnual', 'US', endsOn), timeZone: zone },
+            }),
+            h.deps,
+        );
+
+        expect(response.status).toBe(200);
+        const subData = h.params[0]!.subscription_data;
+        expect(subData.trial_period_days).toBeUndefined();
+        expect(subData.trial_end).toBeTypeOf('number');
+        expect(billingTerms.isoDateInZone(subData.trial_end! * 1000, zone)).toBe(endsOn);
+        expect(subData.trial_end! * 1000).toBeGreaterThanOrEqual(nowMs + billingTerms.TRIAL_DAYS * 86_400_000);
+    });
 
     it.each(['personalMonthly', 'personalAnnual', 'academyMonthly', 'academyAnnual', 'foundingAnnual'] as const)(
         'sends neither param for non-trial slot %s, and refuses trial requests for it',

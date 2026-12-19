@@ -308,6 +308,7 @@ export interface PurchaseNotice {
     purchasedAt: string;
     trialEnd: string | null;
     firstChargeOn: string | null;
+    buyerTimeZone?: string;
 }
 
 /** A subscription that has just been set to end instead of renewing. */
@@ -713,6 +714,18 @@ export const cancellationNoticeFrom = (
 
 export const isGrantFirstCharge = (sub: StripeSubscriptionLike): boolean => sub.metadata?.first_charge === 'grant_end';
 
+const isValidTimeZone = (zone: string): boolean => {
+    if (!zone || zone !== zone.trim()) {
+        return false;
+    }
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: zone });
+        return true;
+    } catch {
+        return false;
+    }
+};
+
 export const purchaseNoticeFrom = (
     event: StripeEventLike,
     session: StripeCheckoutSessionLike,
@@ -727,6 +740,8 @@ export const purchaseNoticeFrom = (
     const grant = isGrantFirstCharge(sub);
     const trialEnd = grant ? null : (trialPeriodOf(sub)?.endIso ?? null);
     const firstChargeOn = grant || trialEnd ? (sub.metadata?.first_charge_on ?? '') : '';
+    const rawBuyerTimeZone = !grant && trialEnd ? (sub.metadata?.buyer_time_zone ?? '') : '';
+    const buyerTimeZone = isValidTimeZone(rawBuyerTimeZone) ? rawBuyerTimeZone : null;
     return {
         userId,
         sessionId: session.id,
@@ -746,6 +761,7 @@ export const purchaseNoticeFrom = (
             new Date().toISOString(),
         trialEnd,
         firstChargeOn: /^\d{4}-\d{2}-\d{2}$/.test(firstChargeOn) ? firstChargeOn : null,
+        ...(buyerTimeZone ? { buyerTimeZone } : {}),
     };
 };
 

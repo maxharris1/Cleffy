@@ -427,6 +427,7 @@ describe('PricingDialog', () => {
                 text: trialConsentText(purchaseTermsFor(slot, 'usd'), TRIAL_ENDS_ON),
                 trial: true,
                 trialEndsOn: TRIAL_ENDS_ON,
+                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             });
         });
 
