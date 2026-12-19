@@ -1,3 +1,4 @@
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 
@@ -18,6 +19,7 @@ import { clearCachedEntitlements } from '@/features/billing/entitlementsService'
 import {
     acceptGift,
     GIFT_CREATE_ERROR,
+    GIFT_CREATE_UNCERTAIN,
     previewGift,
     type GiftAcceptResult,
     type GiftDeadState,
@@ -30,7 +32,7 @@ import { SignInArt } from '@/features/marketing/SignInArt';
 import { tokenFromHash } from '@/features/share/shareLinkText';
 import { SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
-import { formNoteLinkClassName } from '@/ui/classNames';
+import { buttonClassName, formNoteLinkClassName } from '@/ui/classNames';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
 import { SwapLabel } from '@/ui/SwapLabel';
@@ -40,16 +42,12 @@ import { toast } from '@/ui/toast';
 import { formatGrantExpiryDate, formatGrantLength } from '../../../supabase/functions/_shared/billingOutbox';
 import { maskEmail } from '../../../supabase/functions/_shared/cancelFlow';
 
-type ValidPreview = Extract<GiftPreview, { kind: 'valid' }>;
+type GiftSetupPreview = (Extract<GiftPreview, { kind: 'valid' }> | { kind: 'used' }) & { token: string };
 type AcceptedGift = Extract<GiftAcceptResult, { kind: 'ok' }>;
 
-type View =
-    | { kind: 'loading' }
-    | { kind: 'failed' }
-    | { kind: 'dead'; state: GiftDeadState }
-    | (ValidPreview & { token: string });
+type View = { kind: 'loading' } | { kind: 'failed' } | { kind: 'dead'; state: GiftDeadState } | GiftSetupPreview;
 
-type ValidStep =
+type GiftStep =
     | { kind: 'form' }
     | { kind: 'start'; busy: boolean; error?: string }
     | { kind: 'wrong' }
@@ -73,16 +71,21 @@ const MS_PER_DAY = 86_400_000;
 const ACCOUNT_EXISTS = 'You already have an account. Sign in and the gift is added.';
 
 class CreateRefused extends Error {}
+class CreateUncertain extends Error {}
 
-const describeCreateError = (err: unknown): string =>
-    err instanceof CreateRefused ? err.message : mapAuthError(err, GIFT_CREATE_ERROR);
+const describeCreateError = (err: unknown): string => {
+    if (err instanceof CreateUncertain) {
+        return GIFT_CREATE_UNCERTAIN;
+    }
+    return err instanceof CreateRefused ? err.message : mapAuthError(err, GIFT_CREATE_ERROR);
+};
 
 const viewOf = (preview: GiftPreview, token: string): View => {
     switch (preview.kind) {
         case 'valid':
             return { ...preview, token };
         case 'dead':
-            return preview;
+            return preview.state === 'used' ? { kind: 'used', token } : preview;
         case 'failed':
         case 'rate_limited':
             return { kind: 'failed' };
@@ -96,11 +99,11 @@ const emailsDiffer = (boundEmail: string | null, sessionEmail: string | undefine
     return boundEmail.trim().toLowerCase() !== (sessionEmail ?? '').trim().toLowerCase();
 };
 
-const initialValidStep = (
+const initialGiftStep = (
     registered: boolean,
     boundEmail: string | null,
     sessionEmail: string | undefined,
-): ValidStep => {
+): GiftStep => {
     if (!registered) {
         return { kind: 'form' };
     }
@@ -140,12 +143,8 @@ const GiftView = ({ token }: { token: string | null }) => {
         };
     }, [token]);
 
-    if (view.kind === 'loading' || (view.kind === 'valid' && sessionLoading)) {
-        return (
-            <SplitBrandShell art={<SignInArt />} title="Invite">
-                <LoadingText className="text-center">Opening your invite…</LoadingText>
-            </SplitBrandShell>
-        );
+    if (view.kind === 'loading' || ((view.kind === 'valid' || view.kind === 'used') && sessionLoading)) {
+        return <OpeningGift />;
     }
 
     switch (view.kind) {
@@ -156,12 +155,13 @@ const GiftView = ({ token }: { token: string | null }) => {
                 </SplitBrandShell>
             );
         case 'dead':
-            return <DeadGift state={view.state} />;
+            return <DeadGift state={view.state} token={token} />;
+        case 'used':
         case 'valid': {
             const registered = isRegisteredSession(session);
             const sessionKey = pinnedKey ?? (registered ? `${session.user.id}:${session.user.email ?? ''}` : 'guest');
             return (
-                <ValidGift
+                <GiftSetup
                     key={sessionKey}
                     preview={view}
                     registered={registered}
@@ -174,6 +174,12 @@ const GiftView = ({ token }: { token: string | null }) => {
         }
     }
 };
+
+const OpeningGift = () => (
+    <SplitBrandShell art={<SignInArt />} title="Invite">
+        <LoadingText className="text-center">Opening your invite…</LoadingText>
+    </SplitBrandShell>
+);
 
 const GiftHeaderCard = ({ tier, days }: { tier: GiftTier; days: number }) => (
     <div className="flex flex-col gap-2 rounded-[20px] bg-ink px-5 pt-5 pb-[22px] text-paper">
@@ -194,7 +200,7 @@ const GiftFootnote = ({ days, openedAt }: { days: number; openedAt: number }) =>
     </p>
 );
 
-const ValidGift = ({
+const GiftSetup = ({
     preview,
     registered,
     userId,
@@ -202,7 +208,7 @@ const ValidGift = ({
     onDead,
     onCreating,
 }: {
-    preview: ValidPreview & { token: string };
+    preview: GiftSetupPreview;
     registered: boolean;
     userId: string | null;
     userEmail: string | undefined;
@@ -211,8 +217,10 @@ const ValidGift = ({
 }) => {
     const navigate = useNavigate();
     const [openedAt] = useState(() => Date.now());
-    const [step, setStep] = useState<ValidStep>(() => {
-        const initial = initialValidStep(registered, preview.email, userEmail);
+    const boundEmail = preview.kind === 'valid' ? preview.email : null;
+    const [uncertain, setUncertain] = useState(false);
+    const [step, setStep] = useState<GiftStep>(() => {
+        const initial = initialGiftStep(registered, boundEmail, userEmail);
         // Back from sign-in with this invite pending: accept it without another click.
         return initial.kind === 'start' && pendingGiftToken() === preview.token
             ? { kind: 'start', busy: true }
@@ -246,8 +254,10 @@ const ValidGift = ({
         navigate('/library', { replace: true });
     };
 
-    const createRefusal = (result: Exclude<GiftAcceptResult, AcceptedGift>): CreateRefused => {
+    const createRefusal = (result: Exclude<GiftAcceptResult, AcceptedGift>) => {
         switch (result.kind) {
+            case 'unknown':
+                return new CreateUncertain();
             case 'dead':
                 onDead(result.state);
                 return new CreateRefused(GIFT_CREATE_ERROR);
@@ -261,10 +271,11 @@ const ValidGift = ({
     };
 
     const handleCreate = async ({ email: typedEmail, password, captchaToken = null }: AuthCredentials) => {
-        const email = preview.email ?? typedEmail;
+        setUncertain(false);
+        const email = boundEmail ?? typedEmail;
         onCreating(true);
         try {
-            if (preview.email) {
+            if (boundEmail) {
                 const created = await acceptGift(preview.token, { password, ageGate: attest16Gate(), captchaToken });
                 if (created.kind === 'ok') {
                     try {
@@ -295,7 +306,9 @@ const ValidGift = ({
             await finishAccepted(accepted, signUp.userId);
         } catch (err) {
             onCreating(false);
-            throw err;
+            const error = isAuthRetryableFetchError(err) ? new CreateUncertain() : err;
+            setUncertain(error instanceof CreateUncertain);
+            throw error;
         }
     };
 
@@ -312,6 +325,10 @@ const ValidGift = ({
         const result = await acceptGift(preview.token);
         acceptingRef.current = false;
         if (!mountedRef.current) {
+            return;
+        }
+        if (preview.kind === 'used' && result.kind !== 'ok') {
+            onDead('used');
             return;
         }
         switch (result.kind) {
@@ -331,7 +348,7 @@ const ValidGift = ({
             case 'signup_required':
                 setStep({ kind: 'form' });
                 return;
-            case 'failed':
+            case 'unknown':
             case 'rate_limited':
             case 'refused':
                 setStep({ kind: 'start', busy: false, error: GIFT_ERROR });
@@ -373,17 +390,6 @@ const ValidGift = ({
 
     const guardedSignOut = useGuardedSignOut(handleSignOut);
 
-    if (step.kind === 'check_email') {
-        return (
-            <SplitBrandShell art={<SignInArt />} titleKind="sentence" title="Check your email">
-                <p className="text-[15px] leading-normal text-ink-soft">We sent a confirmation link to {step.email}.</p>
-                <p className="mt-3 text-[15px] leading-normal text-ink-soft">
-                    After confirming, open this invite again and your free {TIER_NAME[preview.tier]} starts.
-                </p>
-            </SplitBrandShell>
-        );
-    }
-
     if (step.kind === 'waiting') {
         return (
             <SplitBrandShell
@@ -392,6 +398,21 @@ const ValidGift = ({
                 title={`You already have ${TIER_NAME[step.tier]}.`}
                 subtitle={`Your gift is saved and starts on ${formatGrantExpiryDate(step.startsAt)}, when your current plan ends.`}
             />
+        );
+    }
+
+    if (preview.kind === 'used') {
+        return step.kind === 'start' && step.busy ? <OpeningGift /> : <DeadGift state="used" token={preview.token} />;
+    }
+
+    if (step.kind === 'check_email') {
+        return (
+            <SplitBrandShell art={<SignInArt />} titleKind="sentence" title="Check your email">
+                <p className="text-[15px] leading-normal text-ink-soft">We sent a confirmation link to {step.email}.</p>
+                <p className="mt-3 text-[15px] leading-normal text-ink-soft">
+                    After confirming, open this invite again and your free {TIER_NAME[preview.tier]} starts.
+                </p>
+            </SplitBrandShell>
         );
     }
 
@@ -439,7 +460,6 @@ const ValidGift = ({
         busyLabel: 'Creating…',
         captchaAction: 'signup',
         describeError: describeCreateError,
-        footer: <AgreementNote variant="attest16" tone="form-note" className="mt-4" />,
         onSubmit: handleCreate,
     };
 
@@ -448,17 +468,19 @@ const ValidGift = ({
             art={<SignInArt />}
             aboveTitle={headerCard}
             footer={
-                <p className="mx-auto w-full max-w-[400px] text-[13px] text-ink-muted lg:mx-0">
-                    Already have an account?{' '}
-                    <Link
-                        to={loginPathWithNext('/gift')}
-                        className={formNoteLinkClassName}
-                        onClick={() => rememberPendingGift(preview.token)}
-                    >
-                        Sign in
-                    </Link>{' '}
-                    and the gift is added.
-                </p>
+                uncertain ? null : (
+                    <p className="mx-auto w-full max-w-[400px] text-[13px] text-ink-muted lg:mx-0">
+                        Already have an account?{' '}
+                        <Link
+                            to={loginPathWithNext('/gift')}
+                            className={formNoteLinkClassName}
+                            onClick={() => rememberPendingGift(preview.token)}
+                        >
+                            Sign in
+                        </Link>{' '}
+                        and the gift is added.
+                    </p>
+                )
             }
         >
             <GoogleSignInButton next="/gift" divider="below" onStart={() => rememberPendingGift(preview.token)} />
@@ -496,17 +518,41 @@ const ValidGift = ({
                     {...createFormProps}
                 />
             )}
-            <GiftFootnote days={preview.days} openedAt={openedAt} />
+            {uncertain ? (
+                <>
+                    <Link
+                        className={buttonClassName('secondary', 'lg', 'mt-3 w-full')}
+                        to={loginPathWithNext('/gift')}
+                        onClick={() => rememberPendingGift(preview.token)}
+                    >
+                        Sign in to check
+                    </Link>
+                    <p className="mt-2 text-sm text-ink-soft">
+                        Use this email and the password you just chose to check your gift. If they don’t match, reopen
+                        this invite and try creating your account again.
+                    </p>
+                </>
+            ) : null}
+            <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
+            {uncertain ? null : <GiftFootnote days={preview.days} openedAt={openedAt} />}
         </SplitBrandShell>
     );
 };
 
-const DeadGift = ({ state }: { state: GiftDeadState }) => {
+const DeadGift = ({ state, token }: { state: GiftDeadState; token: string | null }) => {
     const navigate = useNavigate();
     const { title, line } = DEAD_COPY[state];
+    const handleSignIn = () => {
+        if (state === 'used' && token) {
+            rememberPendingGift(token);
+            navigate(loginPathWithNext('/gift'));
+            return;
+        }
+        navigate('/login');
+    };
     return (
         <SplitBrandShell art={<SignInArt />} titleKind="sentence" title={title} subtitle={line}>
-            <Button size="lg" className="w-full" onClick={() => navigate('/login')}>
+            <Button size="lg" className="w-full" onClick={handleSignIn}>
                 Sign in
             </Button>
             <p className="mt-4 text-sm leading-normal text-stone-600">
