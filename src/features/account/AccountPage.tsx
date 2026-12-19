@@ -195,7 +195,8 @@ const GrantPlanCard = ({ plan, endsAt, onKeep }: { plan: string; endsAt: string;
 export const AccountPage = () => {
     const { userId } = useOutletContext<LibraryOutletContext>();
     const { session } = useSession();
-    const { entitlements, loading, eligibilityPending, refresh } = useEntitlements(userId);
+    const entitlementsState = useEntitlements(userId);
+    const { entitlements, loading, refresh } = entitlementsState;
     const [usage, setUsage] = useState<Partial<Record<UsageMetric, number>>>({});
     const [pricingOpen, setPricingOpen] = useState(false);
     const [portalBusy, setPortalBusy] = useState(false);
@@ -773,9 +774,12 @@ export const AccountPage = () => {
 
                 {pricingOpen ? (
                     <PricingDialog
+                        key={userId}
                         currentTier={tier}
                         subscription={subscription}
-                        trialEligible={trialEligibilityOf({ entitlements, loading, eligibilityPending })}
+                        trialEligible={trialEligibilityOf(entitlementsState)}
+                        eligibilityFailed={entitlementsState.eligibilityFailed}
+                        onRetryEligibility={refresh}
                         grantEndsAt={period?.kind === 'grant' ? period.endsAt : null}
                         onClose={() => setPricingOpen(false)}
                     />
