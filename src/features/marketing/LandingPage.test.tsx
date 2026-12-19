@@ -205,6 +205,13 @@ describe('LandingPage (cloud)', () => {
         expect(within(plans!).queryByText(/AI page reads/)).not.toBeInTheDocument();
     });
 
+    it('states the refund window from the first charge', () => {
+        renderLanding();
+        const plans = document.getElementById('plans')!;
+        expect(plans).toHaveTextContent(/full refund if you ask within 14 days of your first charge\./);
+        expect(plans).not.toHaveTextContent(/first purchase/);
+    });
+
     it('shows no showcase or offer for features this release does not ship', () => {
         renderLanding();
         // Play-along and fingering are switched off: nothing on the page may sell them.
