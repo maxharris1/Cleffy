@@ -14,7 +14,7 @@ const localDate = (iso: string): Date => {
     return new Date(year!, month! - 1, day);
 };
 
-/** `Tue Dec 15`, with no comma after the weekday as on the mockups; `Today, ` in front on the day itself. */
+/** `Tue Dec 15`: formatToParts, since toLocaleDateString puts a comma after the weekday. `Today, ` in front on the day itself. */
 const dayLabel = (notedOn: string, today: string): string => {
     const parts = Object.fromEntries(
         dayFormat.formatToParts(localDate(notedOn)).map((part) => [part.type, part.value]),

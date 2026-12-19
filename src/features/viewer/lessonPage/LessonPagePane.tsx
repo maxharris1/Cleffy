@@ -99,7 +99,6 @@ const OpenPage = ({
     );
 };
 
-/** A lesson page beside the score: its header and chips, the page to write on, who is watching and Add page. */
 export const LessonPagePane = ({ documentId, lessonPageId, ...rest }: LessonPagePaneProps) => {
     const state = useLessonPage(documentId, lessonPageId);
     return (

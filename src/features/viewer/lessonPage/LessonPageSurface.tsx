@@ -22,7 +22,7 @@ import { SkeletonBlock } from '@/ui/Skeleton';
 
 export interface LessonPageSurfaceProps {
     page: LessonPageRow;
-    /** The page's own store (useLessonPageStore), so the caller can show its save errors. */
+    /** The page's own store, owned by the caller so it can show the store's save errors. */
     store: AnnotationStore;
     handle: ViewerSyncHandle | null;
 }
