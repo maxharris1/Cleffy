@@ -61,7 +61,12 @@ const addedByNames = (ownerId: string, createdAt: string): Promise<Map<string, s
     }
     const read: AddedByRead = {
         startedAt: Math.max(Date.now(), Number.isNaN(created) ? 0 : created),
-        names: readAddedBy(ownerId).catch(() => new Map()),
+        names: readAddedBy(ownerId).catch(() => {
+            if (addedByReads.get(ownerId) === read) {
+                addedByReads.delete(ownerId);
+            }
+            return new Map();
+        }),
     };
     addedByReads.set(ownerId, read);
     return read.names;

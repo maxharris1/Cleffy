@@ -129,4 +129,19 @@ describe('ScoreCard From {first name} badge', () => {
         expect(screen.queryByText(/^From /)).toBeNull();
         expect(listRoster).not.toHaveBeenCalled();
     });
+
+    it('a remount after a failed read reads again and shows the badge', async () => {
+        from.mockImplementation(() => chain(Promise.reject(new Error('offline'))));
+        renderCard(docRow('orig-1'));
+        await settle();
+        expect(screen.queryByText(/^From /)).toBeNull();
+        cleanup();
+
+        from.mockImplementation(() =>
+            chain(Promise.resolve({ data: [{ id: 'orig-1', added_by_student: 's1-user' }], error: null })),
+        );
+        renderCard(docRow('orig-1'));
+        await waitFor(() => screen.getByText('From Ana'));
+        expect(from).toHaveBeenCalledTimes(2);
+    });
 });
