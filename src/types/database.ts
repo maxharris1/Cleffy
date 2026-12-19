@@ -1190,6 +1190,10 @@ export type Database = {
                 Args: { p_original: string };
                 Returns: undefined;
             };
+            student_added_scores: {
+                Args: Record<string, never>;
+                Returns: Array<{ copy_id: string; added_at: string }>;
+            };
             // Flips access on an existing assignment and its membership role,
             // leaving note and due date alone.
             set_assignment_access: {
