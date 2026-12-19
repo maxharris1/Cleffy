@@ -68,6 +68,7 @@ describe('Auth pages', () => {
             </MemoryRouter>,
         );
         expect(screen.getByRole('heading', { name: 'Log in' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Email')).not.toHaveAttribute('placeholder');
         expect(screen.getByRole('button', { name: 'Log in' })).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Forgot password?' })).toHaveAttribute('href', '/forgot-password');
         expect(screen.getByRole('link', { name: 'Create one' })).toHaveAttribute('href', '/register');
@@ -186,7 +187,7 @@ describe('Auth pages', () => {
         for (const label of ['Where do you live?', 'Birth month', 'Birth year']) {
             expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
         }
-        expect(screen.getByLabelText('Email')).toBeInTheDocument();
+        expect(screen.getByLabelText('Email')).not.toHaveAttribute('placeholder');
         expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Create account' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Email me a code' })).toBeInTheDocument();
