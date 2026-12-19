@@ -1,3 +1,7 @@
+import { useEffect, useState } from 'react';
+
+import { firstNameOf } from '@/features/roster/copyIndex';
+import { listRoster } from '@/features/roster/rosterService';
 import { getSupabase } from '@/lib/supabase';
 
 /** Mirrors documents_enforce_student_add_cap's limit. */
@@ -15,4 +19,70 @@ export const fetchAddedOriginals = async (studentUserId: string): Promise<Map<st
         throw new Error(`Could not load the scores this student added: ${error.message}`);
     }
     return new Map((data ?? []).map((row) => [row.id, row.created_at]));
+};
+
+interface AddedByRead {
+    startedAt: number;
+    names: Promise<Map<string, string>>;
+}
+
+const addedByReads = new Map<string, AddedByRead>();
+
+const readAddedBy = async (ownerId: string): Promise<Map<string, string>> => {
+    const { data, error } = await getSupabase()
+        .from('documents')
+        .select('id, added_by_student')
+        .eq('owner_id', ownerId)
+        .not('added_by_student', 'is', null)
+        .is('copy_kind', null);
+    if (error) {
+        throw error;
+    }
+    const rows = data ?? [];
+    if (rows.length === 0) {
+        return new Map();
+    }
+    const firstNames = new Map(
+        (await listRoster()).map((student) => [student.student_user_id, firstNameOf(student.display_name)]),
+    );
+    return new Map(
+        rows.flatMap((row) => {
+            const name = row.added_by_student ? firstNames.get(row.added_by_student) : undefined;
+            return name ? [[row.id, name] as const] : [];
+        }),
+    );
+};
+
+const addedByNames = (ownerId: string, createdAt: string): Promise<Map<string, string>> => {
+    const cached = addedByReads.get(ownerId);
+    const created = Date.parse(createdAt);
+    if (cached && !(created > cached.startedAt)) {
+        return cached.names;
+    }
+    const read: AddedByRead = {
+        startedAt: Math.max(Date.now(), Number.isNaN(created) ? 0 : created),
+        names: readAddedBy(ownerId).catch(() => new Map()),
+    };
+    addedByReads.set(ownerId, read);
+    return read.names;
+};
+
+/** The first name of the student who added this original; null for anything else, or when the read fails. */
+export const useAddedByFirstName = (ownerId: string | null, docId: string, createdAt: string): string | null => {
+    const [found, setFound] = useState<{ docId: string; name: string | null } | null>(null);
+    useEffect(() => {
+        if (!ownerId) {
+            return;
+        }
+        let live = true;
+        void addedByNames(ownerId, createdAt).then((names) => {
+            if (live) {
+                setFound({ docId, name: names.get(docId) ?? null });
+            }
+        });
+        return () => {
+            live = false;
+        };
+    }, [ownerId, docId, createdAt]);
+    return ownerId && found?.docId === docId ? found.name : null;
 };
