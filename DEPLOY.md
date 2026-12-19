@@ -504,7 +504,8 @@ applying an update.
 ## Refunds — a manual step
 
 The Refund Policy (`/refunds`, `src/features/legal/refundPolicy.ts`) promises a
-full refund on request within 14 days of the first purchase of a paid plan.
+full refund on request within 14 days of the first charge for a paid plan (a
+trial's $0 invoice does not count).
 After the refund, the subscription is cancelled and the account returns to free.
 Requests arrive at support@. The `/cancel` page's "request my 14-day refund"
 emails support@ with Reply-To set to the buyer.
@@ -538,8 +539,11 @@ once.
 Every refund is one Stripe action, a check and a log line:
 
 1. **Check eligibility.** It must be the customer's first paid subscription,
-   and the request must come within 14 days of it. Check the subscription's
-   `created` date in Stripe, or `checkout_consents.created_at` for the user.
+   and the request must come within 14 days of its first charge: the date of
+   the customer's earliest paid, non-zero invoice (Stripe → the customer →
+   Invoices, `Paid`), the rule `firstChargeAtOf` applies for `/cancel`. Do not
+   use the subscription's `created` date or `checkout_consents.created_at`:
+   for a Teacher trial those mark the trial start, not the first charge.
    Counsel still has to settle a re-subscription, a plan change within the 14
    days, and Academy (placeholder in the policy).
 2. **Refund the full amount**, tax included. Stripe → Payments → the charge →

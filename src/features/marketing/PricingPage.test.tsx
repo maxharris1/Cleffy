@@ -75,6 +75,13 @@ const renderPricing = () =>
 const card = (tier: (typeof PLAN_TIERS)[number]) => document.querySelector<HTMLElement>(`[data-tier="${tier}"]`)!;
 
 describe('PricingPage plans', () => {
+    it('states the refund window from the first charge', () => {
+        renderPricing();
+        const band = document.getElementById('plans')!;
+        expect(band).toHaveTextContent(/full refund if you ask within 14 days of your first charge\./);
+        expect(band).not.toHaveTextContent(/first purchase/);
+    });
+
     it.each([
         [null, 'usd'],
         ['GB', 'gbp'],

@@ -6,7 +6,12 @@ import { useInViewOnce } from '@/features/marketing/useInViewOnce';
 import { features } from '@/lib/features';
 import type { BillingTier } from '@/types/database';
 
-import { currencyForCountry, formatMoney, type Currency } from '../../../supabase/functions/_shared/billingTerms';
+import {
+    currencyForCountry,
+    formatMoney,
+    REFUND_WINDOW_DAYS,
+    type Currency,
+} from '../../../supabase/functions/_shared/billingTerms';
 
 /**
  * The plans, as the pricing dialog and checkout see them: names and taglines
@@ -111,8 +116,8 @@ export const PlansBand = ({
                 })}
             </ul>
             <p className="ink-rise mt-[18px] text-sm leading-normal text-stone-600 sm:mt-6 sm:text-[15px] sm:leading-[1.55]">
-                Pay annually and get two months free. Changed your mind? You get a full refund if you ask within 14 days
-                of your first purchase.
+                Pay annually and get two months free. Changed your mind? You get a full refund if you ask within{' '}
+                {REFUND_WINDOW_DAYS} days of your first charge.
             </p>
         </section>
     );
