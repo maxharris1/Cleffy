@@ -45,6 +45,42 @@ begin
     perform set_config('role', 'anon', true);
 end $f$;
 
+create function pg_temp.write_terms(
+    p_sub text,
+    p_user uuid,
+    p_amount_minor integer,
+    p_currency text,
+    p_renewal_interval text,
+    p_tax_inclusive boolean
+) returns text language plpgsql as $f$
+declare
+    v_holder uuid;
+    v_answer text;
+begin
+    v_holder := public.claim_subscription_write(p_sub, interval '5 minutes');
+    v_answer := public.write_subscription_under_lock(
+        v_holder, p_sub, p_user, 'test', 'teacher', 'active', 'price_te_terms',
+        now() + interval '30 days', false, now(), 'charge_automatically', null::timestamptz,
+        p_amount_minor, p_currency, p_renewal_interval, p_tax_inclusive
+    );
+    perform public.release_subscription_write(p_sub, v_holder);
+    return v_answer;
+end $f$;
+
+create function pg_temp.write_without_terms(p_sub text, p_user uuid) returns text language plpgsql as $f$
+declare
+    v_holder uuid;
+    v_answer text;
+begin
+    v_holder := public.claim_subscription_write(p_sub, interval '5 minutes');
+    v_answer := public.write_subscription_under_lock(
+        v_holder, p_sub, p_user, 'test', 'teacher', 'active', 'price_te_terms',
+        now() + interval '30 days', false, now() + interval '1 second', 'charge_automatically', null::timestamptz
+    );
+    perform public.release_subscription_write(p_sub, v_holder);
+    return v_answer;
+end $f$;
+
 grant execute on all functions in schema pg_temp to anon, authenticated, service_role;
 
 delete from public.deployment_config;
@@ -59,7 +95,9 @@ insert into auth.users (id, aud, role, email) values
     (pg_temp.u(8), 'authenticated', 'authenticated', 'te-ledger-live@trial-entitlements.test'),
     (pg_temp.u(9), 'authenticated', 'authenticated', 'te-grant-charge@trial-entitlements.test'),
     (pg_temp.u(10), 'authenticated', 'authenticated', 'te-terms-pre@trial-entitlements.test'),
-    (pg_temp.u(11), 'authenticated', 'authenticated', 'te-terms-direct@trial-entitlements.test');
+    (pg_temp.u(11), 'authenticated', 'authenticated', 'te-terms-direct@trial-entitlements.test'),
+    (pg_temp.u(12), 'authenticated', 'authenticated', 'te-terms-usd@trial-entitlements.test'),
+    (pg_temp.u(13), 'authenticated', 'authenticated', 'te-terms-gbp@trial-entitlements.test');
 
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
     (pg_temp.u(5), 'authenticated', 'authenticated', 'te-student@trial-entitlements.test', '{"user_type":"student"}'::jsonb);
@@ -393,6 +431,41 @@ select pg_temp.as_user(11);
 select pg_temp.chk('13e the owner can read complete subscription terms', $q$
     select amount_minor = 1200 and currency = 'usd' and renewal_interval = 'month' and tax_inclusive is false
     from public.subscriptions where stripe_subscription_id = 'sub_te_terms'
+$q$);
+
+reset role;
+select pg_temp.as_service();
+select set_config('te.write_30a', coalesce(pg_temp.write_terms('sub_te_terms_usd', pg_temp.u(12), 999, 'usd', 'month', false), ''), true);
+select pg_temp.chk('30a write_subscription_under_lock stores usd monthly terms', $q$
+    select current_setting('te.write_30a') = 'written'
+       and amount_minor = 999
+       and currency = 'usd'
+       and renewal_interval = 'month'
+       and tax_inclusive is false
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms_usd'
+$q$);
+
+select set_config('te.write_30b', coalesce(pg_temp.write_terms('sub_te_terms_gbp', pg_temp.u(13), 9900, 'gbp', 'year', true), ''), true);
+select pg_temp.chk('30b write_subscription_under_lock stores gbp annual terms', $q$
+    select current_setting('te.write_30b') = 'written'
+       and amount_minor = 9900
+       and currency = 'gbp'
+       and renewal_interval = 'year'
+       and tax_inclusive is true
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms_gbp'
+$q$);
+
+select set_config('te.write_30c', coalesce(pg_temp.write_without_terms('sub_te_terms_usd', pg_temp.u(12)), ''), true);
+select pg_temp.chk('30c 12-arg write_subscription_under_lock clears prior terms without coalesce', $q$
+    select current_setting('te.write_30c') = 'written'
+       and amount_minor is null
+       and currency is null
+       and renewal_interval is null
+       and tax_inclusive is null
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms_usd'
 $q$);
 
 reset role;

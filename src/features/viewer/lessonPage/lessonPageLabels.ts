@@ -1,0 +1,71 @@
+import type { NoteRecipient } from '@/features/notes/notesService';
+import type { PresencePeer } from '@/sync/wire';
+import type { LessonPageRow } from '@/types/database';
+
+export interface PageChip {
+    text: string;
+    tone: 'neutral' | 'ok';
+}
+
+const dayFormat = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+const localDate = (iso: string): Date => {
+    const [year, month, day] = iso.split('-').map(Number);
+    return new Date(year!, month! - 1, day);
+};
+
+/** `Tue Dec 15`: formatToParts, since toLocaleDateString puts a comma after the weekday. `Today, ` in front on the day itself. */
+const dayLabel = (notedOn: string, today: string): string => {
+    const parts = Object.fromEntries(
+        dayFormat.formatToParts(localDate(notedOn)).map((part) => [part.type, part.value]),
+    );
+    const day = `${parts.weekday} ${parts.month} ${parts.day}`;
+    if (notedOn === today) {
+        return `Today, ${day}`;
+    }
+    const year = notedOn.slice(0, 4);
+    return year === today.slice(0, 4) ? day : `${day}, ${year}`;
+};
+
+export const pageHeader = (page: LessonPageRow, dayPages: LessonPageRow[], today: string): string => {
+    const ordered = [...dayPages].sort((a, b) => a.position - b.position);
+    const index = ordered.findIndex((row) => row.id === page.id) + 1;
+    return `${page.title ?? 'Lesson page'} · ${dayLabel(page.noted_on, today)} · page ${index} of ${ordered.length}`;
+};
+
+/** Who the page is for, or null on a solo copy (nobody to share with). */
+export const audienceName = (page: LessonPageRow, recipients: NoteRecipient[]): string | null => {
+    const student = recipients.find((recipient) => recipient.studentUserId === page.student_user_id);
+    if (student) {
+        return student.displayName;
+    }
+    if (recipients.length === 0) {
+        return null;
+    }
+    if (page.student_user_id !== null) {
+        return 'the student';
+    }
+    return recipients.length === 1 ? recipients[0]!.displayName : 'your students';
+};
+
+const capitalize = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+export const pageChips = (page: LessonPageRow, recipients: NoteRecipient[]): PageChip[] => {
+    const name = audienceName(page, recipients);
+    if (name === null) {
+        return [];
+    }
+    return [
+        { text: page.student_can_draw ? `${capitalize(name)} can draw` : 'Only you draw', tone: 'neutral' },
+        page.shared ? { text: `Visible to ${name}`, tone: 'ok' } : { text: 'Private', tone: 'neutral' },
+    ];
+};
+
+export const watchingLine = (recipients: NoteRecipient[], peers: PresencePeer[]): string | null => {
+    const here = new Set(peers.map((peer) => peer.userId));
+    const watching = recipients.filter((recipient) => here.has(recipient.studentUserId));
+    if (watching.length === 0) {
+        return null;
+    }
+    return watching.length === 1 ? `${watching[0]!.displayName} is watching` : 'Your students are watching';
+};

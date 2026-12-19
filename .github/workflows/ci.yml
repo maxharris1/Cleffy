@@ -395,6 +395,34 @@ jobs:
                   CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
                   CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
                       npx vitest run tests/qa/qaSeedStatesLocal.test.ts
+            - uses: denoland/setup-deno@v2
+              with:
+                  deno-version: v2.1.4
+            # The real access-grant-accept handler behind the QA lane's Deno
+            # functions server, allowed only loopback network: a checkout,
+            # mail or other hosted call from the function fails here.
+            - name: Gift acceptance journey (giftAcceptanceJourney.test.ts through local auth, the function and Postgres)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+                  lane="$RUNNER_TEMP/gift-lane"
+                  mkdir -p "$lane"
+                  deno cache --config supabase/functions/deno.json supabase/functions/access-grant-accept/index.ts
+                  SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                      deno run --allow-net=127.0.0.1,localhost --allow-env --allow-read --allow-write="$lane" \
+                      --config supabase/functions/deno.json scripts/qa/functions-server.ts \
+                      "$GITHUB_WORKSPACE/supabase/functions" "$API_URL" "$lane/functions.url" >"$lane/functions.log" 2>&1 &
+                  for _ in $(seq 60); do [ -s "$lane/functions.url" ] && break; sleep 1; done
+                  [ -s "$lane/functions.url" ] || { echo "::error::the functions server never listened"; cat "$lane/functions.log"; exit 1; }
+                  CLEFFY_REQUIRE_LOCAL_DB=1 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
+                  CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                  CLEFFY_LOCAL_FUNCTIONS_URL="$(cat "$lane/functions.url")" \
+                      npx vitest run --reporter=verbose tests/qa/giftAcceptanceJourney.test.ts || { cat "$lane/functions.log"; exit 1; }
+                  if grep -iE 'requires net access|NotCapable|PermissionDenied' "$lane/functions.log"; then
+                      echo "::error::the function tried to reach a non-local host"; exit 1
+                  fi
+                  echo "function-side non-local network attempts: 0"
             - name: QA seeded states sign in through the login form (qaSeedStatesLogin.test.ts)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"

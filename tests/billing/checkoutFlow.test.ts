@@ -1822,6 +1822,7 @@ describe('14-day Teacher trial', () => {
         const expectNothingOpened = (h: ReturnType<typeof harness>) => {
             expect(h.consents).toEqual([]);
             expect(h.deps.recordConsent).not.toHaveBeenCalled();
+            expect(h.deps.fetchSession).not.toHaveBeenCalled();
             expect(h.deps.expireOpenSessions).not.toHaveBeenCalled();
             expect(h.deps.createSession).not.toHaveBeenCalled();
             expect(h.attempts.holder).toBeNull();
@@ -1894,17 +1895,168 @@ describe('14-day Teacher trial', () => {
             expectNothingOpened(h);
         });
 
-        it('reads only the first page for a paid checkout', async () => {
+        it.each([
+            ['active', 100, 1],
+            ['active', 101, 2],
+            ['active', 201, 3],
+            ['trialing', 100, 1],
+            ['trialing', 101, 2],
+            ['trialing', 201, 3],
+            ['past_due', 100, 1],
+            ['past_due', 101, 2],
+            ['past_due', 201, 3],
+        ] as const)(
+            'refuses a paid checkout with already_subscribed when %s sits at position %i',
+            async (status, position, pages) => {
+                const h = harness({ customerId: 'cus_1' });
+                fill(h.stripe, position - 1, 'incomplete_expired');
+                fill(h.stripe, 1, status);
+
+                const response = await handleCheckout(post(), h.deps);
+
+                expect(response.status).toBe(409);
+                expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+                expectNothingOpened(h);
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+            },
+        );
+
+        it('does not reuse a stored open session when a paid checkout finds a running subscription on page two', async () => {
             const h = harness({ customerId: 'cus_1' });
+            h.stripe.sessions.push({
+                id: 'cs_open',
+                customer: 'cus_1',
+                status: 'open',
+                url: 'https://checkout.stripe.test/c/pay/cs_open',
+                subscriptionId: null,
+                metadata: {},
+            });
+            h.attempts.priceId = PRICE_KEY;
+            h.attempts.sessionId = 'cs_open';
             fill(h.stripe, 100, 'incomplete_expired');
-            fill(h.stripe, 1, 'canceled');
+            fill(h.stripe, 1, 'active');
+
+            const response = await handleCheckout(post(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expectNothingOpened(h);
+            expect(h.stripe.pageCalls).toHaveLength(2);
+        });
+
+        it('stops paginating paid checkout as soon as page one holds a running subscription', async () => {
+            const h = harness({ customerId: 'cus_1' });
+            fill(h.stripe, 99, 'incomplete_expired');
+            fill(h.stripe, 1, 'active');
+            fill(h.stripe, 50, 'incomplete_expired');
             h.stripe.pageFailsAfter = 1;
 
             const response = await handleCheckout(post(), h.deps);
 
-            expect(response.status).toBe(200);
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expectNothingOpened(h);
             expect(h.stripe.pageCalls).toEqual([['cus_1', 'live', undefined]]);
         });
+
+        it('opens one ordinary paid session for abandoned and canceled history across two pages', async () => {
+            const h = harness({ customerId: 'cus_1' });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 5, 'incomplete');
+            fill(h.stripe, 1, 'canceled');
+
+            const response = await handleCheckout(post(), h.deps);
+
+            expect(response.status).toBe(200);
+            expect(await body(response)).toMatchObject({ url: expect.any(String) });
+            expect(h.stripe.pageCalls).toEqual([
+                ['cus_1', 'live', undefined],
+                ['cus_1', 'live', 'sub_100'],
+            ]);
+            expect(h.params).toHaveLength(1);
+            expect(h.params[0]?.subscription_data).not.toHaveProperty('trial_period_days');
+            expect(h.params[0]?.payment_method_collection).toBeUndefined();
+            expect(h.consents).toHaveLength(1);
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expect(h.attempts.holder).toBeNull();
+        });
+
+        it.each([
+            [
+                'first_page_failed',
+                1,
+                'stripe_subscription_list_failed',
+                'Stripe is down',
+                (stripe: FakeStripe): void => {
+                    stripe.listFails = true;
+                },
+            ],
+            [
+                'page_failed',
+                2,
+                'stripe_subscription_history_incomplete',
+                'page_failed',
+                (stripe: FakeStripe): void => {
+                    stripe.pageFailsAfter = 1;
+                },
+            ],
+            [
+                'repeated_cursor',
+                2,
+                'stripe_subscription_history_incomplete',
+                'repeated_cursor',
+                (stripe: FakeStripe): void => {
+                    stripe.repeatCursor = true;
+                },
+            ],
+            [
+                'page_limit',
+                SUBSCRIPTION_HISTORY_MAX_PAGES,
+                'stripe_subscription_history_incomplete',
+                'page_limit',
+                (stripe: FakeStripe): void => {
+                    stripe.endless = true;
+                },
+            ],
+        ] as const)(
+            'fails closed on paid checkout for inconclusive history (%s) and lets a subsequent clean read proceed',
+            async (_label, pages, logCode, messagePart, configure) => {
+                const h = harness({ customerId: 'cus_1' });
+                fill(h.stripe, 101, 'incomplete_expired');
+                configure(h.stripe);
+
+                const refused = await handleCheckout(post(), h.deps);
+
+                expect(refused.status).toBe(502);
+                expect(await body(refused)).toMatchObject({ code: 'checkout_unavailable' });
+                expect(h.deps.logError).toHaveBeenCalledWith(
+                    logCode,
+                    expect.objectContaining({ message: expect.stringContaining(messagePart) }),
+                );
+                expectNothingOpened(h);
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+                expect(h.stripe.pageCalls.length).toBeLessThanOrEqual(SUBSCRIPTION_HISTORY_MAX_PAGES);
+
+                h.stripe.listFails = false;
+                h.stripe.pageFailsAfter = null;
+                h.stripe.repeatCursor = false;
+                h.stripe.endless = false;
+                h.stripe.pageCalls = [];
+
+                const retry = await handleCheckout(post(), h.deps);
+
+                expect(retry.status).toBe(200);
+                expect(await body(retry)).toMatchObject({ url: expect.any(String) });
+                expect(h.consents).toHaveLength(1);
+                expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+                expect(h.attempts.holder).toBeNull();
+                expect(h.stripe.pageCalls).toEqual([
+                    ['cus_1', 'live', undefined],
+                    ['cus_1', 'live', 'sub_100'],
+                ]);
+            },
+        );
 
         it.each([
             [

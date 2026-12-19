@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState } from 'react';
+
+import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
+import { InkSaveFailedNotice } from '@/features/viewer/InkSaveFailedNotice';
+import { pageChips, pageHeader, watchingLine } from '@/features/viewer/lessonPage/lessonPageLabels';
+import { LessonPageSurface } from '@/features/viewer/lessonPage/LessonPageSurface';
+import { useLessonPage } from '@/features/viewer/lessonPage/useLessonPage';
+import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
+import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
+import type { PresencePeer } from '@/sync/wire';
+import type { LessonPageRow } from '@/types/database';
+import { Badge } from '@/ui/Badge';
+import { Button } from '@/ui/Button';
+import { CloseButton } from '@/ui/CloseButton';
+import { ErrorText } from '@/ui/ErrorText';
+import { SkeletonBlock } from '@/ui/Skeleton';
+import { toast } from '@/ui/toast';
+
+export interface LessonPagePaneProps {
+    documentId: string;
+    /** The open page; the parent owns it, so Add page opens the new one through onOpenPage. */
+    lessonPageId: string;
+    onOpenPage: (id: string) => void;
+    onClose: () => void;
+    handle: ViewerSyncHandle | null;
+    peers: PresencePeer[];
+    authorId: string | null;
+}
+
+const PAGE_BOX = 'relative aspect-[8.5/11] w-full max-w-[520px]';
+
+interface OpenPageProps extends Omit<LessonPagePaneProps, 'documentId' | 'lessonPageId'> {
+    page: LessonPageRow;
+    dayPages: LessonPageRow[];
+    recipients: NoteRecipient[];
+    addPage: () => Promise<LessonPageRow>;
+}
+
+const OpenPage = ({
+    page,
+    dayPages,
+    recipients,
+    addPage,
+    onOpenPage,
+    onClose,
+    handle,
+    peers,
+    authorId,
+}: OpenPageProps) => {
+    const store = useLessonPageStore(page, authorId);
+    const [adding, setAdding] = useState(false);
+    const watching = watchingLine(recipients, peers);
+    // The page still open here, or null once closed: a create that finishes later must not navigate.
+    const openPageId = useRef<string | null>(page.id);
+    useEffect(() => {
+        openPageId.current = page.id;
+        return () => {
+            openPageId.current = null;
+        };
+    }, [page.id]);
+
+    const add = async () => {
+        const from = page.id;
+        setAdding(true);
+        try {
+            const added = await addPage();
+            if (openPageId.current === from) {
+                onOpenPage(added.id);
+            }
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Could not add that page.');
+        } finally {
+            setAdding(false);
+        }
+    };
+
+    return (
+        <>
+            <div className="flex min-h-9 flex-wrap items-center gap-2 self-stretch">
+                <p className="m-0 flex-auto text-[13px] font-semibold text-ink">
+                    {pageHeader(page, dayPages, todayIsoDate())}
+                </p>
+                {pageChips(page, recipients).map((chip) => (
+                    <Badge key={chip.text} tone={chip.tone}>
+                        {chip.text}
+                    </Badge>
+                ))}
+                <CloseButton label="Close lesson page" onClick={onClose} />
+            </div>
+            <InkSaveFailedNotice store={store} />
+            <div className={PAGE_BOX}>
+                <LessonPageSurface key={page.id} page={page} store={store} handle={handle} />
+                <span className="pointer-events-none absolute -top-3 right-4 rounded-full bg-accent px-2.5 py-0.5 text-xs font-bold text-white">
+                    Drawing here
+                </span>
+                {watching ? (
+                    <span className="pointer-events-none absolute bottom-4 right-4 rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-done ring-1 ring-ink/15">
+                        {watching}
+                    </span>
+                ) : null}
+            </div>
+            <Button
+                variant="ghost"
+                className="border-[1.5px] border-dashed border-ink/25 text-ink-soft"
+                disabled={adding}
+                onClick={() => void add()}
+            >
+                + Add page
+            </Button>
+        </>
+    );
+};
+
+export const LessonPagePane = ({ documentId, lessonPageId, ...rest }: LessonPagePaneProps) => {
+    const state = useLessonPage(documentId, lessonPageId);
+    return (
+        <section aria-label="Lesson page" className="flex min-w-0 flex-col items-center gap-2.5">
+            {state.status === 'loading' ? (
+                <div className={PAGE_BOX}>
+                    <SkeletonBlock className="mx-auto aspect-[8.5/11] h-full max-w-full rounded-none" />
+                    <p role="status" className="sr-only">
+                        Loading the lesson page
+                    </p>
+                </div>
+            ) : state.status === 'error' ? (
+                <div className="flex items-center gap-2 self-stretch">
+                    <ErrorText className="flex-auto">{state.message}</ErrorText>
+                    <CloseButton label="Close lesson page" onClick={rest.onClose} />
+                </div>
+            ) : (
+                <OpenPage
+                    {...rest}
+                    page={state.page}
+                    dayPages={state.dayPages}
+                    recipients={state.recipients}
+                    addPage={state.addPage}
+                />
+            )}
+        </section>
+    );
+};
