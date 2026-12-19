@@ -107,6 +107,25 @@ it('clears stale peers on CLOSED and rejoins the rotated generation', async () =
     expect(result.current.teacherInCall).toBe(true);
 });
 
+it('recovers when the first score lookup loses connection before joining', async () => {
+    fetchDocument.mockRejectedValueOnce(new Error('Could not load document: Failed to fetch'));
+    const { start, channel } = setup();
+    await start();
+    expect(channel).not.toHaveBeenCalled();
+    await act(() => vi.runAllTimersAsync());
+    expect(channel).toHaveBeenCalledWith('call:score:0:student', expect.anything());
+});
+
+it('cancels a pending score retry when the student is cleared', async () => {
+    fetchDocument.mockRejectedValueOnce(new Error('Too many requests'));
+    const { start, channel, rerender } = setup();
+    await start();
+    rerender(null);
+    await act(() => vi.runAllTimersAsync());
+    expect(fetchDocument).toHaveBeenCalledOnce();
+    expect(channel).not.toHaveBeenCalled();
+});
+
 it('leaves on a student change or sign-out and ignores late owner reads', async () => {
     const { start, rerender, result, channel, identify, removeChannel, unmount, unsubscribe } = setup('owner');
     await start();

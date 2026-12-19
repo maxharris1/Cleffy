@@ -3,7 +3,9 @@ import { useEffect, useState } from 'react';
 import { fetchDocument } from '@/features/library/documentsService';
 import { features } from '@/lib/features';
 import { getSupabase } from '@/lib/supabase';
+import { isTransportFailure } from '@/lib/useOnline';
 import { CallChannel } from '@/sync/callChannel';
+import { isRateLimitText, rejoinDelayMs } from '@/sync/realtimeChannel';
 import type { CallPresencePeer } from '@/sync/wire';
 
 interface PresenceSnapshot {
@@ -34,8 +36,16 @@ export const useCallPresence = (scoreId: string, studentId: string | null) => {
 
         let cancelled = false;
         let call: CallChannel | undefined;
+        let retry: ReturnType<typeof setTimeout> | undefined;
+        let attempt = 0;
         const listen = async () => {
-            const score = await fetchDocument(scoreId).catch(() => null);
+            const score = await fetchDocument(scoreId).catch((error: unknown) => {
+                const limited = error instanceof Error && isRateLimitText(error.message);
+                if (!cancelled && (limited || isTransportFailure(error))) {
+                    retry = setTimeout(listen, rejoinDelayMs(attempt++, limited));
+                }
+                return null;
+            });
             if (cancelled || !score || (userId !== score.owner_id && userId !== studentId)) return;
 
             call = new CallChannel({
@@ -57,6 +67,7 @@ export const useCallPresence = (scoreId: string, studentId: string | null) => {
         void listen();
         return () => {
             cancelled = true;
+            clearTimeout(retry);
             call?.stop();
         };
     }, [enabled, scoreId, studentId, userId]);
