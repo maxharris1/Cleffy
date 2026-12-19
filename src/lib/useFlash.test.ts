@@ -34,6 +34,14 @@ describe('useFlash', () => {
         expect(result.current[0]).toBeNull();
     });
 
+    it('clears the value and its timer on demand', () => {
+        const { result } = renderHook(() => useFlash<string>(1500));
+        act(() => result.current[1]('a'));
+        act(() => result.current[2]());
+        expect(result.current[0]).toBeNull();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('cancels its timer on unmount', () => {
         const { result, unmount } = renderHook(() => useFlash<string>(1500));
         act(() => result.current[1]('a'));
