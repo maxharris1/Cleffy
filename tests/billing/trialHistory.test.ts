@@ -52,7 +52,11 @@ describe('readSubscriptionHistory', () => {
         const only = { statuses: ['incomplete'], lastId: 'sub_1', hasMore: false };
         const { calls, next } = pagedSource([]);
 
-        expect(await readSubscriptionHistory(only, next)).toEqual({ complete: true, pages: 1, statuses: ['incomplete'] });
+        expect(await readSubscriptionHistory(only, next)).toEqual({
+            complete: true,
+            pages: 1,
+            statuses: ['incomplete'],
+        });
         expect(calls).toEqual([]);
     });
 
