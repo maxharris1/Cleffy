@@ -49,6 +49,71 @@ export type InkProgressMsg = z.infer<typeof inkProgressSchema>;
 
 export const INK_PROGRESS_EVENT = 'ink:progress';
 
+export const CALL_LIMITS = {
+    maxIdLength: 64,
+    maxSdpLength: 64 * 1024,
+    maxCandidateLength: 1024,
+    maxUsernameFragmentLength: 256,
+} as const;
+
+const callText = (maxLength: number) => z.string().max(maxLength).regex(/\S/);
+const callIdSchema = callText(CALL_LIMITS.maxIdLength);
+const callSender = { from: callIdSchema, callId: callIdSchema };
+const callState = { muted: z.boolean(), cameraOff: z.boolean() };
+const sessionDescriptionSchema = z.strictObject({
+    ...callSender,
+    sdp: callText(CALL_LIMITS.maxSdpLength),
+});
+const iceCandidateSchema = z
+    .strictObject({
+        candidate: callText(CALL_LIMITS.maxCandidateLength),
+        sdpMid: callIdSchema.nullish(),
+        sdpMLineIndex: z.number().int().min(0).max(65535).nullish(),
+        usernameFragment: callText(CALL_LIMITS.maxUsernameFragmentLength).nullish(),
+    })
+    .refine(({ sdpMid, sdpMLineIndex }) => sdpMid != null || sdpMLineIndex != null);
+
+export const callMessageSchema = z.discriminatedUnion('event', [
+    z.object({ event: z.literal('call:offer'), payload: sessionDescriptionSchema }),
+    z.object({ event: z.literal('call:answer'), payload: sessionDescriptionSchema }),
+    z.object({
+        event: z.literal('call:ice'),
+        payload: z.union([
+            z.strictObject({ ...callSender, candidate: iceCandidateSchema }),
+            z.strictObject({ ...callSender, end: z.literal(true) }),
+        ]),
+    }),
+    z.object({
+        event: z.literal('call:hangup'),
+        payload: z.strictObject({ ...callSender, reason: z.enum(['left', 'ended', 'error']) }),
+    }),
+    z.object({ event: z.literal('call:state'), payload: z.strictObject({ ...callSender, ...callState }) }),
+]);
+
+export type CallMessage = z.infer<typeof callMessageSchema>;
+
+export const parseCallMessage = (
+    event: string,
+    payload: unknown,
+    { ownerId, studentId }: { ownerId: string; studentId: string },
+): CallMessage | null => {
+    const parsed = callMessageSchema.safeParse({ event, payload });
+    if (!parsed.success) {
+        return null;
+    }
+    const { from } = parsed.data.payload;
+    return from === ownerId || from === studentId ? parsed.data : null;
+};
+
+export const callPresenceSchema = z.object({
+    userId: callIdSchema,
+    role: z.enum(['teacher', 'student']),
+    inCall: z.boolean(),
+    ...callState,
+});
+
+export type CallPresencePeer = z.infer<typeof callPresenceSchema>;
+
 /**
  * documents-row change fanned out by the documents_broadcast trigger
  * (fires only when content_rev changes — i.e. the PDF bytes were replaced).
