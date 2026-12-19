@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import {
     downgradeExpired,
+    freeEntitlements,
     isFallbackEntitlements,
     loadEntitlements,
     readCachedEntitlements,
@@ -15,6 +16,7 @@ export interface EntitlementsState {
     loading: boolean;
     /** This mount's server read for the user has not settled yet. */
     eligibilityPending: boolean;
+    eligibilityFailed: boolean;
     refresh: () => Promise<void>;
 }
 
@@ -32,11 +34,12 @@ export const trialEligibilityOf = ({
     entitlements,
     loading,
     eligibilityPending,
-}: Pick<EntitlementsState, 'entitlements' | 'loading' | 'eligibilityPending'>) => {
-    if (loading || (eligibilityPending && entitlements?.trial_eligible === undefined)) {
+    eligibilityFailed,
+}: Pick<EntitlementsState, 'entitlements' | 'loading' | 'eligibilityPending'> & { eligibilityFailed?: boolean }) => {
+    if (!entitlements || loading || eligibilityFailed || (eligibilityPending && entitlements.trial_eligible !== true)) {
         return null;
     }
-    return entitlements?.trial_eligible === true;
+    return entitlements.trial_eligible === true;
 };
 
 type EntitlementsSubscriber = {
@@ -115,6 +118,26 @@ const resolveFallback = (
     return checkedFallback;
 };
 
+type PlanRead = {
+    userId: string | null;
+    entitlements: Entitlements | null;
+    status: 'loading' | 'cached' | 'confirmed' | 'failed';
+};
+
+const initialRead = (userId: string | null, viaBootstrap: boolean): PlanRead => {
+    const hot = userId ? readHotEntitlements(userId) : null;
+    return {
+        userId,
+        entitlements: hot ? downgradeExpired(hot, Date.now()) : null,
+        status: hot && !viaBootstrap ? 'cached' : 'loading',
+    };
+};
+
+const fetchPlan = async (userId: string, viaBootstrap: boolean) => {
+    const boot = viaBootstrap ? await fetchLibraryBootstrap(userId).catch(() => null) : null;
+    return boot?.entitlements ?? loadEntitlements(userId).catch(() => null);
+};
+
 /**
  * Loads entitlements alongside the session.
  *
@@ -125,41 +148,36 @@ const resolveFallback = (
  */
 export const useEntitlements = (userId: string | null, options: UseEntitlementsOptions = {}): EntitlementsState => {
     const viaBootstrap = options.viaLibraryBootstrap === true;
-    const [entitlements, setEntitlements] = useState<Entitlements | null>(() => {
-        if (!userId) {
-            return null;
-        }
-        const hot = readHotEntitlements(userId);
-        return hot ? downgradeExpired(hot, Date.now()) : null;
-    });
-    const [loading, setLoading] = useState(userId !== null && (viaBootstrap || entitlements === null));
-    const [settledFor, setSettledFor] = useState<string | null>(null);
+    const [read, setRead] = useState(() => initialRead(userId, viaBootstrap));
+    if (read.userId !== userId) {
+        setRead(initialRead(userId, viaBootstrap));
+    }
 
-    const refresh = useCallback(async () => {
-        if (!userId) {
-            return;
-        }
+    const request = useCallback(() => {
+        if (!userId) return Promise.resolve();
         const requestSeq = ++nextRequestSeq;
-        if (viaBootstrap) {
-            try {
-                const next = (await fetchLibraryBootstrap(userId)).entitlements;
+        return fetchPlan(userId, viaBootstrap).then((next) => {
+            if (next && !isFallbackEntitlements(next)) {
                 publishEntitlements(userId, next, requestSeq);
                 return;
-            } catch {
-                // Fall through to the lean RPC.
             }
-        }
-        const next = await loadEntitlements(userId);
-        if (isFallbackEntitlements(next)) {
-            if (subscribers.has(userId)) {
-                const now = Date.now();
-                setEntitlements((current) => resolveFallback(userId, current, next, now));
-                downgradeExpiredSubscribers(userId, now);
-            }
-            return;
-        }
-        publishEntitlements(userId, next, requestSeq);
+            const now = Date.now();
+            setRead((current) => {
+                if (current.userId !== userId || current.status === 'confirmed') return current;
+                return {
+                    userId,
+                    entitlements: resolveFallback(userId, current.entitlements, next ?? freeEntitlements(userId), now),
+                    status: 'failed',
+                };
+            });
+            downgradeExpiredSubscribers(userId, now);
+        });
     }, [userId, viaBootstrap]);
+
+    const refresh = useCallback(() => {
+        setRead((current) => (current.status === 'failed' ? { ...current, status: 'loading' } : current));
+        return request();
+    }, [request]);
 
     // A cancel or purchase made in another tab (or from an emailed link) lands
     // when this one comes back. Hooks mounted together share one reread.
@@ -191,85 +209,49 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         }
 
         let mounted = true;
-        // Server first, cache alongside — two independent legs. The request
-        // must not wait behind an IndexedDB open it does not need, and its
-        // answer must not wait behind the cache read either. A fresh answer
-        // that lands before the cached row is read makes the cached paint moot.
-        let freshArrived = false;
         const unsubscribe = subscribeEntitlements(userId, {
             applyConfirmed: (next) => {
-                freshArrived = true;
-                if (mounted) {
-                    setEntitlements(next);
-                    setLoading(false);
-                    setSettledFor(userId);
-                }
+                setRead({
+                    userId,
+                    entitlements: next,
+                    status: typeof next.trial_eligible === 'boolean' ? 'confirmed' : 'failed',
+                });
             },
             downgradeIfExpired: (now) => {
-                if (mounted) {
-                    setEntitlements((current) => (current ? downgradeExpired(current, now) : current));
-                }
+                setRead((current) => {
+                    if (!current.entitlements) return current;
+                    const checked = downgradeExpired(current.entitlements, now);
+                    return checked === current.entitlements
+                        ? current
+                        : { ...current, entitlements: checked, status: 'failed' };
+                });
             },
         });
-        const requestSeq = ++nextRequestSeq;
-        const fresh: Promise<Entitlements> = viaBootstrap
-            ? fetchLibraryBootstrap(userId).then((boot) => boot.entitlements)
-            : loadEntitlements(userId);
 
-        void (async () => {
-            try {
-                const cached = await readCachedEntitlements(userId);
-                if (mounted && cached && !freshArrived) {
-                    setEntitlements(cached);
+        void request();
+        void readCachedEntitlements(userId)
+            .then((cached) => {
+                if (mounted && cached) {
+                    setRead((current) =>
+                        current.status === 'loading' || current.status === 'cached'
+                            ? { ...current, entitlements: cached }
+                            : current,
+                    );
                 }
-            } catch {
-                // Cache miss is not worth surfacing — the server read follows.
-            }
-        })();
-
-        void (async () => {
-            let value: Entitlements | null = null;
-            try {
-                value = await fresh;
-            } catch {
-                if (viaBootstrap) {
-                    try {
-                        // loadEntitlements already falls back to cache, then to free.
-                        value = await loadEntitlements(userId);
-                    } catch {
-                        value = null;
-                    }
-                }
-            }
-            if (value) {
-                if (isFallbackEntitlements(value)) {
-                    const now = Date.now();
-                    if (mounted && !freshArrived) {
-                        setEntitlements((current) => resolveFallback(userId, current, value, now));
-                    }
-                    if (mounted) {
-                        downgradeExpiredSubscribers(userId, now);
-                    }
-                } else {
-                    freshArrived = true;
-                    publishEntitlements(userId, value, requestSeq);
-                }
-            }
-            if (mounted) {
-                setLoading(false);
-                setSettledFor(userId);
-            }
-        })();
+            })
+            .catch(() => undefined);
 
         return () => {
             mounted = false;
             unsubscribe();
         };
-    }, [userId, viaBootstrap]);
+    }, [userId, request]);
 
-    // Derived rather than stored, so signing out needs no effect-driven reset.
-    if (!userId) {
-        return { entitlements: null, loading: false, eligibilityPending: false, refresh };
-    }
-    return { entitlements, loading, eligibilityPending: settledFor !== userId, refresh };
+    return {
+        entitlements: read.entitlements,
+        loading: !!userId && read.status === 'loading',
+        eligibilityPending: !!userId && (read.status === 'loading' || read.status === 'cached'),
+        eligibilityFailed: read.status === 'failed',
+        refresh,
+    };
 };

@@ -25,6 +25,7 @@ import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { CloseButton } from '@/ui/CloseButton';
 import { Dialog } from '@/ui/Dialog';
+import { dialogTitleClassName } from '@/ui/dialogTitle';
 import { ErrorText } from '@/ui/ErrorText';
 import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 
@@ -47,10 +48,10 @@ const scrollToTrial = (button: HTMLButtonElement | null) => {
     button?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
 };
 
-const reviewFor = (price: PriceDisplay | null) => {
+const reviewFor = (price: PriceDisplay | null, trialIntent: boolean) => {
     if (!price?.slot || !price.priceId) return null;
     const { slot, priceId } = price;
-    return { slot, priceId, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null };
+    return { slot, priceId, trialIntent, trialEndsOn: isTrialSlot(slot) ? trialEndsOnFor() : null };
 };
 
 export interface PricingDialogProps {
@@ -75,6 +76,8 @@ export interface PricingDialogProps {
      * server still decides, so a stale true only costs a 409.
      */
     trialEligible?: boolean | null;
+    eligibilityFailed?: boolean;
+    onRetryEligibility?: () => void;
     focusTeacherTrial?: boolean;
     /**
      * The end of a free-access grant (planPeriodOf's `grant`). While it is at
@@ -99,6 +102,8 @@ export const PricingDialog = ({
     reason,
     subscription = null,
     trialEligible = false,
+    eligibilityFailed = false,
+    onRetryEligibility,
     focusTeacherTrial = false,
     grantEndsAt = null,
     openKeep,
@@ -116,7 +121,7 @@ export const PricingDialog = ({
     const keepPrice = openKeep && keepInterval ? priceFor(openKeep, keepInterval, currency) : null;
     const [chosen, setChosen] = useState(() =>
         initialPlan && initialPlan !== currentTier && !subscription
-            ? reviewFor(priceFor(initialPlan, interval, currency))
+            ? reviewFor(priceFor(initialPlan, interval, currency), true)
             : null,
     );
     /** The plan being reviewed before Checkout; null while the cards are shown. */
@@ -132,7 +137,9 @@ export const PricingDialog = ({
     const offeredTrialEndsOn = canOfferTrial ? (review?.trialEndsOn ?? null) : null;
     const reviewTrialEndsOn =
         sentTrialEndsOn !== undefined ? sentTrialEndsOn : trialEligible ? offeredTrialEndsOn : null;
-    const checkingTrial = offeredTrialEndsOn !== null && trialEligible === null;
+    const checkingTrial = sentTrialEndsOn === undefined && offeredTrialEndsOn !== null && trialEligible === null;
+    const explainPaid =
+        chosen?.trialIntent && offeredTrialEndsOn !== null && trialEligible === false && !reviewTrialEndsOn;
     // The portal cannot switch anyone onto the Founding price (DEPLOY.md §1), so
     // for a subscriber it would only be reachable as a second subscription.
     const founding = subscription ? null : foundingPrice(currency);
@@ -140,7 +147,7 @@ export const PricingDialog = ({
     /** Choosing a plan opens the review step; only its Continue button reaches Stripe. */
     const reviewPlan = (price: PriceDisplay) => {
         setError(null);
-        setChosen(reviewFor(price));
+        setChosen(reviewFor(price, trialEligible === true));
     };
 
     const startCheckout = async (priceId: string, consentText: string) => {
@@ -192,12 +199,51 @@ export const PricingDialog = ({
     }
 
     if (review && !subscription) {
+        const backToPlans = () => {
+            setError(null);
+            setChosen(null);
+            setKeepInterval(null);
+        };
+        if (checkingTrial) {
+            return (
+                <Dialog key="eligibility" label="Plans" onClose={onClose} sheet>
+                    <h3 className={dialogTitleClassName}>Teacher free trial</h3>
+                    {eligibilityFailed ? (
+                        <>
+                            <p role="alert" className="mt-3 text-sm text-danger">
+                                We couldn’t check whether you qualify for a free trial. Nothing was charged.
+                            </p>
+                            <Button className="mt-3" onClick={onRetryEligibility}>
+                                Try again
+                            </Button>
+                        </>
+                    ) : (
+                        <p role="status" className="mt-3 text-sm text-ink-soft">
+                            Checking for a free trial…
+                        </p>
+                    )}
+                    <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        <Button variant="ghost" onClick={backToPlans}>
+                            Back to plans
+                        </Button>
+                        <Button disabled>Continue to payment</Button>
+                    </div>
+                </Dialog>
+            );
+        }
         return (
             // Keyed apart from the cards' dialog so it mounts fresh at the top:
             // reusing that instance kept the list's scroll position and opened
             // the review with the price line scrolled out of view.
             <Dialog key="review" label="Plans" onClose={onClose} sheet>
+                {explainPaid && (
+                    <p role="status" className="mb-4 text-sm text-ink-soft">
+                        This account isn’t eligible for a free trial. If you choose Teacher, you’ll pay today. You can
+                        also go back to plans.
+                    </p>
+                )}
                 <CheckoutReview
+                    key={reviewTrialEndsOn ?? 'paid'}
                     slot={review.slot}
                     trialEndsOn={reviewTrialEndsOn}
                     keep={
@@ -214,13 +260,8 @@ export const PricingDialog = ({
                     country={country}
                     onCountryChange={setCountry}
                     busy={busyPrice !== null}
-                    checkingTrial={checkingTrial}
                     error={error}
-                    onBack={() => {
-                        setError(null);
-                        setChosen(null);
-                        setKeepInterval(null);
-                    }}
+                    onBack={backToPlans}
                     onConfirm={(consentText) => void startCheckout(review.priceId, consentText)}
                 />
             </Dialog>
@@ -384,7 +425,18 @@ export const PricingDialog = ({
 };
 
 /** For callers without entitlements in hand: reads them only while the dialog is mounted. */
-export const SignedInPricingDialog = (props: Omit<PricingDialogProps, 'trialEligible'>) => {
+export const SignedInPricingDialog = (
+    props: Omit<PricingDialogProps, 'trialEligible' | 'eligibilityFailed' | 'onRetryEligibility'>,
+) => {
     const { session } = useSession();
-    return <PricingDialog {...props} trialEligible={trialEligibilityOf(useEntitlements(session?.user.id ?? null))} />;
+    const state = useEntitlements(session?.user.id ?? null);
+    return (
+        <PricingDialog
+            key={session?.user.id}
+            {...props}
+            trialEligible={trialEligibilityOf(state)}
+            eligibilityFailed={state.eligibilityFailed}
+            onRetryEligibility={state.refresh}
+        />
+    );
 };

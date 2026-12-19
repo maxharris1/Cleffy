@@ -452,8 +452,10 @@ describe('PricingDialog', () => {
             await renderPricing(<SignedInPricingDialog currentTier="free" onClose={vi.fn()} />);
 
             await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
-            await user.click(screen.getByRole('checkbox'));
-            expect(screen.getByRole('button', { name: 'Checking for a free trial…' })).toBeDisabled();
+            expect(screen.getByRole('status')).toHaveTextContent('Checking for a free trial…');
+            expect(screen.queryByRole('checkbox')).toBeNull();
+            expect(screen.queryByText('Review your Teacher subscription')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
             expect(createCheckoutSession).not.toHaveBeenCalled();
 
             await act(async () => eligibility.resolve(freeEntitlements(true)));
@@ -480,8 +482,10 @@ describe('PricingDialog', () => {
             await renderPricing(<SignedInPricingDialog currentTier="free" onClose={vi.fn()} />);
 
             await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
-            await user.click(screen.getByRole('checkbox'));
-            expect(screen.getByRole('button', { name: 'Checking for a free trial…' })).toBeDisabled();
+            expect(screen.getByRole('status')).toHaveTextContent('Checking for a free trial…');
+            expect(screen.queryByRole('checkbox')).toBeNull();
+            expect(screen.queryByText('Review your Teacher subscription')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
             expect(createCheckoutSession).not.toHaveBeenCalled();
 
             await act(async () => eligibility.resolve(freeEntitlements(true)));
@@ -495,6 +499,61 @@ describe('PricingDialog', () => {
                 'price_teacher_annual',
                 expect.objectContaining({ trial: true, trialEndsOn: TRIAL_ENDS_ON }),
             );
+        });
+
+        it('explains confirmed ineligibility before an optional unticked paid Teacher review', async () => {
+            loadEntitlements.mockResolvedValueOnce(freeEntitlements(false));
+            await renderPricing(<SignedInPricingDialog currentTier="free" initialPlan="teacher" onClose={vi.fn()} />);
+            const heading = await screen.findByRole('heading', { name: 'Review your Teacher subscription' });
+            const explanation = screen.getByText(/isn’t eligible for a free trial/);
+            expect(explanation).toHaveTextContent(/pay today/i);
+            expect(explanation).toAppearBefore(heading);
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+            await userEvent.click(screen.getByRole('button', { name: 'Back to plans' }));
+            expect(screen.getByRole('button', { name: 'Choose Teacher' })).toBeVisible();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        });
+
+        it('discards consent on a failed check and lets the keyboard retry the trial', async () => {
+            const user = userEvent.setup();
+            window.localStorage.setItem('cleffy:hot-ent:teacher-1', JSON.stringify(freeEntitlements(true)));
+            const eligibility = deferred<Entitlements>();
+            loadEntitlements.mockReturnValueOnce(eligibility.promise).mockResolvedValueOnce(freeEntitlements(true));
+            await renderPricing(<SignedInPricingDialog currentTier="free" onClose={vi.fn()} />);
+            await user.click(screen.getByRole('button', { name: 'Start 14-day free trial' }));
+            await user.click(await screen.findByRole('checkbox'));
+            expect(screen.getByRole('checkbox')).toBeChecked();
+
+            await act(async () => eligibility.resolve({ ...freeEntitlements(true), trial_eligible: undefined }));
+            expect(screen.getByRole('alert')).toHaveTextContent(/nothing was charged/i);
+            expect(screen.queryByRole('checkbox')).toBeNull();
+            expect(screen.queryByText(/Payment is taken by Stripe/)).toBeNull();
+            expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+            screen.getByRole('button', { name: 'Close' }).focus();
+            await user.tab();
+            expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+            await user.keyboard('{Enter}');
+            expect(await screen.findByRole('heading', { name: 'Start your Teacher trial' })).toBeVisible();
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(screen.getByRole('button', { name: 'Continue to card details' })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        });
+
+        it('requires fresh consent when a trial card turns paid and then eligible again', async () => {
+            const user = userEvent.setup();
+            const dialog = (eligible: boolean) => (
+                <PricingDialog currentTier="free" trialEligible={eligible} onClose={vi.fn()} />
+            );
+            const view = render(dialog(true));
+            await user.click(await screen.findByRole('button', { name: 'Start 14-day free trial' }));
+            await user.click(await screen.findByRole('checkbox'));
+            view.rerender(dialog(false));
+            expect(screen.getByText(/isn’t eligible for a free trial/)).toBeVisible();
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            view.rerender(dialog(true));
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
         });
 
         it('keeps showing the terms of the request in flight when eligibility changes', async () => {
