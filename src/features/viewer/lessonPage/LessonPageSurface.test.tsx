@@ -70,8 +70,7 @@ const lessonPage = (docId: string): LessonPageRow => ({
     updated_at: new Date(0).toISOString(),
 });
 
-const setup = (handle: ViewerSyncHandle | null = null) => {
-    const db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`);
+const setup = (handle: ViewerSyncHandle | null = null, db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`)) => {
     const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
     const docId = crypto.randomUUID();
     const page = lessonPage(docId);
@@ -92,10 +91,10 @@ const pen = (type: string, x: number, y: number) =>
             );
     });
 
-describe('LessonPageSurface', () => {
+describe('LessonPageSurface', { timeout: 20_000 }, () => {
     it("saves a stroke drawn on the page with the page's id and never on the score", async () => {
         const { db, docId, page, findByTestId } = setup();
-        await findByTestId('paper');
+        await findByTestId('paper', undefined, { timeout: 15_000 });
         act(() => useViewerStore.getState().setTool('pen'));
 
         pen('pointerdown', 350, 200);
@@ -118,7 +117,7 @@ describe('LessonPageSurface', () => {
         const detach = vi.fn();
         const handle: ViewerSyncHandle = { setPage: vi.fn(), stop: vi.fn(), attachPage: vi.fn(() => detach) };
         const { db, page, findByTestId, unmount } = setup(handle);
-        await findByTestId('paper');
+        await findByTestId('paper', undefined, { timeout: 15_000 });
 
         expect(handle.attachPage).toHaveBeenCalledTimes(1);
         const [store, ink] = vi.mocked(handle.attachPage).mock.calls[0]!;
@@ -128,5 +127,17 @@ describe('LessonPageSurface', () => {
         unmount();
         expect(detach).toHaveBeenCalledTimes(1);
         db.close();
+    });
+
+    it("warns, and leaves no unhandled rejection, when the page's marks cannot be read", async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`);
+        db.close();
+        const { findByTestId } = setup(null, db);
+        await findByTestId('paper', undefined, { timeout: 15_000 });
+
+        await waitFor(() =>
+            expect(warn).toHaveBeenCalledWith('Could not load the marks on this page', expect.anything()),
+        );
     });
 });

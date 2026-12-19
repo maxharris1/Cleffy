@@ -158,7 +158,7 @@ export const LessonPageSurface = ({ page, authorId, handle }: LessonPageSurfaceP
     const [paper, setPaper] = useState<{ kind: LessonPageRow['paper']; bytes: ArrayBuffer } | null>(null);
 
     useEffect(() => {
-        void store.load();
+        store.load().catch((err: unknown) => console.warn('Could not load the marks on this page', err));
     }, [store]);
 
     useEffect(() => {
