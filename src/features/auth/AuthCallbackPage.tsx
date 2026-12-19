@@ -71,8 +71,7 @@ export const AuthCallbackPage = () => {
 
     useEffect(() => {
         if (urlError || timedOut) {
-            // A cancelled or unfinished Google round trip must not steer the
-            // next email link at the path that round trip stored.
+            // Drop the stored path on any failed callback so it cannot redirect the next sign-in.
             clearGoogleAuthNext();
             return;
         }
