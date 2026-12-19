@@ -290,7 +290,6 @@ const register = async (user: User) => {
     await user.click(screen.getByRole('button', { name: 'Create account' }));
 };
 
-/** Waits for the library to load this account's entitlements, when a pending plan would open. */
 const settleLibrary = async () => {
     await waitFor(() => expect(sb.rpc).toHaveBeenCalledWith('library_bootstrap'));
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)));

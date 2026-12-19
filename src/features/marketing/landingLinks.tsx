@@ -52,8 +52,8 @@ export const TryLink = ({
 
 /**
  * A Start free link: on to sign-up with this page's utm_ tags, counted as a
- * first-party signup_click (lib/webEvents). Start free starts a fresh plan
- * choice; a plan card's onClick then records its own.
+ * first-party signup_click (lib/webEvents). It clears any pending paid plan
+ * before the caller's onClick, so only a plan card's own choice survives.
  */
 export const StartFreeLink = ({
     className,
