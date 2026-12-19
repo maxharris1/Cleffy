@@ -248,7 +248,7 @@ const LibraryFrame = ({
         return () => observer.disconnect();
     }, []);
     const tier = entitlements?.tier ?? 'free';
-    const grantPeriod = planPeriodOf(entitlements);
+    const planPeriod = planPeriodOf(entitlements);
     // Hidden until the plan is known rather than shown and withdrawn: entitlements
     // come back from the Dexie cache on any repeat visit, so the wait is a frame,
     // and offering a roster only to retract it is the worse of the two flickers.
@@ -677,7 +677,7 @@ const LibraryFrame = ({
                             userLabel={userLabel}
                             userEmail={userEmail}
                             tier={tier}
-                            status={entitlements?.status ?? null}
+                            trial={planPeriod?.kind === 'trial'}
                             signingOut={savingBeforeSignOut}
                             onSignOut={() => void requestSignOut()}
                         />
@@ -741,7 +741,7 @@ const LibraryFrame = ({
                         eligibilityFailed={entitlementsState.eligibilityFailed}
                         onRetryEligibility={entitlementsState.refresh}
                         focusTeacherTrial={pricingTarget === 'teacherTrial'}
-                        grantEndsAt={grantPeriod?.kind === 'grant' ? grantPeriod.endsAt : null}
+                        grantEndsAt={planPeriod?.kind === 'grant' ? planPeriod.endsAt : null}
                         openKeep={pricingTarget === 'keep' && tier !== 'student' ? tier : undefined}
                         initialPlan={typeof pricingTarget === 'object' ? pricingTarget.plan : undefined}
                         onClose={() => setPricingTarget(null)}
@@ -813,14 +813,14 @@ export const AccountMenu = ({
     userLabel,
     userEmail,
     tier,
-    status = null,
+    trial,
     signingOut = false,
     onSignOut,
 }: {
     userLabel: string;
     userEmail: string;
     tier: EffectiveTier;
-    status?: string | null;
+    trial?: boolean;
     /** The pre-sign-out upload is running; a second click would only queue another. */
     signingOut?: boolean;
     onSignOut: () => void;
@@ -868,7 +868,7 @@ export const AccountMenu = ({
             <div className="px-3 py-2">
                 <p className="truncate text-sm font-medium text-stone-800">{userLabel}</p>
                 {secondary ? <p className="truncate text-xs text-stone-500">{secondary}</p> : null}
-                <PlanBadge tier={tier} status={status} className="mt-2" />
+                <PlanBadge tier={tier} trial={trial} className="mt-2" />
             </div>
             <MenuSeparator />
             <MenuItem render={<Link to="/account" />} onClick={close}>

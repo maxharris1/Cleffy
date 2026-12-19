@@ -107,75 +107,63 @@ afterEach(() => {
 });
 
 describe('PlanBadge', () => {
-    it('renders "Teacher · trial" as a pink pill when status is trialing', () => {
-        render(<PlanBadge tier="teacher" status="trialing" className="mt-2" />);
+    it('renders "Teacher · trial" as a pink pill for a trial', () => {
+        render(<PlanBadge tier="teacher" trial className="mt-2" />);
         const badge = screen.getByText('Teacher · trial');
         expect(badge).toHaveClass('bg-rose-100!', 'text-rose-800!', 'mt-2');
     });
 
-    it.each(['active', 'past_due', 'canceled', 'granted', null, undefined] as const)(
-        'leaves the Teacher badge unchanged when status is %s',
-        (status) => {
-            render(<PlanBadge tier="teacher" status={status} />);
-            const badge = screen.getByText('Teacher');
-            expect(badge).toHaveClass('bg-accent-soft', 'text-accent');
-            expect(badge).not.toHaveClass('bg-rose-100!');
-            expect(badge).not.toHaveClass('text-rose-800!');
-        },
-    );
+    it.each([false, undefined])('leaves Teacher unchanged when trial is %s', (trial) => {
+        render(<PlanBadge tier="teacher" trial={trial} />);
+        const badge = screen.getByText('Teacher');
+        expect(badge).toHaveClass('bg-accent-soft', 'text-accent');
+        expect(badge).not.toHaveClass('bg-rose-100!');
+        expect(badge).not.toHaveClass('text-rose-800!');
+    });
 
-    it('renders "Free" neutrally for an offline-expired cached trial ({ tier: free, status: trialing })', () => {
-        render(<PlanBadge tier="free" status="trialing" />);
-        const badge = screen.getByText('Free');
-        expect(screen.queryByText('Free · trial')).not.toBeInTheDocument();
+    it.each([
+        ['free', 'Free'],
+        ['student', 'Student'],
+    ] as const)('keeps %s neutral even when passed a trial flag', (tier, label) => {
+        render(<PlanBadge tier={tier} trial />);
+        const badge = screen.getByText(label);
+        expect(screen.queryByText(/trial/i)).not.toBeInTheDocument();
         expect(badge).toHaveClass('bg-ink/6', 'text-ink-soft');
         expect(badge).not.toHaveClass('bg-rose-100!');
         expect(badge).not.toHaveClass('text-rose-800!');
     });
 
-    it('renders "Student" neutrally even if status is trialing', () => {
-        render(<PlanBadge tier="student" status="trialing" />);
-        const badge = screen.getByText('Student');
-        expect(screen.queryByText('Student · trial')).not.toBeInTheDocument();
-        expect(badge).toHaveClass('bg-ink/6', 'text-ink-soft');
-        expect(badge).not.toHaveClass('bg-rose-100!');
-    });
-
-    it('leaves the Free badge unchanged when status is null', () => {
-        render(<PlanBadge tier="free" status={null} />);
-        const badge = screen.getByText('Free');
-        expect(badge).toHaveClass('bg-ink/6', 'text-ink-soft');
+    it('leaves the Free badge unchanged without a trial flag', () => {
+        render(<PlanBadge tier="free" />);
+        expect(screen.getByText('Free')).toHaveClass('bg-ink/6', 'text-ink-soft');
     });
 });
 
 describe('AccountMenu trial badge', () => {
-    const renderMenu = (tier: Entitlements['tier'], status?: string | null) =>
+    const openMenu = async (trial: boolean) => {
+        const user = userEvent.setup();
         render(
             <MemoryRouter initialEntries={['/library']}>
                 <AccountMenu
                     userLabel="Ada Teacher"
                     userEmail="ada@example.org"
-                    tier={tier}
-                    status={status}
+                    tier="teacher"
+                    trial={trial}
                     onSignOut={() => undefined}
                 />
             </MemoryRouter>,
         );
-
-    it('shows "Teacher · trial" inside the opened menu when status is trialing', async () => {
-        const user = userEvent.setup();
-        renderMenu('teacher', 'trialing');
-
         await user.click(screen.getByRole('button', { name: 'Account menu (Ada Teacher)' }));
+    };
+
+    it('shows "Teacher · trial" inside the opened menu for a trial', async () => {
+        await openMenu(true);
         const badge = await screen.findByText('Teacher · trial');
         expect(badge).toHaveClass('bg-rose-100!', 'text-rose-800!');
     });
 
-    it('keeps "Teacher" unchanged inside the opened menu when status is active', async () => {
-        const user = userEvent.setup();
-        renderMenu('teacher', 'active');
-
-        await user.click(screen.getByRole('button', { name: 'Account menu (Ada Teacher)' }));
+    it('keeps "Teacher" unchanged inside the opened menu without a trial period', async () => {
+        await openMenu(false);
         const badge = await screen.findByText('Teacher');
         expect(badge).toHaveClass('bg-accent-soft', 'text-accent');
         expect(badge).not.toHaveClass('bg-rose-100!');
