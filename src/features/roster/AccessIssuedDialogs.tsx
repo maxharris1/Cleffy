@@ -21,24 +21,31 @@ export const SetupCardDialog = ({
 }) => {
     const { subject, body } = setupCardMessage({ card, teacherName, origin: window.location.origin });
     const canShare = typeof navigator.share === 'function';
-    const [copied, flashCopied] = useFlash<true>(2000);
-    const [copyFailed, setCopyFailed] = useState(false);
+    const [copied, flashCopied] = useFlash<CodeCard>(2000);
+    const [shareFailedFor, setShareFailedFor] = useState<CodeCard | null>(null);
+    const [failure, setFailure] = useState<{ card: CodeCard; message: string } | null>(null);
+    const offerCopy = !canShare || shareFailedFor === card;
 
     const share = async () => {
         try {
             await navigator.share({ title: subject, text: body });
-        } catch {
-            // Dismissing the share sheet rejects with AbortError; the teacher can still pick another way.
+            setFailure(null);
+        } catch (error) {
+            if (error instanceof DOMException && error.name === 'AbortError') {
+                return;
+            }
+            setShareFailedFor(card);
+            setFailure({ card, message: 'Could not share from this device. Copy the message, or use Email or Text.' });
         }
     };
 
     const copy = async () => {
         try {
             await navigator.clipboard.writeText(body);
-            setCopyFailed(false);
-            flashCopied(true);
+            setFailure(null);
+            flashCopied(card);
         } catch {
-            setCopyFailed(true);
+            setFailure({ card, message: 'Could not copy. Write the code down instead.' });
         }
     };
 
@@ -71,19 +78,20 @@ export const SetupCardDialog = ({
                     <MessageIcon size={17} />
                     Text
                 </a>
+                {offerCopy ? (
+                    <Button variant={canShare ? 'secondary' : 'primary'} onClick={() => void copy()}>
+                        <CopyIcon size={17} />
+                        {copied === card ? 'Copied' : 'Copy'}
+                    </Button>
+                ) : null}
                 {canShare ? (
                     <Button onClick={() => void share()}>
                         <ShareIcon size={17} />
                         Share
                     </Button>
-                ) : (
-                    <Button onClick={() => void copy()}>
-                        <CopyIcon size={17} />
-                        {copied ? 'Copied' : 'Copy'}
-                    </Button>
-                )}
+                ) : null}
             </div>
-            {copyFailed ? <ErrorText className="mt-3">Could not copy. Write the code down instead.</ErrorText> : null}
+            {failure?.card === card ? <ErrorText className="mt-3">{failure.message}</ErrorText> : null}
         </Dialog>
     );
 };

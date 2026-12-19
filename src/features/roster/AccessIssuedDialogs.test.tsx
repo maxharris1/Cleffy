@@ -133,4 +133,93 @@ describe('SetupCardDialog', () => {
         expect(await within(dialog).findByText('Could not copy. Write the code down instead.')).toBeInTheDocument();
         expect(within(dialog).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
     });
+
+    describe.each(['DataError', 'NotAllowedError'])('when sharing fails with %s', (errorName) => {
+        const failShare = () => {
+            const share = vi.fn().mockRejectedValue(new DOMException('Share failed', errorName));
+            stubShare(share);
+            return share;
+        };
+
+        it('says so and offers Copy, without copying on its own', async () => {
+            const user = userEvent.setup();
+            failShare();
+            const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+            const onClose = vi.fn();
+            const dialog = await renderDialog(onClose);
+
+            await user.click(within(dialog).getByRole('button', { name: 'Share' }));
+
+            expect(await within(dialog).findByText(/^Could not share from this device\./)).toBeInTheDocument();
+            expect(within(dialog).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+            expect(within(dialog).getByRole('button', { name: 'Share' })).toBeInTheDocument();
+            expect(writeText).not.toHaveBeenCalled();
+            expect(onClose).not.toHaveBeenCalled();
+        });
+
+        it('copies exactly the card message once on Copy and clears the failure', async () => {
+            const user = userEvent.setup();
+            failShare();
+            const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+            const dialog = await renderDialog();
+
+            await user.click(within(dialog).getByRole('button', { name: 'Share' }));
+            await user.click(await within(dialog).findByRole('button', { name: 'Copy' }));
+
+            expect(writeText).toHaveBeenCalledTimes(1);
+            expect(writeText).toHaveBeenCalledWith(message.body);
+            expect(within(dialog).getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+            expect(within(dialog).queryByText(/^Could not/)).not.toBeInTheDocument();
+        });
+
+        it('keeps the card usable when the clipboard is denied after Copy', async () => {
+            const user = userEvent.setup();
+            failShare();
+            vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
+            const dialog = await renderDialog();
+
+            await user.click(within(dialog).getByRole('button', { name: 'Share' }));
+            await user.click(await within(dialog).findByRole('button', { name: 'Copy' }));
+
+            expect(await within(dialog).findByText('Could not copy. Write the code down instead.')).toBeInTheDocument();
+            expect(within(dialog).queryByText(/^Could not share/)).not.toBeInTheDocument();
+            expect(within(dialog).queryByRole('button', { name: 'Copied' })).not.toBeInTheDocument();
+            expect(within(dialog).getByText(card.loginCode)).toBeInTheDocument();
+            expect(within(dialog).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+        });
+    });
+
+    it('clears a share failure when a retried share succeeds', async () => {
+        const user = userEvent.setup();
+        const share = vi
+            .fn()
+            .mockRejectedValueOnce(new DOMException('Share failed', 'DataError'))
+            .mockResolvedValueOnce(undefined);
+        stubShare(share);
+        const dialog = await renderDialog();
+
+        await user.click(within(dialog).getByRole('button', { name: 'Share' }));
+        await within(dialog).findByText(/^Could not share/);
+        await user.click(within(dialog).getByRole('button', { name: 'Share' }));
+
+        expect(share).toHaveBeenCalledTimes(2);
+        expect(within(dialog).queryByText(/^Could not/)).not.toBeInTheDocument();
+    });
+
+    it('starts a new card without the previous card’s failure', async () => {
+        const user = userEvent.setup();
+        stubShare(vi.fn().mockRejectedValue(new DOMException('Share failed', 'DataError')));
+        const resetCard = { displayName: 'Ana Ruiz', loginCode: 'R3TN-7WHA-6XQP', username: 'ana3' };
+        const { rerender } = render(<SetupCardDialog card={card} teacherName="Ms. Davis" onClose={vi.fn()} />);
+        const dialog = await screen.findByRole('dialog', { name: 'Setup card' });
+
+        await user.click(within(dialog).getByRole('button', { name: 'Share' }));
+        await within(dialog).findByText(/^Could not share/);
+        rerender(<SetupCardDialog card={resetCard} teacherName="Ms. Davis" onClose={vi.fn()} />);
+
+        const next = screen.getByRole('dialog', { name: 'Setup card' });
+        expect(within(next).getByText(resetCard.loginCode)).toBeInTheDocument();
+        expect(within(next).queryByText(/^Could not/)).not.toBeInTheDocument();
+        expect(within(next).queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
+    });
 });
