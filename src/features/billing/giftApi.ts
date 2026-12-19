@@ -117,6 +117,9 @@ export const acceptGift = async (token: string, create?: GiftCreate): Promise<Gi
         const { status, body } = await callGiftAccept(payload, bearer);
 
         const error = body['error'];
+        if (status === 503 && error === 'captcha_unavailable') {
+            return { kind: 'refused', message: CAPTCHA_FAILED };
+        }
         if (status >= 500 || error === 'unavailable') {
             return { kind: 'unknown', cause: 'unavailable' };
         }

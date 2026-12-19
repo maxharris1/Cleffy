@@ -208,6 +208,11 @@ describe('giftApi', () => {
                 { error: 'captcha_missing' },
                 { kind: 'refused', message: 'That “I’m human” check didn’t go through. Try it again.' },
             ],
+            [
+                503,
+                { error: 'captcha_unavailable' },
+                { kind: 'refused', message: 'That “I’m human” check didn’t go through. Try it again.' },
+            ],
             [429, { error: 'rate_limited', retry_after: 45 }, { kind: 'rate_limited', retryAfterSec: 45 }],
         ] as const)('maps HTTP %i %o to %o', async (status, body, expected) => {
             getSessionMock.mockResolvedValue({ data: { session: { access_token: 'tok-abc' } } });
