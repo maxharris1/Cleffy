@@ -139,8 +139,7 @@ interface RemoteResults {
 }
 
 type CopyBook = { generation: number } & (
-    | { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex }
-    | { status: 'failed'; message: string }
+    { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex } | { status: 'failed'; message: string }
 );
 
 type CopyRows = { rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
