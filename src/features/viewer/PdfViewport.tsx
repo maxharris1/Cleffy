@@ -228,6 +228,8 @@ export interface PdfViewportProps {
     readOnly?: boolean;
     /** Expose the live AnnotationStore to the parent (share/history chrome). */
     onStoreReady?: (store: AnnotationStore) => void;
+    /** The score's sync connection once it opens, and null when it closes. */
+    onConnection?: (handle: ViewerSyncHandle | null) => void;
     /** Reports whether the editing toolbar is currently rendered over the score. */
     onToolbarVisibleChange?: (visible: boolean) => void;
     /** Present when play-along is available: playhead + tap-to-seek + loop tint. */
@@ -281,6 +283,7 @@ export const PdfViewport = ({
     docId,
     readOnly = false,
     onStoreReady,
+    onConnection,
     onToolbarVisibleChange,
     playback,
     noticeInset = 0,
@@ -312,6 +315,11 @@ export const PdfViewport = ({
     const standMode = useViewerStore((s) => s.standMode);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inkRef = useRef<InkController | null>(null);
+    // Read through a ref: a new callback must not reconnect the score.
+    const onConnectionRef = useRef(onConnection);
+    useLayoutEffect(() => {
+        onConnectionRef.current = onConnection;
+    });
     const [viewportSize, setViewportSize] = useState<ViewportSize>({ width: 0, height: 0 });
     /** Px of the viewport's edges the toolbar covers; scrolling extends past them by as much. */
     const [obscured, setObscured] = useState<ObscuredEdges>(NO_OBSCURED);
@@ -1413,10 +1421,14 @@ export const PdfViewport = ({
                 },
             });
             channelRef.current = connection;
+            onConnectionRef.current?.(connection);
         }
 
         return () => {
             channelRef.current = null;
+            if (connection) {
+                onConnectionRef.current?.(null);
+            }
             connection?.stop();
             gestureRef.current = null;
             controller.destroy();
