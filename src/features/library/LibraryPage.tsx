@@ -139,7 +139,8 @@ interface RemoteResults {
 }
 
 type CopyBook = { generation: number } & (
-    { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex } | { status: 'failed'; message: string }
+    | { status: 'ready'; students: ManagedStudentRow[]; index: CopyIndex }
+    | { status: 'failed'; message: string; students: ManagedStudentRow[] | null }
 );
 
 type CopyRows = { rosterId: string } & ({ documents: DocumentRow[] } | { error: string });
@@ -547,25 +548,26 @@ export const LibraryPage = () => {
         let cancelled = false;
         const generation = copyBookGeneration;
         const students = listRoster();
-        Promise.all([students, fetchCopyIndex(students)])
-            .then(([roster, index]) => {
-                if (!cancelled) {
-                    setCopyBook({ generation, status: 'ready', students: roster, index });
-                }
-            })
-            .catch((err: unknown) => {
-                if (!cancelled) {
-                    setCopyBook((prev) =>
-                        prev?.status === 'ready'
-                            ? prev
-                            : {
-                                  generation,
-                                  status: 'failed',
-                                  message: err instanceof Error ? err.message : 'Could not load student copies.',
-                              },
-                    );
-                }
-            });
+        void Promise.allSettled([students, fetchCopyIndex(students)]).then(([roster, index]) => {
+            if (cancelled) {
+                return;
+            }
+            if (roster.status === 'fulfilled' && index.status === 'fulfilled') {
+                setCopyBook({ generation, status: 'ready', students: roster.value, index: index.value });
+                return;
+            }
+            const err: unknown = roster.status === 'rejected' ? roster.reason : (index as PromiseRejectedResult).reason;
+            setCopyBook((prev) =>
+                prev?.status === 'ready'
+                    ? prev
+                    : {
+                          generation,
+                          status: 'failed',
+                          message: err instanceof Error ? err.message : 'Could not load student copies.',
+                          students: roster.status === 'fulfilled' ? roster.value : null,
+                      },
+            );
+        });
         return () => {
             cancelled = true;
         };
@@ -587,8 +589,9 @@ export const LibraryPage = () => {
         readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
     const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
     const copiesStudentId = copiesStudent?.id ?? null;
+    const rosterStudents = readyBook?.students ?? (copyBook?.status === 'failed' ? copyBook.students : null);
     const assignStudent =
-        readyBook?.students.find((student) => student.id === assignParam && student.archived_at === null) ?? null;
+        rosterStudents?.find((student) => student.id === assignParam && student.archived_at === null) ?? null;
     const assignStudentId = assignStudent?.id;
 
     const showCopiesOf = useCallback(
