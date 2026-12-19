@@ -97,7 +97,8 @@ insert into auth.users (id, aud, role, email) values
     (pg_temp.u(10), 'authenticated', 'authenticated', 'te-terms-pre@trial-entitlements.test'),
     (pg_temp.u(11), 'authenticated', 'authenticated', 'te-terms-direct@trial-entitlements.test'),
     (pg_temp.u(12), 'authenticated', 'authenticated', 'te-terms-usd@trial-entitlements.test'),
-    (pg_temp.u(13), 'authenticated', 'authenticated', 'te-terms-gbp@trial-entitlements.test');
+    (pg_temp.u(13), 'authenticated', 'authenticated', 'te-terms-gbp@trial-entitlements.test'),
+    (pg_temp.u(14), 'authenticated', 'authenticated', 'te-terms-writer-pre@trial-entitlements.test');
 
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
     (pg_temp.u(5), 'authenticated', 'authenticated', 'te-student@trial-entitlements.test', '{"user_type":"student"}'::jsonb);
@@ -375,6 +376,10 @@ select pg_temp.chk('12b replaying migration preserves trial_eligible and trial_e
 $q$);
 
 reset role;
+select pg_temp.as_service();
+select set_config('te.write_32a', coalesce(pg_temp.write_without_terms('sub_te_pre_writer', pg_temp.u(14)), ''), true);
+
+reset role;
 set local "request.jwt.claims" = '';
 
 set local client_min_messages = warning;
@@ -466,6 +471,36 @@ select pg_temp.chk('30c 12-arg write_subscription_under_lock clears prior terms 
        and tax_inclusive is null
     from public.subscriptions
     where stripe_subscription_id = 'sub_te_terms_usd'
+$q$);
+
+select pg_temp.chk('32a pre-migration writer row retains its status and price with unknown terms', $q$
+    select current_setting('te.write_32a') = 'written'
+       and status = 'active' and price_id = 'price_te_terms'
+       and amount_minor is null and currency is null and renewal_interval is null and tax_inclusive is null
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_pre_writer'
+$q$);
+
+select set_config('te.write_32b', coalesce(pg_temp.write_terms('sub_te_terms_gbp', pg_temp.u(13), null, null, null, null), ''), true);
+select pg_temp.chk('32b explicit null terms clear prior terms through the writer', $q$
+    select current_setting('te.write_32b') = 'written'
+       and amount_minor is null and currency is null and renewal_interval is null and tax_inclusive is null
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms_gbp'
+$q$);
+
+select pg_temp.refused('32c writer refuses unsupported currency jpy', $q$
+    select pg_temp.write_terms('sub_te_terms', pg_temp.u(11), 1200, 'jpy', 'month', false)
+$q$, '23514');
+
+select pg_temp.refused('32c writer refuses partial terms', $q$
+    select pg_temp.write_terms('sub_te_terms', pg_temp.u(11), 1200, null, null, null)
+$q$, '23514');
+
+select pg_temp.chk('32c refused writes leave stored terms unchanged', $q$
+    select amount_minor = 1200 and currency = 'usd' and renewal_interval = 'month' and tax_inclusive is false
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms'
 $q$);
 
 reset role;
