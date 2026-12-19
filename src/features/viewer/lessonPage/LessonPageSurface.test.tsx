@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InkController } from '@/features/viewer/ink/InkController';
 import { LessonPageSurface } from '@/features/viewer/lessonPage/LessonPageSurface';
 import * as paperModule from '@/features/viewer/lessonPage/paperPdf';
+import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
 import {
     ViewerBackendProvider,
     type ViewerBackend,
@@ -76,6 +77,10 @@ const lessonPage = (docId: string): LessonPageRow => ({
     updated_at: new Date(0).toISOString(),
 });
 
+const Surface = ({ page, handle }: { page: LessonPageRow; handle: ViewerSyncHandle | null }) => (
+    <LessonPageSurface page={page} store={useLessonPageStore(page, 'teacher-1')} handle={handle} />
+);
+
 const setup = (
     handle: ViewerSyncHandle | null = null,
     db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`),
@@ -85,7 +90,7 @@ const setup = (
     const page = lessonPage(docId);
     const view = render(
         <ViewerBackendProvider value={backend}>
-            <LessonPageSurface key={page.id} page={page} authorId="teacher-1" handle={handle} />
+            <Surface key={page.id} page={page} handle={handle} />
         </ViewerBackendProvider>,
     );
     return { db, docId, page, ...view };
