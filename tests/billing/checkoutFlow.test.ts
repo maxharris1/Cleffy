@@ -16,11 +16,13 @@ import {
     EDGE_FUNCTION_WALL_CLOCK_MS,
     handleCheckout,
     purchaseKey,
+    SUBSCRIPTION_HISTORY_MAX_PAGES,
     TRIAL_UNAVAILABLE,
     type CheckoutDeps,
     type CheckoutSessionParams,
     type ConsentRecord,
     type StagedAttempt,
+    type SubscriptionPageLookup,
 } from '../../supabase/functions/_shared/checkoutFlow';
 import {
     EDGE_FUNCTION_WALL_CLOCK_MS as WEBHOOK_WALL_CLOCK_MS,
@@ -165,10 +167,42 @@ class FakeStripe {
     subscriptions = new Map<string, string>();
     expireFails = false;
     listFails = false;
+    /** Pages after this many fail, as a later Stripe list call that errors. */
+    pageFailsAfter: number | null = null;
+    repeatCursor = false;
+    endless = false;
+    /** [customer, mode, starting_after] per list call. */
+    pageCalls: Array<[string, string, string | undefined]> = [];
     sessionReadFails = false;
     /** Stripe's answer to the next create: set it to the message it fails with. */
     createFails: string | null = null;
     keysUsed: string[] = [];
+
+    listPage = (customerId: string, mode: string, startingAfter?: string): SubscriptionPageLookup => {
+        this.pageCalls.push([customerId, mode, startingAfter]);
+        const page = this.pageCalls.length;
+        if (this.listFails || (this.pageFailsAfter !== null && page > this.pageFailsAfter)) {
+            return { ok: false, error: new Error('Stripe is down') };
+        }
+        if (this.endless) {
+            if (page > SUBSCRIPTION_HISTORY_MAX_PAGES) {
+                throw new Error(`page ${page} requested past the history bound`);
+            }
+            return { ok: true, statuses: ['incomplete_expired'], lastId: `sub_endless_${page}`, hasMore: true };
+        }
+        if (this.repeatCursor && startingAfter) {
+            return { ok: true, statuses: ['incomplete_expired'], lastId: startingAfter, hasMore: true };
+        }
+        const entries = [...this.subscriptions];
+        const start = startingAfter ? entries.findIndex(([id]) => id === startingAfter) + 1 : 0;
+        const slice = entries.slice(start, start + 100);
+        return {
+            ok: true,
+            statuses: slice.map(([, status]) => status),
+            lastId: slice.at(-1)?.[0] ?? null,
+            hasMore: start + 100 < entries.length,
+        };
+    };
 
     openSessions = (): FakeSession[] => this.sessions.filter((session) => session.status === 'open');
 
@@ -494,11 +528,9 @@ const harness = (
             customerId = stripe.createCustomer();
             return customerId;
         }),
-        stripeSubscriptionStatuses: vi.fn(async () => {
+        stripeSubscriptionStatuses: vi.fn(async (customer: string, mode: string, startingAfter?: string) => {
             calls.push('stripe-subscriptions');
-            return stripe.listFails
-                ? { ok: false as const, error: new Error('Stripe is down') }
-                : { ok: true as const, statuses: [...stripe.subscriptions.values()] };
+            return stripe.listPage(customer, mode, startingAfter);
         }),
         trialEligible: vi.fn(async () => {
             calls.push('trial-eligible');
@@ -554,7 +586,9 @@ const harness = (
         holdsRunningSubscription,
         now: options.now ?? (() => NOW),
         log: (message) => logs.push(message),
-        logError: (code) => errors.push(code),
+        logError: vi.fn((code: string) => {
+            errors.push(code);
+        }),
     };
     return { deps, stripe, attempts, params, calls, logs, errors, consents };
 };
@@ -1777,6 +1811,144 @@ describe('14-day Teacher trial', () => {
         expect((await handleCheckout(postTrial(), h.deps)).status).toBe(200);
         expect(h.deps.trialEligible).toHaveBeenCalledWith(USER, 'live');
         expect(h.params[0]?.subscription_data.trial_period_days).toBe(14);
+    });
+
+    describe('Stripe history across pages', () => {
+        const fill = (stripe: FakeStripe, count: number, status: string) => {
+            for (let i = 0; i < count; i++) {
+                stripe.subscriptions.set(`sub_${stripe.subscriptions.size + 1}`, status);
+            }
+        };
+        const expectNothingOpened = (h: ReturnType<typeof harness>) => {
+            expect(h.consents).toEqual([]);
+            expect(h.deps.recordConsent).not.toHaveBeenCalled();
+            expect(h.deps.expireOpenSessions).not.toHaveBeenCalled();
+            expect(h.deps.createSession).not.toHaveBeenCalled();
+            expect(h.attempts.holder).toBeNull();
+        };
+
+        it.each([
+            [100, 'canceled', 1],
+            [101, 'canceled', 2],
+            [100, 'unpaid', 1],
+            [101, 'unpaid', 2],
+            [100, 'paused', 1],
+            [101, 'paused', 2],
+        ])(
+            'refuses a trial when the paid history sits at position %i (%s) with an empty local ledger',
+            async (position, status, pages) => {
+                const h = harness({ customerId: 'cus_1', trialEligible: true });
+                fill(h.stripe, position - 1, 'incomplete_expired');
+                fill(h.stripe, 1, status);
+
+                const response = await handleCheckout(postTrial(), h.deps);
+
+                expect(response.status).toBe(409);
+                expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+                expectNothingOpened(h);
+                expect(h.deps.trialEligible).not.toHaveBeenCalled();
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+            },
+        );
+
+        it('opens the trial for abandoned-only history across two pages', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 50, 'incomplete');
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(200);
+            expect(h.params[0]?.subscription_data.trial_period_days).toBe(14);
+            expect(h.params[0]?.payment_method_collection).toBe('always');
+            expect(h.deps.trialEligible).toHaveBeenCalledWith(USER, 'live');
+            expect(h.stripe.pageCalls).toEqual([
+                ['cus_1', 'live', undefined],
+                ['cus_1', 'live', 'sub_100'],
+            ]);
+        });
+
+        it('keeps the local ledger refusal for abandoned-only history across two pages', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: false });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 50, 'incomplete');
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+            expect(h.deps.trialEligible).toHaveBeenCalledWith(USER, 'live');
+            expectNothingOpened(h);
+        });
+
+        it('returns already_subscribed for a running subscription on the second page', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 1, 'active');
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expectNothingOpened(h);
+        });
+
+        it('reads only the first page for a paid checkout', async () => {
+            const h = harness({ customerId: 'cus_1' });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 1, 'canceled');
+            h.stripe.pageFailsAfter = 1;
+
+            const response = await handleCheckout(post(), h.deps);
+
+            expect(response.status).toBe(200);
+            expect(h.stripe.pageCalls).toEqual([['cus_1', 'live', undefined]]);
+        });
+
+        it.each([
+            [
+                'page_failed',
+                2,
+                (stripe: FakeStripe): void => {
+                    stripe.pageFailsAfter = 1;
+                },
+            ],
+            [
+                'repeated_cursor',
+                2,
+                (stripe: FakeStripe): void => {
+                    stripe.repeatCursor = true;
+                },
+            ],
+            [
+                'page_limit',
+                SUBSCRIPTION_HISTORY_MAX_PAGES,
+                (stripe: FakeStripe): void => {
+                    stripe.endless = true;
+                },
+            ],
+        ] as const)(
+            'answers an inconclusive history (%s) with checkout_unavailable and opens nothing',
+            async (reason, pages, configure) => {
+                const h = harness({ customerId: 'cus_1', trialEligible: true });
+                fill(h.stripe, 101, 'incomplete_expired');
+                configure(h.stripe);
+
+                const response = await handleCheckout(postTrial(), h.deps);
+
+                expect(response.status).toBe(502);
+                expect(await body(response)).toMatchObject({ code: 'checkout_unavailable' });
+                expect(h.deps.logError).toHaveBeenCalledWith(
+                    'trial_history_incomplete',
+                    expect.objectContaining({ message: expect.stringContaining(reason) }),
+                );
+                expect(h.deps.trialEligible).not.toHaveBeenCalled();
+                expectNothingOpened(h);
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+                expect(h.stripe.pageCalls.length).toBeLessThanOrEqual(SUBSCRIPTION_HISTORY_MAX_PAGES);
+            },
+        );
     });
 
     it.each(['active', 'trialing', 'past_due'])(
