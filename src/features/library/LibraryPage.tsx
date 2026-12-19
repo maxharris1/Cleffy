@@ -539,8 +539,7 @@ export const LibraryPage = () => {
     const currentOrLastReadyBook = currentBook ?? (copyBook?.status === 'ready' ? copyBook : null);
 
     const needsCopyBook =
-        canManageStudents &&
-        (copiesMode || assignParam !== null || (!offline && view === 'grid' && !groupComposer));
+        canManageStudents && (copiesMode || assignParam !== null || (!offline && view === 'grid' && !groupComposer));
     useEffect(() => {
         if (!needsCopyBook || currentBook !== null) {
             return;
