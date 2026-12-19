@@ -439,7 +439,6 @@ const AddStudentDialog = ({
     onClose: () => void;
 }) => {
     const [name, setName] = useState('');
-    const [email, setEmail] = useState('');
     const [studentEmail, setStudentEmail] = useState('');
     const [ageConfirmed, setAgeConfirmed] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -461,13 +460,12 @@ const AddStudentDialog = ({
             return;
         }
         setError(null);
-        const parentEmail = email.trim() || undefined;
         const attestation = attestationFor(country, countryName(country));
         try {
             const opts: ProvisionOptions =
                 method === 'email'
-                    ? { parentEmail, method: 'email', studentEmail: trimmedStudentEmail, attestation }
-                    : { parentEmail, method: 'code', attestation };
+                    ? { method: 'email', studentEmail: trimmedStudentEmail, attestation }
+                    : { method: 'code', attestation };
             await onAdd(displayName, opts);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not add that student.');
@@ -498,20 +496,6 @@ const AddStudentDialog = ({
                         disabled={submitting}
                         onChange={(event) => setName(event.target.value)}
                     />
-                    <div>
-                        <TextField
-                            id="roster-parent-email"
-                            label="Parent email (optional)"
-                            type="email"
-                            value={email}
-                            placeholder="parent@example.com"
-                            disabled={submitting}
-                            onChange={(event) => setEmail(event.target.value)}
-                        />
-                        <p className="mt-1.5 text-[13px] leading-[1.45] text-ink-muted">
-                            Parent email is for your records and for sending the card home — it is never a sign-in.
-                        </p>
-                    </div>
 
                     {/* Native radios: this is one choice out of two, the browser
                         already knows how to say that, and arrow keys move between

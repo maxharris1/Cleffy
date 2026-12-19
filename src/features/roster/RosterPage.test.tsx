@@ -258,6 +258,9 @@ describe('RosterPage', () => {
         const dialog = await openAdd(user);
         expect(dialog).toHaveClass('max-w-[540px]');
         expect(within(dialog).getByLabelText('Student name')).toBeInTheDocument();
+        expect(within(dialog).queryByLabelText(/parent email/i)).not.toBeInTheDocument();
+        expect(dialog).not.toHaveTextContent(/parent email/i);
+        expect(within(dialog).getByRole('group', { name: 'How will they sign in?' })).toBeInTheDocument();
         expect(within(dialog).getByText(/can’t have a Cleffy account/)).toBeInTheDocument();
 
         await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -284,13 +287,10 @@ describe('RosterPage', () => {
         renderRoster();
 
         const dialog = await openAdd(user);
-        await user.type(within(dialog).getByLabelText('Student name'), 'Ada Lovelace');
-        await user.type(within(dialog).getByLabelText('Parent email (optional)'), 'parent@example.com');
-        await attest(user, dialog);
+        await fillValidAdd(user, dialog, 'Ada Lovelace');
         await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
 
         expect(provisionStudent).toHaveBeenCalledWith('Ada Lovelace', {
-            parentEmail: 'parent@example.com',
             method: 'code',
             attestation: ATTESTED,
         });
@@ -314,13 +314,12 @@ describe('RosterPage', () => {
         expect(within(dialog).queryByLabelText('Student email')).not.toBeInTheDocument();
 
         await user.click(within(dialog).getByRole('radio', { name: /Email invite/ }));
+        expect(dialog).not.toHaveTextContent(/parent email/i);
         await user.type(within(dialog).getByLabelText('Student email'), 'ada@example.com');
         await attest(user, dialog);
         await user.click(within(dialog).getByRole('button', { name: 'Add student' }));
 
-        // The parent's address stays independent of the student's own.
         expect(provisionStudent).toHaveBeenCalledWith('Ada Lovelace', {
-            parentEmail: undefined,
             method: 'email',
             studentEmail: 'ada@example.com',
             attestation: ATTESTED,
