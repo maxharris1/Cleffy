@@ -207,7 +207,8 @@ select pg_temp.as_postgres();
 
 -- ---- ac-4: removing the student rotates the generation and moves them off
 select pg_temp.remove_member(pg_temp.d(1), pg_temp.u(2));
-select pg_temp.chk('23 removing the student rotates score 1 to generation 1 at commit', $q$select pg_temp.at_commit() and public.document_realtime_epoch(pg_temp.d(1)) = 1$q$);
+select pg_temp.at_commit();
+select pg_temp.chk('23 removing the student rotates score 1 to generation 1 at commit', $q$select public.document_realtime_epoch(pg_temp.d(1)) = 1$q$);
 select pg_temp.as_user(2);
 select pg_temp.chk('23b the removed student is refused on the new topic', $q$select pg_temp.refused(pg_temp.call(pg_temp.d(1), 1, pg_temp.u(2)))$q$);
 select pg_temp.chk('23c the removed student is refused on the old topic', $q$select pg_temp.refused(pg_temp.call(pg_temp.d(1), 0, pg_temp.u(2)))$q$);
