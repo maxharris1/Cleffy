@@ -734,9 +734,12 @@ const LibraryFrame = ({
             {pricingTarget ? (
                 <Suspense fallback={null}>
                     <PricingDialog
+                        key={userId}
                         currentTier={tier}
                         subscription={ownSubscriptionOf(entitlements)}
                         trialEligible={trialEligible}
+                        eligibilityFailed={entitlementsState.eligibilityFailed}
+                        onRetryEligibility={entitlementsState.refresh}
                         focusTeacherTrial={pricingTarget === 'teacherTrial'}
                         grantEndsAt={grantPeriod?.kind === 'grant' ? grantPeriod.endsAt : null}
                         openKeep={pricingTarget === 'keep' && tier !== 'student' ? tier : undefined}

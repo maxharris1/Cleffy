@@ -21,6 +21,7 @@ vi.mock('@/features/billing/entitlementsService', async (importOriginal) => {
     const actual = await importOriginal<typeof EntitlementsServiceModule>();
     return {
         downgradeExpired: actual.downgradeExpired,
+        freeEntitlements: actual.freeEntitlements,
         readCachedEntitlements: (...args: unknown[]) => readCachedEntitlements(...args),
         loadEntitlements: (...args: unknown[]) => loadEntitlements(...args),
         isFallbackEntitlements: (value: Entitlements) => fallbackValues.has(value),
@@ -405,19 +406,84 @@ describe('useEntitlements', () => {
     });
 
     it.each([
-        ['a cached plan without trial_eligible', true],
-        ['an empty cache', false],
-    ])('settles %s to not eligible offline', async (_label, seedHot) => {
-        if (seedHot) {
-            writeHotEntitlements('teacher-1', entitlements('free'));
-        }
+        ['an empty cache', null],
+        ['a cached plan without trial_eligible', entitlements('free')],
+        ['a cached refusal', { ...entitlements('free'), trial_eligible: false }],
+    ] as const)('keeps eligibility unknown with %s offline', async (_label, cached) => {
+        if (cached) writeHotEntitlements('teacher-1', cached);
         const server = deferred<Entitlements>();
         loadEntitlements.mockReturnValue(server.promise);
         const { result } = renderHook(() => useEntitlements('teacher-1'));
 
         expect(trialEligibilityOf(result.current)).toBeNull();
-        await act(async () => server.resolve(markFallback(entitlements('free'))));
-        expect(trialEligibilityOf(result.current)).toBe(false);
+        await act(async () => server.resolve(markFallback(cached ?? entitlements('free'))));
+        expect(trialEligibilityOf(result.current)).toBeNull();
+        expect(result.current.eligibilityFailed).toBe(true);
+        expect(result.current.eligibilityPending).toBe(false);
+    });
+
+    it.each([true, false])(
+        'retries both failed reads and keeps confirmed eligibility %s on fallback',
+        async (eligible) => {
+            fetchLibraryBootstrap.mockRejectedValue(new Error('400'));
+            loadEntitlements.mockResolvedValue(markFallback(entitlements('free')));
+            const { result } = renderHook(() => useEntitlements('teacher-1', { viaLibraryBootstrap: true }));
+            await waitFor(() => expect(result.current.loading).toBe(false));
+            expect(trialEligibilityOf(result.current)).toBeNull();
+            expect(result.current.eligibilityFailed).toBe(true);
+
+            const retry = deferred<Entitlements>();
+            loadEntitlements.mockReturnValueOnce(retry.promise);
+            act(() => void result.current.refresh());
+            expect(result.current.eligibilityPending).toBe(true);
+            expect(result.current.eligibilityFailed).toBe(false);
+            expect(trialEligibilityOf(result.current)).toBeNull();
+            await act(async () => retry.resolve({ ...entitlements('free'), trial_eligible: eligible }));
+            expect(trialEligibilityOf(result.current)).toBe(eligible);
+            await act(() => result.current.refresh());
+            expect(trialEligibilityOf(result.current)).toBe(eligible);
+            expect(result.current.eligibilityFailed).toBe(false);
+        },
+    );
+
+    it('resets a failed check and a cached offer when accounts change', async () => {
+        const cached = { ...entitlements('free'), trial_eligible: true };
+        writeHotEntitlements('teacher-1', cached);
+        loadEntitlements.mockResolvedValueOnce(markFallback(cached)).mockReturnValue(deferred<Entitlements>().promise);
+        const { result, rerender } = renderHook(useEntitlements, { initialProps: 'teacher-1' as string | null });
+        await waitFor(() => expect(result.current.eligibilityFailed).toBe(true));
+        expect(trialEligibilityOf(result.current)).toBeNull();
+
+        rerender('teacher-2');
+        expect(result.current.eligibilityPending).toBe(true);
+        expect(result.current.eligibilityFailed).toBe(false);
+        expect(trialEligibilityOf(result.current)).toBeNull();
+        rerender(null);
+        expect(trialEligibilityOf(result.current)).toBeNull();
+        rerender('teacher-1');
+        expect(result.current.eligibilityPending).toBe(true);
+        expect(result.current.eligibilityFailed).toBe(false);
+    });
+
+    it('accepts a late bootstrap answer after a failed reread, even when the cache also failed', async () => {
+        const original = deferred<{ entitlements: Entitlements }>();
+        fetchLibraryBootstrap.mockReturnValueOnce(original.promise).mockRejectedValueOnce(new Error('400'));
+        loadEntitlements.mockRejectedValueOnce(new Error('cache unavailable'));
+        const { result } = renderHook(() => useEntitlements('teacher-1', { viaLibraryBootstrap: true }));
+
+        await act(() => result.current.refresh());
+        expect(result.current.eligibilityFailed).toBe(true);
+        expect(trialEligibilityOf(result.current)).toBeNull();
+        await act(async () => original.resolve({ entitlements: { ...entitlements('free'), trial_eligible: true } }));
+        expect(result.current.eligibilityFailed).toBe(false);
+        expect(trialEligibilityOf(result.current)).toBe(true);
+    });
+
+    it('requires an explicit eligibility answer even when the plan loads', async () => {
+        const { result } = renderHook(() => useEntitlements('teacher-1'));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        expect(result.current.eligibilityFailed).toBe(true);
+        expect(trialEligibilityOf(result.current)).toBeNull();
     });
 
     it('paints a cached trial_eligible at once', () => {
