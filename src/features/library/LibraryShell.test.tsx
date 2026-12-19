@@ -37,10 +37,11 @@ vi.mock('@/lib/supabase', () => ({
 
 vi.mock('@/features/auth/AuthGates', () => ({
     RequireRegistered: ({ children }: { children: (session: unknown) => React.ReactNode }) =>
-        children({ user: { id: 'teacher-1', email: 'teacher@example.com' } }),
+        children({ user: { id: sessionMocks.userId, email: 'teacher@example.com' } }),
 }));
 
 const sessionMocks = vi.hoisted(() => ({
+    userId: 'teacher-1',
     signOut: vi.fn(async () => undefined),
     syncBeforeSignOut: vi.fn(async () => ({ pending: 0, refused: 0 })),
 }));
@@ -240,6 +241,7 @@ const renderShell = (initialEntry = '/library') => render(shell(initialEntry));
 
 afterEach(() => {
     cleanup();
+    sessionMocks.userId = 'teacher-1';
     vi.clearAllMocks();
     vi.unstubAllEnvs();
     performance.clearMarks();
@@ -488,6 +490,76 @@ describe('LibraryShell', () => {
         await user.click(screen.getByRole('button', { name: 'import' }));
         // A toast: the import is over, and nothing on the page waits on it.
         await waitFor(() => expect(toast.error).toHaveBeenCalledWith('IMSLP is down'));
+    });
+
+    describe('account menu plan', () => {
+        const endsAt = '2099-05-21T12:00:00Z';
+        const teacher: Entitlements = {
+            ...entitlementsState.unlimited,
+            status: 'trialing',
+            current_period_end: endsAt,
+        };
+        const deferred = { ...teacher, trial_recorded: false, trial_end: null };
+
+        const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+            await user.click(screen.getByRole('button', { name: 'Account menu (Ada Teacher)' }));
+            return within(await screen.findByRole('menu', { name: 'Account' }));
+        };
+
+        const expectPlainTeacher = async (user: ReturnType<typeof userEvent.setup>) => {
+            const menu = await openMenu(user);
+            expect(menu.queryByText(/trial/i)).not.toBeInTheDocument();
+            const badge = menu.getByText('Teacher');
+            expect(badge).toBeVisible();
+            expect(badge).not.toHaveClass('bg-rose-100!');
+        };
+
+        it('shows Teacher without a trial for a deferred first payment, including after reload', async () => {
+            const user = userEvent.setup();
+            entitlementsState.current = deferred;
+            const view = renderShell();
+            await expectPlainTeacher(user);
+
+            view.unmount();
+            renderShell();
+            await expectPlainTeacher(user);
+        });
+
+        it('shows a recorded trial and drops it when switching to a deferred Teacher', async () => {
+            const user = userEvent.setup();
+            entitlementsState.current = { ...teacher, trial_recorded: true, trial_end: endsAt };
+            const view = renderShell();
+            const menu = await openMenu(user);
+            expect(menu.getByText('Teacher · trial')).toHaveClass('bg-rose-100!', 'text-rose-800!');
+
+            await user.keyboard('{Escape}');
+            sessionMocks.userId = 'teacher-2';
+            entitlementsState.current = { ...deferred, user_id: sessionMocks.userId };
+            view.rerender(shell());
+            await expectPlainTeacher(user);
+        });
+
+        it.each([
+            ['a legacy response without trial proof', { ...teacher, trial_end: endsAt }],
+            [
+                'a recorded trial without dates',
+                { ...teacher, trial_recorded: true, current_period_end: null, trial_end: null },
+            ],
+        ] as const)('shows plain Teacher for %s', async (_, entitlements) => {
+            entitlementsState.current = entitlements;
+            renderShell();
+            await expectPlainTeacher(userEvent.setup());
+        });
+
+        it.each([
+            ['Free', freeEntitlements()],
+            ['Student', studentEntitlements()],
+        ] as const)('keeps %s neutral even with trialing status', async (label, entitlements) => {
+            entitlementsState.current = { ...entitlements, status: 'trialing' };
+            renderShell();
+            const menu = await openMenu(userEvent.setup());
+            expect(menu.getByText(label)).toHaveClass('bg-ink/6', 'text-ink-soft');
+        });
     });
 
     it('opens the account menu on paper, as the viewer’s Export menu does', async () => {
