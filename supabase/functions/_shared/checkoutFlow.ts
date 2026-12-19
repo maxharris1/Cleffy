@@ -268,9 +268,6 @@ export type RunningLookup =
 
 export type CustomerLookup = { ok: true; customerId: string | null } | { ok: false; error: unknown };
 
-/** The customer's subscriptions as STRIPE holds them, which is layer 3. */
-export type StripeSubscriptionsLookup = { ok: true; statuses: string[] } | { ok: false; error: unknown };
-
 export interface SubscriptionPage {
     statuses: string[];
     lastId: string | null;
@@ -578,8 +575,12 @@ export interface CheckoutDeps {
     newAttemptId: () => string;
     findCustomer: (userId: string, mode: StripeMode) => Promise<CustomerLookup>;
     createCustomer: (userId: string, email: string | null, mode: StripeMode) => Promise<string>;
-    /** Layer 3: the customer's subscriptions as Stripe holds them right now. */
-    stripeSubscriptionStatuses: (customerId: string, mode: StripeMode) => Promise<StripeSubscriptionsLookup>;
+    /** Layer 3: one page of the customer's subscriptions as Stripe holds them right now. */
+    stripeSubscriptionStatuses: (
+        customerId: string,
+        mode: StripeMode,
+        startingAfter?: string,
+    ) => Promise<SubscriptionPageLookup>;
     trialEligible: (userId: string, mode: StripeMode) => Promise<TrialEligibilityLookup>;
     /** When the caller's plan comes from a live free-access grant, the grant's end; otherwise null. */
     accessGrantEnd: (userId: string, mode: StripeMode) => Promise<AccessGrantLookup>;
@@ -713,14 +714,29 @@ const openSessionUnderLock = async (
     if (!remote.ok) {
         return unrecorded(unavailable(deps, 'stripe_subscription_list_failed', remote.error));
     }
-    const subscribed = remote.statuses.find((status) => SUBSCRIBED_STRIPE_STATUSES.includes(status));
+    // A paid checkout only needs the first page; a trial needs the whole
+    // history, or an older paid subscription past page one buys a second trial.
+    let statuses = remote.statuses;
+    if (purchase.trial !== null) {
+        const history = await readSubscriptionHistory(remote, (cursor) =>
+            deps.stripeSubscriptionStatuses(customerId, mode, cursor),
+        );
+        if (!history.complete) {
+            const err = new Error(`Stripe subscription history ${history.reason} after ${history.pages} pages`, {
+                cause: history.error,
+            });
+            return unrecorded(unavailable(deps, 'trial_history_incomplete', err));
+        }
+        statuses = history.statuses;
+    }
+    const subscribed = statuses.find((status) => SUBSCRIBED_STRIPE_STATUSES.includes(status));
     if (subscribed) {
         deps.log(`checkout: ${caller.userId} already holds a ${subscribed} subscription in Stripe (${mode})`);
         return unrecorded(deps.json(ALREADY_SUBSCRIBED, 409));
     }
 
     if (purchase.trial !== null) {
-        if (remote.statuses.some((status) => !ABANDONED_STRIPE_STATUSES.includes(status))) {
+        if (statuses.some((status) => !ABANDONED_STRIPE_STATUSES.includes(status))) {
             deps.log(`checkout: Stripe history rules out a free trial for ${caller.userId} (${mode})`);
             return unrecorded(deps.json(TRIAL_UNAVAILABLE, 409));
         }
