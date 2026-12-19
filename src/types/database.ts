@@ -458,6 +458,11 @@ export type SubscriptionRow = {
     tier: BillingTier;
     status: string;
     price_id: string | null;
+    /** These four terms are set together. All four are null when the terms are unknown. */
+    amount_minor: number | null;
+    currency: 'usd' | 'eur' | 'gbp' | null;
+    renewal_interval: 'month' | 'year' | null;
+    tax_inclusive: boolean | null;
     current_period_end: string | null;
     cancel_at_period_end: boolean;
     /**
