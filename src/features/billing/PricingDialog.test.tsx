@@ -469,6 +469,34 @@ describe('PricingDialog', () => {
             );
         });
 
+        it('holds Teacher Continue for a cached plan with no trial_eligible, like an empty cache', async () => {
+            const { trial_eligible: _omitted, ...cachedWithoutEligibility } = freeEntitlements(true);
+            window.localStorage.setItem('cleffy:hot-ent:teacher-1', JSON.stringify(cachedWithoutEligibility));
+            const eligibility = deferred<Entitlements>();
+            loadEntitlements.mockReturnValueOnce(eligibility.promise);
+            const checkout = deferred<string>();
+            createCheckoutSession.mockReturnValueOnce(checkout.promise);
+            const user = userEvent.setup();
+            await renderPricing(<SignedInPricingDialog currentTier="free" onClose={vi.fn()} />);
+
+            await user.click(screen.getByRole('button', { name: 'Choose Teacher' }));
+            await user.click(screen.getByRole('checkbox'));
+            expect(screen.getByRole('button', { name: 'Checking for a free trial…' })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+
+            await act(async () => eligibility.resolve(freeEntitlements(true)));
+            expect(screen.getByRole('heading', { name: 'Start your Teacher trial' })).toBeInTheDocument();
+            await user.click(screen.getByRole('checkbox'));
+            await user.click(screen.getByRole('button', { name: 'Continue to card details' }));
+            await act(async () => checkout.resolve('https://checkout.stripe.com/session'));
+
+            expect(createCheckoutSession).toHaveBeenCalledTimes(1);
+            expect(createCheckoutSession).toHaveBeenCalledWith(
+                'price_teacher_annual',
+                expect.objectContaining({ trial: true, trialEndsOn: TRIAL_ENDS_ON }),
+            );
+        });
+
         it('keeps showing the terms of the request in flight when eligibility changes', async () => {
             const checkout = deferred<string>();
             createCheckoutSession.mockReturnValueOnce(checkout.promise);
