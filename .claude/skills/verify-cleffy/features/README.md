@@ -35,7 +35,7 @@ Each row is one immediate child directory of `src/`, `src/features/` or `supabas
 | `src/types` | [app-shell](./app-shell.md) | `npm run typecheck` passes. |
 | `src/ui` | [app-shell](./app-shell.md) | Signed in as `qa-new`, the library shows `Für Elise`; open `Account menu (qa-new@cleffy.test)` and the menu lists the email; press Escape and it closes. |
 | `src/features/account` | [auth-and-account](./auth-and-account.md) | Signed in as `qa-lapsed`, open `/account`; it shows the email and the Free plan. Deleting the account is driven only with `qa-new` on a lane you will reboot. |
-| `src/features/auth` | [auth-and-account](./auth-and-account.md) | Log in as `qa-new` with `node scripts/qa/drive-example.mjs`. `/register` shows its form. Needs a human check for the confirmation and reset emails. |
+| `src/features/auth` | [auth-and-account](./auth-and-account.md) | Sign in as `qa-new`. The starter link's accessible name is `Für Elise (Beethoven, Ludwig van)`. `/register` shows its form. Needs a human check for the confirmation and reset emails. |
 | `src/features/billing` | [billing-and-subscriptions](./billing-and-subscriptions.md) | Signed in as `qa-subscribed`, the account menu shows `Personal`; signed in as `qa-lapsed`, it shows `Free`. Needs a human check for Stripe checkout and the Stripe portal. |
 | `src/features/demo` | [landing-and-demo](./landing-and-demo.md) | Signed out, open `/try`; the demo score renders and the page can be marked up. |
 | `src/features/export` | [viewer-and-markup](./viewer-and-markup.md) | Signed in as `qa-new`, upload a score, open the Export menu and export a PDF; the download event fires with a `.pdf` file. |

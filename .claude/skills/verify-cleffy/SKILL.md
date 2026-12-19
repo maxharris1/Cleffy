@@ -57,13 +57,7 @@ OK setting ANTHROPIC_API_KEY
 
 ## Drive
 
-Drive headless Chromium with Playwright, from Node, at the app URL `READY` printed. `scripts/qa/drive-example.mjs` is the template. It signs in as a new user and saves evidence for the library home screen. Run it first to prove your driving works:
-
-```bash
-CLEFFY_QA_EVIDENCE_DIR=<evidence folder>/sign-in-new-user node scripts/qa/drive-example.mjs
-```
-
-It exits 0 and prints the paths it wrote. For a new scenario, copy it into `scripts/qa/scratch/`, change the steps after sign-in, and run the copy from the repo root:
+Drive headless Chromium with Playwright, from Node, at the app URL `READY` printed. `scripts/qa/drive-example.mjs` is the template. It signs in as a new user and saves evidence for the library home screen. Copy it into `scripts/qa/scratch/` before the first drive. The committed script settles `getByText('Für Elise')`. The starter card paints that title twice, on the cover and on the link, so Playwright's strict mode throws and that script exits 1. In the copy, settle the link in the sign-in section below instead of that text query. The copy exits 0 and prints the paths it wrote. For a new scenario, change the steps after sign-in:
 
 ```bash
 mkdir -p scripts/qa/scratch
@@ -95,7 +89,13 @@ await page.waitForURL(/\/library$/);
 await settle(page.getByRole('button', { name: `Account menu (${email})` }));
 ```
 
-A good sign-in lands on `/library`, the home screen. `qa-new` sees `Für Elise` (the starter score) and `1 score`. `qa-one-score` sees `1 score` and the Satie title. The account menu button's name is `Account menu (<email>)`. Click it and the menu shows the email and the plan (`Free` or `Personal`). `No scores yet` is what a library shows after the starter has been deleted.
+A good sign-in lands on `/library`, the home screen. `qa-new` sees the starter score. Its link's accessible name is `Für Elise (Beethoven, Ludwig van)`; the cover repeats `Für Elise` in its own paragraph, so settle the link:
+
+```js
+await settle(page.getByRole('link', { name: 'Für Elise (Beethoven, Ludwig van)' }));
+```
+
+The score count is two nodes: the eyebrow `qa-new@cleffy.test · 1 score` and a separate `1 score` line. `getByText('1 score', { exact: true })` is the line. `qa-one-score` sees `1 score` and the Satie title. The account menu button's name is `Account menu (<email>)`. Click it and the menu shows the email and the plan (`Free` or `Personal`). `No scores yet` is what a library shows after the starter has been deleted.
 
 **Upload a score.** Signed in, on `/library`, set the library's file input to a fixture:
 
