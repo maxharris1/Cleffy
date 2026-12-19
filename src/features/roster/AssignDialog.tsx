@@ -23,6 +23,8 @@ export interface AssignDialogProps {
     onClose: () => void;
     /** Fires after at least one assignment landed, so the caller can refresh counts. */
     onAssigned?: () => void;
+    /** A `managed_students.id` to tick on open, unless archived, unknown or already holding a copy. */
+    preselectStudentId?: string;
 }
 
 /**
@@ -36,7 +38,13 @@ export interface AssignDialogProps {
  * Archived students are absent entirely. Their seat is freed and their login is
  * refused, and assign_copies would reject them anyway.
  */
-export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }: AssignDialogProps) => {
+export const AssignDialog = ({
+    documentId,
+    documentTitle,
+    onClose,
+    onAssigned,
+    preselectStudentId,
+}: AssignDialogProps) => {
     const [roster, setRoster] = useState<ManagedStudentRow[] | null>(null);
     const [assigned, setAssigned] = useState<Set<string>>(new Set());
     const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -71,9 +79,14 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
                 if (!mounted) {
                     return;
                 }
-                setRoster(roster.filter((student) => student.archived_at === null));
+                const active = roster.filter((student) => student.archived_at === null);
+                setRoster(active);
                 if (already) {
                     setAssigned(already);
+                }
+                const preselect = active.find((student) => student.id === preselectStudentId);
+                if (preselect && !already?.has(preselect.student_user_id)) {
+                    setSelected(new Set([preselect.student_user_id]));
                 }
                 setLiveMarks(marks);
             } catch (err) {
@@ -85,7 +98,7 @@ export const AssignDialog = ({ documentId, documentTitle, onClose, onAssigned }:
         return () => {
             mounted = false;
         };
-    }, [documentId]);
+    }, [documentId, preselectStudentId]);
 
     const toggle = (studentUserId: string) => {
         setSelected((prev) => {

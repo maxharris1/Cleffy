@@ -83,6 +83,27 @@ describe('CheckoutReview', () => {
         expect(onConfirm).toHaveBeenCalledWith(expectedConsent);
     });
 
+    it('shows card collection today and the first charge at the end of the trial', () => {
+        render(<ControlledReview slot="teacherMonthly" initialCountry="US" trialEndsOn="2027-01-02" />);
+
+        expect(screen.getByText(/charged on Jan 2\b/)).toBeInTheDocument();
+        expect(screen.queryByText(/Payment is taken by Stripe on the next page/)).not.toBeInTheDocument();
+        expect(
+            screen.getByText('Stripe collects your card on the next page. Nothing is charged today.'),
+        ).toBeInTheDocument();
+    });
+
+    it('explains that Stripe takes payment on the next page for a paid subscription', () => {
+        render(<ControlledReview slot="teacherMonthly" initialCountry="US" trialEndsOn={null} />);
+
+        expect(
+            screen.getByText(
+                'Payment is taken by Stripe on the next page, which shows the total including any tax before you pay.',
+            ),
+        ).toBeInTheDocument();
+        expect(screen.queryByText(/Nothing is charged today/)).not.toBeInTheDocument();
+    });
+
     it('re-prices trial bullets and consent to EUR (VAT included) and clears the tick on country change', async () => {
         const user = userEvent.setup();
         const onConfirm = vi.fn();
