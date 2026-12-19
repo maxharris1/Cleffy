@@ -104,13 +104,22 @@ const readTrialSubscription = async (
     }
     try {
         const sub = await stripe.subscriptions.retrieve(subscriptionId, {
-            expand: ['default_payment_method', 'customer.invoice_settings.default_payment_method'],
+            expand: [
+                'default_payment_method',
+                'customer.invoice_settings.default_payment_method',
+                'items.data.price.currency_options',
+            ],
         });
         const live = liveSubscriptionOf(sub);
+        const price = sub.items.data[0]?.price;
         return {
             status: live.status,
             cancelling: live.cancelling,
             trialEnd: trialPeriodOf(sub)?.endIso ?? null,
+            priceId: price?.id ?? null,
+            amountMinor:
+                price?.currency_options?.[sub.currency]?.unit_amount ??
+                (price && price.currency === sub.currency ? price.unit_amount : null),
             cardLast4: cardLast4Of(sub),
         };
     } catch (err) {

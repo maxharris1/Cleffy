@@ -599,6 +599,7 @@ export interface TrialStartedEmailInput {
     currency: Currency;
     recurringAmountMinor: number;
     trialEndMs: number;
+    chargeOn: string | null;
     startedAtMs: number;
     cardLast4: string | null;
     origin: string;
@@ -607,7 +608,7 @@ export interface TrialStartedEmailInput {
 }
 
 export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail => {
-    const endIso = formatIsoDateUtc(input.trialEndMs);
+    const endIso = input.chargeOn ?? formatIsoDateUtc(input.trialEndMs);
     const endDate = formatTrialDate(endIso);
     const remindDate = formatTrialDate(trialRemindOn(endIso));
     const price = formatMoney(input.recurringAmountMinor, input.currency);
@@ -619,7 +620,7 @@ export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail =
         [
             `Plan: ${input.planName}, billed ${input.interval === 'month' ? 'monthly' : 'yearly'}`,
             `Started: ${formatUtc(input.startedAtMs)}`,
-            `Trial ends: ${formatUtcDate(input.trialEndMs)}`,
+            `Trial ends: ${input.chargeOn ? formatChargeDate(input.chargeOn) : formatUtcDate(input.trialEndMs)}`,
         ].join('\n'),
         `On ${endDate}, ${TRADER.name} will charge ${price} ${tax} a ${input.interval}${cardPhrase}, ` +
             `and then the same every ${input.interval} until you cancel. There is no minimum term.`,
@@ -642,7 +643,9 @@ export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail =
 
 export interface TrialReminderEmailInput {
     firstName: string | null;
+    planName: string;
     trialEndMs: number;
+    chargeOn: string | null;
     interval: RenewalInterval;
     currency: Currency;
     amountMinor: number;
@@ -650,15 +653,16 @@ export interface TrialReminderEmailInput {
 }
 
 export const trialReminderEmail = (input: TrialReminderEmailInput): BillingEmail => {
-    const shortDate = formatTrialDate(formatIsoDateUtc(input.trialEndMs));
-    const weekday = formatTrialWeekdayDate(input.trialEndMs);
+    const endIso = input.chargeOn ?? formatIsoDateUtc(input.trialEndMs);
+    const shortDate = formatTrialDate(endIso);
+    const weekday = formatTrialWeekdayDate(parseIsoDateUtc(endIso));
     const firstName = input.firstName?.trim() ?? '';
     const cardPhrase = cardEndingPhrase(input.cardLast4);
     const price = formatMoney(input.amountMinor, input.currency);
     const tax = trialTaxPhrase(input.currency);
     const paragraphs = [
         firstName ? `Hi ${firstName},` : 'Hi,',
-        `Your free Teacher trial ends on ${weekday}. On that day we'll charge ${price} ${tax}${cardPhrase}, ` +
+        `Your free ${input.planName} trial ends on ${weekday}. On that day we'll charge ${price} ${tax}${cardPhrase}, ` +
             `then the same each ${input.interval} until you cancel.`,
         "If you'd like to keep your roster, there's nothing to do.",
         `If not, cancel before ${shortDate} at ${TRADER.website}${BILLING_PATHS.cancel} or from your Account page ` +

@@ -64,7 +64,11 @@ curl -sS --max-time 10 -o /dev/null -w 'access-grant-accept %{http_code}\n' -X O
    - `page.getByText('This invite is for q•••@cleffy.test.', { exact: true })` and `page.getByRole('button', { name: 'Sign out and switch account', exact: true })` are visible.
    - `page.getByRole('button', { name: 'Start my free Teacher' })` has count `0`.
    - `page.evaluate(() => location.search)` is `''`: the token is never in a query string.
-7. Run this step last: it accepts the seeded invite. In a fresh signed-out context at 390x844, open `/gift#qa-free-access-invite`, fill **Choose a password** with `Gift2026pass` and click **Create account**. Wait for `/library`, then check all of the following.
+7. In a fresh signed-out context at 390x844, open `/gift#qa-free-access-invite`, click the footer link **Sign in**, then click `page.getByRole('link', { name: 'Create one', exact: true })`. Do not finish the sign-up, so the invite stays unaccepted. Check all of the following.
+   - `page.evaluate(() => location.pathname + location.search)` is `/register?next=%2Fgift`.
+   - `page.evaluate(() => JSON.parse(sessionStorage.getItem('cleffy:gift-pending')).token)` is `qa-free-access-invite`.
+   - `page.getByRole('link', { name: 'Log in', exact: true })` has `href="/login?next=%2Fgift"`.
+8. Run this step last: it accepts the seeded invite. In a fresh signed-out context at 390x844, open `/gift#qa-free-access-invite`, fill **Choose a password** with `Gift2026pass` and click **Create account**. Wait for `/library`, then check all of the following.
    - `page.getByText('Teacher is on. Enjoy!', { exact: true })` is visible.
    - No price appears and no card field or Stripe frame appears (the same checks as step 1).
    - If the Turnstile widget asks for a human check on the lane, stop and report this step as "needs a human check".
@@ -75,4 +79,4 @@ Follow the [skill’s evidence convention](../SKILL.md#evidence). Capture `befor
 
 ## Gotchas
 
-Accepting the seeded invite consumes it. Only a lane reset restores it, so step 7 runs last. Steps 2 and 4 never accept it: the `short` password fails in the browser before any request. Never click **Keep Teacher** or start checkout.
+Accepting the seeded invite consumes it. Only a lane reset restores it, so step 8 runs last. Steps 2, 4 and 7 never accept it: the `short` password fails in the browser before any request, and step 7 stops before sign-up. Never click **Keep Teacher** or start checkout.

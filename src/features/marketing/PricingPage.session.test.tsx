@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ErrorBoundary } from '@/app/ErrorBoundary';
@@ -10,6 +10,7 @@ import { freeEntitlements, loadEntitlements } from '@/features/billing/entitleme
 import { readHotEntitlements } from '@/features/library/libraryHotCache';
 import { LibraryShell } from '@/features/library/LibraryShell';
 import { PricingPage } from '@/features/marketing/PricingPage';
+import { ATTRIBUTION_STORAGE_KEY } from '@/lib/attribution';
 import { getDb } from '@/sync/db';
 import type * as Supabase from '@/lib/supabase';
 
@@ -227,5 +228,175 @@ describe('PricingPage with the real session hook', () => {
         expect(screen.queryByText(/^Free until/)).not.toBeInTheDocument();
         expect(readHotEntitlements('teacher-a')?.trial_eligible).toBe(false);
         expect((await getDb().entitlements.get('teacher-a'))?.entitlements.trial_eligible).toBe(false);
+    });
+});
+
+const PENDING_PLAN_KEY = 'cleffy.pendingPlan';
+
+const BackButton = () => {
+    const navigate = useNavigate();
+    return (
+        <button type="button" onClick={() => void navigate(-1)}>
+            Back
+        </button>
+    );
+};
+
+const stubSignedOutSession = () => {
+    for (const slot of [
+        'PERSONAL_MONTHLY',
+        'PERSONAL_ANNUAL',
+        'TEACHER_MONTHLY',
+        'TEACHER_ANNUAL',
+        'ACADEMY_MONTHLY',
+        'ACADEMY_ANNUAL',
+    ]) {
+        vi.stubEnv(`VITE_STRIPE_PRICE_${slot}`, `price_${slot}`);
+    }
+    sb.rpc.mockImplementation(async (rpc) => {
+        const entitlements = eligibility(sb.userId!, true).data;
+        return { data: rpc === 'library_bootstrap' ? { entitlements } : entitlements, error: null };
+    });
+};
+
+const renderJourney = (initialEntry: string) =>
+    render(
+        <MemoryRouter initialEntries={[initialEntry]}>
+            <BackButton />
+            <Routes>
+                <Route path="/pricing" element={<PricingPage />} />
+                <Route path="/register" element={<RegisterPage />} />
+                <Route path="/library" element={<LibraryShell />} />
+            </Routes>
+        </MemoryRouter>,
+    );
+
+const card = (tier: string) => within(document.querySelector<HTMLElement>(`[data-tier="${tier}"]`)!).getByRole('link');
+const headerStartFree = () =>
+    within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'Start free' });
+
+type User = ReturnType<typeof userEvent.setup>;
+
+const backToPricing = async (user: User) => {
+    await screen.findByRole('button', { name: 'Use a password instead' });
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('navigation', { name: 'Main' });
+};
+
+const register = async (user: User) => {
+    await user.click(await screen.findByRole('button', { name: 'Use a password instead' }));
+    await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
+    await user.type(screen.getByLabelText('Password'), 'letters4ever');
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+};
+
+const settleLibrary = async () => {
+    await waitFor(() => expect(sb.rpc).toHaveBeenCalledWith('library_bootstrap'));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+};
+
+const expectNoReview = async () => {
+    await settleLibrary();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /^Review your|^Start your/ })).not.toBeInTheDocument();
+};
+
+const reloadLibrary = async () => {
+    cleanup();
+    sb.rpc.mockClear();
+    __resetKnownSessionForTests();
+    renderJourney('/library');
+    await expectNoReview();
+};
+
+const switchAccount = (userId: string) =>
+    act(() => {
+        sb.authCallback!('SIGNED_OUT', null);
+        sb.userId = userId;
+        sb.authCallback!('SIGNED_IN', sessionFor(userId));
+    });
+
+describe('a pending plan choice through registration', () => {
+    beforeEach(stubSignedOutSession);
+
+    it('clears an abandoned Academy choice when the visitor backs out and uses the header Start free', async () => {
+        const user = userEvent.setup();
+        renderJourney('/pricing');
+        await user.click(card('academy'));
+        await backToPricing(user);
+        await user.click(headerStartFree());
+        await screen.findByRole('button', { name: 'Use a password instead' });
+        expect(localStorage.getItem(PENDING_PLAN_KEY)).toBeNull();
+
+        await register(user);
+        await expectNoReview();
+        await reloadLibrary();
+    });
+
+    it('clears an abandoned Academy choice when the visitor picks the Free card instead', async () => {
+        const user = userEvent.setup();
+        renderJourney('/pricing');
+        await user.click(card('academy'));
+        await backToPricing(user);
+        await user.click(card('free'));
+        await register(user);
+        await expectNoReview();
+    });
+
+    it.each([
+        ['Start free trial', 'Start your Teacher trial'],
+        ['Choose Academy', 'Review your Academy subscription'],
+    ])('continues an intentional %s choice through registration exactly once', async (choice, review) => {
+        const user = userEvent.setup();
+        renderJourney('/pricing');
+        await user.click(screen.getByRole('link', { name: choice }));
+        await register(user);
+        expect(await screen.findByRole('heading', { name: review })).toBeVisible();
+        expect(localStorage.getItem(PENDING_PLAN_KEY)).toBeNull();
+        await reloadLibrary();
+    });
+
+    it('never carries an abandoned choice to a second account', async () => {
+        const user = userEvent.setup();
+        renderJourney('/pricing');
+        await user.click(card('academy'));
+        await backToPricing(user);
+        await user.click(headerStartFree());
+        await register(user);
+        await expectNoReview();
+
+        sb.rpc.mockClear();
+        switchAccount('second-teacher');
+        await reloadLibrary();
+    });
+
+    it('never carries a consumed choice to a second account', async () => {
+        const user = userEvent.setup();
+        renderJourney('/pricing');
+        await user.click(card('academy'));
+        await register(user);
+        expect(await screen.findByRole('heading', { name: 'Review your Academy subscription' })).toBeVisible();
+
+        switchAccount('second-teacher');
+        await reloadLibrary();
+    });
+
+    it('keeps referral attribution on header Start free', async () => {
+        const attribution = JSON.stringify({
+            utm_source: 'newsletter',
+            landing_path: '/pricing',
+            first_seen_at: new Date().toISOString(),
+        });
+        localStorage.setItem(ATTRIBUTION_STORAGE_KEY, attribution);
+        const user = userEvent.setup();
+        renderJourney('/pricing?utm_source=newsletter');
+        expect(headerStartFree()).toHaveAttribute('href', '/register?utm_source=newsletter');
+
+        await user.click(card('academy'));
+        await backToPricing(user);
+        await user.click(headerStartFree());
+        await screen.findByRole('button', { name: 'Use a password instead' });
+        expect(localStorage.getItem(PENDING_PLAN_KEY)).toBeNull();
+        expect(localStorage.getItem(ATTRIBUTION_STORAGE_KEY)).toBe(attribution);
     });
 });

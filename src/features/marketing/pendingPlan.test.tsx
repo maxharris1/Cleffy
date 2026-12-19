@@ -16,6 +16,12 @@ describe('pending plan', () => {
         expect(takePendingPlan()).toBeNull();
     });
 
+    it('a Free choice clears an earlier paid choice', () => {
+        savePendingPlan('academy');
+        savePendingPlan('free');
+        expect(takePendingPlan()).toBeNull();
+    });
+
     it('discards a selection older than 24 hours', () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         savePendingPlan('academy');

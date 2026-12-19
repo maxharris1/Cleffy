@@ -15,7 +15,7 @@ vi.mock('../../supabase/functions/_shared/rateLimit', () => ({
 }));
 vi.mock('../../supabase/functions/_shared/errorReporting', () => ({ logError: vi.fn() }));
 vi.mock('../../supabase/functions/_shared/stripe', () => ({
-    slotForPrice: () => 'teacherMonthly',
+    slotForPrice: (id: string) => (id === 'p2' ? 'academyAnnual' : 'teacherMonthly'),
     stripeClient: () => ({ subscriptions: { retrieve: state.retrieve } }),
 }));
 
@@ -27,7 +27,21 @@ afterEach(() => {
     state.retrieve.mockReset();
 });
 
-it('drains a moved reminder via the scheduling RPC and then personalizes the replacement', async () => {
+const academyPrice = { id: 'p2', currency: 'usd', unit_amount: 48000 };
+
+it.each([
+    { currency: 'usd', price: null, plan: 'Teacher', amount: '$21 + tax', interval: 'month' },
+    { currency: 'usd', price: academyPrice, plan: 'Academy', amount: '$480 + tax', interval: 'year' },
+    {
+        currency: 'eur',
+        price: { ...academyPrice, currency_options: { eur: { unit_amount: 52000 } } },
+        plan: 'Academy',
+        amount: '€520 (VAT included)',
+        interval: 'year',
+    },
+    { currency: 'eur', price: academyPrice, plan: 'Academy', amount: '€550 (VAT included)', interval: 'year' },
+])('schedules and delivers a moved reminder for $plan at $amount', async (example) => {
+    const { currency, price, plan, amount, interval } = example;
     const resend = new FakeResend();
     vi.stubGlobal('Deno', { env: { get: (name: string) => (name === 'RESEND_API_KEY' ? 're_test_key' : undefined) } });
     vi.stubGlobal('fetch', resend.fetch);
@@ -38,7 +52,7 @@ it('drains a moved reminder via the scheduling RPC and then personalizes the rep
         userId: 'u1',
         trialEnd: '2027-01-02T15:00:00.000Z',
         priceId: 'p1',
-        currency: 'usd',
+        currency,
         recurringAmountMinor: 2100,
     };
     const row = { id: 'a', claim_token: 'ct', kind: 'trial_ending_reminder', mode: 'test', payload, attempts: 1 };
@@ -47,7 +61,8 @@ it('drains a moved reminder via the scheduling RPC and then personalizes the rep
         status: 'trialing',
         trial_start: Date.parse('2026-12-19T15:00:00.000Z') / 1000,
         trial_end: Date.parse(trialEnd) / 1000,
-        items: { data: [] },
+        currency,
+        items: { data: price ? [{ price }] : [] },
     });
 
     let pending = row;
@@ -67,7 +82,7 @@ it('drains a moved reminder via the scheduling RPC and then personalizes the rep
         p_kind: row.kind,
         p_dedupe_key: 'sub_A:' + trialEnd,
         p_mode: 'test',
-        p_payload: { ...payload, trialEnd },
+        p_payload: { ...payload, trialEnd, firstChargeOn: null },
         p_send_at: '2027-01-07T15:00:00.000Z',
     });
 
@@ -83,7 +98,17 @@ it('drains a moved reminder via the scheduling RPC and then personalizes the rep
     expect(await drainBillingMailNow()).toEqual({ claimed: 1, sent: 1, done: 0, retried: 0 });
     expect(state.getUserById).toHaveBeenCalledExactlyOnceWith('u1');
     expect(resend.delivered).toMatchObject([{ to: ['ada@example.com'], key: 'billing-outbox-b' }]);
-    expect(JSON.parse(resend.delivered[0]?.body ?? '{}').text).toMatch(/^Hi Ada,[\s\S]*Jan 10[\s\S]*\$21/);
+    const { text } = JSON.parse(resend.delivered[0]?.body ?? '{}');
+    expect(text).toMatch(/^Hi Ada,/);
+    expect(text).toContain(`Your free ${plan} trial ends on Sunday, Jan 10`);
+    expect(text).toContain(`charge ${amount}, then the same each ${interval}`);
+    expect(state.retrieve).toHaveBeenCalledWith('sub_A', {
+        expand: expect.arrayContaining([
+            'default_payment_method',
+            'customer.invoice_settings.default_payment_method',
+            'items.data.price.currency_options',
+        ]),
+    });
 });
 
 it('drains access_grant_invite as Max with ACCESS_GRANT_REPLY_TO and scrubs the link from payload', async () => {

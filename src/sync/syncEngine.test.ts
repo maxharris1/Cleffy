@@ -934,6 +934,169 @@ describe('lesson page scope mapping', () => {
     });
 });
 
+describe('SyncEngine lesson page routing', () => {
+    const PAGE_ID = '6f1c2a3e-1111-4a5b-8c9d-000000000001';
+    const row = serverRow('ink', { lesson_page_id: PAGE_ID });
+    let page: AnnotationStore;
+    let detach: () => void;
+
+    beforeEach(async () => {
+        page = new AnnotationStore(db, DOC, PAGE_ID);
+        page.setAuthor(USER);
+        await page.load();
+        detach = engine.attachPage(page);
+    });
+
+    it('queues page ink offline and attributes it on the page when the shared outbox drains', async () => {
+        api.offline = true;
+        await page.create(makeStroke('ink', 5));
+        await vi.waitFor(() => expect(engine.pendingRetryDelayMs).not.toBeNull());
+        expect(await db.ops.toArray()).toMatchObject([
+            { docId: DOC, type: 'create', annotation: { lessonPageId: PAGE_ID, page: 0 } },
+        ]);
+
+        api.offline = false;
+        await engine.flush();
+
+        expect(api.rows.get('ink')).toMatchObject({ lesson_page_id: PAGE_ID, page: 0 });
+        expect(await db.ops.count()).toBe(0);
+        expect(page.get('ink')?.createdBy).toBe(USER);
+        expect(store.get('ink')).toBeUndefined();
+    });
+
+    it('removes a refused page create from the open page and mirror and reports it once', async () => {
+        api.failWrites = { error: classifyFailure('no draw rights', 403), times: 1 };
+        await page.create(makeStroke('ink'));
+        expect(page.getPage(0).has('ink')).toBe(true);
+        expect(store.get('ink')).toBeUndefined();
+        await vi.waitFor(() => expect(rejections).toHaveLength(1));
+
+        expect(rejections).toEqual([{ annotationId: 'ink', opType: 'create', reason: 'no draw rights' }]);
+        expect(await db.ops.count()).toBe(0);
+        expect(await db.annotations.get('ink')).toBeUndefined();
+        expect(page.get('ink')).toBeUndefined();
+        expect(page.getPage(0).size).toBe(0);
+        expect(store.get('ink')).toBeUndefined();
+    });
+
+    it('restores the server version on the page after a refused edit at the same seq', async () => {
+        api.rows.set('ink', row);
+        await engine.applyServerRow(row);
+        api.invisibleToUpdate.add('ink');
+        await page.update('ink', { color: '#ff0000' });
+        expect(page.get('ink')?.color).toBe('#ff0000');
+        await vi.waitFor(() => expect(rejections).toHaveLength(1));
+
+        expect(page.getPage(0).get('ink')).toEqual(fromServerRow(row));
+        expect(store.get('ink')).toBeUndefined();
+        expect(await db.ops.count()).toBe(0);
+    });
+
+    it('splits a pull across open stores and mirrors unopened pages without drawing them', async () => {
+        api.rows.set('score', serverRow('score', { seq: 6 }));
+        api.rows.set('ink', row);
+        api.rows.set('other', serverRow('other', { lesson_page_id: 'closed', seq: 8 }));
+        await engine.pullSince();
+
+        expect([...store.getPage(0).keys()]).toEqual(['score']);
+        expect([...page.getPage(0).keys()]).toEqual(['ink']);
+        expect((await db.annotations.get('other'))?.lessonPageId).toBe('closed');
+    });
+
+    it('keeps a detached page in the mirror and routes broadcasts to its replacement', async () => {
+        detach();
+        await engine.applyServerRow(row);
+        expect(page.get('ink')).toBeUndefined();
+        const reopened = new AnnotationStore(db, DOC, PAGE_ID);
+        reopened.setAuthor(USER);
+        await reopened.load();
+        expect(reopened.get('ink')).toEqual(fromServerRow(row));
+
+        engine.attachPage(reopened);
+        detach();
+        await engine.applyServerRow({ ...row, seq: 8, color: '#0000ff' });
+        expect(reopened.get('ink')?.color).toBe('#0000ff');
+        expect(page.get('ink')).toBeUndefined();
+        expect(store.get('ink')).toBeUndefined();
+    });
+
+    it('applies a page echo held while a mixed batch is being acknowledged', async () => {
+        detach();
+        await store.create(makeStroke('score'));
+        await page.create(makeStroke('ink'));
+        engine.attachPage(page);
+        const insert = api.insertMany.bind(api);
+        api.insertMany = async (rows) => {
+            const result = await insert(rows);
+            await engine.applyServerRow(api.rows.get('ink')!);
+            expect(page.get('ink')?.seq).toBe(0);
+            return result;
+        };
+        await engine.flush();
+
+        expect(page.get('ink')).toEqual(fromServerRow(api.rows.get('ink')!));
+        expect(store.get('score')?.createdBy).toBe(USER);
+        expect(store.get('ink')).toBeUndefined();
+    });
+
+    it('adopts a collaborator’s erase on the page when reconciling an offline undo', async () => {
+        await engine.applyServerRow(row);
+        api.offline = true;
+        await page.delete('ink');
+        await vi.waitFor(() => expect(engine.pendingRetryDelayMs).not.toBeNull());
+        await page.undoLast();
+        expect(page.getPage(0).has('ink')).toBe(true);
+
+        const erased = { ...row, deleted_at: '2026-02-01T00:00:00Z', seq: 8 };
+        api.rows.set('ink', erased);
+        api.offline = false;
+        await engine.flush();
+
+        expect(page.get('ink')).toEqual(fromServerRow(erased));
+        expect(page.getPage(0).size).toBe(0);
+        expect(await db.ops.count()).toBe(0);
+    });
+
+    it('shows offline ink and its subsequent refusal on the same page in another tab', async () => {
+        api.offline = true;
+        const score = new AnnotationStore(db, DOC);
+        const other = new AnnotationStore(db, DOC, PAGE_ID);
+        score.setAuthor(USER);
+        other.setAuthor(USER);
+        await other.load();
+        const reader = new FakeApi();
+        reader.offline = true;
+        const tab = new SyncEngine({ db, store: score, api: reader, docId: DOC, getUserId: () => USER });
+        tab.attachPage(other);
+        tab.start();
+        try {
+            await page.create(makeStroke('ink'));
+            await vi.waitFor(() => expect(engine.pendingRetryDelayMs).not.toBeNull());
+            await vi.waitFor(() => expect(other.getPage(0).has('ink')).toBe(true));
+            expect(score.get('ink')).toBeUndefined();
+
+            api.offline = false;
+            api.failWrites = { error: classifyFailure('no draw rights', 403), times: 1 };
+            await engine.flush();
+            await vi.waitFor(() => expect(other.get('ink')).toBeUndefined());
+        } finally {
+            tab.stop();
+        }
+    });
+
+    it('drops a page stroke missing from a full resync after tombstone compaction', async () => {
+        api.rows.set('ink', row);
+        await engine.pullSince();
+        expect(page.get('ink')).toBeDefined();
+        api.rows.clear();
+        Object.assign(api, { fetchResyncFloor: async () => ({ floor: 8, error: null }) });
+        await engine.pullSince();
+
+        expect(page.get('ink')).toBeUndefined();
+        expect(await db.annotations.get('ink')).toBeUndefined();
+    });
+});
+
 describe('SyncEngine holding refusals (headless)', () => {
     it('leaves a refused change queued and the mark as drawn, and reports the op', async () => {
         await store.create(makeStroke('h1'));
