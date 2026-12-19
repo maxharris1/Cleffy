@@ -792,7 +792,7 @@ const openSessionUnderLock = async (
             // A grant's first charge is a `trial_end` at the grant's end, not
             // the 14-day trial: the metadata is how stripeEvents.ts tells them apart.
             subscription_data: trial
-                ? { metadata, trial_period_days: deps.terms.TRIAL_DAYS }
+                ? { metadata: { ...metadata, first_charge_on: trial.endsOn }, trial_period_days: deps.terms.TRIAL_DAYS }
                 : grant
                   ? {
                         metadata: { ...metadata, first_charge: 'grant_end', first_charge_on: grant.chargeOn },
