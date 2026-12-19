@@ -64,13 +64,12 @@ export const loadExportMarks = async (
     /** Export the ink this tab kept of a score lost to this device (inkRecovery.closeDocInk). */
     { lostAccess = false }: { lostAccess?: boolean } = {},
 ): Promise<ExportMarks> => {
-    const wanted = (a: Annotation) => !a.deletedAt && (pageIndex === undefined || a.page === pageIndex);
+    const onScore = (a: Annotation) => a.lessonPageId == null && (pageIndex === undefined || a.page === pageIndex);
+    const wanted = (a: Annotation) => !a.deletedAt && onScore(a);
     const inkAuthor = isCloudDocId(docId) ? userId : null;
     const ink = heldInkForExport(inkAuthor, docId, lostAccess);
     const kept = ink.conflicts.map(asConflict).filter(wanted);
-    const erasedConflicts = ink.conflicts.filter(
-        (a) => a.deletedAt && (pageIndex === undefined || a.page === pageIndex),
-    ).length;
+    const erasedConflicts = ink.conflicts.filter((a) => a.deletedAt && onScore(a)).length;
     if (lostAccess) {
         // Purged here: only the unsaved marks this tab kept are left to export.
         const held = ink.held.filter(wanted);
