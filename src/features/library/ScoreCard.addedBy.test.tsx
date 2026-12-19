@@ -144,4 +144,36 @@ describe('ScoreCard From {first name} badge', () => {
         await waitFor(() => screen.getByText('From Ana'));
         expect(from).toHaveBeenCalledTimes(2);
     });
+
+    it('a card that stays mounted after a failed read reads again on reconnect', async () => {
+        from.mockImplementation(() => chain(Promise.reject(new Error('offline'))));
+        const doc = docRow('orig-1');
+        const { rerender } = renderCard(doc);
+        await settle();
+        expect(screen.queryByText(/^From /)).toBeNull();
+
+        from.mockImplementation(() =>
+            chain(Promise.resolve({ data: [{ id: 'orig-1', added_by_student: 's1-user' }], error: null })),
+        );
+        rerender(
+            <MemoryRouter>
+                <ScoreCard doc={{ ...doc }} stripComposer={false} isFavorite={false} isOwner actions={actions} />
+            </MemoryRouter>,
+        );
+        await settle();
+        expect(from).toHaveBeenCalledTimes(1);
+
+        window.dispatchEvent(new Event('online'));
+        await waitFor(() => screen.getByText('From Ana'));
+        expect(from).toHaveBeenCalledTimes(2);
+    });
+
+    it('a card whose read succeeded does not read again on reconnect', async () => {
+        renderCard(docRow('orig-1'));
+        await screen.findByText('From Ana');
+        window.dispatchEvent(new Event('online'));
+        await settle();
+        expect(from).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('From Ana')).toBeTruthy();
+    });
 });

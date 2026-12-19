@@ -23,7 +23,7 @@ export const fetchAddedOriginals = async (studentUserId: string): Promise<Map<st
 
 interface AddedByRead {
     startedAt: number;
-    names: Promise<Map<string, string>>;
+    names: Promise<Map<string, string> | null>;
 }
 
 const addedByReads = new Map<string, AddedByRead>();
@@ -53,7 +53,7 @@ const readAddedBy = async (ownerId: string): Promise<Map<string, string>> => {
     );
 };
 
-const addedByNames = (ownerId: string, createdAt: string): Promise<Map<string, string>> => {
+const addedByNames = (ownerId: string, createdAt: string): Promise<Map<string, string> | null> => {
     const cached = addedByReads.get(ownerId);
     const created = Date.parse(createdAt);
     if (cached && !(created > cached.startedAt)) {
@@ -65,16 +65,21 @@ const addedByNames = (ownerId: string, createdAt: string): Promise<Map<string, s
             if (addedByReads.get(ownerId) === read) {
                 addedByReads.delete(ownerId);
             }
-            return new Map();
+            return null;
         }),
     };
     addedByReads.set(ownerId, read);
     return read.names;
 };
 
-/** The first name of the student who added this original; null for anything else, or when the read fails. */
+/**
+ * The first name of the student who added this original; null for anything
+ * else, or while the read fails. A failed read is tried again on reconnect,
+ * since the library keeps its cached cards mounted through one.
+ */
 export const useAddedByFirstName = (ownerId: string | null, docId: string, createdAt: string): string | null => {
-    const [found, setFound] = useState<{ docId: string; name: string | null } | null>(null);
+    const [found, setFound] = useState<{ docId: string; name: string | null; failed: boolean } | null>(null);
+    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         if (!ownerId) {
             return;
@@ -82,12 +87,21 @@ export const useAddedByFirstName = (ownerId: string | null, docId: string, creat
         let live = true;
         void addedByNames(ownerId, createdAt).then((names) => {
             if (live) {
-                setFound({ docId, name: names.get(docId) ?? null });
+                setFound({ docId, name: names?.get(docId) ?? null, failed: names === null });
             }
         });
         return () => {
             live = false;
         };
-    }, [ownerId, docId, createdAt]);
+    }, [ownerId, docId, createdAt, attempt]);
+    const failed = found?.failed === true;
+    useEffect(() => {
+        if (!failed) {
+            return;
+        }
+        const retry = () => setAttempt((n) => n + 1);
+        window.addEventListener('online', retry);
+        return () => window.removeEventListener('online', retry);
+    }, [failed]);
     return ownerId && found?.docId === docId ? found.name : null;
 };
