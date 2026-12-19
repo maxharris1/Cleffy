@@ -656,9 +656,11 @@ insert into auth.users (id, email) values
     (pg_temp.u(65), 'not-the-gift@access-grants.test');
 
 select pg_temp.as_service();
-select public.create_access_grant(
-    pg_temp.h('qa-gift-expired'), 'teacher', 180, 'qa-seed', 'qa-gift-invite@cleffy.test'
-);
+do $$ begin
+    perform public.create_access_grant(
+        pg_temp.h('qa-gift-expired'), 'teacher', 180, 'qa-seed', 'qa-gift-invite@cleffy.test'
+    );
+end $$;
 update public.access_grants set token_expires_at = now() - interval '1 second'
 where token_hash = pg_temp.h('qa-gift-expired');
 

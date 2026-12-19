@@ -156,68 +156,72 @@ afterAll(async () => {
     for (const id of userIds) await service.auth.admin.deleteUser(id);
 });
 
-describe.skipIf(!CONFIGURED)('free-access gift acceptance through local auth, the function and the database', () => {
-    it('a signed-out accept of a never-emailed invite asks for sign-in and creates no account', async () => {
-        expect(await accept(inviteToken, null)).toEqual({ status: 401, body: { error: 'sign_in_required' } });
-        expect(await userIdFor(recipientEmail)).toBeUndefined();
-    });
-
-    it('another account is refused the invite and stays free with no grant', async () => {
-        other = await signUp(otherEmail);
-        expect(await accept(inviteToken, other.accessToken)).toEqual({
-            status: 409,
-            body: { error: 'wrong_account' },
+describe.skipIf(!CONFIGURED)(
+    'free-access gift acceptance through local auth, the function and the database',
+    { shuffle: false },
+    () => {
+        it('a signed-out accept of a never-emailed invite asks for sign-in and creates no account', async () => {
+            expect(await accept(inviteToken, null)).toEqual({ status: 401, body: { error: 'sign_in_required' } });
+            expect(await userIdFor(recipientEmail)).toBeUndefined();
         });
 
-        const { data: grant } = await admin()
-            .from('access_grants')
-            .select('accepted_at, user_id')
-            .eq('id', inviteId)
-            .single();
-        expect(grant).toEqual({ accepted_at: null, user_id: null });
-        const { data: ent } = await (await signedInClient(otherEmail)).rpc('get_entitlements', {});
-        expect((ent as { tier: string }).tier).toBe('free');
-        expect(await count('access_grants', 'user_id', [other.userId])).toBe(0);
-    });
+        it('another account is refused the invite and stays free with no grant', async () => {
+            other = await signUp(otherEmail);
+            expect(await accept(inviteToken, other.accessToken)).toEqual({
+                status: 409,
+                body: { error: 'wrong_account' },
+            });
 
-    it('an expired invite issues nothing, signed in or signed out', async () => {
-        expect(await accept(expiredToken, other.accessToken)).toEqual({ status: 410, body: { error: 'expired' } });
-        expect(await accept(expiredToken, null)).toEqual({ status: 410, body: { error: 'expired' } });
-        expect(await userIdFor(unusedEmail)).toBeUndefined();
-        expect(await count('access_grants', 'user_id', [other.userId])).toBe(0);
-    });
+            const { data: grant } = await admin()
+                .from('access_grants')
+                .select('accepted_at, user_id')
+                .eq('id', inviteId)
+                .single();
+            expect(grant).toEqual({ accepted_at: null, user_id: null });
+            const { data: ent } = await (await signedInClient(otherEmail)).rpc('get_entitlements', {});
+            expect((ent as { tier: string }).tier).toBe('free');
+            expect(await count('access_grants', 'user_id', [other.userId])).toBe(0);
+        });
 
-    it('the recipient signs up, accepts, and keeps Teacher after a fresh sign-in', async () => {
-        recipient = await signUp(recipientEmail);
-        const first = await accept(inviteToken, recipient.accessToken);
-        expect(first.status).toBe(200);
-        expect(first.body).toMatchObject({ tier: 'teacher', waiting: false });
+        it('an expired invite issues nothing, signed in or signed out', async () => {
+            expect(await accept(expiredToken, other.accessToken)).toEqual({ status: 410, body: { error: 'expired' } });
+            expect(await accept(expiredToken, null)).toEqual({ status: 410, body: { error: 'expired' } });
+            expect(await userIdFor(unusedEmail)).toBeUndefined();
+            expect(await count('access_grants', 'user_id', [other.userId])).toBe(0);
+        });
 
-        const reloaded = await signedInClient(recipientEmail);
-        const { data: ent, error } = await reloaded.rpc('get_entitlements', {});
-        expect(error).toBeNull();
-        expect(ent).toMatchObject({ tier: 'teacher', source: 'grant', access_grant: { state: 'active' } });
+        it('the recipient signs up, accepts, and keeps Teacher after a fresh sign-in', async () => {
+            recipient = await signUp(recipientEmail);
+            const first = await accept(inviteToken, recipient.accessToken);
+            expect(first.status).toBe(200);
+            expect(first.body).toMatchObject({ tier: 'teacher', waiting: false });
 
-        const before = await reminders(inviteId);
-        expect(before).toHaveLength(2);
-        expect(before.every((r) => r.status === 'pending')).toBe(true);
+            const reloaded = await signedInClient(recipientEmail);
+            const { data: ent, error } = await reloaded.rpc('get_entitlements', {});
+            expect(error).toBeNull();
+            expect(ent).toMatchObject({ tier: 'teacher', source: 'grant', access_grant: { state: 'active' } });
 
-        const { data: session } = await reloaded.auth.getSession();
-        const again = await accept(inviteToken, session.session!.access_token);
-        expect(again.status).toBe(200);
-        expect(again.body).toEqual(first.body);
+            const before = await reminders(inviteId);
+            expect(before).toHaveLength(2);
+            expect(before.every((r) => r.status === 'pending')).toBe(true);
 
-        expect(await count('access_grants', 'user_id', [recipient.userId])).toBe(1);
-        expect(await reminders(inviteId)).toEqual(before);
-    });
+            const { data: session } = await reloaded.auth.getSession();
+            const again = await accept(inviteToken, session.session!.access_token);
+            expect(again.status).toBe(200);
+            expect(again.body).toEqual(first.body);
 
-    it('acceptance makes no checkout, subscription or invite mail, and talks only to local hosts', async () => {
-        const users = [recipient.userId, other.userId];
-        expect(await count('subscriptions', 'user_id', users)).toBe(0);
-        expect(await count('checkout_consents', 'user_id', users)).toBe(0);
-        expect(await count('billing_mail_outbox', 'dedupe_key', grantIds, { kind: 'access_grant_invite' })).toBe(0);
-        expect(await count('billing_mail_outbox', 'payload->>grantId', grantIds, { status: 'sent' })).toBe(0);
-        expect(await count('access_grants', 'user_id', [other.userId])).toBe(0);
-        expect([...requestHosts].filter((host) => !LOCAL_HOSTS.has(host))).toEqual([]);
-    });
-});
+            expect(await count('access_grants', 'user_id', [recipient.userId])).toBe(1);
+            expect(await reminders(inviteId)).toEqual(before);
+        });
+
+        it('acceptance makes no checkout, subscription or invite mail, and talks only to local hosts', async () => {
+            const users = [recipient.userId, other.userId];
+            expect(await count('subscriptions', 'user_id', users)).toBe(0);
+            expect(await count('checkout_consents', 'user_id', users)).toBe(0);
+            expect(await count('billing_mail_outbox', 'dedupe_key', grantIds, { kind: 'access_grant_invite' })).toBe(0);
+            expect(await count('billing_mail_outbox', 'payload->>grantId', grantIds, { status: 'sent' })).toBe(0);
+            expect(await count('access_grants', 'user_id', [other.userId])).toBe(0);
+            expect([...requestHosts].filter((host) => !LOCAL_HOSTS.has(host))).toEqual([]);
+        });
+    },
+);

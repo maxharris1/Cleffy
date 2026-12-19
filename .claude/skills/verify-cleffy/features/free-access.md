@@ -73,14 +73,15 @@ curl -sS --max-time 10 -o /dev/null -w 'access-grant-accept %{http_code}\n' -X O
    - No price appears and no card field or Stripe frame appears (the same checks as step 1).
    - Reload with `page.reload()` and wait for pathname `/library`. Open the account menu via `page.getByRole('button', { name: /^Account menu \(/ })`. Inside `page.getByRole('menu')`, `getByText('Teacher', { exact: true })` is visible, and `getByText(/· trial$|^Free$/)` has count `0`.
    - After the reload, no price appears and no card field or Stripe frame appears (the same checks as step 1).
-   - Capture `after-reload.png` with the account menu open, masking the account menu trigger and the menu's name and email lines with Playwright `mask`.
+   - Capture `after-reload.png` with the account menu open.
+   - Redact identity in every frame this step saves. Open its context without `recordVideo`: a recording cannot be masked, so this step saves no video. Pass Playwright `mask` to every screenshot it takes, `before.png`, `after.png`, `after-reload.png` and any `failure.png`. On `/gift`, mask the **Email** field and `This invite is for this address.`. On `/library`, mask the account menu trigger and, while the menu is open, its name and email lines.
    - If the Turnstile widget asks for a human check on the lane, stop and report this step as blocked: "needs a human check".
    - If the preview shows `This invite is no longer active.` or `npm run qa:doctor` fails, report this step as blocked: seed, not as a failure. Only a lane reset restores the invite.
 
 ### Proof
 
 Follow the [skill’s evidence convention](../SKILL.md#evidence). Capture `before.png` before opening each link and `after.png` once the screen settles at each viewport. Save the viewport and probe status in each scenario’s `result.json`. For invalid links, include the observed heading, button name, note, price and card counts, Stripe frame count, `scrollWidth` and `clientWidth`. For the seeded signed-out preview, wrong-account and sign-in return scenarios, save the observed header, email/masked-email state, button presence/absence, price and card counts, Stripe frame count, `scrollWidth` and `clientWidth`.
-For step 8, save the plan badge text after the reload and the price, card and Stripe frame counts before and after the reload. Leave the email, masked email, initials and invite token out of its `result.json`.
+For step 8, save the plan badge text after the reload and the price, card and Stripe frame counts before and after the reload. Leave the email, masked email, initials and invite token out of its `result.json`. Step 8 saves only the masked screenshots and `result.json`, with no video, in place of the convention's multi-step recording.
 
 ## Gotchas
 
