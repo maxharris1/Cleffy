@@ -526,7 +526,9 @@ describe('AccountPage', () => {
                 vi.setSystemTime(new Date('2026-10-29T12:00:00Z'));
                 vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_monthly');
                 vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_annual');
-                loadEntitlements.mockResolvedValue(paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd }));
+                loadEntitlements.mockResolvedValue(
+                    paid({ tier: 'teacher', status: 'trialing', trial_recorded: true, trial_end: trialEnd }),
+                );
             });
 
             afterEach(() => {
@@ -574,7 +576,13 @@ describe('AccountPage', () => {
                 const user = userEvent.setup();
                 createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
                 loadEntitlements.mockResolvedValue(
-                    paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd, cancel_at_period_end: true }),
+                    paid({
+                        tier: 'teacher',
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: trialEnd,
+                        cancel_at_period_end: true,
+                    }),
                 );
                 await renderSettled();
 
@@ -589,6 +597,59 @@ describe('AccountPage', () => {
                 await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
                 expect(createPortalSession).toHaveBeenCalledTimes(1);
                 expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+            });
+        });
+
+        describe('deferred first charge', () => {
+            const firstCharge = '2026-11-20T12:00:00Z';
+            const deferred = (over: Partial<Entitlements>) =>
+                paid({ tier: 'teacher', status: 'trialing', current_period_end: firstCharge, ...over });
+
+            const expectNoTrial = () => {
+                expect(screen.queryByText(/^Trial ·/)).not.toBeInTheDocument();
+                expect(screen.queryByText(/free trial ends/)).not.toBeInTheDocument();
+                expect(screen.queryByText(/We’ll charge/)).not.toBeInTheDocument();
+                expect(screen.queryByRole('link', { name: 'Cancel trial' })).not.toBeInTheDocument();
+                expect(screen.queryByRole('button', { name: 'Manage billing' })).not.toBeInTheDocument();
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
+            };
+
+            it('shows a deferred first charge as a first payment without trial badge, countdown or Cancel trial', async () => {
+                loadEntitlements.mockResolvedValue(
+                    deferred({ trial_recorded: false, trial_end: null, access_grant: null }),
+                );
+                await renderSettled();
+
+                expect(
+                    await screen.findByText(
+                        `Your first payment is due on ${new Date(firstCharge).toLocaleDateString()}.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Current plan')).toBeInTheDocument();
+                const actions = screen.getByRole('button', { name: 'Change plan' }).parentElement!;
+                expect(
+                    within(actions)
+                        .getAllByRole('button')
+                        .map((b) => b.textContent),
+                ).toEqual(['Change plan', 'Manage subscription']);
+                expect(within(actions).queryAllByRole('link')).toHaveLength(0);
+                expect(screen.getByRole('link', { name: 'Cancel subscription' })).toBeInTheDocument();
+                expectNoTrial();
+            });
+
+            it('discloses uncertainty for a trialing payload without trial_recorded', async () => {
+                loadEntitlements.mockResolvedValue(deferred({ trial_end: firstCharge }));
+                await renderSettled();
+
+                expect(
+                    await screen.findByText(
+                        `Your next payment is due on ${new Date(firstCharge).toLocaleDateString()}. We couldn’t confirm whether this period is a free trial, so Manage subscription has the details.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Current plan')).toBeInTheDocument();
+                expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
+                expect(screen.getByRole('link', { name: 'Cancel subscription' })).toBeInTheDocument();
+                expectNoTrial();
             });
         });
 
@@ -607,6 +668,7 @@ describe('AccountPage', () => {
             const trialingTeacher = paid({
                 tier: 'teacher',
                 status: 'trialing',
+                trial_recorded: true,
                 trial_end: trialEnd,
                 current_period_end: trialEnd,
                 cancel_at_period_end: false,
@@ -665,6 +727,7 @@ describe('AccountPage', () => {
             const trialingTeacher = paid({
                 tier: 'teacher',
                 status: 'trialing',
+                trial_recorded: true,
                 trial_end: trialEnd,
                 current_period_end: trialEnd,
                 cancel_at_period_end: false,

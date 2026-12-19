@@ -605,6 +605,12 @@ export const AccountPage = () => {
                                             <ActiveTrialNotice key={userId} userId={userId} endsAt={period.endsAt} />
                                         )}
                                     </p>
+                                ) : period?.kind === 'deferred' ? (
+                                    <p className="mt-1.5 text-[15px] text-ink-muted">
+                                        {period.confirmed
+                                            ? `Your first payment is due on ${formatPlanDate(period.endsAt)}.`
+                                            : `Your next payment is due on ${formatPlanDate(period.endsAt)}. We couldn’t confirm whether this period is a free trial, so Manage subscription has the details.`}
+                                    </p>
                                 ) : period?.kind === 'ends' ? (
                                     <p className="mt-1.5 text-[15px] text-due">
                                         {period.viaAcademy

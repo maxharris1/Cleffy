@@ -40,6 +40,18 @@ const LATER: ActiveTrial = {
 
 const ACTIVE: readonly ActiveTrial[] = [NEAR, LATER];
 
+const PHONE = { width: 390, height: 844 };
+
+const DEFERRED_CHARGE_DAYS = 30;
+const deferredChargeAnswer = (nowMs: number) => ({
+    status: 'trialing',
+    trial_recorded: false,
+    trial_end: null,
+    current_period_end: new Date(nowMs + DEFERRED_CHARGE_DAYS * 24 * HOUR_MS).toISOString(),
+    cancel_at_period_end: false,
+    access_grant: null,
+});
+
 const ENDING: SeededTrial = {
     name: 'qa-trial-ending',
     email: 'qa-trial-ending@cleffy.test',
@@ -107,10 +119,13 @@ function expectNothingBlocked(policy: NetworkPolicy) {
 }
 
 describeTrialBrowser('Teacher trial account', (trial) => {
-    for (const row of ACTIVE) {
+    const phoneSuffix = (size: typeof PHONE | null) => (size ? ` at ${size.width}x${size.height}` : '');
+    const activeCases = [...ACTIVE.map((row) => [row, null] as const), [NEAR, PHONE] as const];
+    for (const [row, size] of activeCases) {
         trial.case(
-            `${row.name} shows its Teacher trial charge, end date and actions`,
+            `${row.name} shows its Teacher trial charge, end date and actions${phoneSuffix(size)}`,
             async ({ page, stack, policy, outcome }) => {
+                if (size) await page.setViewportSize(size);
                 await fixLocaleAndTimezone(page);
                 await signIn(page, stack, row.email);
                 const date = await seededEndDate(page, row);
@@ -145,6 +160,56 @@ describeTrialBrowser('Teacher trial account', (trial) => {
             },
         );
     }
+
+    trial.case(
+        `${NEAR.name} with a deferred-charge entitlement answer shows no trial at ${PHONE.width}x${PHONE.height}`,
+        async ({ page, stack, policy, outcome }) => {
+            await page.setViewportSize(PHONE);
+            const override = deferredChargeAnswer(Date.now());
+            let overridden = 0;
+            let portalRequests = 0;
+            page.on('request', (request) => {
+                if (request.url().includes('/functions/v1/stripe-portal')) portalRequests += 1;
+            });
+            await page.route('**/rest/v1/rpc/get_entitlements', async (route) => {
+                const response = await route.fetch();
+                const real = (await response.json()) as Record<string, unknown>;
+                overridden += 1;
+                await route.fulfill({ response, json: { ...real, ...override } });
+            });
+            await fixLocaleAndTimezone(page);
+            await signIn(page, stack, NEAR.email);
+            const date = new Intl.DateTimeFormat(LOCALE, { timeZone: TIMEZONE }).format(
+                new Date(override.current_period_end),
+            );
+            await goToAccount(page, stack);
+
+            for (const pass of ['', ' after reload']) {
+                if (pass) await reloadAccount(page);
+                await expectLocaleAndTimezone(page);
+                await page
+                    .getByText(`Your first payment is due on ${date}.`, { exact: true })
+                    .waitFor({ timeout: SETTLE_MS });
+                outcome(`first payment date${pass}`);
+
+                expect(await page.getByText('Current plan', { exact: true }).isVisible()).toBe(true);
+                expect(await page.getByRole('button', { name: 'Change plan' }).isVisible()).toBe(true);
+                expect(await page.getByRole('button', { name: 'Manage subscription' }).isVisible()).toBe(true);
+                outcome(`plan and payment controls${pass}`);
+
+                expect(await page.getByText(/^Trial · \d+ days? left$/).count()).toBe(0);
+                expect(await trialNotice(page).count()).toBe(0);
+                expect(await page.getByText('We’ll charge').count()).toBe(0);
+                expect(await page.getByRole('link', { name: 'Cancel trial' }).count()).toBe(0);
+                expect(await page.getByRole('button', { name: 'Manage billing' }).count()).toBe(0);
+                outcome(`no trial badge, countdown or Cancel trial${pass}`);
+            }
+
+            expect(overridden).toBeGreaterThan(0);
+            expect(portalRequests).toBe(0);
+            expectNothingBlocked(policy);
+        },
+    );
 
     trial.case(
         `${NEAR.name} opens the cancel request form from Cancel trial`,

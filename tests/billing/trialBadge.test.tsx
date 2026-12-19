@@ -184,10 +184,11 @@ describe('AccountMenu trial badge', () => {
 
 describe('planStatus trial helpers', () => {
     describe('planPeriodOf', () => {
-        it('returns a trial period using trial_end even when current_period_end is null', () => {
+        it('returns a recorded trial period using trial_end even when current_period_end is null', () => {
             const period = planPeriodOf(
                 baseEntitlements({
                     status: 'trialing',
+                    trial_recorded: true,
                     trial_end: '2027-05-20T00:00:00.000Z',
                     current_period_end: null,
                     cancel_at_period_end: false,
@@ -200,20 +201,81 @@ describe('planStatus trial helpers', () => {
             });
         });
 
-        it('falls back to current_period_end when trial_end is missing and reflects cancel_at_period_end', () => {
-            const period = planPeriodOf(
-                baseEntitlements({
-                    status: 'trialing',
-                    trial_end: null,
-                    current_period_end: '2027-05-21T00:00:00.000Z',
-                    cancel_at_period_end: true,
-                }),
-            );
-            expect(period).toEqual({
-                kind: 'trial',
-                endsAt: '2027-05-21T00:00:00.000Z',
-                cancelling: true,
-            });
+        it.each([false, true])('keeps a recorded trial a trial with cancelling %s', (cancelling) => {
+            expect(
+                planPeriodOf(
+                    baseEntitlements({
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: null,
+                        current_period_end: '2027-05-21T00:00:00.000Z',
+                        cancel_at_period_end: cancelling,
+                    }),
+                ),
+            ).toEqual({ kind: 'trial', endsAt: '2027-05-21T00:00:00.000Z', cancelling });
+        });
+
+        it.each([
+            [
+                'grant ended',
+                {
+                    tier: 'teacher',
+                    starts_at: '2027-03-01T00:00:00.000Z',
+                    ends_at: '2027-04-01T00:00:00.000Z',
+                    state: 'ended',
+                },
+            ],
+            ['grant revoked', null],
+            [
+                'grant still active',
+                {
+                    tier: 'teacher',
+                    starts_at: '2027-04-01T00:00:00.000Z',
+                    ends_at: '2027-05-21T00:00:00.000Z',
+                    state: 'active',
+                },
+            ],
+        ] as const)(
+            'classifies a deferred first charge (trial_recorded false, trial_end null) as deferred, not a trial: %s',
+            (_label, accessGrant) => {
+                expect(
+                    planPeriodOf(
+                        baseEntitlements({
+                            status: 'trialing',
+                            trial_recorded: false,
+                            trial_end: null,
+                            current_period_end: '2027-05-21T00:00:00.000Z',
+                            access_grant: accessGrant as Entitlements['access_grant'],
+                        }),
+                    ),
+                ).toEqual({ kind: 'deferred', endsAt: '2027-05-21T00:00:00.000Z', confirmed: true });
+            },
+        );
+
+        it('treats a stale legacy cache (trial_recorded absent, trial_end set) as an unconfirmed deferral', () => {
+            expect(
+                planPeriodOf(
+                    baseEntitlements({
+                        status: 'trialing',
+                        trial_end: '2027-05-21T00:00:00.000Z',
+                        current_period_end: '2027-05-21T00:00:00.000Z',
+                    }),
+                ),
+            ).toEqual({ kind: 'deferred', endsAt: '2027-05-21T00:00:00.000Z', confirmed: false });
+        });
+
+        it.each([false, undefined])('maps a cancelled deferral (trial_recorded %s) to ends', (recorded) => {
+            expect(
+                planPeriodOf(
+                    baseEntitlements({
+                        status: 'trialing',
+                        trial_recorded: recorded,
+                        trial_end: null,
+                        current_period_end: '2027-05-21T00:00:00.000Z',
+                        cancel_at_period_end: true,
+                    }),
+                ),
+            ).toEqual({ kind: 'ends', endsAt: '2027-05-21T00:00:00.000Z', viaAcademy: false });
         });
 
         it('returns null for trialing when both trial_end and current_period_end are missing', () => {
