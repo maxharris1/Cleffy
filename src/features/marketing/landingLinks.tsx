@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 
 import { preloadDemo } from '@/features/demo/demoPreload';
+import { savePendingPlan } from '@/features/marketing/pendingPlan';
 import { parseUtm } from '@/lib/attribution';
 import { track } from '@/lib/webEvents';
 
@@ -51,7 +52,8 @@ export const TryLink = ({
 
 /**
  * A Start free link: on to sign-up with this page's utm_ tags, counted as a
- * first-party signup_click (lib/webEvents).
+ * first-party signup_click (lib/webEvents). Start free starts a fresh plan
+ * choice; a plan card's onClick then records its own.
  */
 export const StartFreeLink = ({
     className,
@@ -67,6 +69,7 @@ export const StartFreeLink = ({
         <Link
             to={`/register${utmQuery(search)}`}
             onClick={() => {
+                savePendingPlan('free');
                 onClick?.();
                 track('signup_click');
             }}
