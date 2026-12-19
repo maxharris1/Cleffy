@@ -11,6 +11,12 @@ export type PlanPeriod =
     | { kind: 'grant'; endsAt: string }
     | { kind: 'trial'; endsAt: string; cancelling: boolean }
     | { kind: 'renews'; endsAt: string }
+    /**
+     * A first charge deferred to `endsAt` (Stripe `trialing` with no recorded
+     * trial). `confirmed` is false when the payload predates trial_recorded, so
+     * it may equally be a trial.
+     */
+    | { kind: 'deferred'; endsAt: string; confirmed: boolean }
     /** Cancelled at period end: the plan stops on `endsAt` unless resumed. */
     | { kind: 'ends'; endsAt: string; viaAcademy: boolean };
 
@@ -18,7 +24,11 @@ export const planPeriodOf = (entitlements: Entitlements | null | undefined): Pla
     if (!entitlements || entitlements.tier === 'free' || entitlements.tier === 'student') {
         return null;
     }
-    if (entitlements.source === 'subscription' && entitlements.status === 'trialing') {
+    if (
+        entitlements.source === 'subscription' &&
+        entitlements.status === 'trialing' &&
+        entitlements.trial_recorded === true
+    ) {
         const endsAt = entitlements.trial_end || entitlements.current_period_end;
         if (!endsAt) {
             return null;
@@ -40,6 +50,13 @@ export const planPeriodOf = (entitlements: Entitlements | null | undefined): Pla
             kind: 'ends',
             endsAt: entitlements.current_period_end,
             viaAcademy: entitlements.source === 'studio_member',
+        };
+    }
+    if (entitlements.source === 'subscription' && entitlements.status === 'trialing') {
+        return {
+            kind: 'deferred',
+            endsAt: entitlements.current_period_end,
+            confirmed: entitlements.trial_recorded === false,
         };
     }
     return { kind: 'renews', endsAt: entitlements.current_period_end };
