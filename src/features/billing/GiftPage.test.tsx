@@ -1,5 +1,5 @@
 import { AuthRetryableFetchError, type Session } from '@supabase/supabase-js';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter, useLocation } from 'react-router';
 import { StrictMode, useSyncExternalStore } from 'react';
@@ -286,6 +286,82 @@ describe('GiftPage', () => {
         expect(pendingGiftToken()).toBeNull();
         expect(toastSuccess).not.toHaveBeenCalled();
     });
+
+    it.each([
+        { kind: 'unknown', cause: 'unavailable' },
+        { kind: 'unknown', cause: 'network' },
+        { kind: 'unknown', cause: 'malformed' },
+        { kind: 'rate_limited', retryAfterSec: 30 },
+    ] satisfies GiftAcceptResult[])(
+        'offers one retry instead of the used screen when the signed-in check answers %o',
+        async (inconclusive) => {
+            useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
+            previewGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+            let resolveRetry!: (result: GiftAcceptResult) => void;
+            acceptGift.mockResolvedValueOnce(inconclusive).mockImplementationOnce(
+                () =>
+                    new Promise<GiftAcceptResult>((resolve) => {
+                        resolveRetry = resolve;
+                    }),
+            );
+            rememberPendingGift(TOKEN);
+            render(<StrictMode>{giftRoutes('')}</StrictMode>);
+
+            expect(
+                await screen.findByText('We couldn’t finish checking your invite. Try again in a moment.'),
+            ).toBeVisible();
+            const retryButton = screen.getByRole('button', { name: 'Try again' });
+            expect(retryButton).toBeEnabled();
+            expect(screen.queryByRole('heading', { name: 'This invite has already been used' })).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
+            expect(within(screen.getByRole('main')).queryByText(/Teacher|Personal|Enjoy/i)).toBeNull();
+            expectNoPriceOrCardField();
+
+            await act(async () => {
+                await Promise.resolve();
+            });
+            expect(acceptGift).toHaveBeenCalledExactlyOnceWith(TOKEN);
+            expect(pendingGiftToken()).toBeNull();
+            expect(toastSuccess).not.toHaveBeenCalled();
+
+            await userEvent.dblClick(retryButton);
+            expect(acceptGift).toHaveBeenCalledTimes(2);
+            expect(acceptGift).toHaveBeenLastCalledWith(TOKEN);
+            expect(screen.getByText('Opening your invite…')).toBeVisible();
+
+            await act(async () => {
+                resolveRetry(ACCEPTED);
+            });
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(acceptGift).toHaveBeenCalledTimes(2);
+            expect(clearCachedEntitlements).toHaveBeenCalledWith('user-1');
+            expect(toastSuccess).toHaveBeenCalledExactlyOnceWith('Teacher is on. Enjoy!');
+            expect(billingCalls).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([
+        { kind: 'wrong_account' },
+        { kind: 'dead', state: 'revoked' },
+        { kind: 'refused', message: 'That “I’m human” check didn’t go through. Try it again.' },
+    ] satisfies GiftAcceptResult[])(
+        'keeps the used screen when the signed-in check answers definitively with %o',
+        async (definitive) => {
+            useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
+            previewGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+            acceptGift.mockResolvedValueOnce(definitive);
+            rememberPendingGift(TOKEN);
+            render(<StrictMode>{giftRoutes('')}</StrictMode>);
+
+            await expectDeadScreen('This invite has already been used');
+            expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+            expect(acceptGift).toHaveBeenCalledExactlyOnceWith(TOKEN);
+            expect(pendingGiftToken()).toBeNull();
+            expect(toastSuccess).not.toHaveBeenCalled();
+            expect(clearCachedEntitlements).not.toHaveBeenCalled();
+        },
+    );
 
     it('does not recheck a used invite when a different invite is pending', async () => {
         useSession.mockReturnValue({ session: makeSession(BOUND_EMAIL), loading: false, lastEvent: null });
@@ -1054,6 +1130,66 @@ describe('GiftPage', () => {
             expect(clearCachedEntitlements).toHaveBeenCalledWith('user-1');
             expect(toastSuccess).toHaveBeenCalledTimes(1);
             expect(toastSuccess).toHaveBeenCalledWith('Teacher is on. Enjoy!');
+            expect(pendingGiftToken()).toBeNull();
+            expect(billingCalls).not.toHaveBeenCalled();
+        });
+
+        it('offers one retry when the signed-in check after a lost create also returns 503', async () => {
+            const signIn = reactiveSession();
+            const api = await vi.importActual<typeof GiftApi>('@/features/billing/giftApi');
+            vi.stubEnv('VITE_SUPABASE_URL', 'http://127.0.0.1');
+            vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon-key');
+            const fetchSpy = vi
+                .spyOn(globalThis, 'fetch')
+                .mockImplementation(() => Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 })));
+            previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: BOUND_EMAIL });
+            acceptGift
+                .mockImplementationOnce(api.acceptGift)
+                .mockImplementationOnce(api.acceptGift)
+                .mockResolvedValue(ACCEPTED);
+            signInWithPassword.mockImplementation(async (email) => {
+                act(() => signIn(makeSession(email)));
+            });
+            render(
+                <StrictMode>
+                    <MemoryRouter initialEntries={[`/gift#${TOKEN}`]}>
+                        <Routes>
+                            <Route path="/gift" element={<GiftPage />} />
+                            <Route path="/login" element={<LoginPage />} />
+                            <Route path="/library" element={<p>library page</p>} />
+                        </Routes>
+                    </MemoryRouter>
+                </StrictMode>,
+            );
+
+            await fillAndSubmit('Gift2026pass');
+
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            const check = await screen.findByRole('link', { name: 'Sign in to check' });
+            await userEvent.click(check);
+            previewGift.mockResolvedValue({ kind: 'dead', state: 'used' });
+
+            await userEvent.type(await screen.findByLabelText('Email'), BOUND_EMAIL);
+            await userEvent.type(screen.getByLabelText('Password'), 'Gift2026pass');
+            await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+            expect(
+                await screen.findByText('We couldn’t finish checking your invite. Try again in a moment.'),
+            ).toBeVisible();
+            expect(fetchSpy).toHaveBeenCalledTimes(2);
+            expect(screen.queryByRole('heading', { name: 'This invite has already been used' })).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
+            expect(toastSuccess).not.toHaveBeenCalled();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+            expect(await screen.findByText('library page')).toBeVisible();
+            expect(toastSuccess).toHaveBeenCalledExactlyOnceWith('Teacher is on. Enjoy!');
+            expect(clearCachedEntitlements).toHaveBeenCalledWith('user-1');
+            expect(signUpWithPassword).not.toHaveBeenCalled();
+            expect(acceptGift.mock.calls.filter(([, create]) => create !== undefined)).toHaveLength(1);
+            expect(acceptGift).toHaveBeenCalledTimes(3);
+            expect(acceptGift).toHaveBeenLastCalledWith(TOKEN);
             expect(pendingGiftToken()).toBeNull();
             expect(billingCalls).not.toHaveBeenCalled();
         });
