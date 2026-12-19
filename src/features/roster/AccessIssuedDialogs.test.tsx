@@ -111,6 +111,7 @@ describe('SetupCardDialog', () => {
         expect(onClose).not.toHaveBeenCalled();
         expect(screen.getByRole('dialog', { name: 'Setup card' })).toBeInTheDocument();
         expect(within(dialog).queryByText(/Could not/)).not.toBeInTheDocument();
+        expect(within(dialog).queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
     });
 
     it('copies the message when the device has no share sheet', async () => {
@@ -172,10 +173,12 @@ describe('SetupCardDialog', () => {
             expect(within(dialog).queryByText(/^Could not/)).not.toBeInTheDocument();
         });
 
-        it('keeps the card usable when the clipboard is denied after Copy', async () => {
+        it('lets the teacher retry the same message after clipboard denial', async () => {
             const user = userEvent.setup();
             failShare();
-            vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
+            const writeText = vi
+                .spyOn(navigator.clipboard, 'writeText')
+                .mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'));
             const dialog = await renderDialog();
 
             await user.click(within(dialog).getByRole('button', { name: 'Share' }));
@@ -185,7 +188,14 @@ describe('SetupCardDialog', () => {
             expect(within(dialog).queryByText(/^Could not share/)).not.toBeInTheDocument();
             expect(within(dialog).queryByRole('button', { name: 'Copied' })).not.toBeInTheDocument();
             expect(within(dialog).getByText(card.loginCode)).toBeInTheDocument();
-            expect(within(dialog).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+            expect(writeText).toHaveBeenCalledTimes(1);
+
+            await user.click(within(dialog).getByRole('button', { name: 'Copy' }));
+
+            expect(writeText.mock.calls).toEqual([[message.body], [message.body]]);
+            expect(await navigator.clipboard.readText()).toBe(message.body);
+            expect(within(dialog).getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+            expect(within(dialog).queryByText(/^Could not/)).not.toBeInTheDocument();
         });
     });
 

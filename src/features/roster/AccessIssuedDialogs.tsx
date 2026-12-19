@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 import { setupCardMessage } from '@/features/roster/setupCardMessage';
 import { StudentCodeCard } from '@/features/roster/StudentCodeCard';
@@ -25,6 +25,13 @@ export const SetupCardDialog = ({
     const [shareFailedFor, setShareFailedFor] = useState<CodeCard | null>(null);
     const [failure, setFailure] = useState<{ card: CodeCard; message: string } | null>(null);
     const offerCopy = !canShare || shareFailedFor === card;
+    const actions = useRef<HTMLDivElement>(null);
+
+    useLayoutEffect(() => {
+        if (failure?.card === card) {
+            actions.current?.scrollIntoView?.({ block: 'nearest' });
+        }
+    }, [card, failure]);
 
     const share = async () => {
         try {
@@ -64,7 +71,7 @@ export const SetupCardDialog = ({
                 teacherName={teacherName}
                 className="mt-5"
             />
-            <div className="mt-[22px] flex flex-wrap justify-end gap-2">
+            <div ref={actions} className="mt-[22px] flex scroll-mb-7 flex-wrap justify-end gap-2">
                 <Button variant="ghost" onClick={onClose}>
                     Done
                 </Button>
@@ -91,8 +98,8 @@ export const SetupCardDialog = ({
                         Share
                     </Button>
                 ) : null}
+                {failure?.card === card ? <ErrorText className="mt-1 w-full">{failure.message}</ErrorText> : null}
             </div>
-            {failure?.card === card ? <ErrorText className="mt-3">{failure.message}</ErrorText> : null}
         </Dialog>
     );
 };
