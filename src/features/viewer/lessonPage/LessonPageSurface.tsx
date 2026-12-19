@@ -14,15 +14,16 @@ import { PageView } from '@/features/viewer/pdf/PageView';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
 import { PdfProvider } from '@/features/viewer/pdf/PdfProvider';
 import { Toolbar } from '@/features/viewer/toolbar/Toolbar';
-import { useViewerBackend, type ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
-import { AnnotationStore } from '@/sync/annotationStore';
+import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
+import type { AnnotationStore } from '@/sync/annotationStore';
 import type { LessonPageRow } from '@/types/database';
 import type { ViewState } from '@/types/models';
 import { SkeletonBlock } from '@/ui/Skeleton';
 
 export interface LessonPageSurfaceProps {
     page: LessonPageRow;
-    authorId: string | null;
+    /** The page's own store, owned by the caller so it can show the store's save errors. */
+    store: AnnotationStore;
     handle: ViewerSyncHandle | null;
 }
 
@@ -146,16 +147,10 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
 
 /**
  * A lesson page to write on with the score's own ink tools: its paper renders
- * through the PDF pipeline and its marks go to a store scoped to the page.
+ * through the PDF pipeline and its marks go to the page's store.
  * Key it by the page's id.
  */
-export const LessonPageSurface = ({ page, authorId, handle }: LessonPageSurfaceProps) => {
-    const backend = useViewerBackend();
-    const [store] = useState(() => {
-        const pageStore = new AnnotationStore(backend.db, page.document_id, page.id);
-        pageStore.setAuthor(authorId);
-        return pageStore;
-    });
+export const LessonPageSurface = ({ page, store, handle }: LessonPageSurfaceProps) => {
     const [paper, setPaper] = useState<{ kind: LessonPageRow['paper']; bytes: ArrayBuffer } | null>(null);
 
     useEffect(() => {
