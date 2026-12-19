@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { callTopic } from '@/sync/callChannel';
 import { docDbTopic, docTopic } from '@/sync/realtimeChannel';
 
 /**
@@ -78,8 +79,14 @@ describe('call topics', () => {
         expect(parser).toMatch(/public\.document_realtime_epoch \(v_score\)/);
     });
 
-    it.each([`call:${uuid}:0:${student}`, `call:${uuid}:12:${student}`])('accepts %s', (topic) => {
+    it.each([0, 12, 999_999_999])('builds a topic accepted by the policy at generation %i', (epoch) => {
+        const topic = callTopic(uuid, epoch, student);
+        expect(topic).toBe(`call:${uuid}:${epoch}:${student}`);
         expect(new RegExp(pattern!).test(topic)).toBe(true);
+    });
+
+    it.each([-1, 1.5, NaN, Infinity, 1_000_000_000])('rejects invalid generation %s', (epoch) => {
+        expect(() => callTopic(uuid, epoch, student)).toThrow(RangeError);
     });
 
     it.each([
