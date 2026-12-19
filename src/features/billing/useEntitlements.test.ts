@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
-import { useEntitlements } from '@/features/billing/useEntitlements';
+import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { writeHotEntitlements } from '@/features/library/libraryHotCache';
 import type { Entitlements } from '@/types/database';
 
@@ -390,6 +390,42 @@ describe('useEntitlements', () => {
             await hook.result.current.refresh();
         });
         expect(hook.result.current.entitlements?.tier).toBe('free');
+    });
+
+    it('holds trial eligibility while a cached plan without trial_eligible awaits the server', async () => {
+        writeHotEntitlements('teacher-1', entitlements('free'));
+        const server = deferred<Entitlements>();
+        loadEntitlements.mockReturnValue(server.promise);
+        const { result } = renderHook(() => useEntitlements('teacher-1'));
+
+        expect(result.current.loading).toBe(false);
+        expect(trialEligibilityOf(result.current)).toBeNull();
+        await act(async () => server.resolve({ ...entitlements('free'), trial_eligible: true }));
+        expect(trialEligibilityOf(result.current)).toBe(true);
+    });
+
+    it.each([
+        ['a cached plan without trial_eligible', true],
+        ['an empty cache', false],
+    ])('settles %s to not eligible offline', async (_label, seedHot) => {
+        if (seedHot) {
+            writeHotEntitlements('teacher-1', entitlements('free'));
+        }
+        const server = deferred<Entitlements>();
+        loadEntitlements.mockReturnValue(server.promise);
+        const { result } = renderHook(() => useEntitlements('teacher-1'));
+
+        expect(trialEligibilityOf(result.current)).toBeNull();
+        await act(async () => server.resolve(markFallback(entitlements('free'))));
+        expect(trialEligibilityOf(result.current)).toBe(false);
+    });
+
+    it('paints a cached trial_eligible at once', () => {
+        writeHotEntitlements('teacher-1', { ...entitlements('free'), trial_eligible: true });
+        loadEntitlements.mockReturnValue(deferred<Entitlements>().promise);
+        const { result } = renderHook(() => useEntitlements('teacher-1'));
+
+        expect(trialEligibilityOf(result.current)).toBe(true);
     });
 });
 

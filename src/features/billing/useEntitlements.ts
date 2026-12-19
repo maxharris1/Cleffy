@@ -13,6 +13,8 @@ import type { Entitlements } from '@/types/database';
 export interface EntitlementsState {
     entitlements: Entitlements | null;
     loading: boolean;
+    /** This mount's server read for the user has not settled yet. */
+    eligibilityPending: boolean;
     refresh: () => Promise<void>;
 }
 
@@ -26,8 +28,16 @@ export interface UseEntitlementsOptions {
 }
 
 /** get_entitlements().trial_eligible, or null until the server has answered. */
-export const trialEligibilityOf = ({ entitlements, loading }: Pick<EntitlementsState, 'entitlements' | 'loading'>) =>
-    loading ? null : entitlements?.trial_eligible === true;
+export const trialEligibilityOf = ({
+    entitlements,
+    loading,
+    eligibilityPending,
+}: Pick<EntitlementsState, 'entitlements' | 'loading' | 'eligibilityPending'>) => {
+    if (loading || (eligibilityPending && entitlements?.trial_eligible === undefined)) {
+        return null;
+    }
+    return entitlements?.trial_eligible === true;
+};
 
 type EntitlementsSubscriber = {
     applyConfirmed: (next: Entitlements) => void;
@@ -123,6 +133,7 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
         return hot ? downgradeExpired(hot, Date.now()) : null;
     });
     const [loading, setLoading] = useState(userId !== null && (viaBootstrap || entitlements === null));
+    const [settledFor, setSettledFor] = useState<string | null>(null);
 
     const refresh = useCallback(async () => {
         if (!userId) {
@@ -191,6 +202,7 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
                 if (mounted) {
                     setEntitlements(next);
                     setLoading(false);
+                    setSettledFor(userId);
                 }
             },
             downgradeIfExpired: (now) => {
@@ -245,6 +257,7 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
             }
             if (mounted) {
                 setLoading(false);
+                setSettledFor(userId);
             }
         })();
 
@@ -256,7 +269,7 @@ export const useEntitlements = (userId: string | null, options: UseEntitlementsO
 
     // Derived rather than stored, so signing out needs no effect-driven reset.
     if (!userId) {
-        return { entitlements: null, loading: false, refresh };
+        return { entitlements: null, loading: false, eligibilityPending: false, refresh };
     }
-    return { entitlements, loading, refresh };
+    return { entitlements, loading, eligibilityPending: settledFor !== userId, refresh };
 };
