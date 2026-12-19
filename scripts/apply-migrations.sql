@@ -35167,7 +35167,272 @@ $$;
 revoke all on function public.imslp_import_admission(uuid, integer, text, uuid) from public, anon, authenticated;
 grant execute on function public.imslp_import_admission(uuid, integer, text, uuid) to service_role;
 
--- ===== supabase/migrations/20261231120000_realtime_call_topics.sql =====
+-- ===== supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql =====
+-- Added scores still count toward the teacher's documents_enforce_score_cap.
+create or replace function public.documents_enforce_student_add_cap () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_count int;
+begin
+    if new.added_by_student is null or new.copy_kind is not null or new.archived_at is not null then
+        return new;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.student_add_cap'), hashtext(new.added_by_student::text));
+
+    select count(*)::int into v_count
+    from public.documents d
+    where d.added_by_student = new.added_by_student
+      and d.copy_kind is null
+      and d.archived_at is null;
+
+    if v_count >= 20 then
+        raise exception 'student_add_limit_reached'
+            using errcode = 'P0001',
+                  detail = json_build_object('code', 'student_add_limit_reached', 'limit', 20)::text;
+    end if;
+
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_enforce_student_add_cap () from public, anon, authenticated;
+
+-- Named to fire after documents_guard_added_by_student (same-event triggers run
+-- in name order), so a client's forged added_by_student is refused before the
+-- cap could answer about another student's count.
+drop trigger if exists documents_student_add_cap on public.documents;
+create trigger documents_student_add_cap before insert on public.documents
+for each row execute function public.documents_enforce_student_add_cap ();
+
+-- No student update or delete policy exists, so the first write is the only one.
+-- VOLATILE, because student_write_allowed() locks the roster row.
+create or replace function public.student_can_upload_added_score (p_name text) returns boolean language plpgsql volatile
+security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(p_name, '/', 1);
+    v_owner uuid;
+begin
+    if v_folder !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        return false;
+    end if;
+
+    select d.owner_id into v_owner
+    from public.documents d
+    where d.id = v_folder::uuid
+      and d.storage_path = p_name
+      and d.added_by_student = auth.uid ()
+      and d.copy_kind is null
+      and d.archived_at is null;
+
+    if v_owner is null
+       or not exists (
+           select 1 from public.managed_students ms
+           where ms.student_user_id = auth.uid ()
+             and ms.teacher_id = v_owner
+             and ms.archived_at is null
+       ) then
+        return false;
+    end if;
+
+    if not public.student_write_allowed ()
+       or public.account_deletion_pending (v_owner)
+       or public.seat_read_only (v_owner) then
+        return false;
+    end if;
+
+    return not exists (
+        select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = p_name
+    );
+end;
+$$;
+
+revoke all on function public.student_can_upload_added_score (text) from public, anon, authenticated;
+grant execute on function public.student_can_upload_added_score (text) to authenticated, service_role;
+
+drop policy if exists scores_student_added_insert on storage.objects;
+create policy scores_student_added_insert on storage.objects for insert to authenticated
+with check (bucket_id = 'scores' and public.student_can_upload_added_score (name));
+
+-- ===== supabase/migrations/20261230120300_student_added_score_finish.sql =====
+-- FOR UPDATE on the original: a cancel waits for an in-flight upload (whose
+-- write row-locks it, see scores_require_live_document), then sees its
+-- object.
+create or replace function public.student_lock_added_score (p_original uuid) returns public.documents
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_student uuid := auth.uid();
+    v_teacher uuid;
+    v_doc public.documents;
+begin
+    select ms.teacher_id into v_teacher
+    from public.managed_students ms
+    join auth.users u on u.id = ms.student_user_id
+    where ms.student_user_id = v_student
+      and ms.archived_at is null
+      and coalesce(u.raw_app_meta_data ->> 'user_type', '') = 'student';
+    if v_teacher is null then
+        raise exception 'only a student on a roster can change an added score' using errcode = '42501';
+    end if;
+    if not public.student_write_allowed () then
+        raise exception 'this student''s access has been withdrawn' using errcode = '42501';
+    end if;
+    if public.account_deletion_pending (v_student) or public.account_deletion_pending (v_teacher)
+       or public.seat_read_only (v_student) or public.seat_read_only (v_teacher) then
+        raise exception 'this account cannot change added scores' using errcode = '42501';
+    end if;
+
+    select d.* into v_doc
+    from public.documents d
+    where d.id = p_original
+      and d.added_by_student = v_student
+      and d.owner_id = v_teacher
+      and d.copy_kind is null
+      and d.archived_at is null
+    for update;
+    if v_doc.id is null then
+        raise exception 'no score added by this student' using errcode = '42501';
+    end if;
+    return v_doc;
+end;
+$$;
+
+revoke all on function public.student_lock_added_score (uuid) from public, anon, authenticated;
+
+create or replace function public.student_finish_added_score (p_original uuid, p_pages int) returns void
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_doc public.documents;
+begin
+    if p_pages is null or p_pages < 1 then
+        raise exception 'a score needs at least one page' using errcode = '22023';
+    end if;
+    v_doc := public.student_lock_added_score (p_original);
+    if v_doc.page_count is not null then
+        raise exception 'this score is already finished' using errcode = '55000';
+    end if;
+    if not exists (
+        select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_doc.storage_path
+    ) then
+        raise exception 'upload the score before finishing it' using errcode = '55000';
+    end if;
+
+    update public.documents set page_count = p_pages where id = p_original;
+
+    update public.documents d set page_count = p_pages
+    where d.copy_of = p_original
+      and d.copy_kind = 'student'
+      and exists (
+          select 1 from public.assignments s
+          where s.document_id = d.id and s.student_user_id = v_doc.added_by_student
+      );
+end;
+$$;
+
+revoke all on function public.student_finish_added_score (uuid, int) from public, anon, authenticated;
+grant execute on function public.student_finish_added_score (uuid, int) to authenticated, service_role;
+
+-- Every copy goes, not only the caller's: one the teacher assigned before the
+-- upload failed shares the same bytes-less path. Copies are deleted first, since
+-- copy_of is on delete set null.
+create or replace function public.student_cancel_added_score (p_original uuid) returns void
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_doc public.documents;
+begin
+    v_doc := public.student_lock_added_score (p_original);
+    if exists (
+        select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_doc.storage_path
+    ) then
+        raise exception 'an uploaded score cannot be cancelled' using errcode = '55000';
+    end if;
+
+    delete from public.documents where copy_of = p_original;
+    delete from public.documents where id = p_original;
+end;
+$$;
+
+revoke all on function public.student_cancel_added_score (uuid) from public, anon, authenticated;
+grant execute on function public.student_cancel_added_score (uuid) to authenticated, service_role;
+
+-- Storage writes an upload's object on its own connection, with no caller and
+-- no RLS, after the caller's policy probe has rolled back. So the guard that a
+-- score PDF still has its score runs here, on the write itself. It row-locks
+-- the document as scores_keep_copied_pdf does (an upsert's update takes the
+-- same lock, so it never upgrades). A cancel holds it FOR UPDATE, so it either
+-- sees the committed object and is refused, or deletes the score first and
+-- this write is refused. Named to fire before storage_objects_enforce_quota, keeping
+-- documents before the quota lock.
+create or replace function public.scores_require_live_document () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(new.name, '/', 1);
+begin
+    if new.bucket_id is distinct from 'scores'
+       or new.name !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+       or v_folder = '00000000-0000-0000-0000-000000000000' then
+        return new;
+    end if;
+    -- A caller's probe takes the locks its policy check will take, in
+    -- student_lock_added_score's order: roster row, deletion locks, then the
+    -- document.
+    if auth.uid () is not null then
+        perform public.student_write_allowed ();
+        perform public.account_deletion_pending (auth.uid ());
+        perform public.account_deletion_pending (
+            (select d.owner_id from public.documents d where d.id = v_folder::uuid)
+        );
+    end if;
+    perform 1 from public.documents d where d.id = v_folder::uuid for no key update;
+    if not found then
+        raise exception 'storage_folder_gone'
+            using errcode = '42501',
+                  detail = json_build_object('code', 'storage_folder_gone')::text,
+                  hint = 'The score this file belongs to was deleted.';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.scores_require_live_document () from public, anon, authenticated;
+
+drop trigger if exists scores_require_live_document on storage.objects;
+create trigger scores_require_live_document before insert on storage.objects
+for each row execute function public.scores_require_live_document ();
+
+-- ===== supabase/migrations/20261230120400_student_add_score_upload.sql =====
+-- A student's one upload to the original they added. The check itself,
+-- student_can_upload_added_score, landed in 20261230120200; this pins who may
+-- call it and the scores-bucket insert policy that uses it. Reruns cleanly.
+revoke all on function public.student_can_upload_added_score (text) from public, anon, authenticated;
+grant execute on function public.student_can_upload_added_score (text) to authenticated, service_role;
+
+drop policy if exists scores_student_added_insert on storage.objects;
+create policy scores_student_added_insert on storage.objects for insert to authenticated
+with check (bucket_id = 'scores' and public.student_can_upload_added_score (name));
+
+-- ===== supabase/migrations/20261231120000_student_added_scores.sql =====
+create or replace function public.student_added_scores () returns table (copy_id uuid, added_at timestamptz)
+language sql stable security definer
+set search_path = public as $$
+    select c.id, o.created_at
+    from public.assignments a
+    join public.documents c on c.id = a.document_id and c.copy_kind = 'student'
+    join public.documents o on o.id = c.copy_of
+    where a.student_user_id = auth.uid ()
+      and o.added_by_student = auth.uid ()
+      and o.copy_kind is null
+      and o.archived_at is null;
+$$;
+
+revoke all on function public.student_added_scores () from public, anon, authenticated;
+grant execute on function public.student_added_scores () to authenticated, service_role;
+
+-- ===== supabase/migrations/20261231120100_realtime_call_topics.sql =====
 -- Lesson call signalling topics: `call:{scoreId}:{n}:{studentId}`, where {n}
 -- is the score's current realtime generation in canonical decimal (`0` too,
 -- unlike `doc:`). Only the score's owner and the named student may send or

@@ -6,6 +6,7 @@ import {
     ChevronRight,
     ChevronUp,
     Columns2,
+    Copy,
     EllipsisVertical,
     FileText,
     Hourglass,
@@ -14,7 +15,9 @@ import {
     Library,
     List,
     LocateFixed,
+    Mail,
     Maximize,
+    MessageSquare,
     Minus,
     MoveVertical,
     Music,
@@ -22,7 +25,6 @@ import {
     Play,
     Plus,
     Pointer,
-    Printer,
     RectangleVertical,
     Redo2,
     RefreshCw,
@@ -71,7 +73,9 @@ export const CheckboxIcon = withBrandStroke(Square);
 export const CheckboxCheckedIcon = withBrandStroke(SquareCheck);
 export const PointerIcon = withBrandStroke(Pointer);
 export const ScrollIcon = withBrandStroke(MoveVertical);
-export const PrinterIcon = withBrandStroke(Printer);
+export const MailIcon = withBrandStroke(Mail);
+export const MessageIcon = withBrandStroke(MessageSquare);
+export const CopyIcon = withBrandStroke(Copy);
 export const PrintHandwritingIcon = withBrandStroke(WandSparkles);
 export const StarIcon = withBrandStroke(Star);
 export const TagIcon = withBrandStroke(Tags);

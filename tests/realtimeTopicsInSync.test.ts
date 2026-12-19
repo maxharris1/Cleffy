@@ -97,11 +97,13 @@ describe('call topics', () => {
     it('gates both policies on the parser for authenticated callers only', () => {
         expect(latestDefinition('call_topic_allowed')).toMatch(/public\.realtime_call_topic \(topic\)/);
         const migration = readFileSync(
-            resolve(process.cwd(), MIGRATIONS_DIR, '20261231120000_realtime_call_topics.sql'),
+            resolve(process.cwd(), MIGRATIONS_DIR, '20261231120100_realtime_call_topics.sql'),
             'utf8',
         );
         const policies = migration.match(/create policy call_topic_\w+[\s\S]*?\);/g) ?? [];
-        expect(policies.map((policy) => policy.match(/call_topic_\w+ on realtime\.messages for \w+ to \w+/)?.[0])).toEqual([
+        expect(
+            policies.map((policy) => policy.match(/call_topic_\w+ on realtime\.messages for \w+ to \w+/)?.[0]),
+        ).toEqual([
             'call_topic_receive on realtime.messages for select to authenticated',
             'call_topic_send on realtime.messages for insert to authenticated',
         ]);

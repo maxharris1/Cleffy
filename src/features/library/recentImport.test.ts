@@ -50,3 +50,10 @@ describe('verified PDF handoff', () => {
         expect(download).toHaveBeenCalledTimes(2);
     });
 });
+it('drops a pending byte copy on an account change', async () => {
+    const { clearAccountMemory } = await import('@/lib/accountMemory');
+    cached.mockResolvedValue({ userId: 'u', storagePath: path, bytes });
+    const pending = recentImport('u', doc, list);
+    clearAccountMemory();
+    expect(await pending).toBeNull();
+});

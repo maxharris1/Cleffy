@@ -9,6 +9,7 @@ import { formatUpdated } from '@/features/library/libraryFormat';
 import { RowMenu, SharedScoreMenu } from '@/features/library/RowMenu';
 import { sameDocRow, type ScoreActions } from '@/features/library/scoreRow';
 import { useScoreThumbnail } from '@/features/library/useScoreThumbnail';
+import { useAddedByFirstName } from '@/features/student/teacherAddedScores';
 import { copiesInMenuOrder, type ScoreCopy } from '@/features/roster/copyIndex';
 import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
 import * as documentsService from '@/features/library/documentsService';
@@ -146,6 +147,7 @@ export const ScoreCard = memo(
         // Whenever the composer gets its own line the title drops its trailing
         // "(Chopin)" — printing both turns every card into an echo.
         const title = stripComposer || composer ? displayTitleOf(doc.title) : doc.title;
+        const addedBy = useAddedByFirstName(isOwner && !doc.copy_kind ? doc.owner_id : null, doc.id, doc.created_at);
         const pages = doc.page_count ? `${doc.page_count} ${doc.page_count === 1 ? 'page' : 'pages'} · ` : '';
 
         return (
@@ -249,6 +251,11 @@ export const ScoreCard = memo(
                             {pages}
                             {formatUpdated(doc.updated_at)}
                         </p>
+                        {addedBy ? (
+                            <Badge tone="ok" className="mt-1.5">
+                                From {addedBy}
+                            </Badge>
+                        ) : null}
                         {/* The reason, in words: a title tooltip never shows on touch. */}
                         {doc.archived_at ? (
                             <p className="mt-[3px] text-[13px] text-amber-800">

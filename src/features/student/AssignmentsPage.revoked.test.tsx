@@ -32,6 +32,10 @@ const studentSession = {
     user: { id: STUDENT, is_anonymous: false, app_metadata: { user_type: 'student' }, user_metadata: {} },
 } as unknown as Session;
 
+vi.mock('@/features/student/addedScores', () => ({
+    fetchMyAddedScores: async () => new Map(),
+}));
+
 vi.mock('@/lib/supabase', () => ({
     isSupabaseConfigured: () => true,
     getSupabase: () => ({
