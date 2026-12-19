@@ -46,6 +46,7 @@ import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/use
 import { signOutEndedStudent } from '@/features/student/endedSignIn';
 import { fetchAccountDeleted, fetchSignInStillValid } from '@/features/student/studentApi';
 import { LessonHistoryButton } from '@/features/viewer/history/LessonHistoryButton';
+import { LessonPagePane } from '@/features/viewer/lessonPage/LessonPagePane';
 import { PlayAlongButton } from '@/features/viewer/PlayAlongButton';
 import { LinkViewerCount, PresenceBar } from '@/features/viewer/presence/PresenceBar';
 import { usePresenceMembers } from '@/features/viewer/presence/usePresenceMembers';
@@ -61,6 +62,7 @@ import { LocalViewerFrame } from '@/features/viewer/LocalViewerFrame';
 import { ViewerNotice, ViewerNoticeRegion } from '@/features/viewer/ViewerNotice';
 import { SyncHeldNotice, SyncRejectedNotice } from '@/features/viewer/SyncRejectedNotice';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
+import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
 import { backLinkFor, useCopyStudent, useScoreCopies } from '@/features/viewer/useScoreCopies';
 import { features } from '@/lib/features';
 import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
@@ -69,7 +71,9 @@ import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { linkViewerCount, presenceLabel } from '@/lib/presenceName';
 import { useDelayedFlag } from '@/lib/useDelayedFlag';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { isTransportFailure, useOnline } from '@/lib/useOnline';
+import { useViewerStore } from '@/state/store';
 import type { AnnotationStore } from '@/sync/annotationStore';
 import { rememberScoreSource } from '@/sync/inkRecovery';
 import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
@@ -80,6 +84,7 @@ import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
+import { Segmented, type SegmentedOption } from '@/ui/Segmented';
 import { ACTIVE_LABEL_ONLY, SwapLabel } from '@/ui/SwapLabel';
 import { buttonClassName, linkClassName } from '@/ui/classNames';
 import { INK_TEXT_ACTION } from '@/ui/onInk';
@@ -89,6 +94,13 @@ import { INK_TEXT_ACTION } from '@/ui/onInk';
  * the feature — with VITE_FEATURE_PLAYALONG off the chunk is never requested.
  */
 const TransportBar = lazy(() => import('@/features/playback/TransportBar').then((m) => ({ default: m.TransportBar })));
+
+const PHONE = '(max-width: 39.99rem)';
+type PhonePane = 'score' | 'page';
+const PHONE_PANE_OPTIONS = [
+    { value: 'score', label: 'Score' },
+    { value: 'page', label: 'Lesson page' },
+] as const satisfies readonly SegmentedOption<PhonePane>[];
 
 /**
  * What a confirmed row contributes to a cache-painted one before (or instead
@@ -966,6 +978,38 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     // ?import=1 (post-upload prompt) auto-opens the import panel once; the
     // param is consumed so a refresh doesn't rescan (the AI pass costs money).
     const [searchParams, setSearchParams] = useSearchParams();
+    const [connection, setConnection] = useState<ViewerSyncHandle | null>(null);
+    const isPhone = useMediaQuery(PHONE);
+    const focusedPageIndex = useViewerStore((s) => s.focusedPageIndex);
+    const standMode = useViewerStore((s) => s.standMode);
+    const [phoneChoice, setPhoneChoice] = useState<{ pageId: string; pane: PhonePane } | null>(null);
+    const lessonPageId = searchParams.get('lessonPage') || null;
+    const pageOpen = lessonPageId !== null;
+    const activePhonePane: PhonePane = lessonPageId && phoneChoice?.pageId === lessonPageId ? phoneChoice.pane : 'page';
+    const openLessonPage = useCallback(
+        (id: string) => {
+            setSearchParams(
+                (prev) => {
+                    const next = new URLSearchParams(prev);
+                    next.set('lessonPage', id);
+                    return next;
+                },
+                { replace: true },
+            );
+        },
+        [setSearchParams],
+    );
+    const closeLessonPage = useCallback(() => {
+        setPhoneChoice(null);
+        setSearchParams(
+            (prev) => {
+                const next = new URLSearchParams(prev);
+                next.delete('lessonPage');
+                return next;
+            },
+            { replace: true },
+        );
+    }, [setSearchParams]);
     const [autoOpenImport] = useState(() => features.smartImport && searchParams.get('import') === '1');
     useEffect(() => {
         if (searchParams.get('import') === '1') {
@@ -1063,6 +1107,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     // (leave_document refuses an assigned score), so they get no Leave.
     const canLeave = userTypeOf(session) !== 'student';
     const ownBytes = state.bytes;
+    const pageCount = state.doc.page_count;
+    const scoreHeader =
+        pageCount && pageCount > 0
+            ? `Score · page ${Math.min(focusedPageIndex + 1, pageCount)} of ${pageCount}`
+            : 'Score';
+    const hideScore = pageOpen && isPhone && activePhonePane !== 'score' && !standMode;
+    const hidePage = isPhone && activePhonePane !== 'page';
 
     return (
         // Lifted over floating UI while the score is in stand mode (PdfViewport).
@@ -1183,85 +1234,141 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             </ViewerHeader>
             {/* The landmark for everything below the header — notices, the score
                 and its floating controls — so none of it sits outside one. */}
-            <main className="flex min-h-0 flex-1 flex-col">
-                <div className="relative min-h-0 flex-1">
-                    {/* Every notice floats over the score in one region, so one
-                        coming or going never moves the music (ViewerNotice). */}
-                    <ViewerNoticeRegion onInsetChange={setNoticeInset}>
-                        <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
-                        {accessNotice ? (
-                            <ViewerNotice>
-                                <p className="min-w-0 flex-1">{accessNotice}</p>
-                                <Button size="sm" variant="ghost" onClick={() => setAccessNotice(null)}>
-                                    Dismiss
-                                </Button>
-                            </ViewerNotice>
-                        ) : null}
-                        <SyncRejectedNotice count={rejectedCount} onDismiss={() => setRejected(null)} />
-                        <SyncHeldNotice count={heldCount} reason={held?.reason} />
-                        <InkSaveFailedNotice
-                            store={annotationStore}
-                            onExport={confirmed ? () => setExportSignal((n) => n + 1) : undefined}
+            <main className="flex min-h-0 flex-1 flex-col bg-desk">
+                {pageOpen && isPhone ? (
+                    <div className="shrink-0 px-4 pt-3 sm:hidden">
+                        <Segmented
+                            label="View"
+                            size="md"
+                            value={activePhonePane}
+                            options={PHONE_PANE_OPTIONS}
+                            onChange={(pane) => setPhoneChoice({ pageId: lessonPageId, pane })}
+                            className="w-full"
                         />
-                        {staleBytes ? (
-                            <ViewerNotice>
-                                <p className="min-w-0 flex-1">
-                                    The score file was updated (existing marks were made editable).
-                                </p>
-                                <Button size="sm" variant="secondary" onClick={() => void refreshBytes()}>
-                                    Show the cleaned pages
-                                </Button>
-                            </ViewerNotice>
-                        ) : null}
-                    </ViewerNoticeRegion>
-                    <PdfProvider
-                        data={state.pdf}
-                        onStreamComplete={onStreamComplete}
-                        onStreamError={onStreamError}
-                        onStreamAbandoned={onStreamAbandoned}
+                    </div>
+                ) : null}
+                <div
+                    className={
+                        pageOpen
+                            ? 'flex min-h-0 flex-1 flex-col sm:flex-row sm:gap-5 sm:px-5 sm:pt-4 sm:pb-[5.5rem]'
+                            : 'flex min-h-0 flex-1 flex-col'
+                    }
+                >
+                    <section
+                        aria-label="Score"
+                        hidden={hideScore}
+                        className={
+                            hideScore
+                                ? 'hidden'
+                                : `flex min-h-0 min-w-0 flex-1 flex-col${pageOpen && !isPhone ? ' gap-2.5' : ''}`
+                        }
                     >
-                        <PdfViewport
-                            key={docId}
-                            docId={docId}
-                            readOnly={readOnly}
-                            onStoreReady={onStoreReady}
-                            noticeInset={noticeInset}
-                            previewSrc={publishedPreview ?? previewSrc}
-                            draft={Boolean(canPreview && scoreTrial === 'draft' && !previewSrc)}
-                            recentKey={recentPageKey(resolvedUserId, state.doc)}
-                            // Playhead, loop tint and tap-to-seek live only while
-                            // the transport is on screen to drive them.
-                            playback={playAlongEnabled && playAlongOpen ? playbackFeature : undefined}
-                            // Known before the score syncs (provisional): this
-                            // account's own queued marks are drawn meanwhile.
-                            authorId={resolvedUserId || null}
-                            sync={
-                                // Not while provisional: with no role there is
-                                // nothing to sync under yet. A stored role syncs at
-                                // once; the engine restarts only if the server's
-                                // answer changes whether this account may write.
-                                syncing
-                                    ? {
-                                          userId: resolvedUserId,
-                                          name: presenceNameOf(session),
-                                          isAnonymous: Boolean(session?.user.is_anonymous),
-                                          canWrite: !readOnly,
-                                          isOwner: state.role === 'owner',
-                                          onStatus,
-                                          onRejected,
-                                          onHeld,
-                                          onPeers,
-                                          onDocReplaced,
-                                          // A broadcast from a build with play-along on
-                                          // must not wake the analysis (a 'ready'
-                                          // would fetch the ScoreData) in this one.
-                                          onScoreAnalysis: playAlongEnabled ? applyBroadcast : undefined,
-                                          onMembershipChanged: recheckAccess,
-                                      }
-                                    : undefined
+                        {pageOpen && !isPhone ? (
+                            <p className="m-0 flex min-h-9 shrink-0 items-center text-[13px] font-semibold text-ink-muted">
+                                {scoreHeader}
+                            </p>
+                        ) : null}
+                        <div className="relative min-h-0 flex-1">
+                            {/* Every notice floats over the score in one region, so one
+                                coming or going never moves the music (ViewerNotice). */}
+                            <ViewerNoticeRegion onInsetChange={setNoticeInset}>
+                                <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
+                                {accessNotice ? (
+                                    <ViewerNotice>
+                                        <p className="min-w-0 flex-1">{accessNotice}</p>
+                                        <Button size="sm" variant="ghost" onClick={() => setAccessNotice(null)}>
+                                            Dismiss
+                                        </Button>
+                                    </ViewerNotice>
+                                ) : null}
+                                <SyncRejectedNotice count={rejectedCount} onDismiss={() => setRejected(null)} />
+                                <SyncHeldNotice count={heldCount} reason={held?.reason} />
+                                <InkSaveFailedNotice
+                                    store={annotationStore}
+                                    onExport={confirmed ? () => setExportSignal((n) => n + 1) : undefined}
+                                />
+                                {staleBytes ? (
+                                    <ViewerNotice>
+                                        <p className="min-w-0 flex-1">
+                                            The score file was updated (existing marks were made editable).
+                                        </p>
+                                        <Button size="sm" variant="secondary" onClick={() => void refreshBytes()}>
+                                            Show the cleaned pages
+                                        </Button>
+                                    </ViewerNotice>
+                                ) : null}
+                            </ViewerNoticeRegion>
+                            <PdfProvider
+                                data={state.pdf}
+                                onStreamComplete={onStreamComplete}
+                                onStreamError={onStreamError}
+                                onStreamAbandoned={onStreamAbandoned}
+                            >
+                                <PdfViewport
+                                    key={docId}
+                                    docId={docId}
+                                    readOnly={readOnly || pageOpen}
+                                    onStoreReady={onStoreReady}
+                                    onConnection={setConnection}
+                                    noticeInset={noticeInset}
+                                    previewSrc={publishedPreview ?? previewSrc}
+                                    draft={Boolean(canPreview && scoreTrial === 'draft' && !previewSrc)}
+                                    recentKey={recentPageKey(resolvedUserId, state.doc)}
+                                    // Playhead, loop tint and tap-to-seek live only while
+                                    // the transport is on screen to drive them.
+                                    playback={playAlongEnabled && playAlongOpen ? playbackFeature : undefined}
+                                    // Known before the score syncs (provisional): this
+                                    // account's own queued marks are drawn meanwhile.
+                                    authorId={resolvedUserId || null}
+                                    sync={
+                                        // Not while provisional: with no role there is
+                                        // nothing to sync under yet. A stored role syncs at
+                                        // once; the engine restarts only if the server's
+                                        // answer changes whether this account may write.
+                                        syncing
+                                            ? {
+                                                  userId: resolvedUserId,
+                                                  name: presenceNameOf(session),
+                                                  isAnonymous: Boolean(session?.user.is_anonymous),
+                                                  canWrite: !readOnly,
+                                                  isOwner: state.role === 'owner',
+                                                  onStatus,
+                                                  onRejected,
+                                                  onHeld,
+                                                  onPeers,
+                                                  onDocReplaced,
+                                                  // A broadcast from a build with play-along on
+                                                  // must not wake the analysis (a 'ready'
+                                                  // would fetch the ScoreData) in this one.
+                                                  onScoreAnalysis: playAlongEnabled ? applyBroadcast : undefined,
+                                                  onMembershipChanged: recheckAccess,
+                                              }
+                                            : undefined
+                                    }
+                                />
+                            </PdfProvider>
+                        </div>
+                    </section>
+                    {pageOpen ? (
+                        <div
+                            hidden={hidePage}
+                            className={
+                                hidePage
+                                    ? 'hidden'
+                                    : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto max-sm:px-4 max-sm:pt-2.5 max-sm:pb-[5.25rem]'
                             }
-                        />
-                    </PdfProvider>
+                        >
+                            <LessonPagePane
+                                documentId={docId}
+                                lessonPageId={lessonPageId}
+                                onOpenPage={openLessonPage}
+                                onClose={closeLessonPage}
+                                handle={connection}
+                                peers={peers}
+                                authorId={resolvedUserId || null}
+                            />
+                        </div>
+                    ) : null}
                 </div>
                 {playAlongEnabled && playAlongOpen ? (
                     <div id="play-along-bar" className="flex-none">

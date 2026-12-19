@@ -27,7 +27,7 @@ export interface LessonPagePaneProps {
     authorId: string | null;
 }
 
-const PAGE_BOX = 'relative aspect-[8.5/11] w-full max-w-[520px]';
+const PAGE_BOX = 'relative aspect-[8.5/11] w-full max-w-[min(520px,calc((100dvh-17rem)*8.5/11))]';
 
 interface OpenPageProps extends Omit<LessonPagePaneProps, 'documentId' | 'lessonPageId'> {
     page: LessonPageRow;
@@ -88,7 +88,9 @@ const OpenPage = ({
                 <CloseButton label="Close lesson page" onClick={onClose} />
             </div>
             <InkSaveFailedNotice store={store} />
-            <div className={PAGE_BOX}>
+            <div
+                className={`${PAGE_BOX} bg-white shadow-[0_0_0_2px_var(--color-accent),0_20px_40px_-24px_rgba(28,25,23,0.5)]`}
+            >
                 <LessonPageSurface key={page.id} page={page} store={store} handle={handle} />
                 <span className="pointer-events-none absolute -top-3 right-4 rounded-full bg-accent px-2.5 py-0.5 text-xs font-bold text-white">
                     Drawing here
@@ -101,7 +103,7 @@ const OpenPage = ({
             </div>
             <Button
                 variant="ghost"
-                className="border-[1.5px] border-dashed border-ink/25 text-ink-soft"
+                className="border-dashed border-ink/25! text-ink-soft"
                 disabled={adding}
                 onClick={() => void add()}
             >
@@ -114,7 +116,7 @@ const OpenPage = ({
 export const LessonPagePane = ({ documentId, lessonPageId, ...rest }: LessonPagePaneProps) => {
     const state = useLessonPage(documentId, lessonPageId);
     return (
-        <section aria-label="Lesson page" className="flex min-w-0 flex-col items-center gap-2.5">
+        <section aria-label="Lesson page" className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-2.5">
             {state.status === 'loading' ? (
                 <div className={PAGE_BOX}>
                     <SkeletonBlock className="mx-auto aspect-[8.5/11] h-full max-w-full rounded-none" />

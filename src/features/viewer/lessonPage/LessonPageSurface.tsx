@@ -1,11 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import {
-    computeDocumentLayout,
-    NO_OBSCURED,
-    type DocumentLayout,
-    type ObscuredEdges,
-} from '@/features/viewer/geometry';
+import { computeDocumentLayout, type DocumentLayout } from '@/features/viewer/geometry';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
 import { InkController } from '@/features/viewer/ink/InkController';
@@ -30,23 +25,16 @@ export interface LessonPageSurfaceProps {
 const noop = () => undefined;
 
 /** Pages are fixed size: the whole sheet shows, with no pan or zoom. */
-const containView = (
-    layout: DocumentLayout,
-    width: number,
-    height: number,
-    obscured: ObscuredEdges,
-): ViewState | null => {
+const containView = (layout: DocumentLayout, width: number, height: number): ViewState | null => {
     const page = layout.layouts[0];
-    const top = Math.max(0, obscured.top);
-    const room = height - top - Math.max(0, obscured.bottom);
-    if (!page || width <= 0 || room <= 0) {
+    if (!page || width <= 0 || height <= 0) {
         return null;
     }
-    const scale = Math.min(width / page.width, room / page.height);
+    const scale = Math.min(width / page.width, height / page.height);
     return {
         scale,
         scrollX: page.left * scale - (width - page.width * scale) / 2,
-        scrollY: page.top * scale - top - (room - page.height * scale) / 2,
+        scrollY: page.top * scale - (height - page.height * scale) / 2,
     };
 };
 
@@ -56,9 +44,8 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
     const inkRef = useRef<InkController | null>(null);
     const [registry] = useState(() => new CanvasRegistry());
     const [size, setSize] = useState({ width: 0, height: 0 });
-    const [obscured, setObscured] = useState<ObscuredEdges>(NO_OBSCURED);
     const layout = useMemo(() => computeDocumentLayout(pageSizes), [pageSizes]);
-    const view = containView(layout, size.width, size.height, obscured);
+    const view = containView(layout, size.width, size.height);
     const viewRef = useRef<ViewState>({ scale: 1, scrollX: 0, scrollY: 0 });
     const layoutRef = useRef(layout);
     useLayoutEffect(() => {
@@ -140,7 +127,7 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
                     />
                 </div>
             ) : null}
-            <Toolbar store={store} onObscuredChange={setObscured} />
+            <Toolbar store={store} dock="bottom" />
         </div>
     );
 };
