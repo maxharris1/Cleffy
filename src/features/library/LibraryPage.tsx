@@ -234,6 +234,8 @@ export const LibraryPage = () => {
     const [leaveTarget, setLeaveTarget] = useState<DocumentRow | null>(null);
     const [shareTarget, setShareTarget] = useState<DocumentRow | null>(null);
     const [assignTarget, setAssignTarget] = useState<{ doc: DocumentRow; preselect?: string } | null>(null);
+    /** A score picked in assign mode before the roster could say who `assignParam` is. */
+    const [pendingPick, setPendingPick] = useState<{ assignParam: string; doc: DocumentRow } | null>(null);
     const [tagTarget, setTagTarget] = useState<DocumentRow | null>(null);
     const [manageTagsOpen, setManageTagsOpen] = useState(false);
     const [busyAction, setBusyAction] = useState(false);
@@ -600,6 +602,23 @@ export const LibraryPage = () => {
     const assignStudent =
         rosterStudents?.find((student) => student.id === assignParam && student.archived_at === null) ?? null;
     const assignStudentId = assignStudent?.id;
+    const assignLookup: 'resolving' | 'found' | 'missing' | 'failed' | null =
+        assignParam === null
+            ? null
+            : rosterStudents
+              ? assignStudent
+                  ? 'found'
+                  : 'missing'
+              : currentBook?.status === 'failed'
+                ? 'failed'
+                : 'resolving';
+
+    if (pendingPick !== null && (assignLookup !== 'resolving' || pendingPick.assignParam !== assignParam)) {
+        setPendingPick(null);
+        if (pendingPick.assignParam === assignParam && assignStudentId) {
+            setAssignTarget({ doc: pendingPick.doc, preselect: assignStudentId });
+        }
+    }
 
     const showCopiesOf = useCallback(
         (rosterId: string, replace: boolean) =>
@@ -1025,13 +1044,22 @@ export const LibraryPage = () => {
             rename: setRenameTarget,
             share: setShareTarget,
             assign: canManageStudents ? (doc) => setAssignTarget({ doc }) : undefined,
-            pick: assignStudentId ? (doc) => setAssignTarget({ doc, preselect: assignStudentId }) : undefined,
+            pick: assignStudentId
+                ? (doc) => setAssignTarget({ doc, preselect: assignStudentId })
+                : assignParam !== null && (assignLookup === 'resolving' || assignLookup === 'failed')
+                  ? (doc) => {
+                        if (assignLookup === 'failed') {
+                            setCopyBookGeneration((generation) => generation + 1);
+                        }
+                        setPendingPick({ assignParam, doc });
+                    }
+                  : undefined,
             remove: setDeleteTarget,
             leave: setLeaveTarget,
             editTags: setTagTarget,
             filterTag: (tagId) => setActiveTagId((id) => (id === tagId ? null : tagId)),
         }),
-        [toggleFavorite, canManageStudents, assignStudentId],
+        [toggleFavorite, canManageStudents, assignStudentId, assignParam, assignLookup],
     );
 
     const patchAssignment = (documentId: string, tagId: string, assigned: boolean) => {
@@ -1314,6 +1342,13 @@ export const LibraryPage = () => {
                             ) : null
                         ) : assignStudent ? (
                             <AssignSubtitle student={assignStudent} />
+                        ) : assignParam !== null && (assignLookup === 'resolving' || assignLookup === 'failed') ? (
+                            <AssignWaitSubtitle
+                                studentId={assignParam}
+                                failed={assignLookup === 'failed'}
+                                pickedTitle={pendingPick?.doc.title ?? null}
+                                onRetry={forgetCopyBook}
+                            />
                         ) : (
                             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                                 <p>Upload, organize, and share the scores you teach from.</p>
@@ -1757,6 +1792,43 @@ const AssignSubtitle = ({ student }: { student: Pick<ManagedStudentRow, 'id' | '
             className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
         >
             Back to {firstNameOf(student.display_name)}’s page
+        </Link>
+    </p>
+);
+
+const AssignWaitSubtitle = ({
+    studentId,
+    failed,
+    pickedTitle,
+    onRetry,
+}: {
+    studentId: string;
+    failed: boolean;
+    pickedTitle: string | null;
+    onRetry: () => void;
+}) => (
+    <p role="status" aria-label={failed ? 'Couldn’t load your students' : 'Loading your students'}>
+        {failed ? (
+            <>
+                Couldn’t load your students.{' '}
+                <button
+                    type="button"
+                    onClick={onRetry}
+                    className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
+                >
+                    Retry
+                </button>
+            </>
+        ) : pickedTitle ? (
+            `Loading your students… “${pickedTitle}” opens to assign once they’re in.`
+        ) : (
+            'Loading your students… Pick a score to assign.'
+        )}{' '}
+        <Link
+            to={`/students/${studentId}`}
+            className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
+        >
+            Back to student’s page
         </Link>
     </p>
 );
