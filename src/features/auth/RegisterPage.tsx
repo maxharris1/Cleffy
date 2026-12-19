@@ -118,7 +118,7 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                     onSubmit={async ({ email: nextEmail, password, captchaToken }) => {
                         const result = await signUpWithPassword(nextEmail, password, captchaToken, attest16Gate());
                         if (result.needsEmailConfirmation) {
-                            rememberGoogleAuthNext(next);
+                            rememberGoogleAuthNext(next, nextEmail);
                             setEmail(nextEmail);
                             setNeedsConfirm(true);
                             return;
@@ -158,7 +158,7 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                         }
                         // The mail also carries a link to the bare /auth/callback, which
                         // reads the same tab-scoped path a Google round trip stores.
-                        rememberGoogleAuthNext(next);
+                        rememberGoogleAuthNext(next, nextEmail);
                         setEmail(nextEmail);
                     }}
                 />

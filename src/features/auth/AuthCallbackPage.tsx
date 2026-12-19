@@ -96,7 +96,7 @@ export const AuthCallbackPage = () => {
         if (isFreshGoogleTeacher(session, Date.now()) && markGoogleSignupCounted(session.user.id)) {
             track('signup_completed', '/library');
         }
-        navigate(takeGoogleAuthNext(), { replace: true });
+        navigate(takeGoogleAuthNext(session.user.email), { replace: true });
     }, [urlError, timedOut, pendingAuth, lastEvent, session, loading, navigate]);
 
     if (urlError) {

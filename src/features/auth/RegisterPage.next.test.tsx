@@ -374,4 +374,41 @@ describe('RegisterPage email link return', () => {
         await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/library'));
         expect(acceptGift).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ['unbound', null],
+        ['bound to the earlier address', BOUND_EMAIL],
+    ])('keeps an earlier plain sign-up link away from a later %s gift sign-up', async (_label, bound) => {
+        previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: bound });
+        renderApp('/register');
+        await requestCodeAs(BOUND_EMAIL);
+        cleanup();
+        await startFromGift();
+        await requestCodeAs('qa-second@cleffy.test');
+
+        await followEmailLink('magiclink', BOUND_EMAIL);
+        await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/library'));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(acceptGift).not.toHaveBeenCalled();
+        expect(pendingGiftToken()).toBe(TOKEN);
+    });
+
+    it('still resumes the gift from its own link after an unrelated link was followed first', async () => {
+        previewGift.mockResolvedValue({ kind: 'valid', tier: 'teacher', days: 180, email: null });
+        renderApp('/register');
+        await requestCodeAs(BOUND_EMAIL);
+        cleanup();
+        await startFromGift();
+        await requestCodeAs('qa-second@cleffy.test');
+        await followEmailLink('magiclink', BOUND_EMAIL);
+        await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/library'));
+
+        await act(async () => {
+            store.set({ session: null, loading: false, lastEvent: 'SIGNED_OUT' });
+        });
+        await followEmailLink('magiclink', 'qa-second@cleffy.test');
+        await waitFor(() => expect(acceptGift).toHaveBeenCalledExactlyOnceWith(TOKEN));
+        expect(pendingGiftToken()).toBeNull();
+        expectNoInviteLeak();
+    });
 });
