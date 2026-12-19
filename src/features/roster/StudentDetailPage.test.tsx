@@ -188,7 +188,7 @@ describe('StudentDetailPage', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Leo Martin' })).toBeInTheDocument();
         expect(screen.getByText(/@leo_plays · 2 scores · next due/)).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Students' })).toHaveAttribute('href', '/students');
-        expect(screen.getByRole('link', { name: 'Assign a score' })).toHaveAttribute('href', '/library');
+        expect(screen.getByRole('link', { name: 'Assign a score' })).toHaveAttribute('href', '/library?assign=s1');
         expect(screen.queryByText('Write a note')).not.toBeInTheDocument();
     });
 
@@ -265,7 +265,9 @@ describe('StudentDetailPage', () => {
         listAssignmentsForStudent.mockResolvedValue([]);
         renderAt('/students/s1');
 
-        expect(await screen.findByText(/Nothing assigned yet/)).toBeInTheDocument();
+        expect(
+            await screen.findByText('Nothing assigned yet. Use Assign a score to pick one from your library.'),
+        ).toBeInTheDocument();
         expect(screen.queryByText(/Your original stays clean/)).not.toBeInTheDocument();
     });
 

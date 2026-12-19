@@ -2763,4 +2763,130 @@ describe('LibraryPage student copies', () => {
         expect(await screen.findByText('No students yet')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: /students/i })).toHaveAttribute('href', '/students');
     });
+
+    describe('assign mode', () => {
+        const preludeTitle = 'Prelude and Fugue (Bach, Johann Sebastian)';
+        const chloeTitle = 'An Chloe (Mozart, Wolfgang Amadeus)';
+        const location = () => screen.getByTestId('location').textContent;
+
+        beforeEach(() => {
+            countLiveMarks.mockResolvedValue(0);
+            listAssignmentsForStudents.mockResolvedValue(new Map());
+            assignCopies.mockResolvedValue(['c-new']);
+            mockBootstrap({
+                documents: [
+                    doc('d1', preludeTitle),
+                    doc('d2', chloeTitle),
+                    { ...doc('d3', 'Waltz (Chopin, Frédéric)'), owner_id: 'other' },
+                ],
+            });
+        });
+
+        const assignDialog = () => screen.findByRole('dialog', { name: 'Assign to students' });
+
+        const expectTicked = async (dialog: HTMLElement, name: RegExp, ticked: boolean) => {
+            const box = await within(dialog).findByRole('checkbox', { name });
+            await waitFor(() => (ticked ? expect(box).toBeChecked() : expect(box).not.toBeChecked()));
+        };
+
+        it.each(['grid', 'list'])(
+            'shows the student and opens a %s score in the dialog with them ticked, then assigns it',
+            async (view) => {
+                window.localStorage.setItem('cleffy:library-view', view);
+                const user = userEvent.setup();
+                renderLibrary('/library?assign=s-chloe');
+
+                const subtitle = await screen.findByText(/Pick a score to assign to Chloe Park\./);
+                expect(within(subtitle).getByRole('link', { name: 'Back to Chloe’s page' })).toHaveAttribute(
+                    'href',
+                    '/students/s-chloe',
+                );
+
+                await user.click(await screen.findByRole('link', { name: chloeTitle }));
+                const dialog = await assignDialog();
+                expect(location()).toBe('/library?assign=s-chloe');
+                await expectTicked(dialog, /Chloe Park/, true);
+                await expectTicked(dialog, /Leo Martin/, false);
+
+                await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+                await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+                expect(assignCopies).toHaveBeenCalledWith('d2', ['s-chloe-user'], expect.any(Object));
+                expect(screen.getByText(/Pick a score to assign to Chloe Park\./)).toBeInTheDocument();
+                expect(location()).toBe('/library?assign=s-chloe');
+            },
+        );
+
+        it('still picks for the student when the copy index fails to load', async () => {
+            fetchCopyIndex.mockRejectedValue(new Error('Could not load score copies: offline'));
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            const dialog = await assignDialog();
+            expect(location()).toBe('/library?assign=s-chloe');
+            await expectTicked(dialog, /Chloe Park/, true);
+        });
+
+        it('picks for the student while the copy index is still loading', async () => {
+            fetchCopyIndex.mockReturnValue(new Promise(() => {}));
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            const dialog = await assignDialog();
+            expect(location()).toBe('/library?assign=s-chloe');
+            await expectTicked(dialog, /Chloe Park/, true);
+        });
+
+        it('opens a score shared with the teacher as usual', async () => {
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+
+            await user.click(screen.getByRole('link', { name: 'Waltz (Chopin, Frédéric)' }));
+            expect(location()).toBe('/doc/d3');
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        });
+
+        it('keeps the score menu’s Assign to student… with nobody ticked', async () => {
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+
+            await openScoreMenu(user, 1);
+            await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+            const dialog = await assignDialog();
+            await expectTicked(dialog, /Chloe Park/, false);
+            await expectTicked(dialog, /Leo Martin/, false);
+        });
+
+        it.each([
+            ['without the param', '/library'],
+            ['for an unknown student', '/library?assign=s-nobody'],
+        ])('opens scores and ticks nobody from the menu %s', async (_label, entry) => {
+            const user = userEvent.setup();
+            renderLibrary(entry);
+            const link = await screen.findByRole('link', { name: chloeTitle });
+
+            await openScoreMenu(user, 1);
+            await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+            const dialog = await assignDialog();
+            await expectTicked(dialog, /Chloe Park/, false);
+            await expectTicked(dialog, /Leo Martin/, false);
+            await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            expect(screen.queryByText(/Pick a score to assign/)).not.toBeInTheDocument();
+
+            await user.click(link);
+            expect(location()).toBe('/doc/d2');
+        });
+
+        it('lets copies win over assign', async () => {
+            renderLibrary('/library?copies=s-leo&assign=s-chloe');
+            expect(await screen.findByText(/Leo Martin’s copies\./)).toBeInTheDocument();
+            expect(screen.queryByText(/Pick a score to assign/)).not.toBeInTheDocument();
+        });
+    });
 });
