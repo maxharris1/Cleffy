@@ -98,6 +98,17 @@ describe('AuthCallbackPage', () => {
         expect(track).not.toHaveBeenCalled();
     });
 
+    it('opens the library for an email link when nothing stored a path', async () => {
+        window.history.replaceState(null, '', '/auth/callback#access_token=abc&refresh_token=def&type=magiclink');
+        sessionState.current = {
+            session: teacher(new Date().toISOString(), 'email'),
+            loading: false,
+            lastEvent: 'SIGNED_IN',
+        };
+        renderCallback();
+        expect(await screen.findByText('library')).toBeInTheDocument();
+    });
+
     it('ignores a stale session until the token exchange signs in', () => {
         window.history.replaceState(null, '', '/auth/callback#access_token=abc&refresh_token=def');
         sessionState.current = {
@@ -124,7 +135,8 @@ describe('AuthCallbackPage', () => {
         await waitFor(() => expect(sessionStorage.getItem(GOOGLE_AUTH_NEXT_KEY)).toBeNull());
     });
 
-    it('keeps an expired email link on the link copy, not the Google cancel copy', () => {
+    it('keeps an expired email link on the link copy, not the Google cancel copy, and drops the stored next path', async () => {
+        rememberGoogleAuthNext('/gift');
         window.history.replaceState(
             null,
             '',
@@ -133,6 +145,7 @@ describe('AuthCallbackPage', () => {
         renderCallback();
         expect(screen.getByText('This link has expired. Request a new one.')).toBeInTheDocument();
         expect(screen.queryByText(GOOGLE_SIGN_IN_CANCELLED)).not.toBeInTheDocument();
+        await waitFor(() => expect(sessionStorage.getItem(GOOGLE_AUTH_NEXT_KEY)).toBeNull());
     });
 
     it('explains a provider that is not enabled when the refusal comes back as a redirect', () => {

@@ -71,8 +71,7 @@ export const AuthCallbackPage = () => {
 
     useEffect(() => {
         if (urlError || timedOut) {
-            // A cancelled or unfinished Google round trip must not steer the
-            // next email link at the path that round trip stored.
+            // Drop the stored path on any failed callback so it cannot redirect the next sign-in.
             clearGoogleAuthNext();
             return;
         }
@@ -97,7 +96,7 @@ export const AuthCallbackPage = () => {
         if (isFreshGoogleTeacher(session, Date.now()) && markGoogleSignupCounted(session.user.id)) {
             track('signup_completed', '/library');
         }
-        navigate(takeGoogleAuthNext(), { replace: true });
+        navigate(takeGoogleAuthNext(session.user.email), { replace: true });
     }, [urlError, timedOut, pendingAuth, lastEvent, session, loading, navigate]);
 
     if (urlError) {

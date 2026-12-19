@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { type AuthNextPath, loginPathWithNext, parseAuthNext } from '@/features/auth/authRedirect';
+import { clearGoogleAuthNext, rememberGoogleAuthNext } from '@/features/auth/googleSignIn';
 import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { mapAuthError, mapEmailCodeError } from '@/features/auth/authErrors';
@@ -70,7 +71,10 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
             >
                 <EmailCodeStep
                     email={email}
-                    onVerified={() => navigate(next, { replace: true })}
+                    onVerified={() => {
+                        clearGoogleAuthNext();
+                        navigate(next, { replace: true });
+                    }}
                     onChangeEmail={() => setEmail('')}
                 />
             </SplitBrandShell>
@@ -114,6 +118,7 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                     onSubmit={async ({ email: nextEmail, password, captchaToken }) => {
                         const result = await signUpWithPassword(nextEmail, password, captchaToken, attest16Gate());
                         if (result.needsEmailConfirmation) {
+                            rememberGoogleAuthNext(next, nextEmail);
                             setEmail(nextEmail);
                             setNeedsConfirm(true);
                             return;
@@ -151,6 +156,9 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                             navigate(next, { replace: true });
                             return;
                         }
+                        // The mail also carries a link to the bare /auth/callback, which
+                        // reads the same tab-scoped path a Google round trip stores.
+                        rememberGoogleAuthNext(next, nextEmail);
                         setEmail(nextEmail);
                     }}
                 />

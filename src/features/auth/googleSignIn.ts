@@ -52,10 +52,24 @@ export class GoogleSignInError extends Error {
     }
 }
 
-export const rememberGoogleAuthNext = (next: AuthNextPath): void => {
+/**
+ * The address an emailed link was requested for. Only a callback that signs in
+ * that address may take the stored next; an older link in the same tab must not.
+ */
+export const AUTH_NEXT_EMAIL_KEY = 'cleffy:auth-next-email';
+
+const normalizeEmail = (email: string | null | undefined): string => (email ?? '').trim().toLowerCase();
+
+/** Store where the next callback lands. Pass `forEmail` for an emailed link; a Google round trip passes none. */
+export const rememberGoogleAuthNext = (next: AuthNextPath, forEmail?: string): void => {
     takenNext = null;
     try {
         sessionStorage.setItem(GOOGLE_AUTH_NEXT_KEY, next);
+        if (forEmail) {
+            sessionStorage.setItem(AUTH_NEXT_EMAIL_KEY, normalizeEmail(forEmail));
+        } else {
+            sessionStorage.removeItem(AUTH_NEXT_EMAIL_KEY);
+        }
     } catch {
         // Private mode: the callback falls back to the library, which is also
         // where a password sign-in goes when next is missing.
@@ -66,24 +80,36 @@ export const clearGoogleAuthNext = (): void => {
     takenNext = null;
     try {
         sessionStorage.removeItem(GOOGLE_AUTH_NEXT_KEY);
+        sessionStorage.removeItem(AUTH_NEXT_EMAIL_KEY);
     } catch {
         // Nothing stored, or storage is blocked. Either way there is no next to leak.
     }
 };
 
-/** Read and drop the stored next. Repeated calls in one page load return the same path. */
-export const takeGoogleAuthNext = (): AuthNextPath => {
+/**
+ * Read and drop the stored next. Repeated calls in one page load return the same path.
+ *
+ * A next stored for an emailed link belongs to that address. Another account
+ * lands on the library and leaves it in place for the link it was stored for.
+ */
+export const takeGoogleAuthNext = (sessionEmail?: string | null): AuthNextPath => {
     if (takenNext) {
         return takenNext;
     }
     let raw: string | null = null;
+    let forEmail: string | null = null;
     try {
         raw = sessionStorage.getItem(GOOGLE_AUTH_NEXT_KEY);
+        forEmail = sessionStorage.getItem(AUTH_NEXT_EMAIL_KEY);
     } catch {
         // Storage blocked. The callback falls back to the library.
     }
+    if (forEmail && forEmail !== normalizeEmail(sessionEmail)) {
+        return parseAuthNext(null);
+    }
     try {
         sessionStorage.removeItem(GOOGLE_AUTH_NEXT_KEY);
+        sessionStorage.removeItem(AUTH_NEXT_EMAIL_KEY);
     } catch {
         // The path was read. Dropping the key is best-effort.
     }
@@ -96,6 +122,7 @@ export const __resetGoogleAuthNextForTests = (): void => {
     takenNext = null;
     try {
         sessionStorage.removeItem(GOOGLE_AUTH_NEXT_KEY);
+        sessionStorage.removeItem(AUTH_NEXT_EMAIL_KEY);
     } catch {
         // jsdom always has storage; a blocked one has nothing to remove.
     }
