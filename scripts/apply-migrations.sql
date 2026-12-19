@@ -35414,3 +35414,20 @@ grant execute on function public.student_can_upload_added_score (text) to authen
 drop policy if exists scores_student_added_insert on storage.objects;
 create policy scores_student_added_insert on storage.objects for insert to authenticated
 with check (bucket_id = 'scores' and public.student_can_upload_added_score (name));
+
+-- ===== supabase/migrations/20261231120000_student_added_scores.sql =====
+create or replace function public.student_added_scores () returns table (copy_id uuid, added_at timestamptz)
+language sql stable security definer
+set search_path = public as $$
+    select c.id, o.created_at
+    from public.assignments a
+    join public.documents c on c.id = a.document_id and c.copy_kind = 'student'
+    join public.documents o on o.id = c.copy_of
+    where a.student_user_id = auth.uid ()
+      and o.added_by_student = auth.uid ()
+      and o.copy_kind is null
+      and o.archived_at is null;
+$$;
+
+revoke all on function public.student_added_scores () from public, anon, authenticated;
+grant execute on function public.student_added_scores () to authenticated, service_role;
