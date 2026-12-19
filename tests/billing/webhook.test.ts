@@ -3243,13 +3243,14 @@ describe('14-day Teacher trial', () => {
         });
 
         it('queues trial_started and one reminder (no purchase_confirmation) for a trialing checkout', async () => {
-            const sub = trialSub();
+            const sub = trialSub({ metadata: { user_id: 'teacher-1', first_charge_on: '2026-10-06' } });
             store.remote.set(sub.id, sub);
 
             const result = await handleStripeEvent(trialCheckoutEvent(), store, PRICE_TIERS);
             expect(result.status).toBe(200);
             expect(store.purchases).toHaveLength(1);
             expect(store.purchases[0]?.trialEnd).toBe(TRIAL_END_ISO);
+            expect(store.purchases[0]?.firstChargeOn).toBe('2026-10-06');
 
             const entries = [...store.outbox.values()];
             expect(entries).toHaveLength(2);
@@ -3262,6 +3263,7 @@ describe('14-day Teacher trial', () => {
                     sessionId: 'cs_trial_mail_1',
                     subscriptionId: sub.id,
                     trialEnd: TRIAL_END_ISO,
+                    firstChargeOn: '2026-10-06',
                 },
             });
             expect('sendAt' in store.outbox.get('trial_started:cs_trial_mail_1')!).toBe(false);
@@ -3277,6 +3279,7 @@ describe('14-day Teacher trial', () => {
                     currency: 'usd',
                     recurringAmountMinor: null,
                     trialEnd: TRIAL_END_ISO,
+                    firstChargeOn: '2026-10-06',
                 },
                 sendAt: trialReminderSendAt(TRIAL_END_ISO),
             });

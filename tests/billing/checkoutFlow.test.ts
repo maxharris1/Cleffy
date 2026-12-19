@@ -1699,7 +1699,7 @@ describe('14-day Teacher trial', () => {
 
             expect(response.status).toBe(200);
             expect(h.params[0]?.subscription_data).toEqual({
-                metadata: { user_id: USER, consent_id: 'consent-1' },
+                metadata: { user_id: USER, consent_id: 'consent-1', first_charge_on: endsOn },
                 trial_period_days: 14,
             });
             expect(h.params[0]?.payment_method_collection).toBe('always');

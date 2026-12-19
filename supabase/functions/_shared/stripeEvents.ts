@@ -307,7 +307,6 @@ export interface PurchaseNotice {
     renewsAt: string | null;
     purchasedAt: string;
     trialEnd: string | null;
-    /** ISO date of the first charge on a grant-end subscription (no trial), else null. */
     firstChargeOn: string | null;
 }
 
@@ -726,7 +725,8 @@ export const purchaseNoticeFrom = (
     const country = session.customer_details?.address?.country?.trim().toUpperCase() ?? '';
     const periodEnd = periodEndSecondsOf(sub);
     const grant = isGrantFirstCharge(sub);
-    const firstChargeOn = grant ? (sub.metadata?.first_charge_on ?? '') : '';
+    const trialEnd = grant ? null : (trialPeriodOf(sub)?.endIso ?? null);
+    const firstChargeOn = grant || trialEnd ? (sub.metadata?.first_charge_on ?? '') : '';
     return {
         userId,
         sessionId: session.id,
@@ -744,7 +744,7 @@ export const purchaseNoticeFrom = (
             eventStampOf(event) ??
             (typeof session.created === 'number' ? new Date(session.created * 1000).toISOString() : null) ??
             new Date().toISOString(),
-        trialEnd: grant ? null : (trialPeriodOf(sub)?.endIso ?? null),
+        trialEnd,
         firstChargeOn: /^\d{4}-\d{2}-\d{2}$/.test(firstChargeOn) ? firstChargeOn : null,
     };
 };
