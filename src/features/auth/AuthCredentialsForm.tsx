@@ -212,7 +212,6 @@ export const AuthCredentialsForm = ({
                         autoComplete="email"
                         value={emailValue}
                         onChange={(e) => setEmailValue(e.target.value)}
-                        placeholder="you@school.edu"
                     />
                 ) : null}
                 {password || confirm ? (
