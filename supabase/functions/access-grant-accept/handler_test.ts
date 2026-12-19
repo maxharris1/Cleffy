@@ -685,11 +685,16 @@ Deno.test('signup failures never consume the grant or delete an existing account
     }
 });
 
-Deno.test('anonymous signup rolls back only the new user on a concurrent 410 used or unavailable RPC', async () => {
+Deno.test('signup rolls back the new user only on definite refusals', async () => {
     const caller = { kind: 'user', userId: 'anon-1', isAnonymous: true, userType: null } as const;
-    for (const [reason, status] of [
-        ['used', 410],
-        ['unavailable', 503],
+    for (const [reason, status, expectedDeleted] of [
+        ['used', 410, ['new-user']],
+        ['expired', 410, ['new-user']],
+        ['revoked', 410, ['new-user']],
+        ['wrong_account', 409, ['new-user']],
+        ['invalid', 404, ['new-user']],
+        ['unavailable', 503, []],
+        ['unauthorized', 401, []],
     ] as const) {
         const { deps, post, created, deleted } = signedOut({ ...grant }, caller);
         deps.acceptGrant = (hash, userId) => {
@@ -698,6 +703,6 @@ Deno.test('anonymous signup rolls back only the new user on a concurrent 410 use
             return Promise.resolve({ ok: false, reason });
         };
         await assertError(await post(signup), status, reason);
-        assertEquals(deleted, ['new-user']);
+        assertEquals([reason, deleted], [reason, [...expectedDeleted]]);
     }
 });
