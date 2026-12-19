@@ -23,7 +23,8 @@ teacher attestation retained for teacher-provisioned students, see §9 and §23)
 retention
 (archived students 12 months, guests 90 days, support mail 24 months, district
 data 30 days after contract end, with a 14-day export notice to the owner, and
-never for a contract with no end date); a full refund within 14 days of first purchase
+never for a contract with no end date); a full refund within 14 days of first charge
+(updated December 2026: a trial's $0 invoice does not start the window)
 for everyone, no withdrawal waiver; schools buy by order form and invoice.
 
 **Still drafts.** Every document's version ends `-draft`, each page shows a
