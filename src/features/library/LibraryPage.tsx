@@ -192,9 +192,11 @@ export const LibraryPage = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const copiesParam = canManageStudents ? searchParams.get('copies') : null;
     const copiesMode = copiesParam !== null;
+    const assignParam = canManageStudents && !copiesMode ? searchParams.get('assign') : null;
     const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
     const [copyRows, setCopyRows] = useState<CopyRows | null>(null);
     const [copyBookGeneration, setCopyBookGeneration] = useState(0);
+    const [roster, setRoster] = useState<ManagedStudentRow[] | null>(null);
     const [favorites, setFavorites] = useState<Set<string>>(() => initialHot?.favoriteIds ?? new Set());
     const [tags, setTags] = useState<LibraryTagRow[]>(() => initialHot?.tags ?? []);
     const [assignments, setAssignments] = useState<Map<string, string[]>>(() => initialHot?.documentTags ?? new Map());
@@ -231,7 +233,7 @@ export const LibraryPage = () => {
     const [deleteTarget, setDeleteTarget] = useState<DocumentRow | null>(null);
     const [leaveTarget, setLeaveTarget] = useState<DocumentRow | null>(null);
     const [shareTarget, setShareTarget] = useState<DocumentRow | null>(null);
-    const [assignTarget, setAssignTarget] = useState<DocumentRow | null>(null);
+    const [assignTarget, setAssignTarget] = useState<{ doc: DocumentRow; preselect?: string } | null>(null);
     const [tagTarget, setTagTarget] = useState<DocumentRow | null>(null);
     const [manageTagsOpen, setManageTagsOpen] = useState(false);
     const [busyAction, setBusyAction] = useState(false);
@@ -537,7 +539,8 @@ export const LibraryPage = () => {
     const currentBook = copyBook?.generation === copyBookGeneration ? copyBook : null;
     const currentOrLastReadyBook = currentBook ?? (copyBook?.status === 'ready' ? copyBook : null);
 
-    const needsCopyBook = canManageStudents && (copiesMode || (!offline && view === 'grid' && !groupComposer));
+    const needsCopyBook =
+        canManageStudents && (copiesMode || assignParam !== null || (!offline && view === 'grid' && !groupComposer));
     useEffect(() => {
         if (!needsCopyBook || currentBook !== null) {
             return;
@@ -545,25 +548,33 @@ export const LibraryPage = () => {
         let cancelled = false;
         const generation = copyBookGeneration;
         const students = listRoster();
-        Promise.all([students, fetchCopyIndex(students)])
-            .then(([roster, index]) => {
+        students.then(
+            (list) => {
                 if (!cancelled) {
-                    setCopyBook({ generation, status: 'ready', students: roster, index });
+                    setRoster(list);
                 }
-            })
-            .catch((err: unknown) => {
-                if (!cancelled) {
-                    setCopyBook((prev) =>
-                        prev?.status === 'ready'
-                            ? prev
-                            : {
-                                  generation,
-                                  status: 'failed',
-                                  message: err instanceof Error ? err.message : 'Could not load student copies.',
-                              },
-                    );
-                }
-            });
+            },
+            () => {},
+        );
+        void Promise.allSettled([students, fetchCopyIndex(students)]).then(([roster, index]) => {
+            if (cancelled) {
+                return;
+            }
+            if (roster.status === 'fulfilled' && index.status === 'fulfilled') {
+                setCopyBook({ generation, status: 'ready', students: roster.value, index: index.value });
+                return;
+            }
+            const err: unknown = roster.status === 'rejected' ? roster.reason : (index as PromiseRejectedResult).reason;
+            setCopyBook((prev) =>
+                prev?.status === 'ready'
+                    ? prev
+                    : {
+                          generation,
+                          status: 'failed',
+                          message: err instanceof Error ? err.message : 'Could not load student copies.',
+                      },
+            );
+        });
         return () => {
             cancelled = true;
         };
@@ -585,6 +596,10 @@ export const LibraryPage = () => {
         readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
     const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
     const copiesStudentId = copiesStudent?.id ?? null;
+    const rosterStudents = readyBook?.students ?? roster;
+    const assignStudent =
+        rosterStudents?.find((student) => student.id === assignParam && student.archived_at === null) ?? null;
+    const assignStudentId = assignStudent?.id;
 
     const showCopiesOf = useCallback(
         (rosterId: string, replace: boolean) =>
@@ -1009,13 +1024,14 @@ export const LibraryPage = () => {
             toggleFavorite,
             rename: setRenameTarget,
             share: setShareTarget,
-            assign: canManageStudents ? setAssignTarget : undefined,
+            assign: canManageStudents ? (doc) => setAssignTarget({ doc }) : undefined,
+            pick: assignStudentId ? (doc) => setAssignTarget({ doc, preselect: assignStudentId }) : undefined,
             remove: setDeleteTarget,
             leave: setLeaveTarget,
             editTags: setTagTarget,
             filterTag: (tagId) => setActiveTagId((id) => (id === tagId ? null : tagId)),
         }),
-        [toggleFavorite, canManageStudents],
+        [toggleFavorite, canManageStudents, assignStudentId],
     );
 
     const patchAssignment = (documentId: string, tagId: string, assigned: boolean) => {
@@ -1296,6 +1312,8 @@ export const LibraryPage = () => {
                             copiesStudent ? (
                                 <CopiesSubtitle student={copiesStudent} />
                             ) : null
+                        ) : assignStudent ? (
+                            <AssignSubtitle student={assignStudent} />
                         ) : (
                             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                                 <p>Upload, organize, and share the scores you teach from.</p>
@@ -1659,8 +1677,9 @@ export const LibraryPage = () => {
                     ) : null}
                     {assignTarget ? (
                         <AssignDialog
-                            documentId={assignTarget.id}
-                            documentTitle={assignTarget.title}
+                            documentId={assignTarget.doc.id}
+                            documentTitle={assignTarget.doc.title}
+                            preselectStudentId={assignTarget.preselect}
                             onClose={() => setAssignTarget(null)}
                             onAssigned={forgetCopyBook}
                         />
@@ -1726,6 +1745,18 @@ export const CopiesSubtitle = ({ student }: { student: Pick<ManagedStudentRow, '
             className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
         >
             Open {firstNameOf(student.display_name)}’s page
+        </Link>
+    </p>
+);
+
+const AssignSubtitle = ({ student }: { student: Pick<ManagedStudentRow, 'id' | 'display_name'> }) => (
+    <p>
+        Pick a score to assign to {student.display_name}.{' '}
+        <Link
+            to={`/students/${student.id}`}
+            className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
+        >
+            Back to {firstNameOf(student.display_name)}’s page
         </Link>
     </p>
 );
@@ -1843,6 +1874,14 @@ export const ScoreRow = memo(
                             <div className="flex min-w-0 items-center gap-2">
                                 <Link
                                     to={`/doc/${doc.id}`}
+                                    onClick={
+                                        actions.pick && isOwner
+                                            ? (event) => {
+                                                  event.preventDefault();
+                                                  actions.pick?.(doc);
+                                              }
+                                            : undefined
+                                    }
                                     className="min-w-0 text-[15px] font-semibold text-ink transition-colors line-clamp-2 group-hover:text-accent-hover sm:line-clamp-none sm:block sm:truncate after:absolute after:inset-0 after:content-['']"
                                 >
                                     {stripComposer ? displayTitleOf(doc.title) : doc.title}

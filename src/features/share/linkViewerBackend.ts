@@ -79,6 +79,7 @@ export const createLinkViewerBackend = (client: TypedSupabaseClient): LinkViewer
             channel.start();
             return {
                 setPage: (page) => channel.setPage(page),
+                attachPage: () => () => undefined,
                 stop: () => {
                     connections.delete(connection);
                     sync.stop();

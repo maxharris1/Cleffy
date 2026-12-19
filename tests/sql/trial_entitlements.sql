@@ -57,7 +57,9 @@ insert into auth.users (id, aud, role, email) values
     (pg_temp.u(6), 'authenticated', 'authenticated', 'te-academy-owner@trial-entitlements.test'),
     (pg_temp.u(7), 'authenticated', 'authenticated', 'te-academy-seat@trial-entitlements.test'),
     (pg_temp.u(8), 'authenticated', 'authenticated', 'te-ledger-live@trial-entitlements.test'),
-    (pg_temp.u(9), 'authenticated', 'authenticated', 'te-grant-charge@trial-entitlements.test');
+    (pg_temp.u(9), 'authenticated', 'authenticated', 'te-grant-charge@trial-entitlements.test'),
+    (pg_temp.u(10), 'authenticated', 'authenticated', 'te-terms-pre@trial-entitlements.test'),
+    (pg_temp.u(11), 'authenticated', 'authenticated', 'te-terms-direct@trial-entitlements.test');
 
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
     (pg_temp.u(5), 'authenticated', 'authenticated', 'te-student@trial-entitlements.test', '{"user_type":"student"}'::jsonb);
@@ -337,6 +339,63 @@ $q$);
 reset role;
 set local "request.jwt.claims" = '';
 
+set local client_min_messages = warning;
+alter table public.subscriptions
+    drop column if exists amount_minor,
+    drop column if exists currency,
+    drop column if exists renewal_interval,
+    drop column if exists tax_inclusive;
+
+insert into public.subscriptions (stripe_subscription_id, user_id, mode, tier, status)
+values ('sub_te_pre_terms', pg_temp.u(10), 'test', 'teacher', 'canceled');
+
+\ir ../../supabase/migrations/20270102120000_subscription_terms.sql
+reset client_min_messages;
+
+select pg_temp.chk('13a pre-migration subscriptions retain unknown terms', $q$
+    select count(*) = 5
+       and bool_and(amount_minor is null and currency is null and renewal_interval is null and tax_inclusive is null)
+    from public.subscriptions
+    where stripe_subscription_id in (
+        'sub_te_pre_terms', 'sub_te_trialing', 'sub_te_active', 'sub_te_academy', 'sub_te_grant_charge'
+    )
+$q$);
+
+select pg_temp.chk('13b terms have the expected types, no defaults and an all-or-none check', $q$
+    select count(*) = 4 and exists (
+        select 1 from pg_constraint
+        where conrelid = 'public.subscriptions'::regclass and conname = 'subscriptions_terms_all_or_none'
+    )
+    from information_schema.columns
+    where table_schema = 'public' and table_name = 'subscriptions' and column_default is null
+      and (column_name, data_type) in (('amount_minor', 'integer'), ('currency', 'text'),
+                                      ('renewal_interval', 'text'), ('tax_inclusive', 'boolean'))
+$q$);
+
+select pg_temp.as_service();
+select pg_temp.refused('13c unsupported currency jpy is refused', $q$
+    insert into public.subscriptions (stripe_subscription_id, user_id, mode, tier, status,
+                                      amount_minor, currency, renewal_interval, tax_inclusive)
+    values ('sub_te_terms_jpy', pg_temp.u(11), 'test', 'teacher', 'canceled', 1200, 'jpy', 'month', false)
+$q$, '23514');
+
+select pg_temp.refused('13d partial terms are refused', $q$
+    insert into public.subscriptions (stripe_subscription_id, user_id, mode, tier, status, amount_minor)
+    values ('sub_te_terms_partial', pg_temp.u(11), 'test', 'teacher', 'canceled', 1200)
+$q$, '23514');
+
+insert into public.subscriptions (stripe_subscription_id, user_id, mode, tier, status,
+                                  amount_minor, currency, renewal_interval, tax_inclusive)
+values ('sub_te_terms', pg_temp.u(11), 'test', 'teacher', 'canceled', 1200, 'usd', 'month', false);
+
+reset role;
+select pg_temp.as_user(11);
+select pg_temp.chk('13e the owner can read complete subscription terms', $q$
+    select amount_minor = 1200 and currency = 'usd' and renewal_interval = 'month' and tax_inclusive is false
+    from public.subscriptions where stripe_subscription_id = 'sub_te_terms'
+$q$);
+
+reset role;
 select name, ok, detail from t_results order by name;
 select count(*) filter (where not ok) as failures, count(*) as total from t_results;
 rollback;
