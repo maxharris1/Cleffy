@@ -114,10 +114,11 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
 
     useEffect(() => {
         const ink = inkRef.current;
-        if (!handle || !ink) {
-            return;
-        }
-        return handle.attachPage(store, ink);
+        const detach = handle && ink ? handle.attachPage(store, ink) : undefined;
+        // Read the mirror only once attached: a pull before then mirrors the
+        // page's rows without drawing them, and the store keeps its first read.
+        store.load().catch((err: unknown) => console.warn('Could not load the marks on this page', err));
+        return detach;
     }, [handle, store]);
 
     const pageLayout = layout.layouts[0];
@@ -156,10 +157,6 @@ export const LessonPageSurface = ({ page, authorId, handle }: LessonPageSurfaceP
         return pageStore;
     });
     const [paper, setPaper] = useState<{ kind: LessonPageRow['paper']; bytes: ArrayBuffer } | null>(null);
-
-    useEffect(() => {
-        store.load().catch((err: unknown) => console.warn('Could not load the marks on this page', err));
-    }, [store]);
 
     useEffect(() => {
         let live = true;

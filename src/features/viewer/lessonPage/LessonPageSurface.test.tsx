@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InkController } from '@/features/viewer/ink/InkController';
 import { LessonPageSurface } from '@/features/viewer/lessonPage/LessonPageSurface';
+import * as paperModule from '@/features/viewer/lessonPage/paperPdf';
 import {
     ViewerBackendProvider,
     type ViewerBackend,
@@ -13,7 +14,8 @@ import type { TypedSupabaseClient } from '@/lib/supabase';
 import { useViewerStore } from '@/state/store';
 import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
-import type { LessonPageRow } from '@/types/database';
+import { SyncEngine, type AnnotationsApi } from '@/sync/syncEngine';
+import type { AnnotationRow, LessonPageRow } from '@/types/database';
 
 // pdf.js does not run in jsdom: the paper is laid out, never drawn.
 vi.mock('@/features/viewer/pdf/pdfContext', () => ({
@@ -23,6 +25,10 @@ vi.mock('@/features/viewer/pdf/PdfProvider', () => ({
     PdfProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => <div data-testid="paper" /> }));
+vi.mock('@/features/viewer/lessonPage/paperPdf', async (importOriginal) => {
+    const actual = await importOriginal<typeof paperModule>();
+    return { ...actual, paperPdf: vi.fn(actual.paperPdf) };
+});
 
 const VIEWPORT = { width: 800, height: 600 };
 
@@ -70,9 +76,12 @@ const lessonPage = (docId: string): LessonPageRow => ({
     updated_at: new Date(0).toISOString(),
 });
 
-const setup = (handle: ViewerSyncHandle | null = null, db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`)) => {
+const setup = (
+    handle: ViewerSyncHandle | null = null,
+    db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`),
+    docId = crypto.randomUUID(),
+) => {
     const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
-    const docId = crypto.randomUUID();
     const page = lessonPage(docId);
     const view = render(
         <ViewerBackendProvider value={backend}>
@@ -126,6 +135,57 @@ describe('LessonPageSurface', { timeout: 20_000 }, () => {
 
         unmount();
         expect(detach).toHaveBeenCalledTimes(1);
+        db.close();
+    });
+
+    it('shows a stroke the engine synced for the page while its paper was loading', async () => {
+        const db = new ScribblerDb(`surface-test-${crypto.randomUUID()}`);
+        const docId = crypto.randomUUID();
+        const score = new AnnotationStore(db, docId);
+        await score.load();
+        const server: AnnotationRow[] = [];
+        const api = {
+            fetchSince: async () => ({ data: server, error: null }),
+        } as unknown as AnnotationsApi;
+        const engine = new SyncEngine({ db, store: score, api, docId, getUserId: () => 'teacher-1' });
+        const attachPage = vi.fn<ViewerSyncHandle['attachPage']>((store) => engine.attachPage(store));
+        const handle: ViewerSyncHandle = { setPage: vi.fn(), stop: vi.fn(), attachPage };
+        let paperReady!: (bytes: ArrayBuffer) => void;
+        vi.mocked(paperModule.paperPdf).mockReturnValueOnce(new Promise((resolve) => (paperReady = resolve)));
+        const loads: Promise<void>[] = [];
+        const load = AnnotationStore.prototype.load;
+        vi.spyOn(AnnotationStore.prototype, 'load').mockImplementation(function (this: AnnotationStore) {
+            const loading = load.call(this);
+            loads.push(loading);
+            return loading;
+        });
+
+        const { page, findByTestId } = setup(handle, db, docId);
+        await Promise.all(loads);
+        server.push({
+            id: crypto.randomUUID(),
+            document_id: docId,
+            lesson_page_id: page.id,
+            page: 0,
+            kind: 'stroke',
+            color: '#111111',
+            payload: { pts: [0.1, 0.1, 0.5, 0.2, 0.2, 0.5], w: 0.005 },
+            created_by: 'teacher-1',
+            created_at: new Date(0).toISOString(),
+            updated_at: new Date(0).toISOString(),
+            deleted_at: null,
+            seq: 1,
+        });
+        await engine.pullSince();
+        expect(await db.annotations.get(server[0]!.id)).toMatchObject({ lessonPageId: page.id });
+
+        act(() => paperReady(new ArrayBuffer(0)));
+        await findByTestId('paper', undefined, { timeout: 15_000 });
+
+        const [attached] = attachPage.mock.calls[0]!;
+        await waitFor(() => expect(attached.getPage(0).has(server[0]!.id)).toBe(true));
+        expect(score.get(server[0]!.id)).toBeUndefined();
+        engine.stop();
         db.close();
     });
 
