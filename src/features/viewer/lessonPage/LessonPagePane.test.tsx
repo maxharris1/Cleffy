@@ -1,12 +1,18 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createLessonPage, listLessonPages } from '@/features/notes/lessonPagesService';
+import {
+    createLessonPage,
+    deleteLessonPage,
+    listLessonPages,
+    updateLessonPage,
+} from '@/features/notes/lessonPagesService';
 import { listNoteRecipients } from '@/features/notes/notesService';
 import { LessonPagePane } from '@/features/viewer/lessonPage/LessonPagePane';
 import { drawStroke, mockPageViewport, teacherStroke } from '@/features/viewer/lessonPage/lessonPageTestUtils';
+import * as paper from '@/features/viewer/lessonPage/paperPdf';
 import {
     ViewerBackendProvider,
     type ViewerBackend,
@@ -84,6 +90,7 @@ const Harness = ({
     ...props
 }: {
     first: string;
+    readOnly?: boolean;
     peers: PresencePeer[];
     handle: ViewerSyncHandle | null;
     onClose: () => void;
@@ -96,6 +103,7 @@ const setup = ({
     page = lessonPage(),
     recipients = [{ studentUserId: 'ana', displayName: 'Ana' }],
     peers = [anaPeer],
+    readOnly = false,
     handle = null as ViewerSyncHandle | null,
 } = {}) => {
     vi.mocked(listLessonPages).mockResolvedValue([page]);
@@ -104,7 +112,7 @@ const setup = ({
     const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
     render(
         <ViewerBackendProvider value={backend}>
-            <Harness first={page.id} peers={peers} handle={handle} onClose={onClose} />
+            <Harness first={page.id} readOnly={readOnly} peers={peers} handle={handle} onClose={onClose} />
         </ViewerBackendProvider>,
     );
     return { page, onClose };
@@ -119,7 +127,74 @@ describe('LessonPagePane', () => {
         expect(screen.getByText('Visible to Ana')).toBeInTheDocument();
         expect(screen.getByText('Drawing here')).toBeInTheDocument();
         expect(screen.getByText('Ana is watching')).toBeInTheDocument();
-        expect(screen.queryByText('Page settings')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Page settings' })).toBeInTheDocument();
+    });
+
+    it('hides Page settings for a read-only owner', async () => {
+        setup({ readOnly: true });
+        await screen.findByText('Only you draw');
+        expect(screen.queryByText('Page settings')).toBeNull();
+    });
+
+    const drawOnBlankPage = async () => {
+        const handle: ViewerSyncHandle = { setPage: vi.fn(), stop: vi.fn(), attachPage: vi.fn(() => () => undefined) };
+        const { page, onClose } = setup({
+            page: lessonPage({ paper: 'blank', student_user_id: null }),
+            recipients: [],
+            handle,
+        });
+        await screen.findByTestId('paper', undefined, { timeout: 15_000 });
+        const store = vi.mocked(handle.attachPage).mock.calls[0]![0];
+        await store.load();
+        act(() => useViewerStore.getState().setTool('pen'));
+        drawStroke();
+        await waitFor(async () => expect(await db.ops.count()).toBe(1));
+        await userEvent.click(screen.getByRole('button', { name: 'Page settings' }));
+        await screen.findByRole('dialog', { name: 'Page settings' });
+        return { page, onClose, handle, store };
+    };
+
+    it('renders the saved row in the header and on staff paper with the same store and stroke', async () => {
+        const pdf = vi.spyOn(paper, 'paperPdf');
+        const { page, handle, store } = await drawOnBlankPage();
+        expect(pdf).toHaveBeenLastCalledWith('blank');
+        const strokes = structuredClone(store.liveAnnotations());
+        expect(strokes).toMatchObject([{ kind: 'stroke', lessonPageId: page.id }]);
+        vi.mocked(updateLessonPage).mockResolvedValue({ ...page, paper: 'staff', title: 'Scales' });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Staff paper' }));
+        expect(updateLessonPage).toHaveBeenCalledWith(page.id, { paper: 'staff' });
+        expect(await screen.findByText('Scales · Tue, Dec 15')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Staff paper', pressed: true })).toBeEnabled();
+        await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(await screen.findByText('Scales · Today, Tue Dec 15 · page 1 of 1')).toBeInTheDocument();
+        await screen.findByTestId('paper');
+        expect(pdf).toHaveBeenLastCalledWith('staff');
+        expect(handle.attachPage).toHaveBeenCalledTimes(2);
+        const attached = vi.mocked(handle.attachPage).mock.lastCall![0];
+        expect(attached).toBe(store);
+        expect(attached.liveAnnotations()).toEqual(strokes);
+    });
+
+    it('closes after confirmed deletion and removes only this page’s ink and queued changes', async () => {
+        const { page, store, onClose } = await drawOnBlankPage();
+        const other = new AnnotationStore(db, DOC, 'another-page');
+        await other.create({ ...store.liveAnnotations()[0]!, id: 'other' });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Delete page' }));
+        const confirm = await screen.findByRole('alertdialog', { name: 'Delete this page?' });
+        expect(deleteLessonPage).not.toHaveBeenCalled();
+        await userEvent.click(within(confirm).getByRole('button', { name: 'Delete page' }));
+
+        expect(deleteLessonPage).toHaveBeenCalledWith(page.id);
+        expect(onClose).toHaveBeenCalledOnce();
+        await waitFor(async () => {
+            expect(store.liveAnnotations()).toEqual([]);
+            expect(await db.annotations.toArray()).toMatchObject([{ lessonPageId: 'another-page' }]);
+            expect(await db.ops.toArray()).toMatchObject([{ annotationId: 'other' }]);
+        });
     });
 
     it('a solo copy shows no chips or watching line and leads with the page title', async () => {
@@ -372,7 +447,11 @@ describe('LessonPagePane', () => {
         expect(onOpenPage).not.toHaveBeenCalled();
     });
 
-    const setupStudent = async (page: LessonPageRow, initialPeers: PresencePeer[]) => {
+    const setupStudent = async (
+        page: LessonPageRow,
+        initialPeers: PresencePeer[],
+        role: 'viewer' | 'editor' = 'viewer',
+    ) => {
         const handle: ViewerSyncHandle = { setPage: vi.fn(), stop: vi.fn(), attachPage: vi.fn(() => () => undefined) };
         vi.mocked(listLessonPages).mockResolvedValue([page]);
         vi.mocked(listNoteRecipients).mockResolvedValue([{ studentUserId: 'ana', displayName: 'Ana' }]);
@@ -387,7 +466,7 @@ describe('LessonPagePane', () => {
                     handle={handle}
                     peers={peers}
                     authorId="ana"
-                    role="viewer"
+                    role={role}
                 />
             </ViewerBackendProvider>
         );
@@ -408,6 +487,16 @@ describe('LessonPagePane', () => {
         expect(screen.queryByLabelText('Page settings')).toBeNull();
         expect(screen.queryByText('Page settings')).toBeNull();
     };
+
+    it.each([
+        ['viewer', false],
+        ['viewer', true],
+        ['editor', false],
+        ['editor', true],
+    ] as const)('hides Page settings for a student with role %s and drawing set to %s', async (role, drawable) => {
+        await setupStudent(lessonPage({ student_can_draw: drawable }), [], role);
+        expectNoOwnerControls();
+    });
 
     it('reports the loaded page and unmounts its ink when a refresh revokes access', async () => {
         const page = lessonPage();
