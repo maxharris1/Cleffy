@@ -107,8 +107,12 @@ export const NotesPanel = ({
             onOpenPage(page.id);
         },
     });
-    if (readOnly && newPageOpen) {
+    const closeNewPage = () => {
+        pageForm.abandon();
         setNewPageOpen(false);
+    };
+    if (readOnly && newPageOpen) {
+        closeNewPage();
     }
 
     useEffect(() => {
@@ -583,7 +587,7 @@ export const NotesPanel = ({
                     scoreTitle={scoreTitle}
                     recipients={recipients}
                     form={pageForm}
-                    onClose={() => setNewPageOpen(false)}
+                    onClose={closeNewPage}
                 />
             ) : null}
 

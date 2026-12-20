@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { createLessonPage } from '@/features/notes/lessonPagesService';
 import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
@@ -28,8 +28,15 @@ export const useNewLessonPage = ({ documentId, recipients, onCreated }: NewLesso
     const [notedOn, setNotedOn] = useState(todayIsoDate);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // Bumped whenever the dialog closes or reopens, so a request from an earlier opening settles unseen.
+    const opening = useRef(0);
+
+    const abandon = () => {
+        opening.current += 1;
+    };
 
     const reset = () => {
+        abandon();
         setStudentUserId(null);
         setPaper('blank');
         setDraw('you');
@@ -49,6 +56,7 @@ export const useNewLessonPage = ({ documentId, recipients, onCreated }: NewLesso
     };
 
     const create = async () => {
+        const current = opening.current;
         setSaving(true);
         setError(null);
         try {
@@ -61,8 +69,13 @@ export const useNewLessonPage = ({ documentId, recipients, onCreated }: NewLesso
                 title: teacher ? null : name.trim() || null,
                 notedOn,
             });
-            onCreated(page);
+            if (current === opening.current) {
+                onCreated(page);
+            }
         } catch (err) {
+            if (current !== opening.current) {
+                return;
+            }
             setError(err instanceof Error ? err.message : 'Could not add that page.');
             setSaving(false);
         }
@@ -73,6 +86,7 @@ export const useNewLessonPage = ({ documentId, recipients, onCreated }: NewLesso
         studentUserId,
         setStudentUserId,
         reset,
+        abandon,
         paper,
         setPaper,
         draw,

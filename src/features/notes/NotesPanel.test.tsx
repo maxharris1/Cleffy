@@ -276,6 +276,59 @@ describe('NotesPanel — the teacher’s journal', () => {
         expect(createLessonPage).not.toHaveBeenCalled();
     });
 
+    it('ignores a canceled page request that settles while the next one is saving', async () => {
+        const user = userEvent.setup();
+        listNoteRecipients.mockResolvedValue([ada, bo]);
+        const held: { resolve: (row: LessonPageRow) => void; reject: (err: Error) => void }[] = [];
+        createLessonPage.mockImplementation(
+            () => new Promise<LessonPageRow>((resolve, reject) => held.push({ resolve, reject })),
+        );
+        renderPanel('owner', true);
+
+        await user.click(await screen.findByRole('button', { name: /New page/ }));
+        await user.click(await screen.findByRole('button', { name: 'Create page' }));
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+        await user.click(screen.getByRole('button', { name: /New page/ }));
+        await user.selectOptions(await screen.findByLabelText('Student'), 'Bo Diddley');
+        await user.selectOptions(screen.getByLabelText('Who can see it'), 'Only you');
+        const create = screen.getByRole('button', { name: 'Create page' });
+        await user.click(create);
+
+        held[0]?.reject(new Error('Could not add that page: timeout'));
+        await waitFor(() => expect(createLessonPage).toHaveBeenCalledTimes(2));
+        await new Promise((tick) => setTimeout(tick, 0));
+        expect(screen.queryByText('Could not add that page: timeout')).toBeNull();
+        expect(create).toBeDisabled();
+        await user.click(create);
+        expect(createLessonPage).toHaveBeenCalledTimes(2);
+
+        held[1]?.reject(new Error('Could not add that page: offline'));
+        expect(await screen.findByText('Could not add that page: offline')).toBeInTheDocument();
+        expect(create).toBeEnabled();
+    });
+
+    it('stays on the open New page when a canceled request succeeds late', async () => {
+        const user = userEvent.setup();
+        const held: ((row: LessonPageRow) => void)[] = [];
+        createLessonPage.mockImplementation(() => new Promise<LessonPageRow>((resolve) => held.push(resolve)));
+        renderPanel('owner', true);
+
+        await user.click(await screen.findByRole('button', { name: /New page/ }));
+        await user.click(await screen.findByRole('button', { name: 'Create page' }));
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+        await user.click(screen.getByRole('button', { name: /New page/ }));
+        await user.click(await screen.findByRole('button', { name: 'Create page' }));
+
+        held[0]?.(page('p-canceled'));
+        await new Promise((tick) => setTimeout(tick, 0));
+        expect(onOpenPage).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Create page' })).toBeDisabled();
+
+        held[1]?.(page('p-new'));
+        await waitFor(() => expect(onOpenPage).toHaveBeenCalledWith('p-new'));
+        expect(onOpenPage).toHaveBeenCalledTimes(1);
+    });
+
     it('offers no New page on a read-only score', async () => {
         renderPanel('owner', false, true);
 
