@@ -11,6 +11,7 @@ import {
     type ComponentProps,
 } from 'react';
 
+import { useRightDockWidth } from '@/features/call/rightDock';
 import { LoopRangeOverlay } from '@/features/playback/LoopRangeOverlay';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { PlayheadController } from '@/features/playback/PlayheadController';
@@ -311,6 +312,7 @@ export const PdfViewport = ({
     const preferredColumns = useViewerStore((s) => s.pageColumns);
     const spreadCover = useViewerStore((s) => s.spreadCover);
     const standMode = useViewerStore((s) => s.standMode);
+    const frameRef = useRef<HTMLDivElement | null>(null);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inkRef = useRef<InkController | null>(null);
     // Read through a ref: a new callback must not reconnect the score.
@@ -318,7 +320,13 @@ export const PdfViewport = ({
     useLayoutEffect(() => {
         onConnectionRef.current = onConnection;
     });
-    const [viewportSize, setViewportSize] = useState<ViewportSize>({ width: 0, height: 0 });
+    const [frameSize, setFrameSize] = useState<ViewportSize>({ width: 0, height: 0 });
+    const dockWidth = useRightDockWidth();
+    const rightDock = standMode || frameSize.width < 1024 ? 0 : Math.min(dockWidth, frameSize.width - 1);
+    const viewportSize = useMemo(
+        () => ({ width: frameSize.width - rightDock, height: frameSize.height, rightDock }),
+        [frameSize, rightDock],
+    );
     /** Px of the viewport's edges the toolbar covers; scrolling extends past them by as much. */
     const [obscured, setObscured] = useState<ObscuredEdges>(NO_OBSCURED);
     const [renderScale, setRenderScale] = useState<number | null>(null);
@@ -327,7 +335,7 @@ export const PdfViewport = ({
     const textIntentHandled = useRef(false);
     const didFitRef = useRef(false);
     /** Viewport the current view was last fitted/re-fitted for. */
-    const fittedViewportRef = useRef<ViewportSize | null>(null);
+    const fittedViewportRef = useRef<typeof viewportSize | null>(null);
     /** Columns of the layout that view was in (a rotation across `sm` changes them). */
     const fittedColumnsRef = useRef<PageColumns | null>(null);
     const fittedObscuredRef = useRef<ObscuredEdges>(NO_OBSCURED);
@@ -810,12 +818,13 @@ export const PdfViewport = ({
 
     // Track viewport size.
     useEffect(() => {
+        const frame = frameRef.current;
         const el = containerRef.current;
-        if (!el) {
+        if (!frame || !el) {
             return;
         }
         const measure = () => {
-            const width = el.clientWidth;
+            const width = standModeRef.current ? el.clientWidth : frame.clientWidth;
             const height = el.clientHeight;
             // A temporarily hidden container reports zero. Keep the last
             // usable layout so this delivery cannot unmount painted pages.
@@ -835,12 +844,13 @@ export const PdfViewport = ({
             // A resize in the same delivery clamps against the new size (below);
             // settling now would clamp against the old one first.
             const sized = viewportSizeRef.current;
-            if (safeBottomChanged && sized.width === width && sized.height === height) {
+            if (safeBottomChanged && sized.width + sized.rightDock === width && sized.height === height) {
                 settleIntoBounds();
             }
-            setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+            setFrameSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
         };
         const observer = new ResizeObserver(measure);
+        observer.observe(frame);
         observer.observe(el);
         if (safeBottomProbeRef.current) {
             observer.observe(safeBottomProbeRef.current);
@@ -883,10 +893,10 @@ export const PdfViewport = ({
         if (!didFitRef.current || !prev || viewportSize.width === 0 || viewportSize.height === 0) {
             return;
         }
+        fittedViewportRef.current = viewportSize;
         if (prev.width === viewportSize.width && prev.height === viewportSize.height) {
             return;
         }
-        fittedViewportRef.current = viewportSize;
         const { view: v, setView } = useViewerStore.getState();
         const prevColumns = fittedColumnsRef.current ?? pageColumns;
         fittedColumnsRef.current = pageColumns;
@@ -919,10 +929,15 @@ export const PdfViewport = ({
             const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * ratio));
             const cx = (v.scrollX + prev.width / 2) / v.scale;
             const cy = (v.scrollY + prev.height / 2) / v.scale;
+            const keepTop =
+                prev.rightDock !== viewportSize.rightDock &&
+                v.scrollY === rowTopScrollY(PAGE_GAP, v.scale, prev.width, prevEdges);
             next = {
                 scale,
                 scrollX: cx * scale - viewportSize.width / 2,
-                scrollY: cy * scale - viewportSize.height / 2,
+                scrollY: keepTop
+                    ? rowTopScrollY(PAGE_GAP, scale, viewportSize.width, obscuredRef.current)
+                    : cy * scale - viewportSize.height / 2,
             };
         }
         next = clampScroll(next, layout, viewportSize.width, viewportSize.height, obscuredRef.current);
@@ -1742,7 +1757,7 @@ export const PdfViewport = ({
 
     // NOTE: the ref'd container must render in every state — the ResizeObserver
     // and GestureController bind once and would otherwise attach to nothing.
-    return (
+    const surface = (
         // overflow-clip, not -hidden: a hidden box still scrolls to show a focused
         // caret, which slid the whole viewer sideways while typing a note.
         // In stand mode it is the element shown full screen, or (no Fullscreen
@@ -1751,6 +1766,7 @@ export const PdfViewport = ({
         <div
             ref={containerRef}
             data-stand-mode={standMode || undefined}
+            style={{ marginRight: rightDock }}
             className="ink-surface relative h-full overflow-clip bg-desk data-stand-mode:fixed data-stand-mode:inset-x-0 data-stand-mode:top-0 data-stand-mode:z-[60] data-stand-mode:h-dvh"
         >
             <div
@@ -1901,6 +1917,12 @@ export const PdfViewport = ({
                     onInteract={keepStandMenu}
                 />
             ) : null}
+        </div>
+    );
+
+    return (
+        <div ref={frameRef} className="h-full bg-desk">
+            {surface}
         </div>
     );
 };
