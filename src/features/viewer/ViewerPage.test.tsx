@@ -249,7 +249,32 @@ vi.mock('@/features/import/ImportScanButton', () => ({
 vi.mock('@/features/import/analyzeApi', () => ({ makeCloudClassifyFn: () => null }));
 vi.mock('@/features/import/cleanReplace', () => ({ buildCleanFn: () => null }));
 vi.mock('@/features/import/prepareUpload', () => ({ UPLOAD_ACCEPT: '', prepareUploadFile: vi.fn() }));
-vi.mock('@/features/notes/NotesPanel', () => ({ NotesPanel: () => null }));
+/** Stands in for the panel: its own draft state, and the page it reopens. */
+vi.mock('@/features/notes/NotesPanel', async () => {
+    const { useState } = await import('react');
+    return {
+        NotesPanel: ({
+            docked,
+            readOnly,
+            onOpenPage,
+        }: {
+            docked: boolean;
+            readOnly: boolean;
+            onOpenPage: (id: string) => void;
+        }) => {
+            const [draft, setDraft] = useState('');
+            return (
+                <div data-testid="notes-panel" data-docked={String(docked)} data-read-only={String(readOnly)}>
+                    <textarea aria-label="Stub note" value={draft} onChange={(event) => setDraft(event.target.value)} />
+                    <button type="button" onClick={() => onOpenPage(notesPanelOpens.id)}>
+                        Stub open page
+                    </button>
+                </div>
+            );
+        },
+    };
+});
+const notesPanelOpens = { id: '' };
 vi.mock('@/features/share/ShareDialog', () => ({
     ShareDialog: ({ role, onLeft }: { role: string; onLeft?: () => void }) => (
         <div data-testid="share-dialog" data-role={role}>
@@ -2436,6 +2461,76 @@ describe('CloudViewer lesson page beside the score', () => {
         } finally {
             restoreMatchMedia();
         }
+    });
+
+    const mockSwitchableViewport = (phone: boolean) => {
+        const original = window.matchMedia;
+        const listeners = new Set<() => void>();
+        Object.defineProperty(window, 'matchMedia', {
+            configurable: true,
+            writable: true,
+            value: (query: string) => ({
+                matches: query === '(max-width: 39.99rem)' ? phone : false,
+                media: query,
+                addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+                removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+            }),
+        });
+        return {
+            setPhone: (next: boolean) => {
+                phone = next;
+                act(() => listeners.forEach((listener) => listener()));
+            },
+            restore: () =>
+                Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: original }),
+        };
+    };
+
+    it('keeps an unsaved note in Notes when the window narrows to a phone', async () => {
+        const viewportSize = mockSwitchableViewport(false);
+        try {
+            installLessonPageSupabase([]);
+            renderViewer(`/doc/${DOC_ID}`);
+            await userEvent.click(await screen.findByRole('button', { name: 'Notes' }));
+            expect(screen.getByTestId('notes-panel')).toHaveAttribute('data-docked', 'true');
+            await userEvent.type(screen.getByLabelText('Stub note'), 'Keep this');
+
+            viewportSize.setPhone(true);
+
+            expect(screen.getByTestId('notes-panel')).toHaveAttribute('data-docked', 'false');
+            expect(screen.getByLabelText('Stub note')).toHaveValue('Keep this');
+        } finally {
+            viewportSize.restore();
+        }
+    });
+
+    it('on a phone, a page opened from Notes shows the Lesson page pane', async () => {
+        const restoreMatchMedia = mockPhoneViewport(true);
+        try {
+            installLessonPageSupabase([lessonPageRow()]);
+            renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+            await screen.findByTestId('lesson-page-surface');
+            await userEvent.click(screen.getByRole('button', { name: 'Score' }));
+            expect(screen.getByRole('button', { name: 'Lesson page' })).toHaveAttribute('aria-pressed', 'false');
+
+            notesPanelOpens.id = PAGE_ID;
+            await userEvent.click(screen.getByRole('button', { name: 'Notes' }));
+            await userEvent.click(screen.getByRole('button', { name: 'Stub open page' }));
+
+            expect(screen.getByRole('button', { name: 'Lesson page' })).toHaveAttribute('aria-pressed', 'true');
+            expect(screen.getByRole('region', { name: 'Lesson page' })).toBeVisible();
+        } finally {
+            restoreMatchMedia();
+        }
+    });
+
+    it('tells Notes the score is read-only when it is archived', async () => {
+        fetchDocument.mockResolvedValueOnce(serverDoc({ page_count: 2, archived_at: '2026-12-01T00:00:00Z' }));
+        installLessonPageSupabase([]);
+        renderViewer(`/doc/${DOC_ID}`);
+        await userEvent.click(await screen.findByRole('button', { name: 'Notes' }));
+
+        expect(screen.getByTestId('notes-panel')).toHaveAttribute('data-read-only', 'true');
     });
 
     it('propagates read-only state to the lesson page when seat is read-only, score is archived, or student_can_draw is false', async () => {

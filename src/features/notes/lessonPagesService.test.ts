@@ -15,7 +15,9 @@ const query = (table: string) => {
     const filters: [string, unknown][] = [];
     const tests: ((row: Row) => boolean)[] = [];
     const orders: [string, boolean][] = [];
-    let limit = Infinity;
+    // supabase/config.toml max_rows: PostgREST caps every response at 1,000 rows.
+    let limit = 1000;
+    let offset = 0;
     let patch: Row | null = null;
     let remove = false;
 
@@ -40,7 +42,7 @@ const query = (table: string) => {
             }
             return 0;
         });
-        return result.slice(0, limit);
+        return result.slice(offset, offset + limit);
     };
 
     const builder = {
@@ -58,12 +60,17 @@ const query = (table: string) => {
             tests.push((row) => row[column] !== value);
             return builder;
         },
-        order: (column: string, { ascending }: { ascending: boolean }) => {
+        order: (column: string, { ascending = true }: { ascending?: boolean } = {}) => {
             orders.push([column, ascending]);
             return builder;
         },
         limit: (count: number) => {
-            limit = count;
+            limit = Math.min(limit, count);
+            return builder;
+        },
+        range: (from: number, to: number) => {
+            offset = from;
+            limit = Math.min(limit, to - from + 1);
             return builder;
         },
         insert: (row: Row) => {
@@ -247,6 +254,22 @@ describe('listPageInk', () => {
         expect(ink.get('p1')).toEqual({
             authors: new Set([AUTHOR, 'student-1']),
             days: new Set(['2026-12-03', '2026-12-12']),
+        });
+    });
+
+    it('reads every stroke past the 1,000-row response cap', async () => {
+        strokes = [
+            ...Array.from({ length: 1000 }, (_, index) =>
+                stroke('p1', AUTHOR, new Date(2026, 7, 19, 9, 0, index).toISOString(), { id: `t${index}` }),
+            ),
+            stroke('p1', 'student-1', new Date(2026, 7, 26, 18).toISOString(), { id: 's1' }),
+        ];
+
+        const ink = await listPageInk(DOC);
+
+        expect(ink.get('p1')).toEqual({
+            authors: new Set([AUTHOR, 'student-1']),
+            days: new Set(['2026-08-19', '2026-08-26']),
         });
     });
 });

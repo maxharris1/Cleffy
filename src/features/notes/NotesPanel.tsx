@@ -33,6 +33,8 @@ export interface NotesPanelProps {
     /** 'owner' opens the journal; every other member gets the shared notes, read-only. */
     role: NotesRole;
     docked?: boolean;
+    /** The score refuses writes (archived, read-only seat): no new pages. */
+    readOnly?: boolean;
     onOpenPage: (pageId: string) => void;
     onClose: () => void;
 }
@@ -65,7 +67,15 @@ const SOLO_LINE = 'Only you can see these. They stay with this score.';
  * to press — the journal is the teacher's, and sharing a line from it is
  * always a deliberate act.
  */
-export const NotesPanel = ({ documentId, scoreTitle, role, docked = false, onOpenPage, onClose }: NotesPanelProps) => {
+export const NotesPanel = ({
+    documentId,
+    scoreTitle,
+    role,
+    docked = false,
+    readOnly = false,
+    onOpenPage,
+    onClose,
+}: NotesPanelProps) => {
     const isOwner = role === 'owner';
     const today = todayIsoDate();
 
@@ -138,10 +148,11 @@ export const NotesPanel = ({ documentId, scoreTitle, role, docked = false, onOpe
     const visible = useMemo(() => (notes ?? []).filter((note) => isOwner || note.shared), [notes, isOwner]);
     const books = useMemo(() => groupPages(pages), [pages]);
     const days = useMemo(() => groupByDay(visible, books), [visible, books]);
-    const running = solo ? runningBook(books) : null;
+    const running = solo ? runningPage(pages) : null;
+    const runningBook = running ? books.find((book) => book.pages.includes(running)) : undefined;
 
     const todayItems = (days.find((day) => day.day === today)?.items ?? []).filter(
-        (item) => item.kind === 'note' || item.pages !== running?.pages,
+        (item) => item.kind === 'note' || item.pages.length > 1 || item.pages !== runningBook?.pages,
     );
     const olderDays = isOwner ? days.filter((day) => day.day !== today) : days;
 
@@ -231,10 +242,17 @@ export const NotesPanel = ({ documentId, scoreTitle, role, docked = false, onOpe
         return drew.length > 0 ? `${paper} · ${drew.join(', ')}` : paper;
     };
 
+    /** A shared page nobody is named on is readable by no student (lesson_pages_select). */
+    const pageBadge = (page: LessonPageRow): ReactNode =>
+        visibility(page.shared && page.student_user_id !== null, audienceName(page, recipients) ?? 'the student');
+    const audienceKey = (page: LessonPageRow): string =>
+        page.shared && page.student_user_id !== null ? `shared:${page.student_user_id}` : 'private';
+
     const renderPageRow = (book: PageBook) => {
         const first = book.pages[0]!;
         const title = first.title ?? (solo ? 'Practice page' : 'Lesson page');
-        const badge = visibility(first.shared, audienceName(first, recipients) ?? 'the student');
+        const oneAudience = new Set(book.pages.map(audienceKey)).size === 1;
+        const badge = oneAudience ? pageBadge(first) : null;
         return (
             <li key={first.id}>
                 <button
@@ -251,6 +269,21 @@ export const NotesPanel = ({ documentId, scoreTitle, role, docked = false, onOpe
                         {badge ? <span className="flex">{badge}</span> : null}
                     </span>
                 </button>
+                {book.pages.length > 1 ? (
+                    <div className="mt-1.5 flex flex-col gap-1 pl-3">
+                        {book.pages.map((page, index) => (
+                            <button
+                                key={page.id}
+                                type="button"
+                                onClick={() => onOpenPage(page.id)}
+                                className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-ink hover:bg-ink/5"
+                            >
+                                <span className="flex-1">{`Page ${index + 1} of ${book.pages.length}`}</span>
+                                {oneAudience ? null : pageBadge(page)}
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
             </li>
         );
     };
@@ -456,30 +489,32 @@ export const NotesPanel = ({ documentId, scoreTitle, role, docked = false, onOpe
                     pressed={composing}
                     onClick={() => setComposing((open) => !open)}
                 />
-                <ChoiceCard
-                    title="New page"
-                    line="Write or draw by hand, on blank or staff paper"
-                    accent
-                    onClick={() => setNewPageOpen(true)}
-                />
+                {readOnly ? null : (
+                    <ChoiceCard
+                        title="New page"
+                        line="Write or draw by hand, on blank or staff paper"
+                        accent
+                        onClick={() => setNewPageOpen(true)}
+                    />
+                )}
             </div>
             {composing ? composer : null}
             {running ? (
                 <div className="mt-3.5 flex items-center gap-3 border-t border-hairline pt-3.5">
-                    <PageThumb staff={running.pages[0]!.paper === 'staff'} small />
+                    <PageThumb staff={running.paper === 'staff'} small />
                     <div className="min-w-0 flex-1">
                         <p className="truncate text-[15px] font-semibold text-ink">
-                            {running.pages[0]!.title ?? 'Practice page'}
+                            {running.title ?? 'Practice page'}
                         </p>
                         <p className="text-[13px] text-ink-muted">
-                            {`Started ${monthDay(running.pages[0]!.noted_on)}${
-                                running.lastWrittenAt
-                                    ? ` · last written ${weekdayMonthDay(localIsoDate(running.lastWrittenAt), today)}`
+                            {`Started ${monthDay(running.noted_on)}${
+                                running.last_written_at
+                                    ? ` · last written ${weekdayMonthDay(localIsoDate(running.last_written_at), today)}`
                                     : ''
                             }`}
                         </p>
                     </div>
-                    <Button variant="secondary" size="sm" onClick={() => onOpenPage(lastWrittenPage(running).id)}>
+                    <Button variant="secondary" size="sm" onClick={() => onOpenPage(running.id)}>
                         Keep writing
                     </Button>
                 </div>
@@ -633,18 +668,14 @@ const groupPages = (pages: LessonPageRow[]): PageBook[] => {
     });
 };
 
-/** The book written in (or else started) most recently: what Keep writing reopens. */
-const runningBook = (books: PageBook[]): PageBook | null =>
-    books.reduce<PageBook | null>((best, book) => {
-        if (!best) {
-            return book;
-        }
-        return (book.lastWrittenAt ?? book.createdAt) > (best.lastWrittenAt ?? best.createdAt) ? book : best;
-    }, null);
+const touchedAt = (page: LessonPageRow): number =>
+    Math.max(Date.parse(page.created_at), page.last_written_at ? Date.parse(page.last_written_at) : 0);
 
-const lastWrittenPage = (book: PageBook): LessonPageRow =>
-    book.pages.reduce((best, page) =>
-        (page.last_written_at ?? page.created_at) > (best.last_written_at ?? best.created_at) ? page : best,
+/** The page written in or started most recently: what the Today card names and Keep writing reopens. */
+const runningPage = (pages: LessonPageRow[]): LessonPageRow | null =>
+    pages.reduce<LessonPageRow | null>(
+        (best, page) => (!best || touchedAt(page) > touchedAt(best) ? page : best),
+        null,
     );
 
 const groupByDay = (notes: PracticeNoteRow[], books: PageBook[]): Day[] => {

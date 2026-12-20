@@ -988,6 +988,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const activePhonePane: PhonePane = lessonPageId && phoneChoice?.pageId === lessonPageId ? phoneChoice.pane : 'page';
     const openLessonPage = useCallback(
         (id: string) => {
+            setPhoneChoice(null);
             setSearchParams(
                 (prev) => {
                     const next = new URLSearchParams(prev);
@@ -1114,12 +1115,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             ? `Score · page ${Math.min(focusedPageIndex + 1, pageCount)} of ${pageCount}`
             : 'Score';
     const notesDocked = notesOpen && !isPhone;
-    const notesPanel = (docked: boolean) => (
+    const notesPanel = (
         <NotesPanel
             documentId={docId}
             scoreTitle={state.doc.title}
             role={state.role === 'owner' ? 'owner' : 'member'}
-            docked={docked}
+            docked={!isPhone}
+            readOnly={viewerReadOnly}
             onOpenPage={(id) => {
                 setNotesOpen(false);
                 openLessonPage(id);
@@ -1395,7 +1397,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             />
                         </div>
                     ) : null}
-                    {notesDocked ? notesPanel(true) : null}
+                    {/* One mount point for both shapes (the sheet portals out), so a resize keeps an unsaved note. */}
+                    {notesOpen ? notesPanel : null}
                 </div>
                 {playAlongEnabled && playAlongOpen ? (
                     <div id="play-along-bar" className="flex-none">
@@ -1429,7 +1432,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     }}
                 />
             ) : null}
-            {notesOpen && isPhone ? notesPanel(false) : null}
         </div>
     );
 };

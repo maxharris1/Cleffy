@@ -78,13 +78,14 @@ const ink = (entries: Record<string, { authors: string[]; days: string[] }>) =>
 const ada = { studentUserId: 'student-1', displayName: 'Ada Lovelace' };
 const bo = { studentUserId: 'student-2', displayName: 'Bo Diddley' };
 
-const renderPanel = (role: 'owner' | 'member', docked = false) =>
+const renderPanel = (role: 'owner' | 'member', docked = false, readOnly = false) =>
     render(
         <NotesPanel
             documentId="doc-1"
             scoreTitle="Minuet in G"
             role={role}
             docked={docked}
+            readOnly={readOnly}
             onOpenPage={onOpenPage}
             onClose={vi.fn()}
         />,
@@ -164,6 +165,66 @@ describe('NotesPanel — the teacher’s journal', () => {
         await userEvent.setup().click(await screen.findByRole('button', { name: /Lesson page · 2 pages/ }));
 
         expect(onOpenPage).toHaveBeenCalledWith('p1');
+    });
+
+    it('badges each page of a day when its pages have different audiences', async () => {
+        listLessonPages.mockResolvedValue([page('p1', { shared: false }), page('p2', { position: 2 })]);
+        renderPanel('owner');
+
+        const row = (await screen.findByText('Lesson page · 2 pages')).closest('li') as HTMLElement;
+        expect(within(row).getByRole('button', { name: /Page 1 of 2/ })).toHaveTextContent('Only you');
+        expect(within(row).getByRole('button', { name: /Page 2 of 2/ })).toHaveTextContent('Visible to Ada Lovelace');
+    });
+
+    it('keeps one badge on a day whose pages share an audience', async () => {
+        listLessonPages.mockResolvedValue([page('p1'), page('p2', { position: 2 })]);
+        renderPanel('owner');
+
+        const row = (await screen.findByText('Lesson page · 2 pages')).closest('li') as HTMLElement;
+        expect(within(row).getAllByText('Visible to Ada Lovelace')).toHaveLength(1);
+    });
+
+    it('opens any page of a day from its row', async () => {
+        listLessonPages.mockResolvedValue([page('p2', { position: 2 }), page('p1')]);
+        renderPanel('owner');
+
+        await userEvent.setup().click(await screen.findByRole('button', { name: /Page 2 of 2/ }));
+
+        expect(onOpenPage).toHaveBeenCalledWith('p2');
+    });
+
+    it('never promises a shared page that names no student', async () => {
+        listNoteRecipients.mockResolvedValue([ada, bo]);
+        listLessonPages.mockResolvedValue([page('p1', { student_user_id: null, shared: true })]);
+        renderPanel('owner');
+
+        const row = (await screen.findByText('Lesson page · 1 page')).closest('li') as HTMLElement;
+        expect(within(row).getByText('Only you')).toBeInTheDocument();
+        expect(screen.queryByText(/Visible to/)).toBeNull();
+    });
+
+    it('New page on a group copy addresses the page to the chosen student', async () => {
+        const user = userEvent.setup();
+        listNoteRecipients.mockResolvedValue([ada, bo]);
+        createLessonPage.mockResolvedValue(page('p-new', { student_user_id: 'student-2' }));
+        renderPanel('owner');
+
+        await user.click(await screen.findByRole('button', { name: /New page/ }));
+        await user.selectOptions(await screen.findByLabelText('Student'), 'Bo Diddley');
+        expect(screen.getByLabelText('Who can see it')).toHaveDisplayValue('You and Bo Diddley');
+        await user.click(screen.getByRole('button', { name: 'Create page' }));
+
+        await waitFor(() => expect(onOpenPage).toHaveBeenCalledWith('p-new'));
+        expect(createLessonPage).toHaveBeenCalledWith(
+            expect.objectContaining({ shared: true, studentUserId: 'student-2' }),
+        );
+    });
+
+    it('offers no New page on a read-only score', async () => {
+        renderPanel('owner', false, true);
+
+        expect(await screen.findByRole('button', { name: /Type a note/ })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /New page/ })).toBeNull();
     });
 
     it('starts the visibility checkbox checked on a copy with a student', async () => {
@@ -333,6 +394,48 @@ describe('NotesPanel — a solo player’s own score', () => {
         expect(within(today).getByText('Started Aug 26')).toBeInTheDocument();
         await userEvent.setup().click(within(today).getByRole('button', { name: 'Keep writing' }));
         expect(onOpenPage).toHaveBeenCalledWith('p1');
+    });
+});
+
+describe('NotesPanel — Keep writing', () => {
+    beforeEach(() => {
+        listNoteRecipients.mockResolvedValue([]);
+    });
+
+    const solo = (id: string, over: Partial<LessonPageRow>) =>
+        page(id, { student_user_id: null, shared: false, ...over });
+
+    it('reopens the page created after a later write elsewhere', async () => {
+        listLessonPages.mockResolvedValue([
+            solo('a', { title: 'Morning', created_at: `${TODAY}T09:00:00Z` }),
+            solo('old', {
+                noted_on: LAST_WEEK,
+                title: 'Last week',
+                created_at: `${LAST_WEEK}T09:00:00Z`,
+                last_written_at: `${TODAY}T10:00:00Z`,
+            }),
+            solo('c', { title: 'Late morning', position: 2, created_at: `${TODAY}T11:00:00Z` }),
+        ]);
+        renderPanel('owner', true);
+
+        const today = await screen.findByRole('region', { name: 'Today' });
+        expect(await within(today).findByText('Late morning')).toBeInTheDocument();
+        await userEvent.setup().click(within(today).getByRole('button', { name: 'Keep writing' }));
+        expect(onOpenPage).toHaveBeenCalledWith('c');
+    });
+
+    it('names the page it reopens', async () => {
+        listLessonPages.mockResolvedValue([
+            solo('s', { title: 'Scales', created_at: `${TODAY}T09:00:00Z` }),
+            solo('arp', { title: 'Arpeggios', position: 2, created_at: `${TODAY}T10:00:00Z` }),
+        ]);
+        renderPanel('owner', true);
+
+        const today = await screen.findByRole('region', { name: 'Today' });
+        const card = (await within(today).findByRole('button', { name: 'Keep writing' })).parentElement as HTMLElement;
+        expect(within(card).getByText('Arpeggios')).toBeInTheDocument();
+        await userEvent.setup().click(within(card).getByRole('button', { name: 'Keep writing' }));
+        expect(onOpenPage).toHaveBeenCalledWith('arp');
     });
 });
 

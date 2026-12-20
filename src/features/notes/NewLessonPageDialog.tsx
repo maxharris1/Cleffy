@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 import type { NoteRecipient } from '@/features/notes/notesService';
 import { useNewLessonPage, type PageAudience } from '@/features/notes/useNewLessonPage';
 import { dayLabel, shortDay } from '@/features/viewer/lessonPage/lessonPageLabels';
@@ -111,11 +113,13 @@ export const NewLessonPageDialog = ({
     onCreated,
 }: NewLessonPageDialogProps) => {
     const teacher = recipients.length > 0;
-    const only = recipients.length === 1 ? recipients[0]! : null;
-    const studentName = only?.displayName ?? 'your students';
+    // A page is readable only by the one student it names (lesson_pages_select), so a group copy picks one.
+    const [studentUserId, setStudentUserId] = useState(recipients[0]?.studentUserId ?? null);
+    const student = recipients.find((recipient) => recipient.studentUserId === studentUserId) ?? null;
+    const studentName = student?.displayName ?? 'your student';
     const form = useNewLessonPage({
         documentId,
-        studentUserId: only?.studentUserId ?? null,
+        studentUserId,
         teacher,
         onCreated: (page) => {
             onClose();
@@ -127,9 +131,7 @@ export const NewLessonPageDialog = ({
     return (
         <Dialog label={teacher ? 'New lesson page' : 'New page'} onClose={onClose} sheet maxWidth={540}>
             <p className="-mt-2 text-[15px] text-ink-muted">
-                {teacher
-                    ? `For ${only ? `${studentName}'s` : "your students'"} copy of ${scoreTitle}`
-                    : `Saved with your copy of ${scoreTitle}`}
+                {teacher ? `For ${studentName}'s copy of ${scoreTitle}` : `Saved with your copy of ${scoreTitle}`}
             </p>
 
             <div className="mt-5 flex flex-col gap-5">
@@ -137,6 +139,26 @@ export const NewLessonPageDialog = ({
 
                 {teacher ? (
                     <>
+                        {recipients.length > 1 ? (
+                            <div className="max-w-[320px]">
+                                <label htmlFor="lesson-page-student" className={fieldLabelClassName}>
+                                    Student
+                                </label>
+                                <select
+                                    id="lesson-page-student"
+                                    value={studentUserId ?? ''}
+                                    disabled={form.saving}
+                                    onChange={(event) => setStudentUserId(event.target.value)}
+                                    className={`mt-1.5 ${fieldClassName('md')}`}
+                                >
+                                    {recipients.map((recipient) => (
+                                        <option key={recipient.studentUserId} value={recipient.studentUserId}>
+                                            {recipient.displayName}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        ) : null}
                         <div className="grid grid-cols-2 gap-4">
                             <AudienceSelect
                                 id="lesson-page-draw"
