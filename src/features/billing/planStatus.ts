@@ -1,5 +1,7 @@
 import { stripeMode } from '@/features/billing/pricing';
-import type { Entitlements } from '@/types/database';
+import type { EntitlementQuote, Entitlements } from '@/types/database';
+
+import { formatMoney } from '../../../supabase/functions/_shared/billingTerms';
 
 /**
  * What the current period's end date means for this plan: a renewal, or the
@@ -135,6 +137,13 @@ export const writeTrialBannerDismissed = (userId: string, endsAt: string): boole
     } catch {
         return false;
     }
+};
+
+export const agreedTrialCharge = (quote: EntitlementQuote | undefined): string | null => {
+    if (!quote?.known) {
+        return null;
+    }
+    return `${formatMoney(quote.amount_minor, quote.currency)} a ${quote.interval} ${quote.tax_inclusive ? '(VAT included)' : '+ tax'}`;
 };
 
 export const loadTrialPriceId = async (userId: string): Promise<string | null> => {
