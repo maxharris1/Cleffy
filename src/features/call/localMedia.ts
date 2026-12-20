@@ -1,4 +1,9 @@
-import { DEFAULT_MUSIC_AUDIO_SETTINGS, type MusicAudioSettings } from '@/features/call/musicAudio';
+import {
+    applyAudioTrackHint,
+    buildAudioConstraints,
+    DEFAULT_MUSIC_AUDIO_SETTINGS,
+    type MusicAudioSettings,
+} from '@/features/call/musicAudio';
 
 export type MediaPermissionState = 'prompt' | 'granted' | 'denied' | 'no-device' | 'in-use';
 export type MediaFailureState = Extract<MediaPermissionState, 'denied' | 'no-device' | 'in-use'>;
@@ -13,10 +18,12 @@ const FAILURE_BY_ERROR_NAME: Record<string, MediaFailureState> = {
     AbortError: 'in-use',
 };
 
+const mediaErrorName = (error: unknown): string =>
+    typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
+
 /** Unrecognised failures read as `in-use`: the device exists but the browser could not start it. */
 export function mapMediaError(error: unknown): MediaFailureState {
-    const name = typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
-    return FAILURE_BY_ERROR_NAME[name] ?? 'in-use';
+    return FAILURE_BY_ERROR_NAME[mediaErrorName(error)] ?? 'in-use';
 }
 
 export function getDeniedSettingsHelp(userAgent: string): string {
@@ -173,4 +180,180 @@ export function createAudioLevelMeter(stream: MediaStream, options: AudioLevelMe
             void context.close();
         },
     };
+}
+
+export type LocalMediaDevices = Pick<MediaDevices, 'getUserMedia'>;
+export type LocalMediaTrackKind = 'audio' | 'video';
+export type LocalMediaStreamSetter = (stream: MediaStream | null) => Promise<void>;
+export type LocalMediaStreamFactory = (tracks: readonly MediaStreamTrack[]) => MediaStream;
+
+export type AcquireLocalMediaOptions = {
+    mediaDevices?: LocalMediaDevices | null;
+    settings?: MusicAudioSettings;
+    cameraId?: string | null;
+    microphoneId?: string | null;
+    setLocalStream?: LocalMediaStreamSetter;
+};
+
+export type AcquireLocalMediaResult =
+    | { ok: true; stream: MediaStream; retriedWithoutDeviceId: boolean }
+    | { ok: false; failure: MediaFailureState; error: unknown };
+
+export type SwitchLocalMediaTrackOptions = {
+    kind: LocalMediaTrackKind;
+    currentStream: MediaStream | null;
+    deviceId?: string | null;
+    settings?: MusicAudioSettings;
+    mediaDevices?: LocalMediaDevices | null;
+    setLocalStream?: LocalMediaStreamSetter;
+    createMediaStream?: LocalMediaStreamFactory;
+};
+
+export type SwitchLocalMediaTrackResult =
+    | { ok: true; stream: MediaStream; retriedWithoutDeviceId: boolean }
+    | { ok: false; failure: MediaFailureState; stream: MediaStream | null; error: unknown };
+
+const browserMediaDevices = (): LocalMediaDevices | null => globalThis.navigator?.mediaDevices ?? null;
+const defaultCreateMediaStream: LocalMediaStreamFactory = (tracks) => new MediaStream([...tracks]);
+const stopTracks = (tracks: readonly MediaStreamTrack[]): void => {
+    for (const track of tracks) {
+        track.stop();
+    }
+};
+
+function buildAudioTrackConstraints(
+    settings: MusicAudioSettings,
+    microphoneId: string | null,
+): MediaTrackConstraints | true {
+    const constraints: MediaTrackConstraints = {
+        ...buildAudioConstraints(settings),
+        ...(microphoneId ? { deviceId: { exact: microphoneId } } : {}),
+    };
+    return Object.keys(constraints).length > 0 ? constraints : true;
+}
+
+function buildVideoTrackConstraints(cameraId: string | null): MediaTrackConstraints | true {
+    return cameraId ? { deviceId: { exact: cameraId } } : true;
+}
+
+function buildSingleTrackConstraints(
+    kind: LocalMediaTrackKind,
+    settings: MusicAudioSettings,
+    deviceId: string | null,
+): MediaStreamConstraints {
+    return kind === 'audio'
+        ? { audio: buildAudioTrackConstraints(settings, deviceId), video: false }
+        : { audio: false, video: buildVideoTrackConstraints(deviceId) };
+}
+
+async function requestUserMedia(
+    mediaDevices: LocalMediaDevices,
+    primary: MediaStreamConstraints,
+    fallback: MediaStreamConstraints | null,
+): Promise<{ stream: MediaStream; retriedWithoutDeviceId: boolean }> {
+    try {
+        return { stream: await mediaDevices.getUserMedia(primary), retriedWithoutDeviceId: false };
+    } catch (error) {
+        if (!fallback || mediaErrorName(error) !== 'OverconstrainedError') {
+            throw error;
+        }
+        return { stream: await mediaDevices.getUserMedia(fallback), retriedWithoutDeviceId: true };
+    }
+}
+
+export async function acquireLocalMedia(options: AcquireLocalMediaOptions = {}): Promise<AcquireLocalMediaResult> {
+    const mediaDevices = options.mediaDevices === undefined ? browserMediaDevices() : options.mediaDevices;
+    if (!mediaDevices) {
+        const error = new DOMException('Media devices are not available', 'NotFoundError');
+        return { ok: false, failure: mapMediaError(error), error };
+    }
+
+    const settings = options.settings ?? DEFAULT_MUSIC_AUDIO_SETTINGS;
+    const cameraId = asDeviceId(options.cameraId);
+    const microphoneId = asDeviceId(options.microphoneId);
+    const primary: MediaStreamConstraints = {
+        audio: buildAudioTrackConstraints(settings, microphoneId),
+        video: buildVideoTrackConstraints(cameraId),
+    };
+    const fallback: MediaStreamConstraints | null =
+        cameraId || microphoneId ? { audio: buildAudioTrackConstraints(settings, null), video: true } : null;
+
+    let acquired: { stream: MediaStream; retriedWithoutDeviceId: boolean };
+    try {
+        acquired = await requestUserMedia(mediaDevices, primary, fallback);
+    } catch (error) {
+        return { ok: false, failure: mapMediaError(error), error };
+    }
+
+    for (const track of acquired.stream.getAudioTracks()) {
+        applyAudioTrackHint(track, settings);
+    }
+
+    if (options.setLocalStream) {
+        try {
+            await options.setLocalStream(acquired.stream);
+        } catch (error) {
+            stopTracks(acquired.stream.getTracks());
+            return { ok: false, failure: mapMediaError(error), error };
+        }
+    }
+
+    return { ok: true, stream: acquired.stream, retriedWithoutDeviceId: acquired.retriedWithoutDeviceId };
+}
+
+export async function switchLocalMediaTrack(
+    options: SwitchLocalMediaTrackOptions,
+): Promise<SwitchLocalMediaTrackResult> {
+    const mediaDevices = options.mediaDevices === undefined ? browserMediaDevices() : options.mediaDevices;
+    const currentStream = options.currentStream;
+
+    if (!mediaDevices) {
+        const error = new DOMException('Media devices are not available', 'NotFoundError');
+        return { ok: false, failure: mapMediaError(error), stream: currentStream, error };
+    }
+
+    const settings = options.settings ?? DEFAULT_MUSIC_AUDIO_SETTINGS;
+    const deviceId = asDeviceId(options.deviceId);
+    const createMediaStream = options.createMediaStream ?? defaultCreateMediaStream;
+    const primary = buildSingleTrackConstraints(options.kind, settings, deviceId);
+    const fallback = deviceId ? buildSingleTrackConstraints(options.kind, settings, null) : null;
+
+    let acquired: { stream: MediaStream; retriedWithoutDeviceId: boolean };
+    try {
+        acquired = await requestUserMedia(mediaDevices, primary, fallback);
+    } catch (error) {
+        return { ok: false, failure: mapMediaError(error), stream: currentStream, error };
+    }
+
+    const replacementTracks =
+        options.kind === 'audio' ? acquired.stream.getAudioTracks() : acquired.stream.getVideoTracks();
+    const replacement = replacementTracks[0] ?? null;
+    stopTracks(acquired.stream.getTracks().filter((track) => track !== replacement));
+
+    if (!replacement) {
+        const error = new DOMException(`No ${options.kind} track returned`, 'NotFoundError');
+        return { ok: false, failure: mapMediaError(error), stream: currentStream, error };
+    }
+
+    if (options.kind === 'audio') {
+        applyAudioTrackHint(replacement, settings);
+    }
+
+    const existingTracks = currentStream?.getTracks() ?? [];
+    const replacedTracks = existingTracks.filter((track) => track.kind === options.kind);
+    const keptTracks = existingTracks.filter((track) => track.kind !== options.kind);
+    const nextTracks = options.kind === 'audio' ? [replacement, ...keptTracks] : [...keptTracks, replacement];
+    const nextStream = createMediaStream(nextTracks);
+
+    if (options.setLocalStream) {
+        try {
+            await options.setLocalStream(nextStream);
+        } catch (error) {
+            replacement.stop();
+            return { ok: false, failure: mapMediaError(error), stream: currentStream, error };
+        }
+    }
+
+    stopTracks(replacedTracks);
+    return { ok: true, stream: nextStream, retriedWithoutDeviceId: acquired.retriedWithoutDeviceId };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+    acquireLocalMedia,
     createAudioLevelMeter,
     DEFAULT_MEDIA_PREFERENCES,
     enumerateCallDevices,
@@ -9,6 +10,7 @@ import {
     mapMediaError,
     type MediaPreferences,
     saveMediaPreferences,
+    switchLocalMediaTrack,
 } from '@/features/call/localMedia';
 import {
     applyAudioTrackHint,
@@ -385,5 +387,328 @@ describe('createAudioLevelMeter', () => {
         audio.runFrame();
         expect(audio.frames).toHaveLength(0);
         expect(audio.context.close).toHaveBeenCalledTimes(1);
+    });
+});
+
+function createFakeTrack(kind: 'audio' | 'video', id: string): MediaStreamTrack {
+    let readyState: MediaStreamTrackState = 'live';
+    const track = {
+        kind,
+        id,
+        contentHint: '',
+        get readyState() {
+            return readyState;
+        },
+        stop: vi.fn(() => {
+            readyState = 'ended';
+        }),
+    };
+    return track as unknown as MediaStreamTrack;
+}
+
+function createFakeStream(tracks: readonly MediaStreamTrack[]): MediaStream {
+    const list = [...tracks];
+    return {
+        getTracks: () => [...list],
+        getAudioTracks: () => list.filter((track) => track.kind === 'audio'),
+        getVideoTracks: () => list.filter((track) => track.kind === 'video'),
+    } as unknown as MediaStream;
+}
+
+describe('acquireLocalMedia', () => {
+    it('passes music sound constraints with headphones and applies contentHint', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: true, headphones: true },
+        });
+
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error('expected ok');
+        expect(result.retriedWithoutDeviceId).toBe(false);
+        expect(getUserMedia).toHaveBeenCalledWith({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            video: true,
+        });
+        expect(audio.contentHint).toBe('music');
+    });
+
+    it('keeps echo cancellation on without headphones and applies contentHint', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: true, headphones: false },
+        });
+
+        expect(result.ok).toBe(true);
+        expect(getUserMedia).toHaveBeenCalledWith({
+            audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
+            video: true,
+        });
+        expect(audio.contentHint).toBe('music');
+    });
+
+    it('uses browser defaults and clears contentHint when music sound is off', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        audio.contentHint = 'music';
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: false, headphones: true },
+        });
+
+        expect(result.ok).toBe(true);
+        expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: true });
+        expect(audio.contentHint).toBe('');
+    });
+
+    it('retries once without stale saved deviceIds on OverconstrainedError while keeping music constraints', async () => {
+        const audio = createFakeTrack('audio', 'mic-fallback');
+        const video = createFakeTrack('video', 'cam-fallback');
+        const getUserMedia = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValueOnce(new DOMException('stale device', 'OverconstrainedError'))
+            .mockResolvedValueOnce(createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: true, headphones: true },
+            cameraId: 'stale-cam',
+            microphoneId: 'stale-mic',
+        });
+
+        expect(result).toMatchObject({ ok: true, retriedWithoutDeviceId: true });
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
+        expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+            audio: {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+                deviceId: { exact: 'stale-mic' },
+            },
+            video: { deviceId: { exact: 'stale-cam' } },
+        });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            video: true,
+        });
+        expect(audio.contentHint).toBe('music');
+    });
+
+    it('does not retry a second time, without a saved deviceId, or on non-OverconstrainedError', async () => {
+        const retryFails = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValue(new DOMException('still constrained', 'OverconstrainedError'));
+
+        const withSaved = await acquireLocalMedia({
+            mediaDevices: { getUserMedia: retryFails },
+            cameraId: 'stale-cam',
+        });
+        expect(withSaved).toMatchObject({ ok: false, failure: 'no-device' });
+        expect(retryFails).toHaveBeenCalledTimes(2);
+
+        const withoutSaved = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValue(new DOMException('bad constraint', 'OverconstrainedError'));
+        const noDevice = await acquireLocalMedia({ mediaDevices: { getUserMedia: withoutSaved } });
+        expect(noDevice).toMatchObject({ ok: false, failure: 'no-device' });
+        expect(withoutSaved).toHaveBeenCalledTimes(1);
+
+        const permissionDenied = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
+        const denied = await acquireLocalMedia({
+            mediaDevices: { getUserMedia: permissionDenied },
+            microphoneId: 'saved-mic',
+        });
+        expect(denied).toMatchObject({ ok: false, failure: 'denied' });
+        expect(permissionDenied).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns no-device when mediaDevices is unavailable', async () => {
+        const result = await acquireLocalMedia({ mediaDevices: null });
+        expect(result).toMatchObject({ ok: false, failure: 'no-device' });
+    });
+
+    it('stops acquired tracks when setLocalStream rejects', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            setLocalStream: async () => {
+                throw new DOMException('sender failed', 'NotReadableError');
+            },
+        });
+
+        expect(result).toMatchObject({ ok: false, failure: 'in-use' });
+        expect(audio.stop).toHaveBeenCalledTimes(1);
+        expect(video.stop).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('switchLocalMediaTrack', () => {
+    it('passes music sound constraints with and without headphones, applies contentHint, and retries once without stale deviceId', async () => {
+        const mic1 = createFakeTrack('audio', 'mic-1');
+        const cam1 = createFakeTrack('video', 'cam-1');
+        const mic2 = createFakeTrack('audio', 'mic-2');
+        const mic3 = createFakeTrack('audio', 'mic-3');
+        const getUserMedia = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValueOnce(new DOMException('stale mic', 'OverconstrainedError'))
+            .mockResolvedValueOnce(createFakeStream([mic2]))
+            .mockResolvedValueOnce(createFakeStream([mic3]));
+
+        const firstSwitch = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: createFakeStream([mic1, cam1]),
+            deviceId: 'stale-mic',
+            settings: { musicSound: true, headphones: true },
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+        });
+
+        expect(firstSwitch.ok).toBe(true);
+        if (!firstSwitch.ok) throw new Error('expected ok');
+        expect(firstSwitch.retriedWithoutDeviceId).toBe(true);
+        expect(mic2.contentHint).toBe('music');
+        expect(firstSwitch.stream.getTracks()).toEqual([mic2, cam1]);
+        expect(mic1.stop).toHaveBeenCalledTimes(1);
+        expect(cam1.stop).not.toHaveBeenCalled();
+        expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+            audio: {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+                deviceId: { exact: 'stale-mic' },
+            },
+            video: false,
+        });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            video: false,
+        });
+
+        const secondSwitch = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: firstSwitch.stream,
+            deviceId: 'mic-usb',
+            settings: { musicSound: true, headphones: false },
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+        });
+
+        expect(secondSwitch.ok).toBe(true);
+        if (!secondSwitch.ok) throw new Error('expected ok');
+        expect(secondSwitch.retriedWithoutDeviceId).toBe(false);
+        expect(mic3.contentHint).toBe('music');
+        expect(secondSwitch.stream.getTracks()).toEqual([mic3, cam1]);
+        expect(mic2.stop).toHaveBeenCalledTimes(1);
+        expect(getUserMedia).toHaveBeenNthCalledWith(3, {
+            audio: {
+                echoCancellation: true,
+                noiseSuppression: false,
+                autoGainControl: false,
+                deviceId: { exact: 'mic-usb' },
+            },
+            video: false,
+        });
+    });
+
+    it('uses browser defaults and clears contentHint when music sound is off', async () => {
+        const mic1 = createFakeTrack('audio', 'mic-1');
+        const cam1 = createFakeTrack('video', 'cam-1');
+        const mic2 = createFakeTrack('audio', 'mic-2');
+        mic2.contentHint = 'music';
+        const getUserMedia = vi.fn(async () => createFakeStream([mic2]));
+
+        const result = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: createFakeStream([mic1, cam1]),
+            settings: { musicSound: false, headphones: true },
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+        });
+
+        expect(result.ok).toBe(true);
+        expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: false });
+        expect(mic2.contentHint).toBe('');
+    });
+
+    it('retries a video switch once without a stale deviceId and does not retry a second time', async () => {
+        const mic1 = createFakeTrack('audio', 'mic-1');
+        const cam1 = createFakeTrack('video', 'cam-1');
+        const cam2 = createFakeTrack('video', 'cam-2');
+        const getUserMedia = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValueOnce(new DOMException('stale cam', 'OverconstrainedError'))
+            .mockResolvedValueOnce(createFakeStream([cam2]));
+
+        const switched = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: createFakeStream([mic1, cam1]),
+            deviceId: 'stale-cam',
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+        });
+
+        expect(switched.ok).toBe(true);
+        if (!switched.ok) throw new Error('expected ok');
+        expect(switched.retriedWithoutDeviceId).toBe(true);
+        expect(switched.stream.getTracks()).toEqual([mic1, cam2]);
+        expect(cam1.stop).toHaveBeenCalledTimes(1);
+        expect(mic1.stop).not.toHaveBeenCalled();
+        expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+            audio: false,
+            video: { deviceId: { exact: 'stale-cam' } },
+        });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+            audio: false,
+            video: true,
+        });
+
+        const alwaysFails = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValue(new DOMException('still constrained', 'OverconstrainedError'));
+        const failed = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: switched.stream,
+            deviceId: 'stale-cam',
+            mediaDevices: { getUserMedia: alwaysFails },
+            createMediaStream: createFakeStream,
+        });
+        expect(failed).toMatchObject({ ok: false, failure: 'no-device', stream: switched.stream });
+        expect(alwaysFails).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops the replacement track and preserves currentStream when setLocalStream rejects', async () => {
+        const mic1 = createFakeTrack('audio', 'mic-1');
+        const cam1 = createFakeTrack('video', 'cam-1');
+        const mic2 = createFakeTrack('audio', 'mic-2');
+        const currentStream = createFakeStream([mic1, cam1]);
+        const getUserMedia = vi.fn(async () => createFakeStream([mic2]));
+
+        const result = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream,
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+            setLocalStream: async () => {
+                throw new DOMException('sender failed', 'NotReadableError');
+            },
+        });
+
+        expect(result).toMatchObject({ ok: false, failure: 'in-use', stream: currentStream });
+        expect(mic2.stop).toHaveBeenCalledTimes(1);
+        expect(mic1.stop).not.toHaveBeenCalled();
     });
 });
