@@ -2373,7 +2373,12 @@ describe('CallPeerEngine ICE credential refresh', () => {
         ttlSeconds,
         relay: true,
     });
-    const stunIce: CallIceResult = { ok: true, iceServers: [...STUN_ONLY_ICE_SERVERS], ttlSeconds: 14400, relay: false };
+    const stunIce: CallIceResult = {
+        ok: true,
+        iceServers: [...STUN_ONLY_ICE_SERVERS],
+        ttlSeconds: 14400,
+        relay: false,
+    };
 
     const connectedStudent = async (...answers: CallIceResult[]) => {
         const fetchIce = vi.fn<FetchCallIceFn>();
