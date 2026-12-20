@@ -422,7 +422,7 @@ export interface Purchase {
     terms: BillingTerms.PurchaseTerms;
     consentText: string;
     country: string;
-    trial: { endsOn: string } | null;
+    trial: { endsOn: string; timeZone: string | null } | null;
     /** A free-access grant at least 48h from its end: the first charge falls on it. */
     grant: { endsAtMs: number; chargeOn: string } | null;
 }
@@ -460,6 +460,9 @@ export type CheckoutTermsDeps = Pick<
     | 'TRIAL_CONSENT_WORDING_VERSION'
     | 'isTrialSlot'
     | 'acceptedTrialEndDates'
+    | 'isValidTimeZone'
+    | 'endOfLocalDate'
+    | 'trialEndsOnInZone'
     | 'trialConsentText'
     | 'trialCheckoutSubmitMessage'
     | 'GRANT_CONSENT_WORDING_VERSION'
@@ -477,12 +480,14 @@ export type CheckoutTermsDeps = Pick<
 export const purchaseKey = (
     priceId: string,
     currency: BillingTerms.Currency,
-    trialEndsOn?: string,
+    trial?: string | { endsOn: string; timeZone?: string | null },
     grant?: { endsAtMs: number; chargeOn: string },
 ): string => {
     const base = `${priceId}|${currency}`;
-    if (trialEndsOn) {
-        return `${base}|trial:${trialEndsOn}`;
+    if (trial) {
+        const endsOn = typeof trial === 'string' ? trial : trial.endsOn;
+        const timeZone = typeof trial === 'string' ? null : (trial.timeZone ?? null);
+        return timeZone ? `${base}|trial:${endsOn}@${timeZone}` : `${base}|trial:${endsOn}`;
     }
     return grant ? `${base}|grant:${Math.floor(grant.endsAtMs / 1000)}:${grant.chargeOn}` : base;
 };
@@ -860,7 +865,15 @@ const openSessionUnderLock = async (
             // A grant's first charge is a `trial_end` at the grant's end, not
             // the 14-day trial: the metadata is how stripeEvents.ts tells them apart.
             subscription_data: trial
-                ? { metadata: { ...metadata, first_charge_on: trial.endsOn }, trial_period_days: deps.terms.TRIAL_DAYS }
+                ? trial.timeZone
+                    ? {
+                          metadata: { ...metadata, first_charge_on: trial.endsOn, buyer_time_zone: trial.timeZone },
+                          trial_end: Math.floor(deps.terms.endOfLocalDate(trial.endsOn, trial.timeZone) / 1000),
+                      }
+                    : {
+                          metadata: { ...metadata, first_charge_on: trial.endsOn },
+                          trial_period_days: deps.terms.TRIAL_DAYS,
+                      }
                 : grant
                   ? {
                         metadata: { ...metadata, first_charge: 'grant_end', first_charge_on: grant.chargeOn },
@@ -1094,6 +1107,7 @@ interface CheckoutRequestBody {
         text?: string;
         trial?: boolean;
         trialEndsOn?: string;
+        timeZone?: string;
         firstChargeOn?: string;
     };
 }
@@ -1192,7 +1206,7 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
             ? grantRead.endsAtMs
             : null;
     const firstChargeOn = body.consent.firstChargeOn;
-    let trial: { endsOn: string } | null = null;
+    let trial: { endsOn: string; timeZone: string | null } | null = null;
     let grant: { endsAtMs: number; chargeOn: string } | null = null;
     let consentText: string;
     if (grantEndsAtMs !== null) {
@@ -1209,15 +1223,25 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
         return deps.json(CONSENT_OUTDATED, 409);
     } else if (body.consent.trial === true) {
         const endsOn = body.consent.trialEndsOn;
-        if (
-            !deps.terms.isTrialSlot(slot) ||
-            typeof endsOn !== 'string' ||
-            !deps.terms.acceptedTrialEndDates(deps.now()).includes(endsOn)
-        ) {
+        const rawTimeZone = body.consent.timeZone;
+        if (!deps.terms.isTrialSlot(slot) || typeof endsOn !== 'string') {
+            return deps.json(CONSENT_OUTDATED, 409);
+        }
+        let timeZone: string | null = null;
+        if (rawTimeZone !== undefined) {
+            if (
+                typeof rawTimeZone !== 'string' ||
+                !deps.terms.isValidTimeZone(rawTimeZone) ||
+                endsOn !== deps.terms.trialEndsOnInZone(deps.now(), rawTimeZone)
+            ) {
+                return deps.json(CONSENT_OUTDATED, 409);
+            }
+            timeZone = rawTimeZone;
+        } else if (!deps.terms.acceptedTrialEndDates(deps.now()).includes(endsOn)) {
             return deps.json(CONSENT_OUTDATED, 409);
         }
         consentText = deps.terms.trialConsentText(terms, endsOn);
-        trial = { endsOn };
+        trial = { endsOn, timeZone };
     } else {
         consentText = deps.terms.autoRenewalConsentText(terms);
     }
@@ -1226,7 +1250,7 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
     }
     const purchase: Purchase = {
         priceId,
-        key: purchaseKey(priceId, currency, trial?.endsOn, grant ?? undefined),
+        key: purchaseKey(priceId, currency, trial ?? undefined, grant ?? undefined),
         terms,
         consentText,
         country,

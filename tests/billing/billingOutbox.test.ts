@@ -1370,6 +1370,31 @@ describe('trial mail delivery', () => {
             expect(h.resend.delivered[0]?.body).toContain('Your Cleffy trial ends on Jan 11');
         });
 
+        it('reschedules a zoned reminder onto the shifted local remind date in buyerTimeZone', async () => {
+            const h = reminderRun();
+            const zone = 'America/Los_Angeles';
+            const shiftedEnd = new Date(billingTerms.endOfLocalDate('2027-01-06', zone)).toISOString();
+            h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, trialEnd: shiftedEnd });
+            h.outbox.add('trial_ending_reminder', {
+                ...reminder,
+                trialEnd: new Date(billingTerms.endOfLocalDate('2027-01-02', zone)).toISOString(),
+                firstChargeOn: '2027-01-02',
+                buyerTimeZone: zone,
+            }).mode = 'test';
+
+            expect(await h.drain()).toMatchObject({ done: 1, sent: 0 });
+            const expectedSendAt = new Date(billingTerms.zonedInstant('2027-01-03', zone, '09:00:00')).toISOString();
+            expect(h.scheduleMail).toHaveBeenCalledExactlyOnceWith(
+                'trial_ending_reminder',
+                'sub_trial_11:' + shiftedEnd,
+                'test',
+                { ...reminder, trialEnd: shiftedEnd, firstChargeOn: '2027-01-06', buyerTimeZone: zone },
+                expectedSendAt,
+            );
+            const firstCronTickMs = Math.ceil(Date.parse(expectedSendAt) / MINUTE) * MINUTE;
+            expect(billingTerms.isoDateInZone(firstCronTickMs, zone)).toBe('2027-01-03');
+        });
+
         it('schedules only one replacement if the worker loses the settlement', async () => {
             const h = reminderRun();
             h.readTrialSubscription.mockResolvedValue({ ...TRIAL_SUBSCRIPTION, trialEnd: newEnd });
@@ -1532,6 +1557,60 @@ describe('purchaseMailsFor', () => {
             'trialEnd',
             'userId',
         ]);
+    });
+
+    it('schedules a zoned trial reminder on the promised local date before the next cron tick (LA midnight replay)', () => {
+        const zone = 'America/Los_Angeles';
+        const firstChargeOn = '2027-01-02';
+        const trialEnd = new Date(billingTerms.endOfLocalDate(firstChargeOn, zone)).toISOString();
+        const entries = purchaseMailsFor({
+            ...TRIAL_STARTED,
+            trialEnd,
+            firstChargeOn,
+            buyerTimeZone: zone,
+        });
+        const reminder = entries.find((entry) => entry.kind === 'trial_ending_reminder');
+        expect(reminder?.sendAt).toBeDefined();
+
+        const sendAtMs = Date.parse(reminder!.sendAt!);
+        const firstCronTickMs = Math.ceil(sendAtMs / MINUTE) * MINUTE;
+        const promisedRemindOn = billingTerms.trialRemindOn(firstChargeOn);
+        expect(promisedRemindOn).toBe('2026-12-30');
+        expect(sendAtMs).toBe(billingTerms.zonedInstant(promisedRemindOn, zone, '09:00:00'));
+        expect(billingTerms.isoDateInZone(sendAtMs, zone)).toBe(promisedRemindOn);
+        expect(billingTerms.isoDateInZone(firstCronTickMs, zone)).toBe(promisedRemindOn);
+        expect(sendAtMs).toBeLessThan(Date.parse(trialEnd));
+        expect(reminder!.payload.buyerTimeZone).toBe(zone);
+    });
+
+    it.each([
+        ['UTC', '2027-01-02', '2026-12-30'],
+        ['America/Los_Angeles', '2027-03-16', '2027-03-13'],
+        ['America/Los_Angeles', '2027-11-09', '2027-11-06'],
+        ['Pacific/Auckland', '2027-01-02', '2026-12-30'],
+        ['America/Nuuk', '2026-03-28', '2026-03-25'],
+        ['America/Santiago', '2026-04-04', '2026-04-01'],
+    ])('delivers the reminder in %s when trial ends %s on local date %s', (zone, firstChargeOn, expectedRemindOn) => {
+        const trialEnd = new Date(billingTerms.endOfLocalDate(firstChargeOn, zone)).toISOString();
+        const entries = purchaseMailsFor({
+            ...TRIAL_STARTED,
+            trialEnd,
+            firstChargeOn,
+            buyerTimeZone: zone,
+        });
+        const reminder = entries.find((entry) => entry.kind === 'trial_ending_reminder')!;
+        const sendAtMs = Date.parse(reminder.sendAt!);
+        const firstCronTickMs = Math.ceil(sendAtMs / MINUTE) * MINUTE;
+        expect(billingTerms.isoDateInZone(sendAtMs, zone)).toBe(expectedRemindOn);
+        expect(billingTerms.isoDateInZone(firstCronTickMs, zone)).toBe(expectedRemindOn);
+        expect(sendAtMs).toBe(billingTerms.zonedInstant(expectedRemindOn, zone, '09:00:00'));
+    });
+
+    it('falls back to trialEnd - 72h when buyerTimeZone is invalid or omitted', () => {
+        const trialEnd = '2027-01-03T07:59:59.000Z';
+        expect(trialReminderSendAt(trialEnd)).toBe('2026-12-31T07:59:59.000Z');
+        expect(trialReminderSendAt(trialEnd, '2027-01-02', 'Not/AZone')).toBe('2026-12-31T07:59:59.000Z');
+        expect(trialReminderSendAt(trialEnd, null, 'America/Los_Angeles')).toBe('2026-12-31T07:59:59.000Z');
     });
 });
 

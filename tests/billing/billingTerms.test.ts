@@ -11,12 +11,15 @@ import {
     checkoutSubmitMessage,
     CONSENT_WORDING_VERSION,
     currencyForCountry,
+    endOfLocalDate,
     EUR_COUNTRIES,
     formatMoney,
     formatTrialDate,
     formatTrialWeekdayDate,
     hasStatutoryWithdrawalRight,
     isTrialSlot,
+    isValidTimeZone,
+    isoDateInZone,
     MODEL_WITHDRAWAL_FORM,
     PLAN_PRICES,
     PLAN_SLOTS,
@@ -32,6 +35,7 @@ import {
     trialCheckoutSubmitMessage,
     trialConsentText,
     trialEndsOnFor,
+    trialEndsOnInZone,
     formatChargeDate,
     grantCheckoutSubmitMessage,
     grantConsentText,
@@ -43,6 +47,7 @@ import {
     trialTaxPhrase,
     WITHDRAWAL_SUMMARY,
     withinRefundWindow,
+    zonedInstant,
 } from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_OPERATOR, LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
 import { CATALOG_KEYS } from '../../supabase/functions/_shared/stripeMode';
@@ -858,5 +863,162 @@ describe('free-access grant first-charge terms', () => {
         expect(consent).toContain('cleffy.io/cancel');
         expect(grantConsentText(terms, '2027-06-16')).not.toBe(consent);
         expect(grantCheckoutSubmitMessage(terms, '2027-06-15')).toContain(`First charge of ${terms.price}`);
+    });
+});
+
+describe('isoDateInZone / zonedInstant', () => {
+    const DAY_MS = 86_400_000;
+
+    it('reads the right local date across UTC, LA and Auckland, including instants spanning calendar dates', () => {
+        const dec19La = Date.parse('2026-12-20T07:50:00Z');
+        expect(isoDateInZone(dec19La, 'America/Los_Angeles')).toBe('2026-12-19');
+        expect(isoDateInZone(dec19La, 'UTC')).toBe('2026-12-20');
+        expect(isoDateInZone(dec19La, 'Pacific/Auckland')).toBe('2026-12-20');
+
+        const dec21Nz = Date.parse('2026-12-20T11:30:00Z');
+        expect(isoDateInZone(dec21Nz, 'America/Los_Angeles')).toBe('2026-12-20');
+        expect(isoDateInZone(dec21Nz, 'UTC')).toBe('2026-12-20');
+        expect(isoDateInZone(dec21Nz, 'Pacific/Auckland')).toBe('2026-12-21');
+
+        const threeDates = Date.parse('2026-12-20T10:30:00Z');
+        expect(isoDateInZone(threeDates, 'Pacific/Pago_Pago')).toBe('2026-12-19');
+        expect(isoDateInZone(threeDates, 'UTC')).toBe('2026-12-20');
+        expect(isoDateInZone(threeDates, 'Pacific/Kiritimati')).toBe('2026-12-21');
+    });
+
+    it.each([
+        ['2027-01-02', 'UTC'],
+        ['2027-01-02', 'America/Los_Angeles'],
+        ['2027-01-02', 'Pacific/Auckland'],
+        ['2027-03-14', 'America/Los_Angeles'],
+        ['2027-03-16', 'America/Los_Angeles'],
+    ])('round-trips zonedInstant(%s, %s, 23:59:59) back to the same local date', (isoDate, zone) => {
+        const instant = zonedInstant(isoDate, zone, '23:59:59');
+        expect(isoDateInZone(instant, zone)).toBe(isoDate);
+    });
+
+    it('resolves a spring-forward gap time forward and a fall-back overlap to the earlier instant', () => {
+        expect(zonedInstant('2027-03-14', 'America/Los_Angeles', '02:30:00')).toBe(Date.parse('2027-03-14T10:30:00Z'));
+        expect(zonedInstant('2027-11-07', 'America/Los_Angeles', '01:30:00')).toBe(Date.parse('2027-11-07T08:30:00Z'));
+        expect(zonedInstant('2027-04-04', 'Pacific/Auckland', '02:30:00')).toBe(Date.parse('2027-04-03T13:30:00Z'));
+    });
+
+    it('validates IANA time zones with isValidTimeZone', () => {
+        expect(isValidTimeZone('UTC')).toBe(true);
+        expect(isValidTimeZone('America/Los_Angeles')).toBe(true);
+        expect(isValidTimeZone('Pacific/Auckland')).toBe(true);
+        expect(isValidTimeZone('Not/AZone')).toBe(false);
+        expect(isValidTimeZone('')).toBe(false);
+        expect(isValidTimeZone(' UTC ')).toBe(false);
+    });
+
+    it.each([
+        ['UTC', Date.parse('2026-12-19T23:50:00Z'), '2027-01-02'],
+        ['America/Los_Angeles', Date.parse('2026-12-20T07:50:00Z'), '2027-01-02'],
+        ['Pacific/Auckland', Date.parse('2026-12-19T10:50:00Z'), '2027-01-02'],
+        ['America/Los_Angeles', Date.parse('2027-03-02T07:50:00Z'), '2027-03-16'],
+    ])('trialEndsOnInZone matches elapsed now + 14d in %s', (zone, nowMs, expectedDate) => {
+        expect(trialEndsOnInZone(nowMs, zone)).toBe(expectedDate);
+        expect(trialEndsOnInZone(nowMs, zone)).toBe(isoDateInZone(nowMs + TRIAL_DAYS * DAY_MS, zone));
+    });
+
+    it('matches trialEndsOnFor in the runtime zone', () => {
+        const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        for (const nowMs of [
+            Date.parse('2026-12-20T07:50:00Z'),
+            Date.parse('2027-03-02T07:50:00Z'),
+            Date.parse('2027-11-01T07:50:00Z'),
+        ]) {
+            expect(trialEndsOnInZone(nowMs, runtimeZone)).toBe(trialEndsOnFor(new Date(nowMs)));
+        }
+    });
+
+    it.each([
+        ['America/Santiago fall-back 23:xx overlap (start)', 'America/Santiago', 1_774_148_400_000, '2026-04-04'],
+        ['America/Santiago fall-back 23:xx overlap (late)', 'America/Santiago', 1_774_151_100_000, '2026-04-04'],
+        ['Africa/Cairo fall-back 23:xx overlap', 'Africa/Cairo', 1_792_098_000_000, '2026-10-29'],
+        ['America/Godthab spring-forward 23:xx gap', 'America/Godthab', 1_773_453_600_000, '2026-03-28'],
+        ['America/Nuuk spring-forward 23:xx gap', 'America/Nuuk', 1_773_453_600_000, '2026-03-28'],
+        [
+            'America/Havana midnight spring-forward gap',
+            'America/Havana',
+            Date.parse('2027-02-27T23:50:00-05:00'),
+            '2027-03-13',
+        ],
+    ])(
+        'endOfLocalDate stays on the consented date without shortening the trial for %s',
+        (_label, zone, nowMs, expectedDate) => {
+            const endsOn = trialEndsOnInZone(nowMs, zone);
+            expect(endsOn).toBe(expectedDate);
+            const end = endOfLocalDate(endsOn, zone);
+            expect(isoDateInZone(end, zone)).toBe(endsOn);
+            expect(isoDateInZone(end + 1000, zone)).not.toBe(endsOn);
+            expect(end).toBeGreaterThanOrEqual(nowMs + TRIAL_DAYS * DAY_MS);
+        },
+    );
+
+    it('endOfLocalDate stays on the consented date and never shortens trials across all IANA zones near transitions', () => {
+        const start = Date.UTC(2026, 0, 1);
+        const stop = Date.UTC(2027, 0, 1);
+        const step = 12 * 3_600_000;
+        const deltas = [-3_600_000, -1000, 0, 1000, 3_600_000];
+        let transitionCount = 0;
+
+        for (const zone of Intl.supportedValuesOf('timeZone')) {
+            const dtf = new Intl.DateTimeFormat('en-CA', {
+                timeZone: zone,
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hourCycle: 'h23',
+            });
+            const offsetOf = (ms: number): number => {
+                const parts = dtf.formatToParts(new Date(ms));
+                const get = (type: Intl.DateTimeFormatPartTypes) =>
+                    Number(parts.find((part) => part.type === type)?.value ?? 0);
+                return (
+                    Date.UTC(
+                        get('year'),
+                        get('month') - 1,
+                        get('day'),
+                        get('hour') % 24,
+                        get('minute'),
+                        get('second'),
+                    ) - ms
+                );
+            };
+            let prev = offsetOf(start);
+            for (let t = start + step; t <= stop; t += step) {
+                const next = offsetOf(t);
+                if (next === prev) {
+                    continue;
+                }
+                transitionCount += 1;
+                let lo = t - step;
+                let hi = t;
+                while (hi - lo > 1000) {
+                    const mid = Math.floor((lo + hi) / 2000) * 1000;
+                    if (offsetOf(mid) === prev) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                for (const delta of deltas) {
+                    const target = hi + delta;
+                    const nowMs = target - TRIAL_DAYS * DAY_MS;
+                    const endsOn = trialEndsOnInZone(nowMs, zone);
+                    const pinned = endOfLocalDate(endsOn, zone);
+                    expect(isoDateInZone(pinned, zone), `${zone} ${endsOn}`).toBe(endsOn);
+                    expect(isoDateInZone(pinned + 1000, zone), `${zone} ${endsOn} +1s`).not.toBe(endsOn);
+                    expect(pinned, `${zone} ${endsOn}`).toBeGreaterThanOrEqual(nowMs + TRIAL_DAYS * DAY_MS);
+                }
+                prev = next;
+            }
+        }
+        expect(transitionCount).toBeGreaterThan(100);
     });
 });
