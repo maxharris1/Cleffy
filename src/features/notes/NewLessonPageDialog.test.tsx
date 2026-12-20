@@ -1,5 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -34,15 +35,25 @@ const Location = () => {
     return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
 };
 
+const Host = ({ recipients, onClose }: { recipients: NoteRecipient[]; onClose: () => void }) => {
+    const [open, setOpen] = useState(true);
+    return open ? (
+        <NewLessonPageDialog
+            documentId="doc-1"
+            scoreTitle="Minuet in G"
+            recipients={recipients}
+            onClose={() => {
+                onClose();
+                setOpen(false);
+            }}
+        />
+    ) : null;
+};
+
 const renderDialog = (recipients: NoteRecipient[], onClose = vi.fn()) => {
     render(
         <MemoryRouter initialEntries={['/doc/doc-1']}>
-            <NewLessonPageDialog
-                documentId="doc-1"
-                scoreTitle="Minuet in G"
-                recipients={recipients}
-                onClose={onClose}
-            />
+            <Host recipients={recipients} onClose={onClose} />
             <Location />
         </MemoryRouter>,
     );
@@ -88,6 +99,7 @@ describe('NewLessonPageDialog, solo copy', () => {
             notedOn: '2026-12-15',
         });
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/doc/doc-1?lessonPage=page-9'));
+        expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('saves an empty name as no title', async () => {
@@ -122,6 +134,7 @@ describe('NewLessonPageDialog, copy with a student', () => {
 
         expect(onClose).toHaveBeenCalledOnce();
         expect(createLessonPage).not.toHaveBeenCalled();
+        expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('Create page saves the chosen settings for the student and opens the page', async () => {
@@ -144,6 +157,7 @@ describe('NewLessonPageDialog, copy with a student', () => {
             notedOn: '2026-12-15',
         });
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/doc/doc-1?lessonPage=page-2'));
+        expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('choosing Only you under Who can see it forces Only you under Who can draw', async () => {

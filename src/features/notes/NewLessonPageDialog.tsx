@@ -113,7 +113,10 @@ export const NewLessonPageDialog = ({ documentId, scoreTitle, recipients, onClos
         documentId,
         studentUserId: only?.studentUserId ?? null,
         teacher,
-        onCreated: (page) => navigate(`/doc/${page.document_id}?lessonPage=${page.id}`),
+        onCreated: (page) => {
+            onClose();
+            void navigate(`/doc/${page.document_id}?lessonPage=${page.id}`);
+        },
     });
     const youAnd = `You and ${studentName}`;
 
