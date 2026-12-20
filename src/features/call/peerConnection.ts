@@ -142,6 +142,14 @@ const defaultCreatePeerConnection = (configuration: RTCConfiguration): PeerConne
 
 const defaultCreateMediaStream = (): MediaStream => new MediaStream();
 
+const createRelease = (): { promise: Promise<void>; resolve: () => void } => {
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+};
+
 const stopTracks = (tracks: readonly MediaStreamTrack[]): void => {
     for (const track of tracks) {
         track.stop();
@@ -226,6 +234,8 @@ export class CallPeerEngine {
     private localVideoTrack: MediaStreamTrack | null = null;
     private localEpoch = 0;
     private localStreamQueue: Promise<void> = Promise.resolve();
+    private pendingLocalTracks = new Set<readonly MediaStreamTrack[]>();
+    private releaseLocal = createRelease();
     private hungUp: { reason: HangupReason; callId: string | null } | null = null;
     private iceServers: RTCIceServer[] = [];
     private iceServersRelay = false;
@@ -259,7 +269,10 @@ export class CallPeerEngine {
         const audio = stream?.getAudioTracks()[0] ?? null;
         const video = stream?.getVideoTracks()[0] ?? null;
         const epoch = this.localEpoch;
-        const run = this.localStreamQueue.then(() => this.switchLocalTracks(epoch, tracks, audio, video));
+        this.pendingLocalTracks.add(tracks);
+        const run = this.localStreamQueue
+            .then(() => this.switchLocalTracks(epoch, tracks, audio, video))
+            .finally(() => this.pendingLocalTracks.delete(tracks));
         this.localStreamQueue = run.catch(() => undefined);
         return run;
     }
@@ -846,24 +859,29 @@ export class CallPeerEngine {
         video: MediaStreamTrack | null,
     ): Promise<void> {
         if (epoch !== this.localEpoch) {
-            stopTracks(tracks);
             return;
         }
         const audioTransceiver = this.audioTransceiver;
         const videoTransceiver = this.videoTransceiver;
-        const results = await Promise.allSettled([
-            audioTransceiver?.sender.replaceTrack(audio),
-            videoTransceiver?.sender.replaceTrack(video),
+        const released = this.releaseLocal.promise;
+        const results = await Promise.race([
+            Promise.allSettled([
+                audioTransceiver?.sender.replaceTrack(audio),
+                videoTransceiver?.sender.replaceTrack(video),
+            ]),
+            released,
         ]);
-        if (epoch !== this.localEpoch) {
-            stopTracks(tracks);
+        if (!results || epoch !== this.localEpoch) {
             return;
         }
         const failure = results.find((result) => result.status === 'rejected');
         if (failure) {
-            await Promise.allSettled([
-                audioTransceiver?.sender.replaceTrack(this.localAudioTrack),
-                videoTransceiver?.sender.replaceTrack(this.localVideoTrack),
+            await Promise.race([
+                Promise.allSettled([
+                    audioTransceiver?.sender.replaceTrack(this.localAudioTrack),
+                    videoTransceiver?.sender.replaceTrack(this.localVideoTrack),
+                ]),
+                released,
             ]);
             throw failure.reason;
         }
@@ -880,7 +898,13 @@ export class CallPeerEngine {
 
     private releaseLocalStream(): void {
         this.localEpoch += 1;
+        this.releaseLocal.resolve();
+        this.releaseLocal = createRelease();
         stopTracks(this.localTracks);
+        for (const tracks of this.pendingLocalTracks) {
+            stopTracks(tracks);
+        }
+        this.pendingLocalTracks.clear();
         this.localTracks = [];
         this.localAudioTrack = null;
         this.localVideoTrack = null;

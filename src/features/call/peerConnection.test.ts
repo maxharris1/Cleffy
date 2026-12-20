@@ -2696,6 +2696,8 @@ class FakePeerConnection implements PeerConnectionLike {
 
     readonly ops: string[] = [];
     private readonly replaceTrackFailures = new Map<string, Error>();
+    private readonly replaceTrackDelays = new Map<string, number>();
+    private closed = false;
     readonly remoteSdps: string[] = [];
     readonly remoteCandidates: string[] = [];
 
@@ -2739,6 +2741,14 @@ class FakePeerConnection implements PeerConnectionLike {
                         this.ops.push(`replaceTrackRejected:${kind}:${track?.id ?? 'null'}`);
                         throw failure;
                     }
+                    const delay = this.replaceTrackDelays.get(kind);
+                    if (delay !== undefined) {
+                        this.replaceTrackDelays.delete(kind);
+                        await new Promise((resolve) => setTimeout(resolve, delay));
+                        if (this.closed) {
+                            await new Promise(() => undefined);
+                        }
+                    }
                     await recording.sender.replaceTrack(track);
                 },
             },
@@ -2747,6 +2757,10 @@ class FakePeerConnection implements PeerConnectionLike {
 
     failNextReplaceTrack(kind: 'audio' | 'video', error: Error): void {
         this.replaceTrackFailures.set(kind, error);
+    }
+
+    delayNextReplaceTrack(kind: 'audio' | 'video', ms: number): void {
+        this.replaceTrackDelays.set(kind, ms);
     }
 
     restartIce(): void {
@@ -2824,6 +2838,7 @@ class FakePeerConnection implements PeerConnectionLike {
     }
 
     close(): void {
+        this.closed = true;
         this.ops.push('close');
     }
 
@@ -3266,6 +3281,60 @@ describe('CallPeerEngine with linked FakePeerConnections', () => {
 
         expect(camA.stop).toHaveBeenCalledTimes(1);
         expect(camB.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('leave() during a pending device switch stops the new tracks and frees the next call to switch', async () => {
+        vi.useFakeTimers();
+        try {
+            const { engines, pcs, bus } = createLinkedCall();
+            const camA = createFakeTrack('video', 'cam-a');
+            const micB = createFakeTrack('audio', 'mic-b');
+            const camB = createFakeTrack('video', 'cam-b');
+            const camC = createFakeTrack('video', 'cam-c');
+            const camD = createFakeTrack('video', 'cam-d');
+            await engines.teacher.start();
+            await engines.student.setLocalStream(createLocalStream('student-a', camA));
+            await engines.student.join();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+
+            const oldPc = pcs.student;
+            oldPc.delayNextReplaceTrack('video', 10);
+            const pendingSwitch = engines.student.setLocalStream(createLocalStream('student-b', micB, camB));
+            const queuedSwitch = engines.student.setLocalStream(createLocalStream('student-d', camD));
+            await vi.advanceTimersByTimeAsync(1);
+            expect(oldPc.ops.slice(-1)).toEqual(['replaceTrack:audio:mic-b']);
+
+            engines.student.leave();
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            expect(engines.student.getSnapshot().state).toEqual({ status: 'ended' });
+            expect(bus.presences.student.at(-1)).toEqual({ inCall: false, muted: true, cameraOff: true });
+            expect(camA.stop).toHaveBeenCalledTimes(1);
+            expect(micB.stop).toHaveBeenCalledTimes(1);
+            expect(camB.stop).toHaveBeenCalledTimes(1);
+            expect(camD.stop).toHaveBeenCalledTimes(1);
+            await expect(pendingSwitch).resolves.toBeUndefined();
+            await expect(queuedSwitch).resolves.toBeUndefined();
+            expect(oldPc.ops).not.toContain('replaceTrack:video:cam-d');
+
+            await engines.student.join();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+            expect(pcs.student).not.toBe(oldPc);
+
+            await engines.student.setLocalStream(createLocalStream('student-c', camC));
+            expect(pcs.student.ops.filter((op) => op.startsWith('replaceTrack:video'))).toEqual([
+                'replaceTrack:video:cam-c',
+            ]);
+            expect(camC.stop).not.toHaveBeenCalled();
+
+            engines.student.leave();
+            expect(camC.stop).toHaveBeenCalledTimes(1);
+            expect(bus.errors).toEqual([]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('a rejected device switch keeps the old camera live and reapplies it on rejoin', async () => {
