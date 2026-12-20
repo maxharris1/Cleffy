@@ -100,12 +100,10 @@ const AudienceSelect = ({ id, label, value, options, disabled, onChange }: Audie
 export interface NewLessonPageDialogProps {
     documentId: string;
     scoreTitle: string;
-    /** The copy's students (listNoteRecipients): none makes it the solo player's dialog. */
     recipients: NoteRecipient[];
     onClose: () => void;
 }
 
-/** New page on a score copy: the teacher's lesson page when the copy has a student, else the solo player's page. Opens the saved page in the viewer. */
 export const NewLessonPageDialog = ({ documentId, scoreTitle, recipients, onClose }: NewLessonPageDialogProps) => {
     const navigate = useNavigate();
     const teacher = recipients.length > 0;

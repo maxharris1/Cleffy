@@ -20,7 +20,6 @@ export const shortDay = (iso: string): string => {
     return `${parts.weekday} ${parts.month} ${parts.day}`;
 };
 
-/** `Today, ` in front on the day itself, the year after it outside this year. */
 export const dayLabel = (notedOn: string, today: string): string => {
     const day = shortDay(notedOn);
     if (notedOn === today) {

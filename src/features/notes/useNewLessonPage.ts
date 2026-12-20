@@ -4,12 +4,10 @@ import { createLessonPage } from '@/features/notes/lessonPagesService';
 import { todayIsoDate } from '@/features/notes/notesService';
 import type { LessonPagePaper, LessonPageRow } from '@/types/database';
 
-/** `you`: only the teacher. `both`: the teacher and the copy's student. */
 export type PageAudience = 'you' | 'both';
 
 interface NewLessonPageOptions {
     documentId: string;
-    /** The copy's student; null on a solo copy, whose pages are always private and drawn only by the owner. */
     studentUserId: string | null;
     teacher: boolean;
     onCreated: (page: LessonPageRow) => void;
