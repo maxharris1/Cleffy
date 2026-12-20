@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { CallPeerEngine, type CallEngineSnapshot, type CallRole } from '@/features/call/peerConnection';
 import { fetchDocument } from '@/features/library/documentsService';
@@ -16,6 +16,13 @@ export interface UseLessonCallOptions {
 
 export interface UseLessonCallResult extends CallEngineSnapshot {
     teacherInCall: boolean;
+    start(): Promise<void>;
+    join(): Promise<void>;
+}
+
+interface ActiveCall {
+    engine: CallPeerEngine;
+    teacherInCall: boolean;
 }
 
 interface Session {
@@ -30,14 +37,10 @@ const IDLE_ENGINE: CallEngineSnapshot = {
     relay: false,
 };
 
-const IDLE_RESULT: UseLessonCallResult = {
-    ...IDLE_ENGINE,
-    teacherInCall: false,
-};
-
 export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions): UseLessonCallResult => {
     const [userId, setUserId] = useState<string | null>(null);
     const [session, setSession] = useState<Session | null>(null);
+    const activeRef = useRef<ActiveCall | null>(null);
     const enabled = features.lessonCall && !!scoreId && !!studentId;
     const sessionKey = enabled && userId ? JSON.stringify([scoreId, studentId, role, userId]) : null;
 
@@ -57,7 +60,7 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
 
         let cancelled = false;
         let call: CallChannel | undefined;
-        let engine: CallPeerEngine | undefined;
+        let active: ActiveCall | undefined;
         let retry: ReturnType<typeof setTimeout> | undefined;
         let attempt = 0;
 
@@ -94,14 +97,16 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
                     cameraOff: true,
                 },
                 onPeers: (peers) => {
-                    update({ teacherInCall: peers.some((peer) => peer.role === 'teacher' && peer.inCall) });
+                    const teacherInCall = peers.some((peer) => peer.role === 'teacher' && peer.inCall);
+                    if (active) active.teacherInCall = teacherInCall;
+                    update({ teacherInCall });
                 },
                 onMessage: (message) => {
-                    void engine?.handleMessage(message);
+                    void active?.engine.handleMessage(message);
                 },
             });
             call = activeCall;
-            engine = new CallPeerEngine({
+            const engine = new CallPeerEngine({
                 role,
                 selfId: userId,
                 scoreId,
@@ -111,6 +116,8 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
                     update({ engine: snapshot });
                 },
             });
+            active = { engine, teacherInCall: false };
+            activeRef.current = active;
             await activeCall.start();
         };
         void connect();
@@ -118,17 +125,29 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
         return () => {
             cancelled = true;
             clearTimeout(retry);
-            engine?.leave();
+            active?.engine.leave();
+            if (activeRef.current === active) activeRef.current = null;
             call?.stop();
             setSession((prev) => (prev?.key === sessionKey ? null : prev));
         };
     }, [scoreId, studentId, role, userId, sessionKey]);
 
+    const start = useCallback(async () => {
+        await activeRef.current?.engine.start();
+    }, []);
+
+    const join = useCallback(async () => {
+        const active = activeRef.current;
+        if (active?.teacherInCall) await active.engine.join();
+    }, []);
+
     if (!sessionKey || session?.key !== sessionKey) {
-        return IDLE_RESULT;
+        return { ...IDLE_ENGINE, teacherInCall: false, start, join };
     }
     return {
         ...session.engine,
         teacherInCall: session.teacherInCall,
+        start,
+        join,
     };
 };
