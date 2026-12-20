@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { CallRole, CallState } from '@/features/call/peerConnection';
 import { loadMediaPreferences } from '@/features/call/localMedia';
 import { useRightDock } from '@/features/call/rightDock';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
+import { useTrackSnapshot } from '@/features/call/useTrackSnapshot';
 import { VideoTile } from '@/features/call/VideoTile';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { MicIcon, MicOffIcon, PhoneOffIcon, SettingsIcon, VideoIcon, VideoOffIcon } from '@/ui/icons';
@@ -39,8 +40,21 @@ export const CallWindow = (props: CallWindowProps) =>
         <OpenCallWindow {...props} status={props.call.state.status as OpenStatus} />
     ) : null;
 
+type TrackKind = 'audio' | 'video';
+
+const setKindEnabled = (stream: MediaStream | null, kind: TrackKind, enabled: boolean) => {
+    stream?.getTracks().forEach((track) => {
+        if (track.kind === kind) {
+            track.enabled = enabled;
+        }
+    });
+};
+
 const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) => {
     const [stream, setStream] = useState<MediaStream | null>(null);
+    const [off, setOff] = useState<Record<TrackKind, boolean>>({ audio: false, video: false });
+    const choices = useRef(off);
+
     useEffect(() => {
         const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
         if (!media?.getUserMedia) {
@@ -60,6 +74,8 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
                     return;
                 }
                 acquired = granted;
+                setKindEnabled(granted, 'audio', !choices.current.audio);
+                setKindEnabled(granted, 'video', !choices.current.video);
                 setStream(granted);
                 void setLocalStream(granted);
             })
@@ -69,34 +85,32 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
             acquired?.getTracks().forEach((track) => track.stop());
         };
     }, [setLocalStream]);
-    return stream;
+
+    const toggle = (kind: TrackKind) => {
+        const next = { ...choices.current, [kind]: !choices.current[kind] };
+        choices.current = next;
+        setKindEnabled(stream, kind, !next[kind]);
+        setOff(next);
+    };
+
+    return { stream, muted: off.audio, cameraOff: off.video, toggle };
 };
 
-const useTrackToggle = (stream: MediaStream | null, kind: 'audio' | 'video') => {
-    const [off, setOff] = useState(false);
-    useEffect(() => {
-        stream?.getTracks().forEach((track) => {
-            if (track.kind === kind) {
-                track.enabled = !off;
-            }
-        });
-    }, [stream, kind, off]);
-    return [off, () => setOff((was) => !was)] as const;
-};
+const allMuted = (tracks: MediaStreamTrack[]) =>
+    tracks.length > 0 && tracks.every((track) => track.muted || !track.enabled);
 
 const OpenCallWindow = ({
     call,
     role,
     remoteName,
-    remoteMuted = false,
+    remoteMuted,
     remoteCameraOff = false,
     status,
 }: CallWindowProps & { status: OpenStatus }) => {
     const docked = useMediaQuery('(min-width: 1024px)');
     const dockRef = useRightDock();
-    const localStream = useLocalMedia(call.setLocalStream);
-    const [muted, toggleMute] = useTrackToggle(localStream, 'audio');
-    const [cameraOff, toggleCamera] = useTrackToggle(localStream, 'video');
+    const { stream: localStream, muted, cameraOff, toggle } = useLocalMedia(call.setLocalStream);
+    const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
     const waiting = role === 'teacher' && (status === 'starting' || status === 'ringing');
     const connection = CONNECTION[status];
     const overlay = waiting
@@ -139,19 +153,21 @@ const OpenCallWindow = ({
                             stream={call.remoteStream}
                             name={remoteName}
                             label={remoteName}
-                            muted={remoteMuted}
+                            muted={remoteMuted ?? remoteMicMuted}
                             cameraOff={remoteCameraOff}
                             className="h-full w-full"
                         />
-                        <VideoTile
-                            stream={localStream}
-                            name="You"
-                            mirrored
-                            muteAudio
-                            cameraOff={cameraOff}
-                            size="pip"
-                            className="absolute top-2 right-2 h-12 w-16 rounded-md ring-2 ring-white/85"
-                        />
+                        <div className="absolute top-2 right-2 h-12 w-16">
+                            <VideoTile
+                                stream={localStream}
+                                name="You"
+                                mirrored
+                                muteAudio
+                                cameraOff={cameraOff}
+                                size="pip"
+                                className="h-full w-full rounded-md ring-2 ring-white/85"
+                            />
+                        </div>
                     </>
                 )}
                 {overlay ? (
@@ -163,13 +179,13 @@ const OpenCallWindow = ({
                     </div>
                 ) : null}
                 <div className="absolute inset-x-0 bottom-0 flex h-[52px] items-center justify-center gap-2 bg-gradient-to-b from-transparent to-black/55">
-                    <ControlButton label={muted ? 'Unmute' : 'Mute'} active={muted} onClick={toggleMute}>
+                    <ControlButton label={muted ? 'Unmute' : 'Mute'} active={muted} onClick={() => toggle('audio')}>
                         {muted ? <MicOffIcon size={18} /> : <MicIcon size={18} />}
                     </ControlButton>
                     <ControlButton
                         label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
                         active={cameraOff}
-                        onClick={toggleCamera}
+                        onClick={() => toggle('video')}
                     >
                         {cameraOff ? <VideoOffIcon size={18} /> : <VideoIcon size={18} />}
                     </ControlButton>

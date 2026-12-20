@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { initialsOf } from '@/features/account/initials';
+import { useTrackSnapshot } from '@/features/call/useTrackSnapshot';
 
 export interface VideoTileProps {
     stream: MediaStream | null;
@@ -14,61 +15,8 @@ export interface VideoTileProps {
     className?: string;
 }
 
-const hasLiveVideoTrack = (stream: MediaStream | null): boolean => {
-    if (!stream || typeof stream.getVideoTracks !== 'function') {
-        return false;
-    }
-    return stream.getVideoTracks().some((track) => track.readyState === 'live' && track.enabled && !track.muted);
-};
-
-const useLiveVideoTrack = (stream: MediaStream | null): boolean => {
-    const subscribe = useCallback(
-        (onChange: () => void) => {
-            if (!stream) {
-                return () => {};
-            }
-            let tracked: MediaStreamTrack[] = [];
-
-            const detachTracks = () => {
-                for (const track of tracked) {
-                    track.removeEventListener?.('mute', onChange);
-                    track.removeEventListener?.('unmute', onChange);
-                    track.removeEventListener?.('ended', onChange);
-                }
-                tracked = [];
-            };
-
-            const attachTracks = () => {
-                detachTracks();
-                tracked = typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
-                for (const track of tracked) {
-                    track.addEventListener?.('mute', onChange);
-                    track.addEventListener?.('unmute', onChange);
-                    track.addEventListener?.('ended', onChange);
-                }
-            };
-
-            const handleTrackListChange = () => {
-                attachTracks();
-                onChange();
-            };
-
-            attachTracks();
-            stream.addEventListener?.('addtrack', handleTrackListChange);
-            stream.addEventListener?.('removetrack', handleTrackListChange);
-
-            return () => {
-                stream.removeEventListener?.('addtrack', handleTrackListChange);
-                stream.removeEventListener?.('removetrack', handleTrackListChange);
-                detachTracks();
-            };
-        },
-        [stream],
-    );
-
-    const getSnapshot = useCallback(() => hasLiveVideoTrack(stream), [stream]);
-    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-};
+const anyLiveVideo = (tracks: MediaStreamTrack[]) =>
+    tracks.some((track) => track.readyState === 'live' && track.enabled && !track.muted);
 
 const MicOffIcon = ({ size }: { size: number }) => (
     <svg
@@ -99,7 +47,7 @@ export const VideoTile = ({
     className = '',
 }: VideoTileProps) => {
     const videoRef = useRef<HTMLVideoElement | null>(null);
-    const hasLiveVideo = useLiveVideoTrack(stream);
+    const hasLiveVideo = useTrackSnapshot(stream, 'video', anyLiveVideo);
     const showVideo = !cameraOff && hasLiveVideo;
     const mountVideo = stream !== null && (!muteAudio || showVideo);
 
