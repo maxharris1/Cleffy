@@ -13,6 +13,8 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 
 import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/features/auth/session';
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
+import { LessonCallButton, LessonCallNotice } from '@/features/call/LessonCallButton';
+import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
 import { ShareExportMenu } from '@/features/export/ShareExportMenu';
 import { makeCloudClassifyFn } from '@/features/import/analyzeApi';
 import { buildCleanFn } from '@/features/import/cleanReplace';
@@ -1021,6 +1023,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, [connection, advertisedPageId]);
 
     const teacher = peers.find((peer) => peer.userId !== userId && peer.userId === state?.doc.owner_id);
+    const callUserId = confirmed && state.role && isRegisteredSession(session) ? session.user.id : null;
+    const teacherName = teacher ? presenceLabel(teacher, presenceMembers) : null;
     const livePageId = confirmed && state.role && state.role !== 'owner' ? teacher?.lessonPageId : undefined;
     const dismissed = dismissedLivePage?.docId === docId && dismissedLivePage.pageId === livePageId;
     useEffect(() => {
@@ -1096,6 +1100,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             setSearchParams(next, { replace: true });
         }
     }, [searchParams, setSearchParams]);
+
+    const lessonCall = useLessonCallEntry({
+        scoreId: docId,
+        userId: callUserId,
+        owner: teachesCopies,
+        studentId: copyStudent?.studentUserId ?? null,
+    });
 
     if (endedInk.prompt) {
         // Up until the sign-out completes, whatever the session does meanwhile.
@@ -1250,6 +1261,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     ) : null
                 }
             >
+                <LessonCallButton entry={lessonCall} studentName={copyStudent?.name ?? null} />
                 <StandModeButton />
                 <PresenceBar
                     peers={peers}
@@ -1357,6 +1369,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         visible on phones even while the score pane is hidden. */}
                     <ViewerNoticeRegion onInsetChange={setNoticeInset}>
                         <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
+                        <LessonCallNotice entry={lessonCall} teacherName={teacherName} />
                         {accessNotice ? (
                             <ViewerNotice>
                                 <p className="min-w-0 flex-1">{accessNotice}</p>
