@@ -1053,9 +1053,10 @@ describe('switchLocalMediaTrack', () => {
         };
 
         ops.length = 0;
+        const setLocalStream = (stream: MediaStream | null) => engine.setLocalStream(stream);
         const acquirePromise = acquireLocalMedia({
             mediaDevices: burstDevices,
-            setLocalStream: (stream) => engine.setLocalStream(stream),
+            setLocalStream,
         });
         const queuedMicSwitch = switchLocalMediaTrack({
             kind: 'audio',
@@ -1063,7 +1064,7 @@ describe('switchLocalMediaTrack', () => {
             deviceId: 'mic-b',
             mediaDevices: burstDevices,
             createMediaStream: createFakeStream,
-            setLocalStream: (stream) => engine.setLocalStream(stream),
+            setLocalStream,
         });
 
         acquireDeferred.resolve(createFakeStream([micA, camA]));
@@ -1097,6 +1098,221 @@ describe('switchLocalMediaTrack', () => {
         expect(micB.readyState).toBe('live');
         expect(freshResult.stream.getTracks()).toEqual([micNext, camFresh]);
         engine.leave();
+    });
+
+    it.each(['snapshot', 'getter'] as const)(
+        'keeps a separate acquireLocalMedia serialized without overriding the active call stream (%s)',
+        async (mode) => {
+            const ops: string[] = [];
+            const { engine, sentMessages, addTransceiver, setLocalDescription } = await createStartedEngine(ops);
+            const mic1 = createFakeTrack('audio', 'mic-1', ops);
+            const cam1 = createFakeTrack('video', 'cam-1', ops);
+            const previewMic = createFakeTrack('audio', 'previewMic', ops);
+            const previewCam = createFakeTrack('video', 'previewCam', ops);
+            const mic2 = createFakeTrack('audio', 'mic-2', ops);
+            const previewDeferred = createDeferred<MediaStream>();
+
+            let inFlight = 0;
+            let maxConcurrent = 0;
+            let previewPending = false;
+            const mediaDevices = {
+                getUserMedia: vi.fn(async (constraints?: MediaStreamConstraints) => {
+                    inFlight += 1;
+                    maxConcurrent = Math.max(maxConcurrent, inFlight);
+                    ops.push(
+                        `getUserMedia:${constraints?.audio ? 'audio' : 'none'}:${constraints?.video ? 'video' : 'none'}`,
+                    );
+                    try {
+                        if (previewPending) {
+                            previewPending = false;
+                            return await previewDeferred.promise;
+                        }
+                        return constraints?.video ? createFakeStream([mic1, cam1]) : createFakeStream([mic2]);
+                    } finally {
+                        inFlight -= 1;
+                    }
+                }),
+            };
+
+            const acquired = await acquireLocalMedia({
+                mediaDevices,
+                settings: { musicSound: true, headphones: false },
+                setLocalStream: (stream) => engine.setLocalStream(stream),
+            });
+            expect(acquired.ok).toBe(true);
+            if (!acquired.ok) throw new Error('expected ok');
+
+            let activeStream: MediaStream | null = acquired.stream;
+            ops.length = 0;
+
+            previewPending = true;
+            const pending = acquireLocalMedia({ mediaDevices });
+            const switchPromise = switchLocalMediaTrack({
+                kind: 'audio',
+                currentStream: mode === 'snapshot' ? acquired.stream : () => activeStream,
+                deviceId: 'mic-2',
+                settings: { musicSound: true, headphones: true },
+                mediaDevices,
+                createMediaStream: createFakeStream,
+                setLocalStream: (stream) => engine.setLocalStream(stream),
+            });
+
+            await Promise.resolve();
+            expect(mic1.stop).not.toHaveBeenCalled();
+
+            previewDeferred.resolve(createFakeStream([previewMic, previewCam]));
+            const switched = await switchPromise;
+            const previewResult = await pending;
+
+            expect(previewResult.ok).toBe(true);
+            expect(switched.ok).toBe(true);
+            if (!switched.ok) throw new Error('expected ok');
+            activeStream = switched.stream;
+
+            expect(maxConcurrent).toBe(1);
+            expect(ops).toEqual([
+                'getUserMedia:audio:video',
+                'stop:mic-1',
+                'getUserMedia:audio:none',
+                'replaceTrack:audio:mic-2',
+                'replaceTrack:video:cam-1',
+            ]);
+            expect(switched.stream.getTracks()).toEqual([mic2, cam1]);
+            expect(previewMic.stop).not.toHaveBeenCalled();
+            expect(previewCam.stop).not.toHaveBeenCalled();
+            expect(previewMic.readyState).toBe('live');
+            expect(previewCam.readyState).toBe('live');
+            expect(cam1.stop).not.toHaveBeenCalled();
+            expect(addTransceiver).toHaveBeenCalledTimes(2);
+            expect(setLocalDescription).not.toHaveBeenCalled();
+            expect(sentMessages).toEqual([]);
+            engine.leave();
+        },
+    );
+
+    it('isolates stream updates across separate calls sharing mediaDevices while keeping getUserMedia serialized', async () => {
+        const opsA: string[] = [];
+        const opsB: string[] = [];
+        const callA = await createStartedEngine(opsA);
+        const callB = await createStartedEngine(opsB);
+
+        const micA1 = createFakeTrack('audio', 'mic-a1', opsA);
+        const camA1 = createFakeTrack('video', 'cam-a1', opsA);
+        const micA2 = createFakeTrack('audio', 'mic-a2', opsA);
+        const camA2 = createFakeTrack('video', 'cam-a2', opsA);
+        const micB1 = createFakeTrack('audio', 'mic-b1', opsB);
+        const camB1 = createFakeTrack('video', 'cam-b1', opsB);
+        const micB2 = createFakeTrack('audio', 'mic-b2', opsB);
+
+        const streamA = createFakeStream([micA1, camA1]);
+        const streamB = createFakeStream([micB1, camB1]);
+        await callA.engine.setLocalStream(streamA);
+        await callB.engine.setLocalStream(streamB);
+        opsA.length = 0;
+        opsB.length = 0;
+
+        const requests = [createDeferred<MediaStream>(), createDeferred<MediaStream>(), createDeferred<MediaStream>()];
+        let inFlight = 0;
+        let maxConcurrent = 0;
+        let callIndex = 0;
+        const mediaDevices = {
+            getUserMedia: vi.fn(async () => {
+                inFlight += 1;
+                maxConcurrent = Math.max(maxConcurrent, inFlight);
+                const deferred = requests[callIndex++]!;
+                try {
+                    return await deferred.promise;
+                } finally {
+                    inFlight -= 1;
+                }
+            }),
+        };
+
+        const switchA1 = switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: streamA,
+            deviceId: 'mic-a2',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => callA.engine.setLocalStream(stream),
+        });
+        const switchB1 = switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: streamB,
+            deviceId: 'mic-b2',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => callB.engine.setLocalStream(stream),
+        });
+        const switchA2 = switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: streamA,
+            deviceId: 'cam-a2',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => callA.engine.setLocalStream(stream),
+        });
+
+        requests[0]!.resolve(createFakeStream([micA2]));
+        await switchA1;
+        requests[1]!.resolve(createFakeStream([micB2]));
+        await switchB1;
+        requests[2]!.resolve(createFakeStream([camA2]));
+        const resultA2 = await switchA2;
+        const resultB1 = await switchB1;
+
+        expect(maxConcurrent).toBe(1);
+        expect(resultA2.ok).toBe(true);
+        expect(resultB1.ok).toBe(true);
+        if (!resultA2.ok || !resultB1.ok) throw new Error('expected ok');
+        expect(resultA2.stream.getTracks()).toEqual([micA2, camA2]);
+        expect(resultB1.stream.getTracks()).toEqual([micB2, camB1]);
+        expect(opsA).toEqual([
+            'stop:mic-a1',
+            'replaceTrack:audio:mic-a2',
+            'replaceTrack:video:cam-a1',
+            'stop:cam-a1',
+            'replaceTrack:audio:mic-a2',
+            'replaceTrack:video:cam-a2',
+        ]);
+        expect(opsB).toEqual(['stop:mic-b1', 'replaceTrack:audio:mic-b2', 'replaceTrack:video:cam-b1']);
+
+        const previewMic = createFakeTrack('audio', 'preview-mic');
+        const previewCam = createFakeTrack('video', 'preview-cam');
+        const recoveredMic = createFakeTrack('audio', 'recovered-mic');
+        const previewOnlyDeferred = createDeferred<MediaStream>();
+        const recoveredDeferred = createDeferred<MediaStream>();
+        let secondWaveIndex = 0;
+        const secondWaveDevices = {
+            getUserMedia: vi.fn(async () => {
+                secondWaveIndex += 1;
+                return secondWaveIndex === 1 ? await previewOnlyDeferred.promise : await recoveredDeferred.promise;
+            }),
+        };
+
+        const previewAcquire = acquireLocalMedia({ mediaDevices: secondWaveDevices });
+        const nullSwitch = switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: null,
+            deviceId: 'recovered-mic',
+            mediaDevices: secondWaveDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => callB.engine.setLocalStream(stream),
+        });
+
+        previewOnlyDeferred.resolve(createFakeStream([previewMic, previewCam]));
+        await previewAcquire;
+        recoveredDeferred.resolve(createFakeStream([recoveredMic]));
+        const nullSwitchResult = await nullSwitch;
+
+        expect(nullSwitchResult.ok).toBe(true);
+        if (!nullSwitchResult.ok) throw new Error('expected ok');
+        expect(nullSwitchResult.stream.getTracks()).toEqual([recoveredMic]);
+        expect(previewMic.stop).not.toHaveBeenCalled();
+        expect(previewCam.stop).not.toHaveBeenCalled();
+
+        callA.engine.leave();
+        callB.engine.leave();
     });
 
     it('cleans up on NotReadableError by detaching the dead track on CallPeerEngine and releasing the queue for retry', async () => {

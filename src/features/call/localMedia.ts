@@ -213,48 +213,69 @@ export type SwitchLocalMediaTrackResult =
     | { ok: true; stream: MediaStream; retriedWithoutDeviceId: boolean }
     | { ok: false; failure: MediaFailureState; stream: MediaStream | null; error: unknown };
 
-type MediaQueueState = {
-    tail: Promise<void>;
-    pending: number;
-    hasStream: boolean;
+type StreamCell = {
     stream: MediaStream | null;
 };
 
-type MediaQueueContext = {
-    currentStream: (fallback: () => MediaStream | null) => MediaStream | null;
-    setStream: (stream: MediaStream | null) => void;
+type MediaQueueState = {
+    tail: Promise<void>;
+    pending: number;
+    streamBySetter: Map<LocalMediaStreamSetter, StreamCell>;
 };
 
 const mediaQueues = new WeakMap<LocalMediaDevices, MediaQueueState>();
+const streamCells = new WeakMap<MediaStream, StreamCell>();
 
-function serializeMedia<T>(
-    mediaDevices: LocalMediaDevices,
-    task: (queue: MediaQueueContext) => Promise<T>,
-): Promise<T> {
+function recordStream(cell: StreamCell, stream: MediaStream | null): void {
+    cell.stream = stream;
+    if (stream) {
+        streamCells.set(stream, cell);
+    }
+}
+
+function resolveStreamCell(
+    requested: MediaStream | null,
+    queue: MediaQueueState,
+    setLocalStream?: LocalMediaStreamSetter,
+): StreamCell {
+    if (requested) {
+        let cell = streamCells.get(requested);
+        if (!cell) {
+            cell = { stream: requested };
+            streamCells.set(requested, cell);
+        }
+        if (setLocalStream) {
+            queue.streamBySetter.set(setLocalStream, cell);
+        }
+        return cell;
+    }
+    if (setLocalStream) {
+        let cell = queue.streamBySetter.get(setLocalStream);
+        if (!cell) {
+            cell = { stream: null };
+            queue.streamBySetter.set(setLocalStream, cell);
+        }
+        return cell;
+    }
+    return { stream: null };
+}
+
+function serializeMedia<T>(mediaDevices: LocalMediaDevices, task: (queue: MediaQueueState) => Promise<T>): Promise<T> {
     let state = mediaQueues.get(mediaDevices);
     if (!state) {
-        state = { tail: Promise.resolve(), pending: 0, hasStream: false, stream: null };
+        state = { tail: Promise.resolve(), pending: 0, streamBySetter: new Map() };
         mediaQueues.set(mediaDevices, state);
     }
     const queueState = state;
     queueState.pending += 1;
 
-    const context: MediaQueueContext = {
-        currentStream: (fallback) => (queueState.hasStream ? queueState.stream : fallback()),
-        setStream: (stream) => {
-            queueState.stream = stream;
-            queueState.hasStream = true;
-        },
-    };
-
     const result = queueState.tail.then(async () => {
         try {
-            return await task(context);
+            return await task(queueState);
         } finally {
             queueState.pending -= 1;
             if (queueState.pending === 0) {
-                queueState.hasStream = false;
-                queueState.stream = null;
+                queueState.streamBySetter.clear();
                 mediaQueues.delete(mediaDevices);
             }
         }
@@ -350,9 +371,11 @@ export function acquireLocalMedia(options: AcquireLocalMediaOptions = {}): Promi
                 stopTracks(acquired.stream.getTracks());
                 return { ok: false, failure: mapMediaError(error), error };
             }
+            const cell: StreamCell = { stream: acquired.stream };
+            streamCells.set(acquired.stream, cell);
+            queue.streamBySetter.set(options.setLocalStream, cell);
         }
 
-        queue.setStream(acquired.stream);
         return { ok: true, stream: acquired.stream, retriedWithoutDeviceId: acquired.retriedWithoutDeviceId };
     });
 }
@@ -378,7 +401,8 @@ export function switchLocalMediaTrack(options: SwitchLocalMediaTrackOptions): Pr
     const fallback = deviceId ? buildSingleTrackConstraints(options.kind, settings, null) : null;
 
     return serializeMedia(mediaDevices, async (queue) => {
-        const currentStream = queue.currentStream(resolveStream);
+        const cell = resolveStreamCell(resolveStream(), queue, options.setLocalStream);
+        const currentStream = cell.stream;
         const existingTracks = currentStream?.getTracks() ?? [];
         const tracksToStop = existingTracks.filter((track) => track.kind === options.kind);
         const keptTracks = existingTracks.filter((track) => track.kind !== options.kind);
@@ -387,7 +411,7 @@ export function switchLocalMediaTrack(options: SwitchLocalMediaTrackOptions): Pr
 
         const detachDeadTrack = async (): Promise<MediaStream | null> => {
             const remainingStream = keptTracks.length > 0 ? createMediaStream(keptTracks) : null;
-            queue.setStream(remainingStream);
+            recordStream(cell, remainingStream);
             if (options.setLocalStream) {
                 await Promise.resolve()
                     .then(() => options.setLocalStream?.(remainingStream))
@@ -432,7 +456,7 @@ export function switchLocalMediaTrack(options: SwitchLocalMediaTrackOptions): Pr
             }
         }
 
-        queue.setStream(nextStream);
+        recordStream(cell, nextStream);
         return { ok: true, stream: nextStream, retriedWithoutDeviceId: acquired.retriedWithoutDeviceId };
     });
 }
