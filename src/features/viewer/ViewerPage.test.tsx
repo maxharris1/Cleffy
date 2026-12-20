@@ -2416,10 +2416,10 @@ describe('CloudViewer lesson page beside the score', () => {
         rows[0] = lessonPageRow({ shared: false });
         presence();
         await waitFor(() => expect(announce).toHaveBeenLastCalledWith(null));
-        expect(screen.getByText('Private')).toBeInTheDocument();
+        expect(screen.getByText('Only you')).toBeInTheDocument();
         rows[0] = lessonPageRow({ student_user_id: null });
         presence();
-        await waitFor(() => expect(screen.queryByText('Private')).toBeNull());
+        await waitFor(() => expect(screen.queryByText('Only you')).toBeNull());
         expect(announce.mock.calls.filter(([id]) => id)).toEqual([[PAGE_ID]]);
     });
 

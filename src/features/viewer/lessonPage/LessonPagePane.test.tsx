@@ -23,6 +23,8 @@ import type { LessonPageRow } from '@/types/database';
 vi.mock('@/features/notes/lessonPagesService', () => ({
     listLessonPages: vi.fn(),
     createLessonPage: vi.fn(),
+    updateLessonPage: vi.fn(),
+    deleteLessonPage: vi.fn(),
 }));
 vi.mock('@/features/notes/notesService', async (importOriginal) => ({
     ...(await importOriginal<object>()),
@@ -130,8 +132,91 @@ describe('LessonPagePane', () => {
         expect(await screen.findByText('Scales · Today, Tue Dec 15 · page 1 of 1')).toBeInTheDocument();
         expect(screen.queryByText('Only you draw')).not.toBeInTheDocument();
         expect(screen.queryByText(/Visible to/)).not.toBeInTheDocument();
+        expect(screen.queryByText('Only you')).not.toBeInTheDocument();
+        expect(screen.queryByText('Private')).not.toBeInTheDocument();
         expect(screen.queryByText(/is watching/)).not.toBeInTheDocument();
         expect(screen.getByText('Drawing here')).toBeInTheDocument();
+    });
+
+    it.each([
+        {
+            name: 'default shared copy',
+            fields: { shared: true, student_can_draw: false },
+            recipients: [{ studentUserId: 'ana', displayName: 'Ana' }],
+            present: ['Only you draw', 'Visible to Ana'],
+            accent: null,
+            absent: ['Ana can draw', 'Only you', 'Private'],
+        },
+        {
+            name: 'shared drawing on single-student copy',
+            fields: { shared: true, student_can_draw: true },
+            recipients: [{ studentUserId: 'ana', displayName: 'Ana' }],
+            present: ['Ana can draw', 'Visible to Ana'],
+            accent: 'Ana can draw',
+            absent: ['Only you draw', 'Only you', 'Private'],
+        },
+        {
+            name: 'private page on single-student copy',
+            fields: { shared: false, student_can_draw: false },
+            recipients: [{ studentUserId: 'ana', displayName: 'Ana' }],
+            present: ['Only you'],
+            accent: null,
+            absent: ['Only you draw', 'Visible to Ana', 'Private'],
+        },
+        {
+            name: 'default page with several students',
+            fields: { student_user_id: null, shared: true, student_can_draw: false },
+            recipients: [
+                { studentUserId: 'ana', displayName: 'Ana' },
+                { studentUserId: 'ben', displayName: 'Ben' },
+            ],
+            present: ['Only you draw', 'Visible to your students'],
+            accent: null,
+            absent: ['Your students can draw', 'Only you', 'Private'],
+        },
+        {
+            name: 'shared drawing with several students',
+            fields: { student_user_id: null, shared: true, student_can_draw: true },
+            recipients: [
+                { studentUserId: 'ana', displayName: 'Ana' },
+                { studentUserId: 'ben', displayName: 'Ben' },
+            ],
+            present: ['Your students can draw', 'Visible to your students'],
+            accent: 'Your students can draw',
+            absent: ['Only you draw', 'Only you', 'Private'],
+        },
+        {
+            name: 'private page with several students',
+            fields: { student_user_id: null, shared: false, student_can_draw: false },
+            recipients: [
+                { studentUserId: 'ana', displayName: 'Ana' },
+                { studentUserId: 'ben', displayName: 'Ben' },
+            ],
+            present: ['Only you'],
+            accent: null,
+            absent: ['Only you draw', 'Visible to your students', 'Private'],
+        },
+        {
+            name: 'solo copy with shared false',
+            fields: { student_user_id: null, shared: false, student_can_draw: false },
+            recipients: [],
+            present: [],
+            accent: null,
+            absent: ['Only you draw', 'Visible to', 'Only you', 'Private'],
+        },
+    ])('renders the header chips for $name', async ({ fields, recipients, present, accent, absent }) => {
+        setup({ page: lessonPage(fields), recipients, peers: [] });
+
+        expect(await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1')).toBeInTheDocument();
+        for (const text of present) {
+            expect(screen.getByText(text)).toBeInTheDocument();
+        }
+        if (accent) {
+            expect(screen.getByText(accent)).toHaveClass('bg-accent-soft', 'text-accent');
+        }
+        for (const text of absent) {
+            expect(screen.queryByText(text, { exact: text !== 'Visible to' })).not.toBeInTheDocument();
+        }
     });
 
     it('Add page creates page 2 of the same day and reads page 2 of 2', async () => {
@@ -318,6 +403,7 @@ describe('LessonPagePane', () => {
         expect(
             screen.queryByText(/Only you draw|Ana can draw|Visible to Ana|Private|is watching|page 1 of/),
         ).toBeNull();
+        expect(screen.queryByText('Only you')).toBeNull();
         expect(screen.queryByRole('button', { name: '+ Add page' })).toBeNull();
         expect(screen.queryByLabelText('Page settings')).toBeNull();
         expect(screen.queryByText('Page settings')).toBeNull();

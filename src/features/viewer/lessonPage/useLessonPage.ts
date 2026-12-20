@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { sharedWithStudent } from '@/features/notes/lessonAccess';
-import { createLessonPage, listLessonPages } from '@/features/notes/lessonPagesService';
+import {
+    createLessonPage,
+    deleteLessonPage,
+    listLessonPages,
+    updateLessonPage,
+    type LessonPageEdit,
+} from '@/features/notes/lessonPagesService';
 import { listNoteRecipients, type NoteRecipient } from '@/features/notes/notesService';
 import type { LessonPageRow, MemberRole } from '@/types/database';
 
@@ -26,6 +32,8 @@ export type LessonPageState =
           dayPages: LessonPageRow[];
           recipients: NoteRecipient[];
           addPage: () => Promise<LessonPageRow>;
+          updatePage: (patch: LessonPageEdit) => Promise<LessonPageRow>;
+          deletePage: () => Promise<void>;
       };
 
 const loadPages = async (
@@ -128,6 +136,35 @@ export const useLessonPage = (
         return added;
     }, [page]);
 
+    const updatePage = useCallback(
+        async (patch: LessonPageEdit) => {
+            if (!page) {
+                throw new Error('No lesson page is open.');
+            }
+            const updated = await updateLessonPage(page.id, patch);
+            setLoaded((current) =>
+                current?.status === 'ready' && current.documentId === updated.document_id && current.role === 'owner'
+                    ? { ...current, rows: current.rows.map((row) => (row.id === updated.id ? updated : row)) }
+                    : current,
+            );
+            return updated;
+        },
+        [page],
+    );
+
+    const deletePage = useCallback(async () => {
+        if (!page) {
+            throw new Error('No lesson page is open.');
+        }
+        const { id, document_id } = page;
+        await deleteLessonPage(id);
+        setLoaded((current) =>
+            current?.status === 'ready' && current.documentId === document_id && current.role === 'owner'
+                ? { ...current, rows: current.rows.filter((row) => row.id !== id), refetchedFor: id }
+                : current,
+        );
+    }, [page]);
+
     if (!loaded || refetchFor) {
         return { status: 'loading' };
     }
@@ -146,5 +183,7 @@ export const useLessonPage = (
         dayPages: loaded.rows.filter((row) => row.noted_on === page.noted_on),
         recipients: loaded.recipients,
         addPage,
+        updatePage,
+        deletePage,
     };
 };

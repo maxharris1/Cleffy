@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     pageChips,
     pageHeader,
+    settingsLine,
     studentPageLine,
     teacherWriting,
     watchingLine,
@@ -72,17 +73,50 @@ describe('studentPageLine', () => {
     });
 });
 
+describe('settingsLine', () => {
+    it('formats title, comma date, and matching student copy suffix', () => {
+        expect(settingsLine(row(), [ana])).toBe("Lesson page · Tue, Dec 15 · Ana's copy");
+        expect(settingsLine(row({ title: 'Scales' }), [ana], '2026-12-15')).toBe("Scales · Tue, Dec 15 · Ana's copy");
+        expect(settingsLine(row({ noted_on: '2025-03-04' }), [ana], '2026-12-15')).toBe(
+            "Lesson page · Tue, Mar 4, 2025 · Ana's copy",
+        );
+    });
+
+    it('drops the copy suffix for solo copies, unassigned pages, and removed students', () => {
+        expect(settingsLine(row({ student_user_id: null }), [])).toBe('Lesson page · Tue, Dec 15');
+        expect(settingsLine(row({ student_user_id: null }), [ana, ben])).toBe('Lesson page · Tue, Dec 15');
+        expect(settingsLine(row({ student_user_id: 'ben' }), [ana])).toBe('Lesson page · Tue, Dec 15');
+    });
+});
+
 describe('pageChips', () => {
-    it('names the student who can draw and says Private when the page is not shared', () => {
+    it('returns the single Only you chip when shared is false on a shared copy', () => {
+        expect(pageChips(row({ student_can_draw: false, shared: false }), [ana])).toEqual([
+            { text: 'Only you', tone: 'neutral' },
+        ]);
         expect(pageChips(row({ student_can_draw: true, shared: false }), [ana, ben])).toEqual([
-            { text: 'Ana can draw', tone: 'neutral' },
-            { text: 'Private', tone: 'neutral' },
+            { text: 'Only you', tone: 'neutral' },
         ]);
     });
 
-    it('reads "your students" on a shared copy with several students and no page student', () => {
+    it('returns no chips on a solo copy even when shared is false', () => {
+        expect(pageChips(row({ student_user_id: null, shared: false }), [])).toEqual([]);
+    });
+
+    it('uses neutral and ok tones for default shared pages', () => {
+        expect(pageChips(row({ student_can_draw: false, shared: true }), [ana])).toEqual([
+            { text: 'Only you draw', tone: 'neutral' },
+            { text: 'Visible to Ana', tone: 'ok' },
+        ]);
+    });
+
+    it('uses accent tone for shared drawing on single-student and multi-student copies', () => {
+        expect(pageChips(row({ student_can_draw: true, shared: true }), [ana])).toEqual([
+            { text: 'Ana can draw', tone: 'accent' },
+            { text: 'Visible to Ana', tone: 'ok' },
+        ]);
         expect(pageChips(row({ student_user_id: null, student_can_draw: true }), [ana, ben])).toEqual([
-            { text: 'Your students can draw', tone: 'neutral' },
+            { text: 'Your students can draw', tone: 'accent' },
             { text: 'Visible to your students', tone: 'ok' },
         ]);
     });
@@ -91,7 +125,7 @@ describe('pageChips', () => {
 describe('pageChips for a student no longer on the roster', () => {
     it('never names another student', () => {
         expect(pageChips(row({ student_user_id: 'ben', student_can_draw: true }), [ana])).toEqual([
-            { text: 'The student can draw', tone: 'neutral' },
+            { text: 'The student can draw', tone: 'accent' },
             { text: 'Visible to the student', tone: 'ok' },
         ]);
     });
