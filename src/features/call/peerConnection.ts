@@ -93,6 +93,7 @@ type WireIcePayload = { end: true } | { candidate: WireIceCandidate };
 
 type DescriptionMessage = Extract<CallMessage, { event: 'call:offer' | 'call:answer' }>;
 type DescriptionEvent = DescriptionMessage['event'];
+type HangupReason = Extract<CallMessage, { event: 'call:hangup' }>['payload']['reason'];
 
 const DESCRIPTION_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000] as const;
 const ICE_DISCONNECTED_RESTART_DELAY_MS = 3_000;
@@ -140,6 +141,14 @@ const defaultCreatePeerConnection = (configuration: RTCConfiguration): PeerConne
     new RTCPeerConnection(configuration);
 
 const defaultCreateMediaStream = (): MediaStream => new MediaStream();
+
+const closePeerConnection = (pc: PeerConnectionLike): void => {
+    pc.onnegotiationneeded = null;
+    pc.onicecandidate = null;
+    pc.oniceconnectionstatechange = null;
+    pc.ontrack = null;
+    pc.close();
+};
 
 type StatsRecord = Record<string, unknown>;
 
@@ -206,6 +215,8 @@ export class CallPeerEngine {
     private recoveryGraceTimer: ReturnType<typeof setTimeout> | null = null;
     private recoveryDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
     private iceRestartedInEpisode = false;
+    private localStream: MediaStream | null = null;
+    private iceServers: RTCIceServer[] = [];
     private iceServersRelay = false;
     private iceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     private iceRefreshAbort: AbortController | null = null;
@@ -230,6 +241,30 @@ export class CallPeerEngine {
     async join(options?: CallStartOptions): Promise<void> {
         if (this.options.role !== 'student') return;
         await this.begin(options?.signal);
+    }
+
+    async setLocalStream(stream: MediaStream | null): Promise<void> {
+        const previous = this.localStream;
+        this.localStream = stream;
+        const applied = this.applyLocalTracks();
+        if (previous && previous !== stream) {
+            const kept = new Set(stream?.getTracks());
+            for (const track of previous.getTracks()) {
+                if (!kept.has(track)) {
+                    track.stop();
+                }
+            }
+        }
+        await applied;
+    }
+
+    leave(): void {
+        this.hangUp('left');
+    }
+
+    end(): void {
+        if (this.options.role !== 'teacher') return;
+        this.hangUp('ended');
     }
 
     handleMessage(msg: CallMessage): Promise<void> {
@@ -426,7 +461,7 @@ export class CallPeerEngine {
         if (!pc || this.isTerminal() || !this.isExpectedSender(msg.payload.from)) {
             return;
         }
-        if (msg.event !== 'call:offer' && msg.event !== 'call:answer' && msg.event !== 'call:ice') {
+        if (msg.event === 'call:state') {
             return;
         }
 
@@ -440,6 +475,16 @@ export class CallPeerEngine {
                 return;
             }
         } else if (msg.payload.callId !== this.callId) {
+            return;
+        }
+
+        if (msg.event === 'call:hangup') {
+            if (this.options.role === 'teacher' && msg.payload.reason !== 'ended') {
+                this.rearm(pc);
+            } else {
+                this.closeCall(pc, { status: 'ended' });
+                this.releaseLocalStream();
+            }
             return;
         }
 
@@ -630,14 +675,14 @@ export class CallPeerEngine {
         this.scheduleDescriptionRetry(pc, callId, event, token, attempt + 1);
     }
 
-    private scheduleIceRefresh(pc: PeerConnectionLike, delayMs: number): void {
+    private scheduleIceRefresh(delayMs: number): void {
         this.iceRefreshTimer = setTimeout(() => {
             this.iceRefreshTimer = null;
-            void this.refreshIce(pc);
+            void this.refreshIce();
         }, delayMs);
     }
 
-    private async refreshIce(pc: PeerConnectionLike): Promise<void> {
+    private async refreshIce(): Promise<void> {
         const controller = new AbortController();
         this.iceRefreshAbort = controller;
         const fetchIce = this.options.fetchIce ?? fetchCallIce;
@@ -650,7 +695,8 @@ export class CallPeerEngine {
         } catch {
             ice = null;
         }
-        if (controller.signal.aborted || this.pc !== pc || this.isTerminal()) {
+        const pc = this.pc;
+        if (controller.signal.aborted || !pc || this.isTerminal()) {
             return;
         }
         this.iceRefreshAbort = null;
@@ -659,17 +705,18 @@ export class CallPeerEngine {
         }
         const dropsTurn = ice !== null && this.iceServersRelay && !ice.relay;
         if (!ice || dropsTurn) {
-            this.scheduleIceRefresh(pc, ICE_REFRESH_RETRY_MS);
+            this.scheduleIceRefresh(ICE_REFRESH_RETRY_MS);
             return;
         }
         try {
             pc.setConfiguration({ iceServers: ice.iceServers });
         } catch {
-            this.scheduleIceRefresh(pc, ICE_REFRESH_RETRY_MS);
+            this.scheduleIceRefresh(ICE_REFRESH_RETRY_MS);
             return;
         }
+        this.iceServers = ice.iceServers;
         this.iceServersRelay = ice.relay;
-        this.scheduleIceRefresh(pc, iceRefreshDelayMs(ice.ttlSeconds));
+        this.scheduleIceRefresh(iceRefreshDelayMs(ice.ttlSeconds));
     }
 
     private clearIceRefresh(): void {
@@ -682,16 +729,20 @@ export class CallPeerEngine {
     }
 
     private resetPeerState(): void {
+        this.clearPeerState();
+        this.clearIceRefresh();
+        this.iceServersRelay = false;
+    }
+
+    private clearPeerState(): void {
         this.clearSendRetry();
         this.clearRecoveryState();
-        this.clearIceRefresh();
         this.pc = null;
         this.audioTransceiver = null;
         this.videoTransceiver = null;
         this.remoteStream = null;
         this.ownedRemoteStream = null;
         this.relay = false;
-        this.iceServersRelay = false;
         this.callId = null;
         this.makingOffer = false;
         this.ignoreOffer = false;
@@ -703,14 +754,69 @@ export class CallPeerEngine {
         if (this.pc !== pc || this.isTerminal()) {
             return;
         }
-        pc.onnegotiationneeded = null;
-        pc.onicecandidate = null;
-        pc.oniceconnectionstatechange = null;
-        pc.ontrack = null;
+        this.closeCall(pc, { status: 'failed', reason: 'connection' });
+    }
+
+    private closeCall(pc: PeerConnectionLike | null, state: CallState): void {
         this.resetPeerState();
-        pc.close();
+        if (pc) {
+            closePeerConnection(pc);
+        }
         this.options.channel.setPresence({ inCall: false, muted: true, cameraOff: true });
-        this.transition({ status: 'failed', reason: 'connection' });
+        this.transition(state);
+    }
+
+    private hangUp(reason: HangupReason): void {
+        this.startAbort?.abort();
+        this.startAbort = null;
+        const { status } = this.state;
+        if (status !== 'idle' && !this.isTerminal()) {
+            if (this.callId) {
+                void this.options.channel
+                    .send({
+                        event: 'call:hangup',
+                        payload: { from: this.options.selfId, callId: this.callId, reason },
+                    })
+                    .catch(() => undefined);
+            }
+            this.closeCall(this.pc, { status: 'ended' });
+        }
+        this.releaseLocalStream();
+    }
+
+    private rearm(pc: PeerConnectionLike): void {
+        this.clearPeerState();
+        closePeerConnection(pc);
+        this.openPeerConnection();
+        this.transition({ status: 'ringing' });
+    }
+
+    private openPeerConnection(): void {
+        const createPeerConnection = this.options.createPeerConnection ?? defaultCreatePeerConnection;
+        const pc = createPeerConnection({ iceServers: this.iceServers });
+        this.callId = this.options.role === 'student' ? crypto.randomUUID() : null;
+        this.pc = pc;
+        this.attachPeerConnection(pc);
+        this.audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+        this.videoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
+        if (this.localStream) {
+            void this.applyLocalTracks().catch(() => undefined);
+        }
+    }
+
+    private async applyLocalTracks(): Promise<void> {
+        const stream = this.localStream;
+        await Promise.all([
+            this.audioTransceiver?.sender.replaceTrack(stream?.getAudioTracks()[0] ?? null),
+            this.videoTransceiver?.sender.replaceTrack(stream?.getVideoTracks()[0] ?? null),
+        ]);
+    }
+
+    private releaseLocalStream(): void {
+        for (const track of this.localStream?.getTracks() ?? []) {
+            track.stop();
+        }
+        this.localStream = null;
     }
 
     private async applyIceCandidate(pc: PeerConnectionLike, candidate: RTCIceCandidateInit | null): Promise<void> {
@@ -771,15 +877,10 @@ export class CallPeerEngine {
             return;
         }
 
-        const createPeerConnection = this.options.createPeerConnection ?? defaultCreatePeerConnection;
-        const pc = createPeerConnection({ iceServers: ice.iceServers });
-        this.callId = this.options.role === 'student' ? crypto.randomUUID() : null;
-        this.pc = pc;
-        this.attachPeerConnection(pc);
-        this.audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
-        this.videoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
+        this.iceServers = ice.iceServers;
         this.iceServersRelay = ice.relay;
-        this.scheduleIceRefresh(pc, iceRefreshDelayMs(ice.ttlSeconds));
+        this.openPeerConnection();
+        this.scheduleIceRefresh(iceRefreshDelayMs(ice.ttlSeconds));
         this.options.channel.setPresence({ inCall: true, muted: true, cameraOff: true });
         this.transition({ status: this.options.role === 'teacher' ? 'ringing' : 'connecting' });
     }
