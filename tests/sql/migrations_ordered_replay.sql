@@ -333,6 +333,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20270102120000_subscription_terms.sql
 \ir ../../supabase/migrations/20270103120000_subscription_write_terms.sql
 \ir ../../supabase/migrations/20270104120000_entitlements_quote.sql
+\ir ../../supabase/migrations/20270105120000_entitlement_quote_reasons.sql
 
 reset client_min_messages;
 
@@ -430,7 +431,8 @@ select pg_temp.chk ('16 after the replay, the run cancels A and clears its carri
 
 select pg_temp.chk ('17 after the replay, get_entitlements references entitlement_quote', $q$
     select pg_get_functiondef('public.get_entitlements(uuid)'::regprocedure) like '%entitlement_quote%'
-       and to_regprocedure('public.entitlement_quote(jsonb)') is not null$q$);
+       and to_regprocedure('public.entitlement_quote(jsonb)') is not null
+       and pg_get_functiondef('public.entitlement_quote(jsonb)'::regprocedure) like '%not_renewing%'$q$);
 
 -- ---------------------------------------------------------------------------
 -- Report: every check, then `failures | total`
