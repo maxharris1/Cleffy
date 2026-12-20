@@ -134,7 +134,7 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
 
     for (const fixture of REMINDER_REGION_CHANGES) {
         trial.case(
-            `qa-trial-near with a ${fixture.label} agreement keeps its reminder charge after browsing ${fixture.browse.country} prices`,
+            `qa-trial-near keeps its agreed ${fixture.label} reminder charge after browsing ${fixture.browse.country} prices`,
             async ({ page, context, stack, policy, outcome }) => {
                 await expectCleanContext(context);
                 const served = fixture.served ? await serveEntitlementQuote(page, fixture.served) : null;
