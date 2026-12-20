@@ -97,6 +97,14 @@ type DescriptionEvent = DescriptionMessage['event'];
 const DESCRIPTION_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000] as const;
 const ICE_DISCONNECTED_RESTART_DELAY_MS = 3_000;
 const ICE_RECOVERY_TIMEOUT_MS = 30_000;
+const ICE_REFRESH_LEAD_MS = 60_000;
+const ICE_REFRESH_RETRY_MS = 30_000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+const iceRefreshDelayMs = (ttlSeconds: number): number => {
+    const ttlMs = ttlSeconds * 1000;
+    return Math.min(MAX_TIMER_DELAY_MS, ttlMs - Math.min(ICE_REFRESH_LEAD_MS, ttlMs / 2));
+};
 
 const hasText = (value: string | null | undefined): value is string => typeof value === 'string' && /\S/.test(value);
 
@@ -180,7 +188,6 @@ export class CallPeerEngine {
     protected pc: PeerConnectionLike | null = null;
     protected audioTransceiver: PeerConnectionTransceiverLike | null = null;
     protected videoTransceiver: PeerConnectionTransceiverLike | null = null;
-    protected iceTtlSeconds: number | null = null;
     protected callId: string | null = null;
 
     private readonly polite: boolean;
@@ -199,6 +206,9 @@ export class CallPeerEngine {
     private recoveryGraceTimer: ReturnType<typeof setTimeout> | null = null;
     private recoveryDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
     private iceRestartedInEpisode = false;
+    private iceServersRelay = false;
+    private iceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    private iceRefreshAbort: AbortController | null = null;
 
     constructor(private readonly options: CallPeerEngineOptions) {
         this.polite = options.role === 'student';
@@ -620,16 +630,68 @@ export class CallPeerEngine {
         this.scheduleDescriptionRetry(pc, callId, event, token, attempt + 1);
     }
 
+    private scheduleIceRefresh(pc: PeerConnectionLike, delayMs: number): void {
+        this.iceRefreshTimer = setTimeout(() => {
+            this.iceRefreshTimer = null;
+            void this.refreshIce(pc);
+        }, delayMs);
+    }
+
+    private async refreshIce(pc: PeerConnectionLike): Promise<void> {
+        const controller = new AbortController();
+        this.iceRefreshAbort = controller;
+        const fetchIce = this.options.fetchIce ?? fetchCallIce;
+        let ice: CallIceResult | null;
+        try {
+            ice = await fetchIce(
+                { scoreId: this.options.scoreId, studentId: this.options.studentId },
+                { signal: controller.signal },
+            );
+        } catch {
+            ice = null;
+        }
+        if (controller.signal.aborted || this.pc !== pc || this.isTerminal()) {
+            return;
+        }
+        this.iceRefreshAbort = null;
+        if (ice && !ice.ok) {
+            return;
+        }
+        const dropsTurn = ice !== null && this.iceServersRelay && !ice.relay;
+        if (!ice || dropsTurn) {
+            this.scheduleIceRefresh(pc, ICE_REFRESH_RETRY_MS);
+            return;
+        }
+        try {
+            pc.setConfiguration({ iceServers: ice.iceServers });
+        } catch {
+            this.scheduleIceRefresh(pc, ICE_REFRESH_RETRY_MS);
+            return;
+        }
+        this.iceServersRelay = ice.relay;
+        this.scheduleIceRefresh(pc, iceRefreshDelayMs(ice.ttlSeconds));
+    }
+
+    private clearIceRefresh(): void {
+        if (this.iceRefreshTimer !== null) {
+            clearTimeout(this.iceRefreshTimer);
+            this.iceRefreshTimer = null;
+        }
+        this.iceRefreshAbort?.abort();
+        this.iceRefreshAbort = null;
+    }
+
     private resetPeerState(): void {
         this.clearSendRetry();
         this.clearRecoveryState();
+        this.clearIceRefresh();
         this.pc = null;
         this.audioTransceiver = null;
         this.videoTransceiver = null;
         this.remoteStream = null;
         this.ownedRemoteStream = null;
         this.relay = false;
-        this.iceTtlSeconds = null;
+        this.iceServersRelay = false;
         this.callId = null;
         this.makingOffer = false;
         this.ignoreOffer = false;
@@ -716,7 +778,8 @@ export class CallPeerEngine {
         this.attachPeerConnection(pc);
         this.audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
         this.videoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
-        this.iceTtlSeconds = ice.ttlSeconds;
+        this.iceServersRelay = ice.relay;
+        this.scheduleIceRefresh(pc, iceRefreshDelayMs(ice.ttlSeconds));
         this.options.channel.setPresence({ inCall: true, muted: true, cameraOff: true });
         this.transition({ status: this.options.role === 'teacher' ? 'ringing' : 'connecting' });
     }

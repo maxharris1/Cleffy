@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CALL_ICE_TIMEOUT_MS, fetchCallIce, STUN_ONLY_ICE_SERVERS } from '@/features/call/callIceApi';
+import {
+    CALL_ICE_TIMEOUT_MS,
+    fetchCallIce,
+    STUN_ONLY_ICE_SERVERS,
+    type CallIceResult,
+} from '@/features/call/callIceApi';
 import {
     CallPeerEngine,
     type CallEngineSnapshot,
@@ -241,10 +246,12 @@ interface RecordedPeerConnection {
     remoteDescriptions: RTCSessionDescriptionInit[];
     iceCandidates: (RTCIceCandidateInit | null | undefined)[];
     operations: string[];
+    configurations: (RTCConfiguration | undefined)[];
     isClosed: () => boolean;
     getStatsCalls: () => number;
     getRestartIceCalls: () => number;
     setOnSetLocalDescription: (hook: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null) => void;
+    setOnSetConfiguration: (hook: (() => void) | null) => void;
     setOnAddIceCandidate: (hook: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null) => void;
     setIceConnectionState: (state: RTCIceConnectionState) => void;
     setStats: (stats: ReadonlyMap<string, unknown> | (() => Promise<ReadonlyMap<string, unknown>>)) => void;
@@ -298,6 +305,8 @@ const createRecordingPeerConnectionFactory = () => {
         const remoteDescriptions: RTCSessionDescriptionInit[] = [];
         const iceCandidates: (RTCIceCandidateInit | null | undefined)[] = [];
         const operations: string[] = [];
+        const configurations: (RTCConfiguration | undefined)[] = [];
+        let onSetConfiguration: (() => void) | null = null;
         let signalingState: RTCSignalingState = 'stable';
         let localDescription: RTCSessionDescriptionInit | null = null;
         let remoteDescription: RTCSessionDescriptionInit | null = null;
@@ -398,7 +407,11 @@ const createRecordingPeerConnectionFactory = () => {
             restartIce: () => {
                 operations.push('restartIce');
             },
-            setConfiguration: () => undefined,
+            setConfiguration: (next) => {
+                operations.push('setConfiguration');
+                onSetConfiguration?.();
+                configurations.push(next);
+            },
             getStats: () => {
                 statsCalls += 1;
                 return statsProvider();
@@ -416,6 +429,10 @@ const createRecordingPeerConnectionFactory = () => {
             remoteDescriptions,
             iceCandidates,
             operations,
+            configurations,
+            setOnSetConfiguration: (hook) => {
+                onSetConfiguration = hook;
+            },
             isClosed: () => closed,
             getStatsCalls: () => statsCalls,
             getRestartIceCalls: () => operations.filter((op) => op === 'restartIce').length,
@@ -472,7 +489,11 @@ const flushMicrotasks = async () => {
     }
 };
 
-const createEngine = (role: CallRole) => {
+const expectOnlyRefreshTimers = (liveCalls = 1) => {
+    expect(vi.getTimerCount()).toBe(liveCalls);
+};
+
+const createEngine = (role: CallRole, fetchIce?: FetchCallIceFn) => {
     const { channel, sent, presences } = createFakeChannel();
     const { createPeerConnection, connections } = createRecordingPeerConnectionFactory();
     const createdStreams: RecordedMediaStream[] = [];
@@ -490,6 +511,7 @@ const createEngine = (role: CallRole) => {
         channel,
         createPeerConnection,
         createMediaStream,
+        fetchIce,
         onChange: (snapshot) => snapshots.push(snapshot),
     });
     return {
@@ -1383,7 +1405,7 @@ describe('CallPeerEngine', () => {
                 sdp: 'v=0\r\noffer-1',
             },
         });
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
         callChannel.stop();
     });
 
@@ -1453,7 +1475,7 @@ describe('CallPeerEngine', () => {
             { status: 'connecting' },
         ]);
         expect(presences.at(-1)).toEqual({ inCall: true, muted: true, cameraOff: true });
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
         expectAllSentValid(sent);
     });
 
@@ -1498,7 +1520,7 @@ describe('CallPeerEngine', () => {
                 payload: { from: 'teacher-1', callId: 'call-ans-retry', sdp: 'v=0\r\nanswer-1' },
             },
         ]);
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
         expectAllSentValid(teacherSent);
 
         let sentCallId = '';
@@ -1535,7 +1557,7 @@ describe('CallPeerEngine', () => {
         expect(spySend).toHaveBeenCalledTimes(1);
         expect(student.getSnapshot().state).toEqual({ status: 'connecting' });
         expect(studentConn.isClosed()).toBe(false);
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers(2);
     });
 
     it('retries an initial offer with the updated SDP after ICE gathering mutates pending localDescription during CallChannel CHANNEL_ERROR', async () => {
@@ -1593,7 +1615,7 @@ describe('CallPeerEngine', () => {
                 sdp: `v=0\r\noffer-1\r\na=${candidateAttr}`,
             },
         });
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
         callChannel.stop();
     });
 
@@ -1674,7 +1696,7 @@ describe('CallPeerEngine', () => {
                 payload: { from: 'teacher-1', callId: 'call-ans-sdp', sdp: `v=0\r\nanswer-1\r\na=${candidateAttr}` },
             },
         ]);
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
         expectAllSentValid(teacherSent);
 
         let activeCallId = '';
@@ -1710,7 +1732,7 @@ describe('CallPeerEngine', () => {
         expect(cancelSpySend.mock.calls.filter(([msg]) => msg.event === 'call:offer')).toHaveLength(1);
         expect(cancelStudent.getSnapshot().state).toEqual({ status: 'connecting' });
         expect(cancelConn.isClosed()).toBe(false);
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers(2);
     });
 
     it('adopts event.streams[0] on ontrack and only emits when the stream identity changes', async () => {
@@ -2229,7 +2251,7 @@ describe('CallPeerEngine ICE recovery', () => {
         conn.fireIceConnectionState('failed');
         expect(engine.getSnapshot().state).toEqual({ status: 'ringing' });
         expect(conn.getRestartIceCalls()).toBe(0);
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
 
         await engine.handleMessage({
             event: 'call:offer',
@@ -2261,7 +2283,7 @@ describe('CallPeerEngine ICE recovery', () => {
         vi.advanceTimersByTime(2_999);
         expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
         conn.fireIceConnectionState('connected');
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
         vi.advanceTimersByTime(35_000);
         expect(conn.getRestartIceCalls()).toBe(0);
         expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
@@ -2285,7 +2307,7 @@ describe('CallPeerEngine ICE recovery', () => {
         conn.fireIceConnectionState('failed');
         vi.advanceTimersByTime(29_999);
         conn.fireIceConnectionState('completed');
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
         vi.advanceTimersByTime(31_000);
         expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
         expect(conn.getStatsCalls()).toBe(2);
@@ -2294,7 +2316,7 @@ describe('CallPeerEngine ICE recovery', () => {
         expect(conn.getRestartIceCalls()).toBe(2);
         conn.fireIceConnectionState('connected');
         expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
-        expect(vi.getTimerCount()).toBe(0);
+        expectOnlyRefreshTimers();
     });
 
     it('clears the recovery deadline if signaling retries run out first', async () => {
@@ -2330,6 +2352,202 @@ describe('CallPeerEngine ICE recovery', () => {
             expect(connections).toHaveLength(2);
         },
     );
+});
+
+describe('CallPeerEngine ICE credential refresh', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+
+    const turnServers = (credential: string): RTCIceServer[] => [
+        { urls: 'turn:turn.cloudflare.com:3478?transport=udp', username: `user-${credential}`, credential },
+    ];
+    const turnIce = (credential: string, ttlSeconds: number): CallIceResult => ({
+        ok: true,
+        iceServers: turnServers(credential),
+        ttlSeconds,
+        relay: true,
+    });
+    const stunIce: CallIceResult = {
+        ok: true,
+        iceServers: [...STUN_ONLY_ICE_SERVERS],
+        ttlSeconds: 14400,
+        relay: false,
+    };
+
+    const connectedStudent = async (...answers: CallIceResult[]) => {
+        const fetchIce = vi.fn<FetchCallIceFn>();
+        for (const answer of answers) {
+            fetchIce.mockResolvedValueOnce(answer);
+        }
+        const student = createEngine('student', fetchIce);
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        conn.fireIceConnectionState('connected');
+        return { ...student, conn, fetchIce };
+    };
+
+    it.each<[CallRole, CallState]>([
+        ['student', { status: 'connected' }],
+        ['teacher', { status: 'ringing' }],
+    ])('%s calls setConfiguration with fresh iceServers before ttlSeconds expires', async (role, expectedState) => {
+        const fetchIce = vi
+            .fn<FetchCallIceFn>()
+            .mockResolvedValueOnce(turnIce('first', 600))
+            .mockResolvedValueOnce(turnIce('second', 600));
+        const { engine, connections } = createEngine(role, fetchIce);
+        if (role === 'teacher') {
+            await engine.start();
+        } else {
+            await engine.join();
+        }
+        const conn = connections[0]!;
+        conn.fireIceConnectionState('connected');
+        expect(conn.configuration).toEqual({ iceServers: turnServers('first') });
+
+        await vi.advanceTimersByTimeAsync(539_999);
+        expect(fetchIce).toHaveBeenCalledTimes(1);
+        expect(conn.configurations).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchIce).toHaveBeenCalledTimes(2);
+        expect(fetchIce).toHaveBeenLastCalledWith(request, { signal: expect.any(AbortSignal) });
+        expect(conn.configurations).toEqual([{ iceServers: turnServers('second') }]);
+        expect(engine.getSnapshot().state).toEqual(expectedState);
+        expect(conn.getRestartIceCalls()).toBe(0);
+        expect(conn.localDescriptions).toEqual([]);
+        expect(connections).toHaveLength(1);
+    });
+
+    it('keeps refreshing from each new ttlSeconds on a long call', async () => {
+        const { conn, fetchIce } = await connectedStudent(
+            turnIce('first', 600),
+            turnIce('second', 300),
+            turnIce('third', 600),
+        );
+
+        await vi.advanceTimersByTimeAsync(540_000);
+        expect(conn.configurations).toEqual([{ iceServers: turnServers('second') }]);
+
+        await vi.advanceTimersByTimeAsync(239_999);
+        expect(fetchIce).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchIce).toHaveBeenCalledTimes(3);
+        expect(conn.configurations.at(-1)).toEqual({ iceServers: turnServers('third') });
+        expectOnlyRefreshTimers();
+    });
+
+    it('refreshes a short TTL at half its lifetime', async () => {
+        const { conn, fetchIce } = await connectedStudent(turnIce('first', 60), turnIce('second', 60));
+
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(fetchIce).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(conn.configurations).toEqual([{ iceServers: turnServers('second') }]);
+    });
+
+    it('keeps TURN over a STUN-only fallback or a thrown fetch and retries every 30 s', async () => {
+        const { conn, engine, fetchIce } = await connectedStudent(turnIce('first', 600), stunIce);
+        fetchIce.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(turnIce('second', 600));
+
+        await vi.advanceTimersByTimeAsync(540_000);
+        expect(fetchIce).toHaveBeenCalledTimes(2);
+        expect(conn.configurations).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(fetchIce).toHaveBeenCalledTimes(3);
+        expect(conn.configurations).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(fetchIce).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchIce).toHaveBeenCalledTimes(4);
+        expect(conn.configurations).toEqual([{ iceServers: turnServers('second') }]);
+        expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
+    });
+
+    it('applies a STUN-only refresh when the call started without TURN', async () => {
+        const { conn } = await connectedStudent(stunIce, { ...stunIce, ttlSeconds: 600 });
+
+        await vi.advanceTimersByTimeAsync(14_340_000);
+        expect(conn.configurations).toEqual([{ iceServers: [...STUN_ONLY_ICE_SERVERS] }]);
+    });
+
+    it('keeps the call on its current credentials and stops refreshing on a mid-call refusal', async () => {
+        const { conn, engine, fetchIce } = await connectedStudent(turnIce('first', 600), {
+            ok: false,
+            reason: 'plan',
+        });
+
+        await vi.advanceTimersByTimeAsync(540_000);
+        expect(fetchIce).toHaveBeenCalledTimes(2);
+        expect(conn.configurations).toEqual([]);
+        expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(conn.isClosed()).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('retries when setConfiguration throws, without leaving connected', async () => {
+        const { conn, engine, fetchIce } = await connectedStudent(
+            turnIce('first', 600),
+            turnIce('second', 600),
+            turnIce('third', 600),
+        );
+        conn.setOnSetConfiguration(() => {
+            conn.setOnSetConfiguration(null);
+            throw new DOMException('bad config', 'InvalidModificationError');
+        });
+
+        await vi.advanceTimersByTimeAsync(540_000);
+        expect(conn.operations.filter((op) => op === 'setConfiguration')).toHaveLength(1);
+        expect(conn.configurations).toEqual([]);
+        expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(fetchIce).toHaveBeenCalledTimes(3);
+        expect(conn.configurations).toEqual([{ iceServers: turnServers('third') }]);
+    });
+
+    it('aborts and drops an in-flight refresh when the call fails', async () => {
+        const { conn, engine, fetchIce } = await connectedStudent(turnIce('first', 600));
+        let resolveRefresh: (result: CallIceResult) => void = () => undefined;
+        fetchIce.mockImplementationOnce(
+            () =>
+                new Promise<CallIceResult>((resolve) => {
+                    resolveRefresh = resolve;
+                }),
+        );
+
+        await vi.advanceTimersByTimeAsync(540_000);
+        expect(fetchIce).toHaveBeenCalledTimes(2);
+        const refreshSignal = fetchIce.mock.calls[1]![1]!.signal!;
+
+        conn.fireIceConnectionState('failed');
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+        expect(refreshSignal.aborted).toBe(true);
+
+        resolveRefresh(turnIce('late', 600));
+        await flushMicrotasks();
+        expect(conn.configurations).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('clamps a huge ttlSeconds to the timer ceiling instead of refreshing at once', async () => {
+        const { conn, fetchIce } = await connectedStudent(turnIce('first', 1e9), turnIce('second', 600));
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fetchIce).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(2_147_483_647);
+        expect(fetchIce).toHaveBeenCalledTimes(2);
+        expect(conn.configurations).toEqual([{ iceServers: turnServers('second') }]);
+    });
 });
 
 class FakePeerConnection implements PeerConnectionLike {
