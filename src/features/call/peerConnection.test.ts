@@ -275,12 +275,30 @@ const createFakeMediaStream = (id = 'stream-1'): RecordedMediaStream => {
             tracks.push(track);
         },
         getTracks: () => [...tracks],
+        getAudioTracks: () => tracks.filter((track) => track.kind === 'audio'),
+        getVideoTracks: () => tracks.filter((track) => track.kind === 'video'),
     } as unknown as MediaStream;
     return { stream, tracks };
 };
 
 const createFakeTrack = (kind: 'audio' | 'video', id: string): MediaStreamTrack =>
-    ({ kind, id }) as unknown as MediaStreamTrack;
+    ({ kind, id, stop: vi.fn() }) as unknown as MediaStreamTrack;
+
+const createLocalStream = (id: string, ...tracks: MediaStreamTrack[]): MediaStream => {
+    const fake = createFakeMediaStream(id);
+    for (const track of tracks) {
+        fake.stream.addTrack(track);
+    }
+    return fake.stream;
+};
+
+const recordingTransceiver = (kind: string, ops: string[]): PeerConnectionTransceiverLike => ({
+    sender: {
+        replaceTrack: async (track) => {
+            ops.push(`replaceTrack:${kind}:${track?.id ?? 'null'}`);
+        },
+    },
+});
 
 const createFakeChannel = () => {
     const sent: CallMessage[] = [];
@@ -365,7 +383,7 @@ const createRecordingPeerConnectionFactory = () => {
                     `addTransceiver:${String(trackOrKind)}:handlers=${negotiationHandler && iceCandidateHandler && iceConnectionStateHandler && trackHandler ? 'attached' : 'missing'}`,
                 );
                 transceivers.push({ trackOrKind, init });
-                return { sender: { replaceTrack: async () => undefined } };
+                return recordingTransceiver(String(trackOrKind), operations);
             },
             setLocalDescription: async (description) => {
                 localDescriptions.push(description);
@@ -996,7 +1014,14 @@ describe('CallPeerEngine', () => {
             event: 'call:ice',
             payload: { from: 'student-1', callId: 'call-stale', end: true },
         });
+        await teacher.engine.handleMessage({
+            event: 'call:hangup',
+            payload: { from: 'student-1', callId: 'call-stale', reason: 'left' },
+        });
 
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(teacherConn.isClosed()).toBe(false);
+        expect(teacher.connections).toHaveLength(1);
         expect(teacherConn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\nlive-offer' }]);
         expect(teacherConn.iceCandidates).toEqual([]);
         expect(teacher.sent).toHaveLength(1);
@@ -2207,6 +2232,88 @@ describe('CallPeerEngine', () => {
         });
         expect(student.createdStreams[1]!.tracks).toEqual([retryTrack]);
     });
+
+    it('leave() before a call stops a pre-handed stream and sends nothing', async () => {
+        const { engine, sent, presences, snapshots } = createEngine('student');
+        const tracks = [createFakeTrack('audio', 'mic'), createFakeTrack('video', 'cam')];
+        await engine.setLocalStream(createLocalStream('local', ...tracks));
+
+        engine.leave();
+
+        for (const track of tracks) {
+            expect(track.stop).toHaveBeenCalledTimes(1);
+        }
+        expect(sent).toEqual([]);
+        expect(presences).toEqual([]);
+        expect(snapshots).toEqual([]);
+        expect(engine.getSnapshot().state).toEqual({ status: 'idle' });
+    });
+
+    it('leave() and end() send call:hangup with the live callId, stop every track and clear every timer', async () => {
+        vi.useFakeTimers();
+        const fetchIce = vi.fn<FetchCallIceFn>().mockResolvedValue({ ok: true, ...turnAnswer });
+        const student = createEngine('student', fetchIce);
+        const tracks = [createFakeTrack('audio', 'mic'), createFakeTrack('video', 'cam')];
+        await student.engine.setLocalStream(createLocalStream('local', ...tracks));
+        await student.engine.join();
+        const studentConn = student.connections[0]!;
+        studentConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        const callId = student.sent[0]!.payload.callId;
+        studentConn.fireIceConnectionState('connected');
+
+        student.engine.end();
+        expect(student.engine.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(tracks[0]!.stop).not.toHaveBeenCalled();
+
+        student.engine.leave();
+
+        expect(student.sent.at(-1)).toEqual({
+            event: 'call:hangup',
+            payload: { from: 'student-1', callId, reason: 'left' },
+        });
+        expectAllSentValid(student.sent);
+        expect(student.engine.getSnapshot()).toEqual({ state: { status: 'ended' }, remoteStream: null, relay: false });
+        expect(studentConn.isClosed()).toBe(true);
+        expect(student.presences.at(-1)).toEqual({ inCall: false, muted: true, cameraOff: true });
+        for (const track of tracks) {
+            expect(track.stop).toHaveBeenCalledTimes(1);
+        }
+        expect(vi.getTimerCount()).toBe(0);
+
+        student.engine.leave();
+        expect(student.sent.filter((msg) => msg.event === 'call:hangup')).toHaveLength(1);
+
+        const teacher = createEngine('teacher', fetchIce);
+        await teacher.engine.start();
+        teacher.engine.end();
+
+        expect(teacher.sent).toEqual([]);
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'ended' });
+        expect(teacher.connections[0]!.isClosed()).toBe(true);
+        expect(teacher.presences.at(-1)).toEqual({ inCall: false, muted: true, cameraOff: true });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('leave() during call-ice aborts the fetch and ends without creating a PC', async () => {
+        const fetchIce = vi.fn<FetchCallIceFn>(
+            (_request, options) =>
+                new Promise<CallIceResult>((_resolve, reject) => {
+                    options?.signal?.addEventListener('abort', () => reject(options.signal?.reason));
+                }),
+        );
+        const { engine, sent, createPeerConnection } = createEngine('student', fetchIce);
+
+        const joining = engine.join();
+        await flushMicrotasks();
+        engine.leave();
+        await joining;
+
+        expect(fetchIce.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+        expect(engine.getSnapshot().state).toEqual({ status: 'ended' });
+        expect(createPeerConnection).not.toHaveBeenCalled();
+        expect(sent).toEqual([]);
+    });
 });
 
 describe('CallPeerEngine ICE recovery', () => {
@@ -2538,6 +2645,35 @@ describe('CallPeerEngine ICE credential refresh', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('keeps refreshing onto the new PC after the teacher re-arms when the student leaves', async () => {
+        const fetchIce = vi
+            .fn<FetchCallIceFn>()
+            .mockResolvedValueOnce(turnIce('first', 600))
+            .mockResolvedValueOnce(turnIce('second', 600));
+        const teacher = createEngine('teacher', fetchIce);
+        await teacher.engine.start();
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-1', sdp: 'v=0\r\noffer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:hangup',
+            payload: { from: 'student-1', callId: 'call-1', reason: 'left' },
+        });
+
+        const [oldConn, newConn] = teacher.connections;
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'ringing' });
+        expect(oldConn!.isClosed()).toBe(true);
+        expect(newConn!.isClosed()).toBe(false);
+        expect(newConn!.configuration).toEqual({ iceServers: turnServers('first') });
+        expect(teacher.presences).toEqual([{ inCall: true, muted: true, cameraOff: true }]);
+
+        await vi.advanceTimersByTimeAsync(540_000);
+        expect(fetchIce).toHaveBeenCalledTimes(2);
+        expect(oldConn!.configurations).toEqual([]);
+        expect(newConn!.configurations).toEqual([{ iceServers: turnServers('second') }]);
+    });
+
     it('clamps a huge ttlSeconds to the timer ceiling instead of refreshing at once', async () => {
         const { conn, fetchIce } = await connectedStudent(turnIce('first', 1e9), turnIce('second', 600));
 
@@ -2559,6 +2695,9 @@ class FakePeerConnection implements PeerConnectionLike {
     ontrack: ((event: PeerConnectionTrackEventLike) => void) | null = null;
 
     readonly ops: string[] = [];
+    private readonly replaceTrackFailures = new Map<string, Error>();
+    private readonly replaceTrackDelays = new Map<string, number>();
+    private closed = false;
     readonly remoteSdps: string[] = [];
     readonly remoteCandidates: string[] = [];
 
@@ -2589,9 +2728,39 @@ class FakePeerConnection implements PeerConnectionLike {
     }
 
     addTransceiver(trackOrKind: MediaStreamTrack | string): PeerConnectionTransceiverLike {
-        this.ops.push(`addTransceiver:${String(trackOrKind)}`);
+        const kind = String(trackOrKind);
+        this.ops.push(`addTransceiver:${kind}`);
         this.setNegotiationNeeded();
-        return { sender: { replaceTrack: async () => undefined } };
+        const recording = recordingTransceiver(kind, this.ops);
+        return {
+            sender: {
+                replaceTrack: async (track) => {
+                    const failure = this.replaceTrackFailures.get(kind);
+                    if (failure) {
+                        this.replaceTrackFailures.delete(kind);
+                        this.ops.push(`replaceTrackRejected:${kind}:${track?.id ?? 'null'}`);
+                        throw failure;
+                    }
+                    const delay = this.replaceTrackDelays.get(kind);
+                    if (delay !== undefined) {
+                        this.replaceTrackDelays.delete(kind);
+                        await new Promise((resolve) => setTimeout(resolve, delay));
+                        if (this.closed) {
+                            await new Promise(() => undefined);
+                        }
+                    }
+                    await recording.sender.replaceTrack(track);
+                },
+            },
+        };
+    }
+
+    failNextReplaceTrack(kind: 'audio' | 'video', error: Error): void {
+        this.replaceTrackFailures.set(kind, error);
+    }
+
+    delayNextReplaceTrack(kind: 'audio' | 'video', ms: number): void {
+        this.replaceTrackDelays.set(kind, ms);
     }
 
     restartIce(): void {
@@ -2669,6 +2838,7 @@ class FakePeerConnection implements PeerConnectionLike {
     }
 
     close(): void {
+        this.closed = true;
         this.ops.push('close');
     }
 
@@ -2722,6 +2892,7 @@ class FakePeerConnection implements PeerConnectionLike {
 const createSignalingBus = (engines: () => Record<CallRole, CallPeerEngine>) => {
     const sent: CallMessage[] = [];
     const errors: unknown[] = [];
+    const presences: Record<CallRole, CallPresenceUpdate[]> = { teacher: [], student: [] };
     const held: { to: CallRole; message: CallMessage }[] = [];
     let holdWhen: ((message: CallMessage) => boolean) | null = null;
     let inFlight = 0;
@@ -2750,12 +2921,15 @@ const createSignalingBus = (engines: () => Record<CallRole, CallPeerEngine>) => 
             }
             return true;
         },
-        setPresence: () => undefined,
+        setPresence: (presence) => {
+            presences[from].push(presence);
+        },
     });
 
     return {
         sent,
         errors,
+        presences,
         teacher: channelFor('teacher'),
         student: channelFor('student'),
         hold: (predicate: (message: CallMessage) => boolean) => {
@@ -2920,6 +3094,353 @@ describe('CallPeerEngine with linked FakePeerConnections', () => {
             expect(history).not.toContain('ended');
         }
         expect(bus.sent.map((msg) => msg.event)).not.toContain('call:hangup');
+        expect(bus.errors).toEqual([]);
+    });
+
+    it('teacher end() broadcasts call:hangup ended and moves both sides to ended', async () => {
+        const { engines, pcs, histories, bus, settle } = createLinkedCall();
+        await engines.teacher.start();
+        await engines.student.join();
+        await settle();
+        const callId = bus.sent.find((msg) => msg.event === 'call:offer')!.payload.callId;
+
+        engines.student.end();
+        await settle();
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+
+        const before = bus.sent.length;
+        engines.teacher.end();
+        await settle();
+
+        expect(bus.sent.slice(before)).toEqual([
+            { event: 'call:hangup', payload: { from: wireIds.ownerId, callId, reason: 'ended' } },
+        ]);
+        for (const role of ['teacher', 'student'] as const) {
+            expect(histories[role].slice(-2)).toEqual(['connected', 'ended']);
+            expect(pcs[role].ops).toContain('close');
+            expect(bus.presences[role].at(-1)).toEqual({ inCall: false, muted: true, cameraOff: true });
+        }
+        expect(bus.errors).toEqual([]);
+    });
+
+    it('leave() stops every local track and sends call:hangup left', async () => {
+        const { engines, pcs, histories, bus, settle } = createLinkedCall();
+        const teacherTracks = [createFakeTrack('audio', 't-mic'), createFakeTrack('video', 't-cam')];
+        const studentTracks = [createFakeTrack('audio', 's-mic'), createFakeTrack('video', 's-cam')];
+        await engines.teacher.setLocalStream(createLocalStream('teacher-local', ...teacherTracks));
+        await engines.student.setLocalStream(createLocalStream('student-local', ...studentTracks));
+        await engines.teacher.start();
+        await engines.student.join();
+        await settle();
+        const firstTeacherPc = pcs.teacher;
+        const callId = bus.sent.find((msg) => msg.event === 'call:offer')!.payload.callId;
+
+        const before = bus.sent.length;
+        engines.student.leave();
+        await settle();
+
+        for (const track of studentTracks) {
+            expect(track.stop).toHaveBeenCalledTimes(1);
+        }
+        for (const track of teacherTracks) {
+            expect(track.stop).not.toHaveBeenCalled();
+        }
+        expect(bus.sent.slice(before)).toEqual([
+            { event: 'call:hangup', payload: { from: wireIds.studentId, callId, reason: 'left' } },
+        ]);
+        expect(histories.student.at(-1)).toBe('ended');
+        expect(histories.teacher.slice(-2)).toEqual(['connected', 'ringing']);
+        expect(firstTeacherPc.ops).toContain('close');
+        expect(pcs.teacher).not.toBe(firstTeacherPc);
+        expect(pcs.teacher.ops.filter((op) => op.startsWith('replaceTrack'))).toEqual([
+            'replaceTrack:audio:t-mic',
+            'replaceTrack:video:t-cam',
+        ]);
+        expect(bus.presences.teacher).toEqual([{ inCall: true, muted: true, cameraOff: true }]);
+
+        await engines.student.join();
+        await settle();
+
+        const rejoinCallId = bus.sent.filter((msg) => msg.event === 'call:offer').at(-1)!.payload.callId;
+        expect(rejoinCallId).not.toBe(callId);
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(bus.errors).toEqual([]);
+    });
+
+    it('setLocalStream swaps tracks via replaceTrack without renegotiation', async () => {
+        const { engines, pcs, histories, bus, settle } = createLinkedCall();
+        const mic = createFakeTrack('audio', 'mic-1');
+        const firstCam = createFakeTrack('video', 'cam-1');
+        const secondCam = createFakeTrack('video', 'cam-2');
+        await engines.teacher.start();
+        await engines.student.setLocalStream(createLocalStream('local-1', mic, firstCam));
+        await engines.student.join();
+
+        expect(pcs.student.ops.slice(0, 4)).toEqual([
+            'addTransceiver:audio',
+            'addTransceiver:video',
+            'replaceTrack:audio:mic-1',
+            'replaceTrack:video:cam-1',
+        ]);
+        await settle();
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+
+        const sentBefore = bus.sent.length;
+        const studentOpsBefore = pcs.student.ops.length;
+        const teacherOpsBefore = pcs.teacher.ops.length;
+        await engines.student.setLocalStream(createLocalStream('local-2', mic, secondCam));
+        await settle();
+
+        expect(pcs.student.ops.slice(studentOpsBefore)).toEqual([
+            'replaceTrack:audio:mic-1',
+            'replaceTrack:video:cam-2',
+        ]);
+        expect(pcs.teacher.ops.slice(teacherOpsBefore)).toEqual([]);
+        expect(bus.sent.slice(sentBefore)).toEqual([]);
+        expect(firstCam.stop).toHaveBeenCalledTimes(1);
+        expect(mic.stop).not.toHaveBeenCalled();
+        expect(secondCam.stop).not.toHaveBeenCalled();
+        expect(histories.student).toEqual(['starting', 'connecting', 'connected']);
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(bus.errors).toEqual([]);
+    });
+
+    it('teacher end() while a student offer is in flight still ends the student', async () => {
+        vi.useFakeTimers();
+        try {
+            const { engines, pcs, histories, bus } = createLinkedCall();
+            await engines.teacher.start();
+            bus.hold((msg) => msg.payload.from === wireIds.studentId);
+            const cam = createFakeTrack('video', 's-cam');
+            await engines.student.setLocalStream(createLocalStream('student-local', cam));
+            await engines.student.join();
+            while (!bus.sent.some((msg) => msg.event === 'call:offer')) {
+                await vi.advanceTimersByTimeAsync(10);
+            }
+            const callId = bus.sent.find((msg) => msg.event === 'call:offer')!.payload.callId;
+            const teacherPcs = new Set([pcs.teacher]);
+
+            engines.teacher.end();
+            await vi.advanceTimersByTimeAsync(10);
+            bus.release();
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            expect(engines.teacher.getSnapshot().state).toEqual({ status: 'ended' });
+            expect(engines.student.getSnapshot().state).toEqual({ status: 'ended' });
+            expect(bus.presences.student.at(-1)).toEqual({ inCall: false, muted: true, cameraOff: true });
+            expect(cam.stop).toHaveBeenCalledTimes(1);
+            expect(pcs.student.ops).toContain('close');
+            expect(teacherPcs.has(pcs.teacher)).toBe(true);
+            expect(histories.teacher).toEqual(['starting', 'ringing', 'ended']);
+            expect(
+                bus.sent.filter((msg) => msg.event === 'call:hangup' && msg.payload.from === wireIds.ownerId),
+            ).toEqual([{ event: 'call:hangup', payload: { from: wireIds.ownerId, callId, reason: 'ended' } }]);
+            expect(bus.errors).toEqual([]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('teacher left and restarted still accepts a fresh student join', async () => {
+        const { engines, bus, settle } = createLinkedCall();
+        await engines.teacher.start();
+        engines.teacher.end();
+        await engines.teacher.start();
+        await engines.student.join();
+        await settle();
+
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(bus.sent.map((msg) => msg.event)).not.toContain('call:hangup');
+        expect(bus.errors).toEqual([]);
+    });
+
+    it('leave() stops a camera removed from the same stream object between setLocalStream calls', async () => {
+        const { engines, pcs, settle } = createLinkedCall();
+        const { stream, tracks } = createFakeMediaStream('student-local');
+        const camA = createFakeTrack('video', 'cam-a');
+        const camB = createFakeTrack('video', 'cam-b');
+        stream.addTrack(camA);
+        await engines.teacher.start();
+        await engines.student.setLocalStream(stream);
+        await engines.student.join();
+        await settle();
+
+        tracks.splice(0, 1);
+        stream.addTrack(camB);
+        await engines.student.setLocalStream(stream);
+        expect(pcs.student.ops.filter((op) => op.startsWith('replaceTrack:video'))).toEqual([
+            'replaceTrack:video:cam-a',
+            'replaceTrack:video:cam-b',
+        ]);
+        expect(camA.stop).toHaveBeenCalledTimes(1);
+        expect(camB.stop).not.toHaveBeenCalled();
+
+        engines.student.leave();
+
+        expect(camA.stop).toHaveBeenCalledTimes(1);
+        expect(camB.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('leave() during a pending device switch stops the new tracks and frees the next call to switch', async () => {
+        vi.useFakeTimers();
+        try {
+            const { engines, pcs, bus } = createLinkedCall();
+            const camA = createFakeTrack('video', 'cam-a');
+            const micB = createFakeTrack('audio', 'mic-b');
+            const camB = createFakeTrack('video', 'cam-b');
+            const camC = createFakeTrack('video', 'cam-c');
+            const camD = createFakeTrack('video', 'cam-d');
+            await engines.teacher.start();
+            await engines.student.setLocalStream(createLocalStream('student-a', camA));
+            await engines.student.join();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+
+            const oldPc = pcs.student;
+            oldPc.delayNextReplaceTrack('video', 10);
+            const pendingSwitch = engines.student.setLocalStream(createLocalStream('student-b', micB, camB));
+            const queuedSwitch = engines.student.setLocalStream(createLocalStream('student-d', camD));
+            await vi.advanceTimersByTimeAsync(1);
+            expect(oldPc.ops.slice(-1)).toEqual(['replaceTrack:audio:mic-b']);
+
+            engines.student.leave();
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            expect(engines.student.getSnapshot().state).toEqual({ status: 'ended' });
+            expect(bus.presences.student.at(-1)).toEqual({ inCall: false, muted: true, cameraOff: true });
+            expect(camA.stop).toHaveBeenCalledTimes(1);
+            expect(micB.stop).toHaveBeenCalledTimes(1);
+            expect(camB.stop).toHaveBeenCalledTimes(1);
+            expect(camD.stop).toHaveBeenCalledTimes(1);
+            await expect(pendingSwitch).resolves.toBeUndefined();
+            await expect(queuedSwitch).resolves.toBeUndefined();
+            expect(oldPc.ops).not.toContain('replaceTrack:video:cam-d');
+
+            await engines.student.join();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+            expect(pcs.student).not.toBe(oldPc);
+
+            await engines.student.setLocalStream(createLocalStream('student-c', camC));
+            expect(pcs.student.ops.filter((op) => op.startsWith('replaceTrack:video'))).toEqual([
+                'replaceTrack:video:cam-c',
+            ]);
+            expect(camC.stop).not.toHaveBeenCalled();
+
+            engines.student.leave();
+            expect(camC.stop).toHaveBeenCalledTimes(1);
+            expect(bus.errors).toEqual([]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('teacher rearm during a pending device switch moves the new tracks to the next peer', async () => {
+        vi.useFakeTimers();
+        try {
+            const { engines, pcs, bus } = createLinkedCall();
+            const camA = createFakeTrack('video', 'cam-a');
+            const micB = createFakeTrack('audio', 't-mic-b');
+            const camB = createFakeTrack('video', 'cam-b');
+            const camC = createFakeTrack('video', 'cam-c');
+            await engines.teacher.setLocalStream(createLocalStream('teacher-a', camA));
+            await engines.teacher.start();
+            await engines.student.join();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connected' });
+
+            const oldPc = pcs.teacher;
+            oldPc.delayNextReplaceTrack('video', 10);
+            const pendingSwitch = engines.teacher.setLocalStream(createLocalStream('teacher-b', micB, camB));
+            await vi.advanceTimersByTimeAsync(1);
+            expect(oldPc.ops.slice(-1)).toEqual(['replaceTrack:audio:t-mic-b']);
+
+            engines.student.leave();
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            expect(engines.teacher.getSnapshot().state).toEqual({ status: 'ringing' });
+            expect(oldPc.ops).toContain('close');
+            expect(pcs.teacher).not.toBe(oldPc);
+            await expect(pendingSwitch).resolves.toBeUndefined();
+            expect(camA.stop).toHaveBeenCalledTimes(1);
+            expect(micB.stop).not.toHaveBeenCalled();
+            expect(camB.stop).not.toHaveBeenCalled();
+
+            await engines.student.join();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connected' });
+            expect(pcs.teacher.ops.filter((op) => op.startsWith('replaceTrack'))).toEqual([
+                'replaceTrack:audio:null',
+                'replaceTrack:video:cam-a',
+                'replaceTrack:audio:t-mic-b',
+                'replaceTrack:video:cam-b',
+            ]);
+
+            await engines.teacher.setLocalStream(createLocalStream('teacher-c', micB, camC));
+            expect(pcs.teacher.ops.filter((op) => op.startsWith('replaceTrack'))).toEqual([
+                'replaceTrack:audio:null',
+                'replaceTrack:video:cam-a',
+                'replaceTrack:audio:t-mic-b',
+                'replaceTrack:video:cam-b',
+                'replaceTrack:audio:t-mic-b',
+                'replaceTrack:video:cam-c',
+            ]);
+            expect(camB.stop).toHaveBeenCalledTimes(1);
+            expect(micB.stop).not.toHaveBeenCalled();
+
+            engines.teacher.end();
+            expect(micB.stop).toHaveBeenCalledTimes(1);
+            expect(camC.stop).toHaveBeenCalledTimes(1);
+            expect(bus.errors).toEqual([]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('a rejected device switch keeps the old camera live and reapplies it on rejoin', async () => {
+        const { engines, pcs, bus, settle } = createLinkedCall();
+        const mic = createFakeTrack('audio', 't-mic');
+        const camA = createFakeTrack('video', 'cam-a');
+        const micB = createFakeTrack('audio', 't-mic-b');
+        const camB = createFakeTrack('video', 'cam-b');
+        await engines.teacher.setLocalStream(createLocalStream('teacher-a', mic, camA));
+        await engines.teacher.start();
+        await engines.student.join();
+        await settle();
+
+        const opsBefore = pcs.teacher.ops.length;
+        const error = new DOMException('device switch rejected', 'InvalidModificationError');
+        pcs.teacher.failNextReplaceTrack('video', error);
+        await expect(engines.teacher.setLocalStream(createLocalStream('teacher-b', micB, camB))).rejects.toBe(error);
+
+        expect(pcs.teacher.ops.slice(opsBefore)).toEqual([
+            'replaceTrack:audio:t-mic-b',
+            'replaceTrackRejected:video:cam-b',
+            'replaceTrack:audio:t-mic',
+            'replaceTrack:video:cam-a',
+        ]);
+        for (const track of [mic, camA, micB, camB]) {
+            expect(track.stop).not.toHaveBeenCalled();
+        }
+
+        engines.student.leave();
+        await settle();
+        await engines.student.join();
+        await settle();
+
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(pcs.teacher.ops.filter((op) => op.startsWith('replaceTrack'))).toEqual([
+            'replaceTrack:audio:t-mic',
+            'replaceTrack:video:cam-a',
+        ]);
+
+        engines.teacher.end();
+        await settle();
+        expect(mic.stop).toHaveBeenCalledTimes(1);
+        expect(camA.stop).toHaveBeenCalledTimes(1);
+        expect(camB.stop).not.toHaveBeenCalled();
         expect(bus.errors).toEqual([]);
     });
 });
