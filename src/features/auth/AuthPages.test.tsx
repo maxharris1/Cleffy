@@ -176,7 +176,7 @@ describe('Auth pages', () => {
         expect(await screen.findByText('assignments')).toBeInTheDocument();
     });
 
-    it('shows the register form at once, with the 16+ line under it and a link to login', () => {
+    it('shows the register form at once, with no 16+ line and a link to login', () => {
         render(
             <MemoryRouter initialEntries={['/register']}>
                 <Routes>
@@ -195,25 +195,15 @@ describe('Auth pages', () => {
         expect(screen.getByRole('link', { name: 'Log in' })).toHaveAttribute('href', '/login');
         expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeEnabled();
         expect(screen.getByRole('main')).toHaveClass('safe-split-pane');
-        const note = screen.getByText(/16 or older/);
-        expect(note).toHaveTextContent(
-            "By continuing you confirm you're 16 or older and agree to the Terms of Service and Privacy Policy.",
-        );
+        expect(screen.queryByText(/16 or older/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
         expect(screen.queryByText(/By creating an account/)).not.toBeInTheDocument();
-        expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms');
-        expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy');
+        expect(screen.queryByRole('link', { name: 'Terms of Service' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: 'Privacy Policy' })).not.toBeInTheDocument();
         const line = screen.getByRole('link', { name: 'Log in' }).closest('p');
         expect(line).toHaveClass('text-left', 'text-[15px]');
         expect(line).not.toHaveClass('text-center');
         expect(screen.getByRole('button', { name: 'Email me a code' })).toHaveClass('min-h-13');
-        expect(note).toHaveClass('text-left', 'text-[15px]', 'text-ink-muted');
-        for (const name of ['Terms of Service', 'Privacy Policy']) {
-            const link = screen.getByRole('link', { name });
-            expect(link).toHaveAttribute('target', '_blank');
-            expect(link).toHaveClass('text-accent');
-            expect(link).not.toHaveClass('text-sm');
-            expect(link).not.toHaveClass('text-xs');
-        }
     });
 
     it('holds a new password to the account policy before calling sign-up', async () => {
@@ -241,12 +231,8 @@ describe('Auth pages', () => {
         await user.type(screen.getByLabelText('Password'), 'letters4ever');
         signUpWithPassword.mockResolvedValue({ needsEmailConfirmation: false });
         await user.click(screen.getByRole('button', { name: 'Create account' }));
-        expect(signUpWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'letters4ever', null, {
-            method: 'attest_16',
-            at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
-            v: 1,
-        });
-        expect(Object.keys(signUpWithPassword.mock.calls[0]![3] as object)).toEqual(['method', 'at', 'v']);
+        expect(signUpWithPassword).toHaveBeenCalledExactlyOnceWith('teacher@example.com', 'letters4ever', null);
+        expect(signUpWithPassword.mock.calls[0]).toHaveLength(3);
     });
 
     it('never applies the new-password policy at sign-in, so older short passwords still log in', async () => {
@@ -303,11 +289,8 @@ describe('Auth pages', () => {
         await user.type(screen.getByLabelText('Email'), 'teacher@example.com');
         await user.click(screen.getByRole('button', { name: 'Email me a code' }));
 
-        expect(requestEmailSignUpCode).toHaveBeenCalledExactlyOnceWith('teacher@example.com', null, {
-            method: 'attest_16',
-            at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
-            v: 1,
-        });
+        expect(requestEmailSignUpCode).toHaveBeenCalledExactlyOnceWith('teacher@example.com', null);
+        expect(requestEmailSignUpCode.mock.calls[0]).toHaveLength(2);
         expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeInTheDocument();
         expect(screen.getByText(/6-digit code to teacher@example.com/)).toBeInTheDocument();
         expect(screen.getByText(/expires after an hour/i)).toBeInTheDocument();

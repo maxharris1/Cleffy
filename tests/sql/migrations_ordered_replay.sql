@@ -334,6 +334,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20270103120000_subscription_write_terms.sql
 \ir ../../supabase/migrations/20270104120000_entitlements_quote.sql
 \ir ../../supabase/migrations/20270105120000_entitlement_quote_reasons.sql
+\ir ../../supabase/migrations/20270106120000_email_signup_without_age_gate.sql
 
 reset client_min_messages;
 

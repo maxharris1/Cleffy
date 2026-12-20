@@ -251,17 +251,23 @@ export const userTypeOf = (session: Session | null): 'student' | null => {
 /**
  * Metadata both sign-up paths write onto the new auth user.
  *
- * `age_gate` is what the before-user-created hook and the auth.users insert
- * trigger require. `attribution` is the first-touch campaign tags
+ * `age_gate` is written only when the caller still sends one, as `/gift` does.
+ * `/register` omits it. `attribution` is the first-touch campaign tags
  * (lib/attribution), copied into signup_attribution by a trigger
  * (20261112120000_web_events.sql); undefined, and so left out of the request,
  * when there are none. The new-teacher alert trigger keys off the insert
  * itself, so an email-code account and a password account produce the same rows.
  */
-const signUpUserData = (ageGate: Attest16Gate) => ({
-    age_gate: ageGate,
-    attribution: readAttribution() ?? undefined,
-});
+const signUpUserData = (ageGate?: Attest16Gate) => {
+    const attribution = readAttribution() ?? undefined;
+    if (!ageGate && !attribution) {
+        return undefined;
+    }
+    return {
+        ...(ageGate ? { age_gate: ageGate } : {}),
+        ...(attribution ? { attribution } : {}),
+    };
+};
 
 const countNewEmailSignUp = (user: { created_at?: string | null; email_confirmed_at?: string | null } | null): void => {
     if (user && isNewEmailCodeSignUp(user, Date.now())) {
@@ -273,14 +279,15 @@ export const signUpWithPassword = async (
     email: string,
     password: string,
     captchaToken: string | null | undefined,
-    ageGate: Attest16Gate,
+    ageGate?: Attest16Gate,
 ): Promise<{ needsEmailConfirmation: boolean; userId: string | null }> => {
+    const userData = signUpUserData(ageGate);
     const { data, error } = await getSupabase().auth.signUp({
         email,
         password,
         options: {
             emailRedirectTo: authCallbackUrl(),
-            data: signUpUserData(ageGate),
+            ...(userData ? { data: userData } : {}),
             ...captchaOptions(captchaToken),
         },
     });
@@ -314,14 +321,15 @@ export const signUpWithPassword = async (
 export const requestEmailSignUpCode = async (
     email: string,
     captchaToken: string | null | undefined,
-    ageGate: Attest16Gate,
+    ageGate?: Attest16Gate,
 ): Promise<{ sessionReady: boolean }> => {
+    const userData = signUpUserData(ageGate);
     const { data, error } = await getSupabase().auth.signInWithOtp({
         email,
         options: {
             emailRedirectTo: authCallbackUrl(),
             shouldCreateUser: true,
-            data: signUpUserData(ageGate),
+            ...(userData ? { data: userData } : {}),
             ...captchaOptions(captchaToken),
         },
     });

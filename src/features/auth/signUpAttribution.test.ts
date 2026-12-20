@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { attest16Gate } from '@/features/auth/ageCheck';
 import { signUpWithPassword } from '@/features/auth/session';
 import { captureAttribution, readAttribution, resetAttributionForTests } from '@/lib/attribution';
 
@@ -13,8 +12,6 @@ vi.mock('@/lib/supabase', () => ({
 }));
 
 vi.mock('@/lib/webEvents', () => ({ track: h.track }));
-
-const gate = attest16Gate(new Date('2026-12-02T10:00:00.000Z'));
 
 beforeEach(() => {
     h.signUp.mockReset();
@@ -30,18 +27,17 @@ afterEach(() => {
 const sentData = () => (h.signUp.mock.calls[0]![0] as { options: { data: Record<string, unknown> } }).options.data;
 
 describe('signUpWithPassword and attribution', () => {
-    it('sends the first-touch attribution next to age_gate, and counts the sign-up', async () => {
+    it('sends the first-touch attribution and no age_gate, and counts the sign-up', async () => {
         captureAttribution({ pathname: '/try', search: '?utm_campaign=launch_v1&utm_content=hero_a' });
         h.signUp.mockResolvedValue({ data: { session: null, user: { id: 'u1' } }, error: null });
 
-        await expect(signUpWithPassword('a@example.com', 'pw-123456', null, gate)).resolves.toEqual({
+        await expect(signUpWithPassword('a@example.com', 'pw-123456', null)).resolves.toEqual({
             needsEmailConfirmation: true,
             userId: 'u1',
         });
 
-        expect(sentData()).toEqual({ age_gate: gate, attribution: readAttribution() });
-        expect(sentData()['age_gate']).toEqual({ method: 'attest_16', at: '2026-12-02T10:00:00.000Z', v: 1 });
-        expect(Object.keys(sentData()['age_gate'] as object)).toEqual(['method', 'at', 'v']);
+        expect(sentData()).toEqual({ attribution: readAttribution() });
+        expect(sentData()).not.toHaveProperty('age_gate');
         expect(sentData()['attribution']).toEqual(
             expect.objectContaining({ utm_campaign: 'launch_v1', utm_content: 'hero_a', landing_path: '/try' }),
         );
@@ -49,15 +45,15 @@ describe('signUpWithPassword and attribution', () => {
         expect(h.track).toHaveBeenCalledWith('signup_completed');
     });
 
-    it('sends no attribution key for a visitor who arrived with no tag', async () => {
+    it('sends no attribution key, and no age_gate, for a visitor who arrived with no tag', async () => {
         h.signUp.mockResolvedValue({ data: { session: null, user: { id: 'u1' } }, error: null });
-        await signUpWithPassword('a@example.com', 'pw-123456', null, gate);
-        expect(JSON.parse(JSON.stringify(sentData()))).toEqual({ age_gate: gate });
+        await signUpWithPassword('a@example.com', 'pw-123456', null);
+        expect(h.signUp.mock.calls[0]![0].options.data).toBeUndefined();
     });
 
     it('counts nothing when the sign-up fails', async () => {
         h.signUp.mockResolvedValue({ data: { session: null, user: null }, error: new Error('nope') });
-        await expect(signUpWithPassword('a@example.com', 'pw-123456', null, gate)).rejects.toThrow('nope');
+        await expect(signUpWithPassword('a@example.com', 'pw-123456', null)).rejects.toThrow('nope');
         expect(h.track).not.toHaveBeenCalled();
     });
 });

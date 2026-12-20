@@ -1,6 +1,8 @@
--- Behaviour proof for 20261202120000_signup_attest_16.sql: the 16+
--- confirmation gate and OAuth sign-up in before_user_created, the auth.users
--- INSERT trigger, and the is_anonymous guard.
+-- Behaviour proof for 20261202120000_signup_attest_16.sql and
+-- 20270106120000_email_signup_without_age_gate.sql: attest_16 and legacy gates
+-- still pass, an email sign-up with no age_gate object is allowed, and a
+-- present but invalid gate is still refused. Also covers OAuth sign-up, the
+-- auth.users INSERT trigger, and the is_anonymous guard.
 --
 -- The hook is called directly. The trigger fires only for
 -- supabase_auth_admin, so those inserts go over dblink as that login, the
@@ -126,9 +128,13 @@ select pg_temp.chk('14 hook accepts an azure sign-up with no age_gate', $q$
     select pg_temp.hook ('{"app_metadata":{"provider":"azure","providers":["azure"]},"is_anonymous":false,
         "user_metadata":{}}') = '{}'::jsonb
 $q$);
-select pg_temp.chk('15 hook refuses an email sign-up with no age_gate (400)', $q$
+select pg_temp.chk('15 hook accepts an email sign-up with no age_gate', $q$
     select pg_temp.hook ('{"app_metadata":{"provider":"email","providers":["email"]},"is_anonymous":false,
-        "user_metadata":{}}') -> 'error' ->> 'http_code' = '400'
+        "user_metadata":{}}') = '{}'::jsonb
+$q$);
+select pg_temp.chk('15b hook still refuses an email sign-up whose age_gate is an empty object (400)', $q$
+    select pg_temp.hook ('{"app_metadata":{"provider":"email","providers":["email"]},"is_anonymous":false,
+        "user_metadata":{"age_gate":{}}}') -> 'error' ->> 'http_code' = '400'
 $q$);
 select pg_temp.chk('16 hook refuses a sign-up with no app_metadata and no age_gate (400)', $q$
     select pg_temp.hook ('{"is_anonymous":false,"user_metadata":{}}') -> 'error' ->> 'http_code' = '400'
@@ -170,8 +176,8 @@ select pg_temp.gotrue_insert('24 trigger accepts a google user with no age_gate'
     '{"provider":"google","providers":["google"]}', '{"full_name":"Ada Lovelace"}', false, 'INSERT 0 1');
 select pg_temp.gotrue_insert('25 trigger accepts an azure user with no age_gate', 25,
     '{"provider":"azure","providers":["azure"]}', '{}', false, 'INSERT 0 1');
-select pg_temp.gotrue_insert('26 trigger refuses an email user with no age_gate', 26,
-    '{"provider":"email","providers":["email"]}', '{}', false, '%Sign-up needs the age check first%');
+select pg_temp.gotrue_insert('26 trigger accepts an email user with no age_gate', 26,
+    '{"provider":"email","providers":["email"]}', '{}', false, 'INSERT 0 1');
 select pg_temp.gotrue_insert('27 trigger refuses an attest_16 gate with no timestamp', 27,
     '{"provider":"email","providers":["email"]}', '{"age_gate":{"method":"attest_16","v":1}}', false,
     '%Sign-up needs the age check first%');
