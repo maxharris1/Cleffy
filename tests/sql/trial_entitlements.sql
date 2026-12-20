@@ -51,7 +51,8 @@ create function pg_temp.write_terms(
     p_amount_minor integer,
     p_currency text,
     p_renewal_interval text,
-    p_tax_inclusive boolean
+    p_tax_inclusive boolean,
+    p_event_created_at timestamptz default now()
 ) returns text language plpgsql as $f$
 declare
     v_holder uuid;
@@ -60,7 +61,7 @@ begin
     v_holder := public.claim_subscription_write(p_sub, interval '5 minutes');
     v_answer := public.write_subscription_under_lock(
         v_holder, p_sub, p_user, 'test', 'teacher', 'active', 'price_te_terms',
-        now() + interval '30 days', false, now(), 'charge_automatically', null::timestamptz,
+        now() + interval '30 days', false, p_event_created_at, 'charge_automatically', null::timestamptz,
         p_amount_minor, p_currency, p_renewal_interval, p_tax_inclusive
     );
     perform public.release_subscription_write(p_sub, v_holder);
@@ -98,7 +99,8 @@ insert into auth.users (id, aud, role, email) values
     (pg_temp.u(11), 'authenticated', 'authenticated', 'te-terms-direct@trial-entitlements.test'),
     (pg_temp.u(12), 'authenticated', 'authenticated', 'te-terms-usd@trial-entitlements.test'),
     (pg_temp.u(13), 'authenticated', 'authenticated', 'te-terms-gbp@trial-entitlements.test'),
-    (pg_temp.u(14), 'authenticated', 'authenticated', 'te-terms-writer-pre@trial-entitlements.test');
+    (pg_temp.u(14), 'authenticated', 'authenticated', 'te-terms-writer-pre@trial-entitlements.test'),
+    (pg_temp.u(15), 'authenticated', 'authenticated', 'te-terms-ordering@trial-entitlements.test');
 
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
     (pg_temp.u(5), 'authenticated', 'authenticated', 'te-student@trial-entitlements.test', '{"user_type":"student"}'::jsonb);
@@ -471,6 +473,36 @@ select pg_temp.chk('30c 12-arg write_subscription_under_lock clears prior terms 
        and tax_inclusive is null
     from public.subscriptions
     where stripe_subscription_id = 'sub_te_terms_usd'
+$q$);
+
+select set_config('te.write_31a_first', coalesce(pg_temp.write_terms('sub_te_terms_order', pg_temp.u(15), 999, 'usd', 'month', false, now() + interval '1 hour'), ''), true);
+select set_config('te.write_31a_again', coalesce(pg_temp.write_terms('sub_te_terms_order', pg_temp.u(15), 999, 'usd', 'month', false, now() + interval '1 hour'), ''), true);
+select pg_temp.chk('31a the same terms write applied twice leaves one row with identical terms', $q$
+    select current_setting('te.write_31a_first') = 'written'
+       and current_setting('te.write_31a_again') = 'written'
+       and count(*) = 1
+       and bool_and(amount_minor = 999 and currency = 'usd' and renewal_interval = 'month' and tax_inclusive is false
+                    and last_event_created_at = now() + interval '1 hour')
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms_order'
+$q$);
+
+select set_config('te.write_31b', coalesce(pg_temp.write_terms('sub_te_terms_order', pg_temp.u(15), 9900, 'gbp', 'year', true, now() + interval '2 hours'), ''), true);
+select pg_temp.chk('31b a newer-stamped write replaces the terms', $q$
+    select current_setting('te.write_31b') = 'written'
+       and amount_minor = 9900 and currency = 'gbp' and renewal_interval = 'year' and tax_inclusive is true
+       and last_event_created_at = now() + interval '2 hours'
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms_order'
+$q$);
+
+select set_config('te.write_31c', coalesce(pg_temp.write_terms('sub_te_terms_order', pg_temp.u(15), 999, 'usd', 'month', false, now() + interval '1 hour'), ''), true);
+select pg_temp.chk('31c an older-stamped write after a newer one is refused and the newer terms are kept', $q$
+    select current_setting('te.write_31c') = 'written'
+       and amount_minor = 9900 and currency = 'gbp' and renewal_interval = 'year' and tax_inclusive is true
+       and last_event_created_at = now() + interval '2 hours'
+    from public.subscriptions
+    where stripe_subscription_id = 'sub_te_terms_order'
 $q$);
 
 select pg_temp.chk('32a pre-migration writer row retains its status and price with unknown terms', $q$
