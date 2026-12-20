@@ -1,6 +1,7 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { listNoteRecipients } from '@/features/notes/notesService';
 import { useLessonPage } from '@/features/viewer/lessonPage/useLessonPage';
 import type { LessonPageRow } from '@/types/database';
 
@@ -12,7 +13,7 @@ vi.mock('@/features/notes/lessonPagesService', () => ({
 }));
 
 vi.mock('@/features/notes/notesService', () => ({
-    listNoteRecipients: () => Promise.resolve([]),
+    listNoteRecipients: vi.fn().mockResolvedValue([]),
 }));
 
 const row = (id: string): LessonPageRow => ({
@@ -33,9 +34,30 @@ const row = (id: string): LessonPageRow => ({
 
 beforeEach(() => {
     listLessonPages.mockReset();
+    vi.mocked(listNoteRecipients).mockClear();
 });
 
 describe('useLessonPage', () => {
+    it('skips teacher recipients for students on initial load and refetch', async () => {
+        const page = { ...row('a'), shared: true, student_user_id: 'ana' };
+        listLessonPages.mockResolvedValueOnce([]).mockResolvedValue([page]);
+        const { result } = renderHook(() => useLessonPage('doc-1', 'a', 'viewer'));
+        await waitFor(() => expect(result.current).toMatchObject({ status: 'ready', page, recipients: [] }));
+        expect(listNoteRecipients).not.toHaveBeenCalled();
+    });
+
+    it('drops the owner’s cached private page when switching to a student role', async () => {
+        listLessonPages.mockResolvedValueOnce([row('a')]).mockResolvedValue([]);
+        const { result, rerender } = renderHook((owner) => useLessonPage('doc-1', 'a', owner ? 'owner' : 'viewer'), {
+            initialProps: true,
+        });
+        await waitFor(() => expect(result.current.status).toBe('ready'));
+        rerender(false);
+        expect(result.current.status).toBe('loading');
+        await waitFor(() => expect(result.current.status).toBe('error'));
+        expect(listNoteRecipients).toHaveBeenCalledTimes(1);
+    });
+
     it('opens a page saved after the open page loaded', async () => {
         listLessonPages.mockResolvedValueOnce([row('a')]).mockResolvedValue([row('a'), row('b')]);
         const { result, rerender } = renderHook(({ id }) => useLessonPage('doc-1', id), { initialProps: { id: 'a' } });

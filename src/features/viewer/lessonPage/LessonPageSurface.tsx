@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { computeDocumentLayout, type DocumentLayout } from '@/features/viewer/geometry';
+import { computeDocumentLayout, pagePointToViewport, type DocumentLayout } from '@/features/viewer/geometry';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
-import { InkController, type TextIntent } from '@/features/viewer/ink/InkController';
+import { InkController, type RemoteCursor, type TextIntent } from '@/features/viewer/ink/InkController';
 import { commitTextIntent } from '@/features/viewer/ink/commitTextIntent';
 import { TextEditorOverlay } from '@/features/viewer/ink/TextEditorOverlay';
 import { paperPdf } from '@/features/viewer/lessonPage/paperPdf';
@@ -24,6 +24,7 @@ export interface LessonPageSurfaceProps {
     store: AnnotationStore;
     handle: ViewerSyncHandle | null;
     readOnly?: boolean;
+    remoteCursorLabel?: string;
 }
 
 const noop = () => undefined;
@@ -42,20 +43,13 @@ const containView = (layout: DocumentLayout, width: number, height: number): Vie
     };
 };
 
-const Sheet = ({
-    store,
-    handle,
-    readOnly,
-}: {
-    store: AnnotationStore;
-    handle: ViewerSyncHandle | null;
-    readOnly: boolean;
-}) => {
+const Sheet = ({ store, handle, readOnly = false, remoteCursorLabel }: Omit<LessonPageSurfaceProps, 'page'>) => {
     const { doc, pageSizes } = usePdf();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inkRef = useRef<InkController | null>(null);
     const [registry] = useState(() => new CanvasRegistry());
     const [size, setSize] = useState({ width: 0, height: 0 });
+    const [cursor, setCursor] = useState<RemoteCursor | null>(null);
     const [textIntent, setTextIntent] = useState<TextIntent | null>(null);
     const textIntentHandled = useRef(false);
     const layout = useMemo(() => computeDocumentLayout(pageSizes), [pageSizes]);
@@ -102,6 +96,7 @@ const Sheet = ({
                 setTextIntent(intent);
             },
             onFingeringSelect: noop,
+            onRemoteCursor: remoteCursorLabel ? setCursor : undefined,
         });
         const gestures = new GestureController(el, {
             onPan: noop,
@@ -116,7 +111,7 @@ const Sheet = ({
             gestures.destroy();
             ink.destroy();
         };
-    }, [store, registry]);
+    }, [store, registry, remoteCursorLabel]);
 
     useEffect(() => {
         const ink = inkRef.current;
@@ -125,7 +120,7 @@ const Sheet = ({
         // page's rows without drawing them, and the store keeps its first read.
         store.load().catch((err: unknown) => console.warn('Could not load the marks on this page', err));
         return detach;
-    }, [handle, store]);
+    }, [handle, store, remoteCursorLabel]);
 
     const commitText = (text: string, at?: { nx: number; ny: number }) => {
         if (!textIntent || textIntentHandled.current) {
@@ -146,6 +141,7 @@ const Sheet = ({
     };
 
     const pageLayout = layout.layouts[0];
+    const tip = cursor && view && pageLayout ? pagePointToViewport(view, pageLayout, cursor.nx, cursor.ny) : null;
     return (
         <div ref={containerRef} data-lesson-page-surface="" className="relative h-full touch-none overflow-clip">
             {doc && view && pageLayout ? (
@@ -162,6 +158,18 @@ const Sheet = ({
                         registry={registry}
                     />
                 </div>
+            ) : null}
+            {remoteCursorLabel && tip ? (
+                <span
+                    className="pointer-events-none absolute rounded-md bg-[#2563eb] px-1.5 py-0.5 text-[11px] font-bold leading-tight text-white"
+                    style={{
+                        left: tip.x,
+                        top: tip.y,
+                        transform: `translate(${tip.x > size.width - 60 ? '-100%' : '0'}, -50%)`,
+                    }}
+                >
+                    {remoteCursorLabel}
+                </span>
             ) : null}
             {!readOnly && textIntent && view && pageLayout ? (
                 <TextEditorOverlay
@@ -188,7 +196,7 @@ const Sheet = ({
  * through the PDF pipeline and its marks go to the page's store.
  * Key it by the page's id.
  */
-export const LessonPageSurface = ({ page, store, handle, readOnly = false }: LessonPageSurfaceProps) => {
+export const LessonPageSurface = ({ page, ...sheet }: LessonPageSurfaceProps) => {
     const [paper, setPaper] = useState<{ kind: LessonPageRow['paper']; bytes: ArrayBuffer } | null>(null);
 
     useEffect(() => {
@@ -208,7 +216,7 @@ export const LessonPageSurface = ({ page, store, handle, readOnly = false }: Les
     }
     return (
         <PdfProvider data={paper.bytes}>
-            <Sheet store={store} handle={handle} readOnly={readOnly} />
+            <Sheet {...sheet} />
         </PdfProvider>
     );
 };

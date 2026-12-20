@@ -29,6 +29,16 @@ export const dayLabel = (notedOn: string, today: string): string => {
     return year === today.slice(0, 4) ? day : `${day}, ${year}`;
 };
 
+export const studentPageLine = (page: LessonPageRow, today: string, writing: boolean): string => {
+    const date = dayFormat.format(localDate(page.noted_on));
+    const year = page.noted_on.slice(0, 4);
+    const day = year === today.slice(0, 4) ? date : `${date}, ${year}`;
+    return `${page.noted_on === today ? 'Today · ' : ''}${day}${writing ? ' · your teacher is writing' : ''}`;
+};
+
+export const teacherWriting = (peers: PresencePeer[], page: LessonPageRow, selfId: string | null): boolean =>
+    peers.some((peer) => peer.userId !== selfId && peer.lessonPageId === page.id);
+
 export const pageHeader = (page: LessonPageRow, dayPages: LessonPageRow[], today: string): string => {
     const ordered = [...dayPages].sort((a, b) => a.position - b.position);
     const index = ordered.findIndex((row) => row.id === page.id) + 1;
