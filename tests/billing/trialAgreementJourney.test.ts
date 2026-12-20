@@ -50,12 +50,22 @@ import { FakeResend } from './fakeResend';
 export type BoundaryKind = 'real_local' | 'simulated_boundary' | 'unproven';
 
 export type JourneyStage =
-    'review' | 'checkout' | 'webhook' | 'account' | 'banner' | 'trial_started_mail' | 'trial_reminder_mail' | 'cancel';
+    'review' | 'checkout' | 'webhook' | 'account' | 'banner' | 'trial_started_mail' | 'trial_reminder_mail';
+
+export interface ObservedEntitlements {
+    tier: Entitlements['tier'];
+    trialRecorded: boolean;
+    trialEnd: string | null;
+    quoteKnown: boolean;
+    renderedTrialSurface: boolean;
+}
 
 export interface StageReceipt {
     stage: JourneyStage;
     accountId: string;
     subscriptionId: string | null;
+    recipientEmail?: string | null;
+    entitlements?: ObservedEntitlements;
     summary: string;
 }
 
@@ -77,6 +87,7 @@ export interface JourneyVerdict {
 export interface EvaluateJourneyVerdictInput {
     expectedAccountId: string;
     expectedSubscriptionId: string | null;
+    expectedEmail?: string;
     requiredStages: readonly JourneyStage[];
     receipts: readonly StageReceipt[];
     entries: readonly ProofBoundaryEntry[];
@@ -98,7 +109,6 @@ const POST_CHECKOUT_STAGES: ReadonlySet<JourneyStage> = new Set([
     'banner',
     'trial_started_mail',
     'trial_reminder_mail',
-    'cancel',
 ]);
 
 export const evaluateJourneyVerdict = (input: EvaluateJourneyVerdictInput): JourneyVerdict => {
@@ -109,12 +119,16 @@ export const evaluateJourneyVerdict = (input: EvaluateJourneyVerdictInput): Jour
     };
     const reasons: string[] = [];
     const executedStages = new Set<JourneyStage>();
+    const provenStages = new Set<JourneyStage>();
 
     for (const entry of input.entries) {
         checkOutcome(entry.summary);
         report[entry.boundary].push(entry);
         if (entry.stage !== 'external') {
             executedStages.add(entry.stage);
+            if (entry.boundary === 'real_local' || entry.boundary === 'simulated_boundary') {
+                provenStages.add(entry.stage);
+            }
         }
         if (entry.required && entry.boundary === 'unproven') {
             reasons.push(`required assertion "${entry.assertion}" (${entry.stage}) is unproven`);
@@ -142,6 +156,24 @@ export const evaluateJourneyVerdict = (input: EvaluateJourneyVerdictInput): Jour
         ) {
             reasons.push(`stage "${receipt.stage}" subscription mismatch`);
         }
+        if (
+            input.expectedEmail !== undefined &&
+            receipt.recipientEmail !== undefined &&
+            receipt.recipientEmail !== input.expectedEmail
+        ) {
+            reasons.push(`stage "${receipt.stage}" recipient mismatch`);
+        }
+        if (
+            (receipt.stage === 'account' || receipt.stage === 'banner') &&
+            receipt.entitlements &&
+            (receipt.entitlements.tier !== 'teacher' ||
+                !receipt.entitlements.trialRecorded ||
+                !receipt.entitlements.trialEnd ||
+                !receipt.entitlements.quoteKnown ||
+                !receipt.entitlements.renderedTrialSurface)
+        ) {
+            reasons.push(`stage "${receipt.stage}" did not render an active trial with agreed quote`);
+        }
     }
 
     const missingExecuted = new Set<JourneyStage>();
@@ -158,6 +190,8 @@ export const evaluateJourneyVerdict = (input: EvaluateJourneyVerdictInput): Jour
     for (const stage of input.requiredStages) {
         if (!receiptsByStage.has(stage) && !missingExecuted.has(stage)) {
             reasons.push(`required stage "${stage}" was skipped`);
+        } else if (!provenStages.has(stage)) {
+            reasons.push(`required stage "${stage}" lacks proof`);
         }
     }
 
@@ -234,11 +268,7 @@ const withTimeZone = <T>(zone: string, fn: () => T): T => {
     try {
         return fn();
     } finally {
-        if (prior === undefined) {
-            vi.unstubAllEnvs();
-        } else {
-            vi.stubEnv('TZ', prior);
-        }
+        vi.stubEnv('TZ', prior);
     }
 };
 
@@ -294,6 +324,7 @@ export class TrialAgreementHarness {
     readonly resend = new FakeResend();
     readonly claimedEvents = new Set<string>();
     readonly customers = new Map<string, string>();
+    readonly users = new Map<string, { email: string; displayName: string }>();
     readonly consents = new Map<string, StoredConsent>();
     readonly subscriptions = new Map<string, SubscriptionUpsert>();
     readonly trials: Array<{ userId: string; subscriptionId: string; trialStartIso: string; trialEndIso: string }> = [];
@@ -305,11 +336,11 @@ export class TrialAgreementHarness {
     consentText: string | null = null;
     sessionId: string | null = null;
     sessionParams: CheckoutSessionParams | null = null;
-    remoteSub: StripeSubscriptionLike | null = null;
     reviewHtml = '';
     accountHtml = '';
     bannerHtml = '';
 
+    private webhookRan = false;
     private claimSeq = 0;
     private consentSeq = 0;
     private outboxSeq = 0;
@@ -317,6 +348,10 @@ export class TrialAgreementHarness {
 
     constructor(overrides: TrialScenarioConfig = {}) {
         this.config = { ...DEFAULTS, ...overrides };
+        this.users.set(this.config.accountId, {
+            email: this.config.email,
+            displayName: this.config.displayName,
+        });
         this.billing = new FakeBilling({ now: new Date(this.config.startIso) });
         this.setClock(Date.parse(this.config.startIso));
     }
@@ -358,6 +393,10 @@ export class TrialAgreementHarness {
             );
             return { trialEndsOn: endsOn, consentText: text, html: markup };
         });
+
+        if (!html.includes(consentText)) {
+            throw new Error('CheckoutReview markup did not include the expected trial consent text');
+        }
 
         this.trialEndsOn = trialEndsOn;
         this.consentText = consentText;
@@ -469,16 +508,17 @@ export class TrialAgreementHarness {
         });
 
         const res = await handleCheckout(req, deps);
-        if (res.status !== 200 || !capturedParams) {
+        const sessionParams = capturedParams as CheckoutSessionParams | null;
+        if (res.status !== 200 || !sessionParams) {
             throw new Error(`handleCheckout failed with status ${res.status}`);
         }
 
         this.sessionId = createdSessionId;
-        this.sessionParams = capturedParams;
+        this.sessionParams = sessionParams;
 
         this.recordReceipt({
             stage: 'checkout',
-            accountId,
+            accountId: sessionParams.client_reference_id,
             subscriptionId: null,
             summary: `${accountLabel} opened trial checkout for ${slot} ${country}`,
         });
@@ -507,14 +547,14 @@ export class TrialAgreementHarness {
             summary: 'live Stripe hosted checkout is outside local scope',
         });
 
-        return { status: res.status, sessionId: createdSessionId, sessionParams: capturedParams };
+        return { status: res.status, sessionId: createdSessionId, sessionParams };
     }
 
     async runWebhook(): Promise<{ status: number; row: SubscriptionUpsert }> {
         if (!this.sessionId || !this.sessionParams) {
             throw new Error('runCheckout() must run before runWebhook()');
         }
-        const { accountId, accountLabel, subscriptionId, subscriptionLabel, customerId, slot, country } = this.config;
+        const { accountLabel, subscriptionId, subscriptionLabel, customerId, slot, country } = this.config;
         const startSec = Math.floor(this.billing.now.getTime() / 1000);
         const currency = this.sessionParams.currency;
         const lineItem = this.sessionParams.line_items[0];
@@ -554,7 +594,7 @@ export class TrialAgreementHarness {
                 ],
             },
         };
-        this.remoteSub = remoteSub;
+        let upsertedRow: SubscriptionUpsert | null = null;
 
         const event: StripeEventLike = {
             id: 'evt_checkout_1',
@@ -566,7 +606,7 @@ export class TrialAgreementHarness {
                     mode: 'subscription',
                     customer: customerId,
                     subscription: subscriptionId,
-                    client_reference_id: accountId,
+                    client_reference_id: this.sessionParams.client_reference_id,
                     currency,
                     amount_total: 0,
                     created: startSec,
@@ -596,6 +636,7 @@ export class TrialAgreementHarness {
                 this.trials.push({ userId, subscriptionId: subId, trialStartIso, trialEndIso });
             },
             upsertSubscription: async (row) => {
+                upsertedRow = row;
                 this.subscriptions.set(row.stripe_subscription_id, row);
                 this.billing.subscriptions = [...this.subscriptions.values()].map((entry) => ({
                     user_id: entry.user_id,
@@ -650,15 +691,16 @@ export class TrialAgreementHarness {
         };
 
         const result = await handleStripeEvent(event, store, PRICE_TIERS);
-        const mirrored = this.subscriptions.get(subscriptionId);
+        const mirrored = upsertedRow as SubscriptionUpsert | null;
         if (result.status !== 200 || !mirrored) {
             throw new Error(`handleStripeEvent failed with status ${result.status}`);
         }
+        this.webhookRan = true;
 
         this.recordReceipt({
             stage: 'webhook',
-            accountId,
-            subscriptionId,
+            accountId: mirrored.user_id,
+            subscriptionId: mirrored.stripe_subscription_id,
             summary: `${accountLabel} mirrored ${subscriptionLabel} trial and queued mail`,
         });
         this.recordBoundary({
@@ -681,21 +723,35 @@ export class TrialAgreementHarness {
         return { status: result.status, row: mirrored };
     }
 
-    async projectEntitlements(): Promise<Entitlements> {
-        const { accountId, subscriptionId } = this.config;
+    private async projectAccountState(): Promise<{ entitlements: Entitlements; subscriptionId: string | null }> {
+        const { accountId } = this.config;
         const resolved = await this.billing.getEntitlements(accountId);
         if (!resolved) {
             throw new Error('FakeBilling failed to resolve entitlements');
         }
-        const mirrored = this.subscriptions.get(subscriptionId);
-        const trialRecord = this.trials.find((t) => t.userId === accountId && t.subscriptionId === subscriptionId);
-        const quote: EntitlementQuote =
-            mirrored &&
-            mirrored.amount_minor !== null &&
-            mirrored.currency !== null &&
-            mirrored.renewal_interval !== null &&
-            mirrored.tax_inclusive !== null &&
-            !mirrored.cancel_at_period_end
+        const mirrored =
+            resolved.source === 'subscription'
+                ? [...this.subscriptions.values()].find(
+                      (row) =>
+                          row.user_id === accountId &&
+                          (row.status === 'trialing' || row.status === 'active') &&
+                          row.tier === resolved.tier,
+                  )
+                : undefined;
+        const trialRecord = mirrored
+            ? this.trials.find((t) => t.userId === accountId && t.subscriptionId === mirrored.stripe_subscription_id)
+            : undefined;
+        const trialRecorded = Boolean(
+            mirrored && mirrored.status === 'trialing' && trialRecord && mirrored.current_period_end,
+        );
+        const quote: EntitlementQuote = !mirrored
+            ? { known: false, reason: 'no_subscription' }
+            : mirrored.cancel_at_period_end
+              ? { known: false, reason: 'not_renewing' }
+              : mirrored.amount_minor !== null &&
+                  mirrored.currency !== null &&
+                  mirrored.renewal_interval !== null &&
+                  mirrored.tax_inclusive !== null
                 ? {
                       known: true,
                       amount_minor: mirrored.amount_minor,
@@ -705,29 +761,38 @@ export class TrialAgreementHarness {
                   }
                 : { known: false, reason: 'missing_terms' };
 
-        return {
+        const entitlements: Entitlements = {
             ...resolved,
-            trial_end: mirrored?.status === 'trialing' && trialRecord ? trialRecord.trialEndIso : null,
-            trial_recorded: Boolean(mirrored?.status === 'trialing' && trialRecord),
+            trial_end: trialRecorded ? mirrored!.current_period_end : null,
+            trial_recorded: trialRecorded,
             quote,
         };
+        const observedSubId =
+            mirrored && resolved.tier === 'teacher' && trialRecorded ? mirrored.stripe_subscription_id : null;
+        return { entitlements, subscriptionId: observedSubId };
+    }
+
+    async projectEntitlements(): Promise<Entitlements> {
+        return (await this.projectAccountState()).entitlements;
     }
 
     async runAccount(atMs?: number): Promise<{ html: string; entitlements: Entitlements }> {
-        const { accountId, accountLabel, subscriptionId, subscriptionLabel, email, displayName, timeZone } =
-            this.config;
+        if (!this.webhookRan) {
+            throw new Error('runWebhook() must run before runAccount()');
+        }
+        const { accountLabel, subscriptionLabel, email, displayName, timeZone } = this.config;
         if (atMs !== undefined) {
             this.setClock(atMs);
         }
-        const entitlements = await this.projectEntitlements();
-        uiState.userId = accountId;
+        const { entitlements, subscriptionId: observedSubId } = await this.projectAccountState();
+        uiState.userId = entitlements.user_id;
         uiState.email = email;
         uiState.displayName = displayName;
         uiState.entitlements = entitlements;
 
         const outlet: LibraryOutletContext = {
             canManageStudents: true,
-            userId: accountId,
+            userId: entitlements.user_id,
             userLabel: displayName,
             uploadPct: null,
             uploading: false,
@@ -760,37 +825,58 @@ export class TrialAgreementHarness {
 
         this.recordReceipt({
             stage: 'account',
-            accountId,
-            subscriptionId,
+            accountId: entitlements.user_id,
+            subscriptionId: observedSubId,
+            entitlements: {
+                tier: entitlements.tier,
+                trialRecorded: entitlements.trial_recorded === true,
+                trialEnd: entitlements.trial_end ?? null,
+                quoteKnown: entitlements.quote?.known === true,
+                renderedTrialSurface: html.includes('free trial ends'),
+            },
             summary: `${accountLabel} rendered Account view for ${subscriptionLabel}`,
         });
         this.recordBoundary({
             stage: 'account',
-            assertion: 'AccountPage renders mirrored trial end and agreed charge',
+            assertion: 'AccountPage renders the given trial entitlements and agreed charge',
             boundary: 'real_local',
             component: 'AccountPage',
             required: true,
             summary: `${accountLabel} rendered AccountPage markup`,
+        });
+        this.recordBoundary({
+            stage: 'account',
+            assertion: 'projectEntitlements approximates get_entitlements/entitlement_quote via mocked hooks',
+            boundary: 'simulated_boundary',
+            component: 'projectEntitlements / useEntitlements mock',
+            required: true,
+            summary: `${accountLabel} supplied projected entitlements to AccountPage`,
         });
 
         return { html, entitlements };
     }
 
     async runBanner(atMs?: number): Promise<{ html: string; entitlements: Entitlements }> {
-        const { accountId, accountLabel, subscriptionId, subscriptionLabel, timeZone } = this.config;
-        const trialRecord = this.trials.find((t) => t.subscriptionId === subscriptionId);
-        if (!trialRecord) {
+        if (!this.webhookRan) {
             throw new Error('runWebhook() must run before runBanner()');
         }
-        this.setClock(atMs ?? Date.parse(trialRecord.trialEndIso) - 2 * DAY_MS);
-        const entitlements = await this.projectEntitlements();
+        const { accountId, accountLabel, subscriptionId, subscriptionLabel, timeZone } = this.config;
+        const trialRecord =
+            this.trials.find((t) => t.userId === accountId && t.subscriptionId === subscriptionId) ??
+            this.trials.find((t) => t.subscriptionId === subscriptionId);
+        if (atMs !== undefined) {
+            this.setClock(atMs);
+        } else if (trialRecord) {
+            this.setClock(Date.parse(trialRecord.trialEndIso) - 2 * DAY_MS);
+        }
+        const { entitlements, subscriptionId: observedSubId } = await this.projectAccountState();
 
         const html = withTimeZone(timeZone, () =>
             renderToStaticMarkup(
                 createElement(
                     MemoryRouter,
                     null,
-                    createElement(TrialEndingBanner, { userId: accountId, entitlements }),
+                    createElement(TrialEndingBanner, { userId: entitlements.user_id, entitlements }),
                 ),
             ),
         );
@@ -798,31 +884,47 @@ export class TrialAgreementHarness {
 
         this.recordReceipt({
             stage: 'banner',
-            accountId,
-            subscriptionId,
+            accountId: entitlements.user_id,
+            subscriptionId: observedSubId,
+            entitlements: {
+                tier: entitlements.tier,
+                trialRecorded: entitlements.trial_recorded === true,
+                trialEnd: entitlements.trial_end ?? null,
+                quoteKnown: entitlements.quote?.known === true,
+                renderedTrialSurface: html.includes('Your Teacher trial ends'),
+            },
             summary: `${accountLabel} rendered Library banner for ${subscriptionLabel}`,
         });
         this.recordBoundary({
             stage: 'banner',
-            assertion: 'TrialEndingBanner renders reminder window copy and agreed charge',
+            assertion: 'TrialEndingBanner renders the given reminder window entitlements and agreed charge',
             boundary: 'real_local',
             component: 'TrialEndingBanner',
             required: true,
             summary: `${accountLabel} rendered TrialEndingBanner markup`,
+        });
+        this.recordBoundary({
+            stage: 'banner',
+            assertion: 'projectEntitlements approximates get_entitlements/entitlement_quote from FakeBilling',
+            boundary: 'simulated_boundary',
+            component: 'projectEntitlements',
+            required: true,
+            summary: `${accountLabel} supplied projected entitlements to TrialEndingBanner`,
         });
 
         return { html, entitlements };
     }
 
     async runTrialStartedMail(): Promise<{ subject: string; text: string }> {
-        const { accountId, accountLabel, subscriptionId, subscriptionLabel, startIso } = this.config;
+        const { accountLabel, subscriptionLabel, startIso } = this.config;
         this.setClock(Date.parse(startIso));
-        const payload = await this.drainOneEmail('trial_started');
+        const sent = await this.drainOneEmail('trial_started');
 
         this.recordReceipt({
             stage: 'trial_started_mail',
-            accountId,
-            subscriptionId,
+            accountId: sent.accountId,
+            subscriptionId: sent.subscriptionId,
+            recipientEmail: sent.recipientEmail,
             summary: `${accountLabel} delivered trial start mail for ${subscriptionLabel}`,
         });
         this.recordBoundary({
@@ -835,9 +937,9 @@ export class TrialAgreementHarness {
         });
         this.recordBoundary({
             stage: 'trial_started_mail',
-            assertion: 'FakeResend captures outbound HTTP mail payload locally',
+            assertion: 'In-memory outbox claim/settle and FakeResend capture outbound mail locally',
             boundary: 'simulated_boundary',
-            component: 'FakeResend',
+            component: 'OutboxDeps / FakeResend',
             required: true,
             summary: `${accountLabel} captured synthetic Resend call`,
         });
@@ -850,22 +952,23 @@ export class TrialAgreementHarness {
             summary: 'external mail delivery is outside local scope',
         });
 
-        return payload;
+        return { subject: sent.subject, text: sent.text };
     }
 
     async runTrialReminderMail(): Promise<{ subject: string; text: string; sendAt: string }> {
-        const { accountId, accountLabel, subscriptionId, subscriptionLabel } = this.config;
+        const { accountLabel, subscriptionLabel } = this.config;
         const reminderRow = this.outbox.find((row) => row.kind === 'trial_ending_reminder');
         if (!reminderRow) {
             throw new Error('no trial_ending_reminder row queued');
         }
         this.setClock(reminderRow.dueAt);
-        const payload = await this.drainOneEmail('trial_ending_reminder');
+        const sent = await this.drainOneEmail('trial_ending_reminder');
 
         this.recordReceipt({
             stage: 'trial_reminder_mail',
-            accountId,
-            subscriptionId,
+            accountId: sent.accountId,
+            subscriptionId: sent.subscriptionId,
+            recipientEmail: sent.recipientEmail,
             summary: `${accountLabel} delivered trial reminder mail for ${subscriptionLabel}`,
         });
         this.recordBoundary({
@@ -876,25 +979,53 @@ export class TrialAgreementHarness {
             required: true,
             summary: `${accountLabel} drained trial reminder outbox row`,
         });
+        this.recordBoundary({
+            stage: 'trial_reminder_mail',
+            assertion: 'In-memory outbox, readTrialSubscription stub, and FakeResend simulate Stripe and Resend',
+            boundary: 'simulated_boundary',
+            component: 'OutboxDeps / readTrialSubscription stub / FakeResend',
+            required: true,
+            summary: `${accountLabel} simulated reminder subscription read and mail transport`,
+        });
 
-        return { ...payload, sendAt: new Date(reminderRow.dueAt).toISOString() };
+        return { subject: sent.subject, text: sent.text, sendAt: new Date(reminderRow.dueAt).toISOString() };
     }
 
-    private async drainOneEmail(expectedKind: string): Promise<{ subject: string; text: string }> {
+    private async drainOneEmail(expectedKind: OutboxRow['kind']): Promise<{
+        subject: string;
+        text: string;
+        accountId: string;
+        subscriptionId: string | null;
+        recipientEmail: string | null;
+    }> {
         const before = this.resend.delivered.length;
-        await this.drainDueMail();
-        const sent = this.resend.delivered.slice(before);
-        const delivered = sent[0];
-        if (sent.length !== 1 || !delivered) {
-            throw new Error(`expected 1 ${expectedKind} email, got ${sent.length}`);
+        const sentRows = await this.drainDueMail();
+        const sentEmails = this.resend.delivered.slice(before);
+        const sentRow = sentRows[0];
+        const delivered = sentEmails[0];
+        if (sentRows.length !== 1 || !sentRow || sentRow.kind !== expectedKind) {
+            throw new Error(
+                `expected 1 ${expectedKind} outbox row, got ${sentRows.map((row) => row.kind).join(',') || 'none'}`,
+            );
         }
-        return JSON.parse(delivered.body) as { subject: string; text: string };
+        if (sentEmails.length !== 1 || !delivered || delivered.to.length !== 1) {
+            throw new Error(`expected 1 ${expectedKind} email, got ${sentEmails.length}`);
+        }
+        const body = JSON.parse(delivered.body) as { subject: string; text: string };
+        return {
+            subject: body.subject,
+            text: body.text,
+            accountId: typeof sentRow.payload.userId === 'string' ? sentRow.payload.userId : '',
+            subscriptionId: typeof sentRow.payload.subscriptionId === 'string' ? sentRow.payload.subscriptionId : null,
+            recipientEmail: delivered.to[0] ?? null,
+        };
     }
 
     evaluate(requiredStages: readonly JourneyStage[] = BASELINE_STAGES): JourneyVerdict {
         return evaluateJourneyVerdict({
             expectedAccountId: this.config.accountId,
             expectedSubscriptionId: this.config.subscriptionId,
+            expectedEmail: this.config.email,
             requiredStages,
             receipts: this.receipts,
             entries: this.entries,
@@ -930,8 +1061,9 @@ export class TrialAgreementHarness {
         return id;
     }
 
-    private async drainDueMail(): Promise<void> {
-        const { accountId, email, displayName, cardLast4 } = this.config;
+    private async drainDueMail(): Promise<StoredOutboxRow[]> {
+        const { cardLast4 } = this.config;
+        const sentRows: StoredOutboxRow[] = [];
         const deliveryDeps: TrialReminderDeps = {
             checkRateLimit: async () => ({ ok: true }),
             refundRateLimit: async () => undefined,
@@ -939,9 +1071,11 @@ export class TrialAgreementHarness {
                 hour: mailLimit('billingConfirmation', 'hour'),
                 day: mailLimit('billingConfirmation', 'day'),
             },
-            emailOfUser: async (uid) => (uid === accountId ? email : null),
-            recipientOfUser: async (uid) =>
-                uid === accountId ? { email, firstName: displayName.split(' ')[0] ?? null } : null,
+            emailOfUser: async (uid) => this.users.get(uid)?.email ?? null,
+            recipientOfUser: async (uid) => {
+                const user = this.users.get(uid);
+                return user ? { email: user.email, firstName: user.displayName.split(' ')[0] ?? null } : null;
+            },
             sendEmail: (to, message, options) =>
                 sendViaResend({
                     apiKey: 're_test_local',
@@ -1015,6 +1149,7 @@ export class TrialAgreementHarness {
                 if (delivery.outcome === 'sent') {
                     row.status = 'sent';
                     row.claimedUntil = null;
+                    sentRows.push(row);
                 } else if (delivery.outcome === 'retry') {
                     row.claimedUntil = null;
                     row.dueAt = this.billing.now.getTime() + retryAfterMs;
@@ -1040,6 +1175,7 @@ export class TrialAgreementHarness {
         };
 
         await drainBillingMail(outboxDeps);
+        return sentRows;
     }
 }
 
@@ -1071,6 +1207,7 @@ const verdictOf = (
     evaluateJourneyVerdict({
         expectedAccountId: harness.config.accountId,
         expectedSubscriptionId: harness.config.subscriptionId,
+        expectedEmail: harness.config.email,
         requiredStages: overrides.requiredStages ?? BASELINE_STAGES,
         receipts: overrides.receipts ?? harness.receipts,
         entries: overrides.entries ?? harness.entries,
@@ -1084,6 +1221,7 @@ describe('ac-1 / ac-4: joined trial agreement harness and proof-boundary verdict
         expect(review.trialEndsOn).toBe('2026-12-15');
         expect(review.html).toContain('Start your Teacher trial');
         expect(review.html).toContain('$190');
+        expect(review.html).toContain(review.consentText);
         expect(checkout.status).toBe(200);
         expect(checkout.sessionParams.subscription_data?.metadata?.first_charge_on).toBe('2026-12-15');
         expect(checkout.sessionParams.subscription_data?.metadata?.buyer_time_zone).toBe('America/New_York');
@@ -1116,10 +1254,149 @@ describe('ac-1 / ac-4: joined trial agreement harness and proof-boundary verdict
         expect(result.report.simulated_boundary.map((entry) => entry.component)).toEqual([
             'CheckoutDeps',
             'WebhookStore / FakeBilling',
-            'FakeResend',
+            'projectEntitlements / useEntitlements mock',
+            'projectEntitlements',
+            'OutboxDeps / FakeResend',
+            'OutboxDeps / readTrialSubscription stub / FakeResend',
         ]);
         expect(result.report.unproven.map((entry) => entry.component)).toEqual(['Stripe Checkout', 'Resend API']);
         expect(result.report.unproven.every((entry) => entry.required === false)).toBe(true);
+    });
+
+    it('rejects a complete verdict when the mirrored subscription belongs to a disconnected account', async () => {
+        const harness = new TrialAgreementHarness();
+        harness.runReview();
+        await harness.runCheckout();
+        await harness.runWebhook();
+
+        const row = harness.subscriptions.get(harness.config.subscriptionId)!;
+        harness.subscriptions.set(harness.config.subscriptionId, { ...row, user_id: 'someone-else' });
+        harness.billing.subscriptions = [...harness.subscriptions.values()].map((entry) => ({
+            user_id: entry.user_id,
+            tier: entry.tier,
+            status: entry.status,
+            current_period_end: entry.current_period_end,
+            cancel_at_period_end: entry.cancel_at_period_end,
+        }));
+
+        const account = await harness.runAccount();
+        const banner = await harness.runBanner();
+        await harness.runTrialStartedMail();
+        await harness.runTrialReminderMail();
+
+        expect(account.entitlements.tier).toBe('free');
+        expect(account.entitlements.trial_recorded).toBe(false);
+        expect(account.entitlements.quote).toEqual({ known: false, reason: 'no_subscription' });
+        expect(account.html).not.toContain('free trial ends');
+        expect(banner.html).toBe('');
+
+        const result = harness.evaluate();
+        expect(result.verdict).toBe('incomplete');
+        expect(result.reasons).toContain('stage "account" subscription mismatch');
+        expect(result.reasons).toContain('stage "account" did not render an active trial with agreed quote');
+        expect(result.reasons).toContain('stage "banner" subscription mismatch');
+        expect(result.reasons).toContain('stage "banner" did not render an active trial with agreed quote');
+    });
+
+    it('rejects a complete verdict when the webhook mirrors the checkout session onto another account', async () => {
+        const otherAccountId = '00000000-0000-4000-8000-000000000999';
+        const harness = new TrialAgreementHarness();
+        harness.users.set(otherAccountId, { email: 'other@example.test', displayName: 'Mr. Other' });
+
+        harness.runReview();
+        await harness.runCheckout();
+        harness.sessionParams = {
+            ...harness.sessionParams!,
+            client_reference_id: otherAccountId,
+            metadata: { ...harness.sessionParams!.metadata, user_id: otherAccountId },
+        };
+        await harness.runWebhook();
+        await harness.runAccount();
+        await harness.runBanner();
+        await harness.runTrialStartedMail();
+        await harness.runTrialReminderMail();
+
+        const result = harness.evaluate();
+        expect(result.verdict).toBe('incomplete');
+        expect(result.reasons).toContain('stage "webhook" account mismatch');
+        expect(result.reasons).toContain('stage "account" subscription mismatch');
+        expect(result.reasons).toContain('stage "banner" subscription mismatch');
+        expect(result.reasons).toContain('stage "trial_started_mail" account mismatch');
+        expect(result.reasons).toContain('stage "trial_started_mail" recipient mismatch');
+        expect(result.reasons).toContain('stage "trial_reminder_mail" account mismatch');
+        expect(result.reasons).toContain('stage "trial_reminder_mail" recipient mismatch');
+    });
+
+    it('rejects a complete verdict when mail outbox payloads or recipients are disconnected', async () => {
+        const otherAccountId = '00000000-0000-4000-8000-000000000888';
+        const harness = new TrialAgreementHarness();
+        harness.users.set(otherAccountId, { email: 'other@example.test', displayName: 'Ms. Wrong' });
+
+        harness.runReview();
+        await harness.runCheckout();
+        await harness.runWebhook();
+        await harness.runAccount();
+        await harness.runBanner();
+
+        const startedRow = harness.outbox.find((row) => row.kind === 'trial_started')!;
+        startedRow.payload = { ...startedRow.payload, userId: otherAccountId };
+        await harness.runTrialStartedMail();
+
+        harness.users.set(harness.config.accountId, { email: 'wrong-dest@example.test', displayName: 'Ms. Davis' });
+        await harness.runTrialReminderMail();
+
+        const result = harness.evaluate();
+        expect(result.verdict).toBe('incomplete');
+        expect(result.reasons).toContain('stage "trial_started_mail" account mismatch');
+        expect(result.reasons).toContain('stage "trial_started_mail" recipient mismatch');
+        expect(result.reasons).toContain('stage "trial_reminder_mail" recipient mismatch');
+    });
+
+    it('completes when a custom account, subscription, and recipient stay connected end to end', async () => {
+        const harness = new TrialAgreementHarness({
+            accountId: '00000000-0000-4000-8000-000000000202',
+            accountLabel: 'acct-2',
+            subscriptionId: 'sub_trial_2',
+            subscriptionLabel: 'sub-2',
+            customerId: 'cus_trial_2',
+            email: 'teacher2@example.test',
+        });
+
+        harness.runReview();
+        await harness.runCheckout();
+        await harness.runWebhook();
+        await harness.runAccount();
+        await harness.runBanner();
+        await harness.runTrialStartedMail();
+        await harness.runTrialReminderMail();
+
+        const result = harness.evaluate();
+        expect(result.verdict).toBe('complete');
+        expect(result.reasons).toEqual([]);
+    });
+
+    it('reports simulated boundaries on account, banner, and trial_reminder_mail stages', async () => {
+        const { harness } = await runBaselineJourney();
+        const result = harness.evaluate();
+        const simulatedStages = new Set(result.report.simulated_boundary.map((entry) => entry.stage));
+
+        expect(simulatedStages.has('account')).toBe(true);
+        expect(simulatedStages.has('banner')).toBe(true);
+        expect(simulatedStages.has('trial_started_mail')).toBe(true);
+        expect(simulatedStages.has('trial_reminder_mail')).toBe(true);
+    });
+
+    it('rejects a complete verdict when a required stage has a receipt but lacks proof entries', async () => {
+        const { harness } = await runBaselineJourney();
+        const emptyEntriesResult = verdictOf(harness, { entries: [] });
+        expect(emptyEntriesResult.verdict).toBe('incomplete');
+        expect(emptyEntriesResult.reasons).toContain('required stage "account" lacks proof');
+
+        const missingOneProof = verdictOf(harness, {
+            entries: harness.entries.filter((entry) => entry.stage !== 'account'),
+        });
+        expect(missingOneProof.verdict).toBe('incomplete');
+        expect(missingOneProof.reasons).toContain('required stage "account" lacks proof');
     });
 
     it('rejects a complete verdict when an executed stage is missing its receipt', async () => {
