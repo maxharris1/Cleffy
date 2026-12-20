@@ -421,7 +421,7 @@ describe('NotesPanel — the teacher’s journal', () => {
         expect(within(aside).getByRole('heading', { level: 2, name: 'Practice notes' })).toBeInTheDocument();
         expect(within(aside).getByRole('button', { name: 'Close' })).toBeInTheDocument();
         expect(screen.queryByRole('dialog')).toBeNull();
-        expect(screen.queryByText('Open notebook')).toBeNull();
+        expect(await within(aside).findByRole('button', { name: 'Open notebook' })).toBeInTheDocument();
     });
 });
 
@@ -562,6 +562,7 @@ describe('NotesPanel — the student’s view', () => {
         expect(screen.queryByText('Private: still rushing the left hand.')).not.toBeInTheDocument();
         expect(screen.queryByLabelText('New note')).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Note actions' })).not.toBeInTheDocument();
+        expect(screen.queryByText('Open notebook')).toBeNull();
         expect(listNoteRecipients).not.toHaveBeenCalled();
         expect(listLessonPages).not.toHaveBeenCalled();
     });

@@ -153,7 +153,7 @@ export const DialogPanel = ({
                     data-ui-overlay
                     onPointerDown={onScrimPointerDown}
                     onClick={onScrimClick}
-                    className={`fixed inset-0 z-40 flex justify-center p-4 ${sheet ? 'items-end sm:items-center' : 'items-center'}`}
+                    className={`fixed inset-0 z-40 flex justify-center ${size === 'full' ? '' : 'p-4'} ${sheet ? 'items-end sm:items-center' : 'items-center'}`}
                 >
                     <Parts.Popup
                         ref={popupRef}
@@ -162,14 +162,15 @@ export const DialogPanel = ({
                         aria-modal="true"
                         aria-label={label}
                         initialFocus={popupRef}
-                        className={`${sheet ? 'ui-sheet-pop' : 'ui-dialog-pop'} dialog-paper w-full ${panelSizeClasses(size, maxWidth)} overscroll-contain bg-paper p-7 shadow-[0_40px_90px_-30px_rgba(28,25,23,0.6),0_0_0_1px_rgba(28,25,23,0.08)] outline-none ${
-                            sheet
-                                ? 'max-h-[80dvh] overflow-y-auto overflow-x-hidden pb-[max(1.75rem,var(--safe-bottom))] pl-[max(1.75rem,var(--safe-left))] pr-[max(1.75rem,var(--safe-right))]'
-                                : // Fits any viewport (the viewport's p-4 is the 2rem) and scrolls inside, so a
-                                  // tall dialog on a short phone or landscape screen never pushes its title,
-                                  // Close or actions off-screen — the page behind cannot scroll to reveal them.
-                                  'max-h-[calc(100dvh-2rem)] overflow-y-auto'
-                        }`}
+                        className={
+                            size === 'full'
+                                ? 'size-full overflow-y-auto overscroll-contain bg-paper outline-none'
+                                : `${sheet ? 'ui-sheet-pop' : 'ui-dialog-pop'} dialog-paper w-full ${panelSizeClasses(size, maxWidth)} overscroll-contain bg-paper p-7 shadow-[0_40px_90px_-30px_rgba(28,25,23,0.6),0_0_0_1px_rgba(28,25,23,0.08)] outline-none ${
+                                      sheet
+                                          ? 'max-h-[80dvh] overflow-y-auto overflow-x-hidden pb-[max(1.75rem,var(--safe-bottom))] pl-[max(1.75rem,var(--safe-left))] pr-[max(1.75rem,var(--safe-right))]'
+                                          : 'max-h-[calc(100dvh-2rem)] overflow-y-auto'
+                                  }`
+                        }
                     >
                         {sheet ? (
                             // Phones only: the grab bar that drags the sheet away.

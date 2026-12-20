@@ -6,7 +6,7 @@ import { ArrowLeftIcon } from '@/ui/icons';
 import { OnInkContext } from '@/ui/onInk';
 
 interface ViewerHeaderProps {
-    backTo: string | null;
+    backTo: string | (() => void) | null;
     backLabel: string;
     title: string;
     /** Beside the title, which truncates first: whose copy of the score is open. */
@@ -50,7 +50,15 @@ export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary
             <OnInkContext.Provider value>
                 <div className="flex min-h-[3.25rem] flex-wrap items-center gap-x-4 gap-y-0.5 lg:max-[90rem]:flex-nowrap lg:max-[90rem]:items-start">
                     <div className="flex min-w-[12rem] flex-1 items-center gap-0.5 sm:gap-1.5">
-                        {backTo === null ? (
+                        {typeof backTo === 'function' ? (
+                            <button
+                                type="button"
+                                onClick={backTo}
+                                className="min-h-11 shrink-0 rounded-[10px] px-2.5 text-sm font-semibold text-on-ink-muted hover:bg-paper/10 sm:mr-2"
+                            >
+                                {backLabel}
+                            </button>
+                        ) : backTo === null ? (
                             <button
                                 type="button"
                                 disabled
