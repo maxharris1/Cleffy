@@ -27,8 +27,8 @@ interface NotebookViewProps {
     selectedDate: string;
     onSelectDate: (date: string) => void;
     noteBadge: (note: PracticeNoteRow) => ReactNode;
-    composer: ReactNode;
-    onType: () => void;
+    composer?: ReactNode;
+    onType?: () => void;
     onOpenPage: (id: string) => void;
     onClose: () => void;
     readOnly: boolean;
@@ -146,7 +146,9 @@ export const NotebookView = ({
                                     <h2 className="font-display text-[26px] leading-[1.4] font-semibold">
                                         {current.label}
                                     </h2>
-                                    <h3 className="text-[13px] leading-tight text-ink-muted">Typed notes</h3>
+                                    {current.notes.length > 0 || onType ? (
+                                        <h3 className="text-[13px] leading-tight text-ink-muted">Typed notes</h3>
+                                    ) : null}
                                     {current.notes.map((note) => (
                                         <div
                                             key={note.id}
@@ -158,15 +160,17 @@ export const NotebookView = ({
                                             {noteBadge(note)}
                                         </div>
                                     ))}
-                                    <Button
-                                        variant="secondary"
-                                        size="sm"
-                                        className="self-start"
-                                        aria-expanded={Boolean(composer)}
-                                        onClick={onType}
-                                    >
-                                        Type a note
-                                    </Button>
+                                    {onType ? (
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            className="self-start"
+                                            aria-expanded={Boolean(composer)}
+                                            onClick={onType}
+                                        >
+                                            Type a note
+                                        </Button>
+                                    ) : null}
                                     {composer}
                                 </article>
                                 {current.pages.length ? (

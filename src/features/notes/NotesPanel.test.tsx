@@ -18,6 +18,7 @@ const onOpenPage = vi.fn();
 
 /** Pinned so 'Today' and the note dates below cannot drift apart mid-run. */
 const TODAY = '2026-08-26';
+let today = TODAY;
 const LAST_WEEK = '2026-08-19';
 const SOLO_LINE = 'Only you can see these. They stay with this score.';
 
@@ -27,7 +28,7 @@ vi.mock('@/features/notes/notesService', () => ({
     createNote: (...args: unknown[]) => createNote(...args),
     updateNote: (...args: unknown[]) => updateNote(...args),
     deleteNote: (...args: unknown[]) => deleteNote(...args),
-    todayIsoDate: () => TODAY,
+    todayIsoDate: () => today,
 }));
 
 vi.mock('@/features/notes/lessonPagesService', async (importOriginal) => ({
@@ -95,6 +96,7 @@ const rowOf = (text: string) => screen.getByText(text).closest('li') as HTMLElem
 
 beforeEach(() => {
     vi.clearAllMocks();
+    today = TODAY;
     listNotes.mockResolvedValue([]);
     listNoteRecipients.mockResolvedValue([ada]);
     listLessonPages.mockResolvedValue([]);
@@ -549,27 +551,108 @@ describe('NotesPanel — Keep writing', () => {
 });
 
 describe('NotesPanel — the student’s view', () => {
-    it('shows the shared notes read-only, and never asks for the roster', async () => {
-        listNotes.mockResolvedValue([
-            note('n1', 'Metronome at 60 this week.', { shared: true }),
-            // The panel filters as well as the policy does, so a leak stays invisible.
-            note('n2', 'Private: still rushing the left hand.'),
-        ]);
-        renderPanel('member');
+    const DEC_15 = '2026-12-15';
+    const DEC_10 = '2026-12-10';
 
-        expect(await screen.findByText('Metronome at 60 this week.')).toBeInTheDocument();
-        expect(screen.getByText('Notes your teacher has shared with you.')).toBeInTheDocument();
-        expect(screen.queryByText('Private: still rushing the left hand.')).not.toBeInTheDocument();
-        expect(screen.queryByLabelText('New note')).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Note actions' })).not.toBeInTheDocument();
-        expect(screen.queryByText('Open notebook')).toBeNull();
-        expect(listNoteRecipients).not.toHaveBeenCalled();
-        expect(listLessonPages).not.toHaveBeenCalled();
+    beforeEach(() => {
+        today = DEC_15;
     });
 
-    it('explains the silence when nothing has been shared', async () => {
+    const sharedLessons = () => {
+        listNotes.mockResolvedValue([
+            note('n1', 'Hands together on bars 1 to 8 only, slow.', {
+                noted_on: DEC_15,
+                shared: true,
+                created_at: `${DEC_15}T10:00:00Z`,
+            }),
+            note('n2', 'Slow practice bars 9 to 16.', {
+                noted_on: DEC_10,
+                shared: true,
+                created_at: `${DEC_10}T16:00:00Z`,
+            }),
+            // The panel filters as well as the policy does, so a leak stays invisible.
+            note('n3', 'Private: still rushing the left hand.', { noted_on: DEC_15 }),
+        ]);
+        listLessonPages.mockResolvedValue([
+            page('today', { noted_on: DEC_15, created_at: `${DEC_15}T09:00:00Z` }),
+            page('dec10-2', { noted_on: DEC_10, position: 2, paper: 'blank', created_at: `${DEC_10}T15:10:00Z` }),
+            page('dec10-1', { noted_on: DEC_10, position: 1, paper: 'blank', created_at: `${DEC_10}T15:00:00Z` }),
+            page('private', { noted_on: '2026-12-03', shared: false, created_at: '2026-12-03T15:00:00Z' }),
+            page('nobody', { noted_on: '2026-11-26', student_user_id: null, created_at: '2026-11-26T15:00:00Z' }),
+        ]);
+        listPageInk.mockResolvedValue(
+            ink({
+                today: { authors: ['teacher-1'], days: [DEC_15] },
+                'dec10-2': { authors: ['teacher-1', 'student-1'], days: [DEC_10] },
+            }),
+        );
+    };
+
+    it('lists shared pages and shared typed notes by day, newest first, and omits private ones', async () => {
+        sharedLessons();
+        renderPanel('member');
+
+        const twoPages = await screen.findByText('Lesson page · 2 pages');
+        expect(await within(rowOf('Lesson page · 2 pages')).findByText('Blank · you drew on it too')).toBeVisible();
+        expect(twoPages).toBeInTheDocument();
+        expect(within(rowOf('Lesson page')).getByText('Staff paper · tap to open')).toBeInTheDocument();
+
+        expect(screen.getByText('Notes your teacher has shared with you.')).toBeInTheDocument();
+        const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
+        expect(headings).toEqual(['Today', 'Thu, Dec 10']);
+        const todaySection = screen.getByRole('heading', { name: 'Today' }).closest('section') as HTMLElement;
+        expect(within(todaySection).getByText('Lesson page')).toBeInTheDocument();
+        expect(within(todaySection).getByText('Hands together on bars 1 to 8 only, slow.')).toBeInTheDocument();
+        const dec10 = screen.getByRole('heading', { name: 'Thu, Dec 10' }).closest('section') as HTMLElement;
+        expect(within(dec10).getByText('Lesson page · 2 pages')).toBeInTheDocument();
+        expect(within(dec10).getByText('Slow practice bars 9 to 16.')).toBeInTheDocument();
+
+        expect(screen.queryByText('Private: still rushing the left hand.')).not.toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Thu, Dec 3' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Thu, Nov 26' })).not.toBeInTheDocument();
+
+        const openNotebook = screen.getByRole('button', { name: 'Open notebook' });
+        expect(openNotebook).toHaveClass('w-full');
+        expect(screen.getAllByRole('button', { name: 'Open notebook' })).toHaveLength(1);
+        expect(screen.getByText('Pages and notes your teacher keeps private never show here.')).toBeInTheDocument();
+
+        expect(screen.queryByText('New page')).not.toBeInTheDocument();
+        expect(screen.queryByText('Type a note')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('New note')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Note actions' })).not.toBeInTheDocument();
+        expect(screen.queryByText(/^Visible to/)).not.toBeInTheDocument();
+        expect(screen.queryByText('Only you')).not.toBeInTheDocument();
+        expect(screen.queryByText('Page 1 of 2')).not.toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'No notes from your teacher yet.' })).not.toBeInTheDocument();
+
+        expect(listLessonPages).toHaveBeenCalledWith('doc-1');
+        expect(listPageInk).toHaveBeenCalledWith('doc-1');
+        expect(listNoteRecipients).not.toHaveBeenCalled();
+    });
+
+    it('opens the first page of a day from its row', async () => {
+        sharedLessons();
+        renderPanel('member');
+        await userEvent.setup().click((await screen.findByText('Lesson page · 2 pages')).closest('button')!);
+        expect(onOpenPage).toHaveBeenCalledWith('dec10-1');
+    });
+
+    it('shows a shared page with no typed notes instead of the empty state', async () => {
+        listLessonPages.mockResolvedValue([page('p1', { noted_on: DEC_15 })]);
+        renderPanel('member');
+        expect(await screen.findByText('Lesson page')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'No notes from your teacher yet.' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Open notebook' })).toBeInTheDocument();
+    });
+
+    it('explains the silence when nothing has been shared, with no notebook to open', async () => {
+        listNotes.mockResolvedValue([note('n1', 'Private only.')]);
+        listLessonPages.mockResolvedValue([page('p1', { shared: false })]);
         renderPanel('member');
         expect(await screen.findByRole('heading', { name: 'No notes from your teacher yet.' })).toBeInTheDocument();
         expect(screen.getByText('Anything they write for you about this piece will show up here.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Open notebook' })).not.toBeInTheDocument();
+        expect(screen.getByText('Pages and notes your teacher keeps private never show here.')).toBeInTheDocument();
+        expect(screen.queryByText('Private only.')).not.toBeInTheDocument();
     });
 });
