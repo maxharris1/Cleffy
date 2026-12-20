@@ -38,6 +38,7 @@ seeded rows in Stripe's `test` mode with made-up ids, and nothing calls Stripe.
 | `qa-trial-near@cleffy.test`   | Teacher 14-day trial, monthly, about 48 hours left. Recorded in the trial ledger. Not canceling.          | Trial-ending banner and trial status.         |
 | `qa-trial-later@cleffy.test`  | Teacher 14-day trial, annual, about 7 days left. Recorded in the trial ledger. Not canceling.             | A trial outside the ending-soon window.       |
 | `qa-trial-ending@cleffy.test` | Teacher 14-day trial, monthly, about 48 hours left, set to cancel at period end. Recorded in the ledger.  | A trial set to end without converting.        |
+| `qa-trial-gbp@cleffy.test`    | Teacher 14-day trial, annual, about 48 hours left, agreed at £150 a year with VAT included. Recorded.     | A stored quote no catalog price matches.      |
 
 The seed also creates an unopened 180-day Teacher invite for
 `qa-gift-invite@cleffy.test`, which has no account. The raw token is

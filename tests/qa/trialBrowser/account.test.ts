@@ -3,13 +3,11 @@ import { expect } from 'vitest';
 import {
     describeTrialBrowser,
     expectAccountPlan,
-    serveEntitlementQuote,
     signIn,
     withholdEntitlementQuote,
     type NetworkPolicy,
     type TrialStack,
 } from './harness';
-import type { EntitlementQuote } from '@/types/database';
 
 const TIMEZONE = 'America/New_York';
 const LOCALE = 'en-US';
@@ -49,6 +47,16 @@ const LATER: ActiveTrial = {
 
 const ACTIVE: readonly ActiveTrial[] = [NEAR, LATER];
 
+// £150 matches no catalog price, so a catalog lookup in any region cannot produce it.
+const GBP: ActiveTrial = {
+    name: 'qa-trial-gbp',
+    email: 'qa-trial-gbp@cleffy.test',
+    priceId: 'price_qa_teacher_annual',
+    termHours: 48,
+    days: 2,
+    charge: '£150 a year (VAT included)',
+};
+
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1366, height: 768 };
 
@@ -57,8 +65,7 @@ type StoredTerms = { amount_minor: number; currency: string; renewal_interval: s
 type RegionChange = {
     label: string;
     trial: ActiveTrial;
-    stored?: StoredTerms;
-    served?: EntitlementQuote;
+    stored: StoredTerms;
     browse: { country: string; code: string; interval: 'Monthly' | 'Annual'; price: string; symbol: string };
 };
 
@@ -71,9 +78,8 @@ const REGION_CHANGES: readonly RegionChange[] = [
     },
     {
         label: 'annual GBP',
-        // £150 matches no catalog price, so a catalog lookup in any region cannot produce it.
-        trial: { ...LATER, charge: '£150 a year (VAT included)' },
-        served: { known: true, amount_minor: 15000, currency: 'gbp', interval: 'year', tax_inclusive: true },
+        trial: GBP,
+        stored: { amount_minor: 15000, currency: 'gbp', renewal_interval: 'year', tax_inclusive: true },
         browse: { country: 'Germany', code: 'DE', interval: 'Annual', price: '€210', symbol: '€' },
     },
 ];
@@ -335,14 +341,11 @@ describeTrialBrowser('Teacher trial account', (trial) => {
                 `${fixture.trial.name} keeps its agreed ${fixture.label} charge after browsing ${fixture.browse.country} prices at ${size.width}x${size.height}`,
                 async ({ page, stack, policy, outcome }) => {
                     await page.setViewportSize(size);
-                    const served = fixture.served ? await serveEntitlementQuote(page, fixture.served) : null;
                     await page.addInitScript(WATCH_CHARGES);
                     await fixLocaleAndTimezone(page);
                     await signIn(page, stack, fixture.trial.email);
                     const date = await seededEndDate(page, fixture.trial);
-                    if (!fixture.served) {
-                        expect(await page.evaluate(OWN_TRIAL_TERMS)).toEqual([fixture.stored]);
-                    }
+                    expect(await page.evaluate(OWN_TRIAL_TERMS)).toEqual([fixture.stored]);
                     const sentence = `Your free trial ends on ${date}. We’ll charge ${fixture.trial.charge} that day, unless you cancel first.`;
                     await goToAccount(page, stack);
 
@@ -381,7 +384,6 @@ describeTrialBrowser('Teacher trial account', (trial) => {
                     );
                     outcome(`agreed charge unchanged after reload with ${fixture.browse.code} stored`);
 
-                    if (served) expect(served.get_entitlements).toBeGreaterThan(0);
                     expectNothingBlocked(policy);
                 },
             );
