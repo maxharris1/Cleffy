@@ -4,7 +4,7 @@ import type { LessonPageRow } from '@/types/database';
 
 export interface PageChip {
     text: string;
-    tone: 'neutral' | 'ok';
+    tone: 'neutral' | 'accent' | 'ok';
 }
 
 const dayFormat = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -29,11 +29,22 @@ export const dayLabel = (notedOn: string, today: string): string => {
     return year === today.slice(0, 4) ? day : `${day}, ${year}`;
 };
 
-export const studentPageLine = (page: LessonPageRow, today: string, writing: boolean): string => {
-    const date = dayFormat.format(localDate(page.noted_on));
-    const year = page.noted_on.slice(0, 4);
-    const day = year === today.slice(0, 4) ? date : `${date}, ${year}`;
-    return `${page.noted_on === today ? 'Today · ' : ''}${day}${writing ? ' · your teacher is writing' : ''}`;
+const commaDay = (notedOn: string, today?: string): string => {
+    const date = dayFormat.format(localDate(notedOn));
+    const year = notedOn.slice(0, 4);
+    return today && year !== today.slice(0, 4) ? `${date}, ${year}` : date;
+};
+
+export const studentPageLine = (page: LessonPageRow, today: string, writing: boolean): string =>
+    `${page.noted_on === today ? 'Today · ' : ''}${commaDay(page.noted_on, today)}${writing ? ' · your teacher is writing' : ''}`;
+
+export const settingsLine = (page: LessonPageRow, recipients: NoteRecipient[], today?: string): string => {
+    const parts = [page.title ?? 'Lesson page', commaDay(page.noted_on, today)];
+    const student = recipients.find((recipient) => recipient.studentUserId === page.student_user_id);
+    if (student) {
+        parts.push(`${student.displayName}'s copy`);
+    }
+    return parts.join(' · ');
 };
 
 export const teacherWriting = (peers: PresencePeer[], page: LessonPageRow, selfId: string | null): boolean =>
@@ -67,9 +78,14 @@ export const pageChips = (page: LessonPageRow, recipients: NoteRecipient[]): Pag
     if (name === null) {
         return [];
     }
+    if (!page.shared) {
+        return [{ text: 'Only you', tone: 'neutral' }];
+    }
     return [
-        { text: page.student_can_draw ? `${capitalize(name)} can draw` : 'Only you draw', tone: 'neutral' },
-        page.shared ? { text: `Visible to ${name}`, tone: 'ok' } : { text: 'Private', tone: 'neutral' },
+        page.student_can_draw
+            ? { text: `${capitalize(name)} can draw`, tone: 'accent' }
+            : { text: 'Only you draw', tone: 'neutral' },
+        { text: `Visible to ${name}`, tone: 'ok' },
     ];
 };
 
