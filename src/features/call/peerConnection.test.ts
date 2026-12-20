@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CALL_ICE_TIMEOUT_MS, fetchCallIce, STUN_ONLY_ICE_SERVERS } from '@/features/call/callIceApi';
+import {
+    CallPeerEngine,
+    type CallEngineSnapshot,
+    type CallPresenceUpdate,
+    type CallRole,
+    type CallSignalingChannel,
+    type FetchCallIceFn,
+    type PeerConnectionLike,
+    type PeerConnectionTransceiverLike,
+} from '@/features/call/peerConnection';
+import type { CallMessage } from '@/sync/wire';
 
 const session = vi.hoisted(() => ({ token: 'tok-abc' as string | null }));
 
@@ -206,5 +217,347 @@ describe('fetchCallIce', () => {
 
         await expect(fetchCallIce(request)).resolves.toEqual(stunFallback);
         expect(STUN_ONLY_ICE_SERVERS).toEqual([{ urls: 'stun:stun.cloudflare.com:3478' }]);
+    });
+});
+
+interface RecordedTransceiverCall {
+    trackOrKind: MediaStreamTrack | string;
+    init: RTCRtpTransceiverInit | undefined;
+}
+
+interface RecordedPeerConnection {
+    configuration: RTCConfiguration;
+    transceivers: RecordedTransceiverCall[];
+    pc: PeerConnectionLike;
+}
+
+const createFakeChannel = () => {
+    const sent: CallMessage[] = [];
+    const presences: CallPresenceUpdate[] = [];
+    const channel: CallSignalingChannel = {
+        send: async (message) => {
+            sent.push(message);
+            return true;
+        },
+        setPresence: (presence) => {
+            presences.push(presence);
+        },
+    };
+    return { channel, sent, presences };
+};
+
+const createRecordingPeerConnectionFactory = () => {
+    const connections: RecordedPeerConnection[] = [];
+    const createPeerConnection = vi.fn((configuration: RTCConfiguration): PeerConnectionLike => {
+        const transceivers: RecordedTransceiverCall[] = [];
+        const pc: PeerConnectionLike = {
+            signalingState: 'stable',
+            localDescription: null,
+            remoteDescription: null,
+            iceConnectionState: 'new',
+            onnegotiationneeded: null,
+            onicecandidate: null,
+            oniceconnectionstatechange: null,
+            ontrack: null,
+            addTransceiver: (trackOrKind, init): PeerConnectionTransceiverLike => {
+                transceivers.push({ trackOrKind, init });
+                return { sender: { replaceTrack: async () => undefined } };
+            },
+            setLocalDescription: async () => undefined,
+            setRemoteDescription: async () => undefined,
+            addIceCandidate: async () => undefined,
+            restartIce: () => undefined,
+            setConfiguration: () => undefined,
+            getStats: async () => new Map(),
+            close: () => undefined,
+        };
+        connections.push({ configuration, transceivers, pc });
+        return pc;
+    });
+    return { createPeerConnection, connections };
+};
+
+const createEngine = (role: CallRole) => {
+    const { channel, sent, presences } = createFakeChannel();
+    const { createPeerConnection, connections } = createRecordingPeerConnectionFactory();
+    const snapshots: CallEngineSnapshot[] = [];
+    const engine = new CallPeerEngine({
+        role,
+        selfId: role === 'teacher' ? 'teacher-1' : 'student-1',
+        scoreId: request.scoreId,
+        studentId: request.studentId,
+        channel,
+        createPeerConnection,
+        onChange: (snapshot) => snapshots.push(snapshot),
+    });
+    return { engine, channel, sent, presences, createPeerConnection, connections, snapshots };
+};
+
+const beginForRole = (engine: CallPeerEngine, role: CallRole, signal?: AbortSignal) =>
+    role === 'teacher' ? engine.start(signal ? { signal } : undefined) : engine.join(signal ? { signal } : undefined);
+
+describe('CallPeerEngine', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+        session.token = 'tok-abc';
+    });
+
+    it('starts idle with no remote stream, relay false, and no side effects on construction', () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        const { engine, createPeerConnection, presences, snapshots } = createEngine('teacher');
+
+        expect(engine.getSnapshot()).toEqual({
+            state: { status: 'idle' },
+            remoteStream: null,
+            relay: false,
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(createPeerConnection).not.toHaveBeenCalled();
+        expect(presences).toEqual([]);
+        expect(snapshots).toEqual([]);
+    });
+
+    it.each<CallRole>(['teacher', 'student'])(
+        'stops %s startup with reason plan on 402 from call-ice without creating a PC or setting presence',
+        async (role) => {
+            vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'upgrade required' }, 402));
+            const { engine, createPeerConnection, presences, snapshots } = createEngine(role);
+
+            await beginForRole(engine, role);
+
+            expect(snapshots.map((s) => s.state)).toEqual([
+                { status: 'starting' },
+                { status: 'failed', reason: 'plan' },
+            ]);
+            expect(engine.getSnapshot()).toEqual({
+                state: { status: 'failed', reason: 'plan' },
+                remoteStream: null,
+                relay: false,
+            });
+            expect(createPeerConnection).not.toHaveBeenCalled();
+            expect(presences).toEqual([]);
+        },
+    );
+
+    it.each<[CallRole, number, 'access' | 'disabled']>([
+        ['teacher', 403, 'access'],
+        ['student', 403, 'access'],
+        ['teacher', 401, 'access'],
+        ['student', 401, 'access'],
+        ['teacher', 404, 'disabled'],
+        ['student', 404, 'disabled'],
+    ])(
+        'stops %s startup on %i with reason %s from call-ice without creating a PC or setting presence',
+        async (role, status, reason) => {
+            vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'denied' }, status));
+            const { engine, createPeerConnection, presences, snapshots } = createEngine(role);
+
+            await beginForRole(engine, role);
+
+            expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }, { status: 'failed', reason }]);
+            expect(engine.getSnapshot()).toEqual({
+                state: { status: 'failed', reason },
+                remoteStream: null,
+                relay: false,
+            });
+            expect(createPeerConnection).not.toHaveBeenCalled();
+            expect(presences).toEqual([]);
+        },
+    );
+
+    it.each<CallRole>(['teacher', 'student'])(
+        'stops %s startup with reason access when signed out without fetching or creating a PC',
+        async (role) => {
+            session.token = null;
+            const fetchSpy = vi.spyOn(globalThis, 'fetch');
+            const { engine, createPeerConnection, presences, snapshots } = createEngine(role);
+
+            await beginForRole(engine, role);
+
+            expect(snapshots.map((s) => s.state)).toEqual([
+                { status: 'starting' },
+                { status: 'failed', reason: 'access' },
+            ]);
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(createPeerConnection).not.toHaveBeenCalled();
+            expect(presences).toEqual([]);
+        },
+    );
+
+    it.each<[CallRole, 'ringing' | 'connecting']>([
+        ['teacher', 'ringing'],
+        ['student', 'connecting'],
+    ])('falls back to STUN-only on a network error for %s and transitions to %s', async (role, expectedStatus) => {
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+        const { engine, createPeerConnection, connections, presences, snapshots } = createEngine(role);
+
+        await beginForRole(engine, role);
+
+        expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }, { status: expectedStatus }]);
+        expect(engine.getSnapshot()).toEqual({
+            state: { status: expectedStatus },
+            remoteStream: null,
+            relay: false,
+        });
+        expect(createPeerConnection).toHaveBeenCalledTimes(1);
+        expect(connections[0]?.configuration).toEqual({ iceServers: STUN_ONLY_ICE_SERVERS });
+        expect(connections[0]?.transceivers).toEqual([
+            { trackOrKind: 'audio', init: { direction: 'sendrecv' } },
+            { trackOrKind: 'video', init: { direction: 'sendrecv' } },
+        ]);
+        expect(presences).toEqual([{ inCall: true, muted: true, cameraOff: true }]);
+    });
+
+    it.each<[CallRole, 'ringing' | 'connecting']>([
+        ['teacher', 'ringing'],
+        ['student', 'connecting'],
+    ])(
+        'passes returned TURN iceServers on 200 for %s, adds transceivers, sets presence, and keeps relay false',
+        async (role, expectedStatus) => {
+            vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+            const { engine, createPeerConnection, connections, presences, snapshots } = createEngine(role);
+
+            await beginForRole(engine, role);
+
+            expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }, { status: expectedStatus }]);
+            expect(engine.getSnapshot()).toEqual({
+                state: { status: expectedStatus },
+                remoteStream: null,
+                relay: false,
+            });
+            expect(createPeerConnection).toHaveBeenCalledTimes(1);
+            expect(connections[0]?.configuration).toEqual({ iceServers: turnAnswer.iceServers });
+            expect(connections[0]?.transceivers).toEqual([
+                { trackOrKind: 'audio', init: { direction: 'sendrecv' } },
+                { trackOrKind: 'video', init: { direction: 'sendrecv' } },
+            ]);
+            expect(presences).toEqual([{ inCall: true, muted: true, cameraOff: true }]);
+        },
+    );
+
+    it('treats wrong-role start() and join() calls as no-ops', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+        const student = createEngine('student');
+
+        await teacher.engine.join();
+        await student.engine.start();
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'idle' });
+        expect(student.engine.getSnapshot().state).toEqual({ status: 'idle' });
+        expect(teacher.createPeerConnection).not.toHaveBeenCalled();
+        expect(student.createPeerConnection).not.toHaveBeenCalled();
+        expect(teacher.presences).toEqual([]);
+        expect(student.presences).toEqual([]);
+        expect(teacher.snapshots).toEqual([]);
+        expect(student.snapshots).toEqual([]);
+    });
+
+    it.each<[CallRole, 'ringing' | 'connecting']>([
+        ['teacher', 'ringing'],
+        ['student', 'connecting'],
+    ])('ignores duplicate in-flight and post-startup calls for %s', async (role, expectedStatus) => {
+        let resolveFetch!: (response: Response) => void;
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+            () =>
+                new Promise<Response>((resolve) => {
+                    resolveFetch = resolve;
+                }),
+        );
+        const { engine, createPeerConnection, presences, snapshots } = createEngine(role);
+
+        const first = beginForRole(engine, role);
+        const duplicate = beginForRole(engine, role);
+        await duplicate;
+
+        expect(engine.getSnapshot().state).toEqual({ status: 'starting' });
+        expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }]);
+
+        resolveFetch(jsonResponse(turnAnswer));
+        await first;
+        await beginForRole(engine, role);
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(createPeerConnection).toHaveBeenCalledTimes(1);
+        expect(presences).toEqual([{ inCall: true, muted: true, cameraOff: true }]);
+        expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }, { status: expectedStatus }]);
+    });
+
+    it('allows retrying after a failed startup', async () => {
+        const fetchSpy = vi
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(jsonResponse({ error: 'plan' }, 402))
+            .mockResolvedValueOnce(jsonResponse(turnAnswer));
+        const { engine, createPeerConnection, presences, snapshots } = createEngine('teacher');
+
+        await engine.start();
+        await engine.start();
+
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(createPeerConnection).toHaveBeenCalledTimes(1);
+        expect(presences).toEqual([{ inCall: true, muted: true, cameraOff: true }]);
+        expect(snapshots.map((s) => s.state)).toEqual([
+            { status: 'starting' },
+            { status: 'failed', reason: 'plan' },
+            { status: 'starting' },
+            { status: 'ringing' },
+        ]);
+    });
+
+    it('exits cleanly without creating a PC or emitting a stale state when aborted during call-ice', async () => {
+        abortableFetch();
+        const controller = new AbortController();
+        const { engine, createPeerConnection, presences, snapshots } = createEngine('teacher');
+
+        const pending = engine.start({ signal: controller.signal });
+        controller.abort();
+        await expect(pending).resolves.toBeUndefined();
+
+        expect(createPeerConnection).not.toHaveBeenCalled();
+        expect(presences).toEqual([]);
+        expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }]);
+    });
+
+    it('passes scoreId, studentId, and signal to an injected fetchIce and ignores late resolution after abort', async () => {
+        let resolveIce!: (result: Awaited<ReturnType<typeof fetchCallIce>>) => void;
+        const fetchIce = vi.fn<FetchCallIceFn>(
+            () =>
+                new Promise((resolve) => {
+                    resolveIce = resolve;
+                }),
+        );
+        const { channel, presences } = createFakeChannel();
+        const { createPeerConnection } = createRecordingPeerConnectionFactory();
+        const snapshots: CallEngineSnapshot[] = [];
+        const engine = new CallPeerEngine({
+            role: 'teacher',
+            selfId: 'teacher-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel,
+            createPeerConnection,
+            fetchIce,
+            onChange: (snapshot) => snapshots.push(snapshot),
+        });
+
+        await engine.start({ signal: AbortSignal.abort() });
+        expect(fetchIce).not.toHaveBeenCalled();
+        expect(snapshots).toEqual([]);
+
+        const controller = new AbortController();
+        const pending = engine.start({ signal: controller.signal });
+        expect(fetchIce).toHaveBeenCalledTimes(1);
+        expect(fetchIce.mock.calls[0]?.[0]).toEqual(request);
+        expect(fetchIce.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+
+        controller.abort();
+        resolveIce({ ok: true, ...turnAnswer });
+        await expect(pending).resolves.toBeUndefined();
+
+        expect(createPeerConnection).not.toHaveBeenCalled();
+        expect(presences).toEqual([]);
+        expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }]);
     });
 });
