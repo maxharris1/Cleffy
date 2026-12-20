@@ -14,6 +14,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/features/auth/session';
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
 import { CallStartedNotice } from '@/features/call/CallStartedNotice';
+import { CallWindow } from '@/features/call/CallWindow';
 import { LessonCallButton } from '@/features/call/LessonCallButton';
 import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
 import { ShareExportMenu } from '@/features/export/ShareExportMenu';
@@ -1369,6 +1370,11 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             : `relative flex min-h-0 flex-1 ${notesDocked ? 'flex-row' : 'flex-col'}`
                     }
                 >
+                    <CallWindow
+                        call={lessonCall.call}
+                        role={teachesCopies ? 'teacher' : 'student'}
+                        remoteName={teachesCopies ? (copyStudent?.name ?? null) : teacherName}
+                    />
                     {/* Every notice floats over the active pane in one region, so one
                         coming or going never moves the music (ViewerNotice), and stays
                         visible on phones even while the score pane is hidden. */}
