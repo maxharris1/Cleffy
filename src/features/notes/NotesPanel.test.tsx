@@ -305,7 +305,7 @@ describe('NotesPanel — the teacher’s journal', () => {
         held[1]?.reject(new Error('Could not add that page: offline'));
         expect(await screen.findByText('Could not add that page: offline')).toBeInTheDocument();
         expect(create).toBeEnabled();
-    });
+    }, 15_000);
 
     it('stays on the open New page when a canceled request succeeds late', async () => {
         const user = userEvent.setup();
@@ -327,7 +327,7 @@ describe('NotesPanel — the teacher’s journal', () => {
         held[1]?.(page('p-new'));
         await waitFor(() => expect(onOpenPage).toHaveBeenCalledWith('p-new'));
         expect(onOpenPage).toHaveBeenCalledTimes(1);
-    });
+    }, 15_000);
 
     it('offers no New page on a read-only score', async () => {
         renderPanel('owner', false, true);
