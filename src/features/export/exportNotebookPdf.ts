@@ -24,6 +24,7 @@ export interface NotebookSheetsOptions {
 
 export interface ExportNotebookPdfOptions {
     title: string;
+    score?: File;
     scope: NotebookExportScope;
     days: readonly NotebookDay[];
     selectedDate: string;
@@ -142,8 +143,11 @@ const wrapText = (text: string, font: PDFFont, size: number, maxWidth: number): 
 export const buildNotebookPdf = async (
     sheets: readonly NotebookSheet[],
     renderPage: LessonPageRenderer,
+    score?: File,
 ): Promise<Uint8Array> => {
-    const doc = await PDFDocument.create();
+    const doc = score
+        ? await PDFDocument.load(await score.arrayBuffer(), { ignoreEncryption: true })
+        : await PDFDocument.create();
     const headingFont = await doc.embedFont(StandardFonts.TimesRomanBold);
     const subheadFont = await doc.embedFont(StandardFonts.HelveticaBold);
     const bodyFont = await doc.embedFont(StandardFonts.Helvetica);
@@ -265,6 +269,7 @@ const fetchPageAnnotations = async (pageIds: readonly string[]): Promise<Map<str
 
 export const exportNotebookPdf = async ({
     title,
+    score,
     scope,
     days,
     selectedDate,
@@ -284,14 +289,18 @@ export const exportNotebookPdf = async ({
     const allAnnotations = [...annotationsByPage.values()].flat();
     const musicFont = allAnnotations.some(annotationNeedsMusicFont) ? await fetchMusicFont() : undefined;
 
-    const outBytes = await buildNotebookPdf(sheets, async (page) => {
-        const bytes = await paperPdf(page.paper);
-        const annotations = annotationsByPage.get(page.id) ?? [];
-        if (annotations.length === 0) {
-            return new Uint8Array(bytes);
-        }
-        return runExportWorker({ bytes, annotations, musicFont });
-    });
+    const outBytes = await buildNotebookPdf(
+        sheets,
+        async (page) => {
+            const bytes = await paperPdf(page.paper);
+            const annotations = annotationsByPage.get(page.id) ?? [];
+            if (annotations.length === 0) {
+                return new Uint8Array(bytes);
+            }
+            return runExportWorker({ bytes, annotations, musicFont });
+        },
+        score,
+    );
 
     const base = safeFileBase(title);
     const fileName = scope === 'day' ? `${base} notebook ${selectedDate}.pdf` : `${base} notebook.pdf`;

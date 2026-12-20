@@ -1,6 +1,10 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react';
 
-import { ExportNotebookDialog, type NotebookExportRole } from '@/features/notes/ExportNotebookDialog';
+import {
+    ExportNotebookDialog,
+    type NotebookExportRole,
+    type NotebookScore,
+} from '@/features/notes/ExportNotebookDialog';
 import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
 import type { LessonPageRow, PracticeNoteRow } from '@/types/database';
@@ -22,6 +26,7 @@ export interface NotebookDay {
 
 interface NotebookViewProps {
     scoreTitle: string;
+    scoreExport?: NotebookScore;
     copy: string | null;
     exportRole: NotebookExportRole;
     studentUserId?: string | null;
@@ -91,6 +96,7 @@ const DayPages = ({
 
 export const NotebookView = ({
     scoreTitle,
+    scoreExport,
     copy,
     exportRole,
     studentUserId = null,
@@ -234,6 +240,7 @@ export const NotebookView = ({
             {exportOpen && current ? (
                 <ExportNotebookDialog
                     scoreTitle={scoreTitle}
+                    scoreExport={scoreExport}
                     copy={copy}
                     exportRole={exportRole}
                     days={days}

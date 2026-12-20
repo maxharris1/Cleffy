@@ -1,20 +1,28 @@
+import type { Session } from '@supabase/supabase-js';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { freeEntitlements } from '@/features/billing/entitlementsService';
 import { LimitReachedError } from '@/features/billing/limitErrors';
+import { useEntitlements } from '@/features/billing/useEntitlements';
 import * as exportClaim from '@/features/export/exportClaim';
 import * as notebookExport from '@/features/export/exportNotebookPdf';
 import * as exportPdf from '@/features/export/exportPdf';
+import { loadDocumentBytes } from '@/features/library/documentsService';
 import * as pages from '@/features/notes/lessonPagesService';
 import { NotesPanel } from '@/features/notes/NotesPanel';
 import * as notes from '@/features/notes/notesService';
 import { getSupabase } from '@/lib/supabase';
-import type { LessonPageRow, PracticeNoteRow } from '@/types/database';
+import type { DocumentRow, LessonPageRow, PracticeNoteRow } from '@/types/database';
 
 vi.mock('@/features/notes/notesService');
 vi.mock('@/features/notes/lessonPagesService', { spy: true });
-vi.mock('@/features/export/exportClaim');
+vi.mock('@/features/billing/useEntitlements');
+vi.mock('@/features/billing/pricing', () => ({ isBillingConfigured: () => true }));
+vi.mock('@/features/library/documentsService', () => ({ loadDocumentBytes: vi.fn() }));
+vi.mock('@/features/export/exportClaim', { spy: true });
 vi.mock('@/features/export/exportNotebookPdf', { spy: true });
 vi.mock('@/features/export/exportPdf', { spy: true });
 vi.mock('@/lib/supabase', () => ({ getSupabase: vi.fn() }));
@@ -44,12 +52,15 @@ const page = (noted_on: string, id: string, position = 1): LessonPageRow => ({
     paper: position === 1 ? 'staff' : 'blank',
 });
 
+const session = { user: { id: 'owner' } } as Session;
+const doc = { id: 'score', title: 'Minuet in G' } as DocumentRow;
 const onClose = vi.fn();
 const onOpenPage = vi.fn();
 const renderPanel = (docked = true, role: 'owner' | 'member' = 'owner', userId: string | null = null) => {
     render(
         <NotesPanel
             documentId="score"
+            scoreExport={{ doc, session, role: role === 'owner' ? 'owner' : 'viewer' }}
             scoreTitle="Minuet in G"
             role={role}
             docked={docked}
@@ -67,6 +78,17 @@ const openNotebook = async (user: ReturnType<typeof userEvent.setup>) => {
 };
 
 const supabaseRpc = vi.fn();
+const usage = vi.fn();
+const plan = (limit: number) => {
+    const entitlements = freeEntitlements('owner');
+    vi.mocked(useEntitlements).mockReturnValue({
+        entitlements: { ...entitlements, limits: { ...entitlements.limits, pdf_exports: limit } },
+        loading: false,
+        eligibilityPending: false,
+        eligibilityFailed: false,
+        refresh: vi.fn(),
+    });
+};
 
 const mockEmptyAnnotationsQuery = () => {
     const range = vi.fn().mockResolvedValue({ data: [], error: null });
@@ -74,7 +96,7 @@ const mockEmptyAnnotationsQuery = () => {
     const orderSeq = vi.fn().mockReturnValue({ order: orderId });
     const isDeleted = vi.fn().mockReturnValue({ order: orderSeq });
     const inPages = vi.fn().mockReturnValue({ is: isDeleted });
-    const select = vi.fn().mockReturnValue({ in: inPages });
+    const select = vi.fn().mockReturnValue({ in: inPages, eq: usage });
     const from = vi.fn().mockReturnValue({ select });
     vi.mocked(getSupabase).mockReturnValue({ from, rpc: supabaseRpc } as never);
 };
@@ -82,6 +104,8 @@ const mockEmptyAnnotationsQuery = () => {
 beforeEach(() => {
     vi.clearAllMocks();
     mockEmptyAnnotationsQuery();
+    plan(10);
+    usage.mockResolvedValue({ data: [{ metric: 'pdf_exports', count: 1 }], error: null });
     vi.mocked(exportPdf.deliverPdf).mockResolvedValue('downloaded');
     vi.mocked(exportClaim.claimPdfExport).mockResolvedValue({
         ok: false,
@@ -255,7 +279,7 @@ describe('Notebook', () => {
         expect(button('Older ›')).toBeDisabled();
     });
 
-    it('header Export PDF opens the dialog with Whole notebook selected and no score checkbox', async () => {
+    it('header Export PDF opens the dialog with Whole notebook selected and the score off', async () => {
         const user = renderPanel();
         await openNotebook(user);
         await user.click(button('Export PDF'));
@@ -269,7 +293,9 @@ describe('Notebook', () => {
         expect(
             within(dialog).getByRole('checkbox', { name: 'Include notes and pages only you can see' }),
         ).not.toBeChecked();
-        expect(within(dialog).queryByText(/marked-up score/i)).toBeNull();
+        expect(
+            within(dialog).getByRole('checkbox', { name: /Put the marked-up score at the front/ }),
+        ).not.toBeChecked();
         expect(
             within(dialog).getByText(
                 'Each lesson starts on a new sheet under its date. Typed notes print as text, and pages print as they look.',
@@ -308,7 +334,7 @@ describe('Notebook', () => {
         expect(within(dialog).getByText('Notebook for your copy of Minuet in G')).toBeInTheDocument();
         expect(within(dialog).getByText('2 days, Dec 10 to Dec 15')).toBeInTheDocument();
         expect(within(dialog).getByRole('radio', { name: /Today only/ })).toBeInTheDocument();
-        expect(within(dialog).queryByRole('checkbox')).toBeNull();
+        expect(within(dialog).queryByRole('checkbox', { name: /Include notes/ })).toBeNull();
         expect(
             within(dialog).getByText(
                 'Each day starts on a new sheet under its date. Typed notes print as text, and pages print as they look.',
@@ -337,8 +363,10 @@ describe('Notebook', () => {
 
         const dialog = await screen.findByRole('dialog', { name: 'Export notes as PDF' });
         expect(within(dialog).getByText('Notebook for your copy of Minuet in G')).toBeInTheDocument();
-        expect(within(dialog).queryByRole('checkbox')).toBeNull();
-        expect(within(dialog).queryByText(/marked-up score/i)).toBeNull();
+        expect(within(dialog).queryByRole('checkbox', { name: /Include notes/ })).toBeNull();
+        expect(
+            within(dialog).getByRole('checkbox', { name: /Put the marked-up score at the front/ }),
+        ).not.toBeChecked();
 
         await user.click(within(dialog).getByRole('button', { name: 'Export PDF' }));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export notes as PDF' })).toBeNull());
@@ -401,6 +429,143 @@ describe('Notebook', () => {
         expect(deliveredFile?.type).toBe('application/pdf');
         expect(exportClaim.claimPdfExport).not.toHaveBeenCalled();
         expect(supabaseRpc).not.toHaveBeenCalled();
+        expect(exportPdf.buildAnnotatedPdf).not.toHaveBeenCalled();
+        expect(exportClaim.markExportDelivered).not.toHaveBeenCalled();
         expect(screen.queryByText(/limit|upgrade|exports left/i)).toBeNull();
+    });
+});
+
+describe('Notebook score export', () => {
+    const openExport = async () => {
+        const user = renderPanel();
+        await openNotebook(user);
+        await user.click(button('Export PDF'));
+        const dialog = within(await screen.findByRole('dialog', { name: 'Export notes as PDF' }));
+        const checkbox = dialog.getByRole('checkbox', { name: /Put the marked-up score at the front/ });
+        return { user, dialog, checkbox, submit: () => user.click(dialog.getByRole('button', { name: 'Export PDF' })) };
+    };
+
+    const bytes = new ArrayBuffer(8);
+    beforeEach(async () => {
+        vi.mocked(notes.listNoteRecipients).mockResolvedValue([]);
+        vi.mocked(pages.listLessonPages).mockResolvedValue([]);
+        vi.mocked(loadDocumentBytes).mockResolvedValue(bytes);
+        const score = await PDFDocument.create();
+        score.addPage([300, 400]);
+        score.addPage([500, 600]);
+        vi.mocked(exportPdf.buildAnnotatedPdf).mockResolvedValue(
+            new File([(await score.save()) as BlobPart], 'score.pdf'),
+        );
+        vi.mocked(exportClaim.claimPdfExport).mockResolvedValue({ ok: true });
+    });
+
+    it.each([
+        ['Whole notebook', [300, 500, 612, 612, 612]],
+        ['Today only', [300, 500, 612]],
+    ] as const)('puts both score pages first and claims once for %s', async (scope, widths) => {
+        const { user, dialog, checkbox, submit } = await openExport();
+        expect(checkbox).not.toBeChecked();
+        await user.click(dialog.getByRole('radio', { name: new RegExp(scope) }));
+        await user.click(checkbox);
+        expect(await dialog.findByText('Counts as 1 PDF export · 9 of 10 left this month')).toBeVisible();
+        await submit();
+        await waitFor(() => expect(exportPdf.deliverPdf).toHaveBeenCalledTimes(1));
+        expect(loadDocumentBytes).toHaveBeenCalledWith(
+            doc,
+            expect.objectContaining({ userId: 'owner', role: 'owner' }),
+        );
+        expect(exportPdf.buildAnnotatedPdf).toHaveBeenCalledWith(
+            'score',
+            bytes,
+            doc.title,
+            expect.objectContaining({ userId: 'owner' }),
+        );
+        expect(exportClaim.claimPdfExport).toHaveBeenCalledExactlyOnceWith(session, 'score', 'owner');
+        expect(exportClaim.claimPdfExport).toHaveBeenCalledBefore(vi.mocked(exportPdf.deliverPdf));
+        expect(exportClaim.markExportDelivered).toHaveBeenCalledExactlyOnceWith('owner');
+        const [file] = vi.mocked(exportPdf.deliverPdf).mock.calls[0]!;
+        const pdf = await PDFDocument.load(await file.arrayBuffer());
+        expect(pdf.getPages().map((page) => page.getWidth())).toEqual(widths);
+    });
+
+    it('shows the full allowance when the month has no counter yet', async () => {
+        usage.mockResolvedValue({ data: [], error: null });
+        const { dialog } = await openExport();
+        expect(await dialog.findByText('Counts as 1 PDF export · 10 of 10 left this month')).toBeVisible();
+    });
+
+    it('disables the score at zero and still downloads notes without claiming', async () => {
+        usage.mockResolvedValue({ data: [{ metric: 'pdf_exports', count: 10 }], error: null });
+        const { checkbox, dialog, submit } = await openExport();
+        expect(await dialog.findByText('No PDF exports left this month')).toBeVisible();
+        expect(checkbox).toBeDisabled();
+        expect(checkbox).not.toBeChecked();
+        await submit();
+        await waitFor(() => expect(exportPdf.deliverPdf).toHaveBeenCalledOnce());
+        expect(exportClaim.claimPdfExport).not.toHaveBeenCalled();
+    });
+
+    it('shows the limit and plans without delivery when the claim refuses', async () => {
+        vi.mocked(exportClaim.claimPdfExport).mockResolvedValue({
+            ok: false,
+            limit: new LimitReachedError({ code: 'limit_reached', metric: 'pdf_exports', limit: 10, tier: 'free' }),
+        });
+        const { user, checkbox, dialog, submit } = await openExport();
+        await user.click(checkbox);
+        await submit();
+        expect(await dialog.findByRole('status')).toHaveTextContent(
+            'You have used your 10 free PDF exports this month',
+        );
+        expect(dialog.getByRole('button', { name: 'See plans' })).toBeVisible();
+        expect(checkbox).not.toBeChecked();
+        expect(checkbox).toBeDisabled();
+        expect(exportPdf.deliverPdf).not.toHaveBeenCalled();
+        expect(exportClaim.markExportDelivered).not.toHaveBeenCalled();
+    });
+
+    it('omits the count line for unlimited exports', async () => {
+        plan(-1);
+        const { dialog, checkbox } = await openExport();
+        expect(checkbox).toBeEnabled();
+        expect(dialog.queryByText(/Counts as|exports left/)).toBeNull();
+    });
+
+    it('shows only the cost when usage fails and withholds delivery on a meter error', async () => {
+        usage.mockResolvedValue({ data: null, error: { message: 'Offline' } });
+        vi.mocked(exportClaim.claimPdfExport).mockResolvedValue({
+            ok: false,
+            message: exportClaim.EXPORT_OFFLINE_MESSAGE,
+        });
+        const { user, checkbox, dialog, submit } = await openExport();
+        await user.click(checkbox);
+        expect(dialog.getByText('Counts as 1 PDF export')).toBeVisible();
+        await submit();
+        expect(await dialog.findByText(exportClaim.EXPORT_OFFLINE_MESSAGE)).toBeVisible();
+        expect(exportPdf.deliverPdf).not.toHaveBeenCalled();
+        expect(exportClaim.markExportDelivered).not.toHaveBeenCalled();
+    });
+
+    it('does not spend an export if the notebook cannot be appended to the score', async () => {
+        vi.mocked(exportPdf.buildAnnotatedPdf).mockResolvedValueOnce(new File(['invalid'], 'broken.pdf'));
+        const { user, checkbox, dialog, submit } = await openExport();
+        await user.click(checkbox);
+        await submit();
+        expect(await dialog.findByRole('status')).toHaveTextContent(/PDF/);
+        expect(exportClaim.claimPdfExport).not.toHaveBeenCalled();
+        expect(exportPdf.deliverPdf).not.toHaveBeenCalled();
+    });
+
+    it('never claims a failed build and keeps the claim for a cancelled share', async () => {
+        vi.mocked(exportPdf.buildAnnotatedPdf).mockRejectedValueOnce(new Error('Missing score'));
+        vi.mocked(exportPdf.deliverPdf).mockResolvedValueOnce('cancelled');
+        const { user, checkbox, dialog, submit } = await openExport();
+        await user.click(checkbox);
+        await submit();
+        expect(await dialog.findByText('Missing score')).toBeVisible();
+        expect(exportClaim.claimPdfExport).not.toHaveBeenCalled();
+        await submit();
+        expect(await dialog.findByText(exportClaim.EXPORT_NOT_SENT_MESSAGE)).toBeVisible();
+        expect(exportClaim.claimPdfExport).toHaveBeenCalledOnce();
+        expect(exportClaim.markExportDelivered).not.toHaveBeenCalled();
     });
 });

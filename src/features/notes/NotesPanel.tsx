@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
+import type { NotebookScore } from '@/features/notes/ExportNotebookDialog';
 import { sharedWithStudent } from '@/features/notes/lessonAccess';
 import { listLessonPages, listPageInk, localIsoDate, type PageInk } from '@/features/notes/lessonPagesService';
 import { NewLessonPageDialog } from '@/features/notes/NewLessonPageDialog';
@@ -33,6 +34,7 @@ export type NotesRole = 'owner' | 'member';
 export interface NotesPanelProps {
     documentId: string;
     scoreTitle: string;
+    scoreExport?: NotebookScore;
     /** 'owner' opens the journal; every other member gets the shared notes, read-only. */
     role: NotesRole;
     docked?: boolean;
@@ -75,6 +77,7 @@ const SOLO_LINE = 'Only you can see these. They stay with this score.';
 export const NotesPanel = ({
     documentId,
     scoreTitle,
+    scoreExport,
     role,
     docked = false,
     readOnly = false,
@@ -543,6 +546,7 @@ export const NotesPanel = ({
         return (
             <NotebookView
                 scoreTitle={scoreTitle}
+                scoreExport={scoreExport}
                 copy={
                     !isOwner
                         ? 'Your copy'
