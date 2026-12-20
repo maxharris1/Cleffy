@@ -90,6 +90,10 @@ type WireIceCandidate = {
 
 type WireIcePayload = { end: true } | { candidate: WireIceCandidate };
 
+type DescriptionMessage = Extract<CallMessage, { event: 'call:offer' | 'call:answer' }>;
+
+const DESCRIPTION_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000] as const;
+
 const hasText = (value: string | null | undefined): value is string => typeof value === 'string' && /\S/.test(value);
 
 const toWireIceCandidate = (candidate: RTCIceCandidateInit | null): WireIcePayload | null => {
@@ -140,6 +144,8 @@ export class CallPeerEngine {
     private isSettingRemoteAnswerPending = false;
     private pendingCandidates: (RTCIceCandidateInit | null)[] = [];
     private signalQueue: Promise<void> = Promise.resolve();
+    private sendRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    private sendRetryToken = 0;
 
     constructor(private readonly options: CallPeerEngineOptions) {
         this.polite = options.role === 'student';
@@ -221,11 +227,14 @@ export class CallPeerEngine {
             if (description?.type !== 'offer' || !hasText(description.sdp)) {
                 return;
             }
-            await this.options.channel.send({
+            await this.sendDescription(pc, callId, {
                 event: 'call:offer',
                 payload: { from: this.options.selfId, callId, sdp: description.sdp },
             });
         } catch {
+            if (!pc.remoteDescription) {
+                this.failConnection(pc);
+            }
             return;
         } finally {
             if (this.pc === pc) {
@@ -296,12 +305,22 @@ export class CallPeerEngine {
             return;
         }
 
+        this.clearSendRetry();
+
         const queued = this.pendingCandidates.splice(0);
         for (const candidate of queued) {
             if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
                 return;
             }
-            await this.applyIceCandidate(pc, candidate);
+            try {
+                await this.applyIceCandidate(pc, candidate);
+            } catch {
+                continue;
+            }
+        }
+
+        if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
+            return;
         }
 
         if (type === 'offer') {
@@ -311,12 +330,117 @@ export class CallPeerEngine {
             }
             const description = pc.localDescription;
             if (description?.type === 'answer' && hasText(description.sdp)) {
-                await this.options.channel.send({
+                await this.sendDescription(pc, callId, {
                     event: 'call:answer',
                     payload: { from: this.options.selfId, callId, sdp: description.sdp },
                 });
             }
         }
+    }
+
+    private clearSendRetry(): void {
+        this.sendRetryToken += 1;
+        if (this.sendRetryTimer !== null) {
+            clearTimeout(this.sendRetryTimer);
+            this.sendRetryTimer = null;
+        }
+    }
+
+    private isDescriptionPending(pc: PeerConnectionLike, callId: string, message: DescriptionMessage): boolean {
+        if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
+            return false;
+        }
+        const expectedType = message.event === 'call:offer' ? 'offer' : 'answer';
+        if (message.event === 'call:offer' && pc.signalingState !== 'have-local-offer') {
+            return false;
+        }
+        return pc.localDescription?.type === expectedType && pc.localDescription.sdp === message.payload.sdp;
+    }
+
+    private async trySend(message: CallMessage): Promise<boolean> {
+        try {
+            return await this.options.channel.send(message);
+        } catch {
+            return false;
+        }
+    }
+
+    private async sendDescription(pc: PeerConnectionLike, callId: string, message: DescriptionMessage): Promise<void> {
+        this.clearSendRetry();
+        const token = this.sendRetryToken;
+        if (await this.trySend(message)) {
+            return;
+        }
+        if (token !== this.sendRetryToken || !this.isDescriptionPending(pc, callId, message)) {
+            return;
+        }
+        this.scheduleDescriptionRetry(pc, callId, message, token, 0);
+    }
+
+    private scheduleDescriptionRetry(
+        pc: PeerConnectionLike,
+        callId: string,
+        message: DescriptionMessage,
+        token: number,
+        attempt: number,
+    ): void {
+        const delay = DESCRIPTION_RETRY_DELAYS_MS[attempt];
+        if (delay === undefined) {
+            this.failConnection(pc);
+            return;
+        }
+        this.sendRetryTimer = setTimeout(() => {
+            this.sendRetryTimer = null;
+            void this.retryDescriptionSend(pc, callId, message, token, attempt);
+        }, delay);
+    }
+
+    private async retryDescriptionSend(
+        pc: PeerConnectionLike,
+        callId: string,
+        message: DescriptionMessage,
+        token: number,
+        attempt: number,
+    ): Promise<void> {
+        if (token !== this.sendRetryToken || !this.isDescriptionPending(pc, callId, message)) {
+            return;
+        }
+        if (await this.trySend(message)) {
+            return;
+        }
+        if (token !== this.sendRetryToken || !this.isDescriptionPending(pc, callId, message)) {
+            return;
+        }
+        this.scheduleDescriptionRetry(pc, callId, message, token, attempt + 1);
+    }
+
+    private resetPeerState(): void {
+        this.clearSendRetry();
+        this.pc = null;
+        this.audioTransceiver = null;
+        this.videoTransceiver = null;
+        this.remoteStream = null;
+        this.relay = false;
+        this.iceTtlSeconds = null;
+        this.callId = null;
+        this.makingOffer = false;
+        this.ignoreOffer = false;
+        this.isSettingRemoteAnswerPending = false;
+        this.pendingCandidates = [];
+    }
+
+    private failConnection(pc: PeerConnectionLike): void {
+        if (this.pc !== pc || this.isTerminal()) {
+            return;
+        }
+        pc.onnegotiationneeded = null;
+        pc.onicecandidate = null;
+        pc.oniceconnectionstatechange = null;
+        pc.ontrack = null;
+        this.resetPeerState();
+        pc.close();
+        this.options.channel.setPresence({ inCall: false, muted: true, cameraOff: true });
+        this.transition({ status: 'failed', reason: 'connection' });
     }
 
     private async applyIceCandidate(pc: PeerConnectionLike, candidate: RTCIceCandidateInit | null): Promise<void> {
@@ -337,17 +461,7 @@ export class CallPeerEngine {
             return;
         }
 
-        this.pc = null;
-        this.audioTransceiver = null;
-        this.videoTransceiver = null;
-        this.remoteStream = null;
-        this.relay = false;
-        this.iceTtlSeconds = null;
-        this.callId = null;
-        this.makingOffer = false;
-        this.ignoreOffer = false;
-        this.isSettingRemoteAnswerPending = false;
-        this.pendingCandidates = [];
+        this.resetPeerState();
         this.signalQueue = Promise.resolve();
         this.transition({ status: 'starting' });
         if (externalSignal?.aborted) {
