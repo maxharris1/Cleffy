@@ -213,16 +213,56 @@ export type SwitchLocalMediaTrackResult =
     | { ok: true; stream: MediaStream; retriedWithoutDeviceId: boolean }
     | { ok: false; failure: MediaFailureState; stream: MediaStream | null; error: unknown };
 
-const mediaQueues = new WeakMap<LocalMediaDevices, Promise<void>>();
+type MediaQueueState = {
+    tail: Promise<void>;
+    pending: number;
+    hasStream: boolean;
+    stream: MediaStream | null;
+};
 
-function serializeMedia<T>(mediaDevices: LocalMediaDevices, task: () => Promise<T>): Promise<T> {
-    const previous = mediaQueues.get(mediaDevices) ?? Promise.resolve();
-    const result = previous.then(task);
-    const tail = result.then(
+type MediaQueueContext = {
+    currentStream: (fallback: () => MediaStream | null) => MediaStream | null;
+    setStream: (stream: MediaStream | null) => void;
+};
+
+const mediaQueues = new WeakMap<LocalMediaDevices, MediaQueueState>();
+
+function serializeMedia<T>(
+    mediaDevices: LocalMediaDevices,
+    task: (queue: MediaQueueContext) => Promise<T>,
+): Promise<T> {
+    let state = mediaQueues.get(mediaDevices);
+    if (!state) {
+        state = { tail: Promise.resolve(), pending: 0, hasStream: false, stream: null };
+        mediaQueues.set(mediaDevices, state);
+    }
+    const queueState = state;
+    queueState.pending += 1;
+
+    const context: MediaQueueContext = {
+        currentStream: (fallback) => (queueState.hasStream ? queueState.stream : fallback()),
+        setStream: (stream) => {
+            queueState.stream = stream;
+            queueState.hasStream = true;
+        },
+    };
+
+    const result = queueState.tail.then(async () => {
+        try {
+            return await task(context);
+        } finally {
+            queueState.pending -= 1;
+            if (queueState.pending === 0) {
+                queueState.hasStream = false;
+                queueState.stream = null;
+                mediaQueues.delete(mediaDevices);
+            }
+        }
+    });
+    queueState.tail = result.then(
         () => undefined,
         () => undefined,
     );
-    mediaQueues.set(mediaDevices, tail);
     return result;
 }
 
@@ -291,7 +331,7 @@ export function acquireLocalMedia(options: AcquireLocalMediaOptions = {}): Promi
     const fallback: MediaStreamConstraints | null =
         cameraId || microphoneId ? { audio: buildAudioTrackConstraints(settings, null), video: true } : null;
 
-    return serializeMedia(mediaDevices, async () => {
+    return serializeMedia(mediaDevices, async (queue) => {
         let acquired: { stream: MediaStream; retriedWithoutDeviceId: boolean };
         try {
             acquired = await requestUserMedia(mediaDevices, primary, fallback);
@@ -312,6 +352,7 @@ export function acquireLocalMedia(options: AcquireLocalMediaOptions = {}): Promi
             }
         }
 
+        queue.setStream(acquired.stream);
         return { ok: true, stream: acquired.stream, retriedWithoutDeviceId: acquired.retriedWithoutDeviceId };
     });
 }
@@ -336,8 +377,8 @@ export function switchLocalMediaTrack(options: SwitchLocalMediaTrackOptions): Pr
     const primary = buildSingleTrackConstraints(options.kind, settings, deviceId);
     const fallback = deviceId ? buildSingleTrackConstraints(options.kind, settings, null) : null;
 
-    return serializeMedia(mediaDevices, async () => {
-        const currentStream = resolveStream();
+    return serializeMedia(mediaDevices, async (queue) => {
+        const currentStream = queue.currentStream(resolveStream);
         const existingTracks = currentStream?.getTracks() ?? [];
         const tracksToStop = existingTracks.filter((track) => track.kind === options.kind);
         const keptTracks = existingTracks.filter((track) => track.kind !== options.kind);
@@ -346,6 +387,7 @@ export function switchLocalMediaTrack(options: SwitchLocalMediaTrackOptions): Pr
 
         const detachDeadTrack = async (): Promise<MediaStream | null> => {
             const remainingStream = keptTracks.length > 0 ? createMediaStream(keptTracks) : null;
+            queue.setStream(remainingStream);
             if (options.setLocalStream) {
                 await Promise.resolve()
                     .then(() => options.setLocalStream?.(remainingStream))
@@ -390,6 +432,7 @@ export function switchLocalMediaTrack(options: SwitchLocalMediaTrackOptions): Pr
             }
         }
 
+        queue.setStream(nextStream);
         return { ok: true, stream: nextStream, retriedWithoutDeviceId: acquired.retriedWithoutDeviceId };
     });
 }
