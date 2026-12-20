@@ -8,7 +8,7 @@ import { useLessonPage } from '@/features/viewer/lessonPage/useLessonPage';
 import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
 import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
 import type { PresencePeer } from '@/sync/wire';
-import type { LessonPageRow } from '@/types/database';
+import type { LessonPageRow, MemberRole } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { CloseButton } from '@/ui/CloseButton';
@@ -25,9 +25,13 @@ export interface LessonPagePaneProps {
     handle: ViewerSyncHandle | null;
     peers: PresencePeer[];
     authorId: string | null;
+    /** Document role, used alongside page.student_can_draw to match server write RLS. */
+    role?: MemberRole | null;
+    /** Score-level write lock (archived score, read-only Academy seat, or provisional open). */
+    readOnly?: boolean;
 }
 
-const PAGE_BOX = 'relative aspect-[8.5/11] w-full max-w-[520px]';
+const PAGE_BOX = 'relative aspect-[8.5/11] w-full max-w-[min(520px,calc((100dvh-17rem)*8.5/11))]';
 
 interface OpenPageProps extends Omit<LessonPagePaneProps, 'documentId' | 'lessonPageId'> {
     page: LessonPageRow;
@@ -46,10 +50,18 @@ const OpenPage = ({
     handle,
     peers,
     authorId,
+    role = 'owner',
+    readOnly = false,
 }: OpenPageProps) => {
     const store = useLessonPageStore(page, authorId);
     const [adding, setAdding] = useState(false);
     const watching = watchingLine(recipients, peers);
+    const canDraw =
+        !readOnly &&
+        Boolean(authorId) &&
+        (role === 'owner' ||
+            (role !== null && page.shared && page.student_can_draw && page.student_user_id === authorId));
+    const canAddPage = !readOnly && Boolean(authorId) && role === 'owner';
     // The page still open here, or null once closed: a create that finishes later must not navigate.
     const openPageId = useRef<string | null>(page.id);
     useEffect(() => {
@@ -88,25 +100,35 @@ const OpenPage = ({
                 <CloseButton label="Close lesson page" onClick={onClose} />
             </div>
             <InkSaveFailedNotice store={store} />
-            <div className={PAGE_BOX}>
-                <LessonPageSurface key={page.id} page={page} store={store} handle={handle} />
-                <span className="pointer-events-none absolute -top-3 right-4 rounded-full bg-accent px-2.5 py-0.5 text-xs font-bold text-white">
-                    Drawing here
-                </span>
+            <div
+                className={`${PAGE_BOX} bg-white ${
+                    canDraw
+                        ? 'shadow-[0_0_0_2px_var(--color-accent),0_20px_40px_-24px_rgba(28,25,23,0.5)]'
+                        : 'shadow-[0_0_0_1px_rgba(28,25,23,0.12),0_20px_40px_-24px_rgba(28,25,23,0.5)]'
+                }`}
+            >
+                <LessonPageSurface key={page.id} page={page} store={store} handle={handle} readOnly={!canDraw} />
+                {canDraw ? (
+                    <span className="pointer-events-none absolute -top-3 right-4 rounded-full bg-accent px-2.5 py-0.5 text-xs font-bold text-white">
+                        Drawing here
+                    </span>
+                ) : null}
                 {watching ? (
                     <span className="pointer-events-none absolute bottom-4 right-4 rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-done ring-1 ring-ink/15">
                         {watching}
                     </span>
                 ) : null}
             </div>
-            <Button
-                variant="ghost"
-                className="border-[1.5px] border-dashed border-ink/25 text-ink-soft"
-                disabled={adding}
-                onClick={() => void add()}
-            >
-                + Add page
-            </Button>
+            {canAddPage ? (
+                <Button
+                    variant="ghost"
+                    className="border-dashed border-ink/25! text-ink-soft"
+                    disabled={adding}
+                    onClick={() => void add()}
+                >
+                    + Add page
+                </Button>
+            ) : null}
         </>
     );
 };
@@ -114,7 +136,7 @@ const OpenPage = ({
 export const LessonPagePane = ({ documentId, lessonPageId, ...rest }: LessonPagePaneProps) => {
     const state = useLessonPage(documentId, lessonPageId);
     return (
-        <section aria-label="Lesson page" className="flex min-w-0 flex-col items-center gap-2.5">
+        <section aria-label="Lesson page" className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-2.5">
             {state.status === 'loading' ? (
                 <div className={PAGE_BOX}>
                     <SkeletonBlock className="mx-auto aspect-[8.5/11] h-full max-w-full rounded-none" />
