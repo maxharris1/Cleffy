@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+    acquireLocalMedia,
     createAudioLevelMeter,
     DEFAULT_MEDIA_PREFERENCES,
     enumerateCallDevices,
@@ -9,6 +10,7 @@ import {
     mapMediaError,
     type MediaPreferences,
     saveMediaPreferences,
+    switchLocalMediaTrack,
 } from '@/features/call/localMedia';
 import {
     applyAudioTrackHint,
@@ -18,6 +20,12 @@ import {
     mungeOpusSdp,
     withMusicSenderPriority,
 } from '@/features/call/musicAudio';
+import {
+    CallPeerEngine,
+    type CallSignalingChannel,
+    type PeerConnectionLike,
+    type PeerConnectionTransceiverLike,
+} from '@/features/call/peerConnection';
 
 const CHROME_OFFER = [
     'v=0',
@@ -385,5 +393,631 @@ describe('createAudioLevelMeter', () => {
         audio.runFrame();
         expect(audio.frames).toHaveLength(0);
         expect(audio.context.close).toHaveBeenCalledTimes(1);
+    });
+});
+
+function createFakeTrack(kind: 'audio' | 'video', id: string, ops?: string[]): MediaStreamTrack {
+    let readyState: MediaStreamTrackState = 'live';
+    const track = {
+        kind,
+        id,
+        contentHint: '',
+        get readyState() {
+            return readyState;
+        },
+        stop: vi.fn(() => {
+            if (readyState === 'ended') {
+                return;
+            }
+            readyState = 'ended';
+            ops?.push(`stop:${id}`);
+        }),
+    };
+    return track as unknown as MediaStreamTrack;
+}
+
+function createFakeStream(tracks: readonly MediaStreamTrack[]): MediaStream {
+    const list = [...tracks];
+    return {
+        getTracks: () => [...list],
+        getAudioTracks: () => list.filter((track) => track.kind === 'audio'),
+        getVideoTracks: () => list.filter((track) => track.kind === 'video'),
+    } as unknown as MediaStream;
+}
+
+function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+async function createStartedEngine(ops: string[]) {
+    const sentMessages: unknown[] = [];
+    const setLocalDescription = vi.fn(async () => {
+        ops.push('setLocalDescription');
+    });
+    const addTransceiver = vi.fn((kind: MediaStreamTrack | string): PeerConnectionTransceiverLike => {
+        const label = typeof kind === 'string' ? kind : kind.kind;
+        ops.push(`addTransceiver:${label}`);
+        return {
+            sender: {
+                replaceTrack: vi.fn(async (track: MediaStreamTrack | null) => {
+                    ops.push(`replaceTrack:${label}:${track?.id ?? 'null'}`);
+                }),
+            },
+        };
+    });
+
+    const pc: PeerConnectionLike = {
+        signalingState: 'stable',
+        localDescription: null,
+        remoteDescription: null,
+        iceConnectionState: 'connected',
+        onnegotiationneeded: null,
+        onicecandidate: null,
+        oniceconnectionstatechange: null,
+        ontrack: null,
+        addTransceiver,
+        setLocalDescription,
+        setRemoteDescription: vi.fn(async () => undefined),
+        addIceCandidate: vi.fn(async () => undefined),
+        restartIce: vi.fn(),
+        setConfiguration: vi.fn(),
+        getStats: vi.fn(async () => new Map()),
+        close: vi.fn(),
+    };
+
+    const channel: CallSignalingChannel = {
+        send: vi.fn(async (message) => {
+            sentMessages.push(message);
+            return true;
+        }),
+        setPresence: vi.fn(),
+    };
+
+    const engine = new CallPeerEngine({
+        role: 'teacher',
+        selfId: 'teacher-1',
+        scoreId: 'score-1',
+        studentId: 'student-1',
+        channel,
+        createPeerConnection: () => pc,
+        fetchIce: async () => ({
+            ok: true,
+            iceServers: [{ urls: 'stun:stun.example.test:3478' }],
+            ttlSeconds: 3600,
+            relay: false,
+        }),
+    });
+
+    await engine.start();
+    return { engine, pc, sentMessages, addTransceiver, setLocalDescription };
+}
+
+describe('acquireLocalMedia', () => {
+    it('passes music sound constraints with headphones and applies contentHint', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: true, headphones: true },
+        });
+
+        expect(result.ok).toBe(true);
+        expect(getUserMedia).toHaveBeenCalledWith({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            video: true,
+        });
+        expect(audio.contentHint).toBe('music');
+    });
+
+    it('keeps echo cancellation on without headphones and applies contentHint', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: true, headphones: false },
+        });
+
+        expect(result.ok).toBe(true);
+        expect(getUserMedia).toHaveBeenCalledWith({
+            audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
+            video: true,
+        });
+        expect(audio.contentHint).toBe('music');
+    });
+
+    it('uses browser defaults and clears contentHint when music sound is off', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        audio.contentHint = 'music';
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: false, headphones: true },
+        });
+
+        expect(result.ok).toBe(true);
+        expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: true });
+        expect(audio.contentHint).toBe('');
+    });
+
+    it('retries once without stale saved deviceIds on OverconstrainedError while keeping music constraints', async () => {
+        const audio = createFakeTrack('audio', 'mic-fallback');
+        const video = createFakeTrack('video', 'cam-fallback');
+        const getUserMedia = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValueOnce(new DOMException('stale device', 'OverconstrainedError'))
+            .mockResolvedValueOnce(createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            settings: { musicSound: true, headphones: true },
+            cameraId: 'stale-cam',
+            microphoneId: 'stale-mic',
+        });
+
+        expect(result).toMatchObject({ ok: true, retriedWithoutDeviceId: true });
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
+        expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+            audio: {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+                deviceId: { exact: 'stale-mic' },
+            },
+            video: { deviceId: { exact: 'stale-cam' } },
+        });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            video: true,
+        });
+        expect(audio.contentHint).toBe('music');
+    });
+
+    it('does not retry a second time or when no saved deviceId was supplied', async () => {
+        const retryFails = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValue(new DOMException('still constrained', 'OverconstrainedError'));
+
+        const withSaved = await acquireLocalMedia({
+            mediaDevices: { getUserMedia: retryFails },
+            cameraId: 'stale-cam',
+        });
+        expect(withSaved).toMatchObject({ ok: false, failure: 'no-device' });
+        expect(retryFails).toHaveBeenCalledTimes(2);
+
+        const withoutSaved = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValue(new DOMException('bad constraint', 'OverconstrainedError'));
+        const noDevice = await acquireLocalMedia({ mediaDevices: { getUserMedia: withoutSaved } });
+        expect(noDevice).toMatchObject({ ok: false, failure: 'no-device' });
+        expect(withoutSaved).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops acquired tracks when setLocalStream rejects', async () => {
+        const audio = createFakeTrack('audio', 'mic-1');
+        const video = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn(async () => createFakeStream([audio, video]));
+
+        const result = await acquireLocalMedia({
+            mediaDevices: { getUserMedia },
+            setLocalStream: async () => {
+                throw new DOMException('sender failed', 'NotReadableError');
+            },
+        });
+
+        expect(result).toMatchObject({ ok: false, failure: 'in-use' });
+        expect(audio.stop).toHaveBeenCalledTimes(1);
+        expect(video.stop).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('switchLocalMediaTrack', () => {
+    it('passes music sound constraints with and without headphones, applies contentHint, and retries without stale deviceId', async () => {
+        const mic1 = createFakeTrack('audio', 'mic-1');
+        const cam1 = createFakeTrack('video', 'cam-1');
+        const mic2 = createFakeTrack('audio', 'mic-2');
+        const mic3 = createFakeTrack('audio', 'mic-3');
+        const getUserMedia = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValueOnce(new DOMException('stale mic', 'OverconstrainedError'))
+            .mockResolvedValueOnce(createFakeStream([mic2]))
+            .mockResolvedValueOnce(createFakeStream([mic3]));
+
+        const firstSwitch = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: createFakeStream([mic1, cam1]),
+            deviceId: 'stale-mic',
+            settings: { musicSound: true, headphones: true },
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+        });
+
+        expect(firstSwitch.ok).toBe(true);
+        if (!firstSwitch.ok) throw new Error('expected ok');
+        expect(firstSwitch.retriedWithoutDeviceId).toBe(true);
+        expect(mic2.contentHint).toBe('music');
+        expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+            audio: {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+                deviceId: { exact: 'stale-mic' },
+            },
+            video: false,
+        });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            video: false,
+        });
+
+        const secondSwitch = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: firstSwitch.stream,
+            deviceId: 'mic-usb',
+            settings: { musicSound: true, headphones: false },
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+        });
+
+        expect(secondSwitch.ok).toBe(true);
+        expect(mic3.contentHint).toBe('music');
+        expect(getUserMedia).toHaveBeenNthCalledWith(3, {
+            audio: {
+                echoCancellation: true,
+                noiseSuppression: false,
+                autoGainControl: false,
+                deviceId: { exact: 'mic-usb' },
+            },
+            video: false,
+        });
+    });
+
+    it('stops the old microphone before getUserMedia, calls replaceTrack via CallPeerEngine.setLocalStream, and does not renegotiate', async () => {
+        const ops: string[] = [];
+        const { engine, sentMessages, addTransceiver, setLocalDescription } = await createStartedEngine(ops);
+        const mic1 = createFakeTrack('audio', 'mic-1', ops);
+        const cam1 = createFakeTrack('video', 'cam-1', ops);
+        const mic2 = createFakeTrack('audio', 'mic-2', ops);
+
+        const mediaDevices = {
+            getUserMedia: vi.fn(async (constraints?: MediaStreamConstraints) => {
+                ops.push(
+                    `getUserMedia:${constraints?.audio ? 'audio' : 'none'}:${constraints?.video ? 'video' : 'none'}`,
+                );
+                return constraints?.video ? createFakeStream([mic1, cam1]) : createFakeStream([mic2]);
+            }),
+        };
+
+        const acquired = await acquireLocalMedia({
+            mediaDevices,
+            settings: { musicSound: true, headphones: false },
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+        expect(acquired.ok).toBe(true);
+        if (!acquired.ok) throw new Error('expected ok');
+
+        ops.length = 0;
+
+        const switched = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: acquired.stream,
+            deviceId: 'mic-2',
+            settings: { musicSound: true, headphones: true },
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+
+        expect(switched.ok).toBe(true);
+        expect(ops).toEqual([
+            'stop:mic-1',
+            'getUserMedia:audio:none',
+            'replaceTrack:audio:mic-2',
+            'replaceTrack:video:cam-1',
+        ]);
+        expect(cam1.stop).not.toHaveBeenCalled();
+        expect(mic2.contentHint).toBe('music');
+        expect(addTransceiver).toHaveBeenCalledTimes(2);
+        expect(setLocalDescription).not.toHaveBeenCalled();
+        expect(sentMessages).toEqual([]);
+        engine.leave();
+    });
+
+    it('stops the old camera before getUserMedia, calls replaceTrack via CallPeerEngine.setLocalStream, and does not renegotiate', async () => {
+        const ops: string[] = [];
+        const { engine, sentMessages, addTransceiver, setLocalDescription } = await createStartedEngine(ops);
+        const mic1 = createFakeTrack('audio', 'mic-1', ops);
+        const cam1 = createFakeTrack('video', 'cam-1', ops);
+        const cam2 = createFakeTrack('video', 'cam-2', ops);
+
+        const mediaDevices = {
+            getUserMedia: vi.fn(async (constraints?: MediaStreamConstraints) => {
+                ops.push(
+                    `getUserMedia:${constraints?.audio ? 'audio' : 'none'}:${constraints?.video ? 'video' : 'none'}`,
+                );
+                return constraints?.audio ? createFakeStream([mic1, cam1]) : createFakeStream([cam2]);
+            }),
+        };
+
+        const acquired = await acquireLocalMedia({
+            mediaDevices,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+        expect(acquired.ok).toBe(true);
+        if (!acquired.ok) throw new Error('expected ok');
+
+        ops.length = 0;
+
+        const switched = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: acquired.stream,
+            deviceId: 'cam-2',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+
+        expect(switched.ok).toBe(true);
+        expect(ops).toEqual([
+            'stop:cam-1',
+            'getUserMedia:none:video',
+            'replaceTrack:audio:mic-1',
+            'replaceTrack:video:cam-2',
+        ]);
+        expect(mic1.stop).not.toHaveBeenCalled();
+        expect(addTransceiver).toHaveBeenCalledTimes(2);
+        expect(setLocalDescription).not.toHaveBeenCalled();
+        expect(sentMessages).toEqual([]);
+        engine.leave();
+    });
+
+    it('serializes concurrent getUserMedia calls on the same mediaDevices', async () => {
+        const ops: string[] = [];
+        const { engine } = await createStartedEngine(ops);
+        const mic1 = createFakeTrack('audio', 'mic-1', ops);
+        const cam1 = createFakeTrack('video', 'cam-1', ops);
+        const mic2 = createFakeTrack('audio', 'mic-2', ops);
+        const cam2 = createFakeTrack('video', 'cam-2', ops);
+
+        const firstRequest = createDeferred<MediaStream>();
+        const secondRequest = createDeferred<MediaStream>();
+        let inFlight = 0;
+        let maxConcurrent = 0;
+        let callIndex = 0;
+
+        const mediaDevices = {
+            getUserMedia: vi.fn(async () => {
+                inFlight += 1;
+                maxConcurrent = Math.max(maxConcurrent, inFlight);
+                callIndex += 1;
+                const current = callIndex;
+                ops.push(`start:${current}`);
+                try {
+                    return current === 1 ? await firstRequest.promise : await secondRequest.promise;
+                } finally {
+                    ops.push(`end:${current}`);
+                    inFlight -= 1;
+                }
+            }),
+        };
+
+        let activeStream: MediaStream | null = createFakeStream([mic1, cam1]);
+        await engine.setLocalStream(activeStream);
+        ops.length = 0;
+
+        const micSwitch = switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: () => activeStream,
+            deviceId: 'mic-2',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        }).then((result) => {
+            if (result.ok) activeStream = result.stream;
+            return result;
+        });
+
+        const camSwitch = switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: () => activeStream,
+            deviceId: 'cam-2',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        }).then((result) => {
+            if (result.ok) activeStream = result.stream;
+            return result;
+        });
+
+        await Promise.resolve();
+        expect(mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
+        expect(cam1.stop).not.toHaveBeenCalled();
+
+        firstRequest.resolve(createFakeStream([mic2]));
+        await micSwitch;
+        expect(mediaDevices.getUserMedia).toHaveBeenCalledTimes(2);
+
+        secondRequest.resolve(createFakeStream([cam2]));
+        const camResult = await camSwitch;
+
+        expect(maxConcurrent).toBe(1);
+        expect(camResult.ok).toBe(true);
+        expect(activeStream?.getTracks()).toEqual([mic2, cam2]);
+        expect(ops.indexOf('end:1')).toBeLessThan(ops.indexOf('stop:cam-1'));
+        expect(ops.indexOf('stop:cam-1')).toBeLessThan(ops.indexOf('start:2'));
+        engine.leave();
+    });
+
+    it('cleans up on NotReadableError by detaching the dead track on CallPeerEngine and releasing the queue for retry', async () => {
+        const ops: string[] = [];
+        const { engine, sentMessages, setLocalDescription } = await createStartedEngine(ops);
+        const mic1 = createFakeTrack('audio', 'mic-1', ops);
+        const cam1 = createFakeTrack('video', 'cam-1', ops);
+        const cam3 = createFakeTrack('video', 'cam-3', ops);
+
+        const mediaDevices = {
+            getUserMedia: vi
+                .fn<MediaDevices['getUserMedia']>()
+                .mockRejectedValueOnce(new DOMException('Camera in use', 'NotReadableError'))
+                .mockResolvedValueOnce(createFakeStream([cam3])),
+        };
+
+        const initialStream = createFakeStream([mic1, cam1]);
+        await engine.setLocalStream(initialStream);
+        ops.length = 0;
+
+        const failed = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: initialStream,
+            deviceId: 'cam-busy',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+
+        expect(failed.ok).toBe(false);
+        if (failed.ok) throw new Error('expected failure');
+        expect(failed.failure).toBe('in-use');
+        expect(failed.stream?.getTracks()).toEqual([mic1]);
+        expect(ops).toEqual(['stop:cam-1', 'replaceTrack:audio:mic-1', 'replaceTrack:video:null']);
+        expect(mic1.stop).not.toHaveBeenCalled();
+        expect(setLocalDescription).not.toHaveBeenCalled();
+        expect(sentMessages).toEqual([]);
+
+        ops.length = 0;
+        const recovered = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: failed.stream,
+            deviceId: 'cam-3',
+            mediaDevices,
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+
+        expect(recovered.ok).toBe(true);
+        if (!recovered.ok) throw new Error('expected recovery');
+        expect(recovered.stream.getTracks()).toEqual([mic1, cam3]);
+        expect(ops).toEqual(['replaceTrack:audio:mic-1', 'replaceTrack:video:cam-3']);
+        engine.leave();
+    });
+
+    it('clears the engine local stream to null on NotReadableError when no live tracks remain', async () => {
+        const ops: string[] = [];
+        const { engine } = await createStartedEngine(ops);
+        const cam1 = createFakeTrack('video', 'cam-1', ops);
+        const initialStream = createFakeStream([cam1]);
+        await engine.setLocalStream(initialStream);
+        ops.length = 0;
+
+        const result = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: initialStream,
+            deviceId: 'cam-busy',
+            mediaDevices: {
+                getUserMedia: vi.fn().mockRejectedValue(new DOMException('Camera in use', 'NotReadableError')),
+            },
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+
+        expect(result).toMatchObject({ ok: false, failure: 'in-use', stream: null });
+        expect(ops).toEqual(['stop:cam-1', 'replaceTrack:audio:null', 'replaceTrack:video:null']);
+        engine.leave();
+    });
+
+    it('retries camera switch once without stale deviceId on OverconstrainedError', async () => {
+        const mic1 = createFakeTrack('audio', 'mic-1');
+        const cam1 = createFakeTrack('video', 'cam-1');
+        const camFallback = createFakeTrack('video', 'cam-fallback');
+        const getUserMedia = vi
+            .fn<MediaDevices['getUserMedia']>()
+            .mockRejectedValueOnce(new DOMException('stale camera', 'OverconstrainedError'))
+            .mockResolvedValueOnce(createFakeStream([camFallback]));
+
+        const result = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: createFakeStream([mic1, cam1]),
+            deviceId: 'stale-cam',
+            mediaDevices: { getUserMedia },
+            createMediaStream: createFakeStream,
+        });
+
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error('expected ok');
+        expect(result.retriedWithoutDeviceId).toBe(true);
+        expect(result.stream.getTracks()).toEqual([mic1, camFallback]);
+        expect(getUserMedia).toHaveBeenNthCalledWith(1, { audio: false, video: { deviceId: { exact: 'stale-cam' } } });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: false, video: true });
+    });
+
+    it('detaches a failed microphone switch on NotReadableError while keeping the live camera', async () => {
+        const ops: string[] = [];
+        const { engine, sentMessages, setLocalDescription } = await createStartedEngine(ops);
+        const mic1 = createFakeTrack('audio', 'mic-1', ops);
+        const cam1 = createFakeTrack('video', 'cam-1', ops);
+        const initialStream = createFakeStream([mic1, cam1]);
+        await engine.setLocalStream(initialStream);
+        ops.length = 0;
+
+        const result = await switchLocalMediaTrack({
+            kind: 'audio',
+            currentStream: initialStream,
+            deviceId: 'mic-busy',
+            mediaDevices: {
+                getUserMedia: vi.fn().mockRejectedValue(new DOMException('Mic in use', 'NotReadableError')),
+            },
+            createMediaStream: createFakeStream,
+            setLocalStream: (stream) => engine.setLocalStream(stream),
+        });
+
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('expected failure');
+        expect(result.failure).toBe('in-use');
+        expect(result.stream?.getTracks()).toEqual([cam1]);
+        expect(ops).toEqual(['stop:mic-1', 'replaceTrack:audio:null', 'replaceTrack:video:cam-1']);
+        expect(cam1.stop).not.toHaveBeenCalled();
+        expect(setLocalDescription).not.toHaveBeenCalled();
+        expect(sentMessages).toEqual([]);
+        engine.leave();
+    });
+
+    it('stops the replacement track and detaches the dead track when setLocalStream rejects', async () => {
+        const mic1 = createFakeTrack('audio', 'mic-1');
+        const cam1 = createFakeTrack('video', 'cam-1');
+        const cam2 = createFakeTrack('video', 'cam-2');
+        const setLocalStream = vi
+            .fn<(stream: MediaStream | null) => Promise<void>>()
+            .mockRejectedValueOnce(new DOMException('replaceTrack failed', 'NotReadableError'))
+            .mockResolvedValueOnce(undefined);
+
+        const result = await switchLocalMediaTrack({
+            kind: 'video',
+            currentStream: createFakeStream([mic1, cam1]),
+            deviceId: 'cam-2',
+            mediaDevices: { getUserMedia: vi.fn(async () => createFakeStream([cam2])) },
+            createMediaStream: createFakeStream,
+            setLocalStream,
+        });
+
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('expected failure');
+        expect(result.failure).toBe('in-use');
+        expect(result.stream?.getTracks()).toEqual([mic1]);
+        expect(cam1.stop).toHaveBeenCalledTimes(1);
+        expect(cam2.stop).toHaveBeenCalledTimes(1);
+        expect(mic1.stop).not.toHaveBeenCalled();
+        expect(setLocalStream).toHaveBeenCalledTimes(2);
+        expect(setLocalStream.mock.calls[1]?.[0]?.getTracks()).toEqual([mic1]);
     });
 });
