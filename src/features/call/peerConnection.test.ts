@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CALL_ICE_TIMEOUT_MS, fetchCallIce, STUN_ONLY_ICE_SERVERS } from '@/features/call/callIceApi';
 import {
@@ -243,6 +243,7 @@ interface RecordedPeerConnection {
     operations: string[];
     isClosed: () => boolean;
     getStatsCalls: () => number;
+    getRestartIceCalls: () => number;
     setOnSetLocalDescription: (hook: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null) => void;
     setOnAddIceCandidate: (hook: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null) => void;
     setIceConnectionState: (state: RTCIceConnectionState) => void;
@@ -394,7 +395,9 @@ const createRecordingPeerConnectionFactory = () => {
                     await onAddIceCandidate(candidate);
                 }
             },
-            restartIce: () => undefined,
+            restartIce: () => {
+                operations.push('restartIce');
+            },
             setConfiguration: () => undefined,
             getStats: () => {
                 statsCalls += 1;
@@ -415,6 +418,7 @@ const createRecordingPeerConnectionFactory = () => {
             operations,
             isClosed: () => closed,
             getStatsCalls: () => statsCalls,
+            getRestartIceCalls: () => operations.filter((op) => op === 'restartIce').length,
             setOnSetLocalDescription: (hook) => {
                 onSetLocalDescription = hook;
             },
@@ -2183,6 +2187,151 @@ describe('CallPeerEngine', () => {
     });
 });
 
+describe('CallPeerEngine ICE recovery', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(turnAnswer));
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+
+    const connectedStudent = async () => {
+        const student = createEngine('student');
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        conn.fireIceConnectionState('connected');
+        return { ...student, conn };
+    };
+
+    it('restarts ICE immediately and emits reconnecting just once for repeated failures', async () => {
+        const { conn, engine, snapshots } = await connectedStudent();
+
+        conn.fireIceConnectionState('failed');
+        expect(conn.getRestartIceCalls()).toBe(1);
+        expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
+
+        conn.fireIceConnectionState('checking');
+        conn.fireIceConnectionState('failed');
+        conn.fireIceConnectionState('disconnected');
+        vi.advanceTimersByTime(3_000);
+        expect(conn.getRestartIceCalls()).toBe(1);
+        expect(snapshots.filter((s) => s.state.status === 'reconnecting')).toHaveLength(1);
+    });
+
+    it('ignores drops while ringing and restarts on failed initial ICE checks after adopting the call', async () => {
+        const { engine, connections } = createEngine('teacher');
+        await engine.start();
+        const conn = connections[0]!;
+        conn.fireIceConnectionState('disconnected');
+        conn.fireIceConnectionState('failed');
+        expect(engine.getSnapshot().state).toEqual({ status: 'ringing' });
+        expect(conn.getRestartIceCalls()).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-1', sdp: 'v=0\r\nstudent-offer' },
+        });
+        conn.fireIceConnectionState('disconnected');
+        expect(engine.getSnapshot().state).toEqual({ status: 'connecting' });
+        conn.fireIceConnectionState('failed');
+        expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
+        expect(conn.getRestartIceCalls()).toBe(1);
+    });
+
+    it('waits 3 s from the first disconnection before restarting ICE once', async () => {
+        const { conn, engine } = await connectedStudent();
+        conn.fireIceConnectionState('disconnected');
+        expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
+        vi.advanceTimersByTime(2_999);
+        conn.fireIceConnectionState('disconnected');
+        expect(conn.getRestartIceCalls()).toBe(0);
+        vi.advanceTimersByTime(1);
+        expect(conn.getRestartIceCalls()).toBe(1);
+        conn.fireIceConnectionState('failed');
+        expect(conn.getRestartIceCalls()).toBe(1);
+    });
+
+    it('skips the restart and deadline when ICE reconnects within 3 s', async () => {
+        const { conn, engine } = await connectedStudent();
+        conn.fireIceConnectionState('disconnected');
+        vi.advanceTimersByTime(2_999);
+        expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
+        conn.fireIceConnectionState('connected');
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(35_000);
+        expect(conn.getRestartIceCalls()).toBe(0);
+        expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
+    });
+
+    it('restarts immediately if a disconnection escalates to failure without extending the deadline', async () => {
+        const { conn, engine } = await connectedStudent();
+        conn.fireIceConnectionState('disconnected');
+        vi.advanceTimersByTime(1_000);
+        conn.fireIceConnectionState('failed');
+        expect(conn.getRestartIceCalls()).toBe(1);
+        vi.advanceTimersByTime(28_999);
+        expect(conn.getRestartIceCalls()).toBe(1);
+        expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
+        vi.advanceTimersByTime(1);
+        expect(engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+    });
+
+    it('cancels the deadline on recovery and permits a fresh restart on the next drop', async () => {
+        const { conn, engine } = await connectedStudent();
+        conn.fireIceConnectionState('failed');
+        vi.advanceTimersByTime(29_999);
+        conn.fireIceConnectionState('completed');
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(31_000);
+        expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(conn.getStatsCalls()).toBe(2);
+
+        conn.fireIceConnectionState('failed');
+        expect(conn.getRestartIceCalls()).toBe(2);
+        conn.fireIceConnectionState('connected');
+        expect(engine.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('clears the recovery deadline if signaling retries run out first', async () => {
+        const { conn, engine, channel } = await connectedStudent();
+        vi.spyOn(channel, 'send').mockResolvedValue(false);
+        conn.fireIceConnectionState('failed');
+        expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
+        conn.fireNegotiationNeeded();
+        await vi.advanceTimersByTimeAsync(15_500);
+        expect(engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(['failed', 'disconnected'] as const)(
+        'fails 30 s after ICE becomes %s and allows rejoining',
+        async (drop) => {
+            const { conn, engine, presences, connections } = await connectedStudent();
+
+            conn.fireIceConnectionState(drop);
+            vi.advanceTimersByTime(29_999);
+            expect(engine.getSnapshot().state).toEqual({ status: 'reconnecting' });
+            expect(conn.isClosed()).toBe(false);
+            expect(conn.getRestartIceCalls()).toBe(1);
+
+            vi.advanceTimersByTime(1);
+            expect(engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+            expect(conn.isClosed()).toBe(true);
+            expect(presences.at(-1)).toEqual({ inCall: false, muted: true, cameraOff: true });
+            expect(vi.getTimerCount()).toBe(0);
+
+            await engine.join();
+            expect(engine.getSnapshot().state).toEqual({ status: 'connecting' });
+            expect(connections).toHaveLength(2);
+        },
+    );
+});
+
 class FakePeerConnection implements PeerConnectionLike {
     signalingState: RTCSignalingState = 'stable';
     iceConnectionState: RTCIceConnectionState = 'new';
@@ -2470,6 +2619,31 @@ describe('CallPeerEngine with linked FakePeerConnections', () => {
             expect(pc.remoteCandidates.every((candidate) => candidate.startsWith(`candidate:${peer}-`))).toBe(true);
         }
         expect(bus.sent.map((msg) => msg.event)).not.toContain('call:hangup');
+    });
+
+    it('negotiates an ICE restart over the existing call when the teacher detects a failure', async () => {
+        const { engines, pcs, histories, bus, settle } = createLinkedCall();
+        await engines.teacher.start();
+        await engines.student.join();
+        await settle();
+
+        const beforeRestart = bus.sent.length;
+        pcs.teacher.iceConnectionState = 'failed';
+        pcs.teacher.oniceconnectionstatechange?.();
+        await settle();
+
+        const restartMessages = bus.sent.slice(beforeRestart);
+        expect(sdpsSentBy(restartMessages, wireIds.ownerId, 'call:offer')).toEqual([
+            pcs.student.remoteDescription?.sdp,
+        ]);
+        expect(sdpsSentBy(restartMessages, wireIds.studentId, 'call:answer')).toEqual([
+            pcs.teacher.remoteDescription?.sdp,
+        ]);
+        expect(bus.errors).toEqual([]);
+        pcs.teacher.iceConnectionState = 'connected';
+        pcs.teacher.oniceconnectionstatechange?.();
+        expect(histories.teacher.slice(-3)).toEqual(['connected', 'reconnecting', 'connected']);
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
     });
 
     it('offer collision resolves with the student polite and teacher impolite to reach connected', async () => {
