@@ -435,6 +435,8 @@ jobs:
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
                   VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_ANON_KEY="$ANON_KEY" \
+                  VITE_STRIPE_PRICE_PERSONAL_MONTHLY=price_qa_personal_monthly \
+                  VITE_STRIPE_PRICE_PERSONAL_ANNUAL=price_qa_personal_annual \
                   VITE_STRIPE_PRICE_TEACHER_MONTHLY=price_qa_teacher_monthly \
                   VITE_STRIPE_PRICE_TEACHER_ANNUAL=price_qa_teacher_annual \
                       npx vite --host 127.0.0.1 --port 5174 --strictPort >/tmp/vite-trial.log 2>&1 &

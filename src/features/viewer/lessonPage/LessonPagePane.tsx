@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 
 import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
 import { InkSaveFailedNotice } from '@/features/viewer/InkSaveFailedNotice';
-import { pageChips, pageHeader, watchingLine } from '@/features/viewer/lessonPage/lessonPageLabels';
+import {
+    pageChips,
+    pageHeader,
+    studentPageLine,
+    teacherWriting,
+    watchingLine,
+} from '@/features/viewer/lessonPage/lessonPageLabels';
 import { LessonPageSurface } from '@/features/viewer/lessonPage/LessonPageSurface';
 import { useLessonPage } from '@/features/viewer/lessonPage/useLessonPage';
 import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
@@ -55,13 +61,13 @@ const OpenPage = ({
 }: OpenPageProps) => {
     const store = useLessonPageStore(page, authorId);
     const [adding, setAdding] = useState(false);
-    const watching = watchingLine(recipients, peers);
+    const owner = role === 'owner';
+    const watching = owner ? watchingLine(recipients, peers) : null;
     const canDraw =
         !readOnly &&
         Boolean(authorId) &&
-        (role === 'owner' ||
-            (role !== null && page.shared && page.student_can_draw && page.student_user_id === authorId));
-    const canAddPage = !readOnly && Boolean(authorId) && role === 'owner';
+        (owner || (role !== null && page.shared && page.student_can_draw && page.student_user_id === authorId));
+    const canAddPage = owner && canDraw;
     // The page still open here, or null once closed: a create that finishes later must not navigate.
     const openPageId = useRef<string | null>(page.id);
     useEffect(() => {
@@ -88,17 +94,30 @@ const OpenPage = ({
 
     return (
         <>
-            <div className="flex min-h-9 flex-wrap items-center gap-2 self-stretch">
-                <p className="m-0 flex-auto text-[13px] font-semibold text-ink">
-                    {pageHeader(page, dayPages, todayIsoDate())}
-                </p>
-                {pageChips(page, recipients).map((chip) => (
-                    <Badge key={chip.text} tone={chip.tone}>
-                        {chip.text}
-                    </Badge>
-                ))}
-                <CloseButton label="Close lesson page" onClick={onClose} />
-            </div>
+            {owner ? (
+                <div className="flex min-h-9 flex-wrap items-center gap-2 self-stretch">
+                    <p className="m-0 flex-auto text-[13px] font-semibold text-ink">
+                        {pageHeader(page, dayPages, todayIsoDate())}
+                    </p>
+                    {pageChips(page, recipients).map((chip) => (
+                        <Badge key={chip.text} tone={chip.tone}>
+                            {chip.text}
+                        </Badge>
+                    ))}
+                    <CloseButton label="Close lesson page" onClick={onClose} />
+                </div>
+            ) : (
+                <div className="flex items-center gap-2 self-stretch">
+                    <p className="m-0 flex-auto text-[13px] leading-tight text-ink-muted">
+                        {studentPageLine(page, todayIsoDate(), teacherWriting(peers, page, authorId))}
+                    </p>
+                    <CloseButton
+                        label="Close lesson page"
+                        className="size-7.5 text-ink-muted hover:bg-ink/5 max-sm:hidden"
+                        onClick={onClose}
+                    />
+                </div>
+            )}
             <InkSaveFailedNotice store={store} />
             <div
                 className={`${PAGE_BOX} bg-white ${
@@ -107,7 +126,14 @@ const OpenPage = ({
                         : 'shadow-[0_0_0_1px_rgba(28,25,23,0.12),0_20px_40px_-24px_rgba(28,25,23,0.5)]'
                 }`}
             >
-                <LessonPageSurface key={page.id} page={page} store={store} handle={handle} readOnly={!canDraw} />
+                <LessonPageSurface
+                    key={page.id}
+                    page={page}
+                    store={store}
+                    handle={handle}
+                    readOnly={!canDraw}
+                    remoteCursorLabel={owner ? undefined : 'Teacher'}
+                />
                 {canDraw ? (
                     <span className="pointer-events-none absolute -top-3 right-4 rounded-full bg-accent px-2.5 py-0.5 text-xs font-bold text-white">
                         Drawing here
@@ -119,6 +145,11 @@ const OpenPage = ({
                     </span>
                 ) : null}
             </div>
+            {!owner && !canDraw ? (
+                <p className="m-0 max-w-[520px] text-center text-[13px] leading-[1.4] text-ink-muted">
+                    Only your teacher can draw on this page. It stays in your Notes after the lesson.
+                </p>
+            ) : null}
             {canAddPage ? (
                 <Button
                     variant="ghost"
@@ -134,7 +165,7 @@ const OpenPage = ({
 };
 
 export const LessonPagePane = ({ documentId, lessonPageId, ...rest }: LessonPagePaneProps) => {
-    const state = useLessonPage(documentId, lessonPageId);
+    const state = useLessonPage(documentId, lessonPageId, rest.role);
     return (
         <section aria-label="Lesson page" className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-2.5">
             {state.status === 'loading' ? (

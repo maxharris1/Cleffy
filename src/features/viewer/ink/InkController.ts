@@ -21,7 +21,7 @@ import type { InkDelegate } from '@/features/viewer/ink/GestureController';
 import { maxTextSizeFor, onMusicFontReady, textBoundsNorm, textDrawSpec } from '@/features/viewer/ink/musicFont';
 import { settleEdit, type AnnotationStore } from '@/sync/annotationStore';
 import type { LiveInkPublisher } from '@/sync/realtimeChannel';
-import { RemoteInkBuffers } from '@/sync/remoteInkBuffers';
+import { RemoteInkBuffers, type RemoteLiveStroke } from '@/sync/remoteInkBuffers';
 import type { InkProgressMsg } from '@/sync/wire';
 import { ERASER_RADIUS_CSS, HIGHLIGHT_WIDTH_FACTOR, STROKE_WIDTHS, useViewerStore } from '@/state/store';
 import {
@@ -32,6 +32,12 @@ import {
     type Tool,
     type ViewState,
 } from '@/types/models';
+
+export interface RemoteCursor {
+    userId: string;
+    nx: number;
+    ny: number;
+}
 
 export interface TextIntent {
     pageIndex: number;
@@ -181,6 +187,7 @@ export class InkController {
             /** Viewport-local coords for a pointer event. */
             toLocal: (e: { clientX: number; clientY: number }) => { x: number; y: number };
             onTextIntent: (intent: TextIntent) => void;
+            onRemoteCursor?: (cursor: RemoteCursor | null) => void;
             onFingeringSelect: (selection: FingeringSelection) => void;
             /** A pen/highlighter stroke of THIS writer has been committed to the store. */
             onStrokeCommitted?: (annotation: Annotation) => void;
@@ -257,11 +264,28 @@ export class InkController {
         }
         this.live = null;
         this.publisher = null;
+        this.opts.onRemoteCursor?.(null);
     }
 
     /** Wire the realtime live-ink publisher (cloud documents only). */
     setLivePublisher(publisher: LiveInkPublisher | null): void {
         this.publisher = publisher;
+    }
+
+    private renderRemoteInk(page: number): void {
+        this.renderPageLive(page);
+        if (!this.opts.onRemoteCursor || page !== 0) {
+            return;
+        }
+        let latest: RemoteLiveStroke | undefined;
+        for (const stroke of this.remote.forPage(page)) {
+            if (stroke.pts.length >= 3 && (!latest || stroke.lastUpdateMs >= latest.lastUpdateMs)) {
+                latest = stroke;
+            }
+        }
+        this.opts.onRemoteCursor(
+            latest ? { userId: latest.userId, nx: latest.pts.at(-3)!, ny: latest.pts.at(-2)! } : null,
+        );
     }
 
     /** A collaborator's live ink batch arrived — buffer and repaint its page. */
@@ -271,12 +295,12 @@ export class InkController {
         }
         const page = this.remote.apply(msg);
         if (page !== null) {
-            this.renderPageLive(page);
+            this.renderRemoteInk(page);
         }
         if (!this.remoteGcTimer && this.remote.size > 0) {
             this.remoteGcTimer = setInterval(() => {
                 for (const affected of this.remote.expire()) {
-                    this.renderPageLive(affected);
+                    this.renderRemoteInk(affected);
                 }
                 if (this.remote.size === 0 && this.remoteGcTimer) {
                     clearInterval(this.remoteGcTimer);
@@ -290,14 +314,14 @@ export class InkController {
     remoteInkCommitted(strokeId: string): void {
         const page = this.remote.removeByStrokeId(strokeId);
         if (page !== null) {
-            this.renderPageLive(page);
+            this.renderRemoteInk(page);
         }
     }
 
     /** Reconnect: stale previews would linger forever — clear them all. */
     clearRemoteInk(): void {
         for (const page of this.remote.clear()) {
-            this.renderPageLive(page);
+            this.renderRemoteInk(page);
         }
     }
 

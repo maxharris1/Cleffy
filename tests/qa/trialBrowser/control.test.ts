@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inject } from '@vercel/analytics';
 import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from 'playwright';
+import { isBillingConfigured, stripePrices } from '@/features/billing/pricing';
 import {
     FUNCTION_KINDS,
     checkOutcome,
@@ -17,6 +18,8 @@ import {
     guardWebSocket,
     resolveTrialStack,
     signIn,
+    stripEntitlementQuote,
+    withholdEntitlementQuote,
     type GuardedRoute,
     type GuardedWebSocket,
     type TrialBrowser,
@@ -622,6 +625,129 @@ describe('WebSocket guard', () => {
     });
 });
 
+describe('Trial browser CI Vite config', () => {
+    const STRIPE_PRICE_ENV_KEYS = [
+        'VITE_STRIPE_PRICE_PERSONAL_MONTHLY',
+        'VITE_STRIPE_PRICE_PERSONAL_ANNUAL',
+        'VITE_STRIPE_PRICE_TEACHER_MONTHLY',
+        'VITE_STRIPE_PRICE_TEACHER_ANNUAL',
+        'VITE_STRIPE_PRICE_ACADEMY_MONTHLY',
+        'VITE_STRIPE_PRICE_ACADEMY_ANNUAL',
+        'VITE_STRIPE_PRICE_FOUNDING_ANNUAL',
+        'VITE_STRIPE_TEST_PRICE_PERSONAL_MONTHLY',
+        'VITE_STRIPE_TEST_PRICE_PERSONAL_ANNUAL',
+        'VITE_STRIPE_TEST_PRICE_TEACHER_MONTHLY',
+        'VITE_STRIPE_TEST_PRICE_TEACHER_ANNUAL',
+        'VITE_STRIPE_LIVE_PRICE_PERSONAL_MONTHLY',
+        'VITE_STRIPE_LIVE_PRICE_PERSONAL_ANNUAL',
+        'VITE_STRIPE_LIVE_PRICE_TEACHER_MONTHLY',
+        'VITE_STRIPE_LIVE_PRICE_TEACHER_ANNUAL',
+    ] as const;
+
+    function parsePriceEnvs(block: string): Record<string, string> {
+        const envs: Record<string, string> = {};
+        for (const match of block.matchAll(/\b(VITE_STRIPE_PRICE_[A-Z_]+)=([^\s\\]+)/g)) {
+            envs[match[1]!] = match[2]!;
+        }
+        return envs;
+    }
+
+    it('passes every price PricingDialog needs to stay configured in CI and the README', () => {
+        const ci = readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+        const step = /-\s+name:\s+Trial browser checks[\s\S]*?(?=\n\s+-\s+name:)/.exec(ci)?.[0] ?? '';
+        expect(step).not.toBe('');
+        const ciEnvs = parsePriceEnvs(step);
+
+        const readme = readFileSync(path.resolve(process.cwd(), 'tests/qa/trialBrowser/README.md'), 'utf8');
+        const readmeEnvs = parsePriceEnvs(readme);
+        expect(readmeEnvs).toEqual(ciEnvs);
+
+        for (const key of STRIPE_PRICE_ENV_KEYS) vi.stubEnv(key, '');
+        for (const [key, value] of Object.entries(ciEnvs)) vi.stubEnv(key, value);
+        try {
+            expect(isBillingConfigured()).toBe(true);
+            expect(stripePrices()).toMatchObject({
+                personalMonthly: 'price_qa_personal_monthly',
+                personalAnnual: 'price_qa_personal_annual',
+                teacherMonthly: 'price_qa_teacher_monthly',
+                teacherAnnual: 'price_qa_teacher_annual',
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
+describe('withholdEntitlementQuote', () => {
+    const QUOTE = { known: true, amount_minor: 1900, currency: 'usd', interval: 'month', tax_inclusive: false };
+
+    it('strips quote from both get_entitlements and library_bootstrap without mutating inputs', () => {
+        const entitlements = { tier: 'teacher', status: 'trialing', trial_recorded: true, quote: QUOTE };
+        const strippedDirect = stripEntitlementQuote(
+            `${API}/rest/v1/rpc/get_entitlements?select=*`,
+            entitlements,
+        ) as Record<string, unknown>;
+        expect(strippedDirect).toEqual({ tier: 'teacher', status: 'trialing', trial_recorded: true });
+        expect(entitlements.quote).toEqual(QUOTE);
+
+        const bootstrap = { documents: [{ id: 'doc-1' }], has_more: false, entitlements };
+        const strippedBoot = stripEntitlementQuote(`${API}/rest/v1/rpc/library_bootstrap`, bootstrap) as {
+            documents: unknown[];
+            has_more: boolean;
+            entitlements: Record<string, unknown>;
+        };
+        expect(strippedBoot).toEqual({
+            documents: [{ id: 'doc-1' }],
+            has_more: false,
+            entitlements: { tier: 'teacher', status: 'trialing', trial_recorded: true },
+        });
+        expect(bootstrap.entitlements.quote).toEqual(QUOTE);
+
+        const other = { quote: QUOTE };
+        expect(stripEntitlementQuote(`${API}/rest/v1/rpc/my_storage_usage`, other)).toBe(other);
+    });
+
+    it('routes both entitlement RPCs and counts each stripped response', async () => {
+        const handlers = new Map<string, (route: unknown) => Promise<void>>();
+        const fakePage = {
+            route: async (pattern: string, handler: (route: unknown) => Promise<void>) => {
+                handlers.set(pattern, handler);
+            },
+        };
+        const counts = await withholdEntitlementQuote(fakePage as unknown as Page);
+        expect([...handlers.keys()]).toEqual(['**/rest/v1/rpc/get_entitlements', '**/rest/v1/rpc/library_bootstrap']);
+
+        const fulfilled: unknown[] = [];
+        const runRoute = async (pattern: string, url: string, json: unknown) => {
+            const response = { json: async () => json };
+            await handlers.get(pattern)!({
+                request: () => ({ url: () => url }),
+                fetch: async () => response,
+                fulfill: async (opts: { response: unknown; json: unknown }) => {
+                    expect(opts.response).toBe(response);
+                    fulfilled.push(opts.json);
+                },
+            });
+        };
+
+        await runRoute('**/rest/v1/rpc/get_entitlements', `${API}/rest/v1/rpc/get_entitlements`, {
+            tier: 'teacher',
+            trial_recorded: true,
+            quote: QUOTE,
+        });
+        await runRoute('**/rest/v1/rpc/library_bootstrap', `${API}/rest/v1/rpc/library_bootstrap`, {
+            documents: [],
+            entitlements: { tier: 'teacher', trial_recorded: true, quote: QUOTE },
+        });
+
+        expect(counts).toEqual({ get_entitlements: 1, library_bootstrap: 1 });
+        expect(fulfilled).toEqual([
+            { tier: 'teacher', trial_recorded: true },
+            { documents: [], entitlements: { tier: 'teacher', trial_recorded: true } },
+        ]);
+    });
+});
+
 const wired = fakeBrowser();
 const wiredEvidence = mkdtempSync(path.join(tmpdir(), 'trial-evidence-'));
 const ranCases: string[] = [];
@@ -718,6 +844,8 @@ describeTrialBrowser('Trial control', (trial) => {
             outcome('Personal after reload');
 
             expect(await page.evaluate(STRIPE_PRICES)).toMatchObject({
+                personalMonthly: 'price_qa_personal_monthly',
+                personalAnnual: 'price_qa_personal_annual',
                 teacherMonthly: 'price_qa_teacher_monthly',
                 teacherAnnual: 'price_qa_teacher_annual',
             });

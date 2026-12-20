@@ -17,6 +17,8 @@ supabase db reset --local    # applies migrations and supabase/seed.sql (the qa-
 eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
 
 VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_ANON_KEY="$ANON_KEY" \
+VITE_STRIPE_PRICE_PERSONAL_MONTHLY=price_qa_personal_monthly \
+VITE_STRIPE_PRICE_PERSONAL_ANNUAL=price_qa_personal_annual \
 VITE_STRIPE_PRICE_TEACHER_MONTHLY=price_qa_teacher_monthly \
 VITE_STRIPE_PRICE_TEACHER_ANNUAL=price_qa_teacher_annual \
     npx vite --host 127.0.0.1 --port 5174 --strictPort &
@@ -36,7 +38,7 @@ CLEFFY_E2E_EVIDENCE_DIR="$PWD/.trial-evidence" \
 | `CLEFFY_E2E_EVIDENCE_DIR`   | Optional. Where per-case evidence is written.                                                                                   |
 | `CLEFFY_UI_CHROMIUM`        | Optional. The Chrome binary to launch. Without it, Playwright's Chromium is used.                                               |
 
-The two `VITE_STRIPE_PRICE_TEACHER_*` variables exist only on that Vite command line. They bind the synthetic seeded prices to the Teacher monthly and annual intervals for this suite. `.env*` files and production prices are not changed. Vite must be the dev server, not a build: the control case imports `/src/features/billing/pricing.ts` from it. Only `API_URL` and `ANON_KEY` come from `supabase status`. No service-role key reaches Vite, the browser or the test process.
+The four `VITE_STRIPE_PRICE_*` variables exist only on that Vite command line. They bind the synthetic seeded prices for Personal and Teacher so `isBillingConfigured()` is true and `PricingDialog` renders its plan cards for this suite. `.env*` files and production prices are not changed. Vite must be the dev server, not a build: the control case imports `/src/features/billing/pricing.ts` from it. Only `API_URL` and `ANON_KEY` come from `supabase status`. No service-role key reaches Vite, the browser or the test process.
 
 ## Adding cases
 

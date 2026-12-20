@@ -266,6 +266,7 @@ export const presenceSchema = z.object({
     name: z.string().min(1).max(80),
     color: z.string(),
     page: z.number().int().nonnegative(),
+    lessonPageId: z.string().uuid().optional(),
     isAnonymous: z.boolean(),
     /** 'link': a signed-out visitor on a view link (the owner's "N viewing now"). */
     via: z.literal('link').optional(),

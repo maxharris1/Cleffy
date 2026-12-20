@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InkController } from '@/features/viewer/ink/InkController';
 import { LessonPageSurface } from '@/features/viewer/lessonPage/LessonPageSurface';
+import { drawStroke, mockPageViewport, pen, teacherStroke } from '@/features/viewer/lessonPage/lessonPageTestUtils';
 import * as paperModule from '@/features/viewer/lessonPage/paperPdf';
 import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
 import {
@@ -32,29 +33,7 @@ vi.mock('@/features/viewer/lessonPage/paperPdf', async (importOriginal) => {
     return { ...actual, paperPdf: vi.fn(actual.paperPdf) };
 });
 
-const VIEWPORT = { width: 800, height: 600 };
-
-beforeEach(() => {
-    vi.stubGlobal(
-        'ResizeObserver',
-        class {
-            constructor(private readonly callback: () => void) {}
-            observe() {
-                this.callback();
-            }
-            unobserve() {}
-            disconnect() {}
-        },
-    );
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => VIEWPORT.width);
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => VIEWPORT.height);
-    // Only the surface has a size: the toolbar then covers none of it.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-        return this.hasAttribute('data-lesson-page-surface')
-            ? DOMRect.fromRect({ x: 0, y: 0, ...VIEWPORT })
-            : DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
-    });
-});
+beforeEach(mockPageViewport);
 
 afterEach(() => {
     cleanup();
@@ -106,26 +85,13 @@ const setup = (
     return { db, docId, page, ...view };
 };
 
-const pen = (type: string, x: number, y: number) =>
-    act(() => {
-        document
-            .querySelector('[data-lesson-page-surface]')!
-            .dispatchEvent(
-                new PointerEvent(type, { pointerId: 3, pointerType: 'pen', clientX: x, clientY: y, bubbles: true }),
-            );
-    });
-
 describe('LessonPageSurface', { timeout: 20_000 }, () => {
     it("saves a stroke drawn on the page with the page's id and never on the score", async () => {
         const { db, docId, page, findByTestId } = setup();
         await findByTestId('paper', undefined, { timeout: 15_000 });
         act(() => useViewerStore.getState().setTool('pen'));
 
-        pen('pointerdown', 350, 200);
-        for (const x of [370, 390, 410, 430]) {
-            pen('pointermove', x, 220);
-        }
-        pen('pointerup', 430, 220);
+        drawStroke();
 
         await waitFor(async () => expect(await db.annotations.count()).toBe(1));
         const [row] = await db.annotations.toArray();
@@ -135,6 +101,48 @@ describe('LessonPageSurface', { timeout: 20_000 }, () => {
         expect(score.liveAnnotations()).toEqual([]);
         expect(score.get(row!.id)).toBeUndefined();
         db.close();
+    });
+
+    it('tracks the Teacher cursor on this page until commit, cancellation, reconnect or expiry', async () => {
+        const db = new ScribblerDb(`cursor-test-${crypto.randomUUID()}`);
+        const page = lessonPage(crypto.randomUUID());
+        const store = new AnnotationStore(db, page.document_id, page.id);
+        const handle: ViewerSyncHandle = { setPage: vi.fn(), stop: vi.fn(), attachPage: vi.fn(() => () => undefined) };
+        render(<LessonPageSurface page={page} store={store} handle={handle} readOnly remoteCursorLabel="Teacher" />);
+        await screen.findByTestId('paper', undefined, { timeout: 15_000 });
+        await store.load();
+        const [, ink] = vi.mocked(handle.attachPage).mock.calls[0]!;
+        const stroke = teacherStroke(page.id);
+        vi.useFakeTimers();
+        try {
+            act(() => ink.applyRemoteInk({ ...stroke, lessonPageId: crypto.randomUUID() }));
+            expect(screen.queryByText('Teacher')).toBeNull();
+            act(() => ink.applyRemoteInk(stroke));
+            const cursor = screen.getByText('Teacher');
+            expect(cursor).toHaveStyle({ left: '400px', top: '180px' });
+            act(() => ink.applyRemoteInk({ ...stroke, strokeId: 's2', pts: [0.7, 0.4, 0.5] }));
+            expect(cursor.style.left).not.toBe('400px');
+            act(() => ink.applyRemoteInk({ ...stroke, strokeId: 's2', pts: [], cancel: true }));
+            expect(screen.getByText('Teacher').style.left).toBe('400px');
+            act(() => ink.applyRemoteInk({ ...stroke, pts: [0.5, 0.6, 0.5] }));
+            expect(screen.getByText('Teacher')).toHaveStyle({ left: '400px', top: '360px' });
+            act(() => ink.remoteInkCommitted(stroke.strokeId));
+            expect(screen.queryByText('Teacher')).toBeNull();
+
+            act(() => ink.applyRemoteInk(stroke));
+            expect(screen.getByText('Teacher')).toBeInTheDocument();
+            act(() => ink.clearRemoteInk());
+            expect(screen.queryByText('Teacher')).toBeNull();
+            act(() => ink.applyRemoteInk(stroke));
+            expect(screen.getByText('Teacher')).toBeInTheDocument();
+            act(() => {
+                vi.advanceTimersByTime(15_000);
+            });
+            expect(screen.queryByText('Teacher')).toBeNull();
+        } finally {
+            vi.useRealTimers();
+            db.close();
+        }
     });
 
     it('attaches the page to a given sync handle and detaches on unmount', async () => {
@@ -222,11 +230,7 @@ describe('LessonPageSurface', { timeout: 20_000 }, () => {
         expect(screen.queryByRole('button', { name: 'Pen' })).not.toBeInTheDocument();
         act(() => useViewerStore.getState().setTool('pen'));
 
-        pen('pointerdown', 350, 200);
-        for (const x of [370, 390, 410, 430]) {
-            pen('pointermove', x, 220);
-        }
-        pen('pointerup', 430, 220);
+        drawStroke();
 
         act(() => useViewerStore.getState().setTool('text'));
         pen('pointerdown', 350, 200);

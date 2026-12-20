@@ -2,11 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { createLessonPage, listLessonPages } from '@/features/notes/lessonPagesService';
 import { listNoteRecipients, type NoteRecipient } from '@/features/notes/notesService';
-import type { LessonPageRow } from '@/types/database';
+import type { LessonPageRow, MemberRole } from '@/types/database';
 
-type Loaded =
-    | { documentId: string; status: 'error'; message: string }
-    | { documentId: string; status: 'ready'; rows: LessonPageRow[]; refetchedFor: string | null };
+type Loaded = { documentId: string; role: MemberRole | null } & (
+    | { status: 'error'; message: string }
+    | { status: 'ready'; rows: LessonPageRow[]; recipients: NoteRecipient[]; refetchedFor: string | null }
+);
 
 export type LessonPageState =
     | { status: 'loading' }
@@ -19,30 +20,31 @@ export type LessonPageState =
           addPage: () => Promise<LessonPageRow>;
       };
 
-type LoadResult =
-    { status: 'ready'; loaded: Loaded; recipients: NoteRecipient[] } | { status: 'error'; loaded: Loaded };
-
-const loadPages = async (documentId: string, refetchedFor: string | null): Promise<LoadResult> => {
+const loadPages = async (documentId: string, role: MemberRole | null, refetchedFor: string | null): Promise<Loaded> => {
     try {
-        const [rows, recipients] = await Promise.all([listLessonPages(documentId), listNoteRecipients(documentId)]);
-        return { status: 'ready', loaded: { documentId, status: 'ready', rows, refetchedFor }, recipients };
+        const [rows, recipients] = await Promise.all([
+            listLessonPages(documentId),
+            role === 'owner' ? listNoteRecipients(documentId) : [],
+        ]);
+        return { documentId, role, status: 'ready', rows, recipients, refetchedFor };
     } catch (err) {
         return {
+            documentId,
+            role,
             status: 'error',
-            loaded: {
-                documentId,
-                status: 'error',
-                message: err instanceof Error ? err.message : 'Could not load this lesson page.',
-            },
+            message: err instanceof Error ? err.message : 'Could not load this lesson page.',
         };
     }
 };
 
 /** The open page, the pages of its day and who the copy is shared with. Loading never creates a page. */
-export const useLessonPage = (documentId: string, lessonPageId: string): LessonPageState => {
+export const useLessonPage = (
+    documentId: string,
+    lessonPageId: string,
+    role: MemberRole | null = 'owner',
+): LessonPageState => {
     const [result, setLoaded] = useState<Loaded | null>(null);
-    const loaded = result?.documentId === documentId ? result : null;
-    const [recipients, setRecipients] = useState<NoteRecipient[]>([]);
+    const loaded = result?.documentId === documentId && result.role === role ? result : null;
     // A page created elsewhere (Notes → New page) after this load: ask once more before calling it gone.
     const refetchFor =
         loaded?.status === 'ready' &&
@@ -51,38 +53,21 @@ export const useLessonPage = (documentId: string, lessonPageId: string): LessonP
             ? lessonPageId
             : null;
 
+    const needsLoad = !loaded || refetchFor !== null;
     useEffect(() => {
-        let mounted = true;
-        void loadPages(documentId, null).then((next) => {
-            if (mounted) {
-                if (next.status === 'ready') {
-                    setRecipients(next.recipients);
-                }
-                setLoaded(next.loaded);
-            }
-        });
-        return () => {
-            mounted = false;
-        };
-    }, [documentId]);
-
-    useEffect(() => {
-        if (!refetchFor) {
+        if (!needsLoad) {
             return;
         }
         let mounted = true;
-        void loadPages(documentId, refetchFor).then((next) => {
+        void loadPages(documentId, role, refetchFor).then((next) => {
             if (mounted) {
-                if (next.status === 'ready') {
-                    setRecipients(next.recipients);
-                }
-                setLoaded(next.loaded);
+                setLoaded(next);
             }
         });
         return () => {
             mounted = false;
         };
-    }, [documentId, refetchFor]);
+    }, [documentId, role, needsLoad, refetchFor]);
 
     const page = loaded?.status === 'ready' ? loaded.rows.find((row) => row.id === lessonPageId) : undefined;
 
@@ -100,7 +85,7 @@ export const useLessonPage = (documentId: string, lessonPageId: string): LessonP
             notedOn: page.noted_on,
         });
         setLoaded((current) =>
-            current?.status === 'ready' && current.documentId === added.document_id
+            current?.status === 'ready' && current.documentId === added.document_id && current.role === 'owner'
                 ? { ...current, rows: [...current.rows, added] }
                 : current,
         );
@@ -120,7 +105,7 @@ export const useLessonPage = (documentId: string, lessonPageId: string): LessonP
         status: 'ready',
         page,
         dayPages: loaded.rows.filter((row) => row.noted_on === page.noted_on),
-        recipients,
+        recipients: loaded.recipients,
         addPage,
     };
 };

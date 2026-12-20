@@ -37,12 +37,12 @@ const page = (noted_on: string, id: string, position = 1): LessonPageRow => ({
 
 const onClose = vi.fn();
 const onOpenPage = vi.fn();
-const renderPanel = (docked = true) => {
+const renderPanel = (docked = true, role: 'owner' | 'member' = 'owner') => {
     render(
         <NotesPanel
             documentId="score"
             scoreTitle="Minuet in G"
-            role="owner"
+            role={role}
             docked={docked}
             onClose={onClose}
             onOpenPage={onOpenPage}
@@ -196,5 +196,32 @@ describe('Notebook', () => {
         await openNotebook(renderPanel());
         expect(screen.getByText('No notes yet')).toBeInTheDocument();
         expect(screen.queryByText('Older ›')).toBeNull();
+    });
+
+    it('opens read-only for a student with only the shared lessons', async () => {
+        vi.mocked(pages.listLessonPages).mockResolvedValue([
+            page(lastWeek, 'second', 2),
+            { ...page('2026-11-26', 'oldest'), shared: false },
+            page(today, 'newest'),
+            page(lastWeek, 'first'),
+        ]);
+        const user = renderPanel(false, 'member');
+        await openNotebook(user);
+        expect(notes.listNoteRecipients).not.toHaveBeenCalled();
+        expect(screen.getByText('Your copy · 2 lessons')).toBeInTheDocument();
+        const days = within(screen.getByRole('navigation', { name: 'Lessons' })).getAllByRole('button');
+        expect(days).toHaveLength(2);
+        expect(days[0]).toHaveAccessibleName('Today · Tue, Dec 15 1 page · 1 typed note');
+        expect(days[1]).toHaveAccessibleName('Thu, Dec 10 2 pages · 1 typed note');
+        expect(screen.getByText('Hands together')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Type a note' })).toBeNull();
+        expect(screen.queryByText(/Only you|Visible to|Open to write|Recital plans/)).toBeNull();
+        await user.click(button('Older ›'));
+        expect(screen.getByText('Count in three')).toBeInTheDocument();
+        await user.click(button('Next page'));
+        expect(screen.getByText('Lesson page 2 of 2 · Blank')).toBeInTheDocument();
+        await user.click(button('Open page'));
+        expect(onOpenPage).toHaveBeenCalledWith('second');
+        expect(button('Older ›')).toBeDisabled();
     });
 });

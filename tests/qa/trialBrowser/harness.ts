@@ -354,6 +354,59 @@ export async function signIn(page: Page, stack: TrialStack, email: string) {
 
 const PLAN_BADGE = new RegExp(`^(${Object.values(PLAN_LABELS).join('|')})( · trial)?$`);
 
+export type EntitlementQuoteStripCounts = {
+    get_entitlements: number;
+    library_bootstrap: number;
+};
+
+type EntitlementRpcName = keyof EntitlementQuoteStripCounts;
+
+const ENTITLEMENT_RPC_ROUTES: ReadonlyArray<readonly [EntitlementRpcName, string]> = [
+    ['get_entitlements', '**/rest/v1/rpc/get_entitlements'],
+    ['library_bootstrap', '**/rest/v1/rpc/library_bootstrap'],
+];
+
+function entitlementRpcName(rawUrl: string): EntitlementRpcName | null {
+    try {
+        const pathname = rawUrl.includes('://') ? new URL(rawUrl).pathname : (rawUrl.split('?')[0] ?? rawUrl);
+        const name = /\/rest\/v1\/rpc\/([^/]+)$/.exec(pathname)?.[1];
+        return name === 'get_entitlements' || name === 'library_bootstrap' ? name : null;
+    } catch {
+        return null;
+    }
+}
+
+export function stripEntitlementQuote(url: string, payload: unknown): unknown {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+    const rpc = entitlementRpcName(url);
+    if (!rpc) return payload;
+    const record = payload as Record<string, unknown>;
+    if (rpc === 'get_entitlements') {
+        const next = { ...record };
+        delete next.quote;
+        return next;
+    }
+    const entitlements = record.entitlements;
+    if (!entitlements || typeof entitlements !== 'object' || Array.isArray(entitlements)) return payload;
+    const nextEntitlements = { ...(entitlements as Record<string, unknown>) };
+    delete nextEntitlements.quote;
+    return { ...record, entitlements: nextEntitlements };
+}
+
+export async function withholdEntitlementQuote(page: Pick<Page, 'route'>): Promise<EntitlementQuoteStripCounts> {
+    const counts: EntitlementQuoteStripCounts = { get_entitlements: 0, library_bootstrap: 0 };
+    for (const [rpc, pattern] of ENTITLEMENT_RPC_ROUTES) {
+        await page.route(pattern, async (route) => {
+            const response = await route.fetch();
+            const real = (await response.json()) as unknown;
+            const stripped = stripEntitlementQuote(route.request().url(), real);
+            await route.fulfill({ response, json: stripped });
+            counts[rpc] += 1;
+        });
+    }
+    return counts;
+}
+
 export async function expectAccountPlan(page: Page, email: string, plan: string) {
     await page.getByRole('button', { name: `Account menu (${email})` }).click();
     const menu = page.getByRole('menu');

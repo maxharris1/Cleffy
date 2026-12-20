@@ -37,6 +37,8 @@ export interface NotesPanelProps {
     docked?: boolean;
     /** The score refuses writes (archived, read-only seat): no new pages. */
     readOnly?: boolean;
+    /** The signed-in member. When null, a student page's own addressee is used instead. */
+    userId?: string | null;
     onOpenPage: (pageId: string) => void;
     onClose: () => void;
 }
@@ -65,8 +67,8 @@ const SOLO_LINE = 'Only you can see these. They stay with this score.';
  * under the day it was started however often it is written on later; only its
  * last-written date moves.
  *
- * A student (or any non-owner member) sees the shared notes only and nothing
- * to press — the journal is the teacher's, and sharing a line from it is
+ * A student (or any non-owner member) sees only what is shared with them,
+ * read-only: the journal is the teacher's, and sharing a line from it is
  * always a deliberate act.
  */
 export const NotesPanel = ({
@@ -75,6 +77,7 @@ export const NotesPanel = ({
     role,
     docked = false,
     readOnly = false,
+    userId = null,
     onOpenPage,
     onClose,
 }: NotesPanelProps) => {
@@ -125,8 +128,7 @@ export const NotesPanel = ({
                     listNotes(documentId),
                     // Only the owner composes, and only the owner may read the roster.
                     isOwner ? listNoteRecipients(documentId) : Promise.resolve<NoteRecipient[]>([]),
-                    // Student views of pages are #744.
-                    isOwner ? listLessonPages(documentId) : Promise.resolve<LessonPageRow[]>([]),
+                    listLessonPages(documentId),
                 ]);
                 if (mounted) {
                     setNotes(rows);
@@ -138,20 +140,19 @@ export const NotesPanel = ({
             } catch (err) {
                 if (mounted) {
                     setNotes([]);
+                    setPages([]);
                     setError(err instanceof Error ? err.message : 'Could not load practice notes.');
                 }
             }
         })();
-        if (isOwner) {
-            listPageInk(documentId).then(
-                (strokes) => {
-                    if (mounted) {
-                        setInk(strokes);
-                    }
-                },
-                () => {},
-            );
-        }
+        listPageInk(documentId).then(
+            (strokes) => {
+                if (mounted) {
+                    setInk(strokes);
+                }
+            },
+            () => {},
+        );
         return () => {
             mounted = false;
         };
@@ -160,17 +161,23 @@ export const NotesPanel = ({
     const solo = isOwner && recipients.length === 0;
 
     /**
-     * The read-only mode shows shared notes, whoever is asking. RLS already hands
-     * a student nothing else, but stating it here means the mode's contract does
-     * not depend on which policy happened to match.
+     * The read-only mode shows what is shared with the reader, whoever is asking.
+     * RLS already hands a student nothing else, but stating it here means the
+     * mode's contract does not depend on which policy happened to match.
      */
-    const visible = useMemo(() => (notes ?? []).filter((note) => isOwner || note.shared), [notes, isOwner]);
-    const books = useMemo(() => groupPages(pages), [pages]);
+    const visible = useMemo(
+        () => (notes ?? []).filter((note) => isOwner || sharedWith(note, userId)),
+        [notes, isOwner, userId],
+    );
+    const books = useMemo(
+        () => groupPages(isOwner ? pages : pages.filter((page) => sharedWith(page, userId))),
+        [pages, isOwner, userId],
+    );
     const days = useMemo(() => groupByDay(visible, books), [visible, books]);
     const notebookOpen = notebookDay !== null;
     const notebookDays = useMemo(
-        () => (notebookOpen ? days.map((day) => toNotebookDay(day, today, solo)) : []),
-        [notebookOpen, days, today, solo],
+        () => (notebookOpen ? days.map((day) => toNotebookDay(day, today, solo || !isOwner)) : []),
+        [notebookOpen, days, today, solo, isOwner],
     );
     const running = solo ? runningPage(pages) : null;
     const runningBook = running ? books.find((book) => book.pages.includes(running)) : undefined;
@@ -249,6 +256,13 @@ export const NotesPanel = ({
 
     const pageLine = (book: PageBook): string => {
         const paper = book.pages[0]!.paper === 'staff' ? 'Staff paper' : 'Blank';
+        if (!isOwner) {
+            const youDrew = book.pages.some((page) => {
+                const reader = userId ?? page.student_user_id;
+                return reader !== null && ink.get(page.id)?.authors.has(reader);
+            });
+            return `${paper} · ${youDrew ? 'you drew on it too' : 'tap to open'}`;
+        }
         const strokes = book.pages.map((page) => ink.get(page.id)).filter((entry) => entry !== undefined);
         if (solo) {
             const written = new Set(strokes.flatMap((entry) => [...entry.days]));
@@ -290,13 +304,15 @@ export const NotesPanel = ({
                     <PageThumb staff={first.paper === 'staff'} />
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
                         <span className="truncate text-[15px] font-semibold text-ink">
-                            {`${title} · ${plural(book.pages.length, 'page')}`}
+                            {isOwner || book.pages.length > 1
+                                ? `${title} · ${plural(book.pages.length, 'page')}`
+                                : title}
                         </span>
                         <span className="text-[13px] text-ink-muted">{pageLine(book)}</span>
                         {badge ? <span className="flex">{badge}</span> : null}
                     </span>
                 </button>
-                {book.pages.length > 1 ? (
+                {isOwner && book.pages.length > 1 ? (
                     <div className="mt-1.5 flex flex-col gap-1 pl-3">
                         {book.pages.map((page, index) => (
                             <button
@@ -519,33 +535,45 @@ export const NotesPanel = ({
             </Button>
         ) : null;
 
-    if (isOwner && notebookOpen) {
+    if (notebookOpen) {
         return (
             <NotebookView
                 scoreTitle={scoreTitle}
-                copy={solo ? null : soleRecipient ? `${soleRecipient.displayName}'s copy` : 'Group copy'}
+                copy={
+                    !isOwner
+                        ? 'Your copy'
+                        : solo
+                          ? null
+                          : soleRecipient
+                            ? `${soleRecipient.displayName}'s copy`
+                            : 'Group copy'
+                }
                 days={notebookDays}
                 today={today}
                 selectedDate={notebookDay}
                 onSelectDate={selectDay}
                 noteBadge={noteBadge}
                 composer={
-                    composing ? (
+                    isOwner && composing ? (
                         <>
                             {error ? <ErrorText>{error}</ErrorText> : null}
                             {composer}
                         </>
                     ) : null
                 }
-                onType={() => {
-                    if (!draft) {
-                        setNotedOn(notebookDay);
-                    }
-                    setComposing(!composing);
-                }}
+                onType={
+                    isOwner
+                        ? () => {
+                              if (!draft) {
+                                  setNotedOn(notebookDay);
+                              }
+                              setComposing(!composing);
+                          }
+                        : undefined
+                }
                 onOpenPage={onOpenPage}
                 onClose={onClose}
-                readOnly={readOnly}
+                readOnly={readOnly || !isOwner}
             />
         );
     }
@@ -618,7 +646,7 @@ export const NotesPanel = ({
             ) : (
                 <>
                     {isOwner ? todayCard : null}
-                    {!isOwner && visible.length === 0 ? (
+                    {!isOwner && days.length === 0 ? (
                         <EmptyState
                             title="No notes from your teacher yet."
                             body="Anything they write for you about this piece will show up here."
@@ -633,6 +661,23 @@ export const NotesPanel = ({
                             {renderItems(day.items)}
                         </section>
                     ))}
+                    {isOwner ? null : (
+                        <>
+                            {days.length > 0 ? (
+                                <Button
+                                    variant="secondary"
+                                    className="mt-5 w-full bg-white"
+                                    disabled={busy}
+                                    onClick={() => selectDay(days[0]!.day)}
+                                >
+                                    Open notebook
+                                </Button>
+                            ) : null}
+                            <p className="mt-3.5 text-center text-xs text-ink-muted">
+                                Pages and notes your teacher keeps private never show here.
+                            </p>
+                        </>
+                    )}
                 </>
             )}
 
@@ -725,6 +770,9 @@ const PageThumb = ({ staff, small = false }: { staff: boolean; small?: boolean }
             : null}
     </span>
 );
+
+const sharedWith = (item: { shared: boolean; student_user_id: string | null }, userId: string | null): boolean =>
+    item.shared && item.student_user_id !== null && (!userId || item.student_user_id === userId);
 
 const latest = (a: string | null, b: string | null): string | null => (a && b ? (a > b ? a : b) : (a ?? b));
 

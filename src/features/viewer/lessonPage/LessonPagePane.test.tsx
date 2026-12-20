@@ -6,16 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLessonPage, listLessonPages } from '@/features/notes/lessonPagesService';
 import { listNoteRecipients } from '@/features/notes/notesService';
 import { LessonPagePane } from '@/features/viewer/lessonPage/LessonPagePane';
+import { drawStroke, mockPageViewport, teacherStroke } from '@/features/viewer/lessonPage/lessonPageTestUtils';
 import {
     ViewerBackendProvider,
     type ViewerBackend,
     type ViewerSyncHandle,
 } from '@/features/viewer/ViewerBackendContext';
 import type { TypedSupabaseClient } from '@/lib/supabase';
-import type { AnnotationStore } from '@/sync/annotationStore';
+import { useViewerStore } from '@/state/store';
+import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
 import { resetInkRecoveryForTests } from '@/sync/inkRecovery';
-import type { PresencePeer } from '@/sync/wire';
+import { presenceSchema, type PresencePeer } from '@/sync/wire';
 import type { LessonPageRow } from '@/types/database';
 
 vi.mock('@/features/notes/lessonPagesService', () => ({
@@ -61,14 +63,7 @@ let db: ScribblerDb;
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 11, 15, 10));
-    vi.stubGlobal(
-        'ResizeObserver',
-        class {
-            observe() {}
-            unobserve() {}
-            disconnect() {}
-        },
-    );
+    mockPageViewport();
     db = new ScribblerDb(`pane-test-${crypto.randomUUID()}`);
 });
 
@@ -77,6 +72,7 @@ afterEach(() => {
     db.close();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.resetAllMocks();
     resetInkRecoveryForTests();
 });
@@ -291,52 +287,86 @@ describe('LessonPagePane', () => {
         expect(onOpenPage).not.toHaveBeenCalled();
     });
 
-    it('hides drawing controls when read-only or when student_can_draw is false, and allows a permitted student to draw', async () => {
-        const locked = lessonPage({ student_user_id: 'ana', student_can_draw: false, shared: true });
-        vi.mocked(listLessonPages).mockResolvedValue([locked]);
-        vi.mocked(listNoteRecipients).mockResolvedValue([]);
+    const setupStudent = async (page: LessonPageRow, initialPeers: PresencePeer[]) => {
+        const handle: ViewerSyncHandle = { setPage: vi.fn(), stop: vi.fn(), attachPage: vi.fn(() => () => undefined) };
+        vi.mocked(listLessonPages).mockResolvedValue([page]);
+        vi.mocked(listNoteRecipients).mockResolvedValue([{ studentUserId: 'ana', displayName: 'Ana' }]);
         const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
-        const view = render(
+        const pane = (peers: PresencePeer[]) => (
             <ViewerBackendProvider value={backend}>
                 <LessonPagePane
                     documentId={DOC}
-                    lessonPageId={locked.id}
+                    lessonPageId={page.id}
                     onOpenPage={vi.fn()}
                     onClose={vi.fn()}
-                    handle={null}
-                    peers={[]}
+                    handle={handle}
+                    peers={peers}
                     authorId="ana"
                     role="viewer"
                 />
-            </ViewerBackendProvider>,
+            </ViewerBackendProvider>
         );
+        const { rerender } = render(pane(initialPeers));
+        await screen.findByTestId('paper', undefined, { timeout: 15_000 });
+        const [store, ink] = vi.mocked(handle.attachPage).mock.calls[0]!;
+        await store.load();
+        return { ink, setPeers: (peers: PresencePeer[]) => rerender(pane(peers)) };
+    };
 
-        await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1');
-        expect(screen.queryByText('Drawing here')).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Pen' })).not.toBeInTheDocument();
-        view.unmount();
+    const footer = 'Only your teacher can draw on this page. It stays in your Notes after the lesson.';
+    const expectNoOwnerControls = () => {
+        expect(
+            screen.queryByText(/Only you draw|Ana can draw|Visible to Ana|Private|is watching|page 1 of/),
+        ).toBeNull();
+        expect(screen.queryByRole('button', { name: '+ Add page' })).toBeNull();
+        expect(screen.queryByLabelText('Page settings')).toBeNull();
+        expect(screen.queryByText('Page settings')).toBeNull();
+    };
 
-        const writable = lessonPage({ student_user_id: 'ana', student_can_draw: true, shared: true });
-        vi.mocked(listLessonPages).mockResolvedValue([writable]);
-        render(
-            <ViewerBackendProvider value={backend}>
-                <LessonPagePane
-                    documentId={DOC}
-                    lessonPageId={writable.id}
-                    onOpenPage={vi.fn()}
-                    onClose={vi.fn()}
-                    handle={null}
-                    peers={[]}
-                    authorId="ana"
-                    role="viewer"
-                />
-            </ViewerBackendProvider>,
-        );
+    it('keeps the read-only footer when the teacher closes the page and drops the writing status', async () => {
+        const page = lessonPage({ student_can_draw: false });
+        const teacher = { ...anaPeer, userId: 'teacher-1', name: 'Teacher' };
+        const writing = presenceSchema.parse({ ...teacher, lessonPageId: page.id });
+        const { ink, setPeers } = await setupStudent(page, [anaPeer, writing]);
 
-        await screen.findByText('Lesson page · Today, Tue Dec 15 · page 1 of 1');
+        expect(screen.getByText(footer)).toBeInTheDocument();
+        expect(screen.getByText('Today · Tue, Dec 15 · your teacher is writing')).toBeInTheDocument();
+        expect(screen.queryByText('Drawing here')).toBeNull();
+        for (const name of ['Pen', 'Highlighter', 'Eraser', 'Text note']) {
+            expect(screen.queryByRole('button', { name })).toBeNull();
+        }
+        expectNoOwnerControls();
+
+        const stroke = teacherStroke(page.id);
+        act(() => ink.applyRemoteInk(stroke));
+        expect(screen.getByText('Teacher')).toBeInTheDocument();
+        act(() => ink.remoteInkCommitted(stroke.strokeId));
+        expect(screen.queryByText('Teacher')).toBeNull();
+
+        setPeers([teacher]);
+        expect(screen.getByText('Today · Tue, Dec 15')).toBeInTheDocument();
+        expect(screen.queryByText(/your teacher is writing/)).toBeNull();
+        expect(screen.getByText(footer)).toBeInTheDocument();
+    });
+
+    it('lets a permitted student draw only on the lesson page and hides the read-only footer', async () => {
+        const page = lessonPage({ student_can_draw: true });
+        await setupStudent(page, [anaPeer]);
         expect(screen.getByText('Drawing here')).toBeInTheDocument();
-        expect(await screen.findByRole('button', { name: 'Pen' })).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: '+ Add page' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Pen' })).toBeInTheDocument();
+        expect(screen.queryByText(footer)).toBeNull();
+        expectNoOwnerControls();
+
+        act(() => useViewerStore.getState().setTool('pen'));
+        drawStroke();
+        await waitFor(async () => expect(await db.annotations.count()).toBe(1));
+        expect(await db.annotations.toArray()).toMatchObject([
+            { docId: DOC, lessonPageId: page.id, page: 0, kind: 'stroke' },
+        ]);
+        expect(await db.ops.toArray()).toMatchObject([{ type: 'create', userId: 'ana' }]);
+        const score = new AnnotationStore(db, DOC);
+        score.setAuthor('ana');
+        await score.load();
+        expect(score.liveAnnotations()).toEqual([]);
     });
 });
