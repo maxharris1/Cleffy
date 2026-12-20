@@ -1,6 +1,6 @@
 # Lesson calls
 
-Open an owned score as a teacher on the Teacher plan and check the score header offers **Lesson call**; check a Free-plan owner and a teacher on someone else's score see none.
+Check **Lesson call** on a Teacher-plan owner’s score and its absence for Free owners and members. Check that a member sees no invitation while the teacher is not calling.
 
 ## Sub-features
 
@@ -10,7 +10,7 @@ Open an owned score as a teacher on the Teacher plan and check the score header 
 
 ## How to get to it (user POV)
 
-A teacher on the Teacher or Academy plan opens a score they own. **Lesson call**, with a video icon, sits in the score header's action row beside **Full screen**. Pressing it opens the **Lesson call** sheet, which offers **Call <student>** on a student's copy. A Free or Personal owner, a member of someone else's score, and link guests see no call button.
+A teacher on the Teacher or Academy plan opens a score they own. **Lesson call**, with a video icon, sits in the score header's action row beside **Full screen**. Pressing it opens the **Lesson call** sheet, which offers **Call <student>** on a student's copy. Only the student being called sees **Join call** in the header and a notice such as **Ana started a lesson call** over the score. Both disappear when the student joins or the teacher ends the call. Free and Personal owners, other members and link guests see no call button.
 
 ## Driving it with verify-cleffy
 
@@ -20,13 +20,14 @@ The lane builds with lesson calls off. Before `npm run qa:boot`, turn the build 
 
 ### Playwright steps
 
-1. Sign in as `qa-gift@cleffy.test` and wait for `/library`. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')` and wait for `/doc/<id>`. Wait for **Share** in the header, then check `page.getByRole('button', { name: 'Lesson call' })` is visible. Press it: the **Lesson call** dialog opens and reads **Open a student’s copy of this score to call them.** Press Escape and the dialog closes.
+1. Sign in as `qa-gift@cleffy.test` and wait for `/library`. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')` and wait for `/doc/<id>`. Wait for **Share** in the header, then check `page.getByRole('button', { name: 'Lesson call' })` is visible. Press it: the **Lesson call** dialog opens and reads **Open a student’s copy of this score to call them.** Press Escape and the dialog closes. Save this score’s URL. Without starting a call, follow the [sharing and moderation](sharing-and-moderation.md#playwright-steps) invite steps. Click **Share**, then **Create link & copy** in **Share this score**. Save the teacher’s `/join/<token>` link from the dialog.
 2. In a new context, sign in as `qa-new@cleffy.test`, upload `e2e-fixtures/test-score.pdf` the same way and wait for **Share**. Check the header has no button named `Lesson call`. Click **Share**, then **Create link & copy** in **Share this score**, and read the link from the dialog.
-3. In the `qa-gift` context, open that link. A signed-in account joins without a name; wait for `/doc/<id>` and the score title in the header. Check the header has no button named `Lesson call` and none named `Join call`.
+3. In the `qa-gift` context, open the link from step 2. A signed-in account joins without a name; wait for `/doc/<id>` and the score title in the header. Check the header has no button named `Lesson call` and none named `Join call`.
+4. In the signed-in `qa-new` context, open the teacher’s link from step 1. Wait for the teacher’s exact `/doc/<id>` URL, the score title and **Sharing** in the header to confirm membership. With no call running, check that `page.getByRole('button', { name: 'Join call' })` and `page.getByText(/started a lesson call/)` both have a count of zero.
 
 ### Proof
 
-Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the header before each screenshot: capture `before.png` after step 2's upload (`qa-new`, no button) and `after.png` after step 1 (`qa-gift`, **Lesson call** showing). Write to `result.json` the three document URLs and, for each, whether a `Lesson call` button showed (`true`, `false`, `false`).
+Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the header before each screenshot: capture `before.png` after step 2's upload (`qa-new`, no button) and `after.png` after step 1 (`qa-gift`, **Lesson call** showing). Record the document URLs and `Lesson call` visibility for steps 1–3 in `result.json` (expected `true`, `false`, `false`). For step 4, save the settled member view as `member.png` and record `memberScoreUrl`, `joinCallCount` and `callStartedNoticeCount`. The URL must match step 1 and both counts must be zero.
 
 ## Gotchas
 

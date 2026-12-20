@@ -5,7 +5,8 @@ import type { CallState } from '@/features/call/peerConnection';
 import type { UseLessonCallOptions, UseLessonCallResult } from '@/features/call/useLessonCall';
 import type { EffectiveTier, Entitlements } from '@/types/database';
 
-import { LessonCallButton, LessonCallNotice } from './LessonCallButton';
+import { CallStartedNotice } from './CallStartedNotice';
+import { LessonCallButton } from './LessonCallButton';
 import { useLessonCallEntry, type LessonCallEntryOptions } from './useLessonCallEntry';
 
 const flags = vi.hoisted(() => ({ lessonCall: true }));
@@ -51,7 +52,7 @@ const Header = (props: LessonCallEntryOptions) => {
     return (
         <>
             <LessonCallButton entry={entry} studentName="Ana Lopez" />
-            <LessonCallNotice entry={entry} teacherName="Maria Keller" />
+            <CallStartedNotice entry={entry} teacherName="Ana Silva" />
         </>
     );
 };
@@ -73,7 +74,7 @@ describe('LessonCallButton for the score owner', () => {
         onPlan(tier);
         render(<Header {...OWNER} />);
 
-        expect(screen.queryByRole('button', { name: /Lesson call/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
         expect(call.options.at(-1)?.studentId).toBeNull();
     });
 
@@ -109,22 +110,40 @@ describe('LessonCallButton for the score owner', () => {
 });
 
 describe('LessonCallButton for the student', () => {
-    it('shows nothing until the teacher calls', () => {
-        const { container } = render(<Header {...STUDENT} />);
+    it.each([
+        { viewer: 'an edit-link guest', userId: 'guest-1', registered: false },
+        { viewer: 'a signed-out viewer', userId: null },
+    ])('never offers a call to $viewer, even with stale presence', ({ userId, registered }) => {
+        call.teacherInCall = true;
+        const { container } = render(<Header {...STUDENT} userId={userId} registered={registered} />);
 
         expect(container).toBeEmptyDOMElement();
-        expect(call.options.at(-1)).toEqual({ scoreId: 'score-1', studentId: 'student-1', role: 'student' });
+        expect(plan.askedFor).toEqual([null]);
+        expect(call.options.at(-1)?.studentId).toBeNull();
     });
 
-    it('offers Join call and the notice while the teacher’s call runs, and joins', () => {
-        call.teacherInCall = true;
-        render(<Header {...STUDENT} />);
+    it('shows nothing for another member whose own channel has no teacher in call', () => {
+        const { container } = render(<Header {...STUDENT} userId="other-member" />);
 
-        expect(screen.getByText('Maria started a lesson call')).toBeInTheDocument();
+        expect(container).toBeEmptyDOMElement();
+        expect(call.options.at(-1)).toEqual({ scoreId: 'score-1', studentId: 'other-member', role: 'student' });
+    });
+
+    it('shows Join call and the notice from the start to the end of the teacher’s call', () => {
+        const { container, rerender } = render(<Header {...STUDENT} />);
+        expect(container).toBeEmptyDOMElement();
+
+        call.teacherInCall = true;
+        rerender(<Header {...STUDENT} />);
+        expect(screen.getByText('Ana started a lesson call')).toBeInTheDocument();
         const joins = screen.getAllByRole('button', { name: 'Join call' });
         expect(joins).toHaveLength(2);
         fireEvent.click(joins[0]!);
         expect(call.join).toHaveBeenCalledTimes(1);
+
+        call.teacherInCall = false;
+        rerender(<Header {...STUDENT} />);
+        expect(container).toBeEmptyDOMElement();
     });
 
     it('drops Join call and the notice once the student is in the call', () => {

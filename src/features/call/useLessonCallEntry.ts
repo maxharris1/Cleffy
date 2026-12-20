@@ -17,6 +17,7 @@ const RUNNING: ReadonlySet<CallState['status']> = new Set([
 export interface LessonCallEntryOptions {
     scoreId: string;
     userId: string | null;
+    registered?: boolean;
     owner: boolean;
     studentId: string | null;
 }
@@ -27,24 +28,24 @@ export interface LessonCallEntry {
     call: UseLessonCallResult;
 }
 
-export const useLessonCallEntry = ({ scoreId, userId, owner, studentId }: LessonCallEntryOptions): LessonCallEntry => {
-    const { entitlements } = useEntitlements(features.lessonCall && owner ? userId : null);
+export const useLessonCallEntry = ({
+    scoreId,
+    userId,
+    registered = true,
+    owner,
+    studentId,
+}: LessonCallEntryOptions): LessonCallEntry => {
+    const participantId = features.lessonCall && registered ? userId : null;
+    const { entitlements } = useEntitlements(owner ? participantId : null);
     const entitled =
-        features.lessonCall &&
-        owner &&
-        !!userId &&
-        entitlements?.user_id === userId &&
-        CALL_TIERS.has(entitlements.tier);
+        owner && !!participantId && entitlements?.user_id === participantId && CALL_TIERS.has(entitlements.tier);
     const call = useLessonCall({
         scoreId,
-        studentId: owner ? (entitled ? studentId : null) : userId,
+        studentId: owner ? (entitled ? studentId : null) : participantId,
         role: owner ? 'teacher' : 'student',
     });
     const running = RUNNING.has(call.state.status);
-    const seat = entitled
-        ? 'teacher'
-        : features.lessonCall && !owner && call.teacherInCall && !running
-          ? 'student'
-          : null;
+    const invited = participantId && !owner && call.teacherInCall && !running;
+    const seat = entitled ? 'teacher' : invited ? 'student' : null;
     return { seat, running, call };
 };

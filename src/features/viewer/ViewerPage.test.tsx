@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { PDFDocument } from 'pdf-lib';
@@ -14,6 +14,7 @@ import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
 import type * as Supabase from '@/lib/supabase';
 import { perfReport } from '@/lib/perf';
 import { AnnotationStore } from '@/sync/annotationStore';
+import type { CallChannelOptions } from '@/sync/callChannel';
 import { getDb, ScribblerDb } from '@/sync/db';
 import { holdOps, resetInkRecoveryForTests } from '@/sync/inkRecovery';
 import type { PresencePeer } from '@/sync/wire';
@@ -70,7 +71,7 @@ vi.mock('@/lib/supabase', async (importOriginal) => {
 
 vi.mock('@/features/auth/session', () => ({
     useSession: () => ({ session: SESSION, loading: false, lastEvent: null }),
-    isRegisteredSession: () => true,
+    isRegisteredSession: () => !SESSION.user.is_anonymous,
     presenceNameOf: () => 'Teacher',
     userTypeOf: () => sessionKind.userType,
     signOutKeepingChanges: (...args: unknown[]) => signOutKeepingChanges(...args),
@@ -331,11 +332,11 @@ vi.mock('@/features/billing/useEntitlements', () => ({
     },
 }));
 
-const callChannels = vi.hoisted(() => ({ opened: [] as { scoreId: string; studentId: string }[] }));
+const callChannels = vi.hoisted(() => ({ opened: [] as CallChannelOptions[] }));
 vi.mock('@/sync/callChannel', () => ({
     CallChannel: class {
-        constructor(options: { scoreId: string; studentId: string }) {
-            callChannels.opened.push({ scoreId: options.scoreId, studentId: options.studentId });
+        constructor(options: CallChannelOptions) {
+            callChannels.opened.push(options);
         }
         start = () => Promise.resolve();
         stop = () => undefined;
@@ -491,6 +492,7 @@ const viewport = () => screen.getByTestId('pdf-viewport');
 beforeEach(() => {
     vi.clearAllMocks();
     analysis.state = { kind: 'none' };
+    SESSION.user.is_anonymous = false;
     sessionKind.userType = null;
     viewportSync.current = undefined;
     viewportConnection.current = undefined;
@@ -2163,11 +2165,8 @@ describe('CloudViewer lesson call button', () => {
             [{ id: DOC_ID, copy_of: 'orig-1', copy_kind: 'student' }],
             [{ id: 'r-leo', student_user_id: 'u-leo', display_name: 'Leo Park' }],
         );
-    const openLeosCopy = async () => {
-        fetchCopyIndex.mockResolvedValue(leosCopy());
+    beforeEach(() => {
         loadDocumentOffline.mockResolvedValue(null);
-        fetchDocument.mockResolvedValue(serverDoc());
-        fetchMyRole.mockResolvedValue('owner');
         supabase.client = {
             auth: {
                 onAuthStateChange: (listener: (event: string, session: unknown) => void) => {
@@ -2176,16 +2175,77 @@ describe('CloudViewer lesson call button', () => {
                 },
             },
         };
+    });
+
+    const openLeosCopy = async () => {
+        fetchCopyIndex.mockResolvedValue(leosCopy());
+        fetchDocument.mockResolvedValue(serverDoc());
         renderViewer();
         await screen.findByRole('button', { name: 'Whose copy: Leo’s copy. Switch copy' });
     };
 
-    it('leaves a Teacher owner’s header as it was and opens no call channel with lesson calls off', async () => {
-        await openLeosCopy();
+    const openSharedScore = async () => {
+        fetchDocument.mockResolvedValue(serverDoc({ owner_id: 'owner' }));
+        fetchMyRole.mockResolvedValue('editor');
+        renderViewer();
+        await screen.findByRole('button', { name: 'Sharing' });
+    };
 
+    const scoreActions = () => within(screen.getByRole('navigation', { name: 'Score' }));
+
+    const expectNoCall = () => {
         expect(screen.queryByRole('button', { name: /Lesson call|In call|Join call/ })).not.toBeInTheDocument();
+        expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
         expect(plan.askedFor.every((userId) => userId === null)).toBe(true);
         expect(callChannels.opened).toEqual([]);
+    };
+
+    it.each([
+        { role: 'Teacher owner', open: openLeosCopy, actions: ['Full screen', 'Notes'] },
+        { role: 'member', open: openSharedScore, actions: ['Full screen', 'Notes', 'Sharing'] },
+    ])('keeps the $role header unchanged with lesson calls off', async ({ open, actions }) => {
+        await open();
+
+        const buttons = scoreActions().getAllByRole('button');
+        expect(buttons).toHaveLength(actions.length);
+        buttons.forEach((button, index) => expect(button).toHaveAccessibleName(actions[index]));
+        expectNoCall();
+    });
+
+    it('opens no call channel for an anonymous edit-link guest', async () => {
+        flags.lessonCall = true;
+        SESSION.user.is_anonymous = true;
+        await openSharedScore();
+
+        expectNoCall();
+    });
+
+    it.each([
+        ['Ana Silva', 'Ana'],
+        ['', 'Your teacher'],
+        ['ana@example.com', 'Your teacher'],
+        ['Collaborator', 'Your teacher'],
+    ])('shows the picked member a call from "%s" only while the teacher is calling', async (name, label) => {
+        flags.lessonCall = true;
+        await openSharedScore();
+        await waitFor(() =>
+            expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: SESSION.user.id }]),
+        );
+        const { onPeers } = callChannels.opened[0]!;
+        act(() =>
+            viewportSync.current?.onPeers?.([{ userId: 'owner', name, color: '#000', page: 0, isAnonymous: false }]),
+        );
+        expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
+        expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
+
+        const teacher = { userId: 'owner', role: 'teacher', muted: false, cameraOff: false } as const;
+        act(() => onPeers([{ ...teacher, inCall: true }]));
+        expect(scoreActions().getByRole('button', { name: 'Join call' })).toHaveClass('min-h-11', 'bg-ink-cta');
+        expect(screen.getByText(`${label} started a lesson call`)).toBeInTheDocument();
+
+        act(() => onPeers([{ ...teacher, inCall: false }]));
+        expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
+        expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
     });
 
     it('shows a Teacher owner Lesson call and opens the call channel to the copy’s student with lesson calls on', async () => {
@@ -2193,7 +2253,7 @@ describe('CloudViewer lesson call button', () => {
         await openLeosCopy();
 
         expect(await screen.findByRole('button', { name: 'Lesson call' })).toBeInTheDocument();
-        await waitFor(() => expect(callChannels.opened).toEqual([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
     });
 });
 
