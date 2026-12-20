@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { listLessonPages, listPageInk, localIsoDate, type PageInk } from '@/features/notes/lessonPagesService';
 import { NewLessonPageDialog } from '@/features/notes/NewLessonPageDialog';
+import { NotebookView, type NotebookDay } from '@/features/notes/NotebookView';
 import { useNewLessonPage } from '@/features/notes/useNewLessonPage';
 import {
     createNote,
@@ -88,6 +89,7 @@ export const NotesPanel = ({
     const [busy, setBusy] = useState(false);
 
     const [composing, setComposing] = useState(false);
+    const [notebookDay, setNotebookDay] = useState<string | null>(null);
     const [newPageOpen, setNewPageOpen] = useState(false);
     const [draft, setDraft] = useState('');
     const [notedOn, setNotedOn] = useState(todayIsoDate);
@@ -165,6 +167,11 @@ export const NotesPanel = ({
     const visible = useMemo(() => (notes ?? []).filter((note) => isOwner || note.shared), [notes, isOwner]);
     const books = useMemo(() => groupPages(pages), [pages]);
     const days = useMemo(() => groupByDay(visible, books), [visible, books]);
+    const notebookOpen = notebookDay !== null;
+    const notebookDays = useMemo(
+        () => (notebookOpen ? days.map((day) => toNotebookDay(day, today, solo)) : []),
+        [notebookOpen, days, today, solo],
+    );
     const running = solo ? runningPage(pages) : null;
     const runningBook = running ? books.find((book) => book.pages.includes(running)) : undefined;
 
@@ -183,6 +190,9 @@ export const NotesPanel = ({
         try {
             const created = await createNote(documentId, body, notedOn, solo ? false : shareDraft, recipientId);
             setNotes((prev) => [created, ...(prev ?? [])]);
+            if (notebookDay !== null) {
+                setNotebookDay(created.noted_on);
+            }
             setDraft('');
             setComposing(false);
         } catch (err) {
@@ -305,8 +315,10 @@ export const NotesPanel = ({
         );
     };
 
+    const noteBadge = (note: PracticeNoteRow) => visibility(note.shared, nameOf(note.student_user_id));
+
     const renderNoteRow = (note: PracticeNoteRow) => {
-        const badge = visibility(note.shared, nameOf(note.student_user_id));
+        const badge = noteBadge(note);
         return (
             <li key={note.id} className="rounded-[14px] border border-panel-line bg-white px-4 py-3.5">
                 <div className="flex items-start gap-2">
@@ -496,6 +508,48 @@ export const NotesPanel = ({
         </form>
     );
 
+    const selectDay = (day: string) => {
+        setNotebookDay(day);
+        setComposing(false);
+    };
+    const openNotebook =
+        isOwner && notes !== null && (!error || days.length > 0) ? (
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => selectDay(days[0]?.day ?? today)}>
+                Open notebook
+            </Button>
+        ) : null;
+
+    if (isOwner && notebookOpen) {
+        return (
+            <NotebookView
+                scoreTitle={scoreTitle}
+                copy={solo ? null : soleRecipient ? `${soleRecipient.displayName}'s copy` : 'Group copy'}
+                days={notebookDays}
+                today={today}
+                selectedDate={notebookDay}
+                onSelectDate={selectDay}
+                noteBadge={noteBadge}
+                composer={
+                    composing ? (
+                        <>
+                            {error ? <ErrorText>{error}</ErrorText> : null}
+                            {composer}
+                        </>
+                    ) : null
+                }
+                onType={() => {
+                    if (!draft) {
+                        setNotedOn(notebookDay);
+                    }
+                    setComposing(!composing);
+                }}
+                onOpenPage={onOpenPage}
+                onClose={onClose}
+                readOnly={readOnly}
+            />
+        );
+    }
+
     const todayCard = (
         <section aria-label="Today" className="rounded-[18px] border border-panel-line bg-white px-4 pt-3.5 pb-4">
             <h3 className="text-[13px] font-semibold text-ink-muted">{`Today · ${weekdayMonthDay(today, today)}`}</h3>
@@ -613,6 +667,7 @@ export const NotesPanel = ({
             >
                 <div className="mb-3 flex items-center gap-3">
                     <h2 className="flex-1 font-display text-[26px] leading-tight text-ink">Practice notes</h2>
+                    {openNotebook}
                     <CloseButton onClick={onClose} />
                 </div>
                 {body}
@@ -622,6 +677,7 @@ export const NotesPanel = ({
 
     return (
         <Dialog label="Practice notes" onClose={onClose} sheet maxWidth={480}>
+            {openNotebook ? <div className="mb-3 flex justify-end">{openNotebook}</div> : null}
             {body}
         </Dialog>
     );
@@ -709,6 +765,20 @@ const groupByDay = (notes: PracticeNoteRow[], books: PageBook[]): Day[] => {
     return [...byDay.entries()]
         .sort(([a], [b]) => b.localeCompare(a))
         .map(([day, items]) => ({ day, items: items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) }));
+};
+
+const toNotebookDay = ({ day, items }: Day, today: string, solo: boolean): NotebookDay => {
+    const notes = items.flatMap((item) => (item.kind === 'note' ? [item.note] : []));
+    const pages = items.find((item) => item.kind === 'pages')?.pages ?? [];
+    const privateDay = !notes.some((note) => note.shared) && !pages.some((page) => page.shared && page.student_user_id);
+    const summary = [
+        pages.length ? plural(pages.length, 'page') : null,
+        notes.length ? plural(notes.length, 'typed note') : null,
+        !solo && privateDay ? 'Only you' : null,
+    ]
+        .filter(Boolean)
+        .join(' · ');
+    return { date: day, label: weekdayMonthDay(day, today), notes, pages, summary };
 };
 
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
