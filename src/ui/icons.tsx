@@ -41,6 +41,7 @@ import {
     Undo2,
     Upload,
     Users,
+    Video,
     Volume2,
     VolumeX,
     WandSparkles,
@@ -87,6 +88,7 @@ export const LayoutGridIcon = withBrandStroke(LayoutGrid);
 export const ListIcon = withBrandStroke(List);
 export const LibraryIcon = withBrandStroke(Library);
 export const StudentsIcon = withBrandStroke(Users);
+export const VideoIcon = withBrandStroke(Video);
 export const SearchIcon = withBrandStroke(Search);
 
 // Play-along transport.

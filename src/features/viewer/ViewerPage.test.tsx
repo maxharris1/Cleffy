@@ -314,8 +314,33 @@ vi.mock('@/features/playback/useScoreAnalysis', () => ({
     useScoreAnalysis: (docId: string, enabled: boolean) => useScoreAnalysis(docId, enabled),
 }));
 /** Release flags (src/lib/features.ts), flipped per test; read at render. */
-const flags = vi.hoisted(() => ({ playalong: false, fingering: false, printHandwriting: false, smartImport: false }));
+const flags = vi.hoisted(() => ({
+    playalong: false,
+    fingering: false,
+    printHandwriting: false,
+    smartImport: false,
+    lessonCall: false,
+}));
 vi.mock('@/lib/features', () => ({ features: flags }));
+
+const plan = vi.hoisted(() => ({ askedFor: [] as (string | null)[] }));
+vi.mock('@/features/billing/useEntitlements', () => ({
+    useEntitlements: (userId: string | null) => {
+        plan.askedFor.push(userId);
+        return { entitlements: userId ? { user_id: userId, tier: 'teacher', source: 'subscription' } : null };
+    },
+}));
+
+const callChannels = vi.hoisted(() => ({ opened: [] as { scoreId: string; studentId: string }[] }));
+vi.mock('@/sync/callChannel', () => ({
+    CallChannel: class {
+        constructor(options: { scoreId: string; studentId: string }) {
+            callChannels.opened.push({ scoreId: options.scoreId, studentId: options.studentId });
+        }
+        start = () => Promise.resolve();
+        stop = () => undefined;
+    },
+}));
 
 const DOC_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -478,6 +503,9 @@ beforeEach(() => {
     fetchAccountDeleted.mockResolvedValue(false);
     flags.playalong = false;
     flags.smartImport = false;
+    flags.lessonCall = false;
+    plan.askedFor = [];
+    callChannels.opened = [];
     storeReady.enabled = false;
     storeReady.store = storeReady.stub;
     pdfProps.current = null;
@@ -2125,6 +2153,47 @@ describe('CloudViewer on a score with copies', () => {
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
         expect(fetchCopyIndex).not.toHaveBeenCalled();
         expect(screen.queryByRole('button', { name: /^Whose copy/ })).not.toBeInTheDocument();
+    });
+});
+
+describe('CloudViewer lesson call button', () => {
+    const leosCopy = () =>
+        buildCopyIndex(
+            [{ document_id: DOC_ID, student_user_id: 'u-leo' }],
+            [{ id: DOC_ID, copy_of: 'orig-1', copy_kind: 'student' }],
+            [{ id: 'r-leo', student_user_id: 'u-leo', display_name: 'Leo Park' }],
+        );
+    const openLeosCopy = async () => {
+        fetchCopyIndex.mockResolvedValue(leosCopy());
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockResolvedValue(serverDoc());
+        fetchMyRole.mockResolvedValue('owner');
+        supabase.client = {
+            auth: {
+                onAuthStateChange: (listener: (event: string, session: unknown) => void) => {
+                    listener('INITIAL_SESSION', SESSION);
+                    return { data: { subscription: { unsubscribe: () => undefined } } };
+                },
+            },
+        };
+        renderViewer();
+        await screen.findByRole('button', { name: 'Whose copy: Leo’s copy. Switch copy' });
+    };
+
+    it('leaves a Teacher owner’s header as it was and opens no call channel with lesson calls off', async () => {
+        await openLeosCopy();
+
+        expect(screen.queryByRole('button', { name: /Lesson call|In call|Join call/ })).not.toBeInTheDocument();
+        expect(plan.askedFor.every((userId) => userId === null)).toBe(true);
+        expect(callChannels.opened).toEqual([]);
+    });
+
+    it('shows a Teacher owner Lesson call and opens the call channel to the copy’s student with lesson calls on', async () => {
+        flags.lessonCall = true;
+        await openLeosCopy();
+
+        expect(await screen.findByRole('button', { name: 'Lesson call' })).toBeInTheDocument();
+        await waitFor(() => expect(callChannels.opened).toEqual([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
     });
 });
 
