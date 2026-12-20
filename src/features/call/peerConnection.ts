@@ -95,6 +95,8 @@ type DescriptionMessage = Extract<CallMessage, { event: 'call:offer' | 'call:ans
 type DescriptionEvent = DescriptionMessage['event'];
 
 const DESCRIPTION_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000] as const;
+const ICE_DISCONNECTED_RESTART_DELAY_MS = 3_000;
+const ICE_RECOVERY_TIMEOUT_MS = 30_000;
 
 const hasText = (value: string | null | undefined): value is string => typeof value === 'string' && /\S/.test(value);
 
@@ -194,6 +196,9 @@ export class CallPeerEngine {
     private signalQueue: Promise<void> = Promise.resolve();
     private sendRetryTimer: ReturnType<typeof setTimeout> | null = null;
     private sendRetryToken = 0;
+    private recoveryGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    private recoveryDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+    private iceRestartedInEpisode = false;
 
     constructor(private readonly options: CallPeerEngineOptions) {
         this.polite = options.role === 'student';
@@ -296,14 +301,64 @@ export class CallPeerEngine {
         if (this.pc !== pc || this.isTerminal()) {
             return;
         }
-        if (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+        const { status } = this.state;
+        const ice = pc.iceConnectionState;
+        if (ice === 'connected' || ice === 'completed') {
+            if (status === 'connecting' || status === 'reconnecting') {
+                this.clearRecoveryState();
+                this.transition({ status: 'connected' });
+                void this.refreshRelay(pc);
+            }
+        } else if (ice === 'disconnected' || ice === 'failed') {
+            if (status === 'connected' || status === 'reconnecting' || (status === 'connecting' && ice === 'failed')) {
+                this.beginRecovery(pc, ice === 'failed');
+            }
+        }
+    }
+
+    private beginRecovery(pc: PeerConnectionLike, immediateRestart: boolean): void {
+        if (this.recoveryDeadlineTimer === null) {
+            this.recoveryDeadlineTimer = setTimeout(() => {
+                if (this.state.status === 'reconnecting') {
+                    this.failConnection(pc);
+                }
+            }, ICE_RECOVERY_TIMEOUT_MS);
+            this.transition({ status: 'reconnecting' });
+        }
+        if (this.pc !== pc || this.state.status !== 'reconnecting' || this.iceRestartedInEpisode) {
             return;
         }
-        if (this.state.status !== 'connecting' && this.state.status !== 'reconnecting') {
-            return;
+        if (immediateRestart) {
+            this.triggerIceRestart(pc);
+        } else if (this.recoveryGraceTimer === null) {
+            this.recoveryGraceTimer = setTimeout(() => {
+                if (this.pc === pc && this.state.status === 'reconnecting') {
+                    this.triggerIceRestart(pc);
+                }
+            }, ICE_DISCONNECTED_RESTART_DELAY_MS);
         }
-        this.transition({ status: 'connected' });
-        void this.refreshRelay(pc);
+    }
+
+    private triggerIceRestart(pc: PeerConnectionLike): void {
+        this.clearRecoveryGrace();
+        this.iceRestartedInEpisode = true;
+        pc.restartIce();
+    }
+
+    private clearRecoveryGrace(): void {
+        if (this.recoveryGraceTimer !== null) {
+            clearTimeout(this.recoveryGraceTimer);
+            this.recoveryGraceTimer = null;
+        }
+    }
+
+    private clearRecoveryState(): void {
+        this.clearRecoveryGrace();
+        if (this.recoveryDeadlineTimer !== null) {
+            clearTimeout(this.recoveryDeadlineTimer);
+            this.recoveryDeadlineTimer = null;
+        }
+        this.iceRestartedInEpisode = false;
     }
 
     private async refreshRelay(pc: PeerConnectionLike): Promise<void> {
@@ -567,6 +622,7 @@ export class CallPeerEngine {
 
     private resetPeerState(): void {
         this.clearSendRetry();
+        this.clearRecoveryState();
         this.pc = null;
         this.audioTransceiver = null;
         this.videoTransceiver = null;
