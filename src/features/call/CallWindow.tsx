@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { CallRole, CallState } from '@/features/call/peerConnection';
 import { loadMediaPreferences } from '@/features/call/localMedia';
 import { useRightDock } from '@/features/call/rightDock';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { useTrackSnapshot } from '@/features/call/useTrackSnapshot';
+import { useWindowPlacement } from '@/features/call/useWindowPlacement';
 import { VideoTile } from '@/features/call/VideoTile';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { MicIcon, MicOffIcon, PhoneOffIcon, SettingsIcon, VideoIcon, VideoOffIcon } from '@/ui/icons';
@@ -108,8 +109,22 @@ const OpenCallWindow = ({
     remoteCameraOff = false,
     status,
 }: CallWindowProps & { status: OpenStatus }) => {
-    const docked = useMediaQuery('(min-width: 1024px)');
+    const wide = useMediaQuery('(min-width: 1024px)');
     const dockRef = useRightDock();
+    const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement();
+    const docked = placement.mode === 'docked';
+    const reservesDock = wide && docked;
+    const windowRef = useCallback(
+        (node: HTMLElement | null) => {
+            const unmeasure = measureRef(node);
+            const undock = reservesDock ? dockRef(node) : undefined;
+            return () => {
+                unmeasure?.();
+                undock?.();
+            };
+        },
+        [measureRef, dockRef, reservesDock],
+    );
     const { stream: localStream, muted, cameraOff, toggle } = useLocalMedia(call.setLocalStream);
     const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
     const waiting = role === 'teacher' && (status === 'starting' || status === 'ringing');
@@ -124,14 +139,25 @@ const OpenCallWindow = ({
 
     return (
         <section
-            ref={docked ? dockRef : undefined}
+            ref={windowRef}
             aria-label="Lesson call"
+            style={
+                placement.mode === 'floating'
+                    ? { width: placement.width, left: placement.x, top: placement.y }
+                    : { width: placement.width }
+            }
             className={[
-                'absolute right-4 z-30 w-80 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10',
-                docked ? 'top-4' : 'bottom-4',
+                'absolute z-30 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10',
+                docked ? (wide ? 'top-4 right-4' : 'right-4 bottom-4') : '',
             ].join(' ')}
         >
-            <div className="flex h-8 items-center gap-1.5 px-2.5 text-xs text-stone-300">
+            <div
+                role="button"
+                tabIndex={0}
+                aria-label={`Call window, ${docked ? 'docked' : 'floating'}`}
+                {...handleProps}
+                className="flex h-8 cursor-grab touch-none items-center gap-1.5 px-2.5 text-xs text-stone-300 select-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white active:cursor-grabbing"
+            >
                 <span className="font-semibold text-white">Lesson call</span>
                 <span className="ml-1 inline-flex items-center gap-1">
                     <span aria-hidden="true" className={`h-[7px] w-[7px] rounded-full ${connection.dot}`} />
@@ -201,6 +227,15 @@ const OpenCallWindow = ({
                         <PhoneOffIcon size={16} />
                         Leave
                     </button>
+                </div>
+                <div
+                    aria-hidden="true"
+                    {...resizeProps}
+                    className="absolute right-0 bottom-0 h-3.5 w-3.5 cursor-nwse-resize touch-none"
+                >
+                    <svg width="14" height="14" viewBox="0 0 14 14">
+                        <path d="M13 5L5 13M13 9l-4 4" stroke="#fff" strokeWidth="1.4" opacity="0.7" />
+                    </svg>
                 </div>
             </div>
         </section>

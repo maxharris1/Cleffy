@@ -230,3 +230,116 @@ describe('CallWindow', () => {
         expect(camera.stop).toHaveBeenCalled();
     });
 });
+
+describe('CallWindow placement', () => {
+    let viewer = { width: 1200, height: 800 };
+    let observed: (() => void)[] = [];
+    const region = () => screen.getByRole('region', { name: 'Lesson call' });
+    const sizeOf = (element: HTMLElement) => {
+        const width = parseFloat(element.style.width) || 320;
+        const left = element.style.left ? parseFloat(element.style.left) : viewer.width - 16 - width;
+        const top = element.style.top ? parseFloat(element.style.top) : 16;
+        return DOMRect.fromRect({ x: left, y: top, width, height: 32 + (width * 9) / 16 });
+    };
+    const renderCall = () =>
+        render(<CallWindow role="teacher" remoteName="Ana Lopez" call={makeCall({ status: 'connected' })} />);
+    const remeasure = () => act(() => observed.forEach((callback) => callback()));
+
+    beforeEach(() => {
+        viewer = { width: 1200, height: 800 };
+        observed = [];
+        vi.stubGlobal(
+            'ResizeObserver',
+            class {
+                constructor(callback: () => void) {
+                    observed.push(callback);
+                }
+                observe() {}
+                disconnect() {}
+            },
+        );
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            return this.getAttribute('aria-label') === 'Lesson call'
+                ? sizeOf(this)
+                : DOMRect.fromRect({ width: viewer.width, height: viewer.height });
+        });
+    });
+
+    afterEach(() => {
+        window.localStorage.clear();
+    });
+
+    it('undocks on a drag past the snap distance and docks again on a drop near the right margin', () => {
+        renderCall();
+        const handle = screen.getByRole('button', { name: 'Call window, docked' });
+        expect(published()).toBe('336px');
+
+        fireEvent.pointerDown(handle, { button: 0, clientX: 1000, clientY: 30 });
+        fireEvent.pointerMove(handle, { clientX: 700, clientY: 230 });
+        fireEvent.pointerUp(handle, { clientX: 700, clientY: 230 });
+        expect(screen.getByRole('button', { name: 'Call window, floating' })).toBeInTheDocument();
+        expect(region()).toHaveStyle({ left: '564px', top: '216px' });
+        expect(published()).toBe('');
+
+        fireEvent.pointerDown(handle, { button: 0, clientX: 700, clientY: 230 });
+        fireEvent.pointerMove(handle, { clientX: 970, clientY: 230 });
+        fireEvent.pointerUp(handle, { clientX: 970, clientY: 230 });
+        expect(screen.getByRole('button', { name: 'Call window, docked' })).toBeInTheDocument();
+        expect(published()).toBe('336px');
+    });
+
+    it('resizes from the corner within 200..640 px and the docked inset follows', () => {
+        const { container } = renderCall();
+        const corner = container.querySelector<HTMLElement>('.cursor-nwse-resize')!;
+
+        fireEvent.pointerDown(corner, { button: 0, clientX: 1184, clientY: 200 });
+        fireEvent.pointerMove(corner, { clientX: 1184, clientY: 290 });
+        fireEvent.pointerUp(corner, { clientX: 1184, clientY: 290 });
+        remeasure();
+        expect(region()).toHaveStyle({ width: '480px' });
+        expect(published()).toBe('496px');
+
+        fireEvent.pointerDown(corner, { button: 0, clientX: 1184, clientY: 290 });
+        fireEvent.pointerMove(corner, { clientX: 1184, clientY: -500 });
+        fireEvent.pointerUp(corner, { clientX: 1184, clientY: -500 });
+        remeasure();
+        expect(region()).toHaveStyle({ width: '200px' });
+        expect(published()).toBe('216px');
+    });
+
+    it('moves with arrows, resizes with Shift+arrows, docks on D and stays inside a shrunken viewer', () => {
+        renderCall();
+        const handle = screen.getByRole('button', { name: 'Call window, docked' });
+
+        fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+        expect(handle).toHaveAccessibleName('Call window, floating');
+        expect(region()).toHaveStyle({ left: '848px', top: '16px' });
+        expect(published()).toBe('');
+
+        fireEvent.keyDown(handle, { key: 'ArrowDown' });
+        fireEvent.keyDown(handle, { key: 'ArrowRight', shiftKey: true });
+        expect(region()).toHaveStyle({ left: '848px', top: '32px', width: '336px' });
+
+        viewer = { width: 700, height: 500 };
+        act(() => window.dispatchEvent(new Event('resize')));
+        expect(region()).toHaveStyle({ left: '364px', top: '32px', width: '336px' });
+
+        fireEvent.keyDown(handle, { key: 'D' });
+        expect(handle).toHaveAccessibleName('Call window, docked');
+        remeasure();
+        expect(published()).toBe('352px');
+    });
+
+    it('restores the saved placement on the next call', () => {
+        const first = renderCall();
+        const handle = screen.getByRole('button', { name: 'Call window, docked' });
+        fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+        fireEvent.keyDown(handle, { key: 'ArrowLeft', shiftKey: true });
+        first.unmount();
+
+        renderCall();
+        expect(screen.getByRole('button', { name: 'Call window, floating' })).toBeInTheDocument();
+        expect(region()).toHaveStyle({ left: '848px', top: '16px', width: '304px' });
+        expect(published()).toBe('');
+    });
+});
