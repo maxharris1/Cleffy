@@ -1,9 +1,7 @@
-import { useState } from 'react';
-
 import type { NoteRecipient } from '@/features/notes/notesService';
-import { useNewLessonPage, type PageAudience } from '@/features/notes/useNewLessonPage';
+import type { NewLessonPageForm, PageAudience } from '@/features/notes/useNewLessonPage';
 import { dayLabel, shortDay } from '@/features/viewer/lessonPage/lessonPageLabels';
-import type { LessonPagePaper, LessonPageRow } from '@/types/database';
+import type { LessonPagePaper } from '@/types/database';
 import { Button } from '@/ui/Button';
 import { fieldClassName, fieldLabelClassName } from '@/ui/classNames';
 import { Dialog } from '@/ui/Dialog';
@@ -98,34 +96,16 @@ const AudienceSelect = ({ id, label, value, options, disabled, onChange }: Audie
 );
 
 export interface NewLessonPageDialogProps {
-    documentId: string;
     scoreTitle: string;
     recipients: NoteRecipient[];
+    form: NewLessonPageForm;
     onClose: () => void;
-    onCreated: (page: LessonPageRow) => void;
 }
 
-export const NewLessonPageDialog = ({
-    documentId,
-    scoreTitle,
-    recipients,
-    onClose,
-    onCreated,
-}: NewLessonPageDialogProps) => {
-    const teacher = recipients.length > 0;
-    // A page is readable only by the one student it names (lesson_pages_select), so a group copy picks one.
-    const [studentUserId, setStudentUserId] = useState(recipients[0]?.studentUserId ?? null);
+export const NewLessonPageDialog = ({ scoreTitle, recipients, form, onClose }: NewLessonPageDialogProps) => {
+    const { teacher, studentUserId } = form;
     const student = recipients.find((recipient) => recipient.studentUserId === studentUserId) ?? null;
     const studentName = student?.displayName ?? 'your student';
-    const form = useNewLessonPage({
-        documentId,
-        studentUserId,
-        teacher,
-        onCreated: (page) => {
-            onClose();
-            onCreated(page);
-        },
-    });
     const youAnd = `You and ${studentName}`;
 
     return (
@@ -148,7 +128,7 @@ export const NewLessonPageDialog = ({
                                     id="lesson-page-student"
                                     value={studentUserId ?? ''}
                                     disabled={form.saving}
-                                    onChange={(event) => setStudentUserId(event.target.value)}
+                                    onChange={(event) => form.setStudentUserId(event.target.value)}
                                     className={`mt-1.5 ${fieldClassName('md')}`}
                                 >
                                     {recipients.map((recipient) => (

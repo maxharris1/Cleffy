@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { listLessonPages, listPageInk, localIsoDate, type PageInk } from '@/features/notes/lessonPagesService';
 import { NewLessonPageDialog } from '@/features/notes/NewLessonPageDialog';
+import { useNewLessonPage } from '@/features/notes/useNewLessonPage';
 import {
     createNote,
     deleteNote,
@@ -97,6 +98,18 @@ export const NotesPanel = ({
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editBody, setEditBody] = useState('');
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+    const pageForm = useNewLessonPage({
+        documentId,
+        recipients,
+        onCreated: (page) => {
+            setNewPageOpen(false);
+            onOpenPage(page.id);
+        },
+    });
+    if (readOnly && newPageOpen) {
+        setNewPageOpen(false);
+    }
 
     useEffect(() => {
         let mounted = true;
@@ -494,7 +507,10 @@ export const NotesPanel = ({
                         title="New page"
                         line="Write or draw by hand, on blank or staff paper"
                         accent
-                        onClick={() => setNewPageOpen(true)}
+                        onClick={() => {
+                            pageForm.reset();
+                            setNewPageOpen(true);
+                        }}
                     />
                 )}
             </div>
@@ -564,11 +580,10 @@ export const NotesPanel = ({
 
             {newPageOpen ? (
                 <NewLessonPageDialog
-                    documentId={documentId}
                     scoreTitle={scoreTitle}
                     recipients={recipients}
+                    form={pageForm}
                     onClose={() => setNewPageOpen(false)}
-                    onCreated={(page) => onOpenPage(page.id)}
                 />
             ) : null}
 

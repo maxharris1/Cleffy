@@ -220,6 +220,62 @@ describe('NotesPanel — the teacher’s journal', () => {
         );
     });
 
+    it('keeps the chosen student and Only you when the layout changes under an open New page dialog', async () => {
+        const user = userEvent.setup();
+        listNoteRecipients.mockResolvedValue([ada, bo]);
+        createLessonPage.mockResolvedValue(page('p-new', { student_user_id: 'student-2', shared: false }));
+        const panel = (docked: boolean) => (
+            <NotesPanel
+                documentId="doc-1"
+                scoreTitle="Minuet in G"
+                role="owner"
+                docked={docked}
+                readOnly={false}
+                onOpenPage={onOpenPage}
+                onClose={vi.fn()}
+            />
+        );
+        const { rerender } = render(panel(true));
+
+        await user.click(await screen.findByRole('button', { name: /New page/ }));
+        await user.selectOptions(await screen.findByLabelText('Student'), 'Bo Diddley');
+        await user.selectOptions(screen.getByLabelText('Who can see it'), 'Only you');
+        rerender(panel(false));
+
+        expect(await screen.findByLabelText('Student')).toHaveDisplayValue('Bo Diddley');
+        expect(screen.getByLabelText('Who can see it')).toHaveDisplayValue('Only you');
+        await user.click(screen.getByRole('button', { name: 'Create page' }));
+        await waitFor(() => expect(onOpenPage).toHaveBeenCalledWith('p-new'));
+        expect(createLessonPage).toHaveBeenCalledWith(
+            expect.objectContaining({ shared: false, studentUserId: 'student-2' }),
+        );
+    });
+
+    it('takes down an open New page dialog when the score turns read-only', async () => {
+        const user = userEvent.setup();
+        const panel = (readOnly: boolean) => (
+            <NotesPanel
+                documentId="doc-1"
+                scoreTitle="Minuet in G"
+                role="owner"
+                docked
+                readOnly={readOnly}
+                onOpenPage={onOpenPage}
+                onClose={vi.fn()}
+            />
+        );
+        const { rerender } = render(panel(false));
+
+        await user.click(await screen.findByRole('button', { name: /New page/ }));
+        expect(await screen.findByRole('button', { name: 'Create page' })).toBeInTheDocument();
+        rerender(panel(true));
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Create page' })).toBeNull());
+        rerender(panel(false));
+        expect(screen.queryByRole('button', { name: 'Create page' })).toBeNull();
+        expect(createLessonPage).not.toHaveBeenCalled();
+    });
+
     it('offers no New page on a read-only score', async () => {
         renderPanel('owner', false, true);
 

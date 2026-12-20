@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLessonPage } from '@/features/notes/lessonPagesService';
 import { NewLessonPageDialog } from '@/features/notes/NewLessonPageDialog';
 import type { NoteRecipient } from '@/features/notes/notesService';
+import { useNewLessonPage } from '@/features/notes/useNewLessonPage';
 import type { LessonPageRow } from '@/types/database';
 
 vi.mock('@/features/notes/lessonPagesService', () => ({ createLessonPage: vi.fn() }));
@@ -37,17 +38,20 @@ interface HostProps {
 
 const Host = ({ recipients, onClose, onCreated }: HostProps) => {
     const [open, setOpen] = useState(true);
+    const close = () => {
+        onClose();
+        setOpen(false);
+    };
+    const form = useNewLessonPage({
+        documentId: 'doc-1',
+        recipients,
+        onCreated: (page) => {
+            close();
+            onCreated(page);
+        },
+    });
     return open ? (
-        <NewLessonPageDialog
-            documentId="doc-1"
-            scoreTitle="Minuet in G"
-            recipients={recipients}
-            onClose={() => {
-                onClose();
-                setOpen(false);
-            }}
-            onCreated={onCreated}
-        />
+        <NewLessonPageDialog scoreTitle="Minuet in G" recipients={recipients} form={form} onClose={close} />
     ) : null;
 };
 
