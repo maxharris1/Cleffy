@@ -18,6 +18,9 @@ export interface UseLessonCallResult extends CallEngineSnapshot {
     teacherInCall: boolean;
     start(): Promise<void>;
     join(): Promise<void>;
+    leave(): void;
+    end(): void;
+    setLocalStream(stream: MediaStream | null): Promise<void>;
 }
 
 interface ActiveCall {
@@ -41,8 +44,48 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
     const [userId, setUserId] = useState<string | null>(null);
     const [session, setSession] = useState<Session | null>(null);
     const activeRef = useRef<ActiveCall | null>(null);
+    const pendingStream = useRef<MediaStream | null>(null);
     const enabled = features.lessonCall && !!scoreId && !!studentId;
     const sessionKey = enabled && userId ? JSON.stringify([scoreId, studentId, role, userId]) : null;
+
+    const replacePendingStream = useCallback((stream: MediaStream | null) => {
+        const previous = pendingStream.current;
+        pendingStream.current = stream;
+        if (!previous) return;
+        const kept = new Set(stream?.getTracks());
+        for (const track of previous.getTracks()) {
+            if (!kept.has(track)) track.stop();
+        }
+    }, []);
+
+    const setLocalStream = useCallback(
+        async (stream: MediaStream | null) => {
+            const active = activeRef.current;
+            if (active) await active.engine.setLocalStream(stream);
+            else replacePendingStream(stream);
+        },
+        [replacePendingStream],
+    );
+
+    const leave = useCallback(() => {
+        const active = activeRef.current;
+        if (active) active.engine.leave();
+        else replacePendingStream(null);
+    }, [replacePendingStream]);
+
+    const end = useCallback(() => {
+        const active = activeRef.current;
+        if (active) active.engine.end();
+        else if (role === 'teacher') replacePendingStream(null);
+    }, [role, replacePendingStream]);
+
+    useEffect(() => {
+        window.addEventListener('pagehide', leave);
+        return () => {
+            window.removeEventListener('pagehide', leave);
+            replacePendingStream(null);
+        };
+    }, [scoreId, studentId, role, enabled, leave, replacePendingStream]);
 
     useEffect(() => {
         if (!enabled) return;
@@ -118,6 +161,10 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
             });
             active = { engine, teacherInCall: false };
             activeRef.current = active;
+            if (pendingStream.current) {
+                void engine.setLocalStream(pendingStream.current);
+                pendingStream.current = null;
+            }
             await activeCall.start();
         };
         void connect();
@@ -125,12 +172,12 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
         return () => {
             cancelled = true;
             clearTimeout(retry);
-            active?.engine.leave();
+            leave();
             if (activeRef.current === active) activeRef.current = null;
             call?.stop();
             setSession((prev) => (prev?.key === sessionKey ? null : prev));
         };
-    }, [scoreId, studentId, role, userId, sessionKey]);
+    }, [scoreId, studentId, role, userId, sessionKey, leave]);
 
     const start = useCallback(async () => {
         await activeRef.current?.engine.start();
@@ -141,13 +188,14 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
         if (active?.teacherInCall) await active.engine.join();
     }, []);
 
-    if (!sessionKey || session?.key !== sessionKey) {
-        return { ...IDLE_ENGINE, teacherInCall: false, start, join };
-    }
+    const current = session?.key === sessionKey ? session : null;
     return {
-        ...session.engine,
-        teacherInCall: session.teacherInCall,
+        ...(current?.engine ?? IDLE_ENGINE),
+        teacherInCall: current?.teacherInCall ?? false,
         start,
         join,
+        leave,
+        end,
+        setLocalStream,
     };
 };
