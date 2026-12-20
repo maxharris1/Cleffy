@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react';
 
+import { ExportNotebookDialog, type NotebookExportRole } from '@/features/notes/ExportNotebookDialog';
 import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
 import { ViewerHeader } from '@/features/viewer/ViewerHeader';
 import type { LessonPageRow, PracticeNoteRow } from '@/types/database';
@@ -22,6 +23,8 @@ export interface NotebookDay {
 interface NotebookViewProps {
     scoreTitle: string;
     copy: string | null;
+    exportRole: NotebookExportRole;
+    studentUserId?: string | null;
     days: NotebookDay[];
     today: string;
     selectedDate: string;
@@ -89,6 +92,8 @@ const DayPages = ({
 export const NotebookView = ({
     scoreTitle,
     copy,
+    exportRole,
+    studentUserId = null,
     days,
     today,
     selectedDate,
@@ -100,18 +105,30 @@ export const NotebookView = ({
     onClose,
     readOnly,
 }: NotebookViewProps) => {
+    const [exportOpen, setExportOpen] = useState(false);
     const unit = copy === null ? 'Day' : 'Lesson';
     const title = `Notebook · ${scoreTitle}`;
     const index = days.findIndex((day) => day.date === selectedDate);
     const current = days[index];
     return (
-        <Dialog label={title} size="full" withHeader={false} onClose={onClose}>
-            <div className="min-h-full bg-desk text-ink">
-                <ViewerHeader backTo={onClose} backLabel="‹ Back to score" title={title}>
-                    <span className="flex items-center text-[13px] text-on-ink-muted [overflow-wrap:anywhere] lg:min-h-11">
-                        {`${copy ?? 'Your copy'} · ${days.length} ${unit.toLowerCase()}${days.length === 1 ? '' : 's'}`}
-                    </span>
-                </ViewerHeader>
+        <>
+            <Dialog label={title} size="full" withHeader={false} onClose={onClose}>
+                <div className="min-h-full bg-desk text-ink">
+                    <ViewerHeader backTo={onClose} backLabel="‹ Back to score" title={title}>
+                        <span className="flex items-center text-[13px] text-on-ink-muted [overflow-wrap:anywhere] lg:min-h-11">
+                            {`${copy ?? 'Your copy'} · ${days.length} ${unit.toLowerCase()}${days.length === 1 ? '' : 's'}`}
+                        </span>
+                        {current ? (
+                            <Button
+                                variant="inkGhost"
+                                size="sm"
+                                className="rounded-xl! bg-paper/10! text-paper! hover:bg-paper/15!"
+                                onClick={() => setExportOpen(true)}
+                            >
+                                Export PDF
+                            </Button>
+                        ) : null}
+                    </ViewerHeader>
                 {current ? (
                     <div className="flex flex-col gap-6 p-4 pb-[max(1.5rem,var(--safe-bottom))] sm:flex-row sm:px-6 sm:pt-[18px]">
                         <nav
@@ -211,5 +228,18 @@ export const NotebookView = ({
                 )}
             </div>
         </Dialog>
+            {exportOpen && current ? (
+                <ExportNotebookDialog
+                    scoreTitle={scoreTitle}
+                    copy={copy}
+                    exportRole={exportRole}
+                    days={days}
+                    currentDay={current}
+                    today={today}
+                    studentUserId={studentUserId}
+                    onClose={() => setExportOpen(false)}
+                />
+            ) : null}
+        </>
     );
 };
