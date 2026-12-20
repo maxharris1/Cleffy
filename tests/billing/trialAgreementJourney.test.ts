@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
@@ -24,7 +25,13 @@ import {
     type TrialSubscriptionSnapshot,
 } from '../../supabase/functions/_shared/billingOutbox';
 import * as billingTerms from '../../supabase/functions/_shared/billingTerms';
-import type { InvoiceLike } from '../../supabase/functions/_shared/cancelFlow';
+import {
+    CANCELLABLE_STATUSES,
+    type CancelDeps,
+    firstChargeAtOf,
+    handleCancel,
+    type InvoiceLike,
+} from '../../supabase/functions/_shared/cancelFlow';
 import {
     type CheckoutDeps,
     type CheckoutSessionParams,
@@ -37,6 +44,7 @@ import { readCappedJson } from '../../supabase/functions/_shared/readCappedJson'
 import { resendIdempotencyKey, sendViaResend } from '../../supabase/functions/_shared/resendDelivery';
 import { retryDelayMs } from '../../supabase/functions/_shared/retryDelay';
 import {
+    type CancellationNotice,
     handleStripeEvent,
     holdsRunningSubscription,
     liveSubscriptionOf,
@@ -59,6 +67,7 @@ export type JourneyStage =
     | 'checkout'
     | 'webhook'
     | 'plan_change'
+    | 'cancel'
     | 'account'
     | 'banner'
     | 'trial_started_mail'
@@ -118,6 +127,7 @@ export const BASELINE_STAGES: readonly JourneyStage[] = [
 const POST_CHECKOUT_STAGES: ReadonlySet<JourneyStage> = new Set([
     'webhook',
     'plan_change',
+    'cancel',
     'account',
     'banner',
     'trial_started_mail',
@@ -275,6 +285,44 @@ const PRICE_TIERS = {
 const jsonResponse = (body: unknown, status = 200): Response =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+const sha256Hex = async (value: string) => createHash('sha256').update(value).digest('hex');
+
+const cancelPost = (body: unknown) =>
+    new Request('https://edge.test/functions/v1/billing-cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://cleffy.io' },
+        body: JSON.stringify(body),
+    });
+
+export interface CancelPeekResult {
+    email?: string | null;
+    plan?: string | null;
+    status?: string;
+    periodEnd?: string | null;
+    alreadyCancelling?: boolean;
+    refundEligible?: boolean;
+    code?: string;
+}
+
+export interface CancelConfirmResult {
+    cancelled?: boolean;
+    cancelledAt?: string;
+    endsAt?: string | null;
+    refundRequested?: boolean;
+    refundRequestFailed?: boolean;
+    code?: string;
+}
+
+export interface RunCancelResult {
+    peekStatus: number;
+    peek: CancelPeekResult;
+    cancelStatus: number;
+    cancel: CancelConfirmResult;
+    webhookStatus: number | null;
+    row: SubscriptionUpsert | null;
+    refundEmailsSent: number;
+}
+
 const withTimeZone = <T>(zone: string, fn: () => T): T => {
     const prior = process.env.TZ;
     vi.stubEnv('TZ', zone);
@@ -338,6 +386,7 @@ export class JourneyBillingStore implements WebhookStore {
     readonly remote = new Map<string, StripeSubscriptionLike>();
     readonly trials: Array<{ userId: string; subscriptionId: string; trialStartIso: string; trialEndIso: string }> = [];
     readonly invoices: InvoiceLike[] = [];
+    readonly cancellationNotices: CancellationNotice[] = [];
 
     constructor(
         readonly billing: FakeBilling,
@@ -396,7 +445,9 @@ export class JourneyBillingStore implements WebhookStore {
     recordPendingDuplicateUndo = async () => undefined;
     settleDuplicateUndo = async () => undefined;
     recordPurchaseNotice = async (notice: PurchaseNotice) => this.onPurchaseNotice?.(notice);
-    recordCancellationNotice = async () => undefined;
+    recordCancellationNotice = async (notice: CancellationNotice) => {
+        this.cancellationNotices.push(notice);
+    };
     accountDeletionPending: WebhookStore['accountDeletionPending'] = async () => 'clear';
     subscriptionForCharge: WebhookStore['subscriptionForCharge'] = async () => ({ kind: 'no_invoice' });
     refundedByDuplicateLedger = async () => false;
@@ -429,6 +480,7 @@ export class TrialAgreementHarness {
 
     private webhookRan = false;
     private planChangeSeq = 0;
+    private cancelSeq = 0;
     private claimSeq = 0;
     private consentSeq = 0;
     private outboxSeq = 0;
@@ -896,6 +948,145 @@ export class TrialAgreementHarness {
         return { status: result.status, row: mirrored };
     }
 
+    private cancelDeps(tokenHash: string): CancelDeps {
+        const { accountId, subscriptionId } = this.config;
+        let used = false;
+        return {
+            json: jsonResponse,
+            readJson: readCappedJson,
+            options: () => new Response(null, { status: 204 }),
+            clientKey: () => '127.0.0.1',
+            checkRateLimit: async () => ({ ok: true }),
+            modeForRequest: () => 'live',
+            appOrigin: () => 'https://cleffy.io',
+            sha256Hex,
+            queueCancelLink: async () => undefined,
+            sendQueued: () => undefined,
+            emailOfUser: async (id) => this.users.get(id)?.email ?? null,
+            cancellableSubscription: async (userId) => {
+                const row = this.subscriptions.get(subscriptionId);
+                if (!row || row.user_id !== userId || !CANCELLABLE_STATUSES.includes(row.status)) {
+                    return null;
+                }
+                return {
+                    subscriptionId: row.stripe_subscription_id,
+                    priceId: row.price_id,
+                    status: row.status,
+                    periodEnd: row.current_period_end,
+                    cancelAtPeriodEnd: row.cancel_at_period_end,
+                };
+            },
+            firstChargeAt: async () => firstChargeAtOf(this.store.invoices),
+            readToken: async (hash) =>
+                hash === tokenHash && !used ? { userId: accountId, mode: 'live', refundRequest: null } : null,
+            consumeToken: async (hash) => {
+                if (hash !== tokenHash) {
+                    return 'not_found';
+                }
+                if (used) {
+                    return 'used';
+                }
+                used = true;
+                return 'consumed';
+            },
+            liveSubscription: async (id) => {
+                const remote = this.store.remote.get(id);
+                return remote ? liveSubscriptionOf(remote) : null;
+            },
+            cancelAtPeriodEnd: async (id) => {
+                const remote = this.store.remote.get(id);
+                if (!remote) {
+                    throw new Error('missing remote subscription');
+                }
+                const updated = { ...remote, cancel_at_period_end: true };
+                this.store.remote.set(id, updated);
+                return liveSubscriptionOf(updated);
+            },
+            sendEmail: this.sendEmail,
+            idempotencyKey: resendIdempotencyKey,
+            terms: billingTerms,
+            planNameForPrice: (id) => {
+                const slot = id && LIVE_TO_SLOT.get(id);
+                return slot ? billingTerms.PLAN_NAMES[slot] : null;
+            },
+            accountDeletionPending: async () => 'clear',
+            releaseTokenIfDeletionPending: async () => 'clear',
+            keepRefundRequest: async (_hash, request) => request,
+            now: () => this.billing.now.getTime(),
+            logError: () => undefined,
+        };
+    }
+
+    async runCancel(options: { atMs?: number; requestRefund?: boolean } = {}): Promise<RunCancelResult> {
+        if (!this.webhookRan) {
+            throw new Error('runWebhook() must run before runCancel()');
+        }
+        if (options.atMs !== undefined) {
+            this.setClock(options.atMs);
+        }
+        const { accountLabel, subscriptionId, subscriptionLabel } = this.config;
+        const seq = ++this.cancelSeq;
+        const token = `synthetic-cancel-link-${seq}`;
+        const deps = this.cancelDeps(await sha256Hex(token));
+        const prevCancelling = this.store.remote.get(subscriptionId)?.cancel_at_period_end;
+        const sentBefore = this.resend.delivered.length;
+        const peekResponse = await handleCancel(cancelPost({ action: 'peek', token }), deps);
+        const peek: CancelPeekResult = await peekResponse.json();
+        const cancelResponse = await handleCancel(
+            cancelPost({ action: 'cancel', token, requestRefund: options.requestRefund ?? false }),
+            deps,
+        );
+        const cancel: CancelConfirmResult = await cancelResponse.json();
+        const responses = {
+            peekStatus: peekResponse.status,
+            peek,
+            cancelStatus: cancelResponse.status,
+            cancel,
+            refundEmailsSent: this.resend.delivered.length - sentBefore,
+        };
+        if (cancelResponse.status !== 200 || cancel.cancelled !== true) {
+            return { ...responses, webhookStatus: null, row: this.subscriptions.get(subscriptionId) ?? null };
+        }
+
+        const event: StripeEventLike = {
+            id: `evt_cancel_updated_${seq}`,
+            type: 'customer.subscription.updated',
+            created: Math.floor(this.billing.now.getTime() / 1000),
+            data: {
+                object: this.store.remote.get(subscriptionId)!,
+                previous_attributes: { cancel_at_period_end: prevCancelling },
+            },
+        };
+        const result = await handleStripeEvent(event, this.store, PRICE_TIERS);
+        const row = this.subscriptions.get(subscriptionId);
+        if (result.status !== 200 || result.body.applied !== 'subscription_upserted' || !row) {
+            throw new Error(`handleStripeEvent(cancel) failed with status ${result.status}`);
+        }
+        this.recordReceipt({
+            stage: 'cancel',
+            accountId: row.user_id,
+            subscriptionId: row.stripe_subscription_id,
+            summary: `${accountLabel} scheduled cancellation of ${subscriptionLabel}`,
+        });
+        this.recordBoundary({
+            stage: 'cancel',
+            assertion: 'handleCancel schedules cancellation and handleStripeEvent mirrors the update',
+            boundary: 'real_local',
+            component: 'handleCancel / handleStripeEvent',
+            required: true,
+            summary: `${accountLabel} processed cancellation and subscription update`,
+        });
+        this.recordBoundary({
+            stage: 'cancel',
+            assertion: 'In-memory cancel link, invoices, Stripe subscription and mail transport',
+            boundary: 'simulated_boundary',
+            component: 'CancelDeps / JourneyBillingStore / FakeResend',
+            required: true,
+            summary: `${accountLabel} used a synthetic cancel link and local subscription store`,
+        });
+        return { ...responses, webhookStatus: result.status, row };
+    }
+
     private async projectAccountState(): Promise<{ entitlements: Entitlements; subscriptionId: string | null }> {
         const { accountId } = this.config;
         const resolved = await this.billing.getEntitlements(accountId);
@@ -1262,6 +1453,21 @@ export class TrialAgreementHarness {
         return id;
     }
 
+    private sendEmail: TrialReminderDeps['sendEmail'] = (to, message, options) =>
+        sendViaResend({
+            apiKey: 're_test_local',
+            idempotencyKey: options.idempotencyKey,
+            email: {
+                from: 'Cleffy <noreply@cleffy.io>',
+                to: [to],
+                subject: message.subject,
+                text: message.text,
+                html: message.html,
+                reply_to: options.replyTo,
+            },
+            fetch: this.resend.fetch,
+        });
+
     async drainDueMail(): Promise<StoredOutboxRow[]> {
         const { cardLast4 } = this.config;
         const sentRows: StoredOutboxRow[] = [];
@@ -1280,19 +1486,7 @@ export class TrialAgreementHarness {
                 const user = this.users.get(uid);
                 return user ? { email: user.email, firstName: user.displayName.split(' ')[0] ?? null } : null;
             },
-            sendEmail: (to, message, options) =>
-                sendViaResend({
-                    apiKey: 're_test_local',
-                    idempotencyKey: options.idempotencyKey,
-                    email: {
-                        from: 'Cleffy <noreply@cleffy.io>',
-                        to: [to],
-                        subject: message.subject,
-                        text: message.text,
-                        html: message.html,
-                    },
-                    fetch: this.resend.fetch,
-                }),
+            sendEmail: this.sendEmail,
             idempotencyKey: resendIdempotencyKey,
             slotForPrice: (id) => LIVE_TO_SLOT.get(id) ?? null,
             storefrontOrigin: () => 'https://cleffy.io',
@@ -1452,6 +1646,98 @@ describe('JourneyBillingStore remote read and outbox observation', () => {
             { kind: 'trial_ending_reminder', outcome: 'done', reason: 'cancelling' },
         ]);
         expect(harness.budgetReserved).toEqual(budgetBefore);
+    });
+});
+
+export const TRIAL_END_ORACLE = '2026-12-16T04:59:59.000Z';
+
+describe('ac-1: Teacher trial cancellation before expiry', () => {
+    const cancelledAt = '2026-12-04T15:00:00.000Z';
+    const stages = ['review', 'checkout', 'webhook', 'trial_started_mail', 'cancel'] as const;
+
+    const startTrial = async (amountPaid: number) => {
+        const harness = new TrialAgreementHarness();
+        const review = harness.runReview();
+        const checkout = await harness.runCheckout();
+        await harness.runWebhook();
+        await harness.runTrialStartedMail();
+        harness.store.invoices.push({
+            status: 'paid',
+            amount_paid: amountPaid,
+            status_transitions: { paid_at: Math.floor(Date.now() / 1000) },
+        });
+        return { harness, review, checkout };
+    };
+
+    it('keeps the agreed end, declines a refund for a $0 invoice and suppresses the queued reminder', async () => {
+        const { harness, review, checkout } = await startTrial(0);
+        const { accountId, subscriptionId } = harness.config;
+        expect(review.trialEndsOn).toBe('2026-12-15');
+        expect(checkout.sessionParams.subscription_data?.trial_end).toBe(Date.parse(TRIAL_END_ORACLE) / 1000);
+        expect(firstChargeAtOf(harness.store.invoices)).toBeNull();
+        const reminder = harness.outbox.find((row) => row.kind === 'trial_ending_reminder')!;
+        expect(reminder.payload).toMatchObject({ userId: accountId, subscriptionId, trialEnd: TRIAL_END_ORACLE });
+        expect(reminder.dueAt).toBeGreaterThan(Date.parse(cancelledAt));
+        expect(reminder.dueAt).toBeLessThan(Date.parse(TRIAL_END_ORACLE));
+
+        const result = await harness.runCancel({ atMs: Date.parse(cancelledAt), requestRefund: true });
+        expect(result).toMatchObject({
+            peekStatus: 200,
+            peek: { status: 'trialing', alreadyCancelling: false, periodEnd: TRIAL_END_ORACLE, refundEligible: false },
+            cancelStatus: 200,
+            cancel: {
+                cancelled: true,
+                cancelledAt,
+                endsAt: TRIAL_END_ORACLE,
+                refundRequested: false,
+                refundRequestFailed: false,
+            },
+            refundEmailsSent: 0,
+            webhookStatus: 200,
+            row: { status: 'trialing', cancel_at_period_end: true, current_period_end: TRIAL_END_ORACLE },
+        });
+        expect(harness.store.cancellationNotices).toMatchObject([
+            { userId: accountId, subscriptionId, endsAt: TRIAL_END_ORACLE, cancelledAt },
+        ]);
+
+        const budgetBefore = new Map(harness.budgetReserved);
+        const settledBefore = harness.settled.length;
+        harness.setClock(reminder.dueAt);
+        expect(await harness.drainDueMail()).toEqual([]);
+        expect(harness.settled.slice(settledBefore)).toEqual([
+            { kind: 'trial_ending_reminder', outcome: 'done', reason: 'cancelling' },
+        ]);
+        expect(harness.resend.delivered).toHaveLength(1);
+        expect(harness.resend.requests).toHaveLength(1);
+        expect(harness.budgetReserved).toEqual(budgetBefore);
+
+        const verdict = harness.evaluate(stages);
+        expect(verdict).toMatchObject({ verdict: 'complete', reasons: [] });
+        for (const boundary of ['real_local', 'simulated_boundary'] as const) {
+            expect(verdict.report[boundary]).toContainEqual(
+                expect.objectContaining({ stage: 'cancel', required: true }),
+            );
+        }
+    });
+
+    it('allows a refund request for a recent nonzero payment', async () => {
+        const { harness } = await startTrial(100);
+        const result = await harness.runCancel({ atMs: Date.parse(cancelledAt), requestRefund: true });
+        expect(result.peek.refundEligible).toBe(true);
+        expect(result.cancel.refundRequested).toBe(true);
+        expect(result.refundEmailsSent).toBe(1);
+    });
+
+    it('rejects disconnected or unredacted cancel receipts', async () => {
+        const { harness } = await startTrial(0);
+        await harness.runCancel({ atMs: Date.parse(cancelledAt) });
+        const withCancel = (changes: Partial<StageReceipt>) =>
+            verdictOf(harness, {
+                requiredStages: stages,
+                receipts: harness.receipts.map((r) => (r.stage === 'cancel' ? { ...r, ...changes } : r)),
+            });
+        expect(withCancel({ subscriptionId: 'sub_other' }).reasons).toContain('stage "cancel" subscription mismatch');
+        expect(() => withCancel({ summary: harness.config.email })).toThrow(/outcome\(\) refused/);
     });
 });
 
