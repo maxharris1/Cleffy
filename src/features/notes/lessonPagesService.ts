@@ -102,3 +102,41 @@ export const deleteLessonPage = async (id: string): Promise<void> => {
         throw new Error(`Could not delete that page: ${error.message}`);
     }
 };
+
+export interface PageInk {
+    authors: Set<string>;
+    /** Local ISO dates a stroke landed on the page. */
+    days: Set<string>;
+}
+
+export const localIsoDate = (timestamp: string): string => {
+    const at = new Date(timestamp);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+};
+
+/** Who drew on each of a score's pages, and on which days: no column holds either (annotations_lesson_page_select lets the owner read them). */
+export const listPageInk = async (documentId: string): Promise<Map<string, PageInk>> => {
+    const { data, error } = await getSupabase()
+        .from('annotations')
+        .select('lesson_page_id, created_by, created_at')
+        .eq('document_id', documentId)
+        .not('lesson_page_id', 'is', null)
+        .is('deleted_at', null);
+    if (error) {
+        throw new Error(`Could not load page ink: ${error.message}`);
+    }
+    const ink = new Map<string, PageInk>();
+    for (const stroke of data) {
+        if (!stroke.lesson_page_id) {
+            continue;
+        }
+        const page = ink.get(stroke.lesson_page_id) ?? { authors: new Set<string>(), days: new Set<string>() };
+        if (stroke.created_by) {
+            page.authors.add(stroke.created_by);
+        }
+        page.days.add(localIsoDate(stroke.created_at));
+        ink.set(stroke.lesson_page_id, page);
+    }
+    return ink;
+};

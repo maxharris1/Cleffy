@@ -1113,6 +1113,20 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         pageCount && pageCount > 0
             ? `Score · page ${Math.min(focusedPageIndex + 1, pageCount)} of ${pageCount}`
             : 'Score';
+    const notesDocked = notesOpen && !isPhone;
+    const notesPanel = (docked: boolean) => (
+        <NotesPanel
+            documentId={docId}
+            scoreTitle={state.doc.title}
+            role={state.role === 'owner' ? 'owner' : 'member'}
+            docked={docked}
+            onOpenPage={(id) => {
+                setNotesOpen(false);
+                openLessonPage(id);
+            }}
+            onClose={() => setNotesOpen(false)}
+        />
+    );
     const hideScore = pageOpen && isPhone && activePhonePane !== 'score' && !standMode;
     const hidePage = isPhone && activePhonePane !== 'page';
 
@@ -1204,7 +1218,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 <button
                     type="button"
                     title="Practice notes — a journal by lesson day"
-                    onClick={() => setNotesOpen(true)}
+                    aria-pressed={notesOpen}
+                    onClick={() => setNotesOpen((open) => !open)}
                     className={buttonClassName('inkGhost', 'sm', INK_TEXT_ACTION)}
                 >
                     Notes
@@ -1259,7 +1274,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     className={
                         pageOpen
                             ? 'relative flex min-h-0 flex-1 flex-col sm:flex-row sm:gap-5 sm:px-5 sm:pt-4 sm:pb-[5.5rem]'
-                            : 'relative flex min-h-0 flex-1 flex-col'
+                            : `relative flex min-h-0 flex-1 ${notesDocked ? 'flex-row' : 'flex-col'}`
                     }
                 >
                     {/* Every notice floats over the active pane in one region, so one
@@ -1380,6 +1395,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             />
                         </div>
                     ) : null}
+                    {notesDocked ? notesPanel(true) : null}
                 </div>
                 {playAlongEnabled && playAlongOpen ? (
                     <div id="play-along-bar" className="flex-none">
@@ -1413,13 +1429,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     }}
                 />
             ) : null}
-            {notesOpen ? (
-                <NotesPanel
-                    documentId={docId}
-                    role={state.role === 'owner' ? 'owner' : 'member'}
-                    onClose={() => setNotesOpen(false)}
-                />
-            ) : null}
+            {notesOpen && isPhone ? notesPanel(false) : null}
         </div>
     );
 };

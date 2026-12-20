@@ -1,9 +1,7 @@
-import { useNavigate } from 'react-router';
-
 import type { NoteRecipient } from '@/features/notes/notesService';
 import { useNewLessonPage, type PageAudience } from '@/features/notes/useNewLessonPage';
 import { dayLabel, shortDay } from '@/features/viewer/lessonPage/lessonPageLabels';
-import type { LessonPagePaper } from '@/types/database';
+import type { LessonPagePaper, LessonPageRow } from '@/types/database';
 import { Button } from '@/ui/Button';
 import { fieldClassName, fieldLabelClassName } from '@/ui/classNames';
 import { Dialog } from '@/ui/Dialog';
@@ -102,10 +100,16 @@ export interface NewLessonPageDialogProps {
     scoreTitle: string;
     recipients: NoteRecipient[];
     onClose: () => void;
+    onCreated: (page: LessonPageRow) => void;
 }
 
-export const NewLessonPageDialog = ({ documentId, scoreTitle, recipients, onClose }: NewLessonPageDialogProps) => {
-    const navigate = useNavigate();
+export const NewLessonPageDialog = ({
+    documentId,
+    scoreTitle,
+    recipients,
+    onClose,
+    onCreated,
+}: NewLessonPageDialogProps) => {
     const teacher = recipients.length > 0;
     const only = recipients.length === 1 ? recipients[0]! : null;
     const studentName = only?.displayName ?? 'your students';
@@ -115,7 +119,7 @@ export const NewLessonPageDialog = ({ documentId, scoreTitle, recipients, onClos
         teacher,
         onCreated: (page) => {
             onClose();
-            void navigate(`/doc/${page.document_id}?lessonPage=${page.id}`);
+            onCreated(page);
         },
     });
     const youAnd = `You and ${studentName}`;
