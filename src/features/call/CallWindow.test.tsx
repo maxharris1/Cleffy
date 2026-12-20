@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CallWindow } from '@/features/call/CallWindow';
 import type { CallState } from '@/features/call/peerConnection';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
+import { useBottomDock } from '@/features/viewer/bottomDock';
 
 const published = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
 
@@ -341,5 +342,70 @@ describe('CallWindow placement', () => {
         expect(screen.getByRole('button', { name: 'Call window, floating' })).toBeInTheDocument();
         expect(region()).toHaveStyle({ left: '848px', top: '16px', width: '304px' });
         expect(published()).toBe('');
+    });
+});
+
+describe('phone call tile', () => {
+    const tile = () => screen.getByRole('region', { name: 'Lesson call' });
+    const Dock = () => <div ref={useBottomDock()} data-testid="dock" />;
+    const renderPhone = () =>
+        render(
+            <>
+                <Dock />
+                <CallWindow role="student" remoteName="Clara" call={makeCall({ status: 'connected' })} />
+            </>,
+        );
+
+    beforeEach(() => {
+        setViewerWidth(390);
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this.dataset.testid === 'dock') return DOMRect.fromRect({ width: 390, height: 56 });
+            return DOMRect.fromRect({ width: 390, height: 844 });
+        });
+    });
+
+    afterEach(() => window.localStorage.clear());
+
+    it('below 640 px renders a corner tile raised by the bottom dock height', () => {
+        renderPhone();
+        expect(tile()).toHaveClass('w-40');
+        expect(tile()).toHaveStyle({ bottom: '72px', right: '16px' });
+        expect(tile()).toHaveTextContent('In call · 2');
+        expect(published()).toBe('');
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse call window' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand call window' }));
+        expect(tile()).toHaveStyle({ bottom: '72px', right: '16px' });
+        expect(published()).toBe('');
+    });
+
+    it('ignores a saved floating placement and never reserves the right dock at 639 px', () => {
+        setViewerWidth(639);
+        window.localStorage.setItem(
+            'cleffy:call-window',
+            JSON.stringify({ mode: 'floating', x: 12, y: 42, width: 500 }),
+        );
+        renderPhone();
+        expect(tile()).toHaveStyle({ bottom: '72px', right: '16px' });
+        expect(published()).toBe('');
+    });
+
+    it('uses the normal placement again at 640 px', () => {
+        setViewerWidth(640);
+        renderPhone();
+        expect(tile()).toHaveStyle({ width: '320px' });
+        expect(tile()).toHaveClass('bottom-4');
+        expect(published()).toBe('');
+    });
+
+    it('drags the phone tile to the top-left corner without changing desktop placement', () => {
+        renderPhone();
+        const handle = screen.getByRole('button', { name: 'Call window, floating' });
+        fireEvent.pointerDown(handle, { button: 0, clientX: 250, clientY: 614 });
+        fireEvent.pointerMove(handle, { clientX: 100, clientY: 120 });
+        expect(tile()).toHaveStyle({ transform: 'translate(-150px, -494px)' });
+        fireEvent.pointerUp(handle, { clientX: 100, clientY: 120 });
+        expect(tile()).toHaveStyle({ left: '16px', top: '16px' });
+        expect(published()).toBe('');
+        expect(window.localStorage.getItem('cleffy:call-window')).toBeNull();
     });
 });
