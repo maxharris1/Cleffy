@@ -7,6 +7,7 @@ import {
     type CallPresenceUpdate,
     type CallRole,
     type CallSignalingChannel,
+    type CallState,
     type FetchCallIceFn,
     type PeerConnectionIceEventLike,
     type PeerConnectionLike,
@@ -2179,5 +2180,354 @@ describe('CallPeerEngine', () => {
             relay: false,
         });
         expect(student.createdStreams[1]!.tracks).toEqual([retryTrack]);
+    });
+});
+
+class FakePeerConnection implements PeerConnectionLike {
+    signalingState: RTCSignalingState = 'stable';
+    iceConnectionState: RTCIceConnectionState = 'new';
+    onnegotiationneeded: (() => void) | null = null;
+    onicecandidate: ((event: PeerConnectionIceEventLike) => void) | null = null;
+    oniceconnectionstatechange: (() => void) | null = null;
+    ontrack: ((event: PeerConnectionTrackEventLike) => void) | null = null;
+
+    readonly ops: string[] = [];
+    readonly remoteSdps: string[] = [];
+    readonly remoteCandidates: string[] = [];
+
+    private currentLocal: RTCSessionDescriptionInit | null = null;
+    private pendingLocal: RTCSessionDescriptionInit | null = null;
+    private currentRemote: RTCSessionDescriptionInit | null = null;
+    private pendingRemote: RTCSessionDescriptionInit | null = null;
+    private negotiationNeeded = false;
+    private negotiationQueued = false;
+    private connectQueued = false;
+    private offerSeq = 0;
+    private answerSeq = 0;
+    private candidateSeq = 0;
+    private pendingTasks = 0;
+
+    constructor(readonly id: string) {}
+
+    get localDescription(): RTCSessionDescriptionInit | null {
+        return this.pendingLocal ?? this.currentLocal;
+    }
+
+    get remoteDescription(): RTCSessionDescriptionInit | null {
+        return this.pendingRemote ?? this.currentRemote;
+    }
+
+    get idle(): boolean {
+        return this.pendingTasks === 0;
+    }
+
+    addTransceiver(trackOrKind: MediaStreamTrack | string): PeerConnectionTransceiverLike {
+        this.ops.push(`addTransceiver:${String(trackOrKind)}`);
+        this.setNegotiationNeeded();
+        return { sender: { replaceTrack: async () => undefined } };
+    }
+
+    restartIce(): void {
+        this.ops.push('restartIce');
+        this.setNegotiationNeeded();
+    }
+
+    async setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
+        const type = description?.type ?? (this.signalingState === 'have-remote-offer' ? 'answer' : 'offer');
+        if (type === 'offer') {
+            if (this.signalingState !== 'stable' && this.signalingState !== 'have-local-offer') {
+                throw new DOMException(`offer in ${this.signalingState}`, 'InvalidStateError');
+            }
+            this.offerSeq += 1;
+            this.pendingLocal = { type, sdp: `${this.id}-offer-${this.offerSeq}` };
+            this.signalingState = 'have-local-offer';
+            this.negotiationNeeded = false;
+        } else {
+            if (this.signalingState !== 'have-remote-offer') {
+                throw new DOMException(`answer in ${this.signalingState}`, 'InvalidStateError');
+            }
+            this.answerSeq += 1;
+            this.currentLocal = { type: 'answer', sdp: `${this.id}-answer-${this.answerSeq}` };
+            this.currentRemote = this.pendingRemote;
+            this.pendingLocal = null;
+            this.pendingRemote = null;
+            this.signalingState = 'stable';
+        }
+        this.ops.push(`setLocalDescription:${this.localDescription?.sdp}`);
+        this.gatherCandidates();
+        this.onStateChanged();
+    }
+
+    async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+        if (description.type === 'offer') {
+            if (this.signalingState === 'have-local-offer') {
+                this.pendingLocal = null;
+                this.signalingState = 'stable';
+                this.negotiationNeeded = true;
+                this.ops.push('rollback');
+            }
+            if (this.signalingState !== 'stable') {
+                throw new DOMException(`remote offer in ${this.signalingState}`, 'InvalidStateError');
+            }
+            this.pendingRemote = { type: 'offer', sdp: description.sdp };
+            this.signalingState = 'have-remote-offer';
+        } else {
+            if (this.signalingState !== 'have-local-offer') {
+                throw new DOMException(`remote answer in ${this.signalingState}`, 'InvalidStateError');
+            }
+            this.currentLocal = this.pendingLocal;
+            this.currentRemote = { type: 'answer', sdp: description.sdp };
+            this.pendingLocal = null;
+            this.signalingState = 'stable';
+        }
+        this.remoteSdps.push(description.sdp ?? '');
+        this.ops.push(`setRemoteDescription:${description.sdp}`);
+        this.onStateChanged();
+    }
+
+    async addIceCandidate(candidate?: RTCIceCandidateInit | null): Promise<void> {
+        if (!this.remoteDescription) {
+            throw new DOMException('no remote description', 'InvalidStateError');
+        }
+        if (candidate?.candidate) {
+            this.remoteCandidates.push(candidate.candidate);
+        }
+        this.onStateChanged();
+    }
+
+    setConfiguration(): void {}
+
+    async getStats(): Promise<ReadonlyMap<string, unknown>> {
+        return new Map();
+    }
+
+    close(): void {
+        this.ops.push('close');
+    }
+
+    private later(task: () => void): void {
+        this.pendingTasks += 1;
+        setTimeout(() => {
+            this.pendingTasks -= 1;
+            task();
+        }, 0);
+    }
+
+    private setNegotiationNeeded(): void {
+        this.negotiationNeeded = true;
+        this.onStateChanged();
+    }
+
+    private gatherCandidates(): void {
+        this.candidateSeq += 1;
+        const candidate = `candidate:${this.id}-${this.candidateSeq} 1 udp 2122260223 192.0.2.1 5000${this.candidateSeq} typ host`;
+        this.later(() => {
+            this.onicecandidate?.({ candidate: { candidate, sdpMid: '0', sdpMLineIndex: 0 } });
+            this.onicecandidate?.({ candidate: null });
+        });
+    }
+
+    private onStateChanged(): void {
+        if (this.signalingState === 'stable' && this.negotiationNeeded && !this.negotiationQueued) {
+            this.negotiationQueued = true;
+            this.later(() => {
+                this.negotiationQueued = false;
+                if (this.signalingState === 'stable' && this.negotiationNeeded) {
+                    this.onnegotiationneeded?.();
+                }
+            });
+        }
+        const canConnect =
+            this.signalingState === 'stable' &&
+            this.currentLocal !== null &&
+            this.currentRemote !== null &&
+            this.remoteCandidates.length > 0;
+        if (canConnect && this.iceConnectionState !== 'connected' && !this.connectQueued) {
+            this.connectQueued = true;
+            this.later(() => {
+                this.iceConnectionState = 'connected';
+                this.oniceconnectionstatechange?.();
+            });
+        }
+    }
+}
+
+const createSignalingBus = (engines: () => Record<CallRole, CallPeerEngine>) => {
+    const sent: CallMessage[] = [];
+    const errors: unknown[] = [];
+    const held: { to: CallRole; message: CallMessage }[] = [];
+    let holdWhen: ((message: CallMessage) => boolean) | null = null;
+    let inFlight = 0;
+
+    const deliver = (to: CallRole, message: CallMessage) => {
+        inFlight += 1;
+        setTimeout(() => {
+            engines()
+                [to].handleMessage(message)
+                .catch((error: unknown) => errors.push(error))
+                .finally(() => {
+                    inFlight -= 1;
+                });
+        }, 0);
+    };
+
+    const channelFor = (from: CallRole): CallSignalingChannel => ({
+        send: async (message) => {
+            expect(parseCallMessage(message.event, message.payload, wireIds)).toEqual(message);
+            sent.push(message);
+            const to: CallRole = from === 'teacher' ? 'student' : 'teacher';
+            if (holdWhen?.(message)) {
+                held.push({ to, message });
+            } else {
+                deliver(to, message);
+            }
+            return true;
+        },
+        setPresence: () => undefined,
+    });
+
+    return {
+        sent,
+        errors,
+        teacher: channelFor('teacher'),
+        student: channelFor('student'),
+        hold: (predicate: (message: CallMessage) => boolean) => {
+            holdWhen = predicate;
+        },
+        release: () => {
+            holdWhen = null;
+            for (const { to, message } of held.splice(0)) {
+                deliver(to, message);
+            }
+        },
+        get idle() {
+            return inFlight === 0;
+        },
+    };
+};
+
+const createLinkedCall = () => {
+    const pcs = {} as Record<CallRole, FakePeerConnection>;
+    const histories: Record<CallRole, CallState['status'][]> = { teacher: [], student: [] };
+    const bus = createSignalingBus(() => engines);
+    const fetchIce: FetchCallIceFn = async () => ({ ok: true, ...turnAnswer });
+    const makeEngine = (role: CallRole) =>
+        new CallPeerEngine({
+            role,
+            selfId: role === 'teacher' ? wireIds.ownerId : wireIds.studentId,
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: bus[role],
+            fetchIce,
+            createPeerConnection: () => {
+                pcs[role] = new FakePeerConnection(role);
+                return pcs[role];
+            },
+            onChange: (snapshot) => histories[role].push(snapshot.state.status),
+        });
+    const engines: Record<CallRole, CallPeerEngine> = {
+        teacher: makeEngine('teacher'),
+        student: makeEngine('student'),
+    };
+
+    const settle = async () => {
+        for (let turn = 0; turn < 200; turn += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            if (bus.idle && Object.values(pcs).every((pc) => pc.idle)) {
+                return;
+            }
+        }
+        throw new Error('linked call did not settle');
+    };
+
+    return { engines, pcs, histories, bus, settle };
+};
+
+const sdpsSentBy = (sent: CallMessage[], from: string, event: 'call:offer' | 'call:answer') =>
+    sent.flatMap((msg) => (msg.event === event && msg.payload.from === from ? [msg.payload.sdp] : []));
+
+describe('CallPeerEngine with linked FakePeerConnections', () => {
+    it('teacher start() then student join() reach connected on both sides', async () => {
+        const { engines, pcs, histories, bus, settle } = createLinkedCall();
+
+        await engines.teacher.start();
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'ringing' });
+        await engines.student.join();
+        await settle();
+
+        expect(histories.teacher).toEqual(['starting', 'ringing', 'connecting', 'connected']);
+        expect(histories.student).toEqual(['starting', 'connecting', 'connected']);
+        expect(bus.errors).toEqual([]);
+        for (const [role, peer] of [
+            ['teacher', 'student'],
+            ['student', 'teacher'],
+        ] as const) {
+            const pc = pcs[role];
+            expect(pc.signalingState).toBe('stable');
+            expect(pc.iceConnectionState).toBe('connected');
+            expect(pc.remoteDescription?.sdp).toMatch(new RegExp(`^${peer}-(offer|answer)-\\d+$`));
+            expect(pc.remoteCandidates.length).toBeGreaterThan(0);
+            expect(pc.remoteCandidates.every((candidate) => candidate.startsWith(`candidate:${peer}-`))).toBe(true);
+        }
+        expect(bus.sent.map((msg) => msg.event)).not.toContain('call:hangup');
+    });
+
+    it('offer collision resolves with the student polite and teacher impolite to reach connected', async () => {
+        const { engines, pcs, histories, bus, settle } = createLinkedCall();
+
+        bus.hold(
+            (msg) => msg.event === 'call:ice' || (msg.event === 'call:offer' && msg.payload.from === wireIds.ownerId),
+        );
+        await engines.teacher.start();
+        await engines.student.join();
+        await settle();
+
+        expect(pcs.teacher.signalingState).toBe('have-local-offer');
+        pcs.student.restartIce();
+        await settle();
+        expect(pcs.student.signalingState).toBe('have-local-offer');
+
+        const [teacherOffer] = sdpsSentBy(bus.sent, wireIds.ownerId, 'call:offer');
+        const collidingStudentOffer = sdpsSentBy(bus.sent, wireIds.studentId, 'call:offer').at(-1)!;
+        expect(teacherOffer).toBeDefined();
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(pcs.teacher.iceConnectionState).not.toBe('connected');
+        expect(pcs.student.iceConnectionState).not.toBe('connected');
+
+        bus.release();
+        await settle();
+
+        expect(pcs.teacher.remoteSdps).not.toContain(collidingStudentOffer);
+
+        const rollbackAt = pcs.student.ops.indexOf('rollback');
+        expect(rollbackAt).toBeGreaterThan(-1);
+        expect(pcs.student.ops.slice(rollbackAt, rollbackAt + 3)).toEqual([
+            'rollback',
+            `setRemoteDescription:${teacherOffer}`,
+            expect.stringMatching(/^setLocalDescription:student-answer-\d+$/),
+        ]);
+        expect(bus.sent).toContainEqual(
+            expect.objectContaining({
+                event: 'call:answer',
+                payload: expect.objectContaining({ from: wireIds.studentId }),
+            }),
+        );
+
+        const reOffer = sdpsSentBy(bus.sent, wireIds.studentId, 'call:offer').at(-1)!;
+        expect(reOffer).not.toBe(collidingStudentOffer);
+        expect(pcs.teacher.remoteSdps).toContain(reOffer);
+        expect(pcs.student.remoteDescription?.sdp).toMatch(/^teacher-answer-\d+$/);
+
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connected' });
+        expect(pcs.teacher.signalingState).toBe('stable');
+        expect(pcs.student.signalingState).toBe('stable');
+        for (const history of [histories.teacher, histories.student]) {
+            expect(history).not.toContain('failed');
+            expect(history).not.toContain('ended');
+        }
+        expect(bus.sent.map((msg) => msg.event)).not.toContain('call:hangup');
+        expect(bus.errors).toEqual([]);
     });
 });
