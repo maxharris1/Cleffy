@@ -387,6 +387,8 @@ export type AccessGrantSummary = {
     state: AccessGrantState;
 };
 
+export type EntitlementQuoteReason = 'no_subscription' | 'conflicting' | 'not_renewing' | 'past_due' | 'missing_terms';
+
 export type EntitlementQuote =
     | {
           known: true;
@@ -397,10 +399,7 @@ export type EntitlementQuote =
       }
     | {
           known: false;
-          amount_minor: null;
-          currency: null;
-          interval: null;
-          tax_inclusive: null;
+          reason: EntitlementQuoteReason;
       };
 
 /** What claim_pdf_export() answers. */
@@ -450,7 +449,7 @@ export type Entitlements = {
     trial_recorded?: boolean;
     /** Most recent non-revoked accepted grant within 30 days of ending, else null. Optional: servers before 20261222120000, and cached payloads from them, lack it. */
     access_grant?: AccessGrantSummary | null;
-    /** Agreed subscription terms from the mirror, or known: false when unavailable or not an own subscription. Optional: servers before 20270104120000, and cached payloads from them, lack it. */
+    /** Agreed subscription terms from the mirror, or known: false with a reason. Optional: absent means unknown (servers before 20270104120000 and cached payloads lack it). */
     quote?: EntitlementQuote;
     limits: EntitlementLimits;
 };
