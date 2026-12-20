@@ -1067,8 +1067,65 @@ export class TrialAgreementHarness {
         };
     }
 
-    private cancelDeps(tokenHash: string): CancelDeps {
-        const { accountId, subscriptionId } = this.config;
+    async runResubscribe({ atMs, amountPaid }: { atMs: number; amountPaid?: number }) {
+        const { customerId, subscriptionId, slot, country } = this.config;
+        const trial = this.store.remote.get(subscriptionId);
+        if (trial?.status !== 'canceled' || !this.sessionParams || !this.sessionId) {
+            throw new Error('runLapse() must run before runResubscribe()');
+        }
+
+        const currency = this.sessionParams.currency;
+        const paid = amountPaid ?? billingTerms.PLAN_PRICES[slot][currency];
+        if (!Number.isFinite(paid) || paid <= 0) {
+            throw new Error('resubscription amountPaid must be positive');
+        }
+        this.setClock(atMs);
+        const paidSec = Math.floor(atMs / 1000);
+        const newId = `${subscriptionId}_resub`;
+        this.store.remote.set(newId, {
+            id: newId,
+            customer: customerId,
+            status: 'active',
+            currency,
+            items: trial.items,
+            current_period_end: advanceIntervalSec(paidSec, billingTerms.PLAN_INTERVALS[slot]),
+            cancel_at_period_end: false,
+        });
+        this.store.invoices.push({
+            status: 'paid',
+            amount_paid: paid,
+            created: paidSec,
+            status_transitions: { paid_at: paidSec },
+        });
+
+        const event: StripeEventLike = {
+            id: 'evt_checkout_resub',
+            type: 'checkout.session.completed',
+            created: paidSec,
+            data: {
+                object: {
+                    id: `${this.sessionId}_resub`,
+                    mode: 'subscription',
+                    customer: customerId,
+                    subscription: newId,
+                    client_reference_id: this.sessionParams.client_reference_id,
+                    currency,
+                    amount_total: paid,
+                    created: paidSec,
+                    customer_details: { address: { country } },
+                },
+            },
+        };
+        const result = await handleStripeEvent(event, this.store, PRICE_TIERS);
+        const row = this.subscriptions.get(newId);
+        if (result.status !== 200 || result.body.applied !== 'subscription_upserted' || !row) {
+            throw new Error(`handleStripeEvent(resubscribe) failed with status ${result.status}`);
+        }
+        return { row, paidAtIso: new Date(paidSec * 1000).toISOString() };
+    }
+
+    private cancelDeps(tokenHash: string, subscriptionId: string): CancelDeps {
+        const { accountId } = this.config;
         let used = false;
         return {
             json: jsonResponse,
@@ -1136,17 +1193,22 @@ export class TrialAgreementHarness {
         };
     }
 
-    async runCancel(options: { atMs?: number; requestRefund?: boolean } = {}): Promise<RunCancelResult> {
+    async runCancel(
+        options: { atMs?: number; requestRefund?: boolean; subscriptionId?: string } = {},
+    ): Promise<RunCancelResult> {
         if (!this.webhookRan) {
             throw new Error('runWebhook() must run before runCancel()');
         }
         if (options.atMs !== undefined) {
             this.setClock(options.atMs);
         }
-        const { accountLabel, subscriptionId, subscriptionLabel } = this.config;
+        const { accountLabel } = this.config;
+        const subscriptionId = options.subscriptionId ?? this.config.subscriptionId;
+        const subscriptionLabel =
+            subscriptionId === this.config.subscriptionId ? this.config.subscriptionLabel : 'resubscription';
         const seq = ++this.cancelSeq;
         const token = `synthetic-cancel-link-${seq}`;
-        const deps = this.cancelDeps(await sha256Hex(token));
+        const deps = this.cancelDeps(await sha256Hex(token), subscriptionId);
         const prevCancelling = this.store.remote.get(subscriptionId)?.cancel_at_period_end;
         const sentBefore = this.resend.delivered.length;
         const peekResponse = await handleCancel(cancelPost({ action: 'peek', token }), deps);
@@ -2155,10 +2217,13 @@ const CONVERSION_STAGES: readonly JourneyStage[] = [
     'cancel',
 ];
 
-interface ConversionOracle {
-    reminderSendAtIso: string;
+interface RefundOracle {
     firstChargeIso: string;
     renewalEndIso: string;
+}
+
+interface ConversionOracle extends RefundOracle {
+    reminderSendAtIso: string;
     amountMinor: number;
     currency: billingTerms.Currency;
     interval: billingTerms.RenewalInterval;
@@ -2173,15 +2238,18 @@ const CONVERSION_ORACLE: ConversionOracle = {
     interval: 'year',
 };
 
-interface ObservedConversionLifecycle {
+interface ObservedRefundBoundary {
+    firstChargeAt: number | null;
+    atDeadline: RunCancelResult;
+    afterDeadline: RunCancelResult;
+}
+
+interface ObservedConversionLifecycle extends ObservedRefundBoundary {
     reminderSendAt: string;
     reminderTrialEnd: string | null;
     conversion: RunConversionResult;
     entitlementsAfterConversion: Entitlements;
-    firstChargeAt: number | null;
     emailsBeforeCancel: number;
-    atDeadline: RunCancelResult;
-    afterDeadline: RunCancelResult;
 }
 
 const probeConversion = async (
@@ -2249,8 +2317,7 @@ const conversionMismatches = (oracle: ConversionOracle, observed: ObservedConver
             mismatches.push(message);
         }
     };
-    const { conversion, entitlementsAfterConversion, atDeadline, afterDeadline } = observed;
-    const expectedFirstChargeMs = Date.parse(oracle.firstChargeIso);
+    const { conversion, entitlementsAfterConversion } = observed;
 
     check(
         observed.reminderSendAt === oracle.reminderSendAtIso,
@@ -2300,6 +2367,18 @@ const conversionMismatches = (oracle: ConversionOracle, observed: ObservedConver
     );
 
     check(observed.emailsBeforeCancel === 2, `conversion: emailsBeforeCancel ${observed.emailsBeforeCancel} !== 2`);
+    return [...mismatches, ...refundMismatches(oracle, observed)];
+};
+
+const refundMismatches = (oracle: RefundOracle, observed: ObservedRefundBoundary): string[] => {
+    const mismatches: string[] = [];
+    const check = (ok: boolean, message: string) => {
+        if (!ok) {
+            mismatches.push(message);
+        }
+    };
+    const { atDeadline, afterDeadline } = observed;
+    const expectedFirstChargeMs = Date.parse(oracle.firstChargeIso);
     check(
         observed.firstChargeAt === expectedFirstChargeMs,
         `firstChargeAt: ${String(observed.firstChargeAt)} !== ${expectedFirstChargeMs}`,
@@ -2372,203 +2451,296 @@ const conversionMismatches = (oracle: ConversionOracle, observed: ObservedConver
     return mismatches;
 };
 
-describe('ac-3: controlled-clock trial cancellation', () => {
-    it('proves cancel endsAt, reminder suppression, millisecond boundary, plan_lapse archival, and $0 refund posture against the oracle', async () => {
-        const { harness, observed } = await probeLifecycle(TRIAL_END_ORACLE);
+const RESUB_CHARGE_ORACLE = '2027-01-20T17:00:00.000Z';
+const RESUB_REFUND_DEADLINE_ORACLE = '2027-02-03T17:00:00.000Z';
+const RESUB_REFUND_EXPIRED_ORACLE = '2027-02-03T17:00:00.001Z';
+const RESUB_ORACLE: RefundOracle = {
+    firstChargeIso: RESUB_CHARGE_ORACLE,
+    renewalEndIso: '2028-01-20T17:00:00.000Z',
+};
 
-        expect(lifecycleMismatches(TRIAL_END_ORACLE, observed)).toEqual([]);
-        await expect(harness.billing.insertScore(harness.config.accountId, 'score-6')).rejects.toMatchObject({
-            code: 'P0001',
-            message: 'limit_reached',
+const probeResubscription = async (chargeAtIso: string) => {
+    const run = async (cancelAtIso: string) => {
+        const { harness, observed: trial } = await probeLifecycle(TRIAL_END_ORACLE);
+        const { row, paidAtIso } = await harness.runResubscribe({ atMs: Date.parse(chargeAtIso) });
+        expect(row).toMatchObject({ user_id: trial.lapse.row.user_id, status: 'active', tier: 'teacher' });
+        expect(row.stripe_subscription_id).not.toBe(trial.lapse.row.stripe_subscription_id);
+        expect(harness.trials.map((entry) => entry.subscriptionId)).not.toContain(row.stripe_subscription_id);
+        expect(harness.store.invoices.map((invoice) => invoice.amount_paid)).toEqual([0, 19000]);
+        expect(paidAtIso).toBe(chargeAtIso);
+
+        const firstChargeAt = firstChargeAtOf(harness.store.invoices);
+        const sentBefore = harness.resend.delivered.length;
+        const cancel = await harness.runCancel({
+            subscriptionId: row.stripe_subscription_id,
+            atMs: Date.parse(cancelAtIso),
+            requestRefund: true,
         });
-
-        const verdict = harness.evaluate(CANCEL_LAPSE_STAGES);
-        expect(verdict).toMatchObject({ verdict: 'complete', reasons: [] });
-        for (const stage of ['cancel', 'lapse'] as const) {
-            for (const boundary of ['real_local', 'simulated_boundary'] as const) {
-                expect(verdict.report[boundary]).toContainEqual(expect.objectContaining({ stage, required: true }));
-            }
-        }
-    });
-
-    it('declines refund mail on a webhook-lag lapsed trial with only a $0 invoice', async () => {
-        const trialEndMs = Date.parse(TRIAL_END_ORACLE);
-        const harness = new TrialAgreementHarness();
-        const { subscriptionId } = harness.config;
-
-        harness.runReview();
-        await harness.runCheckout();
-        await harness.runWebhook();
-        await harness.runTrialStartedMail();
-        harness.store.invoices.push({
-            status: 'paid',
-            amount_paid: 0,
-            status_transitions: { paid_at: Math.floor(harness.billing.now.getTime() / 1000) },
+        expect(cancel.row).toMatchObject({
+            stripe_subscription_id: row.stripe_subscription_id,
+            cancel_at_period_end: true,
         });
+        const recipients = harness.resend.delivered.slice(sentBefore).map((mail) => mail.to);
+        return { trial, firstChargeAt, cancel, recipients };
+    };
 
-        const remote = harness.store.remote.get(subscriptionId)!;
-        harness.store.remote.set(subscriptionId, {
-            ...remote,
-            status: 'canceled',
-            ended_at: Math.floor(trialEndMs / 1000),
-        });
-        expect(harness.subscriptions.get(subscriptionId)?.status).toBe('trialing');
-        expect(firstChargeAtOf(harness.store.invoices)).toBeNull();
-        expect(billingTerms.withinRefundWindow(null, trialEndMs)).toBe(false);
+    const eligible = await run(RESUB_REFUND_DEADLINE_ORACLE);
+    const expired = await run(RESUB_REFUND_EXPIRED_ORACLE);
+    expect(expired.firstChargeAt).toBe(eligible.firstChargeAt);
+    return { eligible, expired };
+};
 
-        const lagCancel = await harness.runCancel({ atMs: trialEndMs, requestRefund: true });
-        expect(lagCancel).toMatchObject({
-            peekStatus: 404,
-            peek: { code: 'nothing_to_cancel' },
-            cancelStatus: 404,
-            cancel: { code: 'nothing_to_cancel', refundRequested: false, refundRequestFailed: false },
-            webhookStatus: null,
-            refundEmailsSent: 0,
-        });
-        expect(harness.resend.delivered).toHaveLength(1);
-    });
+const resubscriptionMismatches = (
+    oracle: RefundOracle,
+    { eligible, expired }: Awaited<ReturnType<typeof probeResubscription>>,
+): string[] => [
+    ...lifecycleMismatches(TRIAL_END_ORACLE, eligible.trial),
+    ...lifecycleMismatches(TRIAL_END_ORACLE, expired.trial),
+    ...refundMismatches(oracle, {
+        firstChargeAt: eligible.firstChargeAt,
+        atDeadline: eligible.cancel,
+        afterDeadline: expired.cancel,
+    }),
+];
 
-    it.each([
-        {
-            name: 'oracle shifted +1s',
-            oracleEndIso: '2026-12-16T05:00:00.000Z',
-            probeEndIso: '2026-12-16T05:00:00.000Z',
-            expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
-        },
-        {
-            name: 'oracle shifted +1 day',
-            oracleEndIso: '2026-12-17T04:59:59.000Z',
-            probeEndIso: '2026-12-17T04:59:59.000Z',
-            expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
-        },
-        {
-            name: 'oracle shifted -1ms',
-            oracleEndIso: '2026-12-16T04:59:58.999Z',
-            probeEndIso: '2026-12-16T04:59:58.999Z',
-            expectedPatterns: [/cancel: endsAt/, /atEndBeforeLapse: tier teacher !== free/],
-        },
-        {
-            name: 'subscription end shifted +1s against fixed oracle',
-            oracleEndIso: TRIAL_END_ORACLE,
-            probeEndIso: TRIAL_END_ORACLE,
-            webhookTrialEndIso: '2026-12-16T05:00:00.000Z',
-            expectedPatterns: [/cancel: endsAt/, /atEndBeforeLapse: tier teacher !== free/],
-        },
-        {
-            name: 'subscription end shifted -1s against fixed oracle',
-            oracleEndIso: TRIAL_END_ORACLE,
-            probeEndIso: TRIAL_END_ORACLE,
-            webhookTrialEndIso: '2026-12-16T04:59:58.000Z',
-            expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
-        },
-    ])(
-        'fails loudly when the end instant is deliberately shifted ($name)',
-        async ({ oracleEndIso, probeEndIso, webhookTrialEndIso, expectedPatterns }) => {
-            const { observed } = await probeLifecycle(probeEndIso, { webhookTrialEndIso });
-            const mismatches = lifecycleMismatches(oracleEndIso, observed);
-            expect(mismatches.length).toBeGreaterThan(0);
-            for (const pattern of expectedPatterns) {
-                expect(mismatches.some((entry) => pattern.test(entry))).toBe(true);
-            }
-        },
-    );
+describe('ac-3: controlled-clock trial cancellation, conversion and refund boundary', () => {
+    describe('cancel branch', () => {
+        it('proves cancel endsAt, reminder suppression, millisecond boundary, plan_lapse archival, and $0 refund posture against the oracle', async () => {
+            const { harness, observed } = await probeLifecycle(TRIAL_END_ORACLE);
 
-    it('rejects disconnected or unredacted lapse receipts', async () => {
-        const { harness } = await probeLifecycle(TRIAL_END_ORACLE);
-        const withLapse = (changes: Partial<StageReceipt>) =>
-            verdictOf(harness, {
-                requiredStages: CANCEL_LAPSE_STAGES,
-                receipts: harness.receipts.map((r) => (r.stage === 'lapse' ? { ...r, ...changes } : r)),
+            expect(lifecycleMismatches(TRIAL_END_ORACLE, observed)).toEqual([]);
+            await expect(harness.billing.insertScore(harness.config.accountId, 'score-6')).rejects.toMatchObject({
+                code: 'P0001',
+                message: 'limit_reached',
             });
 
-        expect(withLapse({ subscriptionId: 'sub_other' })).toMatchObject({
-            verdict: 'incomplete',
-            reasons: expect.arrayContaining(['stage "lapse" subscription mismatch']),
-        });
-        expect(withLapse({ accountId: '00000000-0000-4000-8000-000000000999' })).toMatchObject({
-            verdict: 'incomplete',
-            reasons: expect.arrayContaining(['stage "lapse" account mismatch']),
-        });
-        expect(() => withLapse({ summary: harness.config.email })).toThrow(/outcome\(\) refused/);
-    });
-});
-
-describe('ac-3 conversion: first-positive-charge refund boundary', () => {
-    it('proves reminder timing, firstChargeAtOf, millisecond 14-day refund boundary, and complete conversion verdict against the oracle', async () => {
-        const { harness, expiredHarness, observed } = await probeConversion();
-
-        expect(conversionMismatches(CONVERSION_ORACLE, observed)).toEqual([]);
-        expect(harness.store.invoices).toHaveLength(2);
-        expect(observed.firstChargeAt).toBe(Date.parse(TRIAL_END_ORACLE));
-        expect(firstChargeAtOf(harness.store.invoices)).toBe(Date.parse(TRIAL_END_ORACLE));
-
-        expect(harness.resend.delivered).toHaveLength(3);
-        expect(harness.resend.delivered[2]?.to).toEqual(['support@cleffy.io']);
-        expect(expiredHarness.resend.delivered).toHaveLength(2);
-
-        for (const run of [harness, expiredHarness]) {
-            const verdict = run.evaluate(CONVERSION_STAGES);
+            const verdict = harness.evaluate(CANCEL_LAPSE_STAGES);
             expect(verdict).toMatchObject({ verdict: 'complete', reasons: [] });
-            for (const boundary of ['real_local', 'simulated_boundary'] as const) {
-                expect(verdict.report[boundary]).toContainEqual(
-                    expect.objectContaining({ stage: 'conversion', required: true }),
-                );
+            for (const stage of ['cancel', 'lapse'] as const) {
+                for (const boundary of ['real_local', 'simulated_boundary'] as const) {
+                    expect(verdict.report[boundary]).toContainEqual(expect.objectContaining({ stage, required: true }));
+                }
             }
-        }
-    });
+        });
 
-    it.each([
-        {
-            name: 'charge shifted -1 day',
-            chargeAtIso: '2026-12-15T04:59:59.000Z',
-            expectedPatterns: [/firstChargeAt:/, /atDeadline: peek\.refundEligible/, /atDeadline: refundEmailsSent/],
-        },
-        {
-            name: 'charge shifted +1 day',
-            chargeAtIso: '2026-12-17T04:59:59.000Z',
-            expectedPatterns: [
-                /firstChargeAt:/,
-                /afterDeadline: peek\.refundEligible/,
-                /afterDeadline: refundEmailsSent/,
-            ],
-        },
-    ])(
-        'fails conversionMismatches loudly when the conversion charge is shifted ($name)',
-        async ({ chargeAtIso, expectedPatterns }) => {
-            const { observed } = await probeConversion({ chargeAtIso });
-            const mismatches = conversionMismatches(CONVERSION_ORACLE, observed);
-            expect(mismatches.length).toBeGreaterThan(0);
-            for (const pattern of expectedPatterns) {
-                expect(mismatches.some((entry) => pattern.test(entry))).toBe(true);
-            }
-        },
-    );
+        it('declines refund mail on a webhook-lag lapsed trial with only a $0 invoice', async () => {
+            const trialEndMs = Date.parse(TRIAL_END_ORACLE);
+            const harness = new TrialAgreementHarness();
+            const { subscriptionId } = harness.config;
 
-    it('returns incomplete when the conversion receipt is dropped, disconnected, or unredacted', async () => {
-        const { harness } = await probeConversion();
-
-        const withConversion = (changes: Partial<StageReceipt>) =>
-            verdictOf(harness, {
-                requiredStages: CONVERSION_STAGES,
-                receipts: harness.receipts.map((r) => (r.stage === 'conversion' ? { ...r, ...changes } : r)),
+            harness.runReview();
+            await harness.runCheckout();
+            await harness.runWebhook();
+            await harness.runTrialStartedMail();
+            harness.store.invoices.push({
+                status: 'paid',
+                amount_paid: 0,
+                status_transitions: { paid_at: Math.floor(harness.billing.now.getTime() / 1000) },
             });
 
-        expect(withConversion({ subscriptionId: 'sub_other' })).toMatchObject({
-            verdict: 'incomplete',
-            reasons: expect.arrayContaining(['stage "conversion" subscription mismatch']),
-        });
-        expect(withConversion({ accountId: '00000000-0000-4000-8000-000000000999' })).toMatchObject({
-            verdict: 'incomplete',
-            reasons: expect.arrayContaining(['stage "conversion" account mismatch']),
-        });
-        expect(() => withConversion({ summary: harness.config.email })).toThrow(/outcome\(\) refused/);
+            const remote = harness.store.remote.get(subscriptionId)!;
+            harness.store.remote.set(subscriptionId, {
+                ...remote,
+                status: 'canceled',
+                ended_at: Math.floor(trialEndMs / 1000),
+            });
+            expect(harness.subscriptions.get(subscriptionId)?.status).toBe('trialing');
+            expect(firstChargeAtOf(harness.store.invoices)).toBeNull();
+            expect(billingTerms.withinRefundWindow(null, trialEndMs)).toBe(false);
 
-        const droppedIndex = harness.receipts.findIndex((r) => r.stage === 'conversion');
-        expect(droppedIndex).toBeGreaterThanOrEqual(0);
-        harness.receipts.splice(droppedIndex, 1);
-        expect(harness.evaluate(CONVERSION_STAGES)).toMatchObject({
-            verdict: 'incomplete',
-            reasons: expect.arrayContaining(['executed stage "conversion" is missing a receipt']),
+            const lagCancel = await harness.runCancel({ atMs: trialEndMs, requestRefund: true });
+            expect(lagCancel).toMatchObject({
+                peekStatus: 404,
+                peek: { code: 'nothing_to_cancel' },
+                cancelStatus: 404,
+                cancel: { code: 'nothing_to_cancel', refundRequested: false, refundRequestFailed: false },
+                webhookStatus: null,
+                refundEmailsSent: 0,
+            });
+            expect(harness.resend.delivered).toHaveLength(1);
+        });
+
+        it.each([
+            {
+                name: 'oracle shifted +1s',
+                oracleEndIso: '2026-12-16T05:00:00.000Z',
+                probeEndIso: '2026-12-16T05:00:00.000Z',
+                expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
+            },
+            {
+                name: 'oracle shifted +1 day',
+                oracleEndIso: '2026-12-17T04:59:59.000Z',
+                probeEndIso: '2026-12-17T04:59:59.000Z',
+                expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
+            },
+            {
+                name: 'oracle shifted -1ms',
+                oracleEndIso: '2026-12-16T04:59:58.999Z',
+                probeEndIso: '2026-12-16T04:59:58.999Z',
+                expectedPatterns: [/cancel: endsAt/, /atEndBeforeLapse: tier teacher !== free/],
+            },
+            {
+                name: 'subscription end shifted +1s against fixed oracle',
+                oracleEndIso: TRIAL_END_ORACLE,
+                probeEndIso: TRIAL_END_ORACLE,
+                webhookTrialEndIso: '2026-12-16T05:00:00.000Z',
+                expectedPatterns: [/cancel: endsAt/, /atEndBeforeLapse: tier teacher !== free/],
+            },
+            {
+                name: 'subscription end shifted -1s against fixed oracle',
+                oracleEndIso: TRIAL_END_ORACLE,
+                probeEndIso: TRIAL_END_ORACLE,
+                webhookTrialEndIso: '2026-12-16T04:59:58.000Z',
+                expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
+            },
+        ])(
+            'fails loudly when the end instant is deliberately shifted ($name)',
+            async ({ oracleEndIso, probeEndIso, webhookTrialEndIso, expectedPatterns }) => {
+                const { observed } = await probeLifecycle(probeEndIso, { webhookTrialEndIso });
+                const mismatches = lifecycleMismatches(oracleEndIso, observed);
+                expect(mismatches.length).toBeGreaterThan(0);
+                for (const pattern of expectedPatterns) {
+                    expect(mismatches.some((entry) => pattern.test(entry))).toBe(true);
+                }
+            },
+        );
+
+        it('returns incomplete when the cancel receipt is dropped', async () => {
+            const { harness } = await probeLifecycle(TRIAL_END_ORACLE);
+            const index = harness.receipts.findIndex((receipt) => receipt.stage === 'cancel');
+            expect(index).toBeGreaterThanOrEqual(0);
+            harness.receipts.splice(index, 1);
+
+            expect(harness.evaluate(CANCEL_LAPSE_STAGES)).toMatchObject({
+                verdict: 'incomplete',
+                reasons: expect.arrayContaining(['executed stage "cancel" is missing a receipt']),
+            });
+        });
+
+        it('rejects disconnected or unredacted lapse receipts', async () => {
+            const { harness } = await probeLifecycle(TRIAL_END_ORACLE);
+            const withLapse = (changes: Partial<StageReceipt>) =>
+                verdictOf(harness, {
+                    requiredStages: CANCEL_LAPSE_STAGES,
+                    receipts: harness.receipts.map((r) => (r.stage === 'lapse' ? { ...r, ...changes } : r)),
+                });
+
+            expect(withLapse({ subscriptionId: 'sub_other' })).toMatchObject({
+                verdict: 'incomplete',
+                reasons: expect.arrayContaining(['stage "lapse" subscription mismatch']),
+            });
+            expect(withLapse({ accountId: '00000000-0000-4000-8000-000000000999' })).toMatchObject({
+                verdict: 'incomplete',
+                reasons: expect.arrayContaining(['stage "lapse" account mismatch']),
+            });
+            expect(() => withLapse({ summary: harness.config.email })).toThrow(/outcome\(\) refused/);
+        });
+    });
+
+    describe('conversion branch', () => {
+        it('proves reminder timing, firstChargeAtOf, millisecond 14-day refund boundary, and complete conversion verdict against the oracle', async () => {
+            const { harness, expiredHarness, observed } = await probeConversion();
+
+            expect(conversionMismatches(CONVERSION_ORACLE, observed)).toEqual([]);
+            expect(harness.store.invoices).toHaveLength(2);
+            expect(observed.firstChargeAt).toBe(Date.parse(TRIAL_END_ORACLE));
+            expect(firstChargeAtOf(harness.store.invoices)).toBe(Date.parse(TRIAL_END_ORACLE));
+
+            expect(harness.resend.delivered).toHaveLength(3);
+            expect(harness.resend.delivered[2]?.to).toEqual(['support@cleffy.io']);
+            expect(expiredHarness.resend.delivered).toHaveLength(2);
+
+            for (const run of [harness, expiredHarness]) {
+                const verdict = run.evaluate(CONVERSION_STAGES);
+                expect(verdict).toMatchObject({ verdict: 'complete', reasons: [] });
+                for (const boundary of ['real_local', 'simulated_boundary'] as const) {
+                    expect(verdict.report[boundary]).toContainEqual(
+                        expect.objectContaining({ stage: 'conversion', required: true }),
+                    );
+                }
+            }
+        });
+
+        it.each([
+            {
+                name: 'charge shifted -1 day',
+                chargeAtIso: '2026-12-15T04:59:59.000Z',
+                expectedPatterns: [
+                    /firstChargeAt:/,
+                    /atDeadline: peek\.refundEligible/,
+                    /atDeadline: refundEmailsSent/,
+                ],
+            },
+            {
+                name: 'charge shifted +1 day',
+                chargeAtIso: '2026-12-17T04:59:59.000Z',
+                expectedPatterns: [
+                    /firstChargeAt:/,
+                    /afterDeadline: peek\.refundEligible/,
+                    /afterDeadline: refundEmailsSent/,
+                ],
+            },
+        ])(
+            'fails conversionMismatches loudly when the conversion charge is shifted ($name)',
+            async ({ chargeAtIso, expectedPatterns }) => {
+                const { observed } = await probeConversion({ chargeAtIso });
+                const mismatches = conversionMismatches(CONVERSION_ORACLE, observed);
+                expect(mismatches.length).toBeGreaterThan(0);
+                for (const pattern of expectedPatterns) {
+                    expect(mismatches.some((entry) => pattern.test(entry))).toBe(true);
+                }
+            },
+        );
+
+        it('returns incomplete when the conversion receipt is dropped, disconnected, or unredacted', async () => {
+            const { harness } = await probeConversion();
+
+            const withConversion = (changes: Partial<StageReceipt>) =>
+                verdictOf(harness, {
+                    requiredStages: CONVERSION_STAGES,
+                    receipts: harness.receipts.map((r) => (r.stage === 'conversion' ? { ...r, ...changes } : r)),
+                });
+
+            expect(withConversion({ subscriptionId: 'sub_other' })).toMatchObject({
+                verdict: 'incomplete',
+                reasons: expect.arrayContaining(['stage "conversion" subscription mismatch']),
+            });
+            expect(withConversion({ accountId: '00000000-0000-4000-8000-000000000999' })).toMatchObject({
+                verdict: 'incomplete',
+                reasons: expect.arrayContaining(['stage "conversion" account mismatch']),
+            });
+            expect(() => withConversion({ summary: harness.config.email })).toThrow(/outcome\(\) refused/);
+
+            const droppedIndex = harness.receipts.findIndex((r) => r.stage === 'conversion');
+            expect(droppedIndex).toBeGreaterThanOrEqual(0);
+            harness.receipts.splice(droppedIndex, 1);
+            expect(harness.evaluate(CONVERSION_STAGES)).toMatchObject({
+                verdict: 'incomplete',
+                reasons: expect.arrayContaining(['executed stage "conversion" is missing a receipt']),
+            });
+        });
+    });
+
+    describe('paid resubscription after a lapsed trial', () => {
+        it('starts the refund clock at the first positive charge and sends one support request through day 14', async () => {
+            const observed = await probeResubscription(RESUB_CHARGE_ORACLE);
+            expect(resubscriptionMismatches(RESUB_ORACLE, observed)).toEqual([]);
+            expect(observed.eligible.recipients).toEqual([['support@cleffy.io']]);
+            expect(observed.expired.recipients).toEqual([]);
+        });
+
+        it.each([
+            { chargeAtIso: '2027-01-19T17:00:00.000Z', boundary: 'atDeadline' },
+            { chargeAtIso: '2027-01-21T17:00:00.000Z', boundary: 'afterDeadline' },
+        ])('detects a one-day charge shift to $chargeAtIso at $boundary', async ({ chargeAtIso, boundary }) => {
+            const observed = await probeResubscription(chargeAtIso);
+            expect(resubscriptionMismatches(RESUB_ORACLE, observed)).toEqual(
+                expect.arrayContaining([
+                    expect.stringContaining('firstChargeAt:'),
+                    expect.stringContaining(`${boundary}: peek.refundEligible`),
+                    expect.stringContaining(`${boundary}: refundEmailsSent`),
+                ]),
+            );
         });
     });
 });
