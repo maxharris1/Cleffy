@@ -371,9 +371,9 @@ export class TrialAgreementHarness {
         this.entries.push(entry);
     }
 
-    runReview(): { trialEndsOn: string; consentText: string; html: string } {
+    runReview(atMs?: number): { trialEndsOn: string; consentText: string; html: string } {
         const { accountId, accountLabel, slot, country, timeZone, startIso } = this.config;
-        this.setClock(Date.parse(startIso));
+        this.setClock(atMs ?? Date.parse(startIso));
 
         const { trialEndsOn, consentText, html } = withTimeZone(timeZone, () => {
             const endsOn = billingTerms.trialEndsOnFor(new Date(this.billing.now.getTime()));
@@ -420,11 +420,16 @@ export class TrialAgreementHarness {
         return { trialEndsOn, consentText, html };
     }
 
-    async runCheckout(): Promise<{ status: number; sessionId: string; sessionParams: CheckoutSessionParams }> {
+    async attemptCheckout(): Promise<{
+        status: number;
+        body: unknown;
+        sessionId: string | null;
+        sessionParams: CheckoutSessionParams | null;
+    }> {
         if (!this.trialEndsOn || !this.consentText) {
-            throw new Error('runReview() must run before runCheckout()');
+            throw new Error('runReview() must run before attemptCheckout()');
         }
-        const { accountId, accountLabel, customerId, email, slot, country, timeZone } = this.config;
+        const { accountId, customerId, email, slot, country, timeZone } = this.config;
         let capturedParams: CheckoutSessionParams | null = null;
         const createdSessionId = 'cs_trial_1';
 
@@ -508,12 +513,25 @@ export class TrialAgreementHarness {
         });
 
         const res = await handleCheckout(req, deps);
+        const body = (await res.json().catch(() => null)) as unknown;
         const sessionParams = capturedParams as CheckoutSessionParams | null;
-        if (res.status !== 200 || !sessionParams) {
-            throw new Error(`handleCheckout failed with status ${res.status}`);
+        return {
+            status: res.status,
+            body,
+            sessionId: res.status === 200 && sessionParams ? createdSessionId : null,
+            sessionParams,
+        };
+    }
+
+    async runCheckout(): Promise<{ status: number; sessionId: string; sessionParams: CheckoutSessionParams }> {
+        const { accountLabel, slot, country } = this.config;
+        const attempt = await this.attemptCheckout();
+        if (attempt.status !== 200 || !attempt.sessionId || !attempt.sessionParams) {
+            throw new Error(`handleCheckout failed with status ${attempt.status}`);
         }
 
-        this.sessionId = createdSessionId;
+        const { sessionId, sessionParams } = attempt;
+        this.sessionId = sessionId;
         this.sessionParams = sessionParams;
 
         this.recordReceipt({
@@ -547,7 +565,7 @@ export class TrialAgreementHarness {
             summary: 'live Stripe hosted checkout is outside local scope',
         });
 
-        return { status: res.status, sessionId: createdSessionId, sessionParams };
+        return { status: attempt.status, sessionId, sessionParams };
     }
 
     async runWebhook(): Promise<{ status: number; row: SubscriptionUpsert }> {
@@ -915,9 +933,9 @@ export class TrialAgreementHarness {
         return { html, entitlements };
     }
 
-    async runTrialStartedMail(): Promise<{ subject: string; text: string }> {
+    async runTrialStartedMail(atMs?: number): Promise<{ subject: string; text: string }> {
         const { accountLabel, subscriptionLabel, startIso } = this.config;
-        this.setClock(Date.parse(startIso));
+        this.setClock(atMs ?? Date.parse(startIso));
         const sent = await this.drainOneEmail('trial_started');
 
         this.recordReceipt({
@@ -955,13 +973,31 @@ export class TrialAgreementHarness {
         return { subject: sent.subject, text: sent.text };
     }
 
-    async runTrialReminderMail(): Promise<{ subject: string; text: string; sendAt: string }> {
+    async runTrialReminderMail(options?: {
+        allowReschedule?: boolean;
+    }): Promise<{ subject: string; text: string; sendAt: string }> {
         const { accountLabel, subscriptionLabel } = this.config;
-        const reminderRow = this.outbox.find((row) => row.kind === 'trial_ending_reminder');
+        let reminderRow = this.outbox.find((row) => row.kind === 'trial_ending_reminder' && row.status === 'pending');
         if (!reminderRow) {
             throw new Error('no trial_ending_reminder row queued');
         }
         this.setClock(reminderRow.dueAt);
+        if (options?.allowReschedule) {
+            const trial = this.trials.find((row) => row.subscriptionId === this.config.subscriptionId);
+            if (trial && reminderRow.payload.trialEnd !== trial.trialEndIso) {
+                const firstPass = await this.drainDueMail();
+                if (firstPass.length !== 0) {
+                    throw new Error('expected shifted reminder to reschedule before sending');
+                }
+                reminderRow = this.outbox.find(
+                    (row) => row.kind === 'trial_ending_reminder' && row.status === 'pending',
+                );
+                if (!reminderRow) {
+                    throw new Error('trial_ending_reminder was dropped instead of rescheduled');
+                }
+                this.setClock(reminderRow.dueAt);
+            }
+        }
         const sent = await this.drainOneEmail('trial_ending_reminder');
 
         this.recordReceipt({
@@ -1512,5 +1548,619 @@ describe('ac-1 / ac-4: joined trial agreement harness and proof-boundary verdict
                 entries: harness.entries.map((entry, idx) => (idx === 0 ? { ...entry, summary: leakySummary } : entry)),
             }),
         ).toThrow(/refused text/);
+    });
+});
+
+interface AgreementOracle {
+    zone: string;
+    reviewAtIso: string;
+    completeAtIso: string;
+    nominalTrialEndIso: string;
+    chargeOn: string;
+    effectiveEndIso: string;
+    reminderOn: string;
+    reminderAtIso: string;
+}
+
+interface ObservedAgreement {
+    zone: string;
+    reviewChargeUntil: string | null;
+    reviewChargedOn: string | null;
+    reviewCancelBefore: string | null;
+    reviewReminderOn: string | null;
+    consentChargeFrom: string | null;
+    storedConsentChargeFrom: string | null;
+    checkoutSubmitFrom: string | null;
+    checkoutFirstChargeOn: string | null;
+    checkoutTimeZone: string | null;
+    checkoutTrialEndIso: string | null;
+    effectiveEndIso: string | null;
+    trialRecordEndIso: string | null;
+    accountEndsOn: string | null;
+    bannerEndsOn: string | null;
+    startedMailEndsOn: string | null;
+    startedMailTrialEnds: string | null;
+    startedMailChargedOn: string | null;
+    startedMailCancelBefore: string | null;
+    startedMailReminderOn: string | null;
+    reminderDueAtIso: string | null;
+    reminderMailSubjectEndsOn: string | null;
+    reminderMailBodyEndsOn: string | null;
+    reminderMailCancelBefore: string | null;
+}
+
+const HOUR_MS = 3_600_000;
+const TRIAL_LENGTH_DAYS = 14;
+const REMINDER_LEAD_DAYS = 3;
+
+const zonedDateTimeParts = (epochMs: number, zone: string): Record<string, string> =>
+    Object.fromEntries(
+        new Intl.DateTimeFormat('en-CA', {
+            timeZone: zone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23',
+        })
+            .formatToParts(new Date(epochMs))
+            .map((part) => [part.type, part.value]),
+    );
+
+const zonedIsoDate = (epochMs: number, zone: string): string => {
+    const parts = zonedDateTimeParts(epochMs, zone);
+    return `${parts.year}-${parts.month}-${parts.day}`;
+};
+
+const shiftCalendarIsoDate = (isoDate: string, deltaDays: number): string => {
+    const [year, month, day] = isoDate.split('-').map(Number);
+    return new Date(Date.UTC(year!, month! - 1, day! + deltaDays)).toISOString().slice(0, 10);
+};
+
+const zonedWallClockIso = (isoDate: string, zone: string, hour: number, minute: number, second: number): string => {
+    const [year, month, day] = isoDate.split('-').map(Number);
+    const targetAsUtc = Date.UTC(year!, month! - 1, day!, hour, minute, second);
+    const localAsUtc = (epochMs: number): number => {
+        const parts = zonedDateTimeParts(epochMs, zone);
+        return Date.UTC(
+            Number(parts.year),
+            Number(parts.month) - 1,
+            Number(parts.day),
+            Number(parts.hour) % 24,
+            Number(parts.minute),
+            Number(parts.second),
+        );
+    };
+    const offsetAt = (epochMs: number): number => localAsUtc(epochMs) - epochMs;
+    const approx = targetAsUtc - offsetAt(targetAsUtc);
+    const exact = [approx - 3 * HOUR_MS, approx, approx + 3 * HOUR_MS]
+        .map((probe) => targetAsUtc - offsetAt(probe))
+        .find((candidate) => localAsUtc(candidate) === targetAsUtc);
+    if (exact === undefined) {
+        throw new Error(`No exact UTC instant for ${isoDate} ${hour}:${minute}:${second} in ${zone}`);
+    }
+    return new Date(exact).toISOString();
+};
+
+const formatOracleDate = (isoDate: string, options: Intl.DateTimeFormatOptions): string =>
+    new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...options }).format(new Date(`${isoDate}T00:00:00.000Z`));
+
+const formatOracleShortDate = (isoDate: string): string =>
+    formatOracleDate(isoDate, { month: 'short', day: 'numeric' });
+
+const formatOracleFullDate = (isoDate: string): string =>
+    formatOracleDate(isoDate, { month: 'short', day: 'numeric', year: 'numeric' });
+
+const formatOracleWeekdayDate = (isoDate: string): string =>
+    formatOracleDate(isoDate, { weekday: 'long', month: 'short', day: 'numeric' });
+
+const deriveAgreementOracle = (
+    input: Pick<AgreementOracle, 'zone' | 'reviewAtIso' | 'completeAtIso'>,
+): AgreementOracle => {
+    const nominalEndMs = Date.parse(input.completeAtIso) + TRIAL_LENGTH_DAYS * DAY_MS;
+    const chargeOn = zonedIsoDate(nominalEndMs, input.zone);
+    const reminderOn = shiftCalendarIsoDate(chargeOn, -REMINDER_LEAD_DAYS);
+    return {
+        ...input,
+        nominalTrialEndIso: new Date(nominalEndMs).toISOString(),
+        chargeOn,
+        effectiveEndIso: zonedWallClockIso(chargeOn, input.zone, 23, 59, 59),
+        reminderOn,
+        reminderAtIso: zonedWallClockIso(reminderOn, input.zone, 9, 0, 0),
+    };
+};
+
+const AGREEMENT_ORACLES = {
+    laFixed: {
+        zone: 'America/Los_Angeles',
+        reviewAtIso: '2026-12-19T02:30:00.000Z',
+        completeAtIso: '2026-12-19T02:30:00.000Z',
+        nominalTrialEndIso: '2027-01-02T02:30:00.000Z',
+        chargeOn: '2027-01-01',
+        effectiveEndIso: '2027-01-02T07:59:59.000Z',
+        reminderOn: '2026-12-29',
+        reminderAtIso: '2026-12-29T17:00:00.000Z',
+    },
+    utcRepeat: {
+        zone: 'UTC',
+        reviewAtIso: '2026-12-19T02:30:00.000Z',
+        completeAtIso: '2026-12-19T02:30:00.000Z',
+        nominalTrialEndIso: '2027-01-02T02:30:00.000Z',
+        chargeOn: '2027-01-02',
+        effectiveEndIso: '2027-01-02T23:59:59.000Z',
+        reminderOn: '2026-12-30',
+        reminderAtIso: '2026-12-30T09:00:00.000Z',
+    },
+    dstSpringForward: {
+        zone: 'America/Los_Angeles',
+        reviewAtIso: '2027-03-05T07:30:00.000Z',
+        completeAtIso: '2027-03-05T07:30:00.000Z',
+        nominalTrialEndIso: '2027-03-19T07:30:00.000Z',
+        chargeOn: '2027-03-19',
+        effectiveEndIso: '2027-03-20T06:59:59.000Z',
+        reminderOn: '2027-03-16',
+        reminderAtIso: '2027-03-16T16:00:00.000Z',
+    },
+    midnightRollover: {
+        zone: 'America/Los_Angeles',
+        reviewAtIso: '2026-12-20T07:50:00.000Z',
+        completeAtIso: '2026-12-20T08:10:00.000Z',
+        nominalTrialEndIso: '2027-01-03T08:10:00.000Z',
+        chargeOn: '2027-01-03',
+        effectiveEndIso: '2027-01-04T07:59:59.000Z',
+        reminderOn: '2026-12-31',
+        reminderAtIso: '2026-12-31T17:00:00.000Z',
+    },
+} as const satisfies Record<string, AgreementOracle>;
+
+const matchOne = (text: string, pattern: RegExp): string | null => pattern.exec(text)?.[1] ?? null;
+
+const observeAgreement = (input: {
+    harness: TrialAgreementHarness;
+    review: { consentText: string; html: string };
+    checkout: { sessionParams: CheckoutSessionParams };
+    account: { html: string };
+    banner: { html: string };
+    startedMail: { subject: string; text: string };
+    reminderMail: { subject: string; text: string; sendAt: string };
+}): ObservedAgreement => {
+    const { harness, review, checkout, account, banner, startedMail, reminderMail } = input;
+    const subRow = harness.subscriptions.get(harness.config.subscriptionId);
+    const trialRow = harness.trials.find((row) => row.subscriptionId === harness.config.subscriptionId);
+    const consentRow = [...harness.consents.values()].at(-1);
+    const trialEndSec = checkout.sessionParams.subscription_data?.trial_end;
+
+    return {
+        zone: harness.config.timeZone,
+        reviewChargeUntil: matchOne(review.html, /Free for \d+ days, today until ([A-Z][a-z]{2} \d{1,2})\./),
+        reviewChargedOn: matchOne(review.html, /charged on ([A-Z][a-z]{2} \d{1,2}) and every/),
+        reviewCancelBefore: matchOne(
+            review.html,
+            /Cancel any time before ([A-Z][a-z]{2} \d{1,2}) from your Account page/,
+        ),
+        reviewReminderOn: matchOne(
+            review.html,
+            /We email you on ([A-Z][a-z]{2} \d{1,2}), 3 days before the first charge\./,
+        ),
+        consentChargeFrom: matchOne(review.consentText, /from ([A-Z][a-z]{2} \d{1,2}) until I cancel\./),
+        storedConsentChargeFrom: consentRow
+            ? matchOne(consentRow.wording, /from ([A-Z][a-z]{2} \d{1,2}) until I cancel\./)
+            : null,
+        checkoutSubmitFrom: checkout.sessionParams.custom_text?.submit?.message
+            ? matchOne(
+                  checkout.sessionParams.custom_text.submit.message,
+                  /from ([A-Z][a-z]{2} \d{1,2}) until you cancel/,
+              )
+            : null,
+        checkoutFirstChargeOn: checkout.sessionParams.subscription_data?.metadata?.first_charge_on ?? null,
+        checkoutTimeZone: checkout.sessionParams.subscription_data?.metadata?.buyer_time_zone ?? null,
+        checkoutTrialEndIso: typeof trialEndSec === 'number' ? new Date(trialEndSec * 1000).toISOString() : null,
+        effectiveEndIso: subRow?.current_period_end ?? null,
+        trialRecordEndIso: trialRow?.trialEndIso ?? null,
+        accountEndsOn: matchOne(account.html, /Your free trial ends on ([A-Z][a-z]{2} \d{1,2})\./),
+        bannerEndsOn: matchOne(banner.html, /Your Teacher trial ends ([A-Z][a-z]{2} \d{1,2})\./),
+        startedMailEndsOn: matchOne(startedMail.text, /is free for \d+ days and ends on ([A-Z][a-z]{2} \d{1,2})\./),
+        startedMailTrialEnds: matchOne(startedMail.text, /Trial ends: ([A-Z][a-z]{2} \d{1,2}, \d{4})/),
+        startedMailChargedOn: matchOne(startedMail.text, /\nOn ([A-Z][a-z]{2} \d{1,2}), /),
+        startedMailCancelBefore: matchOne(
+            startedMail.text,
+            /Cancel any time before ([A-Z][a-z]{2} \d{1,2}) from your Account page/,
+        ),
+        startedMailReminderOn: matchOne(
+            startedMail.text,
+            /We will email you a reminder on ([A-Z][a-z]{2} \d{1,2}), 3 days before the first charge\./,
+        ),
+        reminderDueAtIso: reminderMail.sendAt,
+        reminderMailSubjectEndsOn: matchOne(
+            reminderMail.subject,
+            /^Your Cleffy trial ends on ([A-Z][a-z]{2} \d{1,2})$/,
+        ),
+        reminderMailBodyEndsOn: matchOne(
+            reminderMail.text,
+            /Your free Teacher trial ends on ([A-Z][a-z]+, [A-Z][a-z]{2} \d{1,2})\./,
+        ),
+        reminderMailCancelBefore: matchOne(reminderMail.text, /cancel before ([A-Z][a-z]{2} \d{1,2}) at/),
+    };
+};
+
+const compareAgreement = (observed: ObservedAgreement, oracle: AgreementOracle): string[] => {
+    const mismatches: string[] = [];
+    const expectedShortCharge = formatOracleShortDate(oracle.chargeOn);
+    const expectedFullCharge = formatOracleFullDate(oracle.chargeOn);
+    const expectedWeekdayCharge = formatOracleWeekdayDate(oracle.chargeOn);
+    const expectedShortReminder = formatOracleShortDate(oracle.reminderOn);
+    const cancelBeforeMidnightIso = zonedWallClockIso(oracle.chargeOn, oracle.zone, 0, 0, 0);
+
+    const exactChecks: Array<[string, string | null, string | null]> = [
+        ['checkout buyer_time_zone', observed.checkoutTimeZone, oracle.zone],
+        ['effective subscription trial_end', observed.effectiveEndIso, oracle.effectiveEndIso],
+        ['trial record end', observed.trialRecordEndIso, observed.effectiveEndIso],
+        ['checkout trial_end', observed.checkoutTrialEndIso, observed.effectiveEndIso],
+        ['scheduled reminder dueAt', observed.reminderDueAtIso, oracle.reminderAtIso],
+    ];
+    for (const [surface, actual, expected] of exactChecks) {
+        if (actual !== expected) {
+            mismatches.push(`${surface}: expected ${expected ?? 'missing'}, got ${actual ?? 'missing'}`);
+        }
+    }
+
+    const effectiveEndMs = observed.effectiveEndIso ? Date.parse(observed.effectiveEndIso) : Number.NaN;
+    const effectiveLocalDate = Number.isFinite(effectiveEndMs) ? zonedIsoDate(effectiveEndMs, oracle.zone) : null;
+    if (effectiveLocalDate !== oracle.chargeOn) {
+        mismatches.push(
+            `effective subscription end local date: expected ${oracle.chargeOn}, got ${effectiveLocalDate ?? 'missing'}`,
+        );
+    }
+
+    const effectiveShortDate = effectiveLocalDate ? formatOracleShortDate(effectiveLocalDate) : null;
+    const effectiveFullDate = effectiveLocalDate ? formatOracleFullDate(effectiveLocalDate) : null;
+    const effectiveWeekdayDate = effectiveLocalDate ? formatOracleWeekdayDate(effectiveLocalDate) : null;
+    const effectiveReminderOn = effectiveLocalDate
+        ? shiftCalendarIsoDate(effectiveLocalDate, -REMINDER_LEAD_DAYS)
+        : null;
+    const effectiveShortReminder = effectiveReminderOn ? formatOracleShortDate(effectiveReminderOn) : null;
+
+    const surfaceChecks: Array<[string, string | null, string, string | null]> = [
+        ['review "today until"', observed.reviewChargeUntil, expectedShortCharge, effectiveShortDate],
+        ['review "charged on"', observed.reviewChargedOn, expectedShortCharge, effectiveShortDate],
+        ['review "cancel before"', observed.reviewCancelBefore, expectedShortCharge, effectiveShortDate],
+        ['consent "from"', observed.consentChargeFrom, expectedShortCharge, effectiveShortDate],
+        ['stored consent "from"', observed.storedConsentChargeFrom, expectedShortCharge, effectiveShortDate],
+        ['checkout submit "from"', observed.checkoutSubmitFrom, expectedShortCharge, effectiveShortDate],
+        ['checkout metadata first_charge_on', observed.checkoutFirstChargeOn, oracle.chargeOn, effectiveLocalDate],
+        ['account "free trial ends on"', observed.accountEndsOn, expectedShortCharge, effectiveShortDate],
+        ['banner "trial ends"', observed.bannerEndsOn, expectedShortCharge, effectiveShortDate],
+        ['started mail "ends on"', observed.startedMailEndsOn, expectedShortCharge, effectiveShortDate],
+        ['started mail "Trial ends:"', observed.startedMailTrialEnds, expectedFullCharge, effectiveFullDate],
+        ['started mail "On <date>"', observed.startedMailChargedOn, expectedShortCharge, effectiveShortDate],
+        ['started mail "cancel before"', observed.startedMailCancelBefore, expectedShortCharge, effectiveShortDate],
+        ['reminder mail subject', observed.reminderMailSubjectEndsOn, expectedShortCharge, effectiveShortDate],
+        ['reminder mail body weekday', observed.reminderMailBodyEndsOn, expectedWeekdayCharge, effectiveWeekdayDate],
+        ['reminder mail "cancel before"', observed.reminderMailCancelBefore, expectedShortCharge, effectiveShortDate],
+        ['review "email you on"', observed.reviewReminderOn, expectedShortReminder, effectiveShortReminder],
+        ['started mail "reminder on"', observed.startedMailReminderOn, expectedShortReminder, effectiveShortReminder],
+    ];
+    for (const [surface, actual, expectedOracle, expectedEffective] of surfaceChecks) {
+        if (actual !== expectedOracle) {
+            mismatches.push(`${surface}: expected ${expectedOracle} (oracle), got ${actual ?? 'missing'}`);
+        } else if (expectedEffective !== null && actual !== expectedEffective) {
+            mismatches.push(
+                `${surface}: stated ${actual} disagrees with effective subscription end ${expectedEffective}`,
+            );
+        }
+    }
+
+    const reminderDueAtMs = observed.reminderDueAtIso ? Date.parse(observed.reminderDueAtIso) : Number.NaN;
+    const reminderLocalDate = Number.isFinite(reminderDueAtMs) ? zonedIsoDate(reminderDueAtMs, oracle.zone) : null;
+    if (reminderLocalDate !== oracle.reminderOn) {
+        mismatches.push(
+            `scheduled reminder local date: expected ${oracle.reminderOn}, got ${reminderLocalDate ?? 'missing'}`,
+        );
+    } else if (effectiveReminderOn !== null && reminderLocalDate !== effectiveReminderOn) {
+        mismatches.push(
+            `scheduled reminder local date: ${reminderLocalDate} disagrees with effective subscription end reminder day ${effectiveReminderOn}`,
+        );
+    }
+
+    if (Number.isFinite(reminderDueAtMs) && Number.isFinite(effectiveEndMs)) {
+        const cancelBeforeMidnightMs = Date.parse(cancelBeforeMidnightIso);
+        if (reminderDueAtMs >= effectiveEndMs) {
+            mismatches.push('scheduled reminder dueAt is not before effective subscription end');
+        }
+        if (cancelBeforeMidnightMs > effectiveEndMs) {
+            mismatches.push('cancel-before deadline falls after effective subscription end');
+        }
+        if (reminderDueAtMs >= cancelBeforeMidnightMs) {
+            mismatches.push('scheduled reminder dueAt is not before cancel-before deadline');
+        }
+        if (effectiveLocalDate !== null) {
+            const effectiveCancelBeforeMs = Date.parse(zonedWallClockIso(effectiveLocalDate, oracle.zone, 0, 0, 0));
+            if (reminderDueAtMs >= effectiveCancelBeforeMs) {
+                mismatches.push('scheduled reminder dueAt is not before effective cancel-before cutoff');
+            }
+        }
+    }
+
+    return mismatches;
+};
+
+const runAgreement = async (
+    oracle: AgreementOracle,
+    options?: {
+        afterWebhook?: (harness: TrialAgreementHarness) => void;
+        allowReschedule?: boolean;
+    },
+) => {
+    const harness = new TrialAgreementHarness({
+        timeZone: oracle.zone,
+        startIso: oracle.reviewAtIso,
+    });
+    const review = harness.runReview();
+    const checkout = await harness.runCheckout();
+    const webhook = await harness.runWebhook();
+    options?.afterWebhook?.(harness);
+    const account = await harness.runAccount();
+    const banner = await harness.runBanner();
+    const startedMail = await harness.runTrialStartedMail();
+    const reminderMail = await harness.runTrialReminderMail({ allowReschedule: options?.allowReschedule });
+
+    const verdict = harness.evaluate();
+    expect(verdict.verdict).toBe('complete');
+    expect(verdict.reasons).toEqual([]);
+
+    const observed = observeAgreement({
+        harness,
+        review,
+        checkout,
+        account,
+        banner,
+        startedMail,
+        reminderMail,
+    });
+    return { harness, observed, review, checkout, webhook, account, banner, startedMail, reminderMail };
+};
+
+describe('ac-1: agreed trial deadline and reminder consistency across zones, DST and midnight', () => {
+    it('cross-checks every literal oracle row independently via Intl.DateTimeFormat', () => {
+        for (const oracle of Object.values(AGREEMENT_ORACLES)) {
+            expect(deriveAgreementOracle(oracle)).toEqual(oracle);
+        }
+    });
+
+    it('keeps review, consent, Account, banner, both emails, and effective subscription end consistent for 2027-01-02 02:30 UTC in Los Angeles', async () => {
+        const oracle = AGREEMENT_ORACLES.laFixed;
+        const { harness, observed, review, checkout, webhook, account, banner, startedMail, reminderMail } =
+            await runAgreement(oracle);
+
+        expect(compareAgreement(observed, oracle)).toEqual([]);
+        expect(review.consentText).toContain('from Jan 1 until I cancel.');
+        expect(review.html).toContain('We email you on Dec 29, 3 days before the first charge.');
+        expect(account.html).toContain('Your free trial ends on Jan 1.');
+        expect(banner.html).toContain('Your Teacher trial ends Jan 1.');
+        expect(startedMail.text).toContain('Trial ends: Jan 1, 2027');
+        expect(startedMail.text).toContain('We will email you a reminder on Dec 29, 3 days before the first charge.');
+        expect(reminderMail.subject).toBe('Your Cleffy trial ends on Jan 1');
+        expect(reminderMail.text).toContain('Your free Teacher trial ends on Friday, Jan 1.');
+        expect(reminderMail.text).toContain('cancel before Jan 1 at');
+        expect(reminderMail.sendAt).toBe('2026-12-29T17:00:00.000Z');
+        expect(webhook.row.current_period_end).toBe('2027-01-02T07:59:59.000Z');
+        expect([...harness.consents.values()]).toMatchObject([
+            {
+                sessionId: checkout.sessionId,
+                subscriptionId: webhook.row.stripe_subscription_id,
+                wording: review.consentText,
+            },
+        ]);
+    });
+
+    it('repeats the same fixed trial agreement consistently in UTC', async () => {
+        const oracle = AGREEMENT_ORACLES.utcRepeat;
+        const { observed, review, webhook, account, banner, startedMail, reminderMail } = await runAgreement(oracle);
+
+        expect(compareAgreement(observed, oracle)).toEqual([]);
+        expect(review.consentText).toContain('from Jan 2 until I cancel.');
+        expect(account.html).toContain('Your free trial ends on Jan 2.');
+        expect(banner.html).toContain('Your Teacher trial ends Jan 2.');
+        expect(startedMail.text).toContain('Trial ends: Jan 2, 2027');
+        expect(startedMail.text).toContain('We will email you a reminder on Dec 30, 3 days before the first charge.');
+        expect(reminderMail.subject).toBe('Your Cleffy trial ends on Jan 2');
+        expect(reminderMail.text).toContain('Your free Teacher trial ends on Saturday, Jan 2.');
+        expect(reminderMail.sendAt).toBe('2026-12-30T09:00:00.000Z');
+        expect(webhook.row.current_period_end).toBe('2027-01-02T23:59:59.000Z');
+    });
+
+    it('keeps deadline and reminder consistent across a US spring-forward DST transition', async () => {
+        const oracle = AGREEMENT_ORACLES.dstSpringForward;
+        const { observed, review, webhook, account, banner, startedMail, reminderMail } = await runAgreement(oracle);
+
+        expect(compareAgreement(observed, oracle)).toEqual([]);
+        expect(review.consentText).toContain('from Mar 19 until I cancel.');
+        expect(account.html).toContain('Your free trial ends on Mar 19.');
+        expect(banner.html).toContain('Your Teacher trial ends Mar 19.');
+        expect(startedMail.text).toContain('Trial ends: Mar 19, 2027');
+        expect(startedMail.text).toContain('We will email you a reminder on Mar 16, 3 days before the first charge.');
+        expect(reminderMail.subject).toBe('Your Cleffy trial ends on Mar 19');
+        expect(reminderMail.text).toContain('Your free Teacher trial ends on Friday, Mar 19.');
+        expect(reminderMail.sendAt).toBe('2027-03-16T16:00:00.000Z');
+        expect(webhook.row.current_period_end).toBe('2027-03-20T06:59:59.000Z');
+    });
+
+    it('rejects stale Dec 19 23:50 Los Angeles consent after midnight and aligns all surfaces on Dec 20 00:10 re-review', async () => {
+        const oracle = AGREEMENT_ORACLES.midnightRollover;
+        const reviewAtMs = Date.parse(oracle.reviewAtIso);
+        const completeAtMs = Date.parse(oracle.completeAtIso);
+        const harness = new TrialAgreementHarness({
+            timeZone: oracle.zone,
+            startIso: oracle.reviewAtIso,
+        });
+
+        const staleReview = harness.runReview(reviewAtMs);
+        expect(staleReview.trialEndsOn).toBe('2027-01-02');
+        expect(staleReview.consentText).toContain('from Jan 2 until I cancel.');
+
+        harness.setClock(completeAtMs);
+        const staleCheckout = await harness.attemptCheckout();
+        expect(staleCheckout.status).toBe(409);
+        expect(staleCheckout.sessionId).toBeNull();
+        expect(harness.consents.size).toBe(0);
+        expect(harness.sessionId).toBeNull();
+
+        const freshReview = harness.runReview(completeAtMs);
+        expect(freshReview.trialEndsOn).toBe('2027-01-03');
+        const checkout = await harness.runCheckout();
+        const webhook = await harness.runWebhook();
+        const account = await harness.runAccount();
+        const banner = await harness.runBanner();
+        const startedMail = await harness.runTrialStartedMail(completeAtMs);
+        const reminderMail = await harness.runTrialReminderMail();
+
+        const verdict = harness.evaluate();
+        expect(verdict.verdict).toBe('complete');
+        expect(verdict.reasons).toEqual([]);
+
+        const observed = observeAgreement({
+            harness,
+            review: freshReview,
+            checkout,
+            account,
+            banner,
+            startedMail,
+            reminderMail,
+        });
+        expect(compareAgreement(observed, oracle)).toEqual([]);
+
+        for (const surface of [
+            freshReview.html,
+            freshReview.consentText,
+            account.html,
+            banner.html,
+            startedMail.text,
+            reminderMail.subject,
+            reminderMail.text,
+        ]) {
+            expect(surface).not.toContain('Jan 2');
+            expect(surface).not.toContain('2027-01-02');
+        }
+        expect(harness.consents.size).toBe(1);
+        expect([...harness.consents.values()][0]).toMatchObject({
+            sessionId: checkout.sessionId,
+            subscriptionId: webhook.row.stripe_subscription_id,
+            wording: freshReview.consentText,
+        });
+    });
+
+    it.each([
+        {
+            name: 'oracle chargeOn shifted +1 day',
+            run: async () => {
+                const { observed } = await runAgreement(AGREEMENT_ORACLES.laFixed);
+                const shiftedOracle = deriveAgreementOracle({
+                    ...AGREEMENT_ORACLES.laFixed,
+                    completeAtIso: new Date(Date.parse(AGREEMENT_ORACLES.laFixed.completeAtIso) + DAY_MS).toISOString(),
+                });
+                return compareAgreement(observed, shiftedOracle);
+            },
+            expectedPatterns: [
+                /effective subscription trial_end/,
+                /review "today until"/,
+                /account/,
+                /reminder mail subject/,
+            ],
+        },
+        {
+            name: 'mirrored subscription trial_end shifted +1 day before Account, banner, and reminder',
+            run: async () => {
+                const { observed } = await runAgreement(AGREEMENT_ORACLES.laFixed, {
+                    afterWebhook: (harness) => {
+                        const row = harness.subscriptions.get(harness.config.subscriptionId)!;
+                        const shiftedEndIso = new Date(Date.parse(row.current_period_end!) + DAY_MS).toISOString();
+                        harness.subscriptions.set(harness.config.subscriptionId, {
+                            ...row,
+                            current_period_end: shiftedEndIso,
+                        });
+                        harness.billing.subscriptions = [...harness.subscriptions.values()].map((entry) => ({
+                            user_id: entry.user_id,
+                            tier: entry.tier,
+                            status: entry.status,
+                            current_period_end: entry.current_period_end,
+                            cancel_at_period_end: entry.cancel_at_period_end,
+                        }));
+                        for (const trial of harness.trials) {
+                            if (trial.subscriptionId === harness.config.subscriptionId) {
+                                trial.trialEndIso = shiftedEndIso;
+                            }
+                        }
+                    },
+                    allowReschedule: true,
+                });
+                return compareAgreement(observed, AGREEMENT_ORACLES.laFixed);
+            },
+            expectedPatterns: [
+                /effective subscription trial_end/,
+                /account "free trial ends on"/,
+                /banner "trial ends"/,
+                /scheduled reminder dueAt/,
+                /reminder mail subject/,
+            ],
+        },
+        {
+            name: 'reminder outbox dueAt shifted +1 day',
+            run: async () => {
+                const { observed } = await runAgreement(AGREEMENT_ORACLES.laFixed, {
+                    afterWebhook: (harness) => {
+                        const reminderRow = harness.outbox.find((row) => row.kind === 'trial_ending_reminder')!;
+                        reminderRow.dueAt += DAY_MS;
+                    },
+                });
+                return compareAgreement(observed, AGREEMENT_ORACLES.laFixed);
+            },
+            expectedPatterns: [/scheduled reminder dueAt/, /scheduled reminder local date/],
+        },
+        {
+            name: 'effective subscription end shifted +1 day while all messages still agree with each other',
+            run: async () => {
+                const { observed } = await runAgreement(AGREEMENT_ORACLES.laFixed);
+                const shiftedEffectiveEnd = new Date(Date.parse(observed.effectiveEndIso!) + DAY_MS).toISOString();
+                return compareAgreement(
+                    {
+                        ...observed,
+                        effectiveEndIso: shiftedEffectiveEnd,
+                        trialRecordEndIso: shiftedEffectiveEnd,
+                    },
+                    AGREEMENT_ORACLES.laFixed,
+                );
+            },
+            expectedPatterns: [
+                /effective subscription trial_end/,
+                /effective subscription end local date/,
+                /checkout trial_end/,
+                /disagrees with effective subscription end/,
+                /scheduled reminder local date:.*effective subscription end/,
+            ],
+        },
+        {
+            name: 'email renderers falling back to UTC date around LA midnight',
+            run: async () => {
+                const { observed } = await runAgreement(AGREEMENT_ORACLES.laFixed, {
+                    afterWebhook: (harness) => {
+                        for (const row of harness.outbox) {
+                            if (row.kind === 'trial_started' || row.kind === 'trial_ending_reminder') {
+                                row.payload = { ...row.payload, firstChargeOn: null };
+                            }
+                        }
+                    },
+                });
+                return compareAgreement(observed, AGREEMENT_ORACLES.laFixed);
+            },
+            expectedPatterns: [/started mail "ends on"/, /started mail "Trial ends:"/, /reminder mail subject/],
+        },
+    ])('fails loudly when a day is deliberately shifted ($name)', async ({ run, expectedPatterns }) => {
+        const mismatches = await run();
+        expect(mismatches.length).toBeGreaterThan(0);
+        for (const pattern of expectedPatterns) {
+            expect(mismatches.some((entry) => pattern.test(entry))).toBe(true);
+        }
     });
 });
