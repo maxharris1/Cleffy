@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { pageChips, pageHeader, watchingLine } from '@/features/viewer/lessonPage/lessonPageLabels';
+import {
+    pageChips,
+    pageHeader,
+    studentPageLine,
+    teacherWriting,
+    watchingLine,
+} from '@/features/viewer/lessonPage/lessonPageLabels';
 import type { PresencePeer } from '@/sync/wire';
 import type { LessonPageRow } from '@/types/database';
 
@@ -45,6 +51,24 @@ describe('pageHeader', () => {
     it('drops the year on an earlier day this year', () => {
         const page = row({ noted_on: '2026-12-08' });
         expect(pageHeader(page, [page], '2026-12-15')).toBe('Lesson page · Tue Dec 8 · page 1 of 1');
+    });
+});
+
+describe('studentPageLine', () => {
+    it('dates the page and adds the writing status only when present', () => {
+        const today = '2026-12-15';
+        expect(studentPageLine(row(), today, true)).toBe('Today · Tue, Dec 15 · your teacher is writing');
+        expect(studentPageLine(row(), today, false)).toBe('Today · Tue, Dec 15');
+        expect(studentPageLine(row({ noted_on: '2026-12-10' }), today, false)).toBe('Thu, Dec 10');
+        expect(studentPageLine(row({ noted_on: '2025-03-04' }), today, false)).toBe('Tue, Mar 4, 2025');
+    });
+
+    it('ignores the student and peers viewing another page', () => {
+        const page = row();
+        const self = { ...peer('ana', 'Ana'), lessonPageId: page.id };
+        const teacher = { ...peer('teacher-1', 'Teacher'), lessonPageId: row().id };
+        expect(teacherWriting([self, teacher], page, 'ana')).toBe(false);
+        expect(teacherWriting([{ ...teacher, lessonPageId: page.id }], page, 'ana')).toBe(true);
     });
 });
 
