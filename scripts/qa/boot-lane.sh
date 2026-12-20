@@ -304,7 +304,7 @@ main() {
 
     mkdir -p "$LANE_DIR/logs"
 
-    if [ -s "$LANE_DIR/start.json" ] && bash "$REPO_ROOT/scripts/qa/doctor.sh" >/dev/null 2>&1; then
+    if [ -s "$LANE_DIR/start.json" ] && CLEFFY_QA_APP_PORT="$APP_PORT" bash "$REPO_ROOT/scripts/qa/doctor.sh" >/dev/null 2>&1; then
         echo "READY $APP_URL $(start_json API_URL)"
         exit 0
     fi

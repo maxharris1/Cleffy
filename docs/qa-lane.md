@@ -40,7 +40,8 @@ Vite loads the worktree's `vite.config.ts` through the lane's
 `vite.config.mjs`, which keeps Vite's cache in the lane directory, so the boot
 writes nothing into the worktree and works on a read-only one. The app listens
 on `127.0.0.1:5173`. Tests that boot a second lane beside a running one set
-`CLEFFY_QA_APP_PORT`; `doctor.sh` still checks port 5173.
+`CLEFFY_QA_APP_PORT`; `doctor.sh` checks the app on that port, so a boot
+reuses a lane only when the selected port answers.
 
 ## Seeded states
 
