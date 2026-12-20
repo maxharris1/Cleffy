@@ -8,6 +8,7 @@ cleanup() {
     local pid
     for pid in $(cat "$tmp/server-pids" "$tmp/children" "$tmp/stripe-children" 2>/dev/null); do kill "$pid" 2>/dev/null || true; done
     for pid in $(cat "$tmp/vite-pids" "$tmp/listener-pids" 2>/dev/null); do kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true; done
+    chmod -R u+w "$tmp" 2>/dev/null || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -122,14 +123,11 @@ wait_for "$healthy/functions/v1/imslp-search" OPTIONS || fail "wait_for failed o
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/npx" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$VITE_SUPABASE_URL" >>"$FAKE_NPX_RECORD"
-env | awk -F= '/^VITE_/ {print $1}' | sort >"$FAKE_NPX_VITE_NAMES"
-sleep 300 &
-echo "$!" >>"$FAKE_NPX_CHILDREN"
-wait
+echo "npx $*" >>"$FAKE_NPX_CALLS"
+exit 1
 EOF
 chmod +x "$tmp/bin/npx"
-export PATH="$tmp/bin:$PATH" FAKE_NPX_RECORD="$tmp/record" FAKE_NPX_CHILDREN="$tmp/children" FAKE_NPX_VITE_NAMES="$tmp/vite-names"
+export PATH="$tmp/bin:$PATH" FAKE_NPX_CALLS="$tmp/npx-calls"
 printf '{"env":{"ANON_KEY":"fixture-anon-key"}}\n' >"$CLEFFY_QA_LANE_DIR/start.json"
 
 vite_settings=(
@@ -148,26 +146,185 @@ done
 
 await_lines() { for _ in $(seq 1 50); do [ -s "$1" ] && [ "$(wc -l <"$1")" -ge "$2" ] && return 0; sleep 0.1; done; return 1; }
 
-echo "http://127.0.0.1:1111" >"$CLEFFY_QA_LANE_DIR/functions.url"
-start_vite
-first_vite="$(cat "$CLEFFY_QA_LANE_DIR/vite.pid")"
-echo "$first_vite" >>"$tmp/vite-pids"
-await_lines "$tmp/children" 1 || fail "first fake vite never started"
-first_child="$(sed -n 1p "$tmp/children")"
+(
+    REPO_ROOT="$tmp/vite-repo"
+    mkdir -p "$REPO_ROOT/node_modules/vite/bin" "$REPO_ROOT/node_modules/vite/dist/node" "$REPO_ROOT/node_modules/.bin"
+    : >"$REPO_ROOT/node_modules/vite/dist/node/index.js"
+    cat >"$REPO_ROOT/node_modules/vite/bin/vite.js" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$FAKE_VITE_ARGV"
+printf '%s\n' "$VITE_SUPABASE_URL" >>"$FAKE_VITE_RECORD"
+env | awk -F= '/^VITE_/ {print $1}' | sort >"$FAKE_VITE_NAMES"
+sleep 300 &
+echo "$!" >>"$FAKE_VITE_CHILDREN"
+wait
+EOF
+    chmod +x "$REPO_ROOT/node_modules/vite/bin/vite.js"
+    ln -s ../vite/bin/vite.js "$REPO_ROOT/node_modules/.bin/vite"
+    export FAKE_VITE_ARGV="$tmp/vite-argv" FAKE_VITE_RECORD="$tmp/record" FAKE_VITE_CHILDREN="$tmp/children" FAKE_VITE_NAMES="$tmp/vite-names"
 
-echo "http://127.0.0.1:2222" >"$CLEFFY_QA_LANE_DIR/functions.url"
-start_vite
-second_vite="$(cat "$CLEFFY_QA_LANE_DIR/vite.pid")"
-echo "$second_vite" >>"$tmp/vite-pids"
-await_lines "$tmp/record" 2 || fail "start_vite reused the Vite started against the old functions url"
+    echo "http://127.0.0.1:1111" >"$CLEFFY_QA_LANE_DIR/functions.url"
+    start_vite
+    first_vite="$(cat "$CLEFFY_QA_LANE_DIR/vite.pid")"
+    echo "$first_vite" >>"$tmp/vite-pids"
+    await_lines "$tmp/children" 1 || fail "first fake vite never started"
+    first_child="$(sed -n 1p "$tmp/children")"
 
-[ "$(tail -1 "$tmp/record")" = "http://127.0.0.1:2222" ] || fail "latest Vite got VITE_SUPABASE_URL=$(tail -1 "$tmp/record")"
-for name in "${vite_settings[@]}"; do
-    grep -qx "$name" "$FAKE_NPX_VITE_NAMES" || fail "start_vite did not pass $name to Vite"
-done
-kill -0 "$first_vite" 2>/dev/null && fail "first Vite ($first_vite) still running"
-kill -0 "$first_child" 2>/dev/null && fail "first Vite's child ($first_child) still running"
-kill -0 "$second_vite" 2>/dev/null || fail "second Vite ($second_vite) is not running"
+    echo "http://127.0.0.1:2222" >"$CLEFFY_QA_LANE_DIR/functions.url"
+    start_vite
+    second_vite="$(cat "$CLEFFY_QA_LANE_DIR/vite.pid")"
+    echo "$second_vite" >>"$tmp/vite-pids"
+    await_lines "$tmp/record" 2 || fail "start_vite reused the Vite started against the old functions url"
+
+    [ "$(tail -1 "$tmp/record")" = "http://127.0.0.1:2222" ] || fail "latest Vite got VITE_SUPABASE_URL=$(tail -1 "$tmp/record")"
+    for name in "${vite_settings[@]}"; do
+        grep -qx "$name" "$FAKE_VITE_NAMES" || fail "start_vite did not pass $name to Vite"
+    done
+    expected_argv="--config $CLEFFY_QA_LANE_DIR/vite.config.mjs --configLoader native --host 127.0.0.1 --port 5173 --strictPort"
+    [ "$(cat "$FAKE_VITE_ARGV")" = "$expected_argv" ] || fail "start_vite ran Vite with: $(cat "$FAKE_VITE_ARGV")"
+    grep -Fq "cacheDir: \"$(cd "$CLEFFY_QA_LANE_DIR" && pwd -P)/vite-cache\"" "$CLEFFY_QA_LANE_DIR/vite.config.mjs" ||
+        fail "vite.config.mjs does not put the cache in the lane: $(cat "$CLEFFY_QA_LANE_DIR/vite.config.mjs")"
+    [ -d "$CLEFFY_QA_LANE_DIR/vite-cache" ] || fail "start_vite did not create the lane's vite-cache"
+    [ ! -e "$FAKE_NPX_CALLS" ] || fail "start_vite called npx: $(cat "$FAKE_NPX_CALLS")"
+    kill -0 "$first_vite" 2>/dev/null && fail "first Vite ($first_vite) still running"
+    kill -0 "$first_child" 2>/dev/null && fail "first Vite's child ($first_child) still running"
+    kill -0 "$second_vite" 2>/dev/null || fail "second Vite ($second_vite) is not running"
+)
+
+(
+    fix="$tmp/worktrees"
+    tree1="$fix/tree1" tree2="$fix/tree2" stubs="$fix/stubs" lane="$fix/lane"
+    mkdir -p "$stubs" "$tree1"
+    export FIXTURE_CALLS="$fix/calls"
+
+    for version in 0.0.1-fixture 0.0.2-fixture; do
+        src="$fix/pkg-src/$version/package"
+        mkdir -p "$src/bin" "$src/dist/node"
+        printf '{"name":"vite","version":"%s","type":"module","bin":{"vite":"bin/vite.js"},"exports":{".":"./dist/node/index.js"}}\n' "$version" >"$src/package.json"
+        cat >"$src/dist/node/index.js" <<'EOF'
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+export async function loadConfigFromFile(env, configFile, root, logLevel, logger, loader) {
+    const file = path.join(root, "vite.config.mjs");
+    const config = (await import(pathToFileURL(file).href)).default;
+    return { path: file, config: { ...config, loader }, dependencies: [] };
+}
+export const mergeConfig = (base, overrides) => ({ ...base, ...overrides });
+EOF
+        cat >"$src/bin/vite.js" <<'EOF'
+#!/usr/bin/env node
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const args = process.argv.slice(2);
+const flag = (name) => args[args.indexOf(name) + 1];
+const version = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url))).version;
+fs.appendFileSync(process.env.FIXTURE_CALLS, `vite ${version}\n`);
+const config = await (await import(pathToFileURL(flag("--config")).href)).default({ command: "serve", mode: "development" });
+const cacheDir = config.cacheDir ?? path.join(process.cwd(), "node_modules/.vite");
+fs.mkdirSync(cacheDir, { recursive: true });
+fs.writeFileSync(path.join(cacheDir, "fixture.cache"), version);
+const page = `${fs.readFileSync("index.html", "utf8")}vite=${version} config=${config.marker} loader=${config.loader} configLoader=${flag("--configLoader")}\n`;
+http.createServer((req, res) => res.end(page)).listen(Number(flag("--port")), flag("--host"));
+EOF
+        chmod +x "$src/bin/vite.js"
+        tar -czf "$fix/vite-$version.tgz" -C "$(dirname "$src")" package
+    done
+
+    write_tree() {
+        local version="$1" name="$2" integrity
+        integrity="$(node -e 'process.stdout.write("sha512-" + require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$fix/vite-$version.tgz")"
+        printf '{"name":"fixture","version":"0.0.0","devDependencies":{"vite":"file:../vite-%s.tgz"}}\n' "$version" >package.json
+        printf '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0","devDependencies":{"vite":"file:../vite-%s.tgz"}},"node_modules/vite":{"version":"%s","resolved":"file:../vite-%s.tgz","integrity":"%s","dev":true,"bin":{"vite":"bin/vite.js"}}}}\n' \
+            "$version" "$version" "$version" "$integrity" >package-lock.json
+        printf 'app=%s\n' "$name" >index.html
+        printf 'export default { marker: "%s-config" };\n' "$name" >vite.config.mjs
+    }
+
+    cd "$tree1"
+    mkdir -p scripts/qa supabase/functions
+    cp "$HERE/boot-lane.sh" "$HERE/lane-lib.sh" "$HERE/required-settings.txt" scripts/qa/
+    printf '[api]\nport = 54321\n' >supabase/config.toml
+    printf '{}\n' >supabase/functions/deno.json
+    printf 'node_modules/\n' >.gitignore
+    git init -q
+    write_tree 0.0.1-fixture tree1
+    git add -A && git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm tree1
+    write_tree 0.0.2-fixture tree2
+    git -c user.name=fixture -c user.email=fixture@example.invalid commit -qam tree2
+    git worktree add -q --detach "$tree2" HEAD
+    git checkout -q --detach HEAD~1
+    npm ci --no-audit --no-fund >/dev/null 2>&1 || fail "npm ci failed in tree1"
+    cd "$HERE"
+
+    functions="$(serve 204)"
+    cat >"$stubs/supabase" <<'EOF'
+#!/usr/bin/env bash
+echo supabase >>"$FIXTURE_CALLS"
+echo '{"env":{"API_URL":"http://127.0.0.1:9","ANON_KEY":"fixture-anon"}}'
+EOF
+    cat >"$stubs/stripe" <<'EOF'
+#!/usr/bin/env bash
+echo stripe >>"$FIXTURE_CALLS"
+if [ "$2" = --print-secret ]; then echo whsec_fixture; exit 0; fi
+echo 'Ready!'
+exec sleep 300
+EOF
+    cat >"$stubs/deno" <<EOF
+#!/usr/bin/env bash
+echo deno >>"\$FIXTURE_CALLS"
+echo "$functions" >"\${@: -1}"
+exec sleep 300
+EOF
+    cp "$tmp/bin/npx" "$stubs/npx"
+    chmod +x "$stubs"/*
+    port="$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
+
+    boot() {
+        rm -rf "$lane" "$FIXTURE_CALLS" "$FAKE_NPX_CALLS"
+        env -i PATH="$stubs:$tree1/node_modules/.bin:$PATH" HOME="$fix" FIXTURE_CALLS="$FIXTURE_CALLS" FAKE_NPX_CALLS="$FAKE_NPX_CALLS" \
+            CLEFFY_QA_LANE_DIR="$lane" CLEFFY_QA_APP_PORT="$port" STRIPE_SECRET_KEY_TEST=sk_test_fixture \
+            bash "$tree2/scripts/qa/boot-lane.sh" 2>&1
+    }
+    expect_deps_failure() {
+        local out status=0
+        out="$(boot)" || status=$?
+        [ "$status" -ne 0 ] || fail "boot-lane.sh exited 0 in tree2 with $1"
+        grep -Fq "FAILED worktree-deps: $tree2/node_modules has no vite of its own; run npm ci --no-audit --no-fund in $tree2" <<<"$out" ||
+            fail "boot-lane.sh in tree2 with $1 did not report worktree-deps: $out"
+        [ ! -e "$lane/start.json" ] || fail "boot-lane.sh wrote start.json in tree2 with $1"
+        [ ! -e "$FIXTURE_CALLS" ] || fail "boot-lane.sh in tree2 with $1 started: $(tr '\n' ' ' <"$FIXTURE_CALLS")"
+        [ ! -e "$FAKE_NPX_CALLS" ] || fail "boot-lane.sh in tree2 with $1 called npx"
+    }
+
+    expect_deps_failure "no node_modules"
+    ln -s "$tree1/node_modules" "$tree2/node_modules"
+    expect_deps_failure "node_modules linked to tree1"
+    rm "$tree2/node_modules"
+    mkdir -p "$tree2/node_modules/.bin" "$tree2/node_modules/vite"
+    ln -s "$tree1/node_modules/.bin/vite" "$tree2/node_modules/.bin/vite"
+    ln -s "$tree1/node_modules/vite/dist" "$tree2/node_modules/vite/dist"
+    expect_deps_failure "vite linked to tree1"
+    rm -rf "$tree2/node_modules"
+
+    (cd "$tree2" && npm ci --no-audit --no-fund >/dev/null 2>&1) || fail "npm ci failed in tree2"
+    chmod -R a-w "$tree2"
+    status=0
+    out="$(boot)" || status=$?
+    for pidfile in "$lane"/*.pid; do [ -s "$pidfile" ] && cat "$pidfile" >>"$tmp/listener-pids"; done
+    [ "$status" -eq 0 ] || fail "boot-lane.sh failed in prepared read-only tree2: $out $(cat "$lane"/logs/vite-server.log 2>/dev/null)"
+    grep -qx "READY http://127.0.0.1:$port http://127.0.0.1:9" <<<"$out" || fail "boot-lane.sh in tree2 did not print READY: $out"
+    page="$(curl -s "http://127.0.0.1:$port/")"
+    grep -qx 'app=tree2' <<<"$page" || fail "tree2 lane served another tree's index.html: $page"
+    grep -qx 'vite=0.0.2-fixture config=tree2-config loader=runner configLoader=native' <<<"$page" || fail "tree2 lane ran the wrong Vite or config: $page"
+    [ "$(cat "$lane/vite-cache/fixture.cache")" = 0.0.2-fixture ] || fail "tree2 Vite cache is not in the lane"
+    grep -qx 'vite 0.0.2-fixture' "$FIXTURE_CALLS" || fail "tree2 lane never ran tree2's Vite"
+    grep -q 'vite 0.0.1-fixture' "$FIXTURE_CALLS" && fail "tree2 lane ran tree1's Vite"
+    [ ! -e "$FAKE_NPX_CALLS" ] || fail "tree2 lane called npx: $(cat "$FAKE_NPX_CALLS")"
+    for pidfile in "$lane"/*.pid; do stop_pidfile "$pidfile"; done
+    echo "OK two-worktree lane boots tree2's own Vite"
+)
 
 guard_lane="$tmp/guard-lane"
 status=0

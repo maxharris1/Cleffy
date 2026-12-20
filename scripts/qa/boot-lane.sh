@@ -4,7 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
 LANE_USER="${CLEFFY_QA_USER:-cleffy-qa}"
-APP_URL="http://127.0.0.1:5173"
+APP_PORT="${CLEFFY_QA_APP_PORT:-5173}"
+APP_URL="http://127.0.0.1:$APP_PORT"
 SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
 # shellcheck source=lane-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane-lib.sh"
@@ -26,6 +27,25 @@ check_settings() {
             return 1
         fi
     done
+    if [[ ! "$APP_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$APP_PORT" -gt 65535 ]; then
+        echo "FAILED settings: CLEFFY_QA_APP_PORT must be a port number between 1 and 65535" >&2
+        return 1
+    fi
+}
+
+check_worktree_deps() {
+    local bin="$REPO_ROOT/node_modules/.bin/vite" entry="$REPO_ROOT/node_modules/vite/dist/node/index.js"
+    if [ -f "$bin" ] && [ -x "$bin" ] && [ -f "$entry" ] && [ -r "$entry" ] && node -e '
+        const fs = require("fs"), path = require("path");
+        const [root, ...files] = process.argv.slice(1);
+        const modules = path.join(fs.realpathSync(root), "node_modules");
+        const inside = (file) => fs.realpathSync(file).startsWith(modules + path.sep);
+        process.exit(fs.realpathSync(modules) === modules && files.every(inside) ? 0 : 1);
+    ' "$REPO_ROOT" "$bin" "$entry" 2>/dev/null; then
+        return 0
+    fi
+    echo "FAILED worktree-deps: $REPO_ROOT/node_modules has no vite of its own; run npm ci --no-audit --no-fund in $REPO_ROOT" >&2
+    return 1
 }
 
 run_step() {
@@ -75,7 +95,7 @@ reexec_as_lane_user() {
     local home; home="$(getent passwd "$LANE_USER" | cut -d: -f6)"
     local -a keep=("PATH=$PATH" "HOME=$home" "USER=$LANE_USER" "CLEFFY_QA_LANE_DIR=$LANE_DIR")
     local name
-    for name in $(settings) CLEFFY_QA_SETTINGS_DOC NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+    for name in $(settings) CLEFFY_QA_SETTINGS_DOC CLEFFY_QA_APP_PORT NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
         [ -n "${!name:-}" ] && keep+=("$name=${!name}")
     done
     exec runuser -u "$LANE_USER" -- env -i "${keep[@]}" bash "$REPO_ROOT/scripts/qa/boot-lane.sh"
@@ -84,6 +104,7 @@ reexec_as_lane_user() {
 write_config() {
     rm -rf "$LANE_DIR/supabase"
     cp -r "$REPO_ROOT/supabase" "$LANE_DIR/supabase"
+    chmod -R u+w "$LANE_DIR/supabase"
     rm -f "$LANE_DIR/supabase/supabase.lock" "$LANE_DIR/supabase/functions/.env"
     awk '
         /^\[remotes\./ { exit }
@@ -246,10 +267,31 @@ start_stripe_listen() {
     return 1
 }
 
+# Vite's own config loaders write temp files and its cache into the worktree, so
+# the lane loads vite.config.ts in memory and keeps the cache in $LANE_DIR.
+write_vite_config() {
+    mkdir -p "$LANE_DIR/vite-cache"
+    node -e '
+        const fs = require("fs"), path = require("path"), { pathToFileURL } = require("url");
+        const [root, laneDir] = process.argv.slice(1).map((dir) => fs.realpathSync(dir));
+        const vite = pathToFileURL(path.join(root, "node_modules/vite/dist/node/index.js")).href;
+        fs.writeFileSync(path.join(laneDir, "vite.config.mjs"), `import { loadConfigFromFile, mergeConfig } from ${JSON.stringify(vite)};
+
+export default async (env) => {
+    const loaded = await loadConfigFromFile(env, undefined, ${JSON.stringify(root)}, undefined, undefined, "runner");
+    return mergeConfig(loaded?.config ?? {}, { cacheDir: ${JSON.stringify(path.join(laneDir, "vite-cache"))} });
+};
+`);
+    ' "$REPO_ROOT" "$LANE_DIR"
+}
+
 start_vite() {
+    check_worktree_deps || return 1
+    write_vite_config
     stop_pidfile "$LANE_DIR/vite.pid"
     (cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
-        detach npx vite --host 127.0.0.1 --port 5173 --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
+        detach "$REPO_ROOT/node_modules/.bin/vite" --config "$LANE_DIR/vite.config.mjs" --configLoader native \
+        --host 127.0.0.1 --port "$APP_PORT" --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
         echo $! >"$LANE_DIR/vite.pid")
 }
 
@@ -258,6 +300,7 @@ main() {
     if [ "$(id -u)" = 0 ]; then
         reexec_as_lane_user
     fi
+    check_worktree_deps || exit 1
 
     mkdir -p "$LANE_DIR/logs"
 
