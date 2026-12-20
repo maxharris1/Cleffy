@@ -11,6 +11,7 @@ import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import type { EntitlementQuote, Entitlements } from '@/types/database';
 
 import {
+    CONFIRMATION_BUDGET_KEYS,
     type Delivery,
     deliverTrialReminder,
     deliverTrialStarted,
@@ -23,6 +24,7 @@ import {
     type TrialSubscriptionSnapshot,
 } from '../../supabase/functions/_shared/billingOutbox';
 import * as billingTerms from '../../supabase/functions/_shared/billingTerms';
+import type { InvoiceLike } from '../../supabase/functions/_shared/cancelFlow';
 import {
     type CheckoutDeps,
     type CheckoutSessionParams,
@@ -37,11 +39,13 @@ import { retryDelayMs } from '../../supabase/functions/_shared/retryDelay';
 import {
     handleStripeEvent,
     holdsRunningSubscription,
+    liveSubscriptionOf,
     type PurchaseNotice,
     type StripeEventLike,
     type StripePriceLike,
     type StripeSubscriptionLike,
     type SubscriptionUpsert,
+    trialPeriodOf,
     type WebhookStore,
 } from '../../supabase/functions/_shared/stripeEvents';
 import { checkOutcome } from '../qa/trialBrowser/harness';
@@ -327,16 +331,90 @@ const DEFAULTS: ResolvedScenarioConfig = {
     cardLast4: '4242',
 };
 
+export class JourneyBillingStore implements WebhookStore {
+    readonly claimedEvents = new Set<string>();
+    readonly customers = new Map<string, string>();
+    readonly subscriptions = new Map<string, SubscriptionUpsert>();
+    readonly remote = new Map<string, StripeSubscriptionLike>();
+    readonly trials: Array<{ userId: string; subscriptionId: string; trialStartIso: string; trialEndIso: string }> = [];
+    readonly invoices: InvoiceLike[] = [];
+
+    constructor(
+        readonly billing: FakeBilling,
+        private readonly onPurchaseNotice?: (notice: PurchaseNotice) => Promise<void> | void,
+    ) {}
+
+    claimEvent: WebhookStore['claimEvent'] = async (id) => {
+        if (this.claimedEvents.has(id)) {
+            return 'done';
+        }
+        this.claimedEvents.add(id);
+        return 'claimed';
+    };
+    markEventDone = async () => undefined;
+    releaseEvent = async (id: string) => {
+        this.claimedEvents.delete(id);
+    };
+
+    userIdForCustomer = async (customerId: string) => this.customers.get(customerId) ?? null;
+    linkCustomer = async (customerId: string, userId: string) => {
+        this.customers.set(customerId, userId);
+    };
+    recordTrialUse: WebhookStore['recordTrialUse'] = async (userId, subscriptionId, trialStartIso, trialEndIso) => {
+        this.trials.push({ userId, subscriptionId, trialStartIso, trialEndIso });
+    };
+
+    upsertSubscription: WebhookStore['upsertSubscription'] = async (row) => {
+        this.subscriptions.set(row.stripe_subscription_id, row);
+        this.billing.subscriptions = [...this.subscriptions.values()].map((entry) => ({
+            user_id: entry.user_id,
+            tier: entry.tier,
+            status: entry.status,
+            current_period_end: entry.current_period_end,
+            cancel_at_period_end: entry.cancel_at_period_end,
+        }));
+        return { outcome: 'written' };
+    };
+    fetchSubscription = async (id: string) => this.remote.get(id) ?? null;
+    userIdForSubscription = async (id: string) => this.subscriptions.get(id)?.user_id ?? null;
+    storedStatusOf = async (id: string) => this.subscriptions.get(id)?.status ?? null;
+    applyFreeTierArchival = async (userId: string) => {
+        await this.billing.applyFreeTierArchival(userId);
+    };
+    restorePlanArchivedScores = async (userId: string) => {
+        await this.billing.restorePlanArchivedScores(userId);
+    };
+
+    lockSubscription = async () => 'lock-1';
+    unlockSubscription = async () => undefined;
+    cancelDuplicateSubscription: WebhookStore['cancelDuplicateSubscription'] = async () => ({
+        stopped: true,
+        refund: 'nothing_to_refund',
+        detail: 'not reached',
+    });
+    pendingDuplicateUndo = async () => null;
+    recordPendingDuplicateUndo = async () => undefined;
+    settleDuplicateUndo = async () => undefined;
+    recordPurchaseNotice = async (notice: PurchaseNotice) => this.onPurchaseNotice?.(notice);
+    recordCancellationNotice = async () => undefined;
+    accountDeletionPending: WebhookStore['accountDeletionPending'] = async () => 'clear';
+    subscriptionForCharge: WebhookStore['subscriptionForCharge'] = async () => ({ kind: 'no_invoice' });
+    refundedByDuplicateLedger = async () => false;
+    cancelSubscriptionNow: WebhookStore['cancelSubscriptionNow'] = async () => 'failed';
+    log = () => undefined;
+}
+
 export class TrialAgreementHarness {
     readonly config: ResolvedScenarioConfig;
     readonly billing: FakeBilling;
     readonly resend = new FakeResend();
-    readonly claimedEvents = new Set<string>();
-    readonly customers = new Map<string, string>();
+    readonly store: JourneyBillingStore;
+    readonly subscriptions: JourneyBillingStore['subscriptions'];
+    readonly trials: JourneyBillingStore['trials'];
     readonly users = new Map<string, { email: string; displayName: string }>();
     readonly consents = new Map<string, StoredConsent>();
-    readonly subscriptions = new Map<string, SubscriptionUpsert>();
-    readonly trials: Array<{ userId: string; subscriptionId: string; trialStartIso: string; trialEndIso: string }> = [];
+    readonly settled: Array<{ kind: OutboxRow['kind']; outcome: Delivery['outcome']; reason: string | null }> = [];
+    readonly budgetReserved = new Map<string, number>();
     readonly outbox: StoredOutboxRow[] = [];
     readonly receipts: StageReceipt[] = [];
     readonly entries: ProofBoundaryEntry[] = [];
@@ -350,7 +428,6 @@ export class TrialAgreementHarness {
     bannerHtml = '';
 
     private webhookRan = false;
-    private remoteSub: StripeSubscriptionLike | null = null;
     private planChangeSeq = 0;
     private claimSeq = 0;
     private consentSeq = 0;
@@ -364,6 +441,9 @@ export class TrialAgreementHarness {
             displayName: this.config.displayName,
         });
         this.billing = new FakeBilling({ now: new Date(this.config.startIso) });
+        this.store = new JourneyBillingStore(this.billing, (notice) => this.recordPurchaseNotice(notice));
+        this.subscriptions = this.store.subscriptions;
+        this.trials = this.store.trials;
         this.setClock(Date.parse(this.config.startIso));
     }
 
@@ -642,7 +722,7 @@ export class TrialAgreementHarness {
         const interval = billingTerms.PLAN_INTERVALS[slot];
         const taxBehavior = billingTerms.TAX_INCLUSIVE[currency] ? 'inclusive' : 'exclusive';
 
-        this.remoteSub = {
+        this.store.remote.set(subscriptionId, {
             id: subscriptionId,
             customer: customerId,
             status: 'trialing',
@@ -667,7 +747,7 @@ export class TrialAgreementHarness {
                     },
                 ],
             },
-        };
+        });
 
         const event: StripeEventLike = {
             id: 'evt_checkout_1',
@@ -689,7 +769,7 @@ export class TrialAgreementHarness {
             },
         };
 
-        const result = await handleStripeEvent(event, this.webhookStore(), PRICE_TIERS);
+        const result = await handleStripeEvent(event, this.store, PRICE_TIERS);
         const mirrored = this.subscriptions.get(subscriptionId);
         if (result.status !== 200 || !mirrored) {
             throw new Error(`handleStripeEvent failed with status ${result.status}`);
@@ -722,97 +802,39 @@ export class TrialAgreementHarness {
         return { status: result.status, row: mirrored };
     }
 
-    private webhookStore(): WebhookStore {
-        return {
-            claimEvent: async (id) => {
-                if (this.claimedEvents.has(id)) {
-                    return 'done';
-                }
-                this.claimedEvents.add(id);
-                return 'claimed';
-            },
-            markEventDone: async () => undefined,
-            releaseEvent: async (id) => {
-                this.claimedEvents.delete(id);
-            },
-            userIdForCustomer: async (cid) => this.customers.get(cid) ?? null,
-            linkCustomer: async (cid, uid) => {
-                this.customers.set(cid, uid);
-            },
-            recordTrialUse: async (userId, subId, trialStartIso, trialEndIso) => {
-                this.trials.push({ userId, subscriptionId: subId, trialStartIso, trialEndIso });
-            },
-            upsertSubscription: async (row) => {
-                this.subscriptions.set(row.stripe_subscription_id, row);
-                this.billing.subscriptions = [...this.subscriptions.values()].map((entry) => ({
-                    user_id: entry.user_id,
-                    tier: entry.tier,
-                    status: entry.status,
-                    current_period_end: entry.current_period_end,
-                    cancel_at_period_end: entry.cancel_at_period_end,
-                }));
-                return { outcome: 'written' };
-            },
-            fetchSubscription: async (id) => (this.remoteSub && id === this.remoteSub.id ? this.remoteSub : null),
-            userIdForSubscription: async (id) => this.subscriptions.get(id)?.user_id ?? null,
-            storedStatusOf: async (id) => this.subscriptions.get(id)?.status ?? null,
-            applyFreeTierArchival: async (uid) => {
-                await this.billing.applyFreeTierArchival(uid);
-            },
-            restorePlanArchivedScores: async (uid) => {
-                await this.billing.restorePlanArchivedScores(uid);
-            },
-            lockSubscription: async () => 'lock-1',
-            unlockSubscription: async () => undefined,
-            cancelDuplicateSubscription: async () => ({
-                stopped: true,
-                refund: 'nothing_to_refund',
-                detail: 'not reached',
-            }),
-            pendingDuplicateUndo: async () => null,
-            recordPendingDuplicateUndo: async () => undefined,
-            settleDuplicateUndo: async () => undefined,
-            recordPurchaseNotice: async (notice: PurchaseNotice) => {
-                const consent = notice.consentId ? this.consents.get(notice.consentId) : undefined;
-                if (consent) {
-                    consent.subscriptionId = notice.subscriptionId;
-                    consent.billingCountry = notice.billingCountry;
-                }
-                const mail: PurchaseMail = {
-                    ...notice,
-                    termsVersion: consent?.termsVersion ?? null,
-                    refundsVersion: consent?.refundPolicyVersion ?? null,
-                    recurringAmountMinor: consent?.amountMinor ?? null,
-                };
-                for (const entry of purchaseMailsFor(mail)) {
-                    this.enqueueOutbox(entry.kind, entry.dedupeKey, entry.payload, entry.sendAt);
-                }
-            },
-            recordCancellationNotice: async () => undefined,
-            accountDeletionPending: async () => 'clear',
-            subscriptionForCharge: async () => ({ kind: 'no_invoice' }),
-            refundedByDuplicateLedger: async () => false,
-            cancelSubscriptionNow: async () => 'failed',
-            log: () => undefined,
+    private recordPurchaseNotice(notice: PurchaseNotice): void {
+        const consent = notice.consentId ? this.consents.get(notice.consentId) : undefined;
+        if (consent) {
+            consent.subscriptionId = notice.subscriptionId;
+            consent.billingCountry = notice.billingCountry;
+        }
+        const mail: PurchaseMail = {
+            ...notice,
+            termsVersion: consent?.termsVersion ?? null,
+            refundsVersion: consent?.refundPolicyVersion ?? null,
+            recurringAmountMinor: consent?.amountMinor ?? null,
         };
+        for (const entry of purchaseMailsFor(mail)) {
+            this.enqueueOutbox(entry.kind, entry.dedupeKey, entry.payload, entry.sendAt);
+        }
     }
 
     async runPlanChange(
         nextSlot: TeacherTrialSlot,
         options: { atMs?: number; currencyOverride?: billingTerms.Currency } = {},
     ): Promise<{ status: number; row: SubscriptionUpsert }> {
-        if (!this.webhookRan || !this.remoteSub) {
+        const { accountLabel, subscriptionId, subscriptionLabel } = this.config;
+        const remote = this.store.remote.get(subscriptionId);
+        if (!this.webhookRan || !remote) {
             throw new Error('runWebhook() must run before runPlanChange()');
         }
-        const { accountLabel, subscriptionId, subscriptionLabel } = this.config;
         if (options.atMs !== undefined) {
             this.setClock(options.atMs);
         }
-        const currency = options.currencyOverride ?? (this.remoteSub.currency as billingTerms.Currency | null);
+        const currency = options.currencyOverride ?? (remote.currency as billingTerms.Currency | null);
         if (!currency) {
             throw new Error('remote subscription has no currency');
         }
-        const previousItems = this.remoteSub.items;
         const nextPrice: StripePriceLike = {
             id: SLOT_PRICES[nextSlot].live,
             currency,
@@ -825,23 +847,24 @@ export class TrialAgreementHarness {
                 usage_type: 'licensed',
             },
         };
-        this.remoteSub = {
-            ...this.remoteSub,
+        const updated = {
+            ...remote,
             currency,
             items: { data: [{ quantity: 1, price: nextPrice }] },
         };
+        this.store.remote.set(subscriptionId, updated);
 
         const event: StripeEventLike = {
             id: `evt_plan_change_${++this.planChangeSeq}`,
             type: 'customer.subscription.updated',
             created: Math.floor(this.billing.now.getTime() / 1000),
             data: {
-                object: this.remoteSub,
-                previous_attributes: { items: previousItems },
+                object: updated,
+                previous_attributes: { items: remote.items },
             },
         };
 
-        const result = await handleStripeEvent(event, this.webhookStore(), PRICE_TIERS);
+        const result = await handleStripeEvent(event, this.store, PRICE_TIERS);
         const mirrored = this.subscriptions.get(subscriptionId);
         if (result.status !== 200 || !mirrored || result.body.applied !== 'subscription_upserted') {
             throw new Error(`handleStripeEvent(plan_change) failed with status ${result.status}`);
@@ -1115,8 +1138,9 @@ export class TrialAgreementHarness {
         }
         this.setClock(reminderRow.dueAt);
         if (options?.allowReschedule) {
-            const trial = this.trials.find((row) => row.subscriptionId === this.config.subscriptionId);
-            if (trial && reminderRow.payload.trialEnd !== trial.trialEndIso) {
+            const remote = this.store.remote.get(this.config.subscriptionId);
+            const trial = remote && trialPeriodOf(remote);
+            if (trial && reminderRow.payload.trialEnd !== trial.endIso) {
                 const firstPass = await this.drainDueMail();
                 if (firstPass.length !== 0) {
                     throw new Error('expected shifted reminder to reschedule before sending');
@@ -1238,11 +1262,14 @@ export class TrialAgreementHarness {
         return id;
     }
 
-    private async drainDueMail(): Promise<StoredOutboxRow[]> {
+    async drainDueMail(): Promise<StoredOutboxRow[]> {
         const { cardLast4 } = this.config;
         const sentRows: StoredOutboxRow[] = [];
         const deliveryDeps: TrialReminderDeps = {
-            checkRateLimit: async () => ({ ok: true }),
+            checkRateLimit: async (key) => {
+                this.budgetReserved.set(key, (this.budgetReserved.get(key) ?? 0) + 1);
+                return { ok: true };
+            },
             refundRateLimit: async () => undefined,
             mailBudget: {
                 hour: mailLimit('billingConfirmation', 'hour'),
@@ -1270,17 +1297,21 @@ export class TrialAgreementHarness {
             slotForPrice: (id) => LIVE_TO_SLOT.get(id) ?? null,
             storefrontOrigin: () => 'https://cleffy.io',
             readTrialSubscription: async (_mode, subId): Promise<TrialSubscriptionSnapshot | 'missing'> => {
-                const row = this.subscriptions.get(subId);
-                const trial = this.trials.find((t) => t.subscriptionId === subId);
-                if (!row) {
+                const sub = this.store.remote.get(subId);
+                if (!sub) {
                     return 'missing';
                 }
+                const live = liveSubscriptionOf(sub);
+                const price = sub.items?.data?.[0]?.price;
+                const { currency } = sub;
+                const optionAmount = currency ? price?.currency_options?.[currency]?.unit_amount : null;
+                const baseAmount = currency && price?.currency === currency ? price.unit_amount : null;
                 return {
-                    status: row.status,
-                    cancelling: row.cancel_at_period_end,
-                    trialEnd: trial?.trialEndIso ?? null,
-                    priceId: row.price_id,
-                    amountMinor: row.amount_minor,
+                    status: live.status,
+                    cancelling: live.cancelling,
+                    trialEnd: trialPeriodOf(sub)?.endIso ?? null,
+                    priceId: price?.id ?? null,
+                    amountMinor: optionAmount ?? baseAmount ?? null,
                     cardLast4,
                 };
             },
@@ -1323,6 +1354,11 @@ export class TrialAgreementHarness {
                 if (!row || row.claimToken !== claimed.claimToken) {
                     return false;
                 }
+                this.settled.push({
+                    kind: claimed.kind,
+                    outcome: delivery.outcome,
+                    reason: 'reason' in delivery ? delivery.reason : null,
+                });
                 if (delivery.outcome === 'sent') {
                     row.status = 'sent';
                     row.claimedUntil = null;
@@ -1389,6 +1425,35 @@ const verdictOf = (
         receipts: overrides.receipts ?? harness.receipts,
         entries: overrides.entries ?? harness.entries,
     });
+
+describe('JourneyBillingStore remote read and outbox observation', () => {
+    it('settles a remotely cancelling trial reminder without reserving mail budget', async () => {
+        const harness = new TrialAgreementHarness();
+        harness.runReview();
+        await harness.runCheckout();
+        await harness.runWebhook();
+        await harness.runTrialStartedMail();
+
+        const budgetBefore = new Map(harness.budgetReserved);
+        expect(budgetBefore.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(1);
+        expect(budgetBefore.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(1);
+        const settledBefore = harness.settled.length;
+        const sentBefore = harness.resend.delivered.length;
+        const { subscriptionId } = harness.config;
+        const remote = harness.store.remote.get(subscriptionId)!;
+        harness.store.remote.set(subscriptionId, { ...remote, cancel_at_period_end: true });
+        expect(harness.subscriptions.get(subscriptionId)?.cancel_at_period_end).toBe(false);
+
+        const reminder = harness.outbox.find((row) => row.kind === 'trial_ending_reminder')!;
+        harness.setClock(reminder.dueAt);
+        expect(await harness.drainDueMail()).toHaveLength(0);
+        expect(harness.resend.delivered).toHaveLength(sentBefore);
+        expect(harness.settled.slice(settledBefore)).toEqual([
+            { kind: 'trial_ending_reminder', outcome: 'done', reason: 'cancelling' },
+        ]);
+        expect(harness.budgetReserved).toEqual(budgetBefore);
+    });
+});
 
 describe('ac-1 / ac-4: joined trial agreement harness and proof-boundary verdict', () => {
     it('completes a connected Teacher trial journey and reports real, simulated, and unproven boundaries', async () => {
@@ -2421,13 +2486,20 @@ describe('ac-1: agreed trial deadline and reminder consistency across zones, DST
             ],
         },
         {
-            name: 'mirrored subscription trial_end shifted +1 day before Account, banner, and reminder',
+            name: 'remote and mirrored trial_end shifted +1 day before Account, banner, and reminder',
             run: async () => {
                 const { observed } = await runAgreement(AGREEMENT_ORACLES.laFixed, {
                     afterWebhook: (harness) => {
-                        const row = harness.subscriptions.get(harness.config.subscriptionId)!;
-                        const shiftedEndIso = new Date(Date.parse(row.current_period_end!) + DAY_MS).toISOString();
-                        harness.subscriptions.set(harness.config.subscriptionId, {
+                        const { subscriptionId } = harness.config;
+                        const row = harness.subscriptions.get(subscriptionId)!;
+                        const shiftedEndMs = Date.parse(row.current_period_end!) + DAY_MS;
+                        const shiftedEndIso = new Date(shiftedEndMs).toISOString();
+                        harness.store.remote.set(subscriptionId, {
+                            ...harness.store.remote.get(subscriptionId)!,
+                            trial_end: shiftedEndMs / 1000,
+                            current_period_end: shiftedEndMs / 1000,
+                        });
+                        harness.subscriptions.set(subscriptionId, {
                             ...row,
                             current_period_end: shiftedEndIso,
                         });
@@ -2439,7 +2511,7 @@ describe('ac-1: agreed trial deadline and reminder consistency across zones, DST
                             cancel_at_period_end: entry.cancel_at_period_end,
                         }));
                         for (const trial of harness.trials) {
-                            if (trial.subscriptionId === harness.config.subscriptionId) {
+                            if (trial.subscriptionId === subscriptionId) {
                                 trial.trialEndIso = shiftedEndIso;
                             }
                         }
