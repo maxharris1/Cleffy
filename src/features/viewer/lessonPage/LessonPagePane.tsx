@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { canDrawOnPage } from '@/features/notes/lessonAccess';
 import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
@@ -175,7 +175,7 @@ export const LessonPagePane = ({
 }: LessonPagePaneProps) => {
     const state = useLessonPage(documentId, lessonPageId, rest.role, { authorId: rest.authorId, refreshKey });
     const page = state.status === 'ready' ? state.page : null;
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (page) {
             onPageLoaded?.(page);
             return () => onPageLoaded?.(null);
