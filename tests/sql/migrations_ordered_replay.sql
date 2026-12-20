@@ -332,6 +332,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20270101120000_documents_touch_skips_student_delete.sql
 \ir ../../supabase/migrations/20270102120000_subscription_terms.sql
 \ir ../../supabase/migrations/20270103120000_subscription_write_terms.sql
+\ir ../../supabase/migrations/20270104120000_entitlements_quote.sql
 
 reset client_min_messages;
 
@@ -426,6 +427,10 @@ select pg_temp.chk ('16 after the replay, the run cancels A and clears its carri
        and exists (select 1 from public.district_retention_log
                    where studio_id = 'd5200000-0000-4000-8000-0000000005da' and step = 'cancelled'
                      and (counts ->> 'reattributed_restored')::int = 0)$q$);
+
+select pg_temp.chk ('17 after the replay, get_entitlements references entitlement_quote', $q$
+    select pg_get_functiondef('public.get_entitlements(uuid)'::regprocedure) like '%entitlement_quote%'
+       and to_regprocedure('public.entitlement_quote(jsonb)') is not null$q$);
 
 -- ---------------------------------------------------------------------------
 -- Report: every check, then `failures | total`

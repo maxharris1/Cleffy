@@ -100,7 +100,11 @@ insert into auth.users (id, aud, role, email) values
     (pg_temp.u(12), 'authenticated', 'authenticated', 'te-terms-usd@trial-entitlements.test'),
     (pg_temp.u(13), 'authenticated', 'authenticated', 'te-terms-gbp@trial-entitlements.test'),
     (pg_temp.u(14), 'authenticated', 'authenticated', 'te-terms-writer-pre@trial-entitlements.test'),
-    (pg_temp.u(15), 'authenticated', 'authenticated', 'te-terms-ordering@trial-entitlements.test');
+    (pg_temp.u(15), 'authenticated', 'authenticated', 'te-terms-ordering@trial-entitlements.test'),
+    (pg_temp.u(16), 'authenticated', 'authenticated', 'te-quote-usd@trial-entitlements.test'),
+    (pg_temp.u(17), 'authenticated', 'authenticated', 'te-quote-gbp@trial-entitlements.test'),
+    (pg_temp.u(18), 'authenticated', 'authenticated', 'te-quote-seat@trial-entitlements.test'),
+    (pg_temp.u(19), 'authenticated', 'authenticated', 'te-quote-tie@trial-entitlements.test');
 
 insert into auth.users (id, aud, role, email, raw_app_meta_data) values
     (pg_temp.u(5), 'authenticated', 'authenticated', 'te-student@trial-entitlements.test', '{"user_type":"student"}'::jsonb);
@@ -533,6 +537,125 @@ select pg_temp.chk('32c refused writes leave stored terms unchanged', $q$
     select amount_minor = 1200 and currency = 'usd' and renewal_interval = 'month' and tax_inclusive is false
     from public.subscriptions
     where stripe_subscription_id = 'sub_te_terms'
+$q$);
+
+reset role;
+set local "request.jwt.claims" = '';
+
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20270104120000_entitlements_quote.sql
+reset client_min_messages;
+
+select pg_temp.as_service();
+select set_config('te.write_40a', coalesce(pg_temp.write_terms('sub_te_quote_usd', pg_temp.u(16), 1234, 'usd', 'month', false), ''), true);
+select set_config('te.write_40b', coalesce(pg_temp.write_terms('sub_te_quote_gbp', pg_temp.u(17), 9876, 'gbp', 'year', true), ''), true);
+
+reset role;
+select pg_temp.as_user(16);
+select pg_temp.chk('40a authenticated get_entitlements returns usd monthly exclusive quote written via lock', $q$
+    select current_setting('te.write_40a') = 'written'
+       and public.get_entitlements() -> 'quote' = '{"known":true,"amount_minor":1234,"currency":"usd","interval":"month","tax_inclusive":false}'::jsonb
+$q$);
+
+reset role;
+select pg_temp.as_user(17);
+select pg_temp.chk('40b authenticated get_entitlements returns gbp annual inclusive quote written via lock', $q$
+    select current_setting('te.write_40b') = 'written'
+       and public.get_entitlements() -> 'quote' = '{"known":true,"amount_minor":9876,"currency":"gbp","interval":"year","tax_inclusive":true}'::jsonb
+$q$);
+
+reset role;
+select pg_temp.as_service();
+select pg_temp.chk('40c service_role get_entitlements returns the identical quote for reminder reads', $q$
+    select public.get_entitlements(pg_temp.u(17)) -> 'quote' = '{"known":true,"amount_minor":9876,"currency":"gbp","interval":"year","tax_inclusive":true}'::jsonb
+$q$);
+
+select set_config('te.write_40d_clear', coalesce(pg_temp.write_terms('sub_te_quote_usd', pg_temp.u(16), null, null, null, null, now() + interval '1 second'), ''), true);
+
+reset role;
+set local "request.jwt.claims" = '';
+
+insert into public.subscriptions (
+    stripe_subscription_id, user_id, mode, tier, status, current_period_end,
+    amount_minor, currency, renewal_interval, tax_inclusive
+) values (
+    'sub_te_quote_tie_live', pg_temp.u(19), 'live', 'academy', 'active', now() + interval '30 days',
+    4900, 'usd', 'month', false
+);
+
+insert into public.studios (id, owner_id, name) values
+    (pg_temp.u(21), pg_temp.u(19), 'Trial Entitlements Quote Academy');
+
+insert into public.studio_members (studio_id, user_id) values
+    (pg_temp.u(21), pg_temp.u(18));
+
+select pg_temp.as_service();
+select set_config('te.quote_40d_owner_before', coalesce((public.get_entitlements(pg_temp.u(19)) -> 'quote')::text, ''), true);
+
+reset role;
+select pg_temp.as_user(18);
+select set_config('te.quote_40d_seat', coalesce((public.get_entitlements() -> 'quote')::text, ''), true);
+select set_config('te.source_40d_seat', coalesce(public.get_entitlements() ->> 'source', ''), true);
+
+reset role;
+set local "request.jwt.claims" = '';
+
+insert into public.subscriptions (
+    stripe_subscription_id, user_id, mode, tier, status, current_period_end,
+    amount_minor, currency, renewal_interval, tax_inclusive
+) values (
+    'sub_te_quote_tie_test', pg_temp.u(19), 'test', 'academy', 'active', now() + interval '30 days',
+    3900, 'gbp', 'month', true
+);
+
+select pg_temp.as_service();
+select pg_temp.chk('40d quote fails closed to known:false for free, null terms, academy seat, and live/test tie', $q$
+    with unknown as (
+        select '{"known":false,"amount_minor":null,"currency":null,"interval":null,"tax_inclusive":null}'::jsonb as q
+    )
+    select current_setting('te.write_40d_clear') = 'written'
+       and current_setting('te.quote_40d_owner_before')::jsonb = '{"known":true,"amount_minor":4900,"currency":"usd","interval":"month","tax_inclusive":false}'::jsonb
+       and public.get_entitlements(pg_temp.u(1)) -> 'quote' = unknown.q
+       and public.get_entitlements(pg_temp.u(16)) -> 'quote' = unknown.q
+       and current_setting('te.source_40d_seat') = 'studio_member'
+       and current_setting('te.quote_40d_seat')::jsonb = unknown.q
+       and public.get_entitlements(pg_temp.u(19)) ->> 'source' = 'subscription'
+       and public.get_entitlements(pg_temp.u(19)) -> 'quote' = unknown.q
+    from unknown
+$q$);
+
+select set_config('te.write_40d_restore', coalesce(pg_temp.write_terms('sub_te_quote_usd', pg_temp.u(16), 1234, 'usd', 'month', false, now() + interval '2 seconds'), ''), true);
+
+reset role;
+select pg_temp.as_user(16);
+select pg_temp.refused('40e authenticated cannot execute entitlement_quote', $q$
+    select public.entitlement_quote('{}'::jsonb)
+$q$, '42501');
+
+reset role;
+select pg_temp.as_anon();
+select pg_temp.refused('40f anon cannot execute entitlement_quote', $q$
+    select public.entitlement_quote('{}'::jsonb)
+$q$, '42501');
+
+reset role;
+set local "request.jwt.claims" = '';
+select pg_temp.chk('40g entitlement_quote metadata, grants, and restored quote', $q$
+    select p.prosecdef
+       and p.provolatile = 's'
+       and p.proconfig @> array['search_path=""']
+       and has_function_privilege('service_role', 'public.entitlement_quote(jsonb)'::regprocedure, 'execute')
+       and not has_function_privilege('public', 'public.entitlement_quote(jsonb)'::regprocedure, 'execute')
+       and not has_function_privilege('anon', 'public.entitlement_quote(jsonb)'::regprocedure, 'execute')
+       and not has_function_privilege('authenticated', 'public.entitlement_quote(jsonb)'::regprocedure, 'execute')
+       and has_function_privilege('authenticated', 'public.get_entitlements(uuid)'::regprocedure, 'execute')
+       and has_function_privilege('service_role', 'public.get_entitlements(uuid)'::regprocedure, 'execute')
+       and not has_function_privilege('public', 'public.get_entitlements(uuid)'::regprocedure, 'execute')
+       and not has_function_privilege('anon', 'public.get_entitlements(uuid)'::regprocedure, 'execute')
+       and current_setting('te.write_40d_restore') = 'written'
+       and public.get_entitlements(pg_temp.u(16)) -> 'quote' = '{"known":true,"amount_minor":1234,"currency":"usd","interval":"month","tax_inclusive":false}'::jsonb
+    from pg_proc p
+    where p.oid = 'public.entitlement_quote(jsonb)'::regprocedure
 $q$);
 
 reset role;
