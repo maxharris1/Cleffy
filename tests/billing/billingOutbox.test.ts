@@ -1393,6 +1393,30 @@ describe('trial mail delivery', () => {
             );
             const firstCronTickMs = Math.ceil(Date.parse(expectedSendAt) / MINUTE) * MINUTE;
             expect(billingTerms.isoDateInZone(firstCronTickMs, zone)).toBe('2027-01-03');
+
+            h.readTrialSubscription.mockResolvedValue({
+                ...TRIAL_SUBSCRIPTION,
+                trialEnd: shiftedEnd,
+                priceId: 'price_teacher_annual',
+                amountMinor: 19_000,
+            });
+            h.outbox.clock = Date.parse(expectedSendAt) - 1;
+            expect((await h.drain()).claimed).toBe(0);
+            h.outbox.clock += 1;
+            expect(await h.drain()).toMatchObject({ claimed: 1, sent: 1, done: 0, retried: 0 });
+            expect(h.resend.delivered).toHaveLength(1);
+            const sent = JSON.parse(h.resend.delivered[0]?.body ?? '{}') as {
+                subject: string;
+                text: string;
+                html: string;
+            };
+            expect(sent.subject).toBe('Your Cleffy trial ends on Jan 6');
+            for (const content of [sent.text, sent.html]) {
+                expect(content).toContain('Wednesday, Jan 6');
+                expect(content).toContain('cancel before Jan 6');
+                expect(content).toContain('$190 + tax');
+                expect(content).toContain('each year');
+            }
         });
 
         it('schedules only one replacement if the worker loses the settlement', async () => {
@@ -1587,6 +1611,8 @@ describe('purchaseMailsFor', () => {
         ['UTC', '2027-01-02', '2026-12-30'],
         ['America/Los_Angeles', '2027-03-16', '2027-03-13'],
         ['America/Los_Angeles', '2027-11-09', '2027-11-06'],
+        ['Europe/London', '2027-11-02', '2027-10-30'],
+        ['Europe/London', '2027-11-03', '2027-10-31'],
         ['Pacific/Auckland', '2027-01-02', '2026-12-30'],
         ['America/Nuuk', '2026-03-28', '2026-03-25'],
         ['America/Santiago', '2026-04-04', '2026-04-01'],
