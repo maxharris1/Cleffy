@@ -2373,7 +2373,8 @@ describe('CloudViewer call window', () => {
 
         const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
         expect(screen.getByRole('main')).toContainElement(callRegion);
-        expect(callRegion).toHaveClass('top-4', 'right-4', 'w-80');
+        expect(callRegion).toHaveClass('top-4', 'right-4');
+        expect(callRegion).toHaveStyle({ width: '320px' });
         expect(within(callRegion).getByRole('status')).toHaveTextContent('Waiting for Leo Park to join');
         expect(within(callRegion).getByText('Ringing')).toBeInTheDocument();
         expect(publishedDock()).toBe('336px');
