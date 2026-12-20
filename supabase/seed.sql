@@ -18,6 +18,7 @@
 --   qa-trial-near@cleffy.test   — monthly Teacher trial with about 48 hours left
 --   qa-trial-later@cleffy.test  — annual Teacher trial with about 7 days left
 --   qa-trial-ending@cleffy.test — monthly Teacher trial with about 48 hours left, set to cancel
+--   qa-trial-gbp@cleffy.test    — annual Teacher trial agreed at £150 VAT included, about 48 hours left
 -- Unopened invite: qa-free-access-invite for qa-gift-invite@cleffy.test
 
 -- ---------------------------------------------------------------------------
@@ -285,6 +286,26 @@ with new_users as (
             '{"full_name":"QA Trial Ending"}'::jsonb,
             now(),
             now()
+        ),
+        (
+            '00000000-0000-0000-0000-000000000000',
+            'a0000000-0000-4000-8000-000000000020',
+            'authenticated',
+            'authenticated',
+            'qa-trial-gbp@cleffy.test',
+            extensions.crypt('cleffy-local-test', extensions.gen_salt('bf')),
+            now(),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"full_name":"QA Trial GBP"}'::jsonb,
+            now(),
+            now()
         )
     on conflict do nothing
     returning id, email
@@ -428,6 +449,10 @@ with trials as (
         (
             'a0000000-0000-4000-8000-000000000019'::uuid, 'cus_qa_trial_ending', 'sub_qa_trial_ending',
             'price_qa_teacher_monthly', true, 1900, 'usd', 'month', false, now() + interval '48 hours'
+        ),
+        (
+            'a0000000-0000-4000-8000-000000000020'::uuid, 'cus_qa_trial_gbp', 'sub_qa_trial_gbp',
+            'price_qa_teacher_annual', false, 15000, 'gbp', 'year', true, now() + interval '48 hours'
         )
     ) as t(
         user_id, customer_id, subscription_id, price_id, cancel_at_period_end,

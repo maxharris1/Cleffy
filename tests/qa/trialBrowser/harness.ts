@@ -3,6 +3,7 @@ import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
 import { PLAN_LABELS } from '@/features/billing/pricing';
+import type { EntitlementQuote } from '@/types/database';
 
 export type TrialStack = { base: URL; supabaseUrl: URL };
 
@@ -376,35 +377,48 @@ function entitlementRpcName(rawUrl: string): EntitlementRpcName | null {
     }
 }
 
-export function stripEntitlementQuote(url: string, payload: unknown): unknown {
+function withQuote(record: Record<string, unknown>, quote: EntitlementQuote | undefined): Record<string, unknown> {
+    const next = { ...record };
+    if (quote) next.quote = quote;
+    else delete next.quote;
+    return next;
+}
+
+/** Puts `quote` in an entitlement RPC payload, or removes the quote when it is undefined. */
+export function replaceEntitlementQuote(url: string, payload: unknown, quote: EntitlementQuote | undefined): unknown {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
     const rpc = entitlementRpcName(url);
     if (!rpc) return payload;
     const record = payload as Record<string, unknown>;
-    if (rpc === 'get_entitlements') {
-        const next = { ...record };
-        delete next.quote;
-        return next;
-    }
+    if (rpc === 'get_entitlements') return withQuote(record, quote);
     const entitlements = record.entitlements;
     if (!entitlements || typeof entitlements !== 'object' || Array.isArray(entitlements)) return payload;
-    const nextEntitlements = { ...(entitlements as Record<string, unknown>) };
-    delete nextEntitlements.quote;
-    return { ...record, entitlements: nextEntitlements };
+    return { ...record, entitlements: withQuote(entitlements as Record<string, unknown>, quote) };
 }
 
-export async function withholdEntitlementQuote(page: Pick<Page, 'route'>): Promise<EntitlementQuoteStripCounts> {
+export function stripEntitlementQuote(url: string, payload: unknown): unknown {
+    return replaceEntitlementQuote(url, payload, undefined);
+}
+
+/** Serves `quote` from both entitlement RPCs, or withholds the quote when it is undefined. */
+export async function serveEntitlementQuote(
+    page: Pick<Page, 'route'>,
+    quote: EntitlementQuote | undefined,
+): Promise<EntitlementQuoteStripCounts> {
     const counts: EntitlementQuoteStripCounts = { get_entitlements: 0, library_bootstrap: 0 };
     for (const [rpc, pattern] of ENTITLEMENT_RPC_ROUTES) {
         await page.route(pattern, async (route) => {
             const response = await route.fetch();
             const real = (await response.json()) as unknown;
-            const stripped = stripEntitlementQuote(route.request().url(), real);
-            await route.fulfill({ response, json: stripped });
+            await route.fulfill({ response, json: replaceEntitlementQuote(route.request().url(), real, quote) });
             counts[rpc] += 1;
         });
     }
     return counts;
+}
+
+export function withholdEntitlementQuote(page: Pick<Page, 'route'>): Promise<EntitlementQuoteStripCounts> {
+    return serveEntitlementQuote(page, undefined);
 }
 
 export async function expectAccountPlan(page: Page, email: string, plan: string) {

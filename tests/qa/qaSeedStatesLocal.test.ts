@@ -54,6 +54,12 @@ const TRIALS = [
         cancels: true,
         endsWithinHours: [24, 48],
     },
+    {
+        email: 'qa-trial-gbp@cleffy.test',
+        price: 'price_qa_teacher_annual',
+        cancels: false,
+        endsWithinHours: [24, 48],
+    },
 ] as const;
 
 const client = (): SupabaseClient =>
