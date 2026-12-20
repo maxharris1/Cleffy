@@ -1219,6 +1219,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const hideScore = pageOpen && isPhone && activePhonePane !== 'score' && !standMode;
     const hidePage = isPhone && activePhonePane !== 'page';
     const compactHeader = hideScore && state.role !== 'owner';
+    const callStudentName = copyStudent?.name.trim() || null;
     const notesButton = (
         <button
             type="button"
@@ -1267,7 +1268,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     ) : null
                 }
             >
-                <LessonCallButton entry={lessonCall} studentName={copyStudent?.name ?? null} />
+                <LessonCallButton
+                    entry={lessonCall}
+                    studentName={copyStudent ? (callStudentName ?? 'your student') : null}
+                />
                 <StandModeButton />
                 <PresenceBar
                     peers={peers}
@@ -1370,11 +1374,13 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             : `relative flex min-h-0 flex-1 ${notesDocked ? 'flex-row' : 'flex-col'}`
                     }
                 >
-                    <CallWindow
-                        call={lessonCall.call}
-                        role={teachesCopies ? 'teacher' : 'student'}
-                        remoteName={teachesCopies ? (copyStudent?.name ?? null) : teacherName}
-                    />
+                    {features.lessonCall && lessonCall.running ? (
+                        <CallWindow
+                            call={lessonCall.call}
+                            role={teachesCopies ? 'teacher' : 'student'}
+                            remoteName={teachesCopies ? callStudentName : teacherName}
+                        />
+                    ) : null}
                     {/* Every notice floats over the active pane in one region, so one
                         coming or going never moves the music (ViewerNotice), and stays
                         visible on phones even while the score pane is hidden. */}

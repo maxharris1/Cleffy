@@ -332,6 +332,11 @@ vi.mock('@/features/billing/useEntitlements', () => ({
     },
 }));
 
+const fetchCallIce = vi.hoisted(() => vi.fn());
+vi.mock('@/features/call/callIceApi', () => ({
+    fetchCallIce: (...args: unknown[]) => fetchCallIce(...args),
+}));
+
 const callChannels = vi.hoisted(() => ({ opened: [] as CallChannelOptions[] }));
 vi.mock('@/sync/callChannel', () => ({
     CallChannel: class {
@@ -340,6 +345,8 @@ vi.mock('@/sync/callChannel', () => ({
         }
         start = () => Promise.resolve();
         stop = () => undefined;
+        setPresence = () => undefined;
+        send = () => Promise.resolve(true);
     },
 }));
 
@@ -508,6 +515,12 @@ beforeEach(() => {
     flags.lessonCall = false;
     plan.askedFor = [];
     callChannels.opened = [];
+    fetchCallIce.mockResolvedValue({
+        ok: true,
+        iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+        ttlSeconds: 3600,
+        relay: false,
+    });
     storeReady.enabled = false;
     storeReady.store = storeReady.stub;
     pdfProps.current = null;
@@ -2254,6 +2267,194 @@ describe('CloudViewer lesson call button', () => {
 
         expect(await screen.findByRole('button', { name: 'Lesson call' })).toBeInTheDocument();
         await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+    });
+});
+
+describe('CloudViewer call window', () => {
+    const publishedDock = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
+
+    const fakeTrack = (kind: 'audio' | 'video') =>
+        Object.assign(new EventTarget(), {
+            kind,
+            enabled: true,
+            readyState: 'live',
+            muted: false,
+            stop: vi.fn(),
+        });
+
+    const fakeStream = (tracks: ReturnType<typeof fakeTrack>[]) =>
+        Object.assign(new EventTarget(), {
+            getTracks: () => tracks,
+            getAudioTracks: () => tracks.filter((track) => track.kind === 'audio'),
+            getVideoTracks: () => tracks.filter((track) => track.kind === 'video'),
+        }) as unknown as MediaStream;
+
+    const studentCopyIndex = (studentName = 'Leo Park') =>
+        buildCopyIndex(
+            [{ document_id: DOC_ID, student_user_id: 'u-leo' }],
+            [{ id: DOC_ID, copy_of: 'orig-1', copy_kind: 'student' }],
+            [{ id: 'r-leo', student_user_id: 'u-leo', display_name: studentName }],
+        );
+
+    let replaceTrack: ReturnType<typeof vi.fn>;
+    const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+
+    const stubMediaDevices = (getUserMedia: () => Promise<MediaStream>) => {
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia },
+        });
+    };
+
+    beforeEach(() => {
+        loadDocumentOffline.mockResolvedValue(null);
+        replaceTrack = vi.fn(async () => undefined);
+        supabase.client = {
+            auth: {
+                onAuthStateChange: (listener: (event: string, session: unknown) => void) => {
+                    listener('INITIAL_SESSION', SESSION);
+                    return { data: { subscription: { unsubscribe: () => undefined } } };
+                },
+            },
+        };
+        vi.stubGlobal(
+            'RTCPeerConnection',
+            class {
+                signalingState = 'stable';
+                connectionState = 'new';
+                iceConnectionState = 'new';
+                localDescription: RTCSessionDescriptionInit | null = null;
+                remoteDescription: RTCSessionDescriptionInit | null = null;
+                addTransceiver = () => ({ sender: { replaceTrack } });
+                setLocalDescription = async () => {
+                    this.localDescription = { type: 'offer', sdp: 'v=0\r\n' };
+                };
+                setConfiguration = () => undefined;
+                close = () => undefined;
+            },
+        );
+        vi.stubGlobal('matchMedia', (query: string) => ({
+            matches: 1440 >= Number(/min-width: (\d+)px/.exec(query)?.[1] ?? Infinity),
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+        }));
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            return DOMRect.fromRect({ width: this.getAttribute('aria-label') === 'Lesson call' ? 320 : 0 });
+        });
+    });
+
+    afterEach(() => {
+        cleanup();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        if (originalMediaDevices) {
+            Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
+        } else {
+            Reflect.deleteProperty(navigator, 'mediaDevices');
+        }
+        document.documentElement.style.removeProperty('--viewer-right-dock');
+    });
+
+    it('docks CallWindow in the right margin on ringing, toggles local media tracks, and clears on leave', async () => {
+        flags.lessonCall = true;
+        const mic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        stubMediaDevices(vi.fn(async () => fakeStream([mic, camera])));
+        fetchCopyIndex.mockResolvedValue(studentCopyIndex('Leo Park'));
+        fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
+
+        renderViewer();
+        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
+        expect(publishedDock()).toBe('');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Call Leo Park' }));
+
+        const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
+        expect(screen.getByRole('main')).toContainElement(callRegion);
+        expect(callRegion).toHaveClass('top-4', 'right-4', 'w-80');
+        expect(within(callRegion).getByRole('status')).toHaveTextContent('Waiting for Leo Park to join');
+        expect(within(callRegion).getByText('Ringing')).toBeInTheDocument();
+        expect(publishedDock()).toBe('336px');
+        await waitFor(() => expect(replaceTrack).toHaveBeenCalledWith(mic));
+        expect(replaceTrack).toHaveBeenCalledWith(camera);
+
+        await userEvent.click(within(callRegion).getByRole('button', { name: 'Mute' }));
+        expect(mic.enabled).toBe(false);
+        await userEvent.click(within(callRegion).getByRole('button', { name: 'Unmute' }));
+        expect(mic.enabled).toBe(true);
+
+        await userEvent.click(within(callRegion).getByRole('button', { name: 'Turn camera off' }));
+        expect(camera.enabled).toBe(false);
+        await userEvent.click(within(callRegion).getByRole('button', { name: 'Turn camera on' }));
+        expect(camera.enabled).toBe(true);
+
+        await userEvent.click(within(callRegion).getByRole('button', { name: 'Leave' }));
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
+        expect(publishedDock()).toBe('');
+        expect(mic.stop).toHaveBeenCalled();
+        expect(camera.stop).toHaveBeenCalled();
+    });
+
+    it('mounts CallWindow for an invited student on Join call and clears on Leave', async () => {
+        flags.lessonCall = true;
+        fetchDocument.mockResolvedValue(serverDoc({ owner_id: 'owner' }));
+        fetchMyRole.mockResolvedValue('editor');
+
+        renderViewer();
+        await waitFor(() =>
+            expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: SESSION.user.id }]),
+        );
+        act(() => {
+            viewportSync.current?.onPeers?.([
+                { userId: 'owner', name: 'Ana Silva', color: '#000', page: 0, isAnonymous: false },
+            ]);
+            callChannels.opened[0]!.onPeers([
+                { userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false },
+            ]);
+        });
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
+        expect(publishedDock()).toBe('');
+
+        await userEvent.click(
+            within(screen.getByRole('navigation', { name: 'Score' })).getByRole('button', { name: 'Join call' }),
+        );
+
+        const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
+        expect(within(callRegion).getByRole('status')).toHaveTextContent('Connecting…');
+        expect(publishedDock()).toBe('336px');
+        expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
+
+        await userEvent.click(within(callRegion).getByRole('button', { name: 'Leave' }));
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
+        expect(publishedDock()).toBe('');
+    });
+
+    it('keeps CallWindow unmounted and leaves the right dock unset when lessonCall is off', async () => {
+        flags.lessonCall = false;
+        fetchCopyIndex.mockResolvedValue(studentCopyIndex('Leo Park'));
+        fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
+
+        renderViewer();
+        await screen.findByRole('button', { name: 'Whose copy: Leo’s copy. Switch copy' });
+
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
+        expect(publishedDock()).toBe('');
+    });
+
+    it('falls back to "your student" when a student copy name is blank', async () => {
+        flags.lessonCall = true;
+        fetchCopyIndex.mockResolvedValue(studentCopyIndex('   '));
+        fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
+
+        renderViewer();
+        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Call your student' }));
+
+        const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
+        expect(within(callRegion).getByRole('status')).toHaveTextContent('Waiting for your student to join');
     });
 });
 
