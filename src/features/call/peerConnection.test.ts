@@ -10,6 +10,7 @@ import {
     type FetchCallIceFn,
     type PeerConnectionIceEventLike,
     type PeerConnectionLike,
+    type PeerConnectionTrackEventLike,
     type PeerConnectionTransceiverLike,
 } from '@/features/call/peerConnection';
 import type { TypedSupabaseClient } from '@/lib/supabase';
@@ -240,12 +241,37 @@ interface RecordedPeerConnection {
     iceCandidates: (RTCIceCandidateInit | null | undefined)[];
     operations: string[];
     isClosed: () => boolean;
+    getStatsCalls: () => number;
     setOnSetLocalDescription: (hook: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null) => void;
     setOnAddIceCandidate: (hook: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null) => void;
+    setIceConnectionState: (state: RTCIceConnectionState) => void;
+    setStats: (stats: ReadonlyMap<string, unknown> | (() => Promise<ReadonlyMap<string, unknown>>)) => void;
     fireNegotiationNeeded: () => void;
     fireIceCandidate: (candidate: RTCIceCandidateInit | null) => void;
+    fireIceConnectionState: (state: RTCIceConnectionState) => void;
+    fireTrack: (event: PeerConnectionTrackEventLike) => void;
     appendLocalSdpLine: (line: string) => void;
 }
+
+interface RecordedMediaStream {
+    stream: MediaStream;
+    tracks: MediaStreamTrack[];
+}
+
+const createFakeMediaStream = (id = 'stream-1'): RecordedMediaStream => {
+    const tracks: MediaStreamTrack[] = [];
+    const stream = {
+        id,
+        addTrack: (track: MediaStreamTrack) => {
+            tracks.push(track);
+        },
+        getTracks: () => [...tracks],
+    } as unknown as MediaStream;
+    return { stream, tracks };
+};
+
+const createFakeTrack = (kind: 'audio' | 'video', id: string): MediaStreamTrack =>
+    ({ kind, id }) as unknown as MediaStreamTrack;
 
 const createFakeChannel = () => {
     const sent: CallMessage[] = [];
@@ -273,10 +299,15 @@ const createRecordingPeerConnectionFactory = () => {
         let signalingState: RTCSignalingState = 'stable';
         let localDescription: RTCSessionDescriptionInit | null = null;
         let remoteDescription: RTCSessionDescriptionInit | null = null;
+        let iceConnectionState: RTCIceConnectionState = 'new';
         let negotiationHandler: (() => void) | null = null;
         let iceCandidateHandler: ((event: PeerConnectionIceEventLike) => void) | null = null;
+        let iceConnectionStateHandler: (() => void) | null = null;
+        let trackHandler: ((event: PeerConnectionTrackEventLike) => void) | null = null;
         let onSetLocalDescription: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null = null;
         let onAddIceCandidate: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null = null;
+        let statsProvider: () => Promise<ReadonlyMap<string, unknown>> = async () => new Map();
+        let statsCalls = 0;
         let offerSeq = 0;
         let answerSeq = 0;
         let closed = false;
@@ -291,7 +322,9 @@ const createRecordingPeerConnectionFactory = () => {
             get remoteDescription() {
                 return remoteDescription;
             },
-            iceConnectionState: 'new',
+            get iceConnectionState() {
+                return iceConnectionState;
+            },
             get onnegotiationneeded() {
                 return negotiationHandler;
             },
@@ -304,11 +337,21 @@ const createRecordingPeerConnectionFactory = () => {
             set onicecandidate(handler) {
                 iceCandidateHandler = handler;
             },
-            oniceconnectionstatechange: null,
-            ontrack: null,
+            get oniceconnectionstatechange() {
+                return iceConnectionStateHandler;
+            },
+            set oniceconnectionstatechange(handler) {
+                iceConnectionStateHandler = handler;
+            },
+            get ontrack() {
+                return trackHandler;
+            },
+            set ontrack(handler) {
+                trackHandler = handler;
+            },
             addTransceiver: (trackOrKind, init): PeerConnectionTransceiverLike => {
                 operations.push(
-                    `addTransceiver:${String(trackOrKind)}:handlers=${negotiationHandler && iceCandidateHandler ? 'attached' : 'missing'}`,
+                    `addTransceiver:${String(trackOrKind)}:handlers=${negotiationHandler && iceCandidateHandler && iceConnectionStateHandler && trackHandler ? 'attached' : 'missing'}`,
                 );
                 transceivers.push({ trackOrKind, init });
                 return { sender: { replaceTrack: async () => undefined } };
@@ -352,7 +395,10 @@ const createRecordingPeerConnectionFactory = () => {
             },
             restartIce: () => undefined,
             setConfiguration: () => undefined,
-            getStats: async () => new Map(),
+            getStats: () => {
+                statsCalls += 1;
+                return statsProvider();
+            },
             close: () => {
                 closed = true;
                 operations.push('close');
@@ -367,17 +413,31 @@ const createRecordingPeerConnectionFactory = () => {
             iceCandidates,
             operations,
             isClosed: () => closed,
+            getStatsCalls: () => statsCalls,
             setOnSetLocalDescription: (hook) => {
                 onSetLocalDescription = hook;
             },
             setOnAddIceCandidate: (hook) => {
                 onAddIceCandidate = hook;
             },
+            setIceConnectionState: (state) => {
+                iceConnectionState = state;
+            },
+            setStats: (stats) => {
+                statsProvider = typeof stats === 'function' ? stats : async () => stats;
+            },
             fireNegotiationNeeded: () => {
                 negotiationHandler?.();
             },
             fireIceCandidate: (candidate) => {
                 iceCandidateHandler?.({ candidate });
+            },
+            fireIceConnectionState: (state) => {
+                iceConnectionState = state;
+                iceConnectionStateHandler?.();
+            },
+            fireTrack: (event) => {
+                trackHandler?.(event);
             },
             appendLocalSdpLine: (line) => {
                 if (localDescription?.sdp) {
@@ -410,6 +470,12 @@ const flushMicrotasks = async () => {
 const createEngine = (role: CallRole) => {
     const { channel, sent, presences } = createFakeChannel();
     const { createPeerConnection, connections } = createRecordingPeerConnectionFactory();
+    const createdStreams: RecordedMediaStream[] = [];
+    const createMediaStream = vi.fn(() => {
+        const fake = createFakeMediaStream(`owned-${createdStreams.length + 1}`);
+        createdStreams.push(fake);
+        return fake.stream;
+    });
     const snapshots: CallEngineSnapshot[] = [];
     const engine = new CallPeerEngine({
         role,
@@ -418,9 +484,20 @@ const createEngine = (role: CallRole) => {
         studentId: request.studentId,
         channel,
         createPeerConnection,
+        createMediaStream,
         onChange: (snapshot) => snapshots.push(snapshot),
     });
-    return { engine, channel, sent, presences, createPeerConnection, connections, snapshots };
+    return {
+        engine,
+        channel,
+        sent,
+        presences,
+        createPeerConnection,
+        connections,
+        createMediaStream,
+        createdStreams,
+        snapshots,
+    };
 };
 
 const createFakeCallChannelHarness = () => {
@@ -1629,5 +1706,478 @@ describe('CallPeerEngine', () => {
         expect(cancelStudent.getSnapshot().state).toEqual({ status: 'connecting' });
         expect(cancelConn.isClosed()).toBe(false);
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('adopts event.streams[0] on ontrack and only emits when the stream identity changes', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        const streamA = createFakeMediaStream('remote-a').stream;
+        const streamB = createFakeMediaStream('remote-b').stream;
+        const audioTrack = createFakeTrack('audio', 'a1');
+        const videoTrack = createFakeTrack('video', 'v1');
+        const beforeSnapshots = student.snapshots.length;
+
+        conn.fireTrack({ track: audioTrack, streams: [streamA] });
+        expect(student.engine.getSnapshot().remoteStream).toBe(streamA);
+        expect(student.snapshots).toHaveLength(beforeSnapshots + 1);
+        expect(student.snapshots.at(-1)?.remoteStream).toBe(streamA);
+        expect(student.createMediaStream).not.toHaveBeenCalled();
+
+        conn.fireTrack({ track: videoTrack, streams: [streamA] });
+        expect(student.engine.getSnapshot().remoteStream).toBe(streamA);
+        expect(student.snapshots).toHaveLength(beforeSnapshots + 1);
+
+        conn.fireTrack({ track: videoTrack, streams: [streamB] });
+        expect(student.engine.getSnapshot().remoteStream).toBe(streamB);
+        expect(student.snapshots).toHaveLength(beforeSnapshots + 2);
+        expect(student.snapshots.at(-1)?.remoteStream).toBe(streamB);
+        expect(student.createMediaStream).not.toHaveBeenCalled();
+    });
+
+    it('collects stream-less tracks into one engine-owned stream created once and emits on each track', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        const audioTrack = createFakeTrack('audio', 'a1');
+        const videoTrack = createFakeTrack('video', 'v1');
+        const beforeSnapshots = student.snapshots.length;
+
+        conn.fireTrack({ track: audioTrack, streams: [] });
+        expect(student.createMediaStream).toHaveBeenCalledTimes(1);
+        const owned = student.createdStreams[0]!;
+        expect(student.engine.getSnapshot().remoteStream).toBe(owned.stream);
+        expect(owned.tracks).toEqual([audioTrack]);
+        expect(student.snapshots).toHaveLength(beforeSnapshots + 1);
+
+        conn.fireTrack({ track: videoTrack, streams: [] });
+        expect(student.createMediaStream).toHaveBeenCalledTimes(1);
+        expect(student.engine.getSnapshot().remoteStream).toBe(owned.stream);
+        expect(owned.tracks).toEqual([audioTrack, videoTrack]);
+        expect(student.snapshots).toHaveLength(beforeSnapshots + 2);
+    });
+
+    it('ignores ontrack from a failed or stale peer connection', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+
+        await student.engine.join();
+        const firstConn = student.connections[0]!;
+        const retainedOnTrack = firstConn.pc.ontrack as ((event: PeerConnectionTrackEventLike) => void) | null;
+        expect(retainedOnTrack).toBeTypeOf('function');
+
+        firstConn.setOnSetLocalDescription(async () => {
+            throw new Error('local description failed');
+        });
+        firstConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+        expect(firstConn.pc.ontrack).toBeNull();
+        const afterFailSnapshots = student.snapshots.length;
+        const staleStream = createFakeMediaStream('stale').stream;
+        const staleTrack = createFakeTrack('audio', 'stale-a');
+
+        firstConn.fireTrack({ track: staleTrack, streams: [staleStream] });
+        retainedOnTrack?.({ track: staleTrack, streams: [staleStream] });
+        retainedOnTrack?.({ track: staleTrack, streams: [] });
+
+        expect(student.engine.getSnapshot()).toEqual({
+            state: { status: 'failed', reason: 'connection' },
+            remoteStream: null,
+            relay: false,
+        });
+        expect(student.snapshots).toHaveLength(afterFailSnapshots);
+        expect(student.createMediaStream).not.toHaveBeenCalled();
+
+        await student.engine.join();
+        const afterRetrySnapshots = student.snapshots.length;
+        retainedOnTrack?.({ track: staleTrack, streams: [staleStream] });
+        retainedOnTrack?.({ track: staleTrack, streams: [] });
+
+        expect(student.engine.getSnapshot()).toEqual({
+            state: { status: 'connecting' },
+            remoteStream: null,
+            relay: false,
+        });
+        expect(student.snapshots).toHaveLength(afterRetrySnapshots);
+        expect(student.createMediaStream).not.toHaveBeenCalled();
+    });
+
+    it.each<RTCIceConnectionState>(['connected', 'completed'])(
+        'transitions from connecting to connected on iceConnectionState %s without duplicating connected -> completed',
+        async (initialConnectedState) => {
+            vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+            const student = createEngine('student');
+
+            await student.engine.join();
+            const conn = student.connections[0]!;
+
+            conn.fireIceConnectionState('checking');
+            expect(student.engine.getSnapshot().state).toEqual({ status: 'connecting' });
+
+            conn.fireIceConnectionState(initialConnectedState);
+            await flushMicrotasks();
+
+            expect(student.snapshots.map((s) => s.state)).toEqual([
+                { status: 'starting' },
+                { status: 'connecting' },
+                { status: 'connected' },
+            ]);
+            expect(conn.getStatsCalls()).toBe(1);
+
+            const nextState: RTCIceConnectionState = initialConnectedState === 'connected' ? 'completed' : 'connected';
+            conn.fireIceConnectionState(nextState);
+            await flushMicrotasks();
+
+            expect(student.snapshots.map((s) => s.state)).toEqual([
+                { status: 'starting' },
+                { status: 'connecting' },
+                { status: 'connected' },
+            ]);
+            expect(conn.getStatsCalls()).toBe(1);
+        },
+    );
+
+    it('ignores iceConnectionState connected while ringing, failed, or on a stale peer connection', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+
+        await teacher.engine.start();
+        const teacherConn = teacher.connections[0]!;
+        teacherConn.fireIceConnectionState('connected');
+        await flushMicrotasks();
+
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'ringing' });
+        expect(teacherConn.getStatsCalls()).toBe(0);
+
+        const student = createEngine('student');
+        await student.engine.join();
+        const firstConn = student.connections[0]!;
+        const retainedOnIce = firstConn.pc.oniceconnectionstatechange as (() => void) | null;
+        expect(retainedOnIce).toBeTypeOf('function');
+
+        firstConn.setOnSetLocalDescription(async () => {
+            throw new Error('local description failed');
+        });
+        firstConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+        expect(firstConn.pc.oniceconnectionstatechange).toBeNull();
+        const afterFailSnapshots = student.snapshots.length;
+
+        firstConn.setIceConnectionState('connected');
+        retainedOnIce?.();
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+        expect(student.snapshots).toHaveLength(afterFailSnapshots);
+        expect(firstConn.getStatsCalls()).toBe(0);
+
+        await student.engine.join();
+        const afterRetrySnapshots = student.snapshots.length;
+        retainedOnIce?.();
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(student.snapshots).toHaveLength(afterRetrySnapshots);
+        expect(firstConn.getStatsCalls()).toBe(0);
+    });
+
+    it.each<[string, boolean, ReadonlyMap<string, unknown>]>([
+        [
+            'transport.selectedCandidatePairId with local relay',
+            true,
+            new Map<string, unknown>([
+                ['t1', { type: 'transport', selectedCandidatePairId: 'pair-1' }],
+                ['pair-1', { type: 'candidate-pair', localCandidateId: 'lc-1', remoteCandidateId: 'rc-1' }],
+                ['lc-1', { type: 'local-candidate', candidateType: 'relay' }],
+                ['rc-1', { type: 'remote-candidate', candidateType: 'host' }],
+            ]),
+        ],
+        [
+            'transport.selectedCandidatePairId with remote relay',
+            true,
+            new Map<string, unknown>([
+                ['t1', { type: 'transport', selectedCandidatePairId: 'pair-1' }],
+                ['pair-1', { type: 'candidate-pair', localCandidateId: 'lc-1', remoteCandidateId: 'rc-1' }],
+                ['lc-1', { type: 'local-candidate', candidateType: 'srflx' }],
+                ['rc-1', { type: 'remote-candidate', candidateType: 'relay' }],
+            ]),
+        ],
+        [
+            'transport.selectedCandidatePairId pointing to host ignores an unselected relay pair',
+            false,
+            new Map<string, unknown>([
+                ['t1', { type: 'transport', selectedCandidatePairId: 'pair-host' }],
+                ['pair-host', { type: 'candidate-pair', localCandidateId: 'lc-h', remoteCandidateId: 'rc-h' }],
+                [
+                    'pair-relay',
+                    {
+                        type: 'candidate-pair',
+                        nominated: true,
+                        state: 'succeeded',
+                        localCandidateId: 'lc-r',
+                        remoteCandidateId: 'rc-h',
+                    },
+                ],
+                ['lc-h', { type: 'local-candidate', candidateType: 'host' }],
+                ['rc-h', { type: 'remote-candidate', candidateType: 'srflx' }],
+                ['lc-r', { type: 'local-candidate', candidateType: 'relay' }],
+            ]),
+        ],
+        [
+            'selected candidate-pair fallback without transport',
+            true,
+            new Map<string, unknown>([
+                [
+                    'pair-1',
+                    {
+                        type: 'candidate-pair',
+                        selected: true,
+                        localCandidateId: 'lc-1',
+                        remoteCandidateId: 'rc-1',
+                    },
+                ],
+                ['lc-1', { type: 'local-candidate', candidateType: 'relay' }],
+                ['rc-1', { type: 'remote-candidate', candidateType: 'host' }],
+            ]),
+        ],
+        [
+            'nominated and succeeded candidate-pair fallback without transport or selected',
+            true,
+            new Map<string, unknown>([
+                [
+                    'pair-1',
+                    {
+                        type: 'candidate-pair',
+                        nominated: true,
+                        state: 'succeeded',
+                        localCandidateId: 'lc-1',
+                        remoteCandidateId: 'rc-1',
+                    },
+                ],
+                ['lc-1', { type: 'local-candidate', candidateType: 'host' }],
+                ['rc-1', { type: 'remote-candidate', candidateType: 'relay' }],
+            ]),
+        ],
+        [
+            'host and srflx candidates only',
+            false,
+            new Map<string, unknown>([
+                ['t1', { type: 'transport', selectedCandidatePairId: 'pair-1' }],
+                ['pair-1', { type: 'candidate-pair', localCandidateId: 'lc-1', remoteCandidateId: 'rc-1' }],
+                ['lc-1', { type: 'local-candidate', candidateType: 'host' }],
+                ['rc-1', { type: 'remote-candidate', candidateType: 'srflx' }],
+            ]),
+        ],
+        ['empty stats report', false, new Map<string, unknown>()],
+    ])('detects %s -> relay=%s', async (_label, expectedRelay, stats) => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        conn.setStats(stats);
+
+        conn.fireIceConnectionState('connected');
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot()).toEqual({
+            state: { status: 'connected' },
+            remoteStream: null,
+            relay: expectedRelay,
+        });
+        if (expectedRelay) {
+            expect(student.snapshots.map((s) => [s.state.status, s.relay])).toEqual([
+                ['starting', false],
+                ['connecting', false],
+                ['connected', false],
+                ['connected', true],
+            ]);
+        } else {
+            expect(student.snapshots.map((s) => [s.state.status, s.relay])).toEqual([
+                ['starting', false],
+                ['connecting', false],
+                ['connected', false],
+            ]);
+        }
+    });
+
+    it('keeps relay false and state connected when getStats rejects', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        conn.setStats(async () => {
+            throw new Error('stats unavailable');
+        });
+
+        conn.fireIceConnectionState('connected');
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot()).toEqual({
+            state: { status: 'connected' },
+            remoteStream: null,
+            relay: false,
+        });
+        expect(student.snapshots.map((s) => s.state)).toEqual([
+            { status: 'starting' },
+            { status: 'connecting' },
+            { status: 'connected' },
+        ]);
+    });
+
+    it('ignores a getStats resolution when the PC fails or is replaced before it settles', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const relayStats = new Map<string, unknown>([
+            ['t1', { type: 'transport', selectedCandidatePairId: 'pair-1' }],
+            ['pair-1', { type: 'candidate-pair', localCandidateId: 'lc-1', remoteCandidateId: 'rc-1' }],
+            ['lc-1', { type: 'local-candidate', candidateType: 'relay' }],
+            ['rc-1', { type: 'remote-candidate', candidateType: 'host' }],
+        ]);
+
+        const failedStudent = createEngine('student');
+        await failedStudent.engine.join();
+        const failingConn = failedStudent.connections[0]!;
+        let resolveFailedStats!: (stats: ReadonlyMap<string, unknown>) => void;
+        failingConn.setStats(
+            () =>
+                new Promise((resolve) => {
+                    resolveFailedStats = resolve;
+                }),
+        );
+        failingConn.fireIceConnectionState('connected');
+        expect(failedStudent.engine.getSnapshot().state).toEqual({ status: 'connected' });
+
+        failingConn.setOnSetLocalDescription(async () => {
+            throw new Error('boom');
+        });
+        failingConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        expect(failedStudent.engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+
+        const snapshotsAfterFail = failedStudent.snapshots.length;
+        resolveFailedStats(relayStats);
+        await flushMicrotasks();
+
+        expect(failedStudent.engine.getSnapshot()).toEqual({
+            state: { status: 'failed', reason: 'connection' },
+            remoteStream: null,
+            relay: false,
+        });
+        expect(failedStudent.snapshots).toHaveLength(snapshotsAfterFail);
+
+        const replacedStudent = createEngine('student');
+        await replacedStudent.engine.join();
+        const oldConn = replacedStudent.connections[0]!;
+        let resolveOldStats!: (stats: ReadonlyMap<string, unknown>) => void;
+        oldConn.setStats(
+            () =>
+                new Promise((resolve) => {
+                    resolveOldStats = resolve;
+                }),
+        );
+        oldConn.fireIceConnectionState('connected');
+        oldConn.setOnSetLocalDescription(async () => {
+            throw new Error('boom');
+        });
+        oldConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        await replacedStudent.engine.join();
+        const newConn = replacedStudent.connections[1]!;
+        newConn.fireIceConnectionState('connected');
+        await flushMicrotasks();
+        expect(replacedStudent.engine.getSnapshot()).toEqual({
+            state: { status: 'connected' },
+            remoteStream: null,
+            relay: false,
+        });
+
+        const snapshotsBeforeOldResolve = replacedStudent.snapshots.length;
+        resolveOldStats(relayStats);
+        await flushMicrotasks();
+
+        expect(replacedStudent.engine.getSnapshot()).toEqual({
+            state: { status: 'connected' },
+            remoteStream: null,
+            relay: false,
+        });
+        expect(replacedStudent.snapshots).toHaveLength(snapshotsBeforeOldResolve);
+    });
+
+    it('clears remoteStream, owned stream and relay on failure and lets a teacher connect after adopting callId', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const relayStats = new Map<string, unknown>([
+            ['t1', { type: 'transport', selectedCandidatePairId: 'pair-1' }],
+            ['pair-1', { type: 'candidate-pair', localCandidateId: 'lc-1', remoteCandidateId: 'rc-1' }],
+            ['lc-1', { type: 'local-candidate', candidateType: 'relay' }],
+            ['rc-1', { type: 'remote-candidate', candidateType: 'host' }],
+        ]);
+
+        const teacher = createEngine('teacher');
+        await teacher.engine.start();
+        const teacherConn = teacher.connections[0]!;
+        teacherConn.setStats(relayStats);
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-teacher-connect', sdp: 'v=0\r\nstudent-offer' },
+        });
+        const track1 = createFakeTrack('audio', 't-a1');
+        teacherConn.fireTrack({ track: track1, streams: [] });
+        teacherConn.fireIceConnectionState('connected');
+        await flushMicrotasks();
+
+        expect(teacher.engine.getSnapshot()).toEqual({
+            state: { status: 'connected' },
+            remoteStream: teacher.createdStreams[0]!.stream,
+            relay: true,
+        });
+
+        const student = createEngine('student');
+        await student.engine.join();
+        const firstConn = student.connections[0]!;
+        firstConn.setStats(relayStats);
+        firstConn.fireTrack({ track: createFakeTrack('audio', 's-a1'), streams: [] });
+        firstConn.fireIceConnectionState('connected');
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot()).toEqual({
+            state: { status: 'connected' },
+            remoteStream: student.createdStreams[0]!.stream,
+            relay: true,
+        });
+
+        firstConn.setOnSetLocalDescription(async () => {
+            throw new Error('boom');
+        });
+        firstConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(student.engine.getSnapshot()).toEqual({
+            state: { status: 'failed', reason: 'connection' },
+            remoteStream: null,
+            relay: false,
+        });
+
+        await student.engine.join();
+        const secondConn = student.connections[1]!;
+        const retryTrack = createFakeTrack('audio', 's-a2');
+        secondConn.fireTrack({ track: retryTrack, streams: [] });
+
+        expect(student.createMediaStream).toHaveBeenCalledTimes(2);
+        expect(student.engine.getSnapshot()).toEqual({
+            state: { status: 'connecting' },
+            remoteStream: student.createdStreams[1]!.stream,
+            relay: false,
+        });
+        expect(student.createdStreams[1]!.tracks).toEqual([retryTrack]);
     });
 });

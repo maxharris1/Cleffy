@@ -77,6 +77,7 @@ export interface CallPeerEngineOptions {
     studentId: string;
     channel: CallSignalingChannel;
     createPeerConnection?: (configuration: RTCConfiguration) => PeerConnectionLike;
+    createMediaStream?: () => MediaStream;
     fetchIce?: FetchCallIceFn;
     onChange?: (snapshot: CallEngineSnapshot) => void;
 }
@@ -128,6 +129,51 @@ const toWireIceCandidate = (candidate: RTCIceCandidateInit | null): WireIcePaylo
 const defaultCreatePeerConnection = (configuration: RTCConfiguration): PeerConnectionLike =>
     new RTCPeerConnection(configuration);
 
+const defaultCreateMediaStream = (): MediaStream => new MediaStream();
+
+type StatsRecord = Record<string, unknown>;
+
+const isStatsRecord = (value: unknown): value is StatsRecord => typeof value === 'object' && value !== null;
+
+const isRelayCandidate = (report: ReadonlyMap<string, unknown>, candidateId: unknown): boolean => {
+    if (typeof candidateId !== 'string' || candidateId.length === 0) {
+        return false;
+    }
+    const candidate = report.get(candidateId);
+    return isStatsRecord(candidate) && candidate.candidateType === 'relay';
+};
+
+const pairUsesRelay = (report: ReadonlyMap<string, unknown>, pair: StatsRecord): boolean =>
+    isRelayCandidate(report, pair.localCandidateId) || isRelayCandidate(report, pair.remoteCandidateId);
+
+const detectRelay = (report: ReadonlyMap<string, unknown>): boolean => {
+    const transportPairs: StatsRecord[] = [];
+    const selectedPairs: StatsRecord[] = [];
+    const nominatedPairs: StatsRecord[] = [];
+
+    for (const entry of report.values()) {
+        if (!isStatsRecord(entry)) {
+            continue;
+        }
+        if (entry.type === 'transport' && typeof entry.selectedCandidatePairId === 'string') {
+            const pair = report.get(entry.selectedCandidatePairId);
+            if (isStatsRecord(pair) && pair.type === 'candidate-pair') {
+                transportPairs.push(pair);
+            }
+        } else if (entry.type === 'candidate-pair') {
+            if (entry.selected === true) {
+                selectedPairs.push(entry);
+            } else if (entry.nominated === true && entry.state === 'succeeded') {
+                nominatedPairs.push(entry);
+            }
+        }
+    }
+
+    const activePairs =
+        transportPairs.length > 0 ? transportPairs : selectedPairs.length > 0 ? selectedPairs : nominatedPairs;
+    return activePairs.some((pair) => pairUsesRelay(report, pair));
+};
+
 export class CallPeerEngine {
     protected pc: PeerConnectionLike | null = null;
     protected audioTransceiver: PeerConnectionTransceiverLike | null = null;
@@ -139,6 +185,7 @@ export class CallPeerEngine {
     private startAbort: AbortController | null = null;
     private state: CallState = { status: 'idle' };
     private remoteStream: MediaStream | null = null;
+    private ownedRemoteStream: MediaStream | null = null;
     private relay = false;
     private makingOffer = false;
     private ignoreOffer = false;
@@ -187,9 +234,13 @@ export class CallPeerEngine {
         return this.options.role === 'teacher' ? from === this.options.studentId : from !== this.options.studentId;
     }
 
+    private emitChange(): void {
+        this.options.onChange?.(this.getSnapshot());
+    }
+
     private transition(state: CallState): void {
         this.state = state;
-        this.options.onChange?.(this.getSnapshot());
+        this.emitChange();
     }
 
     private attachPeerConnection(pc: PeerConnectionLike): void {
@@ -211,6 +262,67 @@ export class CallPeerEngine {
                 })
                 .catch(() => undefined);
         };
+        pc.oniceconnectionstatechange = () => {
+            this.handleIceConnectionStateChange(pc);
+        };
+        pc.ontrack = (event) => {
+            this.handleTrack(pc, event);
+        };
+    }
+
+    private handleTrack(pc: PeerConnectionLike, event: PeerConnectionTrackEventLike): void {
+        if (this.pc !== pc || this.isTerminal()) {
+            return;
+        }
+        const incomingStream = event.streams[0];
+        if (incomingStream) {
+            if (this.remoteStream === incomingStream) {
+                return;
+            }
+            this.remoteStream = incomingStream;
+            this.emitChange();
+            return;
+        }
+        if (!this.ownedRemoteStream) {
+            const createMediaStream = this.options.createMediaStream ?? defaultCreateMediaStream;
+            this.ownedRemoteStream = createMediaStream();
+        }
+        this.ownedRemoteStream.addTrack(event.track);
+        this.remoteStream = this.ownedRemoteStream;
+        this.emitChange();
+    }
+
+    private handleIceConnectionStateChange(pc: PeerConnectionLike): void {
+        if (this.pc !== pc || this.isTerminal()) {
+            return;
+        }
+        if (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+            return;
+        }
+        if (this.state.status !== 'connecting' && this.state.status !== 'reconnecting') {
+            return;
+        }
+        this.transition({ status: 'connected' });
+        void this.refreshRelay(pc);
+    }
+
+    private async refreshRelay(pc: PeerConnectionLike): Promise<void> {
+        if (this.relay || this.pc !== pc || this.state.status !== 'connected') {
+            return;
+        }
+        let report: ReadonlyMap<string, unknown>;
+        try {
+            report = await pc.getStats();
+        } catch {
+            return;
+        }
+        if (this.relay || this.pc !== pc || this.state.status !== 'connected') {
+            return;
+        }
+        if (detectRelay(report)) {
+            this.relay = true;
+            this.emitChange();
+        }
     }
 
     private async handleNegotiationNeeded(pc: PeerConnectionLike): Promise<void> {
@@ -459,6 +571,7 @@ export class CallPeerEngine {
         this.audioTransceiver = null;
         this.videoTransceiver = null;
         this.remoteStream = null;
+        this.ownedRemoteStream = null;
         this.relay = false;
         this.iceTtlSeconds = null;
         this.callId = null;
