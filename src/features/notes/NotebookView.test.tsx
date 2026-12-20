@@ -1,14 +1,23 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LimitReachedError } from '@/features/billing/limitErrors';
+import * as exportClaim from '@/features/export/exportClaim';
+import * as notebookExport from '@/features/export/exportNotebookPdf';
+import * as exportPdf from '@/features/export/exportPdf';
 import * as pages from '@/features/notes/lessonPagesService';
 import { NotesPanel } from '@/features/notes/NotesPanel';
 import * as notes from '@/features/notes/notesService';
+import { getSupabase } from '@/lib/supabase';
 import type { LessonPageRow, PracticeNoteRow } from '@/types/database';
 
 vi.mock('@/features/notes/notesService');
 vi.mock('@/features/notes/lessonPagesService', { spy: true });
+vi.mock('@/features/export/exportClaim');
+vi.mock('@/features/export/exportNotebookPdf', { spy: true });
+vi.mock('@/features/export/exportPdf', { spy: true });
+vi.mock('@/lib/supabase', () => ({ getSupabase: vi.fn() }));
 vi.mock('@/features/viewer/lessonPage/LessonPageSurface', () => ({
     LessonPageSurface: ({ page }: { page: LessonPageRow }) => <div>{page.id}</div>,
 }));
@@ -37,13 +46,14 @@ const page = (noted_on: string, id: string, position = 1): LessonPageRow => ({
 
 const onClose = vi.fn();
 const onOpenPage = vi.fn();
-const renderPanel = (docked = true, role: 'owner' | 'member' = 'owner') => {
+const renderPanel = (docked = true, role: 'owner' | 'member' = 'owner', userId: string | null = null) => {
     render(
         <NotesPanel
             documentId="score"
             scoreTitle="Minuet in G"
             role={role}
             docked={docked}
+            userId={userId}
             onClose={onClose}
             onOpenPage={onOpenPage}
         />,
@@ -56,8 +66,27 @@ const openNotebook = async (user: ReturnType<typeof userEvent.setup>) => {
     await screen.findByRole('dialog', { name: 'Notebook · Minuet in G' });
 };
 
+const supabaseRpc = vi.fn();
+
+const mockEmptyAnnotationsQuery = () => {
+    const range = vi.fn().mockResolvedValue({ data: [], error: null });
+    const orderId = vi.fn().mockReturnValue({ range });
+    const orderSeq = vi.fn().mockReturnValue({ order: orderId });
+    const isDeleted = vi.fn().mockReturnValue({ order: orderSeq });
+    const inPages = vi.fn().mockReturnValue({ is: isDeleted });
+    const select = vi.fn().mockReturnValue({ in: inPages });
+    const from = vi.fn().mockReturnValue({ select });
+    vi.mocked(getSupabase).mockReturnValue({ from, rpc: supabaseRpc } as never);
+};
+
 beforeEach(() => {
     vi.clearAllMocks();
+    mockEmptyAnnotationsQuery();
+    vi.mocked(exportPdf.deliverPdf).mockResolvedValue('downloaded');
+    vi.mocked(exportClaim.claimPdfExport).mockResolvedValue({
+        ok: false,
+        limit: new LimitReachedError({ code: 'limit_reached', metric: 'pdf_exports', limit: 1, tier: 'free' }),
+    });
     vi.mocked(notes.todayIsoDate).mockReturnValue(today);
     vi.mocked(notes.listNoteRecipients).mockResolvedValue([{ studentUserId: 'ana', displayName: 'Ana' }]);
     vi.mocked(notes.listNotes).mockResolvedValue([
@@ -184,7 +213,8 @@ describe('Notebook', () => {
         expect(screen.getByText('Today · Tue, Dec 15')).toBeInTheDocument();
         expect(screen.getByText('Bars 1–8')).toBeInTheDocument();
         expect(screen.getByText('Day 1 of 1')).toBeInTheDocument();
-        expect(screen.queryByText(/Only you|Visible to|Export PDF/)).toBeNull();
+        expect(screen.queryByText(/Only you|Visible to/)).toBeNull();
+        expect(button('Export PDF')).toBeInTheDocument();
         expect(button('‹ Newer')).toBeDisabled();
         await user.click(button('‹ Back to score'));
         expect(onClose).toHaveBeenCalledOnce();
@@ -223,5 +253,154 @@ describe('Notebook', () => {
         await user.click(button('Open page'));
         expect(onOpenPage).toHaveBeenCalledWith('second');
         expect(button('Older ›')).toBeDisabled();
+    });
+
+    it('header Export PDF opens the dialog with Whole notebook selected and no score checkbox', async () => {
+        const user = renderPanel();
+        await openNotebook(user);
+        await user.click(button('Export PDF'));
+
+        const dialog = await screen.findByRole('dialog', { name: 'Export notes as PDF' });
+        expect(within(dialog).getByText("Notebook for Ana's copy of Minuet in G")).toBeInTheDocument();
+        expect(within(dialog).getByRole('radio', { name: /Whole notebook/ })).toBeChecked();
+        expect(within(dialog).getByText('4 lessons, Nov 26 to Dec 15')).toBeInTheDocument();
+        expect(within(dialog).getByRole('radio', { name: /This lesson only/ })).not.toBeChecked();
+        expect(within(dialog).getByText('Today, Tue Dec 15 · 1 page, 1 typed note')).toBeInTheDocument();
+        expect(
+            within(dialog).getByRole('checkbox', { name: 'Include notes and pages only you can see' }),
+        ).not.toBeChecked();
+        expect(within(dialog).queryByText(/marked-up score/i)).toBeNull();
+        expect(
+            within(dialog).getByText(
+                'Each lesson starts on a new sheet under its date. Typed notes print as text, and pages print as they look.',
+            ),
+        ).toBeInTheDocument();
+
+        await user.click(within(dialog).getByRole('radio', { name: /This lesson only/ }));
+        await user.click(within(dialog).getByRole('checkbox', { name: 'Include notes and pages only you can see' }));
+        await user.click(within(dialog).getByRole('button', { name: 'Export PDF' }));
+
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export notes as PDF' })).toBeNull());
+        expect(notebookExport.exportNotebookPdf).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: 'Minuet in G',
+                scope: 'day',
+                selectedDate: today,
+                includePrivate: true,
+            }),
+        );
+        expect(exportPdf.deliverPdf).toHaveBeenCalledTimes(1);
+    });
+
+    it('solo owner sees solo wording without the private-items checkbox and exports with includePrivate true', async () => {
+        vi.mocked(notes.listNoteRecipients).mockResolvedValue([]);
+        vi.mocked(notes.listNotes).mockResolvedValue([
+            { ...note(today, 'Slow bars 1–8'), student_user_id: null, shared: false },
+            { ...note(lastWeek, 'Check fingering'), student_user_id: null, shared: false },
+        ]);
+        vi.mocked(pages.listLessonPages).mockResolvedValue([]);
+
+        const user = renderPanel();
+        await openNotebook(user);
+        await user.click(button('Export PDF'));
+
+        const dialog = await screen.findByRole('dialog', { name: 'Export notes as PDF' });
+        expect(within(dialog).getByText('Notebook for your copy of Minuet in G')).toBeInTheDocument();
+        expect(within(dialog).getByText('2 days, Dec 10 to Dec 15')).toBeInTheDocument();
+        expect(within(dialog).getByRole('radio', { name: /Today only/ })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('checkbox')).toBeNull();
+        expect(
+            within(dialog).getByText(
+                'Each day starts on a new sheet under its date. Typed notes print as text, and pages print as they look.',
+            ),
+        ).toBeInTheDocument();
+
+        await user.click(within(dialog).getByRole('button', { name: 'Export PDF' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export notes as PDF' })).toBeNull());
+        expect(notebookExport.exportNotebookPdf).toHaveBeenCalledWith(
+            expect.objectContaining({
+                scope: 'all',
+                includePrivate: true,
+            }),
+        );
+
+        await user.click(button('Older ›'));
+        await user.click(button('Export PDF'));
+        const olderDialog = await screen.findByRole('dialog', { name: 'Export notes as PDF' });
+        expect(within(olderDialog).getByRole('radio', { name: /This day only/ })).toBeInTheDocument();
+    });
+
+    it('a student sees no private-items checkbox and exports with includePrivate false', async () => {
+        const user = renderPanel(false, 'member', 'ana');
+        await openNotebook(user);
+        await user.click(button('Export PDF'));
+
+        const dialog = await screen.findByRole('dialog', { name: 'Export notes as PDF' });
+        expect(within(dialog).getByText('Notebook for your copy of Minuet in G')).toBeInTheDocument();
+        expect(within(dialog).queryByRole('checkbox')).toBeNull();
+        expect(within(dialog).queryByText(/marked-up score/i)).toBeNull();
+
+        await user.click(within(dialog).getByRole('button', { name: 'Export PDF' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export notes as PDF' })).toBeNull());
+        expect(notebookExport.exportNotebookPdf).toHaveBeenCalledWith(
+            expect.objectContaining({
+                scope: 'all',
+                includePrivate: false,
+                studentUserId: 'ana',
+            }),
+        );
+    });
+
+    it('shows Exporting… while building, keeps the dialog open with an error on failure, and stays open when cancelled', async () => {
+        let resolveBuild!: (file: File) => void;
+        const pendingBuild = new Promise<File>((resolve) => {
+            resolveBuild = resolve;
+        });
+        vi.mocked(notebookExport.exportNotebookPdf).mockReturnValueOnce(pendingBuild);
+        vi.mocked(exportPdf.deliverPdf).mockResolvedValueOnce('cancelled');
+
+        const user = renderPanel();
+        await openNotebook(user);
+        await user.click(button('Export PDF'));
+        const dialog = await screen.findByRole('dialog', { name: 'Export notes as PDF' });
+
+        await user.click(within(dialog).getByRole('button', { name: 'Export PDF' }));
+        const busyButton = await within(dialog).findByRole('button', { name: 'Exporting…' });
+        expect(busyButton).toBeDisabled();
+
+        resolveBuild(
+            new File([new Uint8Array([37, 80, 68, 70])], 'Minuet in G notebook.pdf', { type: 'application/pdf' }),
+        );
+        await within(dialog).findByRole('button', { name: 'Export PDF' });
+        expect(screen.getByRole('dialog', { name: 'Export notes as PDF' })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+
+        vi.mocked(notebookExport.exportNotebookPdf).mockRejectedValueOnce(new Error('Network unavailable'));
+        await user.click(within(dialog).getByRole('button', { name: 'Export PDF' }));
+        expect(await within(dialog).findByText('Network unavailable')).toBeInTheDocument();
+        expect(screen.getByRole('dialog', { name: 'Export notes as PDF' })).toBeInTheDocument();
+    });
+
+    it('a notes-only export makes no claim', async () => {
+        vi.mocked(notes.listNoteRecipients).mockResolvedValue([]);
+        vi.mocked(notes.listNotes).mockResolvedValue([
+            { ...note(today, 'Gentle rubato in bar 4'), student_user_id: null, shared: false },
+        ]);
+        vi.mocked(pages.listLessonPages).mockResolvedValue([]);
+
+        const user = renderPanel();
+        await openNotebook(user);
+        await user.click(button('Export PDF'));
+        const dialog = await screen.findByRole('dialog', { name: 'Export notes as PDF' });
+        await user.click(within(dialog).getByRole('button', { name: 'Export PDF' }));
+
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export notes as PDF' })).toBeNull());
+        expect(exportPdf.deliverPdf).toHaveBeenCalledTimes(1);
+        const deliveredFile = vi.mocked(exportPdf.deliverPdf).mock.calls[0]?.[0];
+        expect(deliveredFile?.name).toBe('Minuet in G notebook.pdf');
+        expect(deliveredFile?.type).toBe('application/pdf');
+        expect(exportClaim.claimPdfExport).not.toHaveBeenCalled();
+        expect(supabaseRpc).not.toHaveBeenCalled();
+        expect(screen.queryByText(/limit|upgrade|exports left/i)).toBeNull();
     });
 });

@@ -552,6 +552,8 @@ export const NotesPanel = ({
                             ? `${soleRecipient.displayName}'s copy`
                             : 'Group copy'
                 }
+                exportRole={isOwner ? (solo ? 'solo' : 'teacher') : 'student'}
+                studentUserId={isOwner ? null : userId}
                 days={notebookDays}
                 today={today}
                 selectedDate={notebookDay}
