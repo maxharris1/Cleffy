@@ -145,7 +145,9 @@ export const buildNotebookPdf = async (
     renderPage: LessonPageRenderer,
     score?: File,
 ): Promise<Uint8Array> => {
-    const doc = score ? await PDFDocument.load(await score.arrayBuffer()) : await PDFDocument.create();
+    const doc = score
+        ? await PDFDocument.load(await score.arrayBuffer(), { ignoreEncryption: true })
+        : await PDFDocument.create();
     const headingFont = await doc.embedFont(StandardFonts.TimesRomanBold);
     const subheadFont = await doc.embedFont(StandardFonts.HelveticaBold);
     const bodyFont = await doc.embedFont(StandardFonts.Helvetica);

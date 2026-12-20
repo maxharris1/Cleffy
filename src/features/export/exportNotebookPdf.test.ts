@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { inflateSync } from 'node:zlib';
 
-import { PDFArray, PDFDocument, PDFRawStream } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFRawStream, type LoadOptions } from 'pdf-lib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -92,8 +92,8 @@ const inflateStream = (stream: PDFRawStream): string => {
     }
 };
 
-const decodedPageStreams = async (bytes: Uint8Array): Promise<string[]> => {
-    const doc = await PDFDocument.load(bytes);
+const decodedPageStreams = async (bytes: Uint8Array, options?: LoadOptions): Promise<string[]> => {
+    const doc = await PDFDocument.load(bytes, options);
     return doc.getPages().map((page) => {
         const contents = page.node.Contents();
         if (!contents) {
@@ -130,6 +130,24 @@ beforeEach(() => {
 });
 
 describe('exportNotebookPdf', () => {
+    it('keeps the marked-up score first when flatten preserves the Encrypt trailer', async () => {
+        const score = await PDFDocument.create();
+        score.addPage().drawText('Minuet');
+        score.context.trailerInfo.Encrypt = score.context.register(score.context.obj({}));
+        const bytes = new Uint8Array(await score.save()).buffer;
+        const marked = await flatten({ bytes, annotations: [stroke('s1', 'p1')] });
+
+        const out = await buildNotebookPdf(
+            [{ kind: 'day', date: '2026-12-15', label: 'Tue, Dec 15', notes: ['Play softly'] }],
+            flattenRenderer(),
+            new File([marked as BlobPart], 'score.pdf', { type: 'application/pdf' }),
+        );
+
+        const streams = await decodedPageStreams(out, { ignoreEncryption: true });
+        expect(streams.map(extractText)).toEqual(['Minuet', expect.stringContaining('Play softly')]);
+        expect(streams[0]).toContain('0.8627');
+    });
+
     it('leaves private notes and pages out unless includePrivate', async () => {
         const sharedNote = makeNote('n-shared', '2026-12-15', 'Keep the left hand light');
         const privateNote = makeNote('n-private', '2026-12-15', 'Teacher reminder about recital dress', {
