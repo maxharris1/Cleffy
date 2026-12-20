@@ -236,6 +236,7 @@ export class CallPeerEngine {
     private localStreamQueue: Promise<void> = Promise.resolve();
     private pendingLocalTracks = new Set<readonly MediaStreamTrack[]>();
     private releaseLocal = createRelease();
+    private releasePeer = createRelease();
     private hungUp: { reason: HangupReason; callId: string | null } | null = null;
     private iceServers: RTCIceServer[] = [];
     private iceServersRelay = false;
@@ -783,7 +784,7 @@ export class CallPeerEngine {
     private closeCall(pc: PeerConnectionLike | null, state: CallState): void {
         this.resetPeerState();
         if (pc) {
-            closePeerConnection(pc);
+            this.closePeer(pc);
         }
         this.options.channel.setPresence({ inCall: false, muted: true, cameraOff: true });
         this.transition(state);
@@ -827,9 +828,15 @@ export class CallPeerEngine {
 
     private rearm(pc: PeerConnectionLike): void {
         this.clearPeerState();
-        closePeerConnection(pc);
+        this.closePeer(pc);
         this.openPeerConnection();
         this.transition({ status: 'ringing' });
+    }
+
+    private closePeer(pc: PeerConnectionLike): void {
+        closePeerConnection(pc);
+        this.releasePeer.resolve();
+        this.releasePeer = createRelease();
     }
 
     private openPeerConnection(): void {
@@ -864,17 +871,19 @@ export class CallPeerEngine {
         const audioTransceiver = this.audioTransceiver;
         const videoTransceiver = this.videoTransceiver;
         const released = this.releaseLocal.promise;
+        const peerClosed = this.releasePeer.promise.then(() => 'closed' as const);
         const results = await Promise.race([
             Promise.allSettled([
                 audioTransceiver?.sender.replaceTrack(audio),
                 videoTransceiver?.sender.replaceTrack(video),
             ]),
             released,
+            peerClosed,
         ]);
         if (!results || epoch !== this.localEpoch) {
             return;
         }
-        const failure = results.find((result) => result.status === 'rejected');
+        const failure = results === 'closed' ? undefined : results.find((result) => result.status === 'rejected');
         if (failure) {
             await Promise.race([
                 Promise.allSettled([
@@ -882,6 +891,7 @@ export class CallPeerEngine {
                     videoTransceiver?.sender.replaceTrack(this.localVideoTrack),
                 ]),
                 released,
+                peerClosed,
             ]);
             throw failure.reason;
         }
