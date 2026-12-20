@@ -1,11 +1,35 @@
 import type { BrowserContext, Page } from 'playwright';
 import { expect } from 'vitest';
-import { describeTrialBrowser, expectAccountPlan, signIn, type NetworkPolicy } from './harness';
+import type { EntitlementQuote } from '@/types/database';
+import { describeTrialBrowser, expectAccountPlan, serveEntitlementQuote, signIn, type NetworkPolicy } from './harness';
 
 const TRIAL_NEAR = 'qa-trial-near@cleffy.test';
 const TRIAL_LATER = 'qa-trial-later@cleffy.test';
 const TRIAL_ENDING = 'qa-trial-ending@cleffy.test';
 const GIFT_ENDING = 'qa-gift-ending@cleffy.test';
+
+type ReminderRegionChange = {
+    label: string;
+    charge: string;
+    /** Agreed terms served in place of the seeded monthly USD row's. */
+    served?: EntitlementQuote;
+    browse: { country: string; code: string; interval: 'Monthly' | 'Annual'; price: string; symbol: string };
+};
+
+// Hand-written literals, not the app's formatter. £150 matches no catalog price in any region.
+const REMINDER_REGION_CHANGES: readonly ReminderRegionChange[] = [
+    {
+        label: 'monthly USD',
+        charge: '$19 a month + tax',
+        browse: { country: 'United Kingdom', code: 'GB', interval: 'Monthly', price: '£18', symbol: '£' },
+    },
+    {
+        label: 'annual GBP',
+        charge: '£150 a year (VAT included)',
+        served: { known: true, amount_minor: 15000, currency: 'gbp', interval: 'year', tax_inclusive: true },
+        browse: { country: 'Germany', code: 'DE', interval: 'Annual', price: '€210', symbol: '€' },
+    },
+];
 
 const NOTHING_BLOCKED = { checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 0 };
 
@@ -22,6 +46,9 @@ const SEEDED_TRIAL_ENDS = `import('/src/lib/supabase.ts').then(async ({ getSupab
 })`;
 
 const trialReminders = (page: Page) => page.getByRole('status').filter({ hasText: /^Your Teacher trial ends/ });
+
+const reminderText = async (page: Page) =>
+    (await trialReminders(page).locator('p').allTextContents()).map((text) => text.replace(/\s+/g, ' ').trim());
 
 async function settleLibrary(page: Page, email: string, plan: string) {
     await page.waitForURL(/\/library$/);
@@ -104,6 +131,55 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
             expectNothingBlocked(policy);
         },
     );
+
+    for (const fixture of REMINDER_REGION_CHANGES) {
+        trial.case(
+            `qa-trial-near with a ${fixture.label} agreement keeps its reminder charge after browsing ${fixture.browse.country} prices`,
+            async ({ page, context, stack, policy, outcome }) => {
+                await expectCleanContext(context);
+                const served = fixture.served ? await serveEntitlementQuote(page, fixture.served) : null;
+                await signIn(page, stack, TRIAL_NEAR);
+                await settleLibrary(page, TRIAL_NEAR, 'Teacher · trial');
+                const endDate = await seededTrialEnd(page);
+                const sentence = `Your Teacher trial ends ${endDate}. Keep it and you’ll pay ${fixture.charge} then, or cancel from Account.`;
+                await expect.poll(() => reminderText(page)).toEqual([sentence]);
+                outcome('reminder names the agreed charge');
+
+                await trialReminders(page).getByRole('link', { name: 'Account', exact: true }).click();
+                await page.waitForURL(/\/account$/);
+                await page.getByRole('button', { name: 'Change plan' }).click();
+                const dialog = page.getByRole('dialog', { name: 'Plans' });
+                await dialog.waitFor();
+                await dialog.getByLabel('Prices for').selectOption({ label: fixture.browse.country });
+                await dialog.getByRole('button', { name: fixture.browse.interval }).click();
+                await dialog.getByText(fixture.browse.price, { exact: true }).waitFor();
+                await dialog.getByRole('button', { name: 'Close' }).click();
+                await dialog.waitFor({ state: 'hidden' });
+                outcome(`browsed ${fixture.browse.country} ${fixture.browse.interval} prices and closed Change plan`);
+
+                await page.reload();
+                await page.waitForURL(/\/account$/);
+                await page.goto(new URL('/library', stack.base).href);
+                await settleLibrary(page, TRIAL_NEAR, 'Teacher · trial');
+                await expect.poll(() => reminderText(page)).toEqual([sentence]);
+                expect((await trialReminders(page).textContent()) ?? '').not.toContain(fixture.browse.symbol);
+                expect(await page.evaluate(() => localStorage.getItem('cleffy.billingCountry'))).toBe(
+                    fixture.browse.code,
+                );
+                outcome(`reminder charge unchanged after reload with ${fixture.browse.code} stored`);
+
+                await trialReminders(page).getByRole('button', { name: 'Dismiss' }).click();
+                await expect.poll(() => trialReminders(page).count()).toBe(0);
+                await page.reload();
+                await settleLibrary(page, TRIAL_NEAR, 'Teacher · trial');
+                expect(await trialReminders(page).count()).toBe(0);
+                outcome('reminder stays dismissed after reload');
+
+                if (served) expect(served.library_bootstrap).toBeGreaterThan(0);
+                expectNothingBlocked(policy);
+            },
+        );
+    }
 
     trial.case(
         'qa-trial-near shows the reminder again in a clean context',

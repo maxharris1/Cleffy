@@ -3,11 +3,13 @@ import { expect } from 'vitest';
 import {
     describeTrialBrowser,
     expectAccountPlan,
+    serveEntitlementQuote,
     signIn,
     withholdEntitlementQuote,
     type NetworkPolicy,
     type TrialStack,
 } from './harness';
+import type { EntitlementQuote } from '@/types/database';
 
 const TIMEZONE = 'America/New_York';
 const LOCALE = 'en-US';
@@ -48,6 +50,49 @@ const LATER: ActiveTrial = {
 const ACTIVE: readonly ActiveTrial[] = [NEAR, LATER];
 
 const PHONE = { width: 390, height: 844 };
+const DESKTOP = { width: 1366, height: 768 };
+
+type StoredTerms = { amount_minor: number; currency: string; renewal_interval: string; tax_inclusive: boolean };
+
+type RegionChange = {
+    label: string;
+    trial: ActiveTrial;
+    /** The seeded subscription row's terms, read back before the case relies on them. */
+    stored?: StoredTerms;
+    /** Agreed terms served in place of the seeded row's, for a currency the seed does not hold. */
+    served?: EntitlementQuote;
+    browse: { country: string; code: string; interval: 'Monthly' | 'Annual'; price: string; symbol: string };
+};
+
+const REGION_CHANGES: readonly RegionChange[] = [
+    {
+        label: 'monthly USD',
+        trial: NEAR,
+        stored: { amount_minor: 1900, currency: 'usd', renewal_interval: 'month', tax_inclusive: false },
+        browse: { country: 'United Kingdom', code: 'GB', interval: 'Monthly', price: '£18', symbol: '£' },
+    },
+    {
+        label: 'annual GBP',
+        // £150 matches no catalog price, so a catalog lookup in any region cannot produce it.
+        trial: { ...LATER, charge: '£150 a year (VAT included)' },
+        served: { known: true, amount_minor: 15000, currency: 'gbp', interval: 'year', tax_inclusive: true },
+        browse: { country: 'Germany', code: 'DE', interval: 'Annual', price: '€210', symbol: '€' },
+    },
+];
+
+/** Records every amount the trial notice names while the page lives, so a briefly shown guess is caught. */
+const WATCH_CHARGES = () => {
+    const seen = new Set<string>();
+    Object.assign(window, { cleffyChargesSeen: seen });
+    new MutationObserver(() => {
+        for (const match of (document.body?.textContent ?? '').matchAll(/We’ll charge (.+?) that day/g)) {
+            seen.add(match[1]!);
+        }
+    }).observe(document, { subtree: true, childList: true, characterData: true });
+};
+
+const chargesSeen = (page: Page) =>
+    page.evaluate(() => [...(window as unknown as { cleffyChargesSeen: Set<string> }).cleffyChargesSeen]);
 
 const DEFERRED_CHARGE_DAYS = 30;
 const deferredChargeAnswer = (nowMs: number) => ({
@@ -71,6 +116,15 @@ const OWN_TRIAL_ROWS = `import('/src/lib/supabase.ts').then(async (m) => {
     const { data, error } = await m.getSupabase()
         .from('subscriptions')
         .select('price_id, current_period_end')
+        .eq('status', 'trialing');
+    if (error) throw new Error(error.message);
+    return data;
+})`;
+
+const OWN_TRIAL_TERMS = `import('/src/lib/supabase.ts').then(async (m) => {
+    const { data, error } = await m.getSupabase()
+        .from('subscriptions')
+        .select('amount_minor, currency, renewal_interval, tax_inclusive')
         .eq('status', 'trialing');
     if (error) throw new Error(error.message);
     return data;
@@ -108,6 +162,13 @@ const trialNotice = (page: Page) => page.getByText(/^Your (free )?trial ends on 
 
 async function expectNotice(page: Page, sentence: string) {
     await expect.poll(() => trialNotice(page).allTextContents(), { timeout: SETTLE_MS }).toEqual([sentence]);
+}
+
+async function expectNoticeWithin(page: Page, size: { width: number }) {
+    const box = await trialNotice(page).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(size.width);
 }
 
 async function goToAccount(page: Page, stack: TrialStack) {
@@ -270,44 +331,64 @@ describeTrialBrowser('Teacher trial account', (trial) => {
         },
     );
 
-    trial.case(
-        `${NEAR.name} keeps its agreed charge after browsing UK prices at ${PHONE.width}x${PHONE.height}`,
-        async ({ page, stack, policy, outcome }) => {
-            await page.setViewportSize(PHONE);
-            await fixLocaleAndTimezone(page);
-            await signIn(page, stack, NEAR.email);
-            const date = await seededEndDate(page, NEAR);
-            const sentence = `Your free trial ends on ${date}. We’ll charge ${NEAR.charge} that day, unless you cancel first.`;
-            await goToAccount(page, stack);
+    for (const fixture of REGION_CHANGES) {
+        for (const size of [PHONE, DESKTOP]) {
+            trial.case(
+                `${fixture.trial.name} keeps its agreed ${fixture.label} charge after browsing ${fixture.browse.country} prices at ${size.width}x${size.height}`,
+                async ({ page, stack, policy, outcome }) => {
+                    await page.setViewportSize(size);
+                    const served = fixture.served ? await serveEntitlementQuote(page, fixture.served) : null;
+                    await page.addInitScript(WATCH_CHARGES);
+                    await fixLocaleAndTimezone(page);
+                    await signIn(page, stack, fixture.trial.email);
+                    const date = await seededEndDate(page, fixture.trial);
+                    if (!fixture.served) {
+                        expect(await page.evaluate(OWN_TRIAL_TERMS)).toEqual([fixture.stored]);
+                    }
+                    const sentence = `Your free trial ends on ${date}. We’ll charge ${fixture.trial.charge} that day, unless you cancel first.`;
+                    await goToAccount(page, stack);
 
-            await expectNotice(page, sentence);
-            outcome('initial agreed charge shown');
+                    await expectNotice(page, sentence);
+                    await expectNoticeWithin(page, size);
+                    outcome('initial agreed charge shown');
 
-            await page.getByRole('button', { name: 'Change plan' }).click();
-            const dialog = page.getByRole('dialog', { name: 'Plans' });
-            await dialog.waitFor({ timeout: SETTLE_MS });
-            await dialog.getByLabel('Prices for').selectOption({ label: 'United Kingdom' });
-            await dialog.getByRole('button', { name: 'Monthly' }).click();
-            await dialog.getByText('£18', { exact: true }).waitFor({ timeout: SETTLE_MS });
-            outcome('browsed UK monthly prices in Change plan');
+                    await page.getByRole('button', { name: 'Change plan' }).click();
+                    const dialog = page.getByRole('dialog', { name: 'Plans' });
+                    await dialog.waitFor({ timeout: SETTLE_MS });
+                    await dialog.getByLabel('Prices for').selectOption({ label: fixture.browse.country });
+                    await dialog.getByRole('button', { name: fixture.browse.interval }).click();
+                    await dialog.getByText(fixture.browse.price, { exact: true }).waitFor({ timeout: SETTLE_MS });
+                    outcome(`browsed ${fixture.browse.country} ${fixture.browse.interval} prices in Change plan`);
 
-            await dialog.getByRole('button', { name: 'Close' }).click();
-            await dialog.waitFor({ state: 'hidden' });
+                    await dialog.getByRole('button', { name: 'Close' }).click();
+                    await dialog.waitFor({ state: 'hidden' });
+                    await expectNotice(page, sentence);
+                    expect(await chargesSeen(page)).toEqual([fixture.trial.charge]);
+                    outcome('agreed charge unchanged after dismissal, with no other amount shown');
 
-            await reloadAccount(page);
-            await expectLocaleAndTimezone(page);
-            await expectAccountPlan(page, NEAR.email, 'Teacher · trial');
-            await expect
-                .poll(() => page.getByText(/^Trial · \d+ days? left$/).allTextContents(), { timeout: SETTLE_MS })
-                .toEqual([`Trial · ${NEAR.days} days left`]);
-            await expectNotice(page, sentence);
-            expect((await trialNotice(page).textContent()) ?? '').not.toContain('£');
-            expect(await page.evaluate(() => localStorage.getItem('cleffy.billingCountry'))).toBe('GB');
-            outcome('agreed charge unchanged after reload with GB stored');
+                    await reloadAccount(page);
+                    await expectLocaleAndTimezone(page);
+                    await expectAccountPlan(page, fixture.trial.email, 'Teacher · trial');
+                    await expect
+                        .poll(() => page.getByText(/^Trial · \d+ days? left$/).allTextContents(), {
+                            timeout: SETTLE_MS,
+                        })
+                        .toEqual([`Trial · ${fixture.trial.days} days left`]);
+                    await expectNotice(page, sentence);
+                    await expectNoticeWithin(page, size);
+                    expect((await trialNotice(page).textContent()) ?? '').not.toContain(fixture.browse.symbol);
+                    expect(await chargesSeen(page)).toEqual([fixture.trial.charge]);
+                    expect(await page.evaluate(() => localStorage.getItem('cleffy.billingCountry'))).toBe(
+                        fixture.browse.code,
+                    );
+                    outcome(`agreed charge unchanged after reload with ${fixture.browse.code} stored`);
 
-            expectNothingBlocked(policy);
-        },
-    );
+                    if (served) expect(served.get_entitlements).toBeGreaterThan(0);
+                    expectNothingBlocked(policy);
+                },
+            );
+        }
+    }
 
     trial.case(
         `${NEAR.name} without agreed terms shows uncertainty at ${PHONE.width}x${PHONE.height}`,

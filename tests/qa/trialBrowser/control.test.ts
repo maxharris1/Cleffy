@@ -16,6 +16,7 @@ import {
     expectAccountPlan,
     guardRoute,
     guardWebSocket,
+    replaceEntitlementQuote,
     resolveTrialStack,
     signIn,
     stripEntitlementQuote,
@@ -705,6 +706,28 @@ describe('withholdEntitlementQuote', () => {
 
         const other = { quote: QUOTE };
         expect(stripEntitlementQuote(`${API}/rest/v1/rpc/my_storage_usage`, other)).toBe(other);
+    });
+
+    it('replaces quote in both get_entitlements and library_bootstrap without mutating inputs', () => {
+        const agreed = {
+            known: true,
+            amount_minor: 15000,
+            currency: 'gbp',
+            interval: 'year',
+            tax_inclusive: true,
+        } as const;
+        const entitlements = { tier: 'teacher', status: 'trialing', quote: QUOTE };
+        expect(replaceEntitlementQuote(`${API}/rest/v1/rpc/get_entitlements`, entitlements, agreed)).toEqual({
+            tier: 'teacher',
+            status: 'trialing',
+            quote: agreed,
+        });
+        const bootstrap = { documents: [], entitlements };
+        expect(replaceEntitlementQuote(`${API}/rest/v1/rpc/library_bootstrap`, bootstrap, agreed)).toEqual({
+            documents: [],
+            entitlements: { tier: 'teacher', status: 'trialing', quote: agreed },
+        });
+        expect(entitlements.quote).toEqual(QUOTE);
     });
 
     it('routes both entitlement RPCs and counts each stripped response', async () => {
