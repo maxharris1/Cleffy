@@ -10,8 +10,9 @@ import type * as InstallSurfaceModule from '@/features/install/installSurface';
 import { clearHotCaches, writeHotEntitlements } from '@/features/library/libraryHotCache';
 import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
 import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
-import { loadTrialPriceId } from '@/features/billing/planStatus';
-import type { EntitlementLimits, Entitlements } from '@/types/database';
+import { agreedTrialCharge, loadTrialPriceId } from '@/features/billing/planStatus';
+import { formatTrialCharge } from '@/features/billing/pricing';
+import type { EntitlementLimits, EntitlementQuote, Entitlements } from '@/types/database';
 
 const updateDisplayName = vi.fn();
 const updatePassword = vi.fn();
@@ -672,34 +673,115 @@ describe('AccountPage', () => {
             expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
         });
 
+        describe('agreedTrialCharge', () => {
+            it.each<[string, EntitlementQuote, 'monthly' | 'annual', 'usd' | 'eur' | 'gbp', string]>([
+                [
+                    'USD monthly',
+                    { known: true, amount_minor: 1900, currency: 'usd', interval: 'month', tax_inclusive: false },
+                    'monthly',
+                    'usd',
+                    '$19 a month + tax',
+                ],
+                [
+                    'USD annual',
+                    { known: true, amount_minor: 19000, currency: 'usd', interval: 'year', tax_inclusive: false },
+                    'annual',
+                    'usd',
+                    '$190 a year + tax',
+                ],
+                [
+                    'EUR monthly',
+                    { known: true, amount_minor: 2100, currency: 'eur', interval: 'month', tax_inclusive: true },
+                    'monthly',
+                    'eur',
+                    '€21 a month (VAT included)',
+                ],
+                [
+                    'EUR annual',
+                    { known: true, amount_minor: 21000, currency: 'eur', interval: 'year', tax_inclusive: true },
+                    'annual',
+                    'eur',
+                    '€210 a year (VAT included)',
+                ],
+                [
+                    'GBP monthly',
+                    { known: true, amount_minor: 1800, currency: 'gbp', interval: 'month', tax_inclusive: true },
+                    'monthly',
+                    'gbp',
+                    '£18 a month (VAT included)',
+                ],
+                [
+                    'GBP annual',
+                    { known: true, amount_minor: 18000, currency: 'gbp', interval: 'year', tax_inclusive: true },
+                    'annual',
+                    'gbp',
+                    '£180 a year (VAT included)',
+                ],
+            ])('formats %s identically to formatTrialCharge', (_label, quote, interval, currency, expected) => {
+                expect(agreedTrialCharge(quote)).toBe(expected);
+                expect(agreedTrialCharge(quote)).toBe(formatTrialCharge(interval, currency));
+            });
+
+            it.each<[string, EntitlementQuote | undefined]>([
+                ['absent', undefined],
+                ['missing_terms', { known: false, reason: 'missing_terms' }],
+                ['no_subscription', { known: false, reason: 'no_subscription' }],
+                ['not_renewing', { known: false, reason: 'not_renewing' }],
+            ])('returns null when the quote is %s', (_label, quote) => {
+                expect(agreedTrialCharge(quote)).toBeNull();
+            });
+        });
+
         describe('Teacher trial', () => {
             const trialEnd = '2026-11-03T12:00:00Z';
             const date = new Date(trialEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            const usdMonthlyQuote: EntitlementQuote = {
+                known: true,
+                amount_minor: 1900,
+                currency: 'usd',
+                interval: 'month',
+                tax_inclusive: false,
+            };
 
             beforeEach(() => {
                 vi.setSystemTime(new Date('2026-10-29T12:00:00Z'));
-                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_monthly');
-                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_annual');
                 loadEntitlements.mockResolvedValue(
-                    paid({ tier: 'teacher', status: 'trialing', trial_recorded: true, trial_end: trialEnd }),
+                    paid({
+                        tier: 'teacher',
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: trialEnd,
+                        quote: usdMonthlyQuote,
+                    }),
                 );
             });
 
             afterEach(() => {
                 vi.useRealTimers();
-                vi.unstubAllEnvs();
                 localStorage.removeItem('cleffy.billingCountry');
             });
 
-            it.each([
-                ['US', 'price_monthly', '$19 a month + tax'],
-                ['US', 'price_annual', '$190 a year + tax'],
-                ['DE', 'price_monthly', '€21 a month (VAT included)'],
-                ['GB', 'price_annual', '£180 a year (VAT included)'],
-                ['US', 'price_unknown', 'your plan price'],
-            ])('shows the end date and charge for %s %s', async (country, price, charge) => {
-                localStorage.setItem('cleffy.billingCountry', country);
-                vi.mocked(loadTrialPriceId).mockResolvedValueOnce(price);
+            it.each<[string, EntitlementQuote, string]>([
+                ['USD monthly', usdMonthlyQuote, '$19 a month + tax'],
+                [
+                    'USD annual',
+                    { known: true, amount_minor: 19000, currency: 'usd', interval: 'year', tax_inclusive: false },
+                    '$190 a year + tax',
+                ],
+                [
+                    'EUR monthly',
+                    { known: true, amount_minor: 2100, currency: 'eur', interval: 'month', tax_inclusive: true },
+                    '€21 a month (VAT included)',
+                ],
+                [
+                    'GBP annual',
+                    { known: true, amount_minor: 18000, currency: 'gbp', interval: 'year', tax_inclusive: true },
+                    '£180 a year (VAT included)',
+                ],
+            ])('shows the end date and agreed charge for %s', async (_label, quote, charge) => {
+                loadEntitlements.mockResolvedValue(
+                    paid({ tier: 'teacher', status: 'trialing', trial_recorded: true, trial_end: trialEnd, quote }),
+                );
                 await renderSettled();
 
                 expect(
@@ -710,6 +792,47 @@ describe('AccountPage', () => {
                 expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
                 expect(screen.queryByText('Current plan')).not.toBeInTheDocument();
                 expect(screen.queryByText(/^Ends .* your plan won’t renew/)).not.toBeInTheDocument();
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
+            });
+
+            it('keeps the agreed charge after browsing another region', async () => {
+                localStorage.setItem('cleffy.billingCountry', 'GB');
+                loadEntitlements.mockResolvedValue(
+                    paid({
+                        tier: 'teacher',
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: trialEnd,
+                        quote: usdMonthlyQuote,
+                    }),
+                );
+                await renderSettled();
+
+                const notice = await screen.findByText(
+                    `Your free trial ends on ${date}. We’ll charge $19 a month + tax that day, unless you cancel first.`,
+                );
+                expect(notice).toBeInTheDocument();
+                expect(notice).not.toHaveTextContent(/£/);
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
+            });
+
+            it.each<[string, EntitlementQuote | undefined]>([
+                ['missing_terms', { known: false, reason: 'missing_terms' }],
+                ['absent', undefined],
+            ])('discloses uncertainty without guessing from stored country when quote is %s', async (_label, quote) => {
+                localStorage.setItem('cleffy.billingCountry', 'GB');
+                loadEntitlements.mockResolvedValue(
+                    paid({ tier: 'teacher', status: 'trialing', trial_recorded: true, trial_end: trialEnd, quote }),
+                );
+                await renderSettled();
+
+                const notice = await screen.findByText(
+                    `Your free trial ends on ${date}. We couldn’t confirm the amount you agreed to, so Manage billing shows the charge. Cancel before then and you won’t be charged.`,
+                );
+                expect(notice).toBeInTheDocument();
+                expect(notice.textContent).not.toMatch(/[$£€]|\d+ a (month|year)/);
+                expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
             });
 
             it('shows the last day, links to cancellation and opens the billing portal', async () => {
@@ -736,15 +859,16 @@ describe('AccountPage', () => {
                         trial_recorded: true,
                         trial_end: trialEnd,
                         cancel_at_period_end: true,
+                        quote: usdMonthlyQuote,
                     }),
                 );
                 await renderSettled();
 
-                expect(
-                    await screen.findByText(
-                        `Your trial ends on ${date}. You won’t be charged, and your account moves to Free that day.`,
-                    ),
-                ).toBeInTheDocument();
+                const notice = await screen.findByText(
+                    `Your trial ends on ${date}. You won’t be charged, and your account moves to Free that day.`,
+                );
+                expect(notice).toBeInTheDocument();
+                expect(notice.textContent).not.toMatch(/We’ll charge|[$£€]|\d+ a (month|year)/);
                 expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
                 expect(screen.queryByText(/^Ends|^Renews/)).not.toBeInTheDocument();
                 expect(screen.queryByText('Cancel trial')).not.toBeInTheDocument();

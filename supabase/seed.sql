@@ -414,21 +414,25 @@ on conflict do nothing;
 with trials as (
     select
         user_id, 'test'::text as mode, customer_id, subscription_id, price_id, cancel_at_period_end,
+        amount_minor, currency, renewal_interval, tax_inclusive,
         trial_end - interval '336 hours' as trial_start, trial_end
     from (values
         (
             'a0000000-0000-4000-8000-000000000017'::uuid, 'cus_qa_trial_near', 'sub_qa_trial_near',
-            'price_qa_teacher_monthly', false, now() + interval '48 hours'
+            'price_qa_teacher_monthly', false, 1900, 'usd', 'month', false, now() + interval '48 hours'
         ),
         (
             'a0000000-0000-4000-8000-000000000018'::uuid, 'cus_qa_trial_later', 'sub_qa_trial_later',
-            'price_qa_teacher_annual', false, now() + interval '168 hours'
+            'price_qa_teacher_annual', false, 19000, 'usd', 'year', false, now() + interval '168 hours'
         ),
         (
             'a0000000-0000-4000-8000-000000000019'::uuid, 'cus_qa_trial_ending', 'sub_qa_trial_ending',
-            'price_qa_teacher_monthly', true, now() + interval '48 hours'
+            'price_qa_teacher_monthly', true, 1900, 'usd', 'month', false, now() + interval '48 hours'
         )
-    ) as t(user_id, customer_id, subscription_id, price_id, cancel_at_period_end, trial_end)
+    ) as t(
+        user_id, customer_id, subscription_id, price_id, cancel_at_period_end,
+        amount_minor, currency, renewal_interval, tax_inclusive, trial_end
+    )
 ),
 customers as (
     insert into public.billing_customers (user_id, mode, stripe_customer_id)
@@ -437,12 +441,14 @@ customers as (
 ),
 subs as (
     insert into public.subscriptions (
-        stripe_subscription_id, user_id, mode, tier, status, price_id, current_period_end,
-        cancel_at_period_end, created_at, updated_at
+        stripe_subscription_id, user_id, mode, tier, status, price_id,
+        amount_minor, currency, renewal_interval, tax_inclusive,
+        current_period_end, cancel_at_period_end, created_at, updated_at
     )
     select
-        subscription_id, user_id, mode, 'teacher', 'trialing', price_id, trial_end,
-        cancel_at_period_end, trial_start, trial_start
+        subscription_id, user_id, mode, 'teacher', 'trialing', price_id,
+        amount_minor, currency, renewal_interval, tax_inclusive,
+        trial_end, cancel_at_period_end, trial_start, trial_start
     from trials
     on conflict do nothing
 )
