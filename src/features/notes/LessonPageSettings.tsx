@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import type { LessonPageEdit } from '@/features/notes/lessonPagesService';
 import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
-import { settingsLine } from '@/features/viewer/lessonPage/lessonPageLabels';
+import { audienceName, settingsLine } from '@/features/viewer/lessonPage/lessonPageLabels';
 import type { LessonPageRow } from '@/types/database';
 import { Button } from '@/ui/Button';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
@@ -22,6 +22,9 @@ export const LessonPageSettings = ({ page, recipients, onSave, onDelete, onClose
     const [pending, setPending] = useState<LessonPageEdit | null>(null);
     const [removal, setRemoval] = useState<'idle' | 'confirm' | 'deleting'>('idle');
     const busy = pending !== null || removal === 'deleting';
+    const name = audienceName(page, recipients);
+    const shared = pending?.shared ?? page.shared;
+    const studentDraws = pending?.student_can_draw ?? page.student_can_draw;
 
     const save = async (patch: LessonPageEdit) => {
         setPending(patch);
@@ -47,6 +50,50 @@ export const LessonPageSettings = ({ page, recipients, onSave, onDelete, onClose
     return (
         <Dialog label="Page settings" sheet maxWidth={448} onClose={() => !busy && onClose()}>
             <p className="-mt-2 text-sm text-ink-muted">{settingsLine(page, recipients, todayIsoDate())}</p>
+            {name !== null ? (
+                <>
+                    <fieldset className="mt-5">
+                        <legend className="mb-2 text-[13px] font-semibold text-ink-muted">Who can draw</legend>
+                        <Segmented
+                            label="Who can draw"
+                            size="lg"
+                            value={studentDraws ? 'both' : 'you'}
+                            options={[
+                                { value: 'you', label: 'Only you' },
+                                { value: 'both', label: `You and ${name}` },
+                            ]}
+                            disabled={busy || !shared}
+                            onChange={(draw) => void save({ student_can_draw: draw === 'both' })}
+                        />
+                        <p className="mt-2 text-[13px] text-ink-muted">
+                            Let {name} draw when you want them to try notation or mark up an exercise. You can switch
+                            back at any time; their marks stay.
+                        </p>
+                    </fieldset>
+                    <fieldset className="mt-5">
+                        <legend className="mb-2 text-[13px] font-semibold text-ink-muted">Who can see it</legend>
+                        <Segmented
+                            label="Who can see it"
+                            size="lg"
+                            value={shared ? 'both' : 'you'}
+                            options={[
+                                { value: 'both', label: `You and ${name}` },
+                                { value: 'you', label: 'Only you' },
+                            ]}
+                            disabled={busy}
+                            onChange={(see) =>
+                                void save(
+                                    see === 'both' ? { shared: true } : { shared: false, student_can_draw: false },
+                                )
+                            }
+                        />
+                        <p className="mt-2 text-[13px] text-ink-muted">
+                            Only you hides the page from {name} right away, live lesson included. Choosing it also sets
+                            Who can draw to Only you.
+                        </p>
+                    </fieldset>
+                </>
+            ) : null}
             <fieldset className="mt-5">
                 <legend className="mb-2 text-[13px] font-semibold text-ink-muted">Paper</legend>
                 <Segmented

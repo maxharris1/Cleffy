@@ -178,6 +178,26 @@ describe('LessonPagePane', () => {
         expect(attached.liveAnnotations()).toEqual(strokes);
     });
 
+    it('choosing Only you under Who can see it makes drawing Only you and the chip reads Only you', async () => {
+        const { page } = setup({ page: lessonPage({ student_can_draw: true }) });
+        expect(await screen.findByText('Ana can draw')).toBeInTheDocument();
+        expect(screen.getByText('Visible to Ana')).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: 'Page settings' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Page settings' });
+        vi.mocked(updateLessonPage).mockResolvedValue({ ...page, shared: false, student_can_draw: false });
+
+        const group = (name: string) => within(within(dialog).getAllByRole('group', { name })[0]!);
+        await userEvent.click(group('Who can see it').getByRole('button', { name: 'Only you' }));
+        expect(updateLessonPage).toHaveBeenCalledWith(page.id, { shared: false, student_can_draw: false });
+        await waitFor(() => expect(group('Who can see it').getByRole('button', { name: 'Only you' })).toBeEnabled());
+        expect(group('Who can draw').getByRole('button', { name: 'Only you', pressed: true })).toBeDisabled();
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+
+        expect(screen.getByText('Only you')).toBeInTheDocument();
+        expect(screen.queryByText('Visible to Ana')).toBeNull();
+        expect(screen.queryByText('Ana can draw')).toBeNull();
+    });
+
     it('closes after confirmed deletion and removes only this page’s ink and queued changes', async () => {
         const { page, store, onClose } = await drawOnBlankPage();
         const other = new AnnotationStore(db, DOC, 'another-page');

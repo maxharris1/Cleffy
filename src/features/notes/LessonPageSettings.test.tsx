@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LessonPageSettings } from '@/features/notes/LessonPageSettings';
+import type { NoteRecipient } from '@/features/notes/notesService';
 import type { LessonPageRow } from '@/types/database';
 import { toast } from '@/ui/toast';
 
@@ -19,7 +20,13 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
-const setup = async (studentUserId: string | null = null) => {
+const ana = { studentUserId: 'ana', displayName: 'Ana' };
+
+const setup = async (
+    studentUserId: string | null = null,
+    fields: Partial<LessonPageRow> = {},
+    recipients: NoteRecipient[] = studentUserId ? [ana] : [],
+) => {
     const page: LessonPageRow = {
         id: 'page-1',
         document_id: 'doc-1',
@@ -34,8 +41,8 @@ const setup = async (studentUserId: string | null = null) => {
         last_written_at: null,
         created_at: '2026-12-15T15:00:00Z',
         updated_at: '2026-12-15T15:00:00Z',
+        ...fields,
     };
-    const recipients = studentUserId ? [{ studentUserId, displayName: 'Ana' }] : [];
     const actions = { onSave: vi.fn(), onDelete: vi.fn(), onClose: vi.fn() };
     render(<LessonPageSettings page={page} recipients={recipients} {...actions} />);
     const dialog = await screen.findByRole('dialog', { name: 'Page settings' });
@@ -43,6 +50,8 @@ const setup = async (studentUserId: string | null = null) => {
 };
 
 const button = (name: string) => screen.getByRole('button', { name });
+const inGroup = (group: string, name: string) =>
+    within(screen.getAllByRole('group', { name: group })[0]!).getByRole('button', { name });
 
 describe('LessonPageSettings', () => {
     it('shows the fixed lesson day and names the student copy', async () => {
@@ -88,5 +97,61 @@ describe('LessonPageSettings', () => {
         expect(screen.queryByRole('alertdialog')).toBeNull();
         expect(button('Delete page')).toBeEnabled();
         expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("shows Who can draw, Who can see it and Paper in order with Ana's copy", async () => {
+        const { dialog } = await setup('ana');
+        const groups = within(dialog)
+            .getAllByRole('group')
+            .flatMap((group) => group.getAttribute('aria-label') ?? []);
+        expect(groups).toEqual(['Who can draw', 'Who can see it', 'Paper']);
+        expect(inGroup('Who can draw', 'Only you')).toHaveAttribute('aria-pressed', 'true');
+        expect(inGroup('Who can draw', 'You and Ana')).toHaveAttribute('aria-pressed', 'false');
+        expect(inGroup('Who can see it', 'You and Ana')).toHaveAttribute('aria-pressed', 'true');
+        expect(dialog).toHaveTextContent(
+            'Let Ana draw when you want them to try notation or mark up an exercise. You can switch back at any time; their marks stay.',
+        );
+        expect(dialog).toHaveTextContent(
+            'Only you hides the page from Ana right away, live lesson included. Choosing it also sets Who can draw to Only you.',
+        );
+    });
+
+    it('reads Ana as your students when several students share the copy', async () => {
+        const { dialog } = await setup(null, { shared: true }, [ana, { studentUserId: 'ben', displayName: 'Ben' }]);
+        expect(inGroup('Who can draw', 'You and your students')).toBeInTheDocument();
+        expect(inGroup('Who can see it', 'You and your students')).toBeInTheDocument();
+        expect(dialog).toHaveTextContent('Let your students draw');
+        expect(dialog).toHaveTextContent('hides the page from your students right away');
+    });
+
+    it('lets Ana draw with one immediate save', async () => {
+        const { onSave } = await setup('ana');
+        onSave.mockResolvedValue({});
+        await userEvent.click(inGroup('Who can draw', 'You and Ana'));
+        expect(onSave).toHaveBeenCalledWith({ student_can_draw: true });
+    });
+
+    it('Only you under Who can see it also sets drawing to Only you, and both return on a failed save', async () => {
+        const { onSave } = await setup('ana', { student_can_draw: true });
+        let fail!: (error: Error) => void;
+        onSave.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+        await userEvent.click(inGroup('Who can see it', 'Only you'));
+        expect(onSave).toHaveBeenCalledWith({ shared: false, student_can_draw: false });
+        expect(inGroup('Who can see it', 'Only you')).toHaveAttribute('aria-pressed', 'true');
+        expect(inGroup('Who can draw', 'Only you')).toHaveAttribute('aria-pressed', 'true');
+
+        await act(async () => fail(new Error('Sharing change failed')));
+        expect(toast.error).toHaveBeenCalledWith('Sharing change failed');
+        expect(inGroup('Who can see it', 'You and Ana')).toHaveAttribute('aria-pressed', 'true');
+        expect(inGroup('Who can draw', 'You and Ana')).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('keeps Who can draw on Only you while the page is private, and sharing again leaves drawing off', async () => {
+        const { onSave } = await setup('ana', { shared: false });
+        expect(inGroup('Who can draw', 'You and Ana')).toBeDisabled();
+        expect(inGroup('Who can draw', 'Only you')).toHaveAttribute('aria-pressed', 'true');
+        onSave.mockResolvedValue({});
+        await userEvent.click(inGroup('Who can see it', 'You and Ana'));
+        expect(onSave).toHaveBeenCalledWith({ shared: true });
     });
 });
