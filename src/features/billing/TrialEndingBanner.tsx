@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 
 import {
+    agreedTrialCharge,
     formatShortPlanDate,
     isTrialEndingSoon,
     planPeriodOf,
@@ -81,13 +82,15 @@ export const TrialEndingBanner = ({
         setDismissedKey(key);
     };
 
-    // The currency the trial agreed lives only in the server's consent record,
-    // so the banner names no amount rather than guess one from this browser.
+    const charge = agreedTrialCharge(entitlements?.quote);
+
     return (
         <div role="status" className="mb-5 rounded-xl border border-stone-200 bg-white/70 px-4 py-3">
             <p className="text-sm text-stone-800">
-                Your Teacher trial ends {formatShortPlanDate(endsAt)}. Keep it and you’ll pay your plan price then, or
-                cancel from{' '}
+                Your Teacher trial ends {formatShortPlanDate(endsAt)}.{' '}
+                {charge
+                    ? `Keep it and you’ll pay ${charge} then, or cancel from `
+                    : 'We couldn’t confirm the amount you agreed to, so check Account before then, or cancel from '}
                 <Link to="/account" className="underline">
                     Account
                 </Link>

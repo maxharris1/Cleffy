@@ -262,4 +262,92 @@ describeTrialBrowser('Teacher trial account', (trial) => {
             expectNothingBlocked(policy);
         },
     );
+
+    trial.case(
+        `${NEAR.name} keeps its agreed charge after browsing UK prices at ${PHONE.width}x${PHONE.height}`,
+        async ({ page, stack, policy, outcome }) => {
+            await page.setViewportSize(PHONE);
+            await fixLocaleAndTimezone(page);
+            await signIn(page, stack, NEAR.email);
+            const date = await seededEndDate(page, NEAR);
+            const sentence = `Your free trial ends on ${date}. We’ll charge ${NEAR.charge} that day, unless you cancel first.`;
+            await goToAccount(page, stack);
+
+            await expectNotice(page, sentence);
+            outcome('initial agreed charge shown');
+
+            await page.getByRole('button', { name: 'Change plan' }).click();
+            const dialog = page.getByRole('dialog', { name: 'Plans' });
+            await dialog.waitFor({ timeout: SETTLE_MS });
+            await dialog.getByLabel('Prices for').selectOption({ label: 'United Kingdom' });
+            await dialog.getByRole('button', { name: 'Monthly' }).click();
+            await dialog.getByText('£18', { exact: true }).waitFor({ timeout: SETTLE_MS });
+            outcome('browsed UK monthly prices in Change plan');
+
+            await dialog.getByRole('button', { name: 'Close' }).click();
+            await dialog.waitFor({ state: 'hidden' });
+
+            await reloadAccount(page);
+            await expectLocaleAndTimezone(page);
+            await expectAccountPlan(page, NEAR.email, 'Teacher · trial');
+            await expect
+                .poll(() => page.getByText(/^Trial · \d+ days? left$/).allTextContents(), { timeout: SETTLE_MS })
+                .toEqual([`Trial · ${NEAR.days} days left`]);
+            await expectNotice(page, sentence);
+            expect((await trialNotice(page).textContent()) ?? '').not.toContain('£');
+            expect(await page.evaluate(() => localStorage.getItem('cleffy.billingCountry'))).toBe('GB');
+            outcome('agreed charge unchanged after reload with GB stored');
+
+            expectNothingBlocked(policy);
+        },
+    );
+
+    trial.case(
+        `${NEAR.name} without agreed terms shows uncertainty at ${PHONE.width}x${PHONE.height}`,
+        async ({ page, context, stack, policy, outcome }) => {
+            expect(await context.storageState()).toEqual({ cookies: [], origins: [] });
+            await page.setViewportSize(PHONE);
+            let stripped = 0;
+            await page.route('**/rest/v1/rpc/get_entitlements', async (route) => {
+                const response = await route.fetch();
+                const real = (await response.json()) as Record<string, unknown>;
+                const withoutQuote = { ...real };
+                delete withoutQuote.quote;
+                stripped += 1;
+                await route.fulfill({ response, json: withoutQuote });
+            });
+            await fixLocaleAndTimezone(page);
+            await signIn(page, stack, NEAR.email);
+            const date = await seededEndDate(page, NEAR);
+            await goToAccount(page, stack);
+
+            await expectLocaleAndTimezone(page);
+            await expectNotice(
+                page,
+                `Your free trial ends on ${date}. We couldn’t confirm the amount you agreed to, so Manage billing shows the charge. Cancel before then and you won’t be charged.`,
+            );
+            expect((await trialNotice(page).textContent()) ?? '').not.toMatch(/[$£€]|\d+ a (month|year)/);
+            await expect
+                .poll(() => page.getByText(/^Trial · \d+ days? left$/).allTextContents(), { timeout: SETTLE_MS })
+                .toEqual([`Trial · ${NEAR.days} days left`]);
+            outcome('Account shows uncertainty without guessed amount');
+
+            await page.goto(new URL('/library', stack.base).href);
+            await page.waitForURL(/\/library$/);
+            const reminder = page.getByRole('status').filter({ hasText: /^Your Teacher trial ends/ });
+            const reminderUnknown = `Your Teacher trial ends ${date}. We couldn’t confirm the amount you agreed to, so check Account before then, or cancel from Account.`;
+            await expect
+                .poll(
+                    async () =>
+                        (await reminder.locator('p').allTextContents()).map((text) => text.replace(/\s+/g, ' ').trim()),
+                    { timeout: SETTLE_MS },
+                )
+                .toEqual([reminderUnknown]);
+            expect((await reminder.textContent()) ?? '').not.toMatch(/[$£€]|\d+ a (month|year)/);
+            outcome('Library reminder shows uncertainty without guessed amount');
+
+            expect(stripped).toBeGreaterThan(0);
+            expectNothingBlocked(policy);
+        },
+    );
 });
