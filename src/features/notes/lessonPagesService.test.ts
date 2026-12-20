@@ -9,16 +9,22 @@ const DOC = 'doc-1';
 let rows: Row[];
 let inserted: Row[];
 let updates: Row[];
+let strokes: Row[];
 
-const query = () => {
+const query = (table: string) => {
     const filters: [string, unknown][] = [];
+    const tests: ((row: Row) => boolean)[] = [];
     const orders: [string, boolean][] = [];
-    let limit = Infinity;
+    // supabase/config.toml max_rows: PostgREST caps every response at 1,000 rows.
+    let limit = 1000;
+    let offset = 0;
     let patch: Row | null = null;
     let remove = false;
 
     const run = () => {
-        let result = rows.filter((row) => filters.every(([column, value]) => row[column] === value));
+        let result = (table === 'annotations' ? strokes : rows).filter(
+            (row) => filters.every(([column, value]) => row[column] === value) && tests.every((test) => test(row)),
+        );
         if (patch) {
             updates.push(patch);
             result = result.map((row) => Object.assign(row, patch));
@@ -36,7 +42,7 @@ const query = () => {
             }
             return 0;
         });
-        return result.slice(0, limit);
+        return result.slice(offset, offset + limit);
     };
 
     const builder = {
@@ -45,12 +51,26 @@ const query = () => {
             filters.push([column, value]);
             return builder;
         },
-        order: (column: string, { ascending }: { ascending: boolean }) => {
+        is: (column: string, value: null) => {
+            tests.push((row) => row[column] === value);
+            return builder;
+        },
+        not: (column: string, operator: 'is', value: null) => {
+            expect(operator).toBe('is');
+            tests.push((row) => row[column] !== value);
+            return builder;
+        },
+        order: (column: string, { ascending = true }: { ascending?: boolean } = {}) => {
             orders.push([column, ascending]);
             return builder;
         },
         limit: (count: number) => {
-            limit = count;
+            limit = Math.min(limit, count);
+            return builder;
+        },
+        range: (from: number, to: number) => {
+            offset = from;
+            limit = Math.min(limit, to - from + 1);
             return builder;
         },
         insert: (row: Row) => {
@@ -78,13 +98,14 @@ vi.mock('@/lib/supabase', () => ({
     getSupabase: () => ({
         auth: { getSession: () => Promise.resolve({ data: { session: { user: { id: AUTHOR } } } }) },
         from: (table: string) => {
-            expect(table).toBe('lesson_pages');
-            return query();
+            expect(['lesson_pages', 'annotations']).toContain(table);
+            return query(table);
         },
     }),
 }));
 
-const { createLessonPage, deleteLessonPage, listLessonPages, updateLessonPage } = await import('./lessonPagesService');
+const { createLessonPage, deleteLessonPage, listLessonPages, listPageInk, updateLessonPage } =
+    await import('./lessonPagesService');
 
 const page = (id: string, notedOn: string, position: number, documentId = DOC): Row => ({
     id,
@@ -97,6 +118,7 @@ beforeEach(() => {
     rows = [];
     inserted = [];
     updates = [];
+    strokes = [];
 });
 
 describe('listLessonPages', () => {
@@ -202,5 +224,52 @@ describe('deleteLessonPage', () => {
         await deleteLessonPage('a');
 
         expect(rows.map((row) => row.id)).toEqual(['b']);
+    });
+});
+
+describe('listPageInk', () => {
+    const stroke = (pageId: string | null, by: string | null, at: string, over: Row = {}): Row => ({
+        document_id: DOC,
+        lesson_page_id: pageId,
+        created_by: by,
+        created_at: at,
+        deleted_at: null,
+        ...over,
+    });
+
+    it('folds live page strokes into who drew and on which local days', async () => {
+        strokes = [
+            stroke('p1', AUTHOR, new Date(2026, 11, 3, 9).toISOString()),
+            stroke('p1', 'student-1', new Date(2026, 11, 3, 18).toISOString()),
+            stroke('p1', AUTHOR, new Date(2026, 11, 12, 20).toISOString()),
+            stroke('p1', null, new Date(2026, 11, 12, 21).toISOString()),
+            stroke('p1', 'erased', new Date(2026, 11, 14).toISOString(), { deleted_at: '2026-12-14T00:00:00Z' }),
+            stroke(null, AUTHOR, new Date(2026, 11, 15).toISOString()),
+            stroke('p2', AUTHOR, new Date(2026, 11, 15).toISOString(), { document_id: 'doc-2' }),
+        ];
+
+        const ink = await listPageInk(DOC);
+
+        expect([...ink.keys()]).toEqual(['p1']);
+        expect(ink.get('p1')).toEqual({
+            authors: new Set([AUTHOR, 'student-1']),
+            days: new Set(['2026-12-03', '2026-12-12']),
+        });
+    });
+
+    it('reads every stroke past the 1,000-row response cap', async () => {
+        strokes = [
+            ...Array.from({ length: 1000 }, (_, index) =>
+                stroke('p1', AUTHOR, new Date(2026, 7, 19, 9, 0, index).toISOString(), { id: `t${index}` }),
+            ),
+            stroke('p1', 'student-1', new Date(2026, 7, 26, 18).toISOString(), { id: 's1' }),
+        ];
+
+        const ink = await listPageInk(DOC);
+
+        expect(ink.get('p1')).toEqual({
+            authors: new Set([AUTHOR, 'student-1']),
+            days: new Set(['2026-08-19', '2026-08-26']),
+        });
     });
 });

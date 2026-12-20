@@ -1,7 +1,5 @@
-import { useNavigate } from 'react-router';
-
 import type { NoteRecipient } from '@/features/notes/notesService';
-import { useNewLessonPage, type PageAudience } from '@/features/notes/useNewLessonPage';
+import type { NewLessonPageForm, PageAudience } from '@/features/notes/useNewLessonPage';
 import { dayLabel, shortDay } from '@/features/viewer/lessonPage/lessonPageLabels';
 import type { LessonPagePaper } from '@/types/database';
 import { Button } from '@/ui/Button';
@@ -98,34 +96,22 @@ const AudienceSelect = ({ id, label, value, options, disabled, onChange }: Audie
 );
 
 export interface NewLessonPageDialogProps {
-    documentId: string;
     scoreTitle: string;
     recipients: NoteRecipient[];
+    form: NewLessonPageForm;
     onClose: () => void;
 }
 
-export const NewLessonPageDialog = ({ documentId, scoreTitle, recipients, onClose }: NewLessonPageDialogProps) => {
-    const navigate = useNavigate();
-    const teacher = recipients.length > 0;
-    const only = recipients.length === 1 ? recipients[0]! : null;
-    const studentName = only?.displayName ?? 'your students';
-    const form = useNewLessonPage({
-        documentId,
-        studentUserId: only?.studentUserId ?? null,
-        teacher,
-        onCreated: (page) => {
-            onClose();
-            void navigate(`/doc/${page.document_id}?lessonPage=${page.id}`);
-        },
-    });
+export const NewLessonPageDialog = ({ scoreTitle, recipients, form, onClose }: NewLessonPageDialogProps) => {
+    const { teacher, studentUserId } = form;
+    const student = recipients.find((recipient) => recipient.studentUserId === studentUserId) ?? null;
+    const studentName = student?.displayName ?? 'your student';
     const youAnd = `You and ${studentName}`;
 
     return (
         <Dialog label={teacher ? 'New lesson page' : 'New page'} onClose={onClose} sheet maxWidth={540}>
             <p className="-mt-2 text-[15px] text-ink-muted">
-                {teacher
-                    ? `For ${only ? `${studentName}'s` : "your students'"} copy of ${scoreTitle}`
-                    : `Saved with your copy of ${scoreTitle}`}
+                {teacher ? `For ${studentName}'s copy of ${scoreTitle}` : `Saved with your copy of ${scoreTitle}`}
             </p>
 
             <div className="mt-5 flex flex-col gap-5">
@@ -133,6 +119,26 @@ export const NewLessonPageDialog = ({ documentId, scoreTitle, recipients, onClos
 
                 {teacher ? (
                     <>
+                        {recipients.length > 1 ? (
+                            <div className="max-w-[320px]">
+                                <label htmlFor="lesson-page-student" className={fieldLabelClassName}>
+                                    Student
+                                </label>
+                                <select
+                                    id="lesson-page-student"
+                                    value={studentUserId ?? ''}
+                                    disabled={form.saving}
+                                    onChange={(event) => form.setStudentUserId(event.target.value)}
+                                    className={`mt-1.5 ${fieldClassName('md')}`}
+                                >
+                                    {recipients.map((recipient) => (
+                                        <option key={recipient.studentUserId} value={recipient.studentUserId}>
+                                            {recipient.displayName}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        ) : null}
                         <div className="grid grid-cols-2 gap-4">
                             <AudienceSelect
                                 id="lesson-page-draw"

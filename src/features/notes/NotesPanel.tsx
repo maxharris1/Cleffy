@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
+import { listLessonPages, listPageInk, localIsoDate, type PageInk } from '@/features/notes/lessonPagesService';
+import { NewLessonPageDialog } from '@/features/notes/NewLessonPageDialog';
+import { useNewLessonPage } from '@/features/notes/useNewLessonPage';
 import {
     createNote,
     deleteNote,
@@ -9,10 +12,12 @@ import {
     updateNote,
     type NoteRecipient,
 } from '@/features/notes/notesService';
-import type { PracticeNoteRow, PracticeNoteUpdate } from '@/types/database';
+import { audienceName } from '@/features/viewer/lessonPage/lessonPageLabels';
+import type { LessonPageRow, PracticeNoteRow, PracticeNoteUpdate } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { CheckboxRow } from '@/ui/CheckboxRow';
+import { CloseButton } from '@/ui/CloseButton';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
 import { Dialog } from '@/ui/Dialog';
 import { EmptyState } from '@/ui/EmptyState';
@@ -25,31 +30,65 @@ export type NotesRole = 'owner' | 'member';
 
 export interface NotesPanelProps {
     documentId: string;
+    scoreTitle: string;
     /** 'owner' opens the journal; every other member gets the shared notes, read-only. */
     role: NotesRole;
+    docked?: boolean;
+    /** The score refuses writes (archived, read-only seat): no new pages. */
+    readOnly?: boolean;
+    onOpenPage: (pageId: string) => void;
     onClose: () => void;
 }
+
+/** One lesson day's pages: the same book useLessonPage pages through ("page N of M"). */
+interface PageBook {
+    pages: LessonPageRow[];
+    createdAt: string;
+    lastWrittenAt: string | null;
+}
+
+type DayItem = { kind: 'note'; note: PracticeNoteRow; createdAt: string } | ({ kind: 'pages' } & PageBook);
+
+interface Day {
+    day: string;
+    items: DayItem[];
+}
+
+const SOLO_LINE = 'Only you can see these. They stay with this score.';
 
 /**
  * The practice journal for one score.
  *
- * Organized by lesson day rather than as a thread: a teacher looking at this in
- * week nine wants "what did we do on the 14th", not a scroll of messages. The
- * date headings are the spine, the composer writes into whichever day it is set
- * to, and back-dating a note files it under that day rather than at the top.
+ * Organized by lesson day rather than as a thread: typed notes and handwritten
+ * pages share one list, each under the day it was written for. A page stays
+ * under the day it was started however often it is written on later; only its
+ * last-written date moves.
  *
- * A student (or any non-owner member) sees the same panel with the shared notes
- * only and nothing to press — the journal is the teacher's, and sharing a line
- * from it is always a deliberate act.
+ * A student (or any non-owner member) sees the shared notes only and nothing
+ * to press — the journal is the teacher's, and sharing a line from it is
+ * always a deliberate act.
  */
-export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
+export const NotesPanel = ({
+    documentId,
+    scoreTitle,
+    role,
+    docked = false,
+    readOnly = false,
+    onOpenPage,
+    onClose,
+}: NotesPanelProps) => {
     const isOwner = role === 'owner';
+    const today = todayIsoDate();
 
     const [notes, setNotes] = useState<PracticeNoteRow[] | null>(null);
+    const [pages, setPages] = useState<LessonPageRow[]>([]);
+    const [ink, setInk] = useState<Map<string, PageInk>>(new Map());
     const [recipients, setRecipients] = useState<NoteRecipient[]>([]);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
 
+    const [composing, setComposing] = useState(false);
+    const [newPageOpen, setNewPageOpen] = useState(false);
     const [draft, setDraft] = useState('');
     const [notedOn, setNotedOn] = useState(todayIsoDate);
     const [shareDraft, setShareDraft] = useState(false);
@@ -60,19 +99,39 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
     const [editBody, setEditBody] = useState('');
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+    const pageForm = useNewLessonPage({
+        documentId,
+        recipients,
+        onCreated: (page) => {
+            setNewPageOpen(false);
+            onOpenPage(page.id);
+        },
+    });
+    const closeNewPage = () => {
+        pageForm.abandon();
+        setNewPageOpen(false);
+    };
+    if (readOnly && newPageOpen) {
+        closeNewPage();
+    }
+
     useEffect(() => {
         let mounted = true;
         void (async () => {
             try {
-                const [rows, people] = await Promise.all([
+                const [rows, people, pageRows] = await Promise.all([
                     listNotes(documentId),
                     // Only the owner composes, and only the owner may read the roster.
                     isOwner ? listNoteRecipients(documentId) : Promise.resolve<NoteRecipient[]>([]),
+                    // Student views of pages are #744.
+                    isOwner ? listLessonPages(documentId) : Promise.resolve<LessonPageRow[]>([]),
                 ]);
                 if (mounted) {
                     setNotes(rows);
                     setRecipients(people);
+                    setPages(pageRows);
                     setRecipientId(people[0]?.studentUserId ?? null);
+                    setShareDraft(people.length > 0);
                 }
             } catch (err) {
                 if (mounted) {
@@ -81,10 +140,22 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
                 }
             }
         })();
+        if (isOwner) {
+            listPageInk(documentId).then(
+                (strokes) => {
+                    if (mounted) {
+                        setInk(strokes);
+                    }
+                },
+                () => {},
+            );
+        }
         return () => {
             mounted = false;
         };
     }, [documentId, isOwner]);
+
+    const solo = isOwner && recipients.length === 0;
 
     /**
      * The read-only mode shows shared notes, whoever is asking. RLS already hands
@@ -92,7 +163,15 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
      * not depend on which policy happened to match.
      */
     const visible = useMemo(() => (notes ?? []).filter((note) => isOwner || note.shared), [notes, isOwner]);
-    const days = useMemo(() => groupByDay(visible), [visible]);
+    const books = useMemo(() => groupPages(pages), [pages]);
+    const days = useMemo(() => groupByDay(visible, books), [visible, books]);
+    const running = solo ? runningPage(pages) : null;
+    const runningBook = running ? books.find((book) => book.pages.includes(running)) : undefined;
+
+    const todayItems = (days.find((day) => day.day === today)?.items ?? []).filter(
+        (item) => item.kind === 'note' || item.pages.length > 1 || item.pages !== runningBook?.pages,
+    );
+    const olderDays = isOwner ? days.filter((day) => day.day !== today) : days;
 
     const save = async () => {
         const body = draft.trim();
@@ -102,9 +181,10 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
         setBusy(true);
         setError(null);
         try {
-            const created = await createNote(documentId, body, notedOn, shareDraft, recipientId);
-            setNotes((prev) => sortNotes([created, ...(prev ?? [])]));
+            const created = await createNote(documentId, body, notedOn, solo ? false : shareDraft, recipientId);
+            setNotes((prev) => [created, ...(prev ?? [])]);
             setDraft('');
+            setComposing(false);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not save that note.');
         } finally {
@@ -117,7 +197,7 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
         setError(null);
         try {
             const updated = await updateNote(id, patch);
-            setNotes((prev) => sortNotes((prev ?? []).map((note) => (note.id === id ? updated : note))));
+            setNotes((prev) => (prev ?? []).map((note) => (note.id === id ? updated : note)));
             setEditingId((current) => (current === id ? null : current));
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not update that note.');
@@ -140,260 +220,376 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
         }
     };
 
-    // Naming the reader only helps when there is more than one of them.
-    const recipientLabel = (studentUserId: string | null): string | null => {
-        if (!studentUserId || recipients.length < 2) {
-            return null;
+    const nameOf = (studentUserId: string | null): string => {
+        const named = recipients.find((person) => person.studentUserId === studentUserId);
+        if (named) {
+            return named.displayName;
         }
-        return recipients.find((person) => person.studentUserId === studentUserId)?.displayName ?? null;
+        return recipients.length === 1 && !studentUserId ? recipients[0]!.displayName : 'the student';
     };
+
+    const visibility = (shared: boolean, name: string): ReactNode =>
+        solo || !isOwner ? null : shared ? (
+            <Badge tone="ok" className="shrink-0 whitespace-nowrap">
+                {`Visible to ${name}`}
+            </Badge>
+        ) : (
+            <Badge className="shrink-0 whitespace-nowrap">Only you</Badge>
+        );
+
+    const pageLine = (book: PageBook): string => {
+        const paper = book.pages[0]!.paper === 'staff' ? 'Staff paper' : 'Blank';
+        const strokes = book.pages.map((page) => ink.get(page.id)).filter((entry) => entry !== undefined);
+        if (solo) {
+            const written = new Set(strokes.flatMap((entry) => [...entry.days]));
+            const last = book.lastWrittenAt ? monthDay(localIsoDate(book.lastWrittenAt)) : null;
+            if (written.size > 0) {
+                return `${paper} · written on ${plural(written.size, 'day')}${last ? `, last ${last}` : ''}`;
+            }
+            return last ? `${paper} · last written ${last}` : paper;
+        }
+        const authors = new Set(strokes.flatMap((entry) => [...entry.authors]));
+        const youDrew = [...authors].some((id) => !recipients.some((person) => person.studentUserId === id));
+        const drew = [
+            ...(youDrew ? ['You drew'] : []),
+            ...recipients
+                .filter((person) => authors.has(person.studentUserId))
+                .map((person) => `${person.displayName} drew`),
+        ];
+        return drew.length > 0 ? `${paper} · ${drew.join(', ')}` : paper;
+    };
+
+    /** A shared page nobody is named on is readable by no student (lesson_pages_select). */
+    const pageBadge = (page: LessonPageRow): ReactNode =>
+        visibility(page.shared && page.student_user_id !== null, audienceName(page, recipients) ?? 'the student');
+    const audienceKey = (page: LessonPageRow): string =>
+        page.shared && page.student_user_id !== null ? `shared:${page.student_user_id}` : 'private';
+
+    const renderPageRow = (book: PageBook) => {
+        const first = book.pages[0]!;
+        const title = first.title ?? (solo ? 'Practice page' : 'Lesson page');
+        const oneAudience = new Set(book.pages.map(audienceKey)).size === 1;
+        const badge = oneAudience ? pageBadge(first) : null;
+        return (
+            <li key={first.id}>
+                <button
+                    type="button"
+                    onClick={() => onOpenPage(first.id)}
+                    className="flex w-full items-center gap-3.5 rounded-[14px] border border-panel-line bg-white px-3 py-3 text-left transition-colors hover:border-button-line"
+                >
+                    <PageThumb staff={first.paper === 'staff'} />
+                    <span className="flex min-w-0 flex-1 flex-col gap-1">
+                        <span className="truncate text-[15px] font-semibold text-ink">
+                            {`${title} · ${plural(book.pages.length, 'page')}`}
+                        </span>
+                        <span className="text-[13px] text-ink-muted">{pageLine(book)}</span>
+                        {badge ? <span className="flex">{badge}</span> : null}
+                    </span>
+                </button>
+                {book.pages.length > 1 ? (
+                    <div className="mt-1.5 flex flex-col gap-1 pl-3">
+                        {book.pages.map((page, index) => (
+                            <button
+                                key={page.id}
+                                type="button"
+                                onClick={() => onOpenPage(page.id)}
+                                className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-ink hover:bg-ink/5"
+                            >
+                                <span className="flex-1">{`Page ${index + 1} of ${book.pages.length}`}</span>
+                                {oneAudience ? null : pageBadge(page)}
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
+            </li>
+        );
+    };
+
+    const renderNoteRow = (note: PracticeNoteRow) => {
+        const badge = visibility(note.shared, nameOf(note.student_user_id));
+        return (
+            <li key={note.id} className="rounded-[14px] border border-panel-line bg-white px-4 py-3.5">
+                <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                        {editingId === note.id ? (
+                            <>
+                                <label htmlFor={`practice-note-edit-${note.id}`} className="sr-only">
+                                    Edit note
+                                </label>
+                                <textarea
+                                    id={`practice-note-edit-${note.id}`}
+                                    rows={3}
+                                    value={editBody}
+                                    disabled={busy}
+                                    onChange={(event) => setEditBody(event.target.value)}
+                                    className={fieldClassName('sm', 'resize-y')}
+                                />
+                                <div className="mt-2 flex justify-end gap-2">
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={busy}
+                                        onClick={() => setEditingId(null)}
+                                    >
+                                        Cancel
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        disabled={busy || editBody.trim().length === 0}
+                                        onClick={() => void patchNote(note.id, { body: editBody.trim() })}
+                                    >
+                                        Save
+                                    </Button>
+                                </div>
+                            </>
+                        ) : (
+                            <p className="whitespace-pre-wrap text-[15px] leading-normal text-ink [overflow-wrap:anywhere]">
+                                {note.body}
+                            </p>
+                        )}
+                        {badge ? <div className="mt-2.5 flex items-center gap-1.5">{badge}</div> : null}
+                    </div>
+                    {isOwner ? (
+                        <button
+                            type="button"
+                            aria-label="Note actions"
+                            aria-expanded={menuFor === note.id}
+                            onClick={() => setMenuFor((current) => (current === note.id ? null : note.id))}
+                            className="-mt-1 -mr-1.5 rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-ink/5 pointer-coarse:-m-2 pointer-coarse:p-3.5"
+                        >
+                            <MoreVerticalIcon size={16} />
+                        </button>
+                    ) : null}
+                </div>
+
+                {/*
+              The actions open inline rather than as a floating menu: the panel
+              scrolls, and an absolutely-positioned popover would be clipped by
+              its own overflow container.
+            */}
+                {isOwner && menuFor === note.id ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-hairline pt-2">
+                        {note.student_user_id ? (
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void patchNote(note.id, { shared: !note.shared })}
+                            >
+                                {note.shared ? 'Hide from student' : 'Make visible to student'}
+                            </Button>
+                        ) : solo ? null : (
+                            // student_user_id is immutable by design, so a note written
+                            // with nobody named can never be shared with anyone.
+                            <span className="px-2.5 py-1 text-[13px] text-ink-muted">Not addressed to a student</span>
+                        )}
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                                setEditingId(note.id);
+                                setEditBody(note.body);
+                                setMenuFor(null);
+                            }}
+                        >
+                            Edit
+                        </Button>
+                        <Button
+                            variant="dangerGhost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteId(note.id)}
+                        >
+                            Delete
+                        </Button>
+                    </div>
+                ) : null}
+            </li>
+        );
+    };
+
+    const renderItems = (items: DayItem[]) => (
+        <ul className="flex flex-col gap-2.5">
+            {items.map((item) => (item.kind === 'note' ? renderNoteRow(item.note) : renderPageRow(item)))}
+        </ul>
+    );
 
     const soleRecipient = recipients.length === 1 ? recipients[0] : undefined;
 
-    return (
-        <Dialog label="Practice notes" onClose={onClose} sheet maxWidth={480}>
-            {isOwner ? (
-                <form
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        void save();
-                    }}
-                    className="mt-1 rounded-2xl border border-panel-line bg-transparent p-4"
-                >
-                    <label htmlFor="practice-note-body" className={fieldLabelClassName}>
-                        New note
+    const composer = (
+        <form
+            onSubmit={(event) => {
+                event.preventDefault();
+                void save();
+            }}
+            className="mt-3 rounded-xl border border-panel-line bg-transparent p-3.5"
+        >
+            <label htmlFor="practice-note-body" className={fieldLabelClassName}>
+                New note
+            </label>
+            <textarea
+                id="practice-note-body"
+                rows={3}
+                value={draft}
+                disabled={busy}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder="What to practise before the next lesson…"
+                className={fieldClassName('md', 'mt-2 resize-y leading-[1.45] pointer-fine:text-[15px]')}
+            />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="w-44">
+                    <label htmlFor="practice-note-date" className="sr-only">
+                        Lesson day
                     </label>
-                    <textarea
-                        id="practice-note-body"
-                        rows={3}
-                        value={draft}
+                    <input
+                        id="practice-note-date"
+                        type="date"
+                        value={notedOn}
                         disabled={busy}
-                        onChange={(event) => setDraft(event.target.value)}
-                        placeholder="What to practise before the next lesson…"
-                        className={fieldClassName('md', 'mt-2 resize-y leading-[1.45] pointer-fine:text-[15px]')}
+                        onChange={(event) => setNotedOn(event.target.value || todayIsoDate())}
+                        className={fieldClassName('sm', 'min-h-11 pointer-fine:text-[15px]')}
                     />
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5">
-                        <div className="w-44">
-                            <label htmlFor="practice-note-date" className="sr-only">
-                                Lesson day
-                            </label>
-                            <input
-                                id="practice-note-date"
-                                type="date"
-                                value={notedOn}
-                                disabled={busy}
-                                onChange={(event) => setNotedOn(event.target.value || todayIsoDate())}
-                                className={fieldClassName('sm', 'min-h-11 pointer-fine:text-[15px]')}
-                            />
-                        </div>
-                        <Button type="submit" disabled={busy || draft.trim().length === 0} className="ml-auto">
-                            {busy ? 'Saving…' : 'Save'}
-                        </Button>
-                    </div>
-                    {/*
-                      Asked whether or not the note is being shared: who a note is
-                      about is fixed at write time and can never be changed after,
-                      so guessing it silently would decide, unasked, who could one
-                      day read the note.
-                    */}
-                    {recipients.length > 1 ? (
-                        <div className="mt-3">
-                            <label htmlFor="practice-note-student" className={fieldLabelClassName}>
-                                About
-                            </label>
-                            <select
-                                id="practice-note-student"
-                                value={recipientId ?? ''}
-                                disabled={busy}
-                                onChange={(event) => setRecipientId(event.target.value || null)}
-                                className={fieldClassName('sm', 'mt-2 min-h-11')}
-                            >
-                                {recipients.map((person) => (
-                                    <option key={person.studentUserId} value={person.studentUserId}>
-                                        {person.displayName}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-                    ) : null}
-                    <CheckboxRow
-                        className={`mt-1.5 ${shareDraft ? 'bg-accent/7 font-semibold' : ''} ${
-                            busy || recipients.length === 0 ? 'text-ink-muted' : 'cursor-pointer text-ink'
-                        }`}
-                        checked={shareDraft}
-                        disabled={busy || recipients.length === 0}
-                        onChange={setShareDraft}
+                </div>
+                <Button type="submit" disabled={busy || draft.trim().length === 0} className="ml-auto">
+                    {busy ? 'Saving…' : 'Save'}
+                </Button>
+            </div>
+            {/*
+              Asked whether or not the note is being shared: who a note is
+              about is fixed at write time and can never be changed after,
+              so guessing it silently would decide, unasked, who could one
+              day read the note.
+            */}
+            {recipients.length > 1 ? (
+                <div className="mt-3">
+                    <label htmlFor="practice-note-student" className={fieldLabelClassName}>
+                        About
+                    </label>
+                    <select
+                        id="practice-note-student"
+                        value={recipientId ?? ''}
+                        disabled={busy}
+                        onChange={(event) => setRecipientId(event.target.value || null)}
+                        className={fieldClassName('sm', 'mt-2 min-h-11')}
                     >
-                        <span>{soleRecipient ? `Visible to ${soleRecipient.displayName}` : 'Visible to student'}</span>
-                    </CheckboxRow>
-                    {recipients.length === 0 ? (
-                        <p className="mt-1 px-2.5 text-[13px] text-ink-muted">
-                            Assign this score to a student to share notes with them.
+                        {recipients.map((person) => (
+                            <option key={person.studentUserId} value={person.studentUserId}>
+                                {person.displayName}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+            ) : null}
+            {solo ? null : (
+                <CheckboxRow
+                    className={`mt-1.5 ${shareDraft ? 'bg-accent/7 font-semibold' : ''} ${
+                        busy ? 'text-ink-muted' : 'cursor-pointer text-ink'
+                    }`}
+                    checked={shareDraft}
+                    disabled={busy}
+                    onChange={setShareDraft}
+                >
+                    <span>{soleRecipient ? `Visible to ${soleRecipient.displayName}` : 'Visible to student'}</span>
+                </CheckboxRow>
+            )}
+        </form>
+    );
+
+    const todayCard = (
+        <section aria-label="Today" className="rounded-[18px] border border-panel-line bg-white px-4 pt-3.5 pb-4">
+            <h3 className="text-[13px] font-semibold text-ink-muted">{`Today · ${weekdayMonthDay(today, today)}`}</h3>
+            <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <ChoiceCard
+                    title="Type a note"
+                    line={solo ? "A few lines about today's practice" : 'A few lines to practise before next time'}
+                    pressed={composing}
+                    onClick={() => setComposing((open) => !open)}
+                />
+                {readOnly ? null : (
+                    <ChoiceCard
+                        title="New page"
+                        line="Write or draw by hand, on blank or staff paper"
+                        accent
+                        onClick={() => {
+                            pageForm.reset();
+                            setNewPageOpen(true);
+                        }}
+                    />
+                )}
+            </div>
+            {composing ? composer : null}
+            {running ? (
+                <div className="mt-3.5 flex items-center gap-3 border-t border-hairline pt-3.5">
+                    <PageThumb staff={running.paper === 'staff'} small />
+                    <div className="min-w-0 flex-1">
+                        <p className="truncate text-[15px] font-semibold text-ink">
+                            {running.title ?? 'Practice page'}
                         </p>
-                    ) : null}
-                </form>
+                        <p className="text-[13px] text-ink-muted">
+                            {`Started ${monthDay(running.noted_on)}${
+                                running.last_written_at
+                                    ? ` · last written ${weekdayMonthDay(localIsoDate(running.last_written_at), today)}`
+                                    : ''
+                            }`}
+                        </p>
+                    </div>
+                    <Button variant="secondary" size="sm" onClick={() => onOpenPage(running.id)}>
+                        Keep writing
+                    </Button>
+                </div>
+            ) : null}
+            {todayItems.length > 0 ? (
+                <div className="mt-3.5 border-t border-hairline pt-3.5">{renderItems(todayItems)}</div>
+            ) : null}
+        </section>
+    );
+
+    const body = (
+        <>
+            {isOwner ? (
+                solo ? (
+                    <p className="-mt-0.5 mb-4 text-[15px] leading-normal text-ink-muted">{SOLO_LINE}</p>
+                ) : null
             ) : (
                 <p className="-mt-0.5 text-[15px] leading-normal text-pretty text-ink-muted">
                     Notes your teacher has shared with you.
                 </p>
             )}
 
-            {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
+            {error ? <ErrorText className="mb-3">{error}</ErrorText> : null}
 
-            <div className="mt-4">
-                {notes === null ? (
-                    <LoadingText className="text-sm">Loading…</LoadingText>
-                ) : visible.length === 0 ? (
-                    isOwner ? (
-                        <p className="text-[15px] leading-normal text-ink-muted">
-                            Nothing written down yet. The first note you save starts this score&apos;s journal.
-                        </p>
-                    ) : (
+            {notes === null ? (
+                <LoadingText className="text-sm">Loading…</LoadingText>
+            ) : (
+                <>
+                    {isOwner ? todayCard : null}
+                    {!isOwner && visible.length === 0 ? (
                         <EmptyState
                             title="No notes from your teacher yet."
                             body="Anything they write for you about this piece will show up here."
                             className="py-4"
                         />
-                    )
-                ) : (
-                    days.map((day) => (
-                        <section key={day.day} className="mt-4 first:mt-0">
-                            <h3 className={fieldLabelClassName}>{formatDay(day.day)}</h3>
-                            <ul className="mt-2 flex flex-col gap-2">
-                                {day.notes.map((note) => (
-                                    <li
-                                        key={note.id}
-                                        className="rounded-[14px] border border-panel-line bg-transparent px-4 py-3.5"
-                                    >
-                                        <div className="flex items-start gap-2">
-                                            <div className="min-w-0 flex-1">
-                                                {editingId === note.id ? (
-                                                    <>
-                                                        <label
-                                                            htmlFor={`practice-note-edit-${note.id}`}
-                                                            className="sr-only"
-                                                        >
-                                                            Edit note
-                                                        </label>
-                                                        <textarea
-                                                            id={`practice-note-edit-${note.id}`}
-                                                            rows={3}
-                                                            value={editBody}
-                                                            disabled={busy}
-                                                            onChange={(event) => setEditBody(event.target.value)}
-                                                            className={fieldClassName('sm', 'resize-y')}
-                                                        />
-                                                        <div className="mt-2 flex justify-end gap-2">
-                                                            <Button
-                                                                variant="ghost"
-                                                                size="sm"
-                                                                disabled={busy}
-                                                                onClick={() => setEditingId(null)}
-                                                            >
-                                                                Cancel
-                                                            </Button>
-                                                            <Button
-                                                                size="sm"
-                                                                disabled={busy || editBody.trim().length === 0}
-                                                                onClick={() =>
-                                                                    void patchNote(note.id, { body: editBody.trim() })
-                                                                }
-                                                            >
-                                                                Save
-                                                            </Button>
-                                                        </div>
-                                                    </>
-                                                ) : (
-                                                    <p className="whitespace-pre-wrap text-[15px] leading-normal text-ink [overflow-wrap:anywhere]">
-                                                        {note.body}
-                                                    </p>
-                                                )}
-                                                <div className="mt-2.5 flex items-center gap-1.5">
-                                                    {note.shared ? (
-                                                        <>
-                                                            <Badge tone="ok" className="shrink-0 whitespace-nowrap">
-                                                                Visible to student
-                                                            </Badge>
-                                                            {recipientLabel(note.student_user_id) ? (
-                                                                <span className="min-w-0 flex-1 text-[13px] text-ink-muted [overflow-wrap:anywhere]">
-                                                                    {recipientLabel(note.student_user_id)}
-                                                                </span>
-                                                            ) : null}
-                                                        </>
-                                                    ) : (
-                                                        <Badge className="shrink-0 whitespace-nowrap">Only you</Badge>
-                                                    )}
-                                                </div>
-                                            </div>
-                                            {isOwner ? (
-                                                <button
-                                                    type="button"
-                                                    aria-label="Note actions"
-                                                    aria-expanded={menuFor === note.id}
-                                                    onClick={() =>
-                                                        setMenuFor((current) => (current === note.id ? null : note.id))
-                                                    }
-                                                    className="-mt-1 -mr-1.5 rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-ink/5 pointer-coarse:-m-2 pointer-coarse:p-3.5"
-                                                >
-                                                    <MoreVerticalIcon size={16} />
-                                                </button>
-                                            ) : null}
-                                        </div>
-
-                                        {/*
-                                          The actions open inline rather than as a floating menu: this
-                                          dialog scrolls (sheet), and an absolutely-positioned popover
-                                          would be clipped by its own overflow container.
-                                        */}
-                                        {isOwner && menuFor === note.id ? (
-                                            <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-hairline pt-2">
-                                                {note.student_user_id ? (
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        disabled={busy}
-                                                        onClick={() =>
-                                                            void patchNote(note.id, { shared: !note.shared })
-                                                        }
-                                                    >
-                                                        {note.shared ? 'Hide from student' : 'Make visible to student'}
-                                                    </Button>
-                                                ) : (
-                                                    // student_user_id is immutable by design, so a note written
-                                                    // with nobody named can never be shared with anyone.
-                                                    <span className="px-2.5 py-1 text-[13px] text-ink-muted">
-                                                        Not addressed to a student
-                                                    </span>
-                                                )}
-                                                <Button
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    disabled={busy}
-                                                    onClick={() => {
-                                                        setEditingId(note.id);
-                                                        setEditBody(note.body);
-                                                        setMenuFor(null);
-                                                    }}
-                                                >
-                                                    Edit
-                                                </Button>
-                                                <Button
-                                                    variant="dangerGhost"
-                                                    size="sm"
-                                                    disabled={busy}
-                                                    onClick={() => setConfirmDeleteId(note.id)}
-                                                >
-                                                    Delete
-                                                </Button>
-                                            </div>
-                                        ) : null}
-                                    </li>
-                                ))}
-                            </ul>
+                    ) : null}
+                    {olderDays.map((day) => (
+                        <section key={day.day} className="mt-5">
+                            <h3 className="mb-2 text-[13px] font-semibold text-ink-muted">
+                                {day.day === today ? 'Today' : weekdayMonthDay(day.day, today)}
+                            </h3>
+                            {renderItems(day.items)}
                         </section>
-                    ))
-                )}
-            </div>
+                    ))}
+                </>
+            )}
+
+            {newPageOpen ? (
+                <NewLessonPageDialog
+                    scoreTitle={scoreTitle}
+                    recipients={recipients}
+                    form={pageForm}
+                    onClose={closeNewPage}
+                />
+            ) : null}
 
             {confirmDeleteId ? (
                 <ConfirmDialog
@@ -406,42 +602,129 @@ export const NotesPanel = ({ documentId, role, onClose }: NotesPanelProps) => {
                     onCancel={() => setConfirmDeleteId(null)}
                 />
             ) : null}
+        </>
+    );
+
+    if (docked) {
+        return (
+            <aside
+                aria-label="Practice notes"
+                className="flex min-h-0 max-w-[460px] flex-[1_1_400px] flex-col overflow-y-auto border-l border-panel-line bg-paper px-6 pt-5 pb-8"
+            >
+                <div className="mb-3 flex items-center gap-3">
+                    <h2 className="flex-1 font-display text-[26px] leading-tight text-ink">Practice notes</h2>
+                    <CloseButton onClick={onClose} />
+                </div>
+                {body}
+            </aside>
+        );
+    }
+
+    return (
+        <Dialog label="Practice notes" onClose={onClose} sheet maxWidth={480}>
+            {body}
         </Dialog>
     );
 };
 
-/** Newest lesson day first, newest note within the day first — the service's order. */
-const sortNotes = (notes: PracticeNoteRow[]): PracticeNoteRow[] =>
-    [...notes].sort((a, b) =>
-        a.noted_on === b.noted_on ? b.created_at.localeCompare(a.created_at) : b.noted_on.localeCompare(a.noted_on),
-    );
+interface ChoiceCardProps {
+    title: string;
+    line: string;
+    accent?: boolean;
+    pressed?: boolean;
+    onClick: () => void;
+}
 
-/** Runs of the same noted_on, in the order they arrive (so it inherits sortNotes' order). */
-const groupByDay = (notes: PracticeNoteRow[]): Array<{ day: string; notes: PracticeNoteRow[] }> => {
-    const days: Array<{ day: string; notes: PracticeNoteRow[] }> = [];
-    for (const note of notes) {
-        const current = days[days.length - 1];
-        if (current && current.day === note.noted_on) {
-            current.notes.push(note);
-        } else {
-            days.push({ day: note.noted_on, notes: [note] });
-        }
-    }
-    return days;
-};
+const ChoiceCard = ({ title, line, accent = false, pressed, onClick }: ChoiceCardProps) => (
+    <button
+        type="button"
+        aria-pressed={pressed}
+        onClick={onClick}
+        className={`flex flex-col gap-1 rounded-xl border px-3.5 py-3 text-left transition-colors ${
+            accent
+                ? 'border-accent bg-accent-tint/50 hover:bg-accent-tint'
+                : 'border-button-line bg-white hover:bg-ink/3 aria-pressed:border-ink'
+        }`}
+    >
+        <span className={`text-[15px] font-bold ${accent ? 'text-accent' : 'text-ink'}`}>{title}</span>
+        <span className="text-[13px] leading-snug text-ink-muted">{line}</span>
+    </button>
+);
 
-const formatDay = (isoDate: string): string => {
-    if (isoDate === todayIsoDate()) {
-        return 'Today';
+const PageThumb = ({ staff, small = false }: { staff: boolean; small?: boolean }) => (
+    <span
+        aria-hidden="true"
+        className={`flex shrink-0 flex-col justify-evenly rounded-sm bg-white px-1 ring-1 ring-field-line ${
+            small ? 'h-14 w-11' : 'h-20 w-16'
+        }`}
+    >
+        {staff
+            ? [0, 1, 2].map((staffIndex) => (
+                  <span key={staffIndex} className="flex flex-col gap-[2px]">
+                      {[0, 1, 2, 3, 4].map((line) => (
+                          <span key={line} className="h-px bg-stone-400" />
+                      ))}
+                  </span>
+              ))
+            : null}
+    </span>
+);
+
+const latest = (a: string | null, b: string | null): string | null => (a && b ? (a > b ? a : b) : (a ?? b));
+
+const groupPages = (pages: LessonPageRow[]): PageBook[] => {
+    const byDay = new Map<string, LessonPageRow[]>();
+    for (const page of pages) {
+        byDay.set(page.noted_on, [...(byDay.get(page.noted_on) ?? []), page]);
     }
-    const [year, month, day] = isoDate.split('-').map(Number);
-    if (!year || !month || !day) {
-        return isoDate;
-    }
-    return new Date(year, month - 1, day).toLocaleDateString(undefined, {
-        weekday: 'short',
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
+    return [...byDay.values()].map((dayPages) => {
+        const ordered = [...dayPages].sort((a, b) => a.position - b.position);
+        return {
+            pages: ordered,
+            createdAt: ordered[0]!.created_at,
+            lastWrittenAt: ordered.reduce<string | null>((last, page) => latest(last, page.last_written_at), null),
+        };
     });
 };
+
+const touchedAt = (page: LessonPageRow): number =>
+    Math.max(Date.parse(page.created_at), page.last_written_at ? Date.parse(page.last_written_at) : 0);
+
+/** The page written in or started most recently: what the Today card names and Keep writing reopens. */
+const runningPage = (pages: LessonPageRow[]): LessonPageRow | null =>
+    pages.reduce<LessonPageRow | null>(
+        (best, page) => (!best || touchedAt(page) > touchedAt(best) ? page : best),
+        null,
+    );
+
+const groupByDay = (notes: PracticeNoteRow[], books: PageBook[]): Day[] => {
+    const byDay = new Map<string, DayItem[]>();
+    const add = (day: string, item: DayItem) => byDay.set(day, [...(byDay.get(day) ?? []), item]);
+    for (const note of notes) {
+        add(note.noted_on, { kind: 'note', note, createdAt: note.created_at });
+    }
+    for (const book of books) {
+        add(book.pages[0]!.noted_on, { kind: 'pages', ...book });
+    }
+    return [...byDay.entries()]
+        .sort(([a], [b]) => b.localeCompare(a))
+        .map(([day, items]) => ({ day, items: items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) }));
+};
+
+const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+const localDate = (isoDate: string): Date => {
+    const [year, month, day] = isoDate.split('-').map(Number);
+    return new Date(year!, month! - 1, day);
+};
+
+const monthDay = (isoDate: string): string =>
+    localDate(isoDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+const weekdayMonthDay = (isoDate: string, today: string): string =>
+    localDate(isoDate).toLocaleDateString('en-US', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        ...(isoDate.slice(0, 4) === today.slice(0, 4) ? {} : { year: 'numeric' }),
+    });

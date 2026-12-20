@@ -102,3 +102,57 @@ export const deleteLessonPage = async (id: string): Promise<void> => {
         throw new Error(`Could not delete that page: ${error.message}`);
     }
 };
+
+export interface PageInk {
+    authors: Set<string>;
+    /** Local ISO dates a stroke landed on the page. */
+    days: Set<string>;
+}
+
+export const localIsoDate = (timestamp: string): string => {
+    const at = new Date(timestamp);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+};
+
+/** No column holds who drew on a page or on which days, so both come from its strokes. */
+export const listPageInk = async (documentId: string): Promise<Map<string, PageInk>> => {
+    const ink = new Map<string, PageInk>();
+    for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
+        const { data, error } = await getSupabase()
+            .from('annotations')
+            .select('lesson_page_id, created_by, created_at')
+            .eq('document_id', documentId)
+            .not('lesson_page_id', 'is', null)
+            .is('deleted_at', null)
+            .order('id')
+            .range(from, from + POSTGREST_MAX_ROWS - 1);
+        if (error) {
+            throw new Error(`Could not load page ink: ${error.message}`);
+        }
+        addInk(ink, data);
+        if (data.length < POSTGREST_MAX_ROWS) {
+            return ink;
+        }
+    }
+};
+
+/** supabase/config.toml max_rows: PostgREST answers with at most this many rows. */
+const POSTGREST_MAX_ROWS = 1000;
+
+const addInk = (
+    ink: Map<string, PageInk>,
+    data: { lesson_page_id: string | null; created_by: string | null; created_at: string }[],
+) => {
+    for (const stroke of data) {
+        if (!stroke.lesson_page_id) {
+            continue;
+        }
+        const page = ink.get(stroke.lesson_page_id) ?? { authors: new Set<string>(), days: new Set<string>() };
+        if (stroke.created_by) {
+            page.authors.add(stroke.created_by);
+        }
+        page.days.add(localIsoDate(stroke.created_at));
+        ink.set(stroke.lesson_page_id, page);
+    }
+};

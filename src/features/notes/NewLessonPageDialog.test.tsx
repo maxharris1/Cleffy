@@ -1,12 +1,12 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createLessonPage } from '@/features/notes/lessonPagesService';
 import { NewLessonPageDialog } from '@/features/notes/NewLessonPageDialog';
 import type { NoteRecipient } from '@/features/notes/notesService';
+import { useNewLessonPage } from '@/features/notes/useNewLessonPage';
 import type { LessonPageRow } from '@/types/database';
 
 vi.mock('@/features/notes/lessonPagesService', () => ({ createLessonPage: vi.fn() }));
@@ -30,34 +30,35 @@ const savedPage = (fields: Partial<LessonPageRow> = {}): LessonPageRow => ({
     ...fields,
 });
 
-const Location = () => {
-    const location = useLocation();
-    return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
-};
+interface HostProps {
+    recipients: NoteRecipient[];
+    onClose: () => void;
+    onCreated: (page: LessonPageRow) => void;
+}
 
-const Host = ({ recipients, onClose }: { recipients: NoteRecipient[]; onClose: () => void }) => {
+const Host = ({ recipients, onClose, onCreated }: HostProps) => {
     const [open, setOpen] = useState(true);
+    const close = () => {
+        onClose();
+        setOpen(false);
+    };
+    const form = useNewLessonPage({
+        documentId: 'doc-1',
+        recipients,
+        onCreated: (page) => {
+            close();
+            onCreated(page);
+        },
+    });
     return open ? (
-        <NewLessonPageDialog
-            documentId="doc-1"
-            scoreTitle="Minuet in G"
-            recipients={recipients}
-            onClose={() => {
-                onClose();
-                setOpen(false);
-            }}
-        />
+        <NewLessonPageDialog scoreTitle="Minuet in G" recipients={recipients} form={form} onClose={close} />
     ) : null;
 };
 
 const renderDialog = (recipients: NoteRecipient[], onClose = vi.fn()) => {
-    render(
-        <MemoryRouter initialEntries={['/doc/doc-1']}>
-            <Host recipients={recipients} onClose={onClose} />
-            <Location />
-        </MemoryRouter>,
-    );
-    return { onClose };
+    const onCreated = vi.fn();
+    render(<Host recipients={recipients} onClose={onClose} onCreated={onCreated} />);
+    return { onClose, onCreated };
 };
 
 beforeEach(() => {
@@ -73,8 +74,9 @@ afterEach(() => {
 
 describe('NewLessonPageDialog, solo copy', () => {
     it('asks only for paper and an optional name, then opens the new page in the viewer', async () => {
-        vi.mocked(createLessonPage).mockResolvedValue(savedPage({ id: 'page-9', paper: 'staff', title: 'Scales' }));
-        renderDialog([]);
+        const created = savedPage({ id: 'page-9', paper: 'staff', title: 'Scales' });
+        vi.mocked(createLessonPage).mockResolvedValue(created);
+        const { onCreated } = renderDialog([]);
 
         const dialog = await screen.findByRole('dialog', { name: 'New page' });
         expect(dialog).toHaveTextContent('Saved with your copy of Minuet in G');
@@ -98,7 +100,7 @@ describe('NewLessonPageDialog, solo copy', () => {
             title: 'Scales',
             notedOn: '2026-12-15',
         });
-        await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/doc/doc-1?lessonPage=page-9'));
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
         expect(screen.queryByRole('dialog')).toBeNull();
     });
 
@@ -138,8 +140,9 @@ describe('NewLessonPageDialog, copy with a student', () => {
     });
 
     it('Create page saves the chosen settings for the student and opens the page', async () => {
-        vi.mocked(createLessonPage).mockResolvedValue(savedPage({ id: 'page-2', student_user_id: 'ana-user' }));
-        renderDialog([ANA]);
+        const created = savedPage({ id: 'page-2', student_user_id: 'ana-user' });
+        vi.mocked(createLessonPage).mockResolvedValue(created);
+        const { onCreated } = renderDialog([ANA]);
         const user = userEvent.setup();
 
         await user.click(await screen.findByRole('radio', { name: 'Staff paper' }));
@@ -156,7 +159,7 @@ describe('NewLessonPageDialog, copy with a student', () => {
             title: null,
             notedOn: '2026-12-15',
         });
-        await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/doc/doc-1?lessonPage=page-2'));
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
         expect(screen.queryByRole('dialog')).toBeNull();
     });
 
@@ -185,7 +188,7 @@ describe('NewLessonPageDialog, copy with a student', () => {
                 fail = reject;
             }),
         );
-        const { onClose } = renderDialog([ANA]);
+        const { onClose, onCreated } = renderDialog([ANA]);
         const create = await screen.findByRole('button', { name: 'Create page' });
 
         await userEvent.setup().click(create);
@@ -195,7 +198,6 @@ describe('NewLessonPageDialog, copy with a student', () => {
         expect(await screen.findByText('Could not add that page: offline')).toBeInTheDocument();
         expect(create).toBeEnabled();
         expect(onClose).not.toHaveBeenCalled();
-        expect(screen.getByTestId('location')).toHaveTextContent('/doc/doc-1');
-        expect(screen.getByTestId('location')).not.toHaveTextContent('lessonPage');
+        expect(onCreated).not.toHaveBeenCalled();
     });
 });
