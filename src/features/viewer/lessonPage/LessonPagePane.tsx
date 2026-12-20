@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { canDrawOnPage } from '@/features/notes/lessonAccess';
 import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
 import { InkSaveFailedNotice } from '@/features/viewer/InkSaveFailedNotice';
 import {
@@ -35,6 +36,9 @@ export interface LessonPagePaneProps {
     role?: MemberRole | null;
     /** Score-level write lock (archived score, read-only Academy seat, or provisional open). */
     readOnly?: boolean;
+    refreshKey?: number;
+    onUnavailable?: () => void;
+    onPageLoaded?: (page: LessonPageRow | null) => void;
 }
 
 const PAGE_BOX = 'relative aspect-[8.5/11] w-full max-w-[min(520px,calc((100dvh-17rem)*8.5/11))]';
@@ -63,10 +67,7 @@ const OpenPage = ({
     const [adding, setAdding] = useState(false);
     const owner = role === 'owner';
     const watching = owner ? watchingLine(recipients, peers) : null;
-    const canDraw =
-        !readOnly &&
-        Boolean(authorId) &&
-        (owner || (role !== null && page.shared && page.student_can_draw && page.student_user_id === authorId));
+    const canDraw = canDrawOnPage(page, role, authorId, readOnly);
     const canAddPage = owner && canDraw;
     // The page still open here, or null once closed: a create that finishes later must not navigate.
     const openPageId = useRef<string | null>(page.id);
@@ -120,7 +121,7 @@ const OpenPage = ({
             )}
             <InkSaveFailedNotice store={store} />
             <div
-                className={`${PAGE_BOX} bg-white ${
+                className={`${PAGE_BOX} bg-white ${!owner && !canDraw ? 'max-sm:grow' : ''} ${
                     canDraw
                         ? 'shadow-[0_0_0_2px_var(--color-accent),0_20px_40px_-24px_rgba(28,25,23,0.5)]'
                         : 'shadow-[0_0_0_1px_rgba(28,25,23,0.12),0_20px_40px_-24px_rgba(28,25,23,0.5)]'
@@ -164,8 +165,30 @@ const OpenPage = ({
     );
 };
 
-export const LessonPagePane = ({ documentId, lessonPageId, ...rest }: LessonPagePaneProps) => {
-    const state = useLessonPage(documentId, lessonPageId, rest.role);
+export const LessonPagePane = ({
+    documentId,
+    lessonPageId,
+    refreshKey,
+    onUnavailable,
+    onPageLoaded,
+    ...rest
+}: LessonPagePaneProps) => {
+    const state = useLessonPage(documentId, lessonPageId, rest.role, { authorId: rest.authorId, refreshKey });
+    const page = state.status === 'ready' ? state.page : null;
+    useLayoutEffect(() => {
+        if (page) {
+            onPageLoaded?.(page);
+            return () => onPageLoaded?.(null);
+        }
+    }, [onPageLoaded, page]);
+    useEffect(() => {
+        if (state.status === 'unavailable') {
+            onUnavailable?.();
+        }
+    }, [onUnavailable, state.status]);
+    if (state.status === 'unavailable') {
+        return null;
+    }
     return (
         <section aria-label="Lesson page" className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-2.5">
             {state.status === 'loading' ? (

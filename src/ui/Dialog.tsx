@@ -14,7 +14,7 @@ export interface DialogProps {
     /** Renders a title row with a close button. */
     withHeader?: boolean;
     /** Bottom sheet on phones, centered on sm+. */
-    sheet?: boolean;
+    sheet?: boolean | 'flush';
     /**
      * An alertdialog: a decision the user has to make (ConfirmDialog). A press
      * on the scrim does not dismiss it; Escape and Cancel do.

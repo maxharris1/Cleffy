@@ -146,7 +146,7 @@ const Sheet = ({ store, handle, readOnly = false, remoteCursorLabel }: Omit<Less
         <div ref={containerRef} data-lesson-page-surface="" className="relative h-full touch-none overflow-clip">
             {doc && view && pageLayout ? (
                 <div
-                    className="absolute left-0 top-0"
+                    className="absolute left-0 top-0 [&>div]:shadow-none"
                     style={{ transform: `translate(${-view.scrollX}px, ${-view.scrollY}px)` }}
                 >
                     <PageView
