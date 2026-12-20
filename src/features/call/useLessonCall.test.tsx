@@ -69,7 +69,24 @@ const IDLE = {
     teacherInCall: false,
     start: expect.any(Function),
     join: expect.any(Function),
+    leave: expect.any(Function),
+    end: expect.any(Function),
+    setLocalStream: expect.any(Function),
 } as const;
+
+const localStream = () => {
+    const audio = { kind: 'audio', stop: vi.fn() };
+    const video = { kind: 'video', stop: vi.fn() };
+    return {
+        getTracks: () => [audio, video],
+        getAudioTracks: () => [audio],
+        getVideoTracks: () => [video],
+    } as unknown as MediaStream;
+};
+
+const expectStopped = (stream: MediaStream) => {
+    for (const track of stream.getTracks()) expect(track.stop).toHaveBeenCalledTimes(1);
+};
 
 const teacherPresence = { userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false };
 const openEpoch = (epoch: number) => ({ data: { status: 'open', epoch }, error: null });
@@ -173,13 +190,68 @@ it('tracks the auth session and tears the call down on sign-out', async () => {
     first.publishPresence({ owner: [teacherPresence] });
     expect(result.current.teacherInCall).toBe(true);
 
+    const stream = localStream();
+    await result.current.setLocalStream(stream);
     await identify(null);
+    expectStopped(stream);
     expect(engineSpyState.instances[0]!.leave).toHaveBeenCalledTimes(1);
     expect(removeChannel).toHaveBeenCalledWith(first);
     expect(result.current).toEqual(IDLE);
 
     unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+it('leave() and unmount release tracks even before an engine exists', async () => {
+    const { result, unmount } = setup();
+    const first = localStream();
+    await result.current.setLocalStream(first);
+    result.current.leave();
+    expectStopped(first);
+
+    const second = localStream();
+    await result.current.setLocalStream(second);
+    unmount();
+    expectStopped(first);
+    expectStopped(second);
+});
+
+it('hands an early stream to the engine when the session becomes available', async () => {
+    const { result, identify, unmount } = setup();
+    const stream = localStream();
+    await result.current.setLocalStream(stream);
+    await identify('owner');
+    for (const track of stream.getTracks()) expect(track.stop).not.toHaveBeenCalled();
+    engineSpyState.instances[0]!.engine.leave();
+    expectStopped(stream);
+    unmount();
+    expectStopped(stream);
+});
+
+it('releases replaced and cleared streams before connection', async () => {
+    const { result } = setup();
+    const first = localStream();
+    const second = localStream();
+    await result.current.setLocalStream(first);
+    await result.current.setLocalStream(second);
+    expectStopped(first);
+    await result.current.setLocalStream(null);
+    expectStopped(second);
+});
+
+it('teacher end() releases buffered tracks while student end() keeps them', async () => {
+    const teacher = setup();
+    const student = setup({ scoreId: 'score', studentId: 'student', role: 'student' });
+    const teacherStream = localStream();
+    const studentStream = localStream();
+    await teacher.result.current.setLocalStream(teacherStream);
+    await student.result.current.setLocalStream(studentStream);
+    teacher.result.current.end();
+    student.result.current.end();
+    expectStopped(teacherStream);
+    for (const track of studentStream.getTracks()) expect(track.stop).not.toHaveBeenCalled();
+    student.unmount();
+    expectStopped(studentStream);
 });
 
 it('retries the owner lookup after a transient error', async () => {
@@ -355,6 +427,8 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     const firstChannel = channels[0]!;
     firstChannel.status?.('SUBSCRIBED');
     firstChannel.publishPresence({ owner: [teacherPresence] });
+    const firstStream = localStream();
+    await result.current.setLocalStream(firstStream);
     act(() => {
         void engineSpyState.instances[0]!.engine.start();
     });
@@ -366,6 +440,7 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     });
     expect(events).toEqual(['leave', 'removeChannel']);
     expect(removeChannel).toHaveBeenCalledWith(firstChannel);
+    expectStopped(firstStream);
     expect(result.current).toEqual(IDLE);
     expect(channels).toHaveLength(2);
     expect(engineSpyState.instances).toHaveLength(2);
@@ -380,6 +455,8 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     const thirdChannel = channels[2]!;
     thirdChannel.status?.('SUBSCRIBED');
     thirdChannel.publishPresence({ owner: [teacherPresence] });
+    const thirdStream = localStream();
+    await result.current.setLocalStream(thirdStream);
     act(() => {
         void engineSpyState.instances[2]!.engine.start();
     });
@@ -389,6 +466,8 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     unmount();
     expect(events).toEqual(['leave', 'removeChannel']);
     expect(removeChannel).toHaveBeenLastCalledWith(thirdChannel);
+    expectStopped(firstStream);
+    expectStopped(thirdStream);
 
     await act(async () => {
         firstIce.resolve({ ok: false, reason: 'plan' });
@@ -707,6 +786,82 @@ async function setupLinkedCall() {
 }
 
 const CONNECTED = { status: 'connected' };
+
+async function connectedCall() {
+    const call = await setupLinkedCall();
+    await call.run(() => call.teacher.result.current.start());
+    await call.run(() => call.student.result.current.join());
+    expect(call.teacher.result.current.state).toEqual(CONNECTED);
+    expect(call.student.result.current.state).toEqual(CONNECTED);
+    return call;
+}
+
+it('teacher end() moves both sides to ended and clears teacher presence', async () => {
+    const { bus, teacher, student, settle, teardown } = await connectedCall();
+    const teacherStream = localStream();
+    const studentStream = localStream();
+    await teacher.result.current.setLocalStream(teacherStream);
+    await student.result.current.setLocalStream(studentStream);
+    expect(student.result.current.teacherInCall).toBe(true);
+    act(() => teacher.result.current.end());
+    await settle();
+
+    expect(teacher.result.current.state).toEqual({ status: 'ended' });
+    expect(student.result.current.state).toEqual({ status: 'ended' });
+    expect(student.result.current.teacherInCall).toBe(false);
+    expect(bus.sent.filter(({ event }) => event === 'call:hangup')).toMatchObject([
+        { payload: { from: 'owner', reason: 'ended' } },
+    ]);
+    expectStopped(teacherStream);
+    expectStopped(studentStream);
+    await teardown();
+});
+
+it('student end() leaves both sides connected without sending a hangup', async () => {
+    const { bus, teacher, student, settle, teardown } = await connectedCall();
+    act(() => student.result.current.end());
+    await settle();
+
+    expect(teacher.result.current.state).toEqual(CONNECTED);
+    expect(student.result.current.state).toEqual(CONNECTED);
+    expect(bus.sent.map(({ event }) => event)).not.toContain('call:hangup');
+    await teardown();
+});
+
+it('student leave() stops every local track and returns the teacher to ringing', async () => {
+    const { teacher, student, run, settle, teardown } = await setupLinkedCall();
+    const stream = localStream();
+    await student.result.current.setLocalStream(stream);
+    await run(() => teacher.result.current.start());
+    await run(() => student.result.current.join());
+    expect(student.result.current.state).toEqual(CONNECTED);
+    for (const track of stream.getTracks()) expect(track.stop).not.toHaveBeenCalled();
+    act(() => student.result.current.leave());
+    await settle();
+
+    expectStopped(stream);
+    expect(student.result.current.state).toEqual({ status: 'ended' });
+    expect(teacher.result.current.state).toEqual({ status: 'ringing' });
+    await teardown();
+    expectStopped(stream);
+});
+
+it('pagehide leaves the call and stops tracks, and unmount detaches the listener', async () => {
+    const { teacher, teardown } = await connectedCall();
+    const stream = localStream();
+    await teacher.result.current.setLocalStream(stream);
+    const { leave } = engineSpyState.instances[0]!;
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(teacher.result.current.state).toEqual({ status: 'ended' });
+    expectStopped(stream);
+
+    await teardown();
+    leave.mockClear();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(leave).not.toHaveBeenCalled();
+    expectStopped(stream);
+});
 
 it('student join() is a no-op until the teacher is in the call', async () => {
     const { student, run, teardown } = await setupLinkedCall();

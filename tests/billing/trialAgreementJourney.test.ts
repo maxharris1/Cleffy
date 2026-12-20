@@ -39,6 +39,7 @@ import {
     holdsRunningSubscription,
     type PurchaseNotice,
     type StripeEventLike,
+    type StripePriceLike,
     type StripeSubscriptionLike,
     type SubscriptionUpsert,
     type WebhookStore,
@@ -50,7 +51,14 @@ import { FakeResend } from './fakeResend';
 export type BoundaryKind = 'real_local' | 'simulated_boundary' | 'unproven';
 
 export type JourneyStage =
-    'review' | 'checkout' | 'webhook' | 'account' | 'banner' | 'trial_started_mail' | 'trial_reminder_mail';
+    | 'review'
+    | 'checkout'
+    | 'webhook'
+    | 'plan_change'
+    | 'account'
+    | 'banner'
+    | 'trial_started_mail'
+    | 'trial_reminder_mail';
 
 export interface ObservedEntitlements {
     tier: Entitlements['tier'];
@@ -105,6 +113,7 @@ export const BASELINE_STAGES: readonly JourneyStage[] = [
 
 const POST_CHECKOUT_STAGES: ReadonlySet<JourneyStage> = new Set([
     'webhook',
+    'plan_change',
     'account',
     'banner',
     'trial_started_mail',
@@ -341,6 +350,8 @@ export class TrialAgreementHarness {
     bannerHtml = '';
 
     private webhookRan = false;
+    private remoteSub: StripeSubscriptionLike | null = null;
+    private planChangeSeq = 0;
     private claimSeq = 0;
     private consentSeq = 0;
     private outboxSeq = 0;
@@ -418,6 +429,50 @@ export class TrialAgreementHarness {
         });
 
         return { trialEndsOn, consentText, html };
+    }
+
+    browseRegion(country: string): { html: string } {
+        const { accountId, accountLabel, slot, timeZone } = this.config;
+        const html = withTimeZone(timeZone, () => {
+            const endsOn = this.trialEndsOn ?? billingTerms.trialEndsOnFor(new Date(this.billing.now.getTime()));
+            return renderToStaticMarkup(
+                createElement(CheckoutReview, {
+                    slot,
+                    country,
+                    onCountryChange: () => {},
+                    trialEndsOn: endsOn,
+                    onConfirm: () => {},
+                    onBack: () => {},
+                    busy: false,
+                    error: null,
+                }),
+            );
+        });
+
+        this.recordReceipt({
+            stage: 'review',
+            accountId,
+            subscriptionId: null,
+            summary: `${accountLabel} browsed ${slot} ${country} review without changing agreement`,
+        });
+        this.recordBoundary({
+            stage: 'review',
+            assertion: 'CheckoutReview renders browsed region pricing without mutating the active agreement',
+            boundary: 'real_local',
+            component: 'CheckoutReview',
+            required: true,
+            summary: `${accountLabel} rendered browsed region review for ${country}`,
+        });
+        this.recordBoundary({
+            stage: 'review',
+            assertion: 'Browsed country prop stands in for persisted cleffy.billingCountry selection (#1155)',
+            boundary: 'simulated_boundary',
+            component: 'useBillingCountry / localStorage',
+            required: true,
+            summary: `${accountLabel} supplied browsed country prop without browser storage`,
+        });
+
+        return { html };
     }
 
     async attemptCheckout(): Promise<{
@@ -587,7 +642,7 @@ export class TrialAgreementHarness {
         const interval = billingTerms.PLAN_INTERVALS[slot];
         const taxBehavior = billingTerms.TAX_INCLUSIVE[currency] ? 'inclusive' : 'exclusive';
 
-        const remoteSub: StripeSubscriptionLike = {
+        this.remoteSub = {
             id: subscriptionId,
             customer: customerId,
             status: 'trialing',
@@ -613,7 +668,6 @@ export class TrialAgreementHarness {
                 ],
             },
         };
-        let upsertedRow: SubscriptionUpsert | null = null;
 
         const event: StripeEventLike = {
             id: 'evt_checkout_1',
@@ -635,7 +689,41 @@ export class TrialAgreementHarness {
             },
         };
 
-        const store: WebhookStore = {
+        const result = await handleStripeEvent(event, this.webhookStore(), PRICE_TIERS);
+        const mirrored = this.subscriptions.get(subscriptionId);
+        if (result.status !== 200 || !mirrored) {
+            throw new Error(`handleStripeEvent failed with status ${result.status}`);
+        }
+        this.webhookRan = true;
+
+        this.recordReceipt({
+            stage: 'webhook',
+            accountId: mirrored.user_id,
+            subscriptionId: mirrored.stripe_subscription_id,
+            summary: `${accountLabel} mirrored ${subscriptionLabel} trial and queued mail`,
+        });
+        this.recordBoundary({
+            stage: 'webhook',
+            assertion: 'handleStripeEvent mirrors subscription terms and queues outbox mail',
+            boundary: 'real_local',
+            component: 'handleStripeEvent',
+            required: true,
+            summary: `${accountLabel} processed webhook into mirror and outbox`,
+        });
+        this.recordBoundary({
+            stage: 'webhook',
+            assertion: 'WebhookStore and FakeBilling stand in for Postgres and Stripe fetch',
+            boundary: 'simulated_boundary',
+            component: 'WebhookStore / FakeBilling',
+            required: true,
+            summary: `${accountLabel} stored mirrored row in FakeBilling`,
+        });
+
+        return { status: result.status, row: mirrored };
+    }
+
+    private webhookStore(): WebhookStore {
+        return {
             claimEvent: async (id) => {
                 if (this.claimedEvents.has(id)) {
                     return 'done';
@@ -655,7 +743,6 @@ export class TrialAgreementHarness {
                 this.trials.push({ userId, subscriptionId: subId, trialStartIso, trialEndIso });
             },
             upsertSubscription: async (row) => {
-                upsertedRow = row;
                 this.subscriptions.set(row.stripe_subscription_id, row);
                 this.billing.subscriptions = [...this.subscriptions.values()].map((entry) => ({
                     user_id: entry.user_id,
@@ -666,7 +753,7 @@ export class TrialAgreementHarness {
                 }));
                 return { outcome: 'written' };
             },
-            fetchSubscription: async (id) => (id === remoteSub.id ? remoteSub : null),
+            fetchSubscription: async (id) => (this.remoteSub && id === this.remoteSub.id ? this.remoteSub : null),
             userIdForSubscription: async (id) => this.subscriptions.get(id)?.user_id ?? null,
             storedStatusOf: async (id) => this.subscriptions.get(id)?.status ?? null,
             applyFreeTierArchival: async (uid) => {
@@ -708,35 +795,79 @@ export class TrialAgreementHarness {
             cancelSubscriptionNow: async () => 'failed',
             log: () => undefined,
         };
+    }
 
-        const result = await handleStripeEvent(event, store, PRICE_TIERS);
-        const mirrored = upsertedRow as SubscriptionUpsert | null;
-        if (result.status !== 200 || !mirrored) {
-            throw new Error(`handleStripeEvent failed with status ${result.status}`);
+    async runPlanChange(
+        nextSlot: TeacherTrialSlot,
+        options: { atMs?: number; currencyOverride?: billingTerms.Currency } = {},
+    ): Promise<{ status: number; row: SubscriptionUpsert }> {
+        if (!this.webhookRan || !this.remoteSub) {
+            throw new Error('runWebhook() must run before runPlanChange()');
         }
-        this.webhookRan = true;
+        const { accountLabel, subscriptionId, subscriptionLabel } = this.config;
+        if (options.atMs !== undefined) {
+            this.setClock(options.atMs);
+        }
+        const currency = options.currencyOverride ?? (this.remoteSub.currency as billingTerms.Currency | null);
+        if (!currency) {
+            throw new Error('remote subscription has no currency');
+        }
+        const previousItems = this.remoteSub.items;
+        const nextPrice: StripePriceLike = {
+            id: SLOT_PRICES[nextSlot].live,
+            currency,
+            unit_amount: billingTerms.PLAN_PRICES[nextSlot][currency],
+            billing_scheme: 'per_unit',
+            tax_behavior: billingTerms.TAX_INCLUSIVE[currency] ? 'inclusive' : 'exclusive',
+            recurring: {
+                interval: billingTerms.PLAN_INTERVALS[nextSlot],
+                interval_count: 1,
+                usage_type: 'licensed',
+            },
+        };
+        this.remoteSub = {
+            ...this.remoteSub,
+            currency,
+            items: { data: [{ quantity: 1, price: nextPrice }] },
+        };
+
+        const event: StripeEventLike = {
+            id: `evt_plan_change_${++this.planChangeSeq}`,
+            type: 'customer.subscription.updated',
+            created: Math.floor(this.billing.now.getTime() / 1000),
+            data: {
+                object: this.remoteSub,
+                previous_attributes: { items: previousItems },
+            },
+        };
+
+        const result = await handleStripeEvent(event, this.webhookStore(), PRICE_TIERS);
+        const mirrored = this.subscriptions.get(subscriptionId);
+        if (result.status !== 200 || !mirrored || result.body.applied !== 'subscription_upserted') {
+            throw new Error(`handleStripeEvent(plan_change) failed with status ${result.status}`);
+        }
 
         this.recordReceipt({
-            stage: 'webhook',
+            stage: 'plan_change',
             accountId: mirrored.user_id,
             subscriptionId: mirrored.stripe_subscription_id,
-            summary: `${accountLabel} mirrored ${subscriptionLabel} trial and queued mail`,
+            summary: `${accountLabel} updated ${subscriptionLabel} to ${nextSlot} ${currency}`,
         });
         this.recordBoundary({
-            stage: 'webhook',
-            assertion: 'handleStripeEvent mirrors subscription terms and queues outbox mail',
+            stage: 'plan_change',
+            assertion: 'handleStripeEvent mirrors updated subscription terms on customer.subscription.updated',
             boundary: 'real_local',
             component: 'handleStripeEvent',
             required: true,
-            summary: `${accountLabel} processed webhook into mirror and outbox`,
+            summary: `${accountLabel} processed subscription.updated into mirror`,
         });
         this.recordBoundary({
-            stage: 'webhook',
-            assertion: 'WebhookStore and FakeBilling stand in for Postgres and Stripe fetch',
+            stage: 'plan_change',
+            assertion: 'WebhookStore and mutated remote subscription stand in for Stripe update fetch',
             boundary: 'simulated_boundary',
-            component: 'WebhookStore / FakeBilling',
+            component: 'WebhookStore / remoteSub',
             required: true,
-            summary: `${accountLabel} stored mirrored row in FakeBilling`,
+            summary: `${accountLabel} simulated remote subscription update`,
         });
 
         return { status: result.status, row: mirrored };
@@ -976,7 +1107,7 @@ export class TrialAgreementHarness {
 
     async runTrialReminderMail(options?: {
         allowReschedule?: boolean;
-    }): Promise<{ subject: string; text: string; html: string; sendAt: string }> {
+    }): Promise<{ subject: string; text: string; html: string; sendAt: string; trialEnd: string | null }> {
         const { accountLabel, subscriptionLabel } = this.config;
         let reminderRow = this.outbox.find((row) => row.kind === 'trial_ending_reminder' && row.status === 'pending');
         if (!reminderRow) {
@@ -999,6 +1130,7 @@ export class TrialAgreementHarness {
                 this.setClock(reminderRow.dueAt);
             }
         }
+        const trialEnd = typeof reminderRow.payload.trialEnd === 'string' ? reminderRow.payload.trialEnd : null;
         const sent = await this.drainOneEmail('trial_ending_reminder');
 
         this.recordReceipt({
@@ -1030,6 +1162,7 @@ export class TrialAgreementHarness {
             text: sent.text,
             html: sent.html,
             sendAt: new Date(reminderRow.dueAt).toISOString(),
+            trialEnd,
         };
     }
 
@@ -1572,7 +1705,7 @@ interface AgreementOracle {
     reminderAtIso: string;
 }
 
-interface ObservedAgreement {
+interface ObservedDeadlineAgreement {
     zone: string;
     reviewChargeUntil: string | null;
     reviewChargedOn: string | null;
@@ -1795,7 +1928,7 @@ const observeAgreement = (input: {
     banner: { html: string };
     startedMail: { subject: string; text: string; html: string };
     reminderMail: { subject: string; text: string; html: string; sendAt: string };
-}): ObservedAgreement => {
+}): ObservedDeadlineAgreement => {
     const { harness, review, checkout, account, banner, startedMail, reminderMail } = input;
     const subRow = harness.subscriptions.get(harness.config.subscriptionId);
     const trialRow = harness.trials.find((row) => row.subscriptionId === harness.config.subscriptionId);
@@ -1871,7 +2004,7 @@ const observeAgreement = (input: {
     };
 };
 
-const compareAgreement = (observed: ObservedAgreement, oracle: AgreementOracle): string[] => {
+const compareAgreement = (observed: ObservedDeadlineAgreement, oracle: AgreementOracle): string[] => {
     const mismatches: string[] = [];
     const expectedShortCharge = formatOracleShortDate(oracle.chargeOn);
     const expectedFullCharge = formatOracleFullDate(oracle.chargeOn);
@@ -2429,5 +2562,409 @@ describe('ac-1: agreed trial deadline and reminder consistency across zones, DST
         for (const pattern of expectedPatterns) {
             expect(mismatches.some((entry) => pattern.test(entry))).toBe(true);
         }
+    });
+});
+
+const ALL_CURRENCY_SYMBOLS: readonly ('$' | '£' | '€')[] = ['$', '£', '€'];
+
+interface AgreementSpec {
+    readonly currency: 'usd' | 'gbp' | 'eur';
+    readonly symbol: '$' | '£' | '€';
+    readonly amountMinor: number;
+    readonly interval: 'month' | 'year';
+    readonly taxInclusive: boolean;
+    readonly trialEndIso: string;
+}
+
+interface ObservedAgreement {
+    reviewConsent?: string;
+    checkoutCurrency?: string;
+    mirror?: Pick<
+        SubscriptionUpsert,
+        'amount_minor' | 'currency' | 'renewal_interval' | 'tax_inclusive' | 'current_period_end'
+    >;
+    accountHtml?: string;
+    bannerHtml?: string;
+    reminder?: { text: string; trialEnd: string | null };
+}
+
+const agreementMismatches = (spec: AgreementSpec, observed: ObservedAgreement): string[] => {
+    const whole = spec.amountMinor % 100 === 0 ? String(spec.amountMinor / 100) : (spec.amountMinor / 100).toFixed(2);
+    const price = `${spec.symbol}${whole}`;
+    const tax = spec.taxInclusive ? '(VAT included)' : '+ tax';
+    const chargePhrase = `${price} a ${spec.interval} ${tax}`;
+    const foreignSymbols = ALL_CURRENCY_SYMBOLS.filter((sym) => sym !== spec.symbol);
+    const mismatches: string[] = [];
+
+    const checkForeignSymbols = (surface: string, text: string) => {
+        for (const sym of foreignSymbols) {
+            if (text.includes(sym)) {
+                mismatches.push(`${surface}: unexpected currency symbol ${sym}`);
+            }
+        }
+    };
+
+    if (observed.reviewConsent !== undefined) {
+        const expectedReview = `renews at ${chargePhrase}`;
+        if (!observed.reviewConsent.includes(expectedReview)) {
+            mismatches.push(`review: expected "${expectedReview}"`);
+        }
+        checkForeignSymbols('review', observed.reviewConsent);
+    }
+
+    if (observed.checkoutCurrency !== undefined && observed.checkoutCurrency !== spec.currency) {
+        mismatches.push(`checkout: currency ${observed.checkoutCurrency} !== ${spec.currency}`);
+    }
+
+    if (observed.mirror !== undefined) {
+        if (observed.mirror.currency !== spec.currency) {
+            mismatches.push(`mirror: currency ${String(observed.mirror.currency)} !== ${spec.currency}`);
+        }
+        if (observed.mirror.amount_minor !== spec.amountMinor) {
+            mismatches.push(`mirror: amount_minor ${String(observed.mirror.amount_minor)} !== ${spec.amountMinor}`);
+        }
+        if (observed.mirror.renewal_interval !== spec.interval) {
+            mismatches.push(
+                `mirror: renewal_interval ${String(observed.mirror.renewal_interval)} !== ${spec.interval}`,
+            );
+        }
+        if (observed.mirror.tax_inclusive !== spec.taxInclusive) {
+            mismatches.push(`mirror: tax_inclusive ${String(observed.mirror.tax_inclusive)} !== ${spec.taxInclusive}`);
+        }
+        if (observed.mirror.current_period_end !== spec.trialEndIso) {
+            mismatches.push(
+                `mirror: current_period_end ${String(observed.mirror.current_period_end)} !== ${spec.trialEndIso}`,
+            );
+        }
+    }
+
+    if (observed.accountHtml !== undefined) {
+        if (!observed.accountHtml.includes(chargePhrase)) {
+            mismatches.push(`account: expected "${chargePhrase}"`);
+        }
+        checkForeignSymbols('account', observed.accountHtml);
+    }
+
+    if (observed.bannerHtml !== undefined) {
+        if (!observed.bannerHtml.includes(chargePhrase)) {
+            mismatches.push(`banner: expected "${chargePhrase}"`);
+        }
+        checkForeignSymbols('banner', observed.bannerHtml);
+    }
+
+    if (observed.reminder !== undefined) {
+        const expectedCharge = `charge ${price} ${tax}`;
+        const expectedInterval = `each ${spec.interval}`;
+        if (!observed.reminder.text.includes(expectedCharge)) {
+            mismatches.push(`reminder: expected "${expectedCharge}"`);
+        }
+        if (!observed.reminder.text.includes(expectedInterval)) {
+            mismatches.push(`reminder: expected "${expectedInterval}"`);
+        }
+        checkForeignSymbols('reminder', observed.reminder.text);
+        if (observed.reminder.trialEnd !== spec.trialEndIso) {
+            mismatches.push(`reminder: trialEnd ${String(observed.reminder.trialEnd)} !== ${spec.trialEndIso}`);
+        }
+    }
+
+    return mismatches;
+};
+
+const MONTHLY_USD_AGREED: AgreementSpec = {
+    currency: 'usd',
+    symbol: '$',
+    amountMinor: 1900,
+    interval: 'month',
+    taxInclusive: false,
+    trialEndIso: '2026-12-16T04:59:59.000Z',
+};
+
+const ANNUAL_USD_CHANGED: AgreementSpec = {
+    currency: 'usd',
+    symbol: '$',
+    amountMinor: 19000,
+    interval: 'year',
+    taxInclusive: false,
+    trialEndIso: '2026-12-16T04:59:59.000Z',
+};
+
+const ANNUAL_GBP_AGREED: AgreementSpec = {
+    currency: 'gbp',
+    symbol: '£',
+    amountMinor: 18000,
+    interval: 'year',
+    taxInclusive: true,
+    trialEndIso: '2026-12-15T23:59:59.000Z',
+};
+
+const MONTHLY_GBP_CHANGED: AgreementSpec = {
+    currency: 'gbp',
+    symbol: '£',
+    amountMinor: 1800,
+    interval: 'month',
+    taxInclusive: true,
+    trialEndIso: '2026-12-15T23:59:59.000Z',
+};
+
+const PLAN_CHANGE_STAGES: readonly JourneyStage[] = [...BASELINE_STAGES, 'plan_change'];
+
+const runJoinedQuoteJourney = async (input: {
+    config: TrialScenarioConfig;
+    browseCountry: string;
+    nextSlot: TeacherTrialSlot;
+}) => {
+    const harness = new TrialAgreementHarness(input.config);
+    const review = harness.runReview();
+    const checkout = await harness.runCheckout();
+    const webhook = await harness.runWebhook();
+    const accountBefore = await harness.runAccount();
+    const bannerBefore = await harness.runBanner();
+    const browsed = harness.browseRegion(input.browseCountry);
+    const accountReloaded = await harness.runAccount();
+    const bannerReloaded = await harness.runBanner();
+    const startedMail = await harness.runTrialStartedMail();
+
+    const reminderDueBefore = harness.outbox.find((row) => row.kind === 'trial_ending_reminder')?.dueAt ?? null;
+    const planChange = await harness.runPlanChange(input.nextSlot, {
+        atMs: Date.parse(harness.config.startIso) + DAY_MS,
+    });
+    const accountAfter = await harness.runAccount();
+    const bannerAfter = await harness.runBanner();
+    const reminderMail = await harness.runTrialReminderMail();
+
+    return {
+        harness,
+        review,
+        checkout,
+        webhook,
+        accountBefore,
+        bannerBefore,
+        browsed,
+        accountReloaded,
+        bannerReloaded,
+        startedMail,
+        reminderDueBefore,
+        planChange,
+        accountAfter,
+        bannerAfter,
+        reminderMail,
+        agreedObserved: {
+            reviewConsent: review.consentText,
+            checkoutCurrency: checkout.sessionParams.currency,
+            mirror: webhook.row,
+            accountHtml: accountBefore.html,
+            bannerHtml: bannerBefore.html,
+        } satisfies ObservedAgreement,
+        reloadedObserved: {
+            accountHtml: accountReloaded.html,
+            bannerHtml: bannerReloaded.html,
+        } satisfies ObservedAgreement,
+        changedObserved: {
+            mirror: planChange.row,
+            accountHtml: accountAfter.html,
+            bannerHtml: bannerAfter.html,
+            reminder: { text: reminderMail.text, trialEnd: reminderMail.trialEnd },
+        } satisfies ObservedAgreement,
+    };
+};
+
+const USD_SCENARIO: TrialScenarioConfig = {
+    accountId: '00000000-0000-4000-8000-000000000301',
+    accountLabel: 'acct-usd',
+    subscriptionId: 'sub_trial_usd_1',
+    subscriptionLabel: 'sub-usd',
+    customerId: 'cus_trial_usd_1',
+    email: 'teacher-usd@example.test',
+    slot: 'teacherMonthly',
+    country: 'US',
+    timeZone: 'America/New_York',
+    startIso: '2026-12-01T15:00:00.000Z',
+};
+
+const GBP_SCENARIO: TrialScenarioConfig = {
+    accountId: '00000000-0000-4000-8000-000000000302',
+    accountLabel: 'acct-gbp',
+    subscriptionId: 'sub_trial_gbp_1',
+    subscriptionLabel: 'sub-gbp',
+    customerId: 'cus_trial_gbp_1',
+    email: 'teacher-gbp@example.test',
+    slot: 'teacherAnnual',
+    country: 'GB',
+    timeZone: 'Europe/London',
+    startIso: '2026-12-01T15:00:00.000Z',
+};
+
+describe('ac-2: joined USD and GBP quote stability through a controlled plan change', () => {
+    it('keeps a monthly USD trial quote stable across region browsing and updates cleanly to annual USD on subscription.updated', async () => {
+        const journey = await runJoinedQuoteJourney({
+            config: USD_SCENARIO,
+            browseCountry: 'GB',
+            nextSlot: 'teacherAnnual',
+        });
+
+        expect(agreementMismatches(MONTHLY_USD_AGREED, journey.agreedObserved)).toEqual([]);
+        expect(journey.browsed.html).toContain('£18');
+        expect(journey.browsed.html).toContain('(VAT included)');
+        expect(agreementMismatches(MONTHLY_USD_AGREED, journey.reloadedObserved)).toEqual([]);
+        expect(journey.startedMail.text).toContain('$19 + tax a month');
+        expect(journey.startedMail.text).not.toContain('£');
+        expect(journey.startedMail.text).not.toContain('€');
+
+        expect(agreementMismatches(ANNUAL_USD_CHANGED, journey.changedObserved)).toEqual([]);
+        expect(journey.harness.outbox.filter((row) => row.kind === 'trial_ending_reminder')).toHaveLength(1);
+        expect(journey.reminderMail.sendAt).toBe(new Date(journey.reminderDueBefore!).toISOString());
+
+        const verdict = journey.harness.evaluate(PLAN_CHANGE_STAGES);
+        expect(verdict.verdict).toBe('complete');
+        expect(verdict.reasons).toEqual([]);
+        expect(
+            verdict.report.real_local.some((e) => e.stage === 'plan_change' && e.component === 'handleStripeEvent'),
+        ).toBe(true);
+        expect(
+            verdict.report.simulated_boundary.some(
+                (e) => e.stage === 'plan_change' && e.component === 'WebhookStore / remoteSub',
+            ),
+        ).toBe(true);
+        expect(
+            verdict.report.simulated_boundary.some(
+                (e) => e.stage === 'review' && e.component === 'useBillingCountry / localStorage',
+            ),
+        ).toBe(true);
+    });
+
+    it('keeps an annual GBP trial quote stable across region browsing and updates cleanly to monthly GBP on subscription.updated', async () => {
+        const journey = await runJoinedQuoteJourney({
+            config: GBP_SCENARIO,
+            browseCountry: 'DE',
+            nextSlot: 'teacherMonthly',
+        });
+
+        expect(agreementMismatches(ANNUAL_GBP_AGREED, journey.agreedObserved)).toEqual([]);
+        expect(journey.browsed.html).toContain('€210');
+        expect(journey.browsed.html).toContain('(VAT included)');
+        expect(agreementMismatches(ANNUAL_GBP_AGREED, journey.reloadedObserved)).toEqual([]);
+        expect(journey.startedMail.text).toContain('£180 (VAT included) a year');
+        expect(journey.startedMail.text).not.toContain('$');
+        expect(journey.startedMail.text).not.toContain('€');
+
+        expect(agreementMismatches(MONTHLY_GBP_CHANGED, journey.changedObserved)).toEqual([]);
+        expect(journey.harness.outbox.filter((row) => row.kind === 'trial_ending_reminder')).toHaveLength(1);
+        expect(journey.reminderMail.sendAt).toBe(new Date(journey.reminderDueBefore!).toISOString());
+
+        const verdict = journey.harness.evaluate(PLAN_CHANGE_STAGES);
+        expect(verdict.verdict).toBe('complete');
+        expect(verdict.reasons).toEqual([]);
+    });
+
+    it('fails when USD and GBP surfaces are swapped or when a plan change swaps subscription currency through the pipeline', async () => {
+        const usd = await runJoinedQuoteJourney({
+            config: USD_SCENARIO,
+            browseCountry: 'GB',
+            nextSlot: 'teacherAnnual',
+        });
+        const gbp = await runJoinedQuoteJourney({
+            config: GBP_SCENARIO,
+            browseCountry: 'DE',
+            nextSlot: 'teacherMonthly',
+        });
+
+        const usdSpecOnGbpAgreed = agreementMismatches(MONTHLY_USD_AGREED, gbp.agreedObserved);
+        for (const prefix of ['review:', 'checkout:', 'mirror:', 'account:', 'banner:']) {
+            expect(usdSpecOnGbpAgreed.some((m) => m.startsWith(prefix))).toBe(true);
+        }
+        const usdSpecOnGbpChanged = agreementMismatches(ANNUAL_USD_CHANGED, gbp.changedObserved);
+        for (const prefix of ['mirror:', 'account:', 'banner:', 'reminder:']) {
+            expect(usdSpecOnGbpChanged.some((m) => m.startsWith(prefix))).toBe(true);
+        }
+
+        const gbpSpecOnUsdAgreed = agreementMismatches(ANNUAL_GBP_AGREED, usd.agreedObserved);
+        for (const prefix of ['review:', 'checkout:', 'mirror:', 'account:', 'banner:']) {
+            expect(gbpSpecOnUsdAgreed.some((m) => m.startsWith(prefix))).toBe(true);
+        }
+        const gbpSpecOnUsdChanged = agreementMismatches(MONTHLY_GBP_CHANGED, usd.changedObserved);
+        for (const prefix of ['mirror:', 'account:', 'banner:', 'reminder:']) {
+            expect(gbpSpecOnUsdChanged.some((m) => m.startsWith(prefix))).toBe(true);
+        }
+
+        const harness = new TrialAgreementHarness(USD_SCENARIO);
+        harness.runReview();
+        await harness.runCheckout();
+        await harness.runWebhook();
+        await harness.runTrialStartedMail();
+
+        const swappedPlanChange = await harness.runPlanChange('teacherAnnual', {
+            atMs: Date.parse(harness.config.startIso) + DAY_MS,
+            currencyOverride: 'gbp',
+        });
+        const accountAfterSwap = await harness.runAccount();
+        const bannerAfterSwap = await harness.runBanner();
+        const reminderAfterSwap = await harness.runTrialReminderMail();
+
+        expect(swappedPlanChange.row.currency).toBe('gbp');
+        expect(swappedPlanChange.row.amount_minor).toBe(18000);
+        expect(swappedPlanChange.row.tax_inclusive).toBe(true);
+        expect(accountAfterSwap.html).toContain('£180 a year (VAT included)');
+        expect(bannerAfterSwap.html).toContain('£180 a year (VAT included)');
+        expect(reminderAfterSwap.text).toContain('$180 + tax');
+
+        const swapMismatches = agreementMismatches(ANNUAL_USD_CHANGED, {
+            mirror: swappedPlanChange.row,
+            accountHtml: accountAfterSwap.html,
+            bannerHtml: bannerAfterSwap.html,
+            reminder: { text: reminderAfterSwap.text, trialEnd: reminderAfterSwap.trialEnd },
+        });
+        expect(swapMismatches).toContain('mirror: currency gbp !== usd');
+        expect(swapMismatches).toContain('account: unexpected currency symbol £');
+        expect(swapMismatches).toContain('banner: unexpected currency symbol £');
+        expect(swapMismatches).toContain('reminder: expected "charge $190 + tax"');
+    });
+
+    it('fails when renewal interval, tax treatment, or reminder trialEnd disagrees with the oracle', async () => {
+        const journey = await runJoinedQuoteJourney({
+            config: USD_SCENARIO,
+            browseCountry: 'GB',
+            nextSlot: 'teacherAnnual',
+        });
+
+        const flippedIntervalAgreed = agreementMismatches(
+            { ...MONTHLY_USD_AGREED, interval: 'year' },
+            journey.agreedObserved,
+        );
+        expect(flippedIntervalAgreed).toContain('review: expected "renews at $19 a year + tax"');
+        expect(flippedIntervalAgreed).toContain('mirror: renewal_interval month !== year');
+        expect(flippedIntervalAgreed).toContain('account: expected "$19 a year + tax"');
+        expect(flippedIntervalAgreed).toContain('banner: expected "$19 a year + tax"');
+
+        const flippedIntervalChanged = agreementMismatches(
+            { ...ANNUAL_USD_CHANGED, interval: 'month' },
+            journey.changedObserved,
+        );
+        expect(flippedIntervalChanged).toContain('mirror: renewal_interval year !== month');
+        expect(flippedIntervalChanged).toContain('reminder: expected "each month"');
+
+        const flippedTaxAgreed = agreementMismatches(
+            { ...MONTHLY_USD_AGREED, taxInclusive: true },
+            journey.agreedObserved,
+        );
+        expect(flippedTaxAgreed).toContain('review: expected "renews at $19 a month (VAT included)"');
+        expect(flippedTaxAgreed).toContain('mirror: tax_inclusive false !== true');
+        expect(flippedTaxAgreed).toContain('account: expected "$19 a month (VAT included)"');
+        expect(flippedTaxAgreed).toContain('banner: expected "$19 a month (VAT included)"');
+
+        const flippedTaxChanged = agreementMismatches(
+            { ...ANNUAL_USD_CHANGED, taxInclusive: true },
+            journey.changedObserved,
+        );
+        expect(flippedTaxChanged).toContain('mirror: tax_inclusive false !== true');
+        expect(flippedTaxChanged).toContain('reminder: expected "charge $190 (VAT included)"');
+
+        const shiftedTrialEnd = agreementMismatches(
+            { ...ANNUAL_USD_CHANGED, trialEndIso: '2026-12-17T04:59:59.000Z' },
+            journey.changedObserved,
+        );
+        expect(shiftedTrialEnd).toContain(
+            'mirror: current_period_end 2026-12-16T04:59:59.000Z !== 2026-12-17T04:59:59.000Z',
+        );
+        expect(shiftedTrialEnd).toContain('reminder: trialEnd 2026-12-16T04:59:59.000Z !== 2026-12-17T04:59:59.000Z');
     });
 });

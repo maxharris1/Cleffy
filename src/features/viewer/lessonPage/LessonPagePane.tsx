@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { canDrawOnPage } from '@/features/notes/lessonAccess';
-import { todayIsoDate, type NoteRecipient } from '@/features/notes/notesService';
+import { LessonPageSettings } from '@/features/notes/LessonPageSettings';
+import { todayIsoDate } from '@/features/notes/notesService';
 import { InkSaveFailedNotice } from '@/features/viewer/InkSaveFailedNotice';
 import {
     pageChips,
@@ -11,9 +12,9 @@ import {
     watchingLine,
 } from '@/features/viewer/lessonPage/lessonPageLabels';
 import { LessonPageSurface } from '@/features/viewer/lessonPage/LessonPageSurface';
-import { useLessonPage } from '@/features/viewer/lessonPage/useLessonPage';
+import { useLessonPage, type LessonPageState } from '@/features/viewer/lessonPage/useLessonPage';
 import { useLessonPageStore } from '@/features/viewer/lessonPage/useLessonPageStore';
-import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
+import { useViewerBackend, type ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
 import type { PresencePeer } from '@/sync/wire';
 import type { LessonPageRow, MemberRole } from '@/types/database';
 import { Badge } from '@/ui/Badge';
@@ -43,18 +44,17 @@ export interface LessonPagePaneProps {
 
 const PAGE_BOX = 'relative aspect-[8.5/11] w-full max-w-[min(520px,calc((100dvh-17rem)*8.5/11))]';
 
-interface OpenPageProps extends Omit<LessonPagePaneProps, 'documentId' | 'lessonPageId'> {
-    page: LessonPageRow;
-    dayPages: LessonPageRow[];
-    recipients: NoteRecipient[];
-    addPage: () => Promise<LessonPageRow>;
-}
+type OpenPageProps = Omit<LessonPagePaneProps, 'documentId' | 'lessonPageId'> &
+    Extract<LessonPageState, { status: 'ready' }> & { isCurrent: () => boolean };
 
 const OpenPage = ({
     page,
     dayPages,
     recipients,
     addPage,
+    updatePage,
+    deletePage,
+    isCurrent,
     onOpenPage,
     onClose,
     handle,
@@ -63,27 +63,20 @@ const OpenPage = ({
     role = 'owner',
     readOnly = false,
 }: OpenPageProps) => {
+    const { db } = useViewerBackend();
+    const [settingsForPageId, setSettingsForPageId] = useState<string | null>(null);
     const store = useLessonPageStore(page, authorId);
     const [adding, setAdding] = useState(false);
     const owner = role === 'owner';
     const watching = owner ? watchingLine(recipients, peers) : null;
     const canDraw = canDrawOnPage(page, role, authorId, readOnly);
     const canAddPage = owner && canDraw;
-    // The page still open here, or null once closed: a create that finishes later must not navigate.
-    const openPageId = useRef<string | null>(page.id);
-    useEffect(() => {
-        openPageId.current = page.id;
-        return () => {
-            openPageId.current = null;
-        };
-    }, [page.id]);
 
     const add = async () => {
-        const from = page.id;
         setAdding(true);
         try {
             const added = await addPage();
-            if (openPageId.current === from) {
+            if (isCurrent()) {
                 onOpenPage(added.id);
             }
         } catch (err) {
@@ -93,11 +86,27 @@ const OpenPage = ({
         }
     };
 
+    const remove = async () => {
+        await deletePage();
+        if (isCurrent()) {
+            onClose();
+        }
+        await Promise.allSettled([
+            ...store.liveAnnotations().map(({ id }) => store.discardLocal(id)),
+            db.annotations.where('lessonPageId').equals(page.id).delete(),
+            db.ops
+                .where('docId')
+                .equals(page.document_id)
+                .filter((op) => op.annotation.lessonPageId === page.id)
+                .delete(),
+        ]);
+    };
+
     return (
         <>
             {owner ? (
                 <div className="flex min-h-9 flex-wrap items-center gap-2 self-stretch">
-                    <p className="m-0 flex-auto text-[13px] font-semibold text-ink">
+                    <p className="m-0 flex-auto text-[13px] font-semibold text-ink max-sm:order-first">
                         {pageHeader(page, dayPages, todayIsoDate())}
                     </p>
                     {pageChips(page, recipients).map((chip) => (
@@ -105,7 +114,21 @@ const OpenPage = ({
                             {chip.text}
                         </Badge>
                     ))}
-                    <CloseButton label="Close lesson page" onClick={onClose} />
+                    {!readOnly ? (
+                        <Button
+                            variant="accentGhost"
+                            size="sm"
+                            className="min-h-9! px-2.5! text-[13px]! pointer-coarse:hit-44"
+                            onClick={() => setSettingsForPageId(page.id)}
+                        >
+                            Page settings
+                        </Button>
+                    ) : null}
+                    <CloseButton
+                        label="Close lesson page"
+                        className="size-7.5 text-ink-muted hover:bg-ink/5 max-sm:order-first"
+                        onClick={onClose}
+                    />
                 </div>
             ) : (
                 <div className="flex items-center gap-2 self-stretch">
@@ -119,6 +142,15 @@ const OpenPage = ({
                     />
                 </div>
             )}
+            {owner && !readOnly && settingsForPageId === page.id ? (
+                <LessonPageSettings
+                    page={page}
+                    recipients={recipients}
+                    onSave={updatePage}
+                    onDelete={remove}
+                    onClose={() => setSettingsForPageId(null)}
+                />
+            ) : null}
             <InkSaveFailedNotice store={store} />
             <div
                 className={`${PAGE_BOX} bg-white ${!owner && !canDraw ? 'max-sm:grow' : ''} ${
@@ -173,6 +205,13 @@ export const LessonPagePane = ({
     onPageLoaded,
     ...rest
 }: LessonPagePaneProps) => {
+    const openPageId = useRef<string | null>(lessonPageId);
+    useLayoutEffect(() => {
+        openPageId.current = lessonPageId;
+        return () => {
+            openPageId.current = null;
+        };
+    }, [lessonPageId]);
     const state = useLessonPage(documentId, lessonPageId, rest.role, { authorId: rest.authorId, refreshKey });
     const page = state.status === 'ready' ? state.page : null;
     useLayoutEffect(() => {
@@ -204,13 +243,7 @@ export const LessonPagePane = ({
                     <CloseButton label="Close lesson page" onClick={rest.onClose} />
                 </div>
             ) : (
-                <OpenPage
-                    {...rest}
-                    page={state.page}
-                    dayPages={state.dayPages}
-                    recipients={state.recipients}
-                    addPage={state.addPage}
-                />
+                <OpenPage {...rest} {...state} isCurrent={() => openPageId.current === lessonPageId} />
             )}
         </section>
     );
