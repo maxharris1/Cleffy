@@ -32,7 +32,6 @@ export interface NotesPanelProps {
     scoreTitle: string;
     /** 'owner' opens the journal; every other member gets the shared notes, read-only. */
     role: NotesRole;
-    /** Beside the score (sm and up) rather than a bottom sheet. */
     docked?: boolean;
     onOpenPage: (pageId: string) => void;
     onClose: () => void;
@@ -115,7 +114,6 @@ export const NotesPanel = ({ documentId, scoreTitle, role, docked = false, onOpe
             }
         })();
         if (isOwner) {
-            // The rows fall back to their paper line without it.
             listPageInk(documentId).then(
                 (strokes) => {
                     if (mounted) {
@@ -620,7 +618,6 @@ const PageThumb = ({ staff, small = false }: { staff: boolean; small?: boolean }
 
 const latest = (a: string | null, b: string | null): string | null => (a && b ? (a > b ? a : b) : (a ?? b));
 
-/** Every lesson day's pages as one book, as useLessonPage pages through them. */
 const groupPages = (pages: LessonPageRow[]): PageBook[] => {
     const byDay = new Map<string, LessonPageRow[]>();
     for (const page of pages) {
@@ -650,7 +647,6 @@ const lastWrittenPage = (book: PageBook): LessonPageRow =>
         (page.last_written_at ?? page.created_at) > (best.last_written_at ?? best.created_at) ? page : best,
     );
 
-/** Newest lesson day first; within a day, notes and pages mixed, newest first. */
 const groupByDay = (notes: PracticeNoteRow[], books: PageBook[]): Day[] => {
     const byDay = new Map<string, DayItem[]>();
     const add = (day: string, item: DayItem) => byDay.set(day, [...(byDay.get(day) ?? []), item]);
@@ -672,11 +668,9 @@ const localDate = (isoDate: string): Date => {
     return new Date(year!, month! - 1, day);
 };
 
-/** `Dec 12` */
 const monthDay = (isoDate: string): string =>
     localDate(isoDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
-/** `Sat, Dec 12`, with the year only when it is not this one. */
 const weekdayMonthDay = (isoDate: string, today: string): string =>
     localDate(isoDate).toLocaleDateString('en-US', {
         weekday: 'short',

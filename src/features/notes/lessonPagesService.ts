@@ -115,7 +115,7 @@ export const localIsoDate = (timestamp: string): string => {
     return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
 };
 
-/** Who drew on each of a score's pages, and on which days: no column holds either (annotations_lesson_page_select lets the owner read them). */
+/** No column holds who drew on a page or on which days, so both come from its strokes. */
 export const listPageInk = async (documentId: string): Promise<Map<string, PageInk>> => {
     const { data, error } = await getSupabase()
         .from('annotations')

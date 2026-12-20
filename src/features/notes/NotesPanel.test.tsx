@@ -139,7 +139,6 @@ describe('NotesPanel — the teacher’s journal', () => {
         expect(within(today).getByRole('heading', { name: 'Today · Wed, Aug 26' })).toBeInTheDocument();
         expect(within(today).getByText('A few lines to practise before next time')).toBeInTheDocument();
 
-        // Today's card first, then older days newest first; inside a day, newest item first.
         const days = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
         expect(days).toEqual(['Today · Wed, Aug 26', 'Wed, Aug 19', 'Wed, Aug 12']);
         const rows = screen.getAllByRole('listitem').map((row) => row.textContent);
@@ -319,7 +318,6 @@ describe('NotesPanel — a solo player’s own score', () => {
         expect(lastWeek).toContainElement(row);
         expect(await within(row).findByText('Staff paper · written on 3 days, last Aug 26')).toBeInTheDocument();
 
-        // The running page is the one written most recently, and Keep writing reopens it.
         expect(within(today).getByText('Fingering ideas')).toBeInTheDocument();
         expect(within(today).getByText('Started Aug 19 · last written Wed, Aug 26')).toBeInTheDocument();
         await userEvent.setup().click(within(today).getByRole('button', { name: 'Keep writing' }));
