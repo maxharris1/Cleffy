@@ -54,6 +54,7 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
     const [stream, setStream] = useState<MediaStream | null>(null);
     const [off, setOff] = useState<Record<TrackKind, boolean>>({ audio: false, video: false });
     const choices = useRef(off);
+    const acquired = useRef<MediaStream | null>(null);
 
     useEffect(() => {
         const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
@@ -61,7 +62,6 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
             return;
         }
         let cancelled = false;
-        let acquired: MediaStream | null = null;
         const { cameraId, microphoneId } = loadMediaPreferences();
         media
             .getUserMedia({
@@ -73,7 +73,7 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
                     granted.getTracks().forEach((track) => track.stop());
                     return;
                 }
-                acquired = granted;
+                acquired.current = granted;
                 setKindEnabled(granted, 'audio', !choices.current.audio);
                 setKindEnabled(granted, 'video', !choices.current.video);
                 setStream(granted);
@@ -82,14 +82,15 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
             .catch(() => undefined);
         return () => {
             cancelled = true;
-            acquired?.getTracks().forEach((track) => track.stop());
+            acquired.current?.getTracks().forEach((track) => track.stop());
+            acquired.current = null;
         };
     }, [setLocalStream]);
 
     const toggle = (kind: TrackKind) => {
         const next = { ...choices.current, [kind]: !choices.current[kind] };
         choices.current = next;
-        setKindEnabled(stream, kind, !next[kind]);
+        setKindEnabled(acquired.current, kind, !next[kind]);
         setOff(next);
     };
 

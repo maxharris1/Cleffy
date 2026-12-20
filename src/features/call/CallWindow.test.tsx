@@ -147,6 +147,28 @@ describe('CallWindow', () => {
         expect(attached).toEqual([{ audio: false, video: false }]);
     });
 
+    it('disables the attached tracks when toggled after the grant but before the preview renders', async () => {
+        const mic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const local = fakeStream([mic, camera]);
+        let grant: (stream: MediaStream) => void = () => undefined;
+        stubGetUserMedia(new Promise<MediaStream>((resolve) => (grant = resolve)));
+        const call = makeCall({ status: 'ringing' });
+        render(<CallWindow role="teacher" remoteName="Ana Lopez" call={call} />);
+
+        await act(async () => {
+            grant(local);
+            await Promise.resolve();
+            expect(call.setLocalStream).toHaveBeenCalledWith(local);
+            fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Turn camera off' }));
+        });
+
+        expect(screen.getByRole('button', { name: 'Unmute' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Turn camera on' })).toBeInTheDocument();
+        expect([mic.enabled, camera.enabled]).toEqual([false, false]);
+    });
+
     it('restores the self-view when the camera is turned back on', async () => {
         const local = fakeStream([fakeTrack('audio'), fakeTrack('video')]);
         stubGetUserMedia(local);
