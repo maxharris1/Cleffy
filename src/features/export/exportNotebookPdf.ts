@@ -15,8 +15,7 @@ import type { Annotation } from '@/types/models';
 export type NotebookExportScope = 'all' | 'day';
 
 export type NotebookSheet =
-    | { kind: 'day'; date: string; label: string; notes: string[] }
-    | { kind: 'page'; page: LessonPageRow };
+    { kind: 'day'; date: string; label: string; notes: string[] } | { kind: 'page'; page: LessonPageRow };
 
 export interface NotebookSheetsOptions {
     includePrivate: boolean;

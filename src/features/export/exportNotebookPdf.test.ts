@@ -61,12 +61,7 @@ const makePage = (
     ...overrides,
 });
 
-const makeDay = (
-    date: string,
-    label: string,
-    notes: PracticeNoteRow[],
-    pages: LessonPageRow[],
-): NotebookDay => ({
+const makeDay = (date: string, label: string, notes: PracticeNoteRow[], pages: LessonPageRow[]): NotebookDay => ({
     date,
     label,
     summary: '',
@@ -152,7 +147,12 @@ describe('exportNotebookPdf', () => {
             [makePage('p-only-private', '2026-12-03', 1, { shared: false })],
         );
         const days = [
-            makeDay('2026-12-15', 'Tue, Dec 15', [sharedNote, privateNote, otherStudentNote], [sharedPage, privatePage]),
+            makeDay(
+                '2026-12-15',
+                'Tue, Dec 15',
+                [sharedNote, privateNote, otherStudentNote],
+                [sharedPage, privatePage],
+            ),
             privateOnlyDay,
         ];
 
@@ -235,7 +235,9 @@ describe('exportNotebookPdf', () => {
     });
 
     it('wraps a long note onto a continuation sheet before the next day starts a fresh sheet', async () => {
-        const longBody = Array.from({ length: 50 }, (_, i) => `Practice line ${i + 1}: keep wrists relaxed.`).join('\n');
+        const longBody = Array.from({ length: 50 }, (_, i) => `Practice line ${i + 1}: keep wrists relaxed.`).join(
+            '\n',
+        );
         const days = [
             makeDay('2026-12-15', 'Tue, Dec 15', [makeNote('n-long', '2026-12-15', longBody)], []),
             makeDay('2026-12-10', 'Thu, Dec 10', [], [makePage('p-only', '2026-12-10', 1)]),

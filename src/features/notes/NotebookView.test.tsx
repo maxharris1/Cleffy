@@ -266,7 +266,9 @@ describe('Notebook', () => {
         expect(within(dialog).getByText('4 lessons, Nov 26 to Dec 15')).toBeInTheDocument();
         expect(within(dialog).getByRole('radio', { name: /This lesson only/ })).not.toBeChecked();
         expect(within(dialog).getByText('Today, Tue Dec 15 · 1 page, 1 typed note')).toBeInTheDocument();
-        expect(within(dialog).getByRole('checkbox', { name: 'Include notes and pages only you can see' })).not.toBeChecked();
+        expect(
+            within(dialog).getByRole('checkbox', { name: 'Include notes and pages only you can see' }),
+        ).not.toBeChecked();
         expect(within(dialog).queryByText(/marked-up score/i)).toBeNull();
         expect(
             within(dialog).getByText(
@@ -366,7 +368,9 @@ describe('Notebook', () => {
         const busyButton = await within(dialog).findByRole('button', { name: 'Exporting…' });
         expect(busyButton).toBeDisabled();
 
-        resolveBuild(new File([new Uint8Array([37, 80, 68, 70])], 'Minuet in G notebook.pdf', { type: 'application/pdf' }));
+        resolveBuild(
+            new File([new Uint8Array([37, 80, 68, 70])], 'Minuet in G notebook.pdf', { type: 'application/pdf' }),
+        );
         await within(dialog).findByRole('button', { name: 'Export PDF' });
         expect(screen.getByRole('dialog', { name: 'Export notes as PDF' })).toBeInTheDocument();
         expect(within(dialog).queryByRole('alert')).toBeNull();
