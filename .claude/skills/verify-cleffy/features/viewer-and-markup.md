@@ -1,6 +1,6 @@
 # Viewer and markup
 
-Open an uploaded score, inspect its page layout options, save a practice note and export a PDF.
+Open an uploaded score, inspect its page layout options, save a practice note, start a handwritten page and export a PDF.
 
 ## Sub-features
 
@@ -21,7 +21,7 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 ### Playwright steps
 
 1. Call `page.locator('input[type=file]').first().setInputFiles('e2e-fixtures/test-score.pdf')`. Wait for `/doc/<id>` and the first page to finish painting (`await page.waitForFunction(() => performance.getEntriesByName('cleffy:pdf-page1-painted').length > 0)`). Read **Test Score - Page 1** on the canvas in the settled screenshot. The pager reads **p. 1 / 4**. Open the button whose name starts with **Page layout**. Check that the menu offers **Single page** and **Two pages**, then press Escape.
-2. Open **Notes**, fill **New note** with a phrase unique to this run, and click **Save**. Wait for the phrase to appear as a journal entry. Reload the viewer, reopen **Notes**, and check for that exact entry in **Practice notes**. Press Escape.
+2. Open **Notes**. At desktop width the panel docks right of the score as the `Practice notes` landmark (an `aside`), with the line **Only you can see these. They stay with this score.**, a Today card with **Type a note** and **New page**, and no **Visible to** badge. Press **Type a note**, fill **New note** with a phrase unique to this run, and click **Save**. Wait for the phrase to appear in the Today card. Reload the viewer, reopen **Notes**, and check for that exact entry. Press **New page**, then **Create page**: Notes closes and the new page opens beside the score. Close the page, reopen **Notes**, and check the Today card lists the page (**Practice page**) with **Keep writing**; press it and check the page opens again. Close it.
 3. Open **Export**. Start listening for a download before choosing the PDF, so the click cannot race the listener.
 
    ```js
@@ -35,8 +35,8 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 
 ### Proof
 
-Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the target before capturing `before.png` and `after.png`. For note persistence, capture the saved entry and the entry after reload. Record the multistep drive on video and close the context to flush it. Write the observed document URL, pager text, layout options, note text after reload and download filename to `result.json`.
+Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the target before capturing `before.png` and `after.png`. For note persistence, capture the saved entry and the entry after reload. Record the multistep drive on video and close the context to flush it. Write the observed document URL, pager text, layout options, note text after reload, the opened page's `lessonPage` URL parameter and download filename to `result.json`.
 
 ## Gotchas
 
-The `qa-one-score` seed has only a library row for its score. Use the uploaded four-page fixture at desktop width for the rendering and layout checks. The layout control is hidden on phones and for single-page scores. **Text note** marks the page itself. **Notes** opens the journal used for the persistence check.
+The `qa-one-score` seed has only a library row for its score. Use the uploaded four-page fixture at desktop width for the rendering and layout checks. The layout control is hidden on phones and for single-page scores. **Text note** marks the page itself. **Notes** opens the journal used for the persistence check; from `sm` up it is a panel beside the score, not a dialog, so close it with **Close** (×) rather than Escape.

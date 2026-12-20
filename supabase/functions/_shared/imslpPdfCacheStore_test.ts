@@ -242,16 +242,24 @@ Deno.test(
                     SUPABASE_SERVICE_ROLE_KEY: 'test-service-key',
                 })[key];
             const handler = await getDownloadHandler();
-            for (const scenario of ['stale-hit-unlisted', 'miss-wrong-work', 'stale-hit-listed'] as const) {
+            for (const scenario of [
+                'stale-hit-unlisted',
+                'miss-wrong-work',
+                'stale-hit-listed',
+                'snapshot-blocked',
+                'snapshot-revoked',
+                'snapshot-stale',
+            ] as const) {
                 const hit = scenario !== 'miss-wrong-work';
-                const listed = scenario === 'stale-hit-listed';
+                const listed = scenario === 'stale-hit-listed' || scenario === 'snapshot-stale';
                 let licenseRow = { ...stale };
                 const writes: Record<string, unknown>[] = [];
                 const licenseQueries: string[] = [];
                 const workQueries: string[] = [];
                 let quotaChecks = 0;
                 let paced = false;
-                globalThis.fetch = async (input, init) => {
+                globalThis.fetch = async (input, options) => {
+                    const init = options as RequestInit | undefined;
                     const url = new URL(String(input instanceof Request ? input.url : input));
                     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
                     const body = init?.body ? JSON.parse(String(init.body)) : null;
@@ -268,6 +276,26 @@ Deno.test(
                     }
                     if (url.pathname.endsWith('/rpc/can_import_imslp')) return reply(true);
                     if (url.pathname.endsWith('/rpc/account_deletion_pending')) return reply(false);
+                    const batch = url.pathname.endsWith('/rpc/imslp_import_preflight');
+                    if (batch || url.pathname.endsWith('/rpc/imslp_import_snapshot')) {
+                        if (batch && scenario !== 'snapshot-blocked' && scenario !== 'snapshot-revoked')
+                            return Response.json({ code: 'PGRST202' }, { status: 404 });
+                        const send = (snapshot: unknown) =>
+                            reply(batch ? { rate: { ok: true }, pending: false, snapshot } : snapshot);
+                        if (scenario.startsWith('snapshot-'))
+                            return send({
+                                taken: false,
+                                available: scenario !== 'snapshot-blocked',
+                                entry,
+                                license:
+                                    scenario === 'snapshot-revoked'
+                                        ? { ...stale, fetched_at: new Date().toISOString(), downloadable: false }
+                                        : stale,
+                                entitlements: { tier: 'free', limits: { cloud_scores: -1, smart_imports: 0 } },
+                            });
+                        // A rolling deployment against the old DB must still use the full checks.
+                        return new Response('{}', { status: 404 });
+                    }
                     if (url.pathname.endsWith('/imslp_pdf_cache')) return reply(hit ? entry : null);
                     if (url.pathname.endsWith('/rpc/is_shared_imslp_pdf')) return reply(true);
                     if (url.pathname.endsWith('/rpc/claim_imslp_pdf')) return reply(true);
@@ -313,7 +341,16 @@ Deno.test(
                     response.status === (listed ? 402 : 409),
                     `${scenario}: ${response.status} ${JSON.stringify(result)}`,
                 );
-                assert(licenseQueries.join() === `eq.${filename}`, 'license cache uses canonical cached filename');
+                if (scenario.startsWith('snapshot-')) {
+                    assert(!licenseQueries.length, 'snapshot already returned the canonical license');
+                    if (scenario !== 'snapshot-stale') {
+                        assert(result.code === 'non_pd');
+                        assert(!quotaChecks && !paced && !workQueries.length && !writes.length);
+                        continue;
+                    }
+                } else {
+                    assert(licenseQueries.join() === `eq.${filename}`, 'license cache uses canonical cached filename');
+                }
                 assert(workQueries.join() === (hit ? 'Sonata' : 'Wrong work'), 'hit uses trusted work title');
                 assert(quotaChecks === (listed ? 1 : 0), 'not listed refuses before spending');
                 if (!listed) {

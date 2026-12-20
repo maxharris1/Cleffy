@@ -196,11 +196,7 @@ export interface CachedLibraryList {
     /** document_id → tag ids */
     documentTags: Array<[string, string[]]>;
     cachedAt: string;
-    /**
-     * libraryMutationEpoch() at put time. A later write with a smaller value
-     * is dropped so a detached bootstrap or a stale persist cannot clobber
-     * a newer snapshot. Rows written before this field existed read as 0.
-     */
+    /** Legacy page-local counter. Never compare it across navigations. */
     writtenAtEpoch?: number;
 }
 
@@ -400,6 +396,23 @@ export class ScribblerDb extends Dexie {
         // clearing site storage resets the local cache.
         this.version(11).stores({
             annotations: 'id, docId, [docId+page], [docId+seq]',
+            ops: '++opId, docId, [docId+annotationId]',
+            syncState: 'docId',
+            pdfCache: 'docId',
+            pdfMeta: 'docId',
+            annotationSnapshots: 'id, docId, &[docId+capturedOn], capturedOn, pending',
+            scoreCache: 'docId',
+            fingeringRegions: 'id, docId, createdAt',
+            entitlements: 'userId',
+            thumbnails: 'docId',
+            libraryList: 'userId',
+            rosterCache: 'userId',
+            assignmentsCache: 'userId',
+        });
+        // Score rows omit `lessonPageId`, so IndexedDB leaves them out of its
+        // index. v12 rewrites no record; undo it with a forward v13 (see v11).
+        this.version(12).stores({
+            annotations: 'id, docId, [docId+page], [docId+seq], lessonPageId',
             ops: '++opId, docId, [docId+annotationId]',
             syncState: 'docId',
             pdfCache: 'docId',

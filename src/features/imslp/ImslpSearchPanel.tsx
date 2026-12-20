@@ -1,4 +1,15 @@
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+    useCallback,
+    useDeferredValue,
+    useEffect,
+    useEffectEvent,
+    useId,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from 'react';
 
 import {
     displayWorkTitle,
@@ -8,7 +19,9 @@ import {
     searchTokens,
     splitSearchResults,
 } from '@/features/imslp/imslpDisplay';
+import { instantMatches, type DisplayHit } from './instantMatches';
 import {
+    cachedSearch,
     canPrefetchImslpWork,
     prefetchImslpWork,
     searchImslp,
@@ -131,7 +144,15 @@ const highlightMatches = (text: string, tokens: string[]): ReactNode => {
 export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearchPanelProps) => {
     const searchId = useId();
     const searchRef = useRef<HTMLInputElement>(null);
+    useLayoutEffect(() => {
+        // Continue keyboard input after following Find. Do not steal focus on
+        // a deep link or bring up the software keyboard during touch navigation.
+        if (document.activeElement?.matches('a[href="/search"]') && !window.matchMedia?.('(pointer: coarse)').matches) {
+            searchRef.current?.focus({ preventScroll: true });
+        }
+    }, []);
     const [query, setQuery] = useState('');
+    const [resultKey, setResultKey] = useState<string | null>(null);
     const [results, setResults] = useState<ImslpSearchHit[] | null>(null);
     const [searching, setSearching] = useState(false);
     const [searchError, setSearchError] = useState<string | null>(null);
@@ -157,6 +178,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     const abortRef = useRef<AbortController | null>(null);
     const [searchTick, setSearchTick] = useState(0);
     const immediateRef = useRef(false);
+    const activeSearch = useRef<string | null>(null);
     /** Show-more params staged by the click for the tick effect to consume. */
     const moreRef = useRef<{ limit: number; offset: number } | null>(null);
     const [moreTick, setMoreTick] = useState(0);
@@ -187,12 +209,16 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     const isLiveQuery = q.length >= 2 || (categoryBackedFilters(filters) && !isDefaultFilterState);
     const requestKey = (nextQ: string, nextFilters: unknown, nextSort: SearchSort) =>
         `${nextQ}\0${JSON.stringify(nextFilters)}\0${nextSort}`;
-    const liveError = searchError && errorKey === requestKey(q, filters, sort) ? searchError : null;
+    const key = requestKey(q, filters, sort);
+    const liveError = searchError && errorKey === key ? searchError : null;
+    const current = resultKey === key;
+    const cached = !current && isLiveQuery ? cachedSearch(q, { filters, sort, limit: DEFAULT_SEARCH_LIMIT }) : null;
 
     const applyResponse = (response: Awaited<ReturnType<typeof searchImslp>>, append: boolean, seq: number) => {
         if (seq !== seqRef.current) {
             return;
         }
+        setResultKey(key);
         setResults((prev) => {
             if (!append || !prev) {
                 return response.results;
@@ -226,6 +252,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
             abortRef.current?.abort();
             const controller = new AbortController();
             abortRef.current = controller;
+            activeSearch.current = key;
             setSearching(true);
             setSearchError(null);
             setErrorKey(null);
@@ -249,31 +276,43 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                 setErrorKey(requestKey(trimmed, nextFilters, nextSort));
             } finally {
                 if (seq === seqRef.current) {
+                    activeSearch.current = null;
                     setSearching(false);
                 }
             }
         },
     );
 
-    const resetSearch = (nextResults: ImslpSearchHit[] | null, mode: 'search' | null) => {
-        seqRef.current++;
-        abortRef.current?.abort();
-        setResults(nextResults);
-        setSearching(false);
-        setSearchError(null);
-        setFilterRelaxed(false);
-        setRelaxed([]);
-        setTotal(0);
-        setHasMore(false);
-        setIndexReady(true);
-        setNotReady([]);
-        setPeriod(null);
-        setSearchMode(mode);
-        setErrorKey(null);
-    };
+    const resetSearch = useCallback(
+        (nextResults: ImslpSearchHit[] | null, mode: 'search' | null) => {
+            seqRef.current++;
+            abortRef.current?.abort();
+            setResultKey(nextResults ? key : null);
+            setResults(nextResults);
+            setSearching(false);
+            setSearchError(null);
+            setFilterRelaxed(false);
+            setRelaxed([]);
+            setTotal(0);
+            setHasMore(false);
+            setIndexReady(true);
+            setNotReady([]);
+            setPeriod(null);
+            setSearchMode(mode);
+            setErrorKey(null);
+        },
+        [key],
+    );
 
     useEffect(() => {
-        const delay = immediateRef.current ? 0 : 120;
+        // Invalidate on edit, not when the next debounce finally fires.
+        seqRef.current++;
+        abortRef.current?.abort();
+        activeSearch.current = null;
+        const delay =
+            immediateRef.current || !isLiveQuery || cachedSearch(q, { filters, sort, limit: DEFAULT_SEARCH_LIMIT })
+                ? 0
+                : 120;
         immediateRef.current = false;
         const handle = window.setTimeout(() => {
             if (punctuationOnly) {
@@ -287,7 +326,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
             void runSearch(q, filters, sort, { limit: DEFAULT_SEARCH_LIMIT, offset: 0 });
         }, delay);
         return () => window.clearTimeout(handle);
-    }, [q, filters, sort, isLiveQuery, punctuationOnly, searchTick]);
+    }, [q, filters, sort, isLiveQuery, punctuationOnly, searchTick, key, resetSearch]);
 
     useEffect(() => {
         moreRef.current = null;
@@ -319,14 +358,16 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     };
 
     const submitNow = () => {
-        searchNow();
+        if (activeSearch.current !== key) searchNow();
         searchRef.current?.blur();
     };
 
-    const showCurated = !isLiveQuery;
-    const showResults = isLiveQuery && results !== null;
+    // The Popular shelf has many rows. Let the input and filters mount
+    // first, and never let a deferred shelf compete with a real query.
+    const readyForShelf = useDeferredValue(true, false);
+    const showCurated = !isLiveQuery && readyForShelf;
+    const showResults = isLiveQuery && current && results !== null;
     const tokens = useMemo(() => searchTokens(q), [q]);
-    const { best, more } = useMemo(() => splitSearchResults(results ?? []), [results]);
 
     const curatedWorks = useMemo(
         () =>
@@ -341,8 +382,35 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     );
     const curatedGroups = useMemo(() => groupPopularByComposer(curatedWorks), [curatedWorks]);
 
+    const preview = useMemo(
+        () =>
+            !current && !cached && !liveError && isLiveQuery && sort === 'relevance' && !punctuationOnly
+                ? instantMatches(q, curatedWorks)
+                : [],
+        [current, cached, liveError, isLiveQuery, sort, punctuationOnly, q, curatedWorks],
+    );
+    const visible =
+        results && (showResults || (liveError && results.length > 0)) ? results : (cached?.results ?? preview);
+    const { best, more } = useMemo(() => splitSearchResults(visible), [visible]);
+
+    // Touch users have no hover lead time. Only speculate on one settled
+    // candidate and let a tap join the very same request.
+    // A single unambiguous Popular match signals intent. Do not fetch a
+    // random anthology for a broad composer or a typo with many results.
+    const topTitle =
+        preview.length === 1
+            ? preview[0]?.title
+            : visible.length === 1 || (best[0] && curatedWorks.some((w) => w.title === best[0]?.title))
+              ? best[0]?.title
+              : undefined;
+    useEffect(() => {
+        if (disabled || q.length < 4 || !topTitle || liveError || sort !== 'relevance') return;
+        const timer = window.setTimeout(() => prefetchImslpWork(topTitle), 160);
+        return () => window.clearTimeout(timer);
+    }, [disabled, q, key, topTitle, liveError, sort]);
+
     const inferredEraIds =
-        period?.source === 'query' && !ignoreQueryPeriod ? new Set(period.eraIds) : new Set<string>();
+        current && period?.source === 'query' && !ignoreQueryPeriod ? new Set(period.eraIds) : new Set<string>();
 
     const facetPrefix = (() => {
         const facetParts = filtersToStatusParts(filters);
@@ -358,7 +426,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
 
     const statusLine = searching
         ? `${facetPrefix}Searching scores…`
-        : isLiveQuery && results
+        : showResults
           ? searchMode === 'browse' && indexReady
               ? `${facetPrefix}${total} score${total === 1 ? '' : 's'}`
               : hasMore && total > results.length
@@ -392,6 +460,8 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
     })();
 
     const toggleValue = (id: string) => {
+        // A deliberate facet change is a complete edit, like a pasted title.
+        immediateRef.current = true;
         switch (dimension) {
             case 'composer':
                 setComposerIds((prev) => toggleInSet(prev, id));
@@ -477,14 +547,29 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
         setMoreTick((t) => t + 1);
     };
 
-    const renderHit = (hit: ImslpSearchHit) => {
+    const hoverTimer = useRef<number | undefined>(undefined);
+    const cancelHover = () => window.clearTimeout(hoverTimer.current);
+    useEffect(() => cancelHover, [key, disabled, view]);
+    const rowIntent = (title: string) => ({
+        onFocus: () => prefetchImslpWork(title),
+        onPointerEnter: (event: React.PointerEvent) => {
+            if (disabled || event.pointerType === 'touch') return;
+            cancelHover();
+            hoverTimer.current = window.setTimeout(() => prefetchImslpWork(title), 65);
+        },
+        onPointerLeave: cancelHover,
+        onPointerDown: () => prefetchImslpWork(title),
+    });
+
+    const renderHit = (hit: DisplayHit) => {
         const parsed = displayWorkTitle(hit.title);
         const composer = hit.composer ?? parsed.composer;
         return (
-            <li key={`${hit.pageid}-${hit.title}`} className="break-inside-avoid border-t border-hairline">
+            <li key={hit.title} className="break-inside-avoid border-t border-hairline">
                 <button
                     type="button"
                     onClick={() => onSelectTitle(hit.title)}
+                    {...rowIntent(hit.title)}
                     disabled={disabled}
                     className={ROW_BUTTON_CLASS}
                 >
@@ -507,12 +592,12 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
         );
     };
 
-    const renderHitCard = (hit: ImslpSearchHit, index: number) => {
+    const renderHitCard = (hit: DisplayHit, index: number) => {
         const parsed = displayWorkTitle(hit.title);
         const composer = hit.composer ?? parsed.composer;
         return (
             <ImslpScoreCard
-                key={`${hit.pageid}-${hit.title}`}
+                key={hit.title}
                 index={index}
                 coverTitle={parsed.work}
                 coverComposer={composer}
@@ -561,6 +646,12 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                         type="search"
                         value={query}
                         onChange={(e) => {
+                            // A paste or autofill is already a complete edit.
+                            const inputType = (e.nativeEvent as InputEvent).inputType;
+                            immediateRef.current =
+                                inputType === 'insertFromPaste' ||
+                                inputType === 'insertReplacementText' ||
+                                e.target.value.length > query.length + 1;
                             setQuery(e.target.value);
                             // An edited query voids the "ignore its period" choice.
                             setIgnoreQueryPeriod(false);
@@ -639,7 +730,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                 </p>
             ) : null}
 
-            {showResults && (q.length >= 2 || categoryBackedFilters(filters)) ? (
+            {(showResults || visible.length > 0) && (q.length >= 2 || categoryBackedFilters(filters)) ? (
                 <div role="group" aria-label="Sort results" className={`${chipRowClassName} mt-3`}>
                     {(
                         [
@@ -653,7 +744,12 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                             type="button"
                             aria-pressed={sort === opt.id}
                             className={chipClassName(sort === opt.id)}
-                            onClick={() => setSort(opt.id)}
+                            onClick={() => {
+                                if (sort !== opt.id) {
+                                    immediateRef.current = true;
+                                    setSort(opt.id);
+                                }
+                            }}
                             disabled={disabled}
                         >
                             {opt.label}
@@ -665,18 +761,19 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
             {liveError ? (
                 <div className="mt-6 flex flex-wrap items-center gap-3 border-y border-hairline px-1 py-3">
                     <ErrorText>{liveError}</ErrorText>
+                    {!current && results?.length ? <span>Showing the previous search results.</span> : null}
                     <Button variant="secondary" size="sm" onClick={searchNow}>
                         Try again
                     </Button>
                 </div>
             ) : null}
 
-            {isLiveQuery && relaxedHint && (results?.length ?? 0) > 0 ? (
+            {showResults && relaxedHint && (results?.length ?? 0) > 0 ? (
                 <p className="mt-3 text-[13px] text-ink-muted">{relaxedHint}</p>
             ) : null}
 
             {showCurated ? (
-                <div key="popular" className="imslp-panel-view mt-9">
+                <div key="popular" className="imslp-panel-view imslp-immediate mt-9">
                     <h3 className={EYEBROW_CLASS}>Popular</h3>
                     <div className={view === 'grid' ? 'mt-[18px]' : `mt-[18px] ${COLUMNS_CLASS}`}>
                         {curatedGroups.map((group) => (
@@ -710,6 +807,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                                                 <button
                                                     type="button"
                                                     onClick={() => onSelectTitle(item.title)}
+                                                    {...rowIntent(item.title)}
                                                     disabled={disabled}
                                                     className={ROW_BUTTON_CLASS}
                                                 >
@@ -755,16 +853,13 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                 </div>
             ) : null}
 
-            {showResults && results.length > 0 ? (
+            {isLiveQuery && visible.length > 0 ? (
                 <div
-                    // One stable key: the list fades in when results first replace the
-                    // Popular shelf, then updates in place as the query or facets change.
-                    // Keyed on q, every keystroke remounted it and replayed the entrance.
                     key="results"
-                    aria-busy={searching}
-                    className={`imslp-panel-view mt-9 transition-opacity ${searching ? 'opacity-60' : ''}`}
+                    aria-busy={searching || (!current && !cached && !liveError)}
+                    className={`imslp-panel-view imslp-immediate mt-9 transition-opacity ${searching && current ? 'opacity-60' : ''}`}
                 >
-                    <h3 className={EYEBROW_CLASS}>Best matches</h3>
+                    <h3 className={EYEBROW_CLASS}>{preview.length ? 'Popular matches' : 'Best matches'}</h3>
                     <ul
                         className={
                             view === 'grid' ? `mt-[18px] ${GRID_UL_CLASS}` : `mt-3 ${COLUMNS_CLASS} ${RULED_UL_CLASS}`
@@ -788,7 +883,7 @@ export const ImslpSearchPanel = ({ disabled = false, onSelectTitle }: ImslpSearc
                             </ul>
                         </>
                     ) : null}
-                    {hasMore ? (
+                    {showResults && hasMore ? (
                         <div className="mt-4">
                             <Button variant="secondary" size="sm" onClick={showMore} disabled={searching}>
                                 Show more

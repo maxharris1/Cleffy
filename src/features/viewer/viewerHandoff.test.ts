@@ -11,6 +11,7 @@ import {
     stageViewerHandoff,
     startPrefetchedScoreDownload,
 } from '@/features/viewer/viewerHandoff';
+import { clearAccountMemory } from '@/lib/accountMemory';
 import type { DocumentRow } from '@/types/database';
 
 const DOC: DocumentRow = {
@@ -154,5 +155,11 @@ describe('viewerHandoff', () => {
             Promise.reject(new Error('network down')),
         );
         await expect(promise).rejects.toThrow('network down');
+    });
+
+    it('forgets unconsumed signed URLs and bytes on an account change', () => {
+        stageViewerHandoff(DOC.id, { doc: DOC, bytes: new ArrayBuffer(10), signedUrl: 'https://storage.local/a' });
+        clearAccountMemory();
+        expect(consumeViewerHandoff(DOC.id)).toBeNull();
     });
 });

@@ -30,6 +30,7 @@ export const FEATURE_AREAS = [
     'src/features/account',
     'src/features/auth',
     'src/features/billing',
+    'src/features/call',
     'src/features/demo',
     'src/features/export',
     'src/features/fingering',
@@ -49,6 +50,8 @@ export const FEATURE_AREAS = [
 ] as const;
 
 export const FUNCTION_CONTRACTS: readonly FunctionContract[] = [
+    { name: 'access-grant', probes: [{ method: 'DELETE', status: 405 }] },
+    { name: 'access-grant-accept', probes: [{ method: 'OPTIONS', status: '2xx' }] },
     { name: 'admin-alerts', probes: [{ method: 'GET', status: 405 }] },
     { name: 'analyze-annotations', probes: [{ method: 'OPTIONS', status: '2xx' }] },
     { name: 'analyze-notes', probes: [{ method: 'OPTIONS', status: '2xx' }] },
@@ -58,6 +61,7 @@ export const FUNCTION_CONTRACTS: readonly FunctionContract[] = [
         signedOutRoutes: [{ route: '/cancel', texts: ['Cancel your subscription', 'Email me a cancel link'] }],
     },
     { name: 'billing-mail-outbox', probes: [{ method: 'GET', status: 405 }] },
+    { name: 'call-ice', probes: [{ method: 'GET', status: 404 }] },
     { name: 'content-moderation', probes: [] },
     { name: 'content-notices', probes: [{ method: 'GET', status: 405 }] },
     { name: 'content-report', probes: [] },

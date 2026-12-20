@@ -79,6 +79,10 @@ export class AnnotationStore {
     private metaListeners = new Set<() => void>();
     private undo = new UndoStack();
     private onDirty: ((ids: readonly string[]) => void) | null = null;
+    private inFlightWrites = 0;
+    /** Hook active while writes are in flight, so detaching a closing page still flushes its last stroke. */
+    private inFlightDirty: ((ids: readonly string[]) => void) | null = null;
+    private inFlightHeld: (() => void) | null = null;
     private author: string | null = null;
     /**
      * Marks with changes another account queued on this device (see
@@ -129,7 +133,21 @@ export class AnnotationStore {
     constructor(
         private db: ScribblerDb,
         readonly docId: string,
+        /** The lesson page this store edits, or null for the score itself. */
+        readonly lessonPageId: string | null = null,
     ) {}
+
+    private inScope(annotation: Annotation): boolean {
+        return (annotation.lessonPageId ?? null) === this.lessonPageId;
+    }
+
+    private fromMirror(row: LocalAnnotation | undefined): Annotation | undefined {
+        if (!row || row.docId !== this.docId || !this.inScope(row)) {
+            return undefined;
+        }
+        const { pending: _pending, ...annotation } = row;
+        return normalizePage(annotation);
+    }
 
     /**
      * Hydrate the in-memory map from the Dexie mirror. Idempotent: every caller
@@ -161,10 +179,11 @@ export class AnnotationStore {
         // go first; any the sweep could not delete are nobody's
         // (opOwnerFor), so `foreign` keeps them out of memory.
         await sweepCutOffWrites(this.db, this.docId);
-        const [rows, foreign] = await Promise.all([
-            this.db.annotations.where('docId').equals(this.docId).toArray(),
-            this.foreignIds(),
-        ]);
+        const query =
+            this.lessonPageId === null
+                ? this.db.annotations.where('docId').equals(this.docId)
+                : this.db.annotations.where('lessonPageId').equals(this.lessonPageId);
+        const [rows, foreign] = await Promise.all([query.toArray(), this.foreignIds()]);
         if (generation !== this.generation) {
             // Reset for another account meanwhile: its own load applies.
             return;
@@ -174,13 +193,12 @@ export class AnnotationStore {
         // Drawn while the read was out: newer than anything held for them.
         const drawnMeanwhile = new Set(this.byId.keys());
         for (const row of rows) {
-            if (this.byId.has(row.id) || foreign.has(row.id)) {
+            const annotation = this.fromMirror(row);
+            if (!annotation || this.byId.has(row.id) || foreign.has(row.id)) {
                 continue;
             }
-            const { pending: _pending, ...annotation } = row;
-            this.byId.set(annotation.id, annotation);
+            this.applyMemory(annotation);
             if (!annotation.deletedAt) {
-                this.pageMap(annotation.page).set(annotation.id, annotation);
                 touched.add(annotation.page);
             }
         }
@@ -207,7 +225,7 @@ export class AnnotationStore {
         touched: Set<number>,
     ): void {
         settleOvertaken(this.author, this.docId, rows);
-        for (const held of heldMarksFor(this.author, this.docId)) {
+        for (const held of this.unsavedAnnotations()) {
             if (skip.has(held.id) || this.foreign.has(held.id)) {
                 continue;
             }
@@ -264,6 +282,9 @@ export class AnnotationStore {
 
     /** Show a set of annotations read-only in place of the live ones (null clears). */
     setHistoryOverlay(annotations: Annotation[] | null, kind: 'history' | 'preview' = 'history'): void {
+        if (this.lessonPageId !== null) {
+            return;
+        }
         this.overlayKind = kind;
         const touched = new Set<number>([...this.pages.keys()]);
         if (this.historyOverlay) {
@@ -276,7 +297,7 @@ export class AnnotationStore {
         } else {
             const overlay = new Map<number, Map<string, Annotation>>();
             for (const annotation of annotations) {
-                if (annotation.deletedAt) {
+                if (annotation.deletedAt || !this.inScope(annotation)) {
                     continue;
                 }
                 let map = overlay.get(annotation.page);
@@ -311,10 +332,13 @@ export class AnnotationStore {
      * Soft-deletes anything not in the snapshot; creates/updates/restores the rest.
      */
     async restoreFromSnapshot(snapshot: Annotation[]): Promise<void> {
+        if (this.lessonPageId !== null) {
+            return;
+        }
         if (this.historyOverlay) {
             this.setHistoryOverlay(null);
         }
-        const snapById = new Map(snapshot.filter((a) => !a.deletedAt).map((a) => [a.id, a]));
+        const snapById = new Map(snapshot.filter((a) => !a.deletedAt && this.inScope(a)).map((a) => [a.id, a]));
         const batch = this.beginBatch();
         // Memory reset for another account part way (setAuthor): the rest of
         // this account's restore is not that one's to make.
@@ -402,6 +426,9 @@ export class AnnotationStore {
     /** Hook for the sync engine (M3): poked after every committed op, with the marks it wrote. */
     setDirtyHook(hook: ((ids: readonly string[]) => void) | null): void {
         this.onDirty = hook;
+        if (hook && this.inFlightWrites > 0) {
+            this.inFlightDirty = hook;
+        }
     }
 
     /**
@@ -504,8 +531,8 @@ export class AnnotationStore {
             return;
         }
         for (const row of rows) {
-            if (row && row.docId === this.docId && !this.byId.has(row.id) && !this.foreign.has(row.id)) {
-                const { pending: _pending, ...annotation } = row;
+            const annotation = this.fromMirror(row);
+            if (annotation && !this.byId.has(annotation.id) && !this.foreign.has(annotation.id)) {
                 this.applyMemory(annotation);
                 touched.add(annotation.page);
             }
@@ -541,9 +568,8 @@ export class AnnotationStore {
                 this.pageMap(shown.page).delete(id);
                 touched.add(shown.page);
             }
-            const row = byId.get(id);
-            if (row && row.docId === this.docId && !this.foreign.has(id)) {
-                const { pending: _pending, ...annotation } = row;
+            const annotation = this.fromMirror(byId.get(id));
+            if (annotation && !this.foreign.has(id)) {
                 this.applyMemory(annotation);
                 touched.add(annotation.page);
             }
@@ -562,7 +588,19 @@ export class AnnotationStore {
         return this.undo.canRedo;
     }
 
-    async create(annotation: Annotation, options: { batch?: UndoBatchHandle } = {}): Promise<void> {
+    private forCreate(input: Annotation): Annotation {
+        if (this.lessonPageId !== null) {
+            return { ...input, docId: this.docId, lessonPageId: this.lessonPageId, page: 0 };
+        }
+        if (input.docId === this.docId && !('lessonPageId' in input)) {
+            return input;
+        }
+        const { lessonPageId: _lessonPageId, ...score } = input;
+        return { ...score, docId: this.docId };
+    }
+
+    async create(input: Annotation, options: { batch?: UndoBatchHandle } = {}): Promise<void> {
+        const annotation = this.forCreate(input);
         await this.commit({ type: 'create', annotation }, { recordUndo: true, batch: options.batch });
     }
 
@@ -589,7 +627,8 @@ export class AnnotationStore {
         }
         const touched = new Set<number>();
         const ops: CommitOp[] = [];
-        for (const annotation of annotations) {
+        for (const input of annotations) {
+            const annotation = this.forCreate(input);
             this.applyLocal(annotation);
             this.undo.pushInverse({ type: 'delete', id: annotation.id });
             ops.push({ type: 'create', annotation });
@@ -611,7 +650,8 @@ export class AnnotationStore {
         if (!prev || prev.deletedAt) {
             return;
         }
-        const next: Annotation = { ...prev, ...patch, updatedAt: nowIso() };
+        const { color = prev.color, payload = prev.payload } = patch;
+        const next: Annotation = { ...prev, color, payload, updatedAt: nowIso() };
         await this.commit({ type: 'update', annotation: next, prev }, { recordUndo: true });
     }
 
@@ -639,7 +679,12 @@ export class AnnotationStore {
         const held = new Set<string>();
         const touchedPages = new Set<number>();
         const rows: LocalAnnotation[] = [];
-        for (const remote of remotes) {
+        const mirrorOnly = new Map<string, Annotation>();
+        for (const input of remotes) {
+            if (input.docId !== this.docId) {
+                continue;
+            }
+            const remote = normalizePage(input);
             if (
                 pendingIds.has(remote.id) ||
                 this.unpersisted.has(remote.id) ||
@@ -649,20 +694,33 @@ export class AnnotationStore {
                 held.add(remote.id);
                 continue;
             }
-            const local = this.byId.get(remote.id);
+            const local = this.byId.get(remote.id) ?? mirrorOnly.get(remote.id);
             if (local && local.seq >= remote.seq) {
                 continue;
             }
-            this.byId.set(remote.id, remote);
-            if (remote.deletedAt) {
-                this.pageMap(remote.page).delete(remote.id);
-            } else {
-                this.pageMap(remote.page).set(remote.id, remote);
+            if (!this.inScope(remote)) {
+                mirrorOnly.set(remote.id, remote);
+                continue;
             }
+            this.applyMemory(remote);
             touchedPages.add(remote.page);
             rows.push({ ...remote, pending: 0 });
         }
-        if (rows.length > 0) {
+        if (mirrorOnly.size > 0) {
+            await this.db.transaction('rw', this.db.annotations, async () => {
+                const incoming = [...mirrorOnly.values()];
+                const current = await this.db.annotations.bulkGet([...mirrorOnly.keys()]);
+                incoming.forEach((remote, i) => {
+                    const row = current[i];
+                    if (row?.pending) {
+                        held.add(remote.id);
+                    } else if (!row || row.seq < remote.seq) {
+                        rows.push({ ...remote, pending: 0 });
+                    }
+                });
+                await this.db.annotations.bulkPut(rows);
+            });
+        } else if (rows.length > 0) {
             await this.db.annotations.bulkPut(rows);
         }
         for (const page of touchedPages) {
@@ -794,14 +852,11 @@ export class AnnotationStore {
      * the dropped ops left it. Repainting waits for `repaint`, called once the
      * transaction has committed. The store must already be loaded.
      */
-    adoptServerRowWithin(remote: Annotation): { saved: Promise<void>; repaint: () => void } {
-        const prev = this.byId.get(remote.id);
-        const pages = new Set([remote.page]);
-        if (prev && prev.page !== remote.page) {
-            this.pageMap(prev.page).delete(remote.id);
-            pages.add(prev.page);
-        }
-        this.applyMemory(remote);
+    adoptServerRowWithin(input: Annotation): { saved: Promise<void>; repaint: () => void } {
+        const remote = normalizePage(input);
+        const pages = new Set<number>();
+        const visible = remote.docId === this.docId && this.inScope(remote);
+        this.replaceMemory(remote.id, visible ? remote : undefined, pages);
         return {
             saved: this.db.annotations.put({ ...remote, pending: 0 }).then(() => undefined),
             repaint: () => pages.forEach((page) => this.notifyPage(page)),
@@ -909,7 +964,9 @@ export class AnnotationStore {
 
     /** The newest unsaved version of each mark with a failed write, tombstones included. */
     unsavedAnnotations(): Annotation[] {
-        return heldMarksFor(this.author, this.docId);
+        return heldMarksFor(this.author, this.docId)
+            .filter((a) => this.inScope(a))
+            .map(normalizePage);
     }
 
     /**
@@ -920,20 +977,19 @@ export class AnnotationStore {
      * held. Each goes out under the account that made it.
      */
     async retryFailedPersist(): Promise<boolean> {
-        const hooks = this.retryHooks;
-        const options: RetryOptions = hooks ? { serverRows: hooks.serverRows } : {};
-        const { ok, wrote, overtaken } = await retryHeld(this.author, this.docId, options);
-        if (overtaken.length > 0) {
-            // Drawn as the newer version: this device's newest copy, then the server's.
-            await this.reloadFromMirror(overtaken, { includeQueued: true }).catch(() => undefined);
-            hooks?.overtaken(overtaken);
-        }
-        this.notifyMeta();
-        this.onHeldChange?.();
-        if (wrote.length > 0) {
-            this.onDirty?.(wrote);
-        }
-        return ok;
+        return this.withWrite(async () => {
+            const hooks = this.retryHooks;
+            const options: RetryOptions = hooks ? { serverRows: hooks.serverRows } : {};
+            const { ok, wrote, overtaken } = await retryHeld(this.author, this.docId, options);
+            if (overtaken.length > 0) {
+                // Drawn as the newer version: this device's newest copy, then the server's.
+                await this.reloadFromMirror(overtaken, { includeQueued: true }).catch(() => undefined);
+                hooks?.overtaken(overtaken);
+            }
+            this.notifyMeta();
+            this.notifyHeld();
+            return { value: ok, dirty: wrote };
+        });
     }
 
     /**
@@ -952,6 +1008,37 @@ export class AnnotationStore {
      */
     setHeldHook(hook: (() => void) | null): void {
         this.onHeldChange = hook;
+        if (hook && this.inFlightWrites > 0) {
+            this.inFlightHeld = hook;
+        }
+    }
+
+    private async withWrite<T>(run: () => Promise<{ value: T; dirty?: readonly string[] }>): Promise<T> {
+        if (this.inFlightWrites === 0) {
+            this.inFlightDirty = this.onDirty;
+            this.inFlightHeld = this.onHeldChange;
+        }
+        this.inFlightWrites += 1;
+        let outcome: { value: T; dirty?: readonly string[] };
+        let dirtyHook: ((ids: readonly string[]) => void) | null;
+        try {
+            outcome = await run();
+        } finally {
+            dirtyHook = this.onDirty ?? this.inFlightDirty;
+            this.inFlightWrites -= 1;
+            if (this.inFlightWrites === 0) {
+                this.inFlightDirty = null;
+                this.inFlightHeld = null;
+            }
+        }
+        if (outcome.dirty && outcome.dirty.length > 0) {
+            dirtyHook?.(outcome.dirty);
+        }
+        return outcome.value;
+    }
+
+    private notifyHeld(): void {
+        (this.onHeldChange ?? this.inFlightHeld)?.();
     }
 
     /**
@@ -1012,22 +1099,7 @@ export class AnnotationStore {
             if (queued.has(id) || this.unpersisted.has(id) || this.hasPersistFailure(id) || this.foreign.has(id)) {
                 return;
             }
-            const row = rows[i];
-            const prev = this.byId.get(id);
-            if (row && row.docId !== this.docId) {
-                return;
-            }
-            if (prev && (!row || prev.page !== row.page)) {
-                this.pageMap(prev.page).delete(id);
-                touched.add(prev.page);
-            }
-            if (!row) {
-                this.byId.delete(id);
-                return;
-            }
-            const { pending: _pending, ...annotation } = row;
-            this.applyMemory(annotation);
-            touched.add(annotation.page);
+            this.replaceMemory(id, this.fromMirror(rows[i]), touched);
         });
         for (const page of touched) {
             this.notifyPage(page);
@@ -1135,42 +1207,41 @@ export class AnnotationStore {
         const CHUNK = 4000;
         const { author, live, generation } = press;
         const reversed = [...ops].reverse();
-        const inverses: UndoableOp[] = [];
-        const wrote: string[] = [];
-        for (let start = 0; start < reversed.length; start += CHUNK) {
-            if (generation !== this.generation) {
-                // Signed out, or reset for another account, since the press:
-                // the rest of the entry is not applied. A score lost meanwhile
-                // is left to persistMany, which keeps the chunk as closed ink.
-                throw new RecoveryCancelled();
-            }
-            const commits: CommitOp[] = [];
-            const touched = new Set<number>();
-            for (const op of reversed.slice(start, start + CHUNK)) {
-                const planned = this.applyUndoableInMemory(op);
-                if (planned) {
-                    commits.push(planned.commit);
-                    inverses.push(planned.inverse);
-                    touched.add(planned.commit.annotation.page);
+        return this.withWrite(async () => {
+            const inverses: UndoableOp[] = [];
+            const wrote: string[] = [];
+            for (let start = 0; start < reversed.length; start += CHUNK) {
+                if (generation !== this.generation) {
+                    // Signed out, or reset for another account, since the press:
+                    // the rest of the entry is not applied. A score lost meanwhile
+                    // is left to persistMany, which keeps the chunk as closed ink.
+                    throw new RecoveryCancelled();
                 }
-            }
-            if (commits.length > 0) {
-                try {
-                    await this.persistMany(commits, author, live);
-                } finally {
-                    // Drawn as memory has it either way: a write that failed
-                    // is held for retry, not undone.
-                    for (const page of touched) {
-                        this.notifyPage(page);
+                const commits: CommitOp[] = [];
+                const touched = new Set<number>();
+                for (const op of reversed.slice(start, start + CHUNK)) {
+                    const planned = this.applyUndoableInMemory(op);
+                    if (planned) {
+                        commits.push(planned.commit);
+                        inverses.push(planned.inverse);
+                        touched.add(planned.commit.annotation.page);
                     }
                 }
-                wrote.push(...commits.map((commit) => commit.annotation.id));
+                if (commits.length > 0) {
+                    try {
+                        await this.persistMany(commits, author, live);
+                    } finally {
+                        // Drawn as memory has it either way: a write that failed
+                        // is held for retry, not undone.
+                        for (const page of touched) {
+                            this.notifyPage(page);
+                        }
+                    }
+                    wrote.push(...commits.map((commit) => commit.annotation.id));
+                }
             }
-        }
-        if (wrote.length > 0) {
-            this.onDirty?.(wrote);
-        }
-        return inverses.length > 0 ? inverses : null;
+            return { value: inverses.length > 0 ? inverses : null, dirty: wrote };
+        });
     }
 
     private guardAtPress(): ReplayGuard {
@@ -1243,113 +1314,119 @@ export class AnnotationStore {
         // pre-edit set. Updates/deletes keep snapshot-first because a peer
         // tombstone during that yield must not still apply (`stillApplies`).
         if (op.type === 'create') {
-            const preEdit = options.recordUndo ? this.startingPointFor(author) : [];
-            this.applyLocal(op.annotation);
-            if (options.recordUndo) {
-                this.pushCommitInverse(op, this.undo.reserve(options.batch));
+            return this.withWrite(async () => {
+                const preEdit = options.recordUndo ? this.startingPointFor(author) : [];
+                this.applyLocal(op.annotation);
+                if (options.recordUndo) {
+                    this.pushCommitInverse(op, this.undo.reserve(options.batch));
+                    try {
+                        await this.captureStartingPoint(author, preEdit, live);
+                    } catch (err) {
+                        // Never written, but drawn: held for retry like a failed
+                        // write, with the day's starting point it still owes —
+                        // or, past the registry's bounds, undone and said so.
+                        // Once its account has signed out, or the score is lost:
+                        // held as signed-out or closed ink (Export or Discard),
+                        // and no longer drawn here.
+                        const cancelled = !live();
+                        const held = { op, author, order: live.order };
+                        if (cancelled) {
+                            keepCancelled(this.db, author, this.docId, [held], live);
+                        }
+                        const refused = cancelled ? [op] : holdOps(this.db, this.docId, [held], preEdit);
+                        if (refused.length > 0) {
+                            this.rollBack([op]);
+                        }
+                        this.releaseUnpersisted([op]);
+                        this.notifyPage(op.annotation.page);
+                        this.notifyMeta();
+                        this.notifyHeld();
+                        throw cancelled
+                            ? new RecoveryCancelled()
+                            : refused.length > 0
+                              ? new HeldInkFull([op], err)
+                              : err;
+                    }
+                }
                 try {
-                    await this.captureStartingPoint(author, preEdit, live);
-                } catch (err) {
-                    // Never written, but drawn: held for retry like a failed
-                    // write, with the day's starting point it still owes —
-                    // or, past the registry's bounds, undone and said so.
-                    // Once its account has signed out, or the score is lost:
-                    // held as signed-out or closed ink (Export or Discard),
-                    // and no longer drawn here.
-                    const cancelled = !live();
-                    const held = { op, author, order: live.order };
-                    if (cancelled) {
-                        keepCancelled(this.db, author, this.docId, [held], live);
-                    }
-                    const refused = cancelled ? [op] : holdOps(this.db, this.docId, [held], preEdit);
-                    if (refused.length > 0) {
-                        this.rollBack([op]);
-                    }
-                    this.releaseUnpersisted([op]);
+                    await this.persistMany([op], author, live);
+                } finally {
                     this.notifyPage(op.annotation.page);
                     this.notifyMeta();
-                    this.onHeldChange?.();
-                    throw cancelled ? new RecoveryCancelled() : refused.length > 0 ? new HeldInkFull([op], err) : err;
                 }
-            }
-            try {
-                await this.persistMany([op], author, live);
-            } finally {
-                this.notifyPage(op.annotation.page);
-                this.notifyMeta();
-            }
-            this.onDirty?.([op.annotation.id]);
-            return true;
+                return { value: true, dirty: [op.annotation.id] };
+            });
         }
 
         const { annotation } = op;
         const slotInFrameOpenAtStart = options.recordUndo ? this.undo.reserve(options.batch) : null;
 
-        // From here the edit is unsaved (see hasUnsavedEdit), though it is
-        // not drawn until the snapshot below is checked: a reconcile of this
-        // mark deciding in that yield would otherwise decide without it, and
-        // could drop an Undo this edit builds on (QA C1).
-        this.committing.set(annotation.id, (this.committing.get(annotation.id) ?? 0) + 1);
-        noteEditsInFlight(1, this.docId);
-        try {
-            // Capture today's starting point before the first user edit of the day.
-            if (options.recordUndo) {
-                const preEdit = this.startingPointFor(author);
-                try {
-                    await this.captureStartingPoint(author, preEdit, live);
-                } catch (err) {
-                    // Refused, as it always was: the edit never applies and
-                    // the mark stays as it is. The viewer still says an edit
-                    // could not be saved (refusedEditCount), and its Retry
-                    // writes the starting point. (Not once its account has
-                    // signed out: there is nothing left to say it to.)
-                    if (live()) {
-                        noteRefusedEdit(this.db, author, this.docId, preEdit);
+        return this.withWrite(async () => {
+            // From here the edit is unsaved (see hasUnsavedEdit), though it is
+            // not drawn until the snapshot below is checked: a reconcile of this
+            // mark deciding in that yield would otherwise decide without it, and
+            // could drop an Undo this edit builds on (QA C1).
+            this.committing.set(annotation.id, (this.committing.get(annotation.id) ?? 0) + 1);
+            noteEditsInFlight(1, this.docId);
+            try {
+                // Capture today's starting point before the first user edit of the day.
+                if (options.recordUndo) {
+                    const preEdit = this.startingPointFor(author);
+                    try {
+                        await this.captureStartingPoint(author, preEdit, live);
+                    } catch (err) {
+                        // Refused, as it always was: the edit never applies and
+                        // the mark stays as it is. The viewer still says an edit
+                        // could not be saved (refusedEditCount), and its Retry
+                        // writes the starting point. (Not once its account has
+                        // signed out: there is nothing left to say it to.)
+                        if (live()) {
+                            noteRefusedEdit(this.db, author, this.docId, preEdit);
+                        }
+                        this.undo.release(slotInFrameOpenAtStart);
+                        this.notifyMeta();
+                        throw err;
                     }
-                    this.undo.release(slotInFrameOpenAtStart);
-                    this.notifyMeta();
-                    throw err;
                 }
+
+                // The snapshot read yields. A peer erase in that window must not still
+                // tombstone (or undo-record) a row that is already gone. Nor may
+                // the edit apply once its account has signed out, or memory been
+                // reset for another account: it was never drawn, so nothing is lost.
+                if (!live() || generation !== this.generation || !this.stillApplies(op)) {
+                    this.undo.release(slotInFrameOpenAtStart);
+                    return { value: false };
+                }
+
+                // 1. In-memory map (render source) — synchronous, so the UI never waits on IndexedDB.
+                // `unpersisted` holds the edit from here.
+                this.applyLocal(annotation);
+            } finally {
+                const left = (this.committing.get(annotation.id) ?? 1) - 1;
+                if (left > 0) {
+                    this.committing.set(annotation.id, left);
+                } else {
+                    this.committing.delete(annotation.id);
+                }
+                noteEditsInFlight(-1, this.docId);
+                this.releaseSavedWaiters(annotation.id);
             }
 
-            // The snapshot read yields. A peer erase in that window must not still
-            // tombstone (or undo-record) a row that is already gone. Nor may
-            // the edit apply once its account has signed out, or memory been
-            // reset for another account: it was never drawn, so nothing is lost.
-            if (!live() || generation !== this.generation || !this.stillApplies(op)) {
-                this.undo.release(slotInFrameOpenAtStart);
-                return false;
+            // 2. Inverse for undo.
+            if (options.recordUndo) {
+                this.pushCommitInverse(op, slotInFrameOpenAtStart);
             }
 
-            // 1. In-memory map (render source) — synchronous, so the UI never waits on IndexedDB.
-            // `unpersisted` holds the edit from here.
-            this.applyLocal(annotation);
-        } finally {
-            const left = (this.committing.get(annotation.id) ?? 1) - 1;
-            if (left > 0) {
-                this.committing.set(annotation.id, left);
-            } else {
-                this.committing.delete(annotation.id);
+            // 3. Durable mirror + outbox, atomically. 4. Repaint — memory has the
+            // edit whether or not the write held — and wake the sync engine.
+            try {
+                await this.persistMany([op], author, live);
+            } finally {
+                this.notifyPage(annotation.page);
+                this.notifyMeta();
             }
-            noteEditsInFlight(-1, this.docId);
-            this.releaseSavedWaiters(annotation.id);
-        }
-
-        // 2. Inverse for undo.
-        if (options.recordUndo) {
-            this.pushCommitInverse(op, slotInFrameOpenAtStart);
-        }
-
-        // 3. Durable mirror + outbox, atomically. 4. Repaint — memory has the
-        // edit whether or not the write held — and wake the sync engine.
-        try {
-            await this.persistMany([op], author, live);
-        } finally {
-            this.notifyPage(annotation.page);
-            this.notifyMeta();
-        }
-        this.onDirty?.([annotation.id]);
-        return true;
+            return { value: true, dirty: [annotation.id] };
+        });
     }
 
     /**
@@ -1358,6 +1435,9 @@ export class AnnotationStore {
      * live set now has that edit in it, or else the live set as it stands.
      */
     private startingPointFor(author: string | null): Annotation[] {
+        if (this.lessonPageId !== null) {
+            return [];
+        }
         return owedStartingPoint(author, this.docId) ?? this.liveAnnotations();
     }
 
@@ -1371,6 +1451,9 @@ export class AnnotationStore {
         preEdit: Annotation[],
         live: InkWriteGuard,
     ): Promise<void> {
+        if (this.lessonPageId !== null) {
+            return;
+        }
         await ensureDayStartingSnapshot(this.db, this.docId, preEdit, null, live);
         startingPointWritten(author, this.docId);
     }
@@ -1417,6 +1500,20 @@ export class AnnotationStore {
         }
     }
 
+    private replaceMemory(id: string, annotation: Annotation | undefined, touched: Set<number>): void {
+        const prev = this.byId.get(id);
+        if (prev && prev.page !== annotation?.page) {
+            this.pageMap(prev.page).delete(id);
+            touched.add(prev.page);
+        }
+        if (annotation) {
+            this.applyMemory(annotation);
+            touched.add(annotation.page);
+        } else {
+            this.byId.delete(id);
+        }
+    }
+
     /** In-memory map updates (render source) — synchronous, UI never waits on IndexedDB. */
     private applyMemory(annotation: Annotation): void {
         this.byId.set(annotation.id, annotation);
@@ -1451,7 +1548,7 @@ export class AnnotationStore {
                 // Neither written nor held: not made, so not drawn either.
                 this.rollBack(err.ops);
                 this.notifyMeta();
-                this.onHeldChange?.();
+                this.notifyHeld();
             } else if (err instanceof RecoveryCancelled) {
                 // Its account signed out, or the score was lost, on the way:
                 // not written, and held as signed-out or closed ink
@@ -1459,14 +1556,14 @@ export class AnnotationStore {
                 // whoever this store draws for now.
                 this.rollBack(ops);
                 this.notifyMeta();
-                this.onHeldChange?.();
+                this.notifyHeld();
             }
             throw err;
         } finally {
             this.releaseUnpersisted(ops);
             if (heldMarkCount(author, this.docId) !== held) {
                 this.notifyMeta();
-                this.onHeldChange?.();
+                this.notifyHeld();
             }
         }
     }
@@ -1553,5 +1650,8 @@ export interface RetryHooks {
 }
 
 const EMPTY_PAGE: ReadonlyMap<string, Annotation> = new Map();
+
+const normalizePage = (annotation: Annotation): Annotation =>
+    annotation.lessonPageId != null && annotation.page !== 0 ? { ...annotation, page: 0 } : annotation;
 
 const nowIso = (): string => new Date().toISOString();

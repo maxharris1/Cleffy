@@ -24,6 +24,10 @@ vi.mock('@/features/student/studentApi', () => ({
     fetchSignInStillValid: (...args: unknown[]) => fetchSignInStillValid(...args),
 }));
 
+vi.mock('@/features/student/addedScores', () => ({
+    fetchMyAddedScores: async () => new Map(),
+}));
+
 // userTypeOf and displayNameOf stay real: the gate below is the page's own.
 vi.mock('@/features/auth/session', async (importOriginal) => ({
     ...(await importOriginal<typeof sessionModule>()),

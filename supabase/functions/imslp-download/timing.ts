@@ -7,6 +7,7 @@ export type ImslpDownloadSpan =
     | 'rl_ip'
     | 'auth'
     | 'elig_rl_del'
+    | 'import_preflight'
     | 'cache_read_claim'
     | 'lic_cache'
     | 'lic_live'
@@ -15,6 +16,7 @@ export type ImslpDownloadSpan =
     | 'imslp_credits'
     | 'hash_upload_pub'
     | 'db_doc_write'
+    | 'url_sign'
     | 'cache_release';
 
 export type ImslpDownloadTiming = RequestTiming<ImslpDownloadSpan>;

@@ -1,3 +1,5 @@
+import { searchPreflight, type LocalSearchRow } from './preflight.ts';
+import { withServerTiming, type RequestTiming, type TelemetryFields } from '../_shared/serverTiming.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import { SEARCH_TIMEOUT_COPY } from '../_shared/scoreSearchCopy.ts';
 import {
@@ -315,13 +317,6 @@ const fillCachedMembership = async (
     }
 };
 
-interface LocalSearchRow {
-    page_title?: string;
-    page_id?: number;
-    categories?: string[];
-    touched?: string | null;
-}
-
 const LOCAL_SEARCH_MIN_HITS = 5;
 
 const searchLocalCatalog = async (
@@ -359,20 +354,60 @@ const categoriesMissingSnapshot = async (categories: string[]): Promise<string[]
     return data as string[];
 };
 
-Deno.serve(async (req) => {
+// PostgREST calls are often more expensive than the query. The bundled
+// lookup returns the exact same ranked candidates and category gaps. Keep
+// the original RPCs for databases still rolling out the migration.
+const searchSnapshot = async (categories: string[], tokens: string[], aliases: string[], limit: number) => {
+    const admin = serviceClient();
+    if (admin && categories.length && (tokens.length || aliases.length)) {
+        const { data, error } = await admin.rpc('imslp_search_snapshot', {
+            p_categories: categories,
+            p_tokens: tokens,
+            p_alias_titles: aliases,
+            p_limit: limit,
+        });
+        if (!error && Array.isArray(data?.missing) && Array.isArray(data?.hits)) {
+            return { missing: data.missing as string[], hits: data.hits as LocalSearchRow[] };
+        }
+    }
+    const missing = await categoriesMissingSnapshot(categories);
+    const hits =
+        !missing.length && (tokens.length || aliases.length) ? await searchLocalCatalog(tokens, aliases, limit) : null;
+    return { missing, hits };
+};
+
+type SearchSpan = 'rl' | 'search_preflight' | 'catalog' | 'mw_search' | 'browse';
+const handleSearch = async (req: Request, timing: RequestTiming<SearchSpan>, fields: TelemetryFields) => {
     if (req.method === 'OPTIONS') {
-        return optionsResponse();
+        return optionsResponse(600);
     }
     if (req.method !== 'POST') {
         return jsonResponse({ error: 'Method not allowed' }, 405);
     }
 
-    const rate = await checkRateLimit(`search:${clientKey(req)}`, 40, 60_000);
-    if (!rate.ok) {
-        return jsonResponse({ error: 'Too many requests', retryAfterSec: rate.retryAfterSec }, 429);
-    }
+    const client = clientKey(req);
+    const denied = (retryAfterSec: number) => jsonResponse({ error: 'Too many requests', retryAfterSec }, 429);
+    const reserve = async () => {
+        const rate = await timing.time('rl', () => checkRateLimit(`search:${client}`, 40, 60_000));
+        return rate.ok ? null : denied(rate.retryAfterSec);
+    };
 
     const read = await readCappedJson(req, CONTROL_BODY_MAX_BYTES);
+    const input = read.ok && isJsonObject(read.value) ? read.value : null;
+    const q = typeof input?.q === 'string' ? input.q.trim() : '';
+    const hasSearchableQuery = /[\p{L}\p{N}]/u.test(q);
+    // Only prepare ordinary, bounded queries before admission. Charge malformed,
+    // large, punctuation-only and browse requests through the original gate.
+    const batch =
+        q.length >= 2 &&
+        q.length <= 256 &&
+        hasSearchableQuery &&
+        (input?.limit === undefined || Number.isInteger(input.limit)) &&
+        (input?.offset === undefined || Number.isInteger(input.offset));
+    if (!batch) {
+        const refusal = await reserve();
+        if (refusal) return refusal;
+    }
     if (!read.ok) {
         return read.status === 413
             ? jsonResponse(PAYLOAD_TOO_LARGE, 413)
@@ -389,7 +424,6 @@ Deno.serve(async (req) => {
         sort?: unknown;
     };
 
-    const q = typeof body.q === 'string' ? body.q.trim() : '';
     const filters = parseFilters(body.filters);
     const sort = parseSort(body.sort);
     const activeFilters = hasActiveFilters(filters);
@@ -400,7 +434,6 @@ Deno.serve(async (req) => {
 
     const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 300);
     const offset = Math.min(Math.max(Number(body.offset) || 0, 0), 10_000);
-    const hasSearchableQuery = /[\p{L}\p{N}]/u.test(q);
 
     try {
         if (q.length >= 2 && !hasSearchableQuery) {
@@ -417,7 +450,7 @@ Deno.serve(async (req) => {
         }
 
         if (q.length < 2 && activeFilters) {
-            const browsed = await browseFromIndex(filters, limit, offset, sort);
+            const browsed = await timing.time('browse', () => browseFromIndex(filters, limit, offset, sort));
             return jsonResponse({
                 results: browsed.results,
                 total: browsed.total,
@@ -444,15 +477,31 @@ Deno.serve(async (req) => {
         const eraGroups = hardFilterGroups({ eras: typedFilters.eras });
         const allGroups = categoryGroupsFor(typedFilters);
         const hardCategories = allGroups.flat();
-        const missingSnapshots = await categoriesMissingSnapshot(hardCategories);
-        const liveCategories = hardCategories.filter((c) => missingSnapshots.includes(c));
-        const cachedCategories = hardCategories.filter((c) => !missingSnapshots.includes(c));
-
         let tokens = tokenizeQuery(searchQ);
         // A curated label typed in full ("Prelude in C major (WTC I)") names its
         // page outright; it leads the nickname aliases.
         const labelTitles = labelTitlesForQuery(searchQ, POPULAR_WORKS);
         let aliasTitles = uniq([...labelTitles, ...aliasTitlesForQuery(q, WORK_ALIASES)]);
+
+        const candidateLimit = Math.min(300, Math.max(limit * 2, 150));
+        const admin = batch && hardCategories.length && (tokens.length || aliasTitles.length) ? serviceClient() : null;
+        const result = admin
+            ? await timing.time('search_preflight', () =>
+                  searchPreflight(admin, client, hardCategories, tokens, aliasTitles, candidateLimit),
+              )
+            : undefined;
+        if (result?.kind === 'denied') return denied(result.retryAfterSec);
+        if (batch && result?.kind !== 'admitted') {
+            const refusal = await reserve();
+            if (refusal) return refusal;
+        }
+        const { missing: missingSnapshots, hits: localRows } =
+            (result?.kind === 'admitted' ? result.snapshot : undefined) ??
+            (await timing.time('catalog', () => searchSnapshot(hardCategories, tokens, aliasTitles, candidateLimit)));
+        const liveCategories = hardCategories.filter((c) => missingSnapshots.includes(c));
+        const cachedCategories = hardCategories.filter((c) => !missingSnapshots.includes(c));
+        fields.missingCategories = missingSnapshots.length;
+        fields.catalogCandidates = localRows?.length ?? 0;
 
         const batches: RankBatch[] = [];
         const pushAliasBatch = (titles: string[]) => {
@@ -497,7 +546,6 @@ Deno.serve(async (req) => {
         let usedLocalOnly = false;
         let ranked: RankedHit[] = [];
         if (liveCategories.length === 0 && (tokens.length > 0 || aliasTitles.length > 0)) {
-            const localRows = await searchLocalCatalog(tokens, aliasTitles, Math.min(300, Math.max(limit * 2, 150)));
             if (localRows && localRows.length > 0) {
                 const localHits: MwSearchHit[] = [];
                 for (const row of localRows) {
@@ -549,6 +597,7 @@ Deno.serve(async (req) => {
             );
         };
 
+        fields.catalogOnly = usedLocalOnly;
         if (!usedLocalOnly) {
             const variants = buildSearchVariants(searchQ, { aliasTitles, facetTokens: facetTokens(typedFilters) });
             let variantFailures = 0;
@@ -556,7 +605,10 @@ Deno.serve(async (req) => {
             const liveBatches: RankBatch[] = await Promise.all(
                 variants.map(async (variant: SearchVariant) => {
                     try {
-                        return { variant, hits: await mwSearch(variant.q, perQuery, variant.what) };
+                        return {
+                            variant,
+                            hits: await timing.time('mw_search', () => mwSearch(variant.q, perQuery, variant.what)),
+                        };
                     } catch (err) {
                         variantFailures += 1;
                         lastVariantError = err;
@@ -604,6 +656,7 @@ Deno.serve(async (req) => {
             if (corrected) {
                 const correctedQ = corrected.join(' ');
                 try {
+                    fields.catalogOnly = false;
                     batches.push({
                         variant: { q: correctedQ, weight: 0.9 },
                         hits: await mwSearch(correctedQ, perQuery),
@@ -692,4 +745,6 @@ Deno.serve(async (req) => {
         const message = /canceling statement|statement timeout/i.test(raw) ? SEARCH_TIMEOUT_COPY : raw;
         return jsonResponse({ error: message }, 502);
     }
-});
+};
+
+Deno.serve(withServerTiming('imslp-search', handleSearch));

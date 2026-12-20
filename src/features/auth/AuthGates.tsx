@@ -36,26 +36,30 @@ export const RequireRegistered = ({
 };
 
 /** Session gate — only mounted when a project exists to ask. */
-const RequireGuestConfigured = ({ children }: { children: ReactNode }) => {
+const RequireGuestConfigured = ({ children, next }: { children: ReactNode; next?: string }) => {
     const { session, loading } = useSession();
     if (loading && !session) {
         return <BrandLoading />;
     }
     if (isRegisteredSession(session)) {
-        return <Navigate to={homeFor(session)} replace />;
+        return <Navigate to={next ?? homeFor(session)} replace />;
     }
     return children;
 };
 
-/** Blocks until session bootstrap finishes; registered users go to their own home. */
-export const RequireGuest = ({ children }: { children: ReactNode }) => {
+/**
+ * Blocks until session bootstrap finishes; registered users go to `next`, else
+ * their own home. A sign-in fires SIGNED_IN before its promise resolves, so
+ * this redirect lands after the form's own navigate and must agree with it.
+ */
+export const RequireGuest = ({ children, next }: { children: ReactNode; next?: string }) => {
     // Local-only builds have no project: do not call getSupabase(), which
     // throws, and do not block the landing page behind a session that
     // cannot exist.
     if (!isSupabaseConfigured()) {
         return children;
     }
-    return <RequireGuestConfigured>{children}</RequireGuestConfigured>;
+    return <RequireGuestConfigured next={next}>{children}</RequireGuestConfigured>;
 };
 
 /**

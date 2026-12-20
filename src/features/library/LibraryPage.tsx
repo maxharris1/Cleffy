@@ -1,3 +1,4 @@
+import { loadSearchPage, loadViewerPage } from '@/app/routePreload';
 import {
     lazy,
     memo,
@@ -12,6 +13,7 @@ import {
 } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 
+import { TrialEndingBanner } from '@/features/billing/TrialEndingBanner';
 import { HomeScreenPromptBanner } from '@/features/install/HomeScreenPromptBanner';
 import {
     LIBRARY_PAGE_SIZE,
@@ -27,9 +29,12 @@ import {
 } from '@/features/library/documentsService';
 import {
     fetchLibraryBootstrap,
+    prependCachedLibraryDocument,
     readCachedLibraryList,
     writeCachedLibraryList,
 } from '@/features/library/libraryBootstrap';
+import { primeLibraryCovers } from '@/features/library/thumbnailService';
+import { applyLibraryStarter } from '@/features/library/libraryStarter';
 import { libraryMutationEpoch } from '@/features/library/libraryCache';
 import { readHotLibraryList } from '@/features/library/libraryHotCache';
 import { coverDownloadsSettled } from '@/features/library/thumbnailRemote';
@@ -56,7 +61,7 @@ import { LocalOpenControl } from '@/features/library/LocalOpenControl';
 import { RowMenu, SharedScoreMenu } from '@/features/library/RowMenu';
 import { CopyPill } from '@/features/library/CopyPill';
 import { ScoreCard } from '@/features/library/ScoreCard';
-import { sameDocRow, useEntranceDelay, type ScoreActions } from '@/features/library/scoreRow';
+import { sameDocRow, type ScoreActions } from '@/features/library/scoreRow';
 import { ScoreLimitNotice } from '@/features/library/ScoreLimitNotice';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
 import {
@@ -111,7 +116,10 @@ const SEARCH_DEBOUNCE_MS = 300;
  * viewport update state as a reader scrolls, and each of those restarted a
  * transition's render, so an appended page could wait seconds to land.
  */
-const ROWS_PER_TASK = 24;
+const ROWS_PER_TASK = 32;
+// Start with the first desktop grid row. Let the first covers and navigation
+// controls paint before constructing menus for the rest of a large library.
+const FIRST_ROWS = 8;
 /** How long the first cards get to queue their covers before the viewer prefetch looks. */
 const COVERS_FIRST_MS = 400;
 /** The viewer prefetch waits for the covers at most this long. */
@@ -177,15 +185,18 @@ export const LibraryPage = () => {
         quotaExhausted = false,
         quotaUpgradeHint = true,
         openPricing,
+        entitlements,
     } = useOutletContext<LibraryOutletContext>();
     const [initialHot] = useState(() => readHotLibraryList(userId));
     const [documents, setDocuments] = useState<DocumentRow[] | null>(() => initialHot?.documents ?? null);
     const [searchParams, setSearchParams] = useSearchParams();
     const copiesParam = canManageStudents ? searchParams.get('copies') : null;
     const copiesMode = copiesParam !== null;
+    const assignParam = canManageStudents && !copiesMode ? searchParams.get('assign') : null;
     const [copyBook, setCopyBook] = useState<CopyBook | null>(null);
     const [copyRows, setCopyRows] = useState<CopyRows | null>(null);
     const [copyBookGeneration, setCopyBookGeneration] = useState(0);
+    const [roster, setRoster] = useState<ManagedStudentRow[] | null>(null);
     const [favorites, setFavorites] = useState<Set<string>>(() => initialHot?.favoriteIds ?? new Set());
     const [tags, setTags] = useState<LibraryTagRow[]>(() => initialHot?.tags ?? []);
     const [assignments, setAssignments] = useState<Map<string, string[]>>(() => initialHot?.documentTags ?? new Map());
@@ -202,9 +213,12 @@ export const LibraryPage = () => {
     /** Automatic retries since the list last loaded, for their backoff. */
     const autoRetriesRef = useRef(0);
     const [query, setQuery] = useState('');
+    /** The search text the server was last asked about (debounced, trimmed). */
+    const [debouncedQuery, setDebouncedQuery] = useState('');
     const searchRef = useRef<HTMLInputElement>(null);
     const clearQuery = () => {
         setQuery('');
+        setDebouncedQuery('');
         searchRef.current?.focus();
     };
     // Read once on mount: a stored preference that throws (private mode) falls
@@ -219,12 +233,12 @@ export const LibraryPage = () => {
     const [deleteTarget, setDeleteTarget] = useState<DocumentRow | null>(null);
     const [leaveTarget, setLeaveTarget] = useState<DocumentRow | null>(null);
     const [shareTarget, setShareTarget] = useState<DocumentRow | null>(null);
-    const [assignTarget, setAssignTarget] = useState<DocumentRow | null>(null);
+    const [assignTarget, setAssignTarget] = useState<{ doc: DocumentRow; preselect?: string } | null>(null);
+    /** A score picked in assign mode before the roster could say who `assignParam` is. */
+    const [pendingPick, setPendingPick] = useState<{ assignParam: string; doc: DocumentRow } | null>(null);
     const [tagTarget, setTagTarget] = useState<DocumentRow | null>(null);
     const [manageTagsOpen, setManageTagsOpen] = useState(false);
     const [busyAction, setBusyAction] = useState(false);
-    /** The search text the server was last asked about (debounced, trimmed). */
-    const [debouncedQuery, setDebouncedQuery] = useState('');
     const [remote, setRemote] = useState<RemoteResults | null>(null);
     /** Keyed like RemoteResults: a failure belongs to the search that failed. */
     const [remoteFailure, setRemoteFailure] = useState<{ key: string; message: string } | null>(null);
@@ -293,6 +307,10 @@ export const LibraryPage = () => {
         // second) that it does not depend on. The snapshot read runs alongside.
         let firstResolved = false;
         const first = fetchLibraryBootstrap(userId);
+        // The hot list is already on screen. Queue its first local covers
+        // alongside the Dexie snapshot, before intersection callbacks arrive.
+        const primedHot = initialHot !== null && reloadKey === 0;
+        if (primedHot) primeLibraryCovers(initialHot.documents);
         first.then(
             (boot) => {
                 // Only a FRESH answer makes the snapshot moot; a payload a
@@ -317,6 +335,7 @@ export const LibraryPage = () => {
             if (!cancelled && !firstResolved && cachedList && cachedList.documents.length > 0) {
                 mainCursorRef.current = cachedList.documents[cachedList.documents.length - 1] ?? null;
                 setAutoLoadPaused(false);
+                if (!primedHot) primeLibraryCovers(cachedList.documents);
                 setDocuments(cachedList.documents);
                 setHasMore(cachedList.hasMore);
                 setFavorites(cachedList.favoriteIds);
@@ -348,6 +367,46 @@ export const LibraryPage = () => {
             // outrun, the painted state (which already reflects the edits)
             // wins over any of the payloads; only an unpainted page takes the
             // last payload regardless, because anything beats no list at all.
+            const showLoadedLibrary = async (
+                docs: DocumentRow[],
+                more: boolean,
+                ids: Set<string>,
+                tagRows: LibraryTagRow[],
+                tagMap: Map<string, string[]>,
+            ) => {
+                const shown = await applyLibraryStarter(userId, docs, more);
+                if (cancelled) {
+                    return;
+                }
+                const added = shown.find((doc) => !docs.some((existing) => existing.id === doc.id));
+                if (added) {
+                    void prependCachedLibraryDocument(
+                        userId,
+                        {
+                            documents: docs,
+                            hasMore: more,
+                            favoriteIds: ids,
+                            tags: tagRows,
+                            documentTags: tagMap,
+                        },
+                        added,
+                    ).catch(() => undefined);
+                }
+                mainCursorRef.current = shown[shown.length - 1] ?? null;
+                setAutoLoadPaused(false);
+                if (!painted && !primedHot) primeLibraryCovers(shown);
+                setDocuments(shown);
+                setHasMore(more);
+                setFavorites(ids);
+                setTags(tagRows);
+                setAssignments(tagMap);
+                setError(null);
+                setLoadFailure(null);
+                autoRetriesRef.current = 0;
+                perfMark('library-network-paint');
+                perfLogIfDev();
+                window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
+            };
             for (let pass = 0; pass < 3; pass++) {
                 const lastPass = pass === 2;
                 try {
@@ -363,19 +422,13 @@ export const LibraryPage = () => {
                             return;
                         }
                     }
-                    mainCursorRef.current = boot.documents[boot.documents.length - 1] ?? null;
-                    setAutoLoadPaused(false);
-                    setDocuments(boot.documents);
-                    setHasMore(boot.hasMore);
-                    setFavorites(boot.favoriteIds);
-                    setTags(boot.tags);
-                    setAssignments(boot.documentTags);
-                    setError(null);
-                    setLoadFailure(null);
-                    autoRetriesRef.current = 0;
-                    perfMark('library-network-paint');
-                    perfLogIfDev();
-                    window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
+                    await showLoadedLibrary(
+                        boot.documents,
+                        boot.hasMore,
+                        boot.favoriteIds,
+                        boot.tags,
+                        boot.documentTags,
+                    );
                     return;
                 } catch (err: unknown) {
                     // Fallback: four parallel GETs if the bootstrap RPC is unavailable.
@@ -398,19 +451,7 @@ export const LibraryPage = () => {
                                 return;
                             }
                         }
-                        mainCursorRef.current = docs[docs.length - 1] ?? null;
-                        setAutoLoadPaused(false);
-                        setDocuments(docs);
-                        setHasMore(more);
-                        setFavorites(ids);
-                        setTags(tagRows);
-                        setAssignments(tagMap);
-                        setError(null);
-                        setLoadFailure(null);
-                        autoRetriesRef.current = 0;
-                        perfMark('library-network-paint');
-                        perfLogIfDev();
-                        window.setTimeout(() => void sweepPendingStorageCleanup(userId), 150);
+                        await showLoadedLibrary(docs, more, ids, tagRows, tagMap);
                         return;
                     } catch (fallbackErr: unknown) {
                         if (cancelled) {
@@ -436,7 +477,7 @@ export const LibraryPage = () => {
         return () => {
             cancelled = true;
         };
-    }, [userId, reloadKey]);
+    }, [userId, reloadKey, initialHot]);
 
     const retryLoad = () => {
         setLoadFailure(null);
@@ -500,7 +541,8 @@ export const LibraryPage = () => {
     const currentBook = copyBook?.generation === copyBookGeneration ? copyBook : null;
     const currentOrLastReadyBook = currentBook ?? (copyBook?.status === 'ready' ? copyBook : null);
 
-    const needsCopyBook = canManageStudents && (copiesMode || (!offline && view === 'grid' && !groupComposer));
+    const needsCopyBook =
+        canManageStudents && (copiesMode || assignParam !== null || (!offline && view === 'grid' && !groupComposer));
     useEffect(() => {
         if (!needsCopyBook || currentBook !== null) {
             return;
@@ -508,25 +550,33 @@ export const LibraryPage = () => {
         let cancelled = false;
         const generation = copyBookGeneration;
         const students = listRoster();
-        Promise.all([students, fetchCopyIndex(students)])
-            .then(([roster, index]) => {
+        students.then(
+            (list) => {
                 if (!cancelled) {
-                    setCopyBook({ generation, status: 'ready', students: roster, index });
+                    setRoster(list);
                 }
-            })
-            .catch((err: unknown) => {
-                if (!cancelled) {
-                    setCopyBook((prev) =>
-                        prev?.status === 'ready'
-                            ? prev
-                            : {
-                                  generation,
-                                  status: 'failed',
-                                  message: err instanceof Error ? err.message : 'Could not load student copies.',
-                              },
-                    );
-                }
-            });
+            },
+            () => {},
+        );
+        void Promise.allSettled([students, fetchCopyIndex(students)]).then(([roster, index]) => {
+            if (cancelled) {
+                return;
+            }
+            if (roster.status === 'fulfilled' && index.status === 'fulfilled') {
+                setCopyBook({ generation, status: 'ready', students: roster.value, index: index.value });
+                return;
+            }
+            const err: unknown = roster.status === 'rejected' ? roster.reason : (index as PromiseRejectedResult).reason;
+            setCopyBook((prev) =>
+                prev?.status === 'ready'
+                    ? prev
+                    : {
+                          generation,
+                          status: 'failed',
+                          message: err instanceof Error ? err.message : 'Could not load student copies.',
+                      },
+            );
+        });
         return () => {
             cancelled = true;
         };
@@ -548,6 +598,27 @@ export const LibraryPage = () => {
         readyBook?.students.filter((student) => student.archived_at === null || student.id === copiesParam) ?? [];
     const copiesStudent = pickerStudents.find((student) => student.id === copiesParam) ?? null;
     const copiesStudentId = copiesStudent?.id ?? null;
+    const rosterStudents = readyBook?.students ?? roster;
+    const assignStudent =
+        rosterStudents?.find((student) => student.id === assignParam && student.archived_at === null) ?? null;
+    const assignStudentId = assignStudent?.id;
+    const assignLookup: 'resolving' | 'found' | 'missing' | 'failed' | null =
+        assignParam === null
+            ? null
+            : rosterStudents
+              ? assignStudent
+                  ? 'found'
+                  : 'missing'
+              : currentBook?.status === 'failed'
+                ? 'failed'
+                : 'resolving';
+
+    if (pendingPick !== null && (assignLookup !== 'resolving' || pendingPick.assignParam !== assignParam)) {
+        setPendingPick(null);
+        if (pendingPick.assignParam === assignParam && assignStudentId) {
+            setAssignTarget({ doc: pendingPick.doc, preselect: assignStudentId });
+        }
+    }
 
     const showCopiesOf = useCallback(
         (rosterId: string, replace: boolean) =>
@@ -648,10 +719,10 @@ export const LibraryPage = () => {
     // The server learns about the query once typing pauses; clearing the box
     // is applied at once (there is nothing to fetch for an empty query).
     useEffect(() => {
-        const next = query.trim().toLowerCase();
-        const timer = setTimeout(() => setDebouncedQuery(next), next === '' ? 0 : SEARCH_DEBOUNCE_MS);
+        if (q === debouncedQuery) return;
+        const timer = setTimeout(() => setDebouncedQuery(q), SEARCH_DEBOUNCE_MS);
         return () => clearTimeout(timer);
-    }, [query]);
+    }, [q, debouncedQuery]);
 
     /**
      * With every score loaded, search, filters and sort all run in memory, as
@@ -720,7 +791,7 @@ export const LibraryPage = () => {
     // How many rows may be on the page; grows by ROWS_PER_TASK per task while
     // the list has more (see ROWS_PER_TASK). Never shrinks, so a list that
     // was whole once (a search cleared) comes back whole at once.
-    const [rowBudget, setRowBudget] = useState(ROWS_PER_TASK);
+    const [rowBudget, setRowBudget] = useState(FIRST_ROWS);
     // Within the row budget; a group past it waits for a later slice.
     let budgetLeft = rowBudget;
     const shownGroups =
@@ -862,6 +933,12 @@ export const LibraryPage = () => {
     }, [canLoadMore, loadingMore, loadMoreError, autoLoadPaused, allRowsShown]);
 
     const hasScores = documents !== null && documents.length > 0;
+    // Load only the Find screen's code, never a query. The first navigation
+    // can render synchronously even when the library is empty.
+    const hasList = documents !== null;
+    useEffect(() => {
+        if (hasList) prefetchWhenIdle('search', loadSearchPage);
+    }, [hasList]);
     // A shelf with scores on it is a score about to be opened: bring in the
     // viewer (and pdf.js) while the teacher looks, not after the tap. Covers
     // first, though: on a first visit those few hundred KB would share the
@@ -875,7 +952,7 @@ export const LibraryPage = () => {
         let cancelled = false;
         const prefetch = () => {
             if (!cancelled) {
-                prefetchWhenIdle('viewer', () => import('@/features/viewer/ViewerPage'));
+                prefetchWhenIdle('viewer', loadViewerPage);
             }
         };
         // Lets the first cards ask for their covers before the queue is read.
@@ -966,13 +1043,28 @@ export const LibraryPage = () => {
             toggleFavorite,
             rename: setRenameTarget,
             share: setShareTarget,
-            assign: canManageStudents ? setAssignTarget : undefined,
+            assign: canManageStudents
+                ? (doc) => {
+                      setPendingPick(null);
+                      setAssignTarget({ doc });
+                  }
+                : undefined,
+            pick: assignStudentId
+                ? (doc) => setAssignTarget({ doc, preselect: assignStudentId })
+                : assignParam !== null && (assignLookup === 'resolving' || assignLookup === 'failed')
+                  ? (doc) => {
+                        if (assignLookup === 'failed') {
+                            setCopyBookGeneration((generation) => generation + 1);
+                        }
+                        setPendingPick({ assignParam, doc });
+                    }
+                  : undefined,
             remove: setDeleteTarget,
             leave: setLeaveTarget,
             editTags: setTagTarget,
             filterTag: (tagId) => setActiveTagId((id) => (id === tagId ? null : tagId)),
         }),
-        [toggleFavorite, canManageStudents],
+        [toggleFavorite, canManageStudents, assignStudentId, assignParam, assignLookup],
     );
 
     const patchAssignment = (documentId: string, tagId: string, assigned: boolean) => {
@@ -1222,14 +1314,13 @@ export const LibraryPage = () => {
         </>
     );
 
-    let rowIndex = 0;
-
     return (
         <FileDropZone
             disabled={uploading || quotaExhausted}
             onFile={(file) => void onUpload(file).catch(() => undefined)}
         >
             <div className="mx-auto max-w-[1280px]">
+                <TrialEndingBanner userId={userId} entitlements={entitlements} />
                 <HomeScreenPromptBanner />
                 {/*
                   No upload button in the header: the shell's top bar carries a
@@ -1254,6 +1345,15 @@ export const LibraryPage = () => {
                             copiesStudent ? (
                                 <CopiesSubtitle student={copiesStudent} />
                             ) : null
+                        ) : assignStudent ? (
+                            <AssignSubtitle student={assignStudent} />
+                        ) : assignParam !== null && (assignLookup === 'resolving' || assignLookup === 'failed') ? (
+                            <AssignWaitSubtitle
+                                studentId={assignParam}
+                                failed={assignLookup === 'failed'}
+                                pickedTitle={pendingPick?.doc.title ?? null}
+                                onRetry={forgetCopyBook}
+                            />
                         ) : (
                             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                                 <p>Upload, organize, and share the scores you teach from.</p>
@@ -1342,7 +1442,19 @@ export const LibraryPage = () => {
                                         id="library-search"
                                         type="search"
                                         value={query}
-                                        onChange={(e) => setQuery(e.target.value)}
+                                        onChange={(e) => {
+                                            const value = e.target.value;
+                                            setQuery(value);
+                                            // A pasted title needs no typing pause. Keep matching against
+                                            // the full server library whenever the local list is partial.
+                                            if (
+                                                !value.trim() ||
+                                                (e.nativeEvent as InputEvent).inputType === 'insertFromPaste' ||
+                                                value.length > query.length + 1
+                                            ) {
+                                                setDebouncedQuery(value.trim().toLowerCase());
+                                            }
+                                        }}
                                         onKeyDown={(e) => {
                                             if (e.key === 'Escape' && query !== '' && !e.nativeEvent.isComposing) {
                                                 e.preventDefault();
@@ -1500,7 +1612,6 @@ export const LibraryPage = () => {
                                                 <ScoreCard
                                                     key={`${group.label ?? 'all'}-${doc.id}`}
                                                     doc={doc}
-                                                    index={rowIndex++}
                                                     stripComposer={groupComposer && group.label !== null}
                                                     isFavorite={favorites.has(doc.id)}
                                                     isOwner={doc.owner_id === userId}
@@ -1529,7 +1640,6 @@ export const LibraryPage = () => {
                                                 <ScoreRow
                                                     key={`${group.label ?? 'all'}-${doc.id}`}
                                                     doc={doc}
-                                                    index={rowIndex++}
                                                     stripComposer={groupComposer && group.label !== null}
                                                     assignedTags={docTags(doc.id)}
                                                     isFavorite={favorites.has(doc.id)}
@@ -1607,8 +1717,9 @@ export const LibraryPage = () => {
                     ) : null}
                     {assignTarget ? (
                         <AssignDialog
-                            documentId={assignTarget.id}
-                            documentTitle={assignTarget.title}
+                            documentId={assignTarget.doc.id}
+                            documentTitle={assignTarget.doc.title}
+                            preselectStudentId={assignTarget.preselect}
                             onClose={() => setAssignTarget(null)}
                             onAssigned={forgetCopyBook}
                         />
@@ -1674,6 +1785,55 @@ export const CopiesSubtitle = ({ student }: { student: Pick<ManagedStudentRow, '
             className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
         >
             Open {firstNameOf(student.display_name)}’s page
+        </Link>
+    </p>
+);
+
+const AssignSubtitle = ({ student }: { student: Pick<ManagedStudentRow, 'id' | 'display_name'> }) => (
+    <p>
+        Pick a score to assign to {student.display_name}.{' '}
+        <Link
+            to={`/students/${student.id}`}
+            className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
+        >
+            Back to {firstNameOf(student.display_name)}’s page
+        </Link>
+    </p>
+);
+
+const AssignWaitSubtitle = ({
+    studentId,
+    failed,
+    pickedTitle,
+    onRetry,
+}: {
+    studentId: string;
+    failed: boolean;
+    pickedTitle: string | null;
+    onRetry: () => void;
+}) => (
+    <p role="status" aria-label={failed ? 'Couldn’t load your students' : 'Loading your students'}>
+        {failed ? (
+            <>
+                Couldn’t load your students.{' '}
+                <button
+                    type="button"
+                    onClick={onRetry}
+                    className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
+                >
+                    Retry
+                </button>
+            </>
+        ) : pickedTitle ? (
+            `Loading your students… “${pickedTitle}” opens to assign once they’re in.`
+        ) : (
+            'Loading your students… Pick a score to assign.'
+        )}{' '}
+        <Link
+            to={`/students/${studentId}`}
+            className="font-medium underline underline-offset-3 hover:text-ink pointer-coarse:inline-block pointer-coarse:hit-44-y"
+        >
+            Back to student’s page
         </Link>
     </p>
 );
@@ -1761,8 +1921,6 @@ const NO_TAGS: LibraryTagRow[] = [];
 
 interface ScoreRowProps {
     doc: DocumentRow;
-    /** Position in the list when the row mounted — only the entrance stagger reads it. */
-    index: number;
     stripComposer: boolean;
     assignedTags: LibraryTagRow[];
     isFavorite: boolean;
@@ -1773,18 +1931,14 @@ interface ScoreRowProps {
 
 /** The list view's row. Memoized like ScoreCard, for the same reason. */
 export const ScoreRow = memo(
-    ({ doc, index, stripComposer, assignedTags, isFavorite, isOwner, actions, copy }: ScoreRowProps) => {
+    ({ doc, stripComposer, assignedTags, isFavorite, isOwner, actions, copy }: ScoreRowProps) => {
         const hasTags = assignedTags.length > 0;
         const visibleTags = assignedTags.slice(0, INLINE_TAG_LIMIT);
         const overflow = assignedTags.length - visibleTags.length;
-        const entranceDelay = useEntranceDelay(index);
         const onTags = () => actions.editTags(doc);
 
         return (
-            <li
-                className={`library-list-item${entranceDelay === null ? ' library-card-settled' : ''}`}
-                style={entranceDelay === null ? undefined : { animationDelay: `${entranceDelay}ms` }}
-            >
+            <li className="library-list-item library-card-settled">
                 <div className="group relative flex items-center gap-0.5 border-t border-hairline px-1 transition-colors pointer-coarse:pr-2 hover:bg-ink/[0.03]">
                     {/*
                       Sibling of the text block, not a child of it: that block turns
@@ -1797,6 +1951,14 @@ export const ScoreRow = memo(
                             <div className="flex min-w-0 items-center gap-2">
                                 <Link
                                     to={`/doc/${doc.id}`}
+                                    onClick={
+                                        actions.pick && isOwner
+                                            ? (event) => {
+                                                  event.preventDefault();
+                                                  actions.pick?.(doc);
+                                              }
+                                            : undefined
+                                    }
                                     className="min-w-0 text-[15px] font-semibold text-ink transition-colors line-clamp-2 group-hover:text-accent-hover sm:line-clamp-none sm:block sm:truncate after:absolute after:inset-0 after:content-['']"
                                 >
                                     {stripComposer ? displayTitleOf(doc.title) : doc.title}

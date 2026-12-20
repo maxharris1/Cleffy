@@ -33,6 +33,7 @@ describe('signUpWithPassword and attribution', () => {
 
         await expect(signUpWithPassword('a@example.com', 'pw-123456', null)).resolves.toEqual({
             needsEmailConfirmation: true,
+            userId: 'u1',
         });
 
         expect(sentData()).toEqual({ attribution: readAttribution() });

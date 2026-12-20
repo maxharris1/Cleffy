@@ -6,6 +6,7 @@ import {
     ChevronRight,
     ChevronUp,
     Columns2,
+    Copy,
     EllipsisVertical,
     FileText,
     Hourglass,
@@ -14,15 +15,19 @@ import {
     Library,
     List,
     LocateFixed,
+    Mail,
     Maximize,
+    MessageSquare,
+    Mic,
+    MicOff,
     Minus,
     MoveVertical,
     Music,
     Pause,
+    PhoneOff,
     Play,
     Plus,
     Pointer,
-    Printer,
     RectangleVertical,
     Redo2,
     RefreshCw,
@@ -39,6 +44,8 @@ import {
     Undo2,
     Upload,
     Users,
+    Video,
+    VideoOff,
     Volume2,
     VolumeX,
     WandSparkles,
@@ -71,7 +78,9 @@ export const CheckboxIcon = withBrandStroke(Square);
 export const CheckboxCheckedIcon = withBrandStroke(SquareCheck);
 export const PointerIcon = withBrandStroke(Pointer);
 export const ScrollIcon = withBrandStroke(MoveVertical);
-export const PrinterIcon = withBrandStroke(Printer);
+export const MailIcon = withBrandStroke(Mail);
+export const MessageIcon = withBrandStroke(MessageSquare);
+export const CopyIcon = withBrandStroke(Copy);
 export const PrintHandwritingIcon = withBrandStroke(WandSparkles);
 export const StarIcon = withBrandStroke(Star);
 export const TagIcon = withBrandStroke(Tags);
@@ -83,6 +92,11 @@ export const LayoutGridIcon = withBrandStroke(LayoutGrid);
 export const ListIcon = withBrandStroke(List);
 export const LibraryIcon = withBrandStroke(Library);
 export const StudentsIcon = withBrandStroke(Users);
+export const VideoIcon = withBrandStroke(Video);
+export const VideoOffIcon = withBrandStroke(VideoOff);
+export const MicIcon = withBrandStroke(Mic);
+export const MicOffIcon = withBrandStroke(MicOff);
+export const PhoneOffIcon = withBrandStroke(PhoneOff);
 export const SearchIcon = withBrandStroke(Search);
 
 // Play-along transport.

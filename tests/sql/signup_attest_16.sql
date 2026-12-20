@@ -1,5 +1,5 @@
 -- Behaviour proof for 20261202120000_signup_attest_16.sql and
--- 20261217120000_email_signup_without_age_gate.sql: attest_16 and legacy gates
+-- 20270106120000_email_signup_without_age_gate.sql: attest_16 and legacy gates
 -- still pass, an email sign-up with no age_gate object is allowed, and a
 -- present but invalid gate is still refused. Also covers OAuth sign-up, the
 -- auth.users INSERT trigger, and the is_anonymous guard.

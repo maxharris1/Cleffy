@@ -1,10 +1,14 @@
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ScoreThumb } from '@/features/library/ScoreThumb';
 
 const getThumbnail = vi.hoisted(() => vi.fn());
-vi.mock('@/features/library/thumbnailService', () => ({ getThumbnail }));
+vi.mock('@/features/library/thumbnailService', () => ({
+    getThumbnail,
+    getMemoryThumbnailBlob: () => null,
+    readyCoverUrl: () => undefined,
+}));
 
 const createObjectURL = vi.fn(() => 'blob:thumb-1');
 const revokeObjectURL = vi.fn();
@@ -55,5 +59,42 @@ describe('ScoreThumb', () => {
         await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
         unmount();
         expect(revokeObjectURL).toHaveBeenCalledWith('blob:thumb-1');
+    });
+
+    it('waits for visibility, cancels a replaced revision and ignores its late result', async () => {
+        let notify!: (entries: { target: Element; isIntersecting: boolean }[]) => void;
+        const unobserve = vi.fn();
+        vi.stubGlobal(
+            'IntersectionObserver',
+            class {
+                constructor(callback: typeof notify) {
+                    notify = callback;
+                }
+                observe() {}
+                unobserve = unobserve;
+            },
+        );
+        let finish!: (blob: Blob) => void;
+        getThumbnail
+            .mockImplementationOnce(
+                () =>
+                    new Promise<Blob>((resolve) => {
+                        finish = resolve;
+                    }),
+            )
+            .mockResolvedValue(null);
+        const { container, rerender } = render(<ScoreThumb docId="d1" contentRev={2} />);
+        const target = container.firstElementChild!;
+        notify([{ target, isIntersecting: false }]);
+        expect(getThumbnail).not.toHaveBeenCalled();
+        notify([{ target, isIntersecting: true }]);
+        expect(getThumbnail).toHaveBeenCalledWith('d1', 2, null);
+        rerender(<ScoreThumb docId="d1" contentRev={3} />);
+        await act(async () => finish(new Blob(['old'])));
+        expect(createObjectURL).not.toHaveBeenCalled();
+        await act(async () => notify([{ target, isIntersecting: true }]));
+        expect(getThumbnail).toHaveBeenLastCalledWith('d1', 3, null);
+        expect(unobserve).toHaveBeenCalledTimes(2);
+        expect(container.querySelector('img')).toBeNull();
     });
 });

@@ -147,7 +147,7 @@ export const ImslpWorkPanel = ({
                 : null;
 
     return (
-        <div className="imslp-panel-view mt-2">
+        <div className="imslp-panel-view imslp-immediate mt-2">
             <button type="button" onClick={onBack} className={buttonClassName('ghost', 'sm', '-ml-3.5')}>
                 <ArrowLeftIcon size={16} aria-hidden />
                 Back

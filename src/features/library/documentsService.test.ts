@@ -45,6 +45,7 @@ const cacheFailure = vi.hoisted(() => ({ put: null as Error | null, get: null as
 // never pull pdf.js in.
 vi.mock('@/features/library/thumbnailService', () => ({
     getThumbnail: vi.fn(() => Promise.resolve(null)),
+    forgetMemoryThumbnails: vi.fn(),
 }));
 vi.mock('@/sync/db', () => {
     const table = (impl: Record<string, unknown>) => impl;
@@ -171,6 +172,7 @@ import { perfReport } from '@/lib/perf';
 import {
     deleteDocument,
     fetchLibraryPage,
+    fetchDocumentAndRole,
     importDocumentFromImslp,
     leaveSharedDocument,
     listDocuments,
@@ -2484,5 +2486,50 @@ describe('loadDocumentOffline', () => {
 
         await putCache(row());
         expect((await loadDocumentOffline(id, 'user-1'))?.doc.copy_kind).toBeNull();
+    });
+});
+
+describe('one caller-scoped viewer confirmation', () => {
+    const setup = (reply: unknown[]) => {
+        const urls: URL[] = [];
+        const client = createClient('https://db.test', 'anon-key', {
+            auth: { persistSession: false, autoRefreshToken: false },
+            global: {
+                fetch: async (input) => {
+                    const url = new URL(String(input));
+                    urls.push(url);
+                    if (url.searchParams.has('document_members.user_id')) return Response.json(reply);
+                    return Response.json(url.pathname.endsWith('/documents') ? [doc()] : [{ role: 'viewer' }]);
+                },
+            },
+        });
+        vi.mocked(getSupabase).mockReturnValue(client as never);
+        return urls;
+    };
+    it.each(['owner', 'editor', 'viewer', null])('returns only the document and own %s role', async (role) => {
+        const row = doc();
+        const urls = setup([{ ...row, document_members: role ? [{ user_id: 'u', role }] : [] }]);
+        expect(await fetchDocumentAndRole(row.id, 'u')).toEqual([
+            { status: 'fulfilled', value: row },
+            { status: 'fulfilled', value: role },
+        ]);
+        expect(urls).toHaveLength(1);
+        expect(urls[0]?.searchParams.get('id')).toBe('eq.' + row.id);
+        expect(urls[0]?.searchParams.get('document_members.user_id')).toBe('eq.u');
+        expect(urls[0]?.searchParams.get('select')).toBe('*,document_members(user_id,role)');
+    });
+    it('honors a missing document without retrying it', async () => {
+        const urls = setup([]);
+        expect(await fetchDocumentAndRole(doc().id, 'u')).toEqual([
+            { status: 'fulfilled', value: null },
+            { status: 'fulfilled', value: null },
+        ]);
+        expect(urls).toHaveLength(1);
+    });
+    it('never takes the role of a different member', async () => {
+        const urls = setup([{ ...doc(), document_members: [{ user_id: 'other', role: 'owner' }] }]);
+        const [, role] = await fetchDocumentAndRole(doc().id, 'u');
+        expect(role).toEqual({ status: 'fulfilled', value: 'viewer' });
+        expect(urls).toHaveLength(3);
     });
 });

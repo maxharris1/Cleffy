@@ -22,12 +22,15 @@ if (REQUIRED && !BASE) {
 
 const PASSWORD = 'cleffy-local-test';
 
-const STATES = [
-    { email: 'qa-new@cleffy.test', plan: 'Free', scores: [] },
+type QaLibraryState = { email: string; plan: string; scores: readonly string[] };
+
+const STATES: readonly QaLibraryState[] = [
+    // Accounts seeded with no scores receive Für Elise on the first library open.
+    { email: 'qa-new@cleffy.test', plan: 'Free', scores: ['Für Elise'] },
     { email: 'qa-one-score@cleffy.test', plan: 'Free', scores: ['Satie — Gymnopédie No. 1'] },
-    { email: 'qa-subscribed@cleffy.test', plan: 'Personal', scores: [] },
-    { email: 'qa-lapsed@cleffy.test', plan: 'Free', scores: [] },
-] as const;
+    { email: 'qa-subscribed@cleffy.test', plan: 'Personal', scores: ['Für Elise'] },
+    { email: 'qa-lapsed@cleffy.test', plan: 'Free', scores: ['Für Elise'] },
+];
 
 describe.skipIf(!BASE)('QA seeded states sign in through the login form', () => {
     let browser: Browser;

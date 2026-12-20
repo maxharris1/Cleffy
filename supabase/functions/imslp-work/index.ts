@@ -76,7 +76,7 @@ Deno.serve(
         fields.pdfTitles = 0;
         fields.workCacheHit = null;
         if (req.method === 'OPTIONS') {
-            return optionsResponse();
+            return optionsResponse(600);
         }
         if (req.method !== 'POST') {
             return jsonResponse({ error: 'Method not allowed' }, 405);
@@ -115,7 +115,7 @@ Deno.serve(
             const admin = serviceClient();
             maybeScheduleCacheSweep(admin);
             const cachedWork = admin
-                ? await timing.time('work_cache', () => readWorkEditionsCache(admin, title))
+                ? await timing.time('work_cache', () => readWorkEditionsCache(admin, title, Date.now(), true))
                 : null;
             fields.workCacheHit = cachedWork !== null;
 
@@ -161,6 +161,7 @@ Deno.serve(
                     cachedWork.canonicalTitle,
                     pdfTitles,
                     { cacheOnly },
+                    cachedWork.licenses,
                 );
                 fields.licenseSource = licenseSource;
                 if (cacheOnly && licenseSource !== 'cache') {

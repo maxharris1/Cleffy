@@ -1,4 +1,13 @@
-import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
+import {
+    Suspense,
+    lazy,
+    startTransition,
+    useEffect,
+    useEffectEvent,
+    useRef,
+    useState,
+    type CSSProperties,
+} from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
@@ -17,13 +26,17 @@ import {
     readCachedLibraryList,
     type LibraryListSnapshot,
 } from '@/features/library/libraryBootstrap';
+import { takePendingPlan, type PendingPlan } from '@/features/marketing/pendingPlan';
 import { stageViewerHandoff, startPrefetchedScoreDownload } from '@/features/viewer/viewerHandoff';
 import { features } from '@/lib/features';
+import { recentImport, reuseOrDownload } from '@/features/library/recentImport';
+import { scoreTrial } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { prefersReducedMotion } from '@/lib/motion';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import type { DocumentRow, EffectiveTier } from '@/types/database';
+import type { DocumentRow, EffectiveTier, Entitlements } from '@/types/database';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
+import { AccessGrantNotice } from '@/features/billing/AccessGrantNotice';
 import { PlanBadge } from '@/features/billing/PlanBadge';
 import { clearCachedEntitlements, isUnlimited } from '@/features/billing/entitlementsService';
 import {
@@ -33,8 +46,8 @@ import {
     parseLooseLimitError,
     type LimitReachedError,
 } from '@/features/billing/limitErrors';
-import { ownSubscriptionOf } from '@/features/billing/planStatus';
-import { useEntitlements } from '@/features/billing/useEntitlements';
+import { ownSubscriptionOf, planPeriodOf } from '@/features/billing/planStatus';
+import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { buttonClassName, menuLinkChipClassName } from '@/ui/classNames';
 import { ChevronDownIcon, LibraryIcon, SearchIcon, StudentsIcon, UploadIcon } from '@/ui/icons';
 import { Menu, MenuItem, MenuSeparator } from '@/ui/Menu';
@@ -101,6 +114,7 @@ export type LibraryOutletContext = {
     /** False on student (limit 0): disabled copy, no upgrade CTA. */
     quotaUpgradeHint?: boolean;
     tier: EffectiveTier;
+    entitlements?: Entitlements | null;
     /**
      * Whether this plan includes a student roster at all.
      *
@@ -112,6 +126,8 @@ export type LibraryOutletContext = {
      */
     canManageStudents: boolean;
     openPricing: () => void;
+    trialEligible?: boolean | null;
+    openTeacherTrial?: () => void;
 };
 
 /**
@@ -198,10 +214,21 @@ const LibraryFrame = ({
     const [importOffer, setImportOffer] = useState<DocumentRow | null>(null);
     const [uploadLimit, setUploadLimit] = useState<LimitReachedError | null>(null);
     const [capReached, setCapReached] = useState(false);
-    const [pricingOpen, setPricingOpen] = useState(false);
+    const [pricingTarget, setPricingTarget] = useState<
+        'plans' | 'teacherTrial' | 'keep' | { plan: PendingPlan } | null
+    >(null);
     const { pathname } = useLocation();
     const libraryMatch = useMatch('/library');
-    const { entitlements } = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
+    const entitlementsState = useEntitlements(userId, { viaLibraryBootstrap: Boolean(libraryMatch) });
+    const { entitlements } = entitlementsState;
+    const trialEligible = trialEligibilityOf(entitlementsState);
+    const readyForPlan = Boolean(libraryMatch) && !entitlementsState.loading && entitlements?.user_id === userId;
+    useEffect(() => {
+        if (!readyForPlan) return;
+        const plan = takePendingPlan();
+        if (plan) startTransition(() => setPricingTarget({ plan }));
+    }, [readyForPlan]);
+
     const headerRef = useRef<HTMLElement | null>(null);
     const [barHeight, setBarHeight] = useState<number | null>(null);
 
@@ -221,6 +248,7 @@ const LibraryFrame = ({
         return () => observer.disconnect();
     }, []);
     const tier = entitlements?.tier ?? 'free';
+    const planPeriod = planPeriodOf(entitlements);
     // Hidden until the plan is known rather than shown and withdrawn: entitlements
     // come back from the Dexie cache on any repeat visit, so the wait is a frame,
     // and offering a roster only to retract it is the worse of the two flickers.
@@ -511,8 +539,18 @@ const LibraryFrame = ({
                 };
             }
             const willNavigate = !signal?.aborted && stillOn(startedAt);
+            const url = result.signedUrl;
             const prefetchedDownload =
-                willNavigate && result.signedUrl ? startPrefetchedScoreDownload(result.signedUrl) : undefined;
+                willNavigate && url
+                    ? scoreTrial === 'bytes'
+                        ? startPrefetchedScoreDownload(url, () =>
+                              reuseOrDownload(
+                                  () => recentImport(userId, result.document, beforeSnap?.documents ?? []),
+                                  () => startPrefetchedScoreDownload(url),
+                              ),
+                          )
+                        : startPrefetchedScoreDownload(url)
+                    : undefined;
             rememberNewScore(before, result.document);
             refreshCap([result.document, ...(beforeSnap?.documents ?? [])]);
             // The user cancelled or moved on while this was in flight: the
@@ -577,8 +615,11 @@ const LibraryFrame = ({
         importLimit,
         quotaUpgradeHint,
         tier,
+        entitlements,
         canManageStudents,
-        openPricing: () => setPricingOpen(true),
+        trialEligible,
+        openPricing: () => setPricingTarget('plans'),
+        openTeacherTrial: () => setPricingTarget('teacherTrial'),
     };
 
     return (
@@ -636,6 +677,7 @@ const LibraryFrame = ({
                             userLabel={userLabel}
                             userEmail={userEmail}
                             tier={tier}
+                            trial={planPeriod?.kind === 'trial'}
                             signingOut={savingBeforeSignOut}
                             onSignOut={() => void requestSignOut()}
                         />
@@ -661,6 +703,14 @@ const LibraryFrame = ({
                 ) : null}
             </header>
 
+            <AccessGrantNotice
+                userId={userId}
+                entitlements={entitlements}
+                loading={entitlementsState.loading}
+                onKeepPlan={() => setPricingTarget('keep')}
+                teacherName={teacherName}
+            />
+
             <div className={`${SHELL_CONTAINER} shell-content py-8 lg:py-10`}>
                 <div
                     className="library-shell min-w-0"
@@ -681,12 +731,20 @@ const LibraryFrame = ({
                 />
             ) : null}
 
-            {pricingOpen ? (
+            {pricingTarget ? (
                 <Suspense fallback={null}>
                     <PricingDialog
+                        key={userId}
                         currentTier={tier}
                         subscription={ownSubscriptionOf(entitlements)}
-                        onClose={() => setPricingOpen(false)}
+                        trialEligible={trialEligible}
+                        eligibilityFailed={entitlementsState.eligibilityFailed}
+                        onRetryEligibility={entitlementsState.refresh}
+                        focusTeacherTrial={pricingTarget === 'teacherTrial'}
+                        grantEndsAt={planPeriod?.kind === 'grant' ? planPeriod.endsAt : null}
+                        openKeep={pricingTarget === 'keep' && tier !== 'student' ? tier : undefined}
+                        initialPlan={typeof pricingTarget === 'object' ? pricingTarget.plan : undefined}
+                        onClose={() => setPricingTarget(null)}
                     />
                 </Suspense>
             ) : null}
@@ -755,12 +813,14 @@ export const AccountMenu = ({
     userLabel,
     userEmail,
     tier,
+    trial,
     signingOut = false,
     onSignOut,
 }: {
     userLabel: string;
     userEmail: string;
     tier: EffectiveTier;
+    trial?: boolean;
     /** The pre-sign-out upload is running; a second click would only queue another. */
     signingOut?: boolean;
     onSignOut: () => void;
@@ -808,7 +868,7 @@ export const AccountMenu = ({
             <div className="px-3 py-2">
                 <p className="truncate text-sm font-medium text-stone-800">{userLabel}</p>
                 {secondary ? <p className="truncate text-xs text-stone-500">{secondary}</p> : null}
-                <PlanBadge tier={tier} className="mt-2" />
+                <PlanBadge tier={tier} trial={trial} className="mt-2" />
             </div>
             <MenuSeparator />
             <MenuItem render={<Link to="/account" />} onClick={close}>

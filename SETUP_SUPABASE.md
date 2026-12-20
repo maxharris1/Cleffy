@@ -71,7 +71,7 @@ from a migration — check it exists after the migration runs):
   production (users land on `/auth/callback` after confirming). Local
   `supabase/config.toml` keeps `enable_confirmations = false` for faster testing.
 - **Anonymous sign-ins** — ON (students joining via share link).
-- **Google** — leave OFF for now (not exposed in the app UI).
+- **Google** — leave OFF until the Google client id and secret are saved on this project (DEPLOY.md §8a). The teacher sign-in and sign-up pages show Continue with Google either way. While the provider is off, the button stays on the page and says Google sign-in isn’t available. It is not behind a feature flag.
 
 [Auth → URL Configuration](https://supabase.com/dashboard/project/jibgwgosihadbjgxdsfe/auth/url-configuration):
 
@@ -92,11 +92,12 @@ from a migration — check it exists after the migration runs):
 
 App routes that use these redirects:
 
-| Flow                      | Redirect                      |
-| ------------------------- | ----------------------------- |
-| Email signup confirmation | `/auth/callback` → `/library` |
-| Password reset            | `/update-password`            |
-| Student invite / reset    | `/student/welcome`            |
+| Flow                      | Redirect                                                                                                                    |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Email signup confirmation | `/auth/callback` → `/library`                                                                                               |
+| Google sign-in            | `/auth/callback` → the page a password sign-in opens (`/library`, or `/assignments` when sign-in was asked to return there) |
+| Password reset            | `/update-password`                                                                                                          |
+| Student invite / reset    | `/student/welcome`                                                                                                          |
 
 `/student/welcome` is where an email-method student lands from their invitation
 (§6f). `student-provision` passes the teacher's origin through as `redirectTo`
@@ -326,20 +327,20 @@ of twenty works out at **under $1 per student**.
 Two personas, four tiers. Personal is the practice tool for one player; Teacher
 is the same app plus a roster; Academy is Teacher for a team.
 
-| Tier             | Price               | What it grants                                                                                                                  |
-| ---------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Free             | — (no card, no row) | 3 active cloud scores · 3 play-along runs/mo · 5 AI fingering reads/mo · 2 smart imports/mo · 1 PDF export/mo · 3 student seats |
-| Personal         | $7/mo or $70/yr     | Everything unlimited for one player — and no roster at all (`students` is 0, not 3)                                             |
-| Teacher          | $19/mo or $190/yr   | Personal plus **unlimited students**, one roster, practice notes                                                                |
-| Academy          | $49/mo or $490/yr   | Teacher for up to **5 teacher seats**, on one invoice                                                                           |
-| Founding Teacher | $99/yr              | A second price on the **Teacher** product, shown only while the offer flag is on                                                |
+| Tier             | Price               | What it grants                                                                                                                    |
+| ---------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Free             | — (no card, no row) | 3 active cloud scores · 3 play-along runs/mo · 5 AI fingering reads/mo · 2 smart imports/mo · 10 PDF exports/mo · 3 student seats |
+| Personal         | $7/mo or $70/yr     | Everything unlimited for one player — and no roster at all (`students` is 0, not 3)                                               |
+| Teacher          | $19/mo or $190/yr   | Personal plus **unlimited students**, one roster, practice notes                                                                  |
+| Academy          | $49/mo or $490/yr   | Teacher for up to **5 teacher seats**, on one invoice                                                                             |
+| Founding Teacher | $99/yr              | A second price on the **Teacher** product, shown only while the offer flag is on                                                  |
 
 Unlimited is unlimited except for AI fingering reads, which carry a silent
 500/mo fair-use ceiling on every paid tier.
 
 Annotation, the on-device fingering optimizer and manual fingering are unlimited
 on every plan, including Free. PDF export is the one on-device feature that is
-metered — 1/mo on Free, unlimited everywhere else, never counted for students,
+metered — 10/mo on Free, unlimited everywhere else, never counted for students,
 and a share-link guest's export is drawn from the score owner's allowance (§6e).
 
 ### 6a. Create the products and prices

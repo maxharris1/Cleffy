@@ -328,6 +328,15 @@ otp_expiry = 3600
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
+# The register page asks the teacher to type this code. GoTrue's built-in
+# magic-link body is only the confirmation link, so a project that leaves
+# this commented out mails a link and no digits. The hosted dashboard does
+# not read this file until config is pushed; until then it needs the same
+# {{ .Token }} in Authentication → Email Templates → Magic Link.
+[auth.email.template.magic_link]
+subject = "Your sign-in code"
+content_path = "./supabase/templates/magic_link.html"
+
 # Uncomment to customize email template
 # [auth.email.template.invite]
 # subject = "You have been invited"
@@ -627,6 +636,20 @@ verify_jwt = true
 # /invite: the invitee may not have an account yet; the invite token is the gate.
 [functions.share-invite-accept]
 verify_jwt = false
+
+# Free-access grant admin API called by the Cleffy CRM (no Supabase JWT):
+# authenticated by x-access-grant-secret against ACCESS_GRANT_SECRET.
+# `supabase functions deploy access-grant --no-verify-jwt`
+[functions.access-grant]
+verify_jwt = false
+
+[functions.access-grant-accept]
+verify_jwt = false
+
+# Lesson calls (#917): answers 404 until LESSON_CALL_ENABLED=1. Mints TURN
+# credentials with CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_TURN_API_TOKEN.
+[functions.call-ice]
+verify_jwt = true
 
 [analytics]
 enabled = true

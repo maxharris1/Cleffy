@@ -41,6 +41,28 @@ describe('Menu, lazily loaded', () => {
         expect(trigger).toHaveClass('trigger');
     });
 
+    it('keeps a repeated action lightweight until a first keyboard open, even when preloaded', async () => {
+        const { Menu, MenuItem, menuBaseModule } = await coldModules();
+        render(
+            <Menu deferUntilOpen label="Score actions" triggerClassName="trigger" triggerContent="⋮">
+                <MenuItem>Rename</MenuItem>
+                <MenuItem>Share</MenuItem>
+            </Menu>,
+        );
+        const trigger = () => screen.getByRole('button', { name: 'Score actions' });
+        const initial = trigger();
+        await act(() => menuBaseModule.load());
+        expect(trigger()).toBe(initial);
+        const user = userEvent.setup();
+        act(() => initial.focus());
+        await user.keyboard('{ArrowUp}');
+        await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Share' })).toHaveFocus());
+        await user.keyboard('{Escape}');
+        await waitFor(() => expect(trigger()).toHaveFocus());
+        await user.click(trigger());
+        expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeVisible();
+    });
+
     it('warms the chunk on hover and on focus', async () => {
         const { Menu, MenuItem, menuBaseModule } = await coldModules();
         render(

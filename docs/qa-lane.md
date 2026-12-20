@@ -27,21 +27,52 @@ The `cleffy.test` domain is reserved for testing, so no address is a real
 person's. The rows exist only in the local database: the subscriptions are
 seeded rows in Stripe's `test` mode with made-up ids, and nothing calls Stripe.
 
-| Account                     | State                                                                                                     | Use it for                                    |
-| --------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `qa-new@cleffy.test`        | Free plan. No scores, no subscription.                                                                    | First-run flows: empty library, first upload. |
-| `qa-one-score@cleffy.test`  | Free plan. One score, "Satie — Gymnopédie No. 1 (seed)", 3 pages, active (not archived). No subscription. | Library and score flows on a known score.     |
-| `qa-subscribed@cleffy.test` | Personal plan from an active subscription that runs to 2099. No scores.                                   | Paid-plan limits and the billing page.        |
-| `qa-lapsed@cleffy.test`     | Free plan. Its Personal subscription was canceled and ended on 2026-02-01. No scores.                     | Lapsed-plan prompts and resubscribe flows.    |
+| Account                       | State                                                                                                     | Use it for                                    |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `qa-new@cleffy.test`          | Free plan. No scores, no subscription.                                                                    | First-run flows: empty library, first upload. |
+| `qa-one-score@cleffy.test`    | Free plan. One score, "Satie — Gymnopédie No. 1 (seed)", 3 pages, active (not archived). No subscription. | Library and score flows on a known score.     |
+| `qa-subscribed@cleffy.test`   | Personal plan from an active subscription that runs to 2099. No scores.                                   | Paid-plan limits and the billing page.        |
+| `qa-lapsed@cleffy.test`       | Free plan. Its Personal subscription was canceled and ended on 2026-02-01. No scores.                     | Lapsed-plan prompts and resubscribe flows.    |
+| `qa-gift@cleffy.test`         | Free Teacher access from a grant with about six months left. No card or subscription.                     | Teacher badge and limits.                     |
+| `qa-gift-ending@cleffy.test`  | Free Teacher access from a grant ending in 10 days. No card or subscription.                              | The 14-day ending-soon window.                |
+| `qa-trial-near@cleffy.test`   | Teacher 14-day trial, monthly, about 48 hours left. Recorded in the trial ledger. Not canceling.          | Trial-ending banner and trial status.         |
+| `qa-trial-later@cleffy.test`  | Teacher 14-day trial, annual, about 7 days left. Recorded in the trial ledger. Not canceling.             | A trial outside the ending-soon window.       |
+| `qa-trial-ending@cleffy.test` | Teacher 14-day trial, monthly, about 48 hours left, set to cancel at period end. Recorded in the ledger.  | A trial set to end without converting.        |
+| `qa-trial-gbp@cleffy.test`    | Teacher 14-day trial, annual, about 48 hours left, agreed at £150 a year with VAT included. Recorded.     | A stored quote no catalog price matches.      |
+
+The seed also creates an unopened 180-day Teacher invite for
+`qa-gift-invite@cleffy.test`, which has no account. The raw token is
+`qa-free-access-invite`. Once the gift page ships, open
+`/gift#qa-free-access-invite` to preview it.
+
+Each trial account has a customer, a `trialing` Teacher subscription and a
+`billing_trials` ledger row in `test` mode, as the webhook records a real trial.
+The trial started 14 days before it ends. The subscriptions use made-up price
+aliases that nothing sends to Stripe: `price_qa_teacher_monthly` and
+`price_qa_teacher_annual`. To have the Account page show the trial as Monthly or
+Annual, set `VITE_STRIPE_TEST_PRICE_TEACHER_MONTHLY=price_qa_teacher_monthly` and
+`VITE_STRIPE_TEST_PRICE_TEACHER_ANNUAL=price_qa_teacher_annual`.
+
+Grant dates, trial windows and the invite's 30-day expiry are relative to the
+local reset. Reset again to restore those windows; a trial's "about 48 hours"
+holds for a day after a reset. Rerunning the seed leaves the dates alone.
 
 A seeded score has a database row but no PDF in Storage, because SQL cannot
 write Storage objects. A scenario that needs the PDF itself uploads one.
 
+The seed rows above are the database before anyone opens the library. The
+first time an account with no scores opens `/library`, Cleffy adds one score
+they own: Für Elise, the public-domain Wier edition already at
+`public/demo/fur-elise.pdf`. That uses one cloud-score slot. Deleting it
+leaves the library empty, and the score is not added again. `qa-one-score`
+already has a score, so its library stays that one score.
+
 Seeding is idempotent: a second run inserts and rewrites no row.
-`tests/sql/qa_seed_states.sql` proves each state and the reseed,
-`tests/qa/qaSeedStatesLocal.test.ts` signs in as each account through the API,
-and `tests/qa/qaSeedStatesLogin.test.ts` signs in as each through the login form
-in a browser and checks the library and the plan it lands on.
+`tests/sql/qa_seed_states.sql` proves each state and the reseed.
+`tests/qa/qaSeedStatesLocal.test.ts` checks API sign-in for the first four
+accounts and the three trial accounts, each reading its own entitlements and
+subscription. For the first four accounts, `tests/qa/qaSeedStatesLogin.test.ts`
+checks browser sign-in, the library and the plan badge.
 
 ## Edge functions
 

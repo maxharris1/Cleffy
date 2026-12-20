@@ -16,7 +16,8 @@ import { features } from '@/lib/features';
  * omitted rather than described: the policy covers what this release does.
  * In particular, Anthropic is named only while a feature that calls it is on.
  * Share v2 (features.shareV2) swaps the share-link text for what each sharing
- * path collects; with it off the policy reads as before.
+ * path collects; with it off the policy reads as before. Lesson calls
+ * (features.lessonCall) likewise.
  */
 
 const { brand, name, legalForm, postalAddress, emails, website, dataRegion } = LEGAL_ENTITY;
@@ -60,6 +61,16 @@ const shareV2Collection = [
     'Editing by link: you can give a name or stay anonymous. A temporary guest profile holds that name (if any) and your markings. The profile is deleted after a period without use that the score’s owner chooses, between 7 and 90 days (30 days unless they change it). Your markings stay on the score.',
     // document_invites: 14-day expiry, retention_purge_share_invites.
     'Invites: when someone invites you by email, your email address and the invitation are stored until it is accepted or expires (after 14 days), then deleted 30 days later.',
+];
+
+/** One-to-one lesson calls (#917-#919). Nothing is recorded. */
+const lessonCallCollection = [
+    // src/features/call/useLessonCall.ts (#919): getUserMedia only after starting or joining.
+    'We use your camera and microphone only during a call you start or join, after your browser asks you to allow them.',
+    // src/features/call/peerConnection.ts (#919): no MediaRecorder, nothing uploaded.
+    'Call audio and video travel encrypted between the two browsers, directly where possible.Calls are not recorded, and we do not store call audio or video.',
+    // src/sync/callChannel.ts (#918): Realtime broadcast, not persisted.
+    'Call setup information, including your IP address, passes through our servers to connect the call and is not kept. In a direct connection, the other person’s browser receives your IP address.',
 ];
 
 const aiSection: LegalDocument['sections'] =
@@ -134,6 +145,7 @@ export const PRIVACY_POLICY: LegalDocument = {
                 ...(features.shareV2
                     ? [h('Shared scores you open by link or invite'), list(...shareV2Collection)]
                     : []),
+                ...(features.lessonCall ? [h('Lesson calls'), list(...lessonCallCollection)] : []),
                 h('Your content'),
                 list(
                     'The PDF scores you upload or import, and the preview images we generate from them.',
@@ -229,6 +241,12 @@ export const PRIVACY_POLICY: LegalDocument = {
                     'If you are removed from a score, the markings you made on it stay there. If you delete your account, the markings you made on other people’s scores stay on those scores, no longer attributed to you.',
                     // practice_notes.shared.
                     'Teachers see their students’ work on the scores they assign. A teacher’s practice notes are private to the teacher unless they choose to share them with the student.',
+                    ...(features.lessonCall
+                        ? [
+                              // src/features/call/useLessonCall.ts (#919): owner starts, picks one shared student.
+                              'Only a score’s owner can start a lesson call on it, and only the student they pick can join it, while the call runs.',
+                          ]
+                        : []),
                 ),
             ],
         },
@@ -253,6 +271,12 @@ export const PRIVACY_POLICY: LegalDocument = {
                         : []),
                     'Functional Software, Inc. (Sentry) — receives scrubbed error reports, when error monitoring is enabled.',
                     'Cloudflare, Inc. (Turnstile) — checks that sign-up, sign-in and other account forms are used by people rather than bots, when bot protection is enabled. Cloudflare’s Turnstile privacy addendum is at https://www.cloudflare.com/turnstile-privacy-policy/.',
+                    ...(features.lessonCall
+                        ? [
+                              // supabase/functions/call-ice (#917): short-lived TURN credentials.
+                              'Cloudflare, Inc. (Realtime TURN) — relays encrypted lesson call audio and video when a direct connection between the two browsers is not possible. It cannot see their content.',
+                          ]
+                        : []),
                 ),
                 p(
                     'We may also disclose information if the law requires it, to protect the rights and safety of our users or the public, or as part of a sale or reorganisation of our business, in which case this policy would continue to apply to it. When we act on a report about content, we tell the person who uploaded it why, without giving them the reporter’s contact details unless the law requires it (a copyright counter-notice process may).',
@@ -334,6 +358,9 @@ export const PRIVACY_POLICY: LegalDocument = {
                         : [
                               'Guest profiles created through a share link are deleted after 90 days without use, unless an email address has been added to keep them.',
                           ]),
+                    ...(features.lessonCall
+                        ? ['Lesson call audio and video are not kept, and call setup messages are not stored.']
+                        : []),
                     'Erased markings remain in a score’s version history, so they can be restored, until the score itself is deleted or the history is compacted.',
                     'Deleting a score removes its file, its preview images, its markings and its history.',
                     `Emails you send us are kept for 24 months after we receive them; you can ask us to delete yours sooner at ${emails.privacy}.`,

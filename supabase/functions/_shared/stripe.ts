@@ -79,20 +79,30 @@ export const expireOpenCheckoutSessions = async (stripe: Stripe, customerId: str
 };
 
 /**
- * Every status Stripe holds for this customer's subscriptions -- checkout's
- * layer 3 (QA round 4, D1 follow-up).
+ * One page of the customer's subscriptions -- checkout's layer 3 (QA round 4,
+ * D1 follow-up).
  *
  * `status: 'all'` on purpose: the caller decides which statuses mean "already
  * subscribed", and that rule has to match the one applied to our own mirror
  * (holdsRunningSubscription), not Stripe's default of "everything except the
- * ended ones". The page limit is well past any real customer -- a buyer the app
- * allows has at most one -- and reading only the first page is deliberate: a
- * customer with a hundred subscriptions is a reason to refuse, and the statuses
- * that refuse are the common ones.
+ * ended ones".
  */
-export const customerSubscriptionStatuses = async (stripe: Stripe, customerId: string): Promise<string[]> => {
-    const subscriptions = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 });
-    return subscriptions.data.map((subscription) => subscription.status);
+export const customerSubscriptionPage = async (
+    stripe: Stripe,
+    customerId: string,
+    startingAfter?: string,
+): Promise<{ statuses: string[]; lastId: string | null; hasMore: boolean }> => {
+    const subscriptions = await stripe.subscriptions.list({
+        customer: customerId,
+        status: 'all',
+        limit: 100,
+        starting_after: startingAfter,
+    });
+    return {
+        statuses: subscriptions.data.map((subscription) => subscription.status),
+        lastId: subscriptions.data.at(-1)?.id ?? null,
+        hasMore: subscriptions.has_more,
+    };
 };
 
 /** Stripe's answer for an id it has never heard of. */

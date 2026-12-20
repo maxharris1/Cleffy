@@ -28,6 +28,7 @@
         "test:watch": "vitest",
         "supabase:drift": "node scripts/check-supabase-drift.mjs",
         "migrations:mirror": "node scripts/build-apply-migrations.mjs",
+        "migrations:order": "node scripts/check-migration-order.mjs",
         "ops:preflight": "node scripts/ops/prod-preflight.mjs"
     },
     "dependencies": {

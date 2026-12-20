@@ -4,9 +4,11 @@ import {
     type ImslpDownloadStage,
 } from '@/features/imslp/imslpApi';
 import { prepareUploadFile } from '@/features/import/prepareUpload';
-import { getThumbnail } from '@/features/library/thumbnailService';
+import { forgetMemoryThumbnails, getThumbnail } from '@/features/library/thumbnailService';
 import { purgeSupersededThumbnails } from '@/features/library/thumbnailRemote';
 import { uploadPdfToStorage, type UploadProgress } from '@/lib/storageUpload';
+import { originalPath } from '@/lib/sharedOriginalPath';
+import { trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
 import { getSupabase } from '@/lib/supabase';
 import { noteLibraryMutationCommitted, noteLibraryMutation } from '@/features/library/libraryCache';
@@ -160,7 +162,10 @@ export const fetchMyRole = async (docId: string, userId: string): Promise<Member
     if (error) {
         throw new Error(`Could not load membership: ${error.message}`);
     }
-    const role = data?.role ?? null;
+    return rememberRole(docId, userId, data?.role ?? null);
+};
+
+const rememberRole = async (docId: string, userId: string, role: MemberRole | null) => {
     if (role) {
         // Remember the role so an offline open gets the right editing mode.
         const cached = await getCachedPdfMeta(docId);
@@ -169,6 +174,49 @@ export const fetchMyRole = async (docId: string, userId: string): Promise<Member
         }
     }
     return role;
+};
+
+// PostgREST left embedding applies the same RLS policies and gives the
+// document and this member's role from one snapshot. Keep independent
+// settled results so a failed local cache write never hides a server denial.
+export const fetchDocumentAndRole = async (docId: string, userId: string) => {
+    try {
+        const { data, error } = await getSupabase()
+            .from('documents')
+            .select('*,document_members(user_id,role)')
+            .eq('id', docId)
+            .eq('document_members.user_id', userId)
+            .maybeSingle()
+            .overrideTypes<
+                (DocumentRow & { document_members: { user_id: string; role: MemberRole }[] }) | null,
+                { merge: false }
+            >();
+        if (!error) {
+            if (!data) {
+                trialTiming('joined-denied');
+                return Promise.allSettled([Promise.resolve(null), Promise.resolve(null)] as const);
+            }
+            const { document_members: members, ...document } = data;
+            const member = members?.[0];
+            if (
+                Array.isArray(members) &&
+                (members.length === 0 ||
+                    (members.length === 1 &&
+                        member?.user_id === userId &&
+                        ['owner', 'editor', 'viewer'].includes(member.role)))
+            ) {
+                trialTiming('joined');
+                return Promise.allSettled([
+                    Promise.resolve(document),
+                    rememberRole(docId, userId, member?.role ?? null),
+                ] as const);
+            }
+        }
+    } catch {
+        // The shared request failed. Preserve the existing independent reads.
+    }
+    trialTiming('join-fallback');
+    return Promise.allSettled([fetchDocument(docId), fetchMyRole(docId, userId)] as const);
 };
 
 /**
@@ -757,6 +805,7 @@ export const purgeLocalDocument = async (
 ): Promise<void> => {
     // A first open's download still finishing would put the PDF back.
     cancelBackgroundPdfCache(docId);
+    forgetMemoryThumbnails(docId);
     // The score is closed for good here, so nothing may draw or retry its
     // held ink: closed for the notice's Export or Discard, or gone with it.
     if (heldInk === 'discard') {
@@ -931,13 +980,10 @@ const cachedRow = (doc: DocumentRow, cached: CachedFile): DocumentRow => ({
 const readFromSamePath = (cached: CachedFile, doc: DocumentRow): boolean =>
     cached.storagePath === undefined || cached.storagePath === doc.storage_path;
 
-/** The shared IMSLP cache: content-addressed, and storage refuses to update or delete it. */
-const IMMUTABLE_PDF_PATH = /^00000000-0000-0000-0000-000000000000\/[a-f0-9]{64}\.pdf$/;
-
 const readsSharedPdf = (doc: DocumentRow): boolean => !!doc.copy_kind && !doc.storage_path.startsWith(`${doc.id}/`);
 
 const readsMutableSharedPdf = (doc: DocumentRow): boolean =>
-    readsSharedPdf(doc) && !IMMUTABLE_PDF_PATH.test(doc.storage_path);
+    readsSharedPdf(doc) && !originalPath.test(doc.storage_path);
 
 /**
  * A copy still on its original's PDF is moved onto its own file before that
@@ -1168,14 +1214,16 @@ export type DocumentSource = { doc: DocumentRow } & (
  */
 export const loadDocumentSource = async (
     doc: DocumentRow,
-    options: CacheStamp & { preloaded?: PreloadedBytes; prefetch?: ScoreUrlPrefetch } = {},
+    options: CacheStamp & { preloaded?: PreloadedBytes; prefetch?: ScoreUrlPrefetch; simulateColdOpen?: boolean } = {},
 ): Promise<DocumentSource> => {
     const stamp = { userId: options.userId, role: options.role };
     const moved = await movedCopyRow(doc);
     if (moved) {
         return loadDocumentSource(moved, stamp);
     }
-    const local = await currentLocalBytes(doc, options.preloaded, options.role ?? undefined);
+    const local = options.simulateColdOpen
+        ? null
+        : await currentLocalBytes(doc, options.preloaded, options.role ?? undefined);
     if (local) {
         return local;
     }

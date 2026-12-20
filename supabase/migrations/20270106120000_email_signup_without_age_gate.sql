@@ -1,9 +1,10 @@
--- Email/password sign-up no longer records a 16+ attestation.
+-- Email sign-up no longer records a 16+ attestation.
 --
 -- age_gate_problem_on_create already lets google and azure through when the
--- only problem is a missing gate. /register now omits user_metadata.age_gate,
--- so an email provider with no age_gate object takes the same path. A present
--- gate is still checked: a malformed attest_16, an empty object, a link_guest
+-- only problem is a missing gate. /register now omits user_metadata.age_gate
+-- on both the password and email-code paths, so an email provider with no
+-- age_gate object takes the same path. A present gate is still checked: a
+-- malformed attest_16, an empty object, a link_guest
 -- gate on a registered user, and an under-age legacy gate are still refused.
 -- Anonymous users, and clearing is_anonymous, are unchanged.
 --

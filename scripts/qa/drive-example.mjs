@@ -55,16 +55,16 @@ try {
     await logIn.click();
     await page.waitForURL(/\/library$/, { timeout: TIMEOUT });
     step(`landed on ${page.url()}`);
-    const emptyLibrary = page.getByText('No scores yet');
+    const starter = page.getByText('Für Elise');
     const accountMenu = page.getByRole('button', { name: `Account menu (${EMAIL})` });
-    await settle(emptyLibrary);
+    await settle(starter);
     await settle(accountMenu);
-    step('empty library and account menu settled');
+    step('starter score and account menu settled');
     await page.screenshot({ path: evidence('after.png') });
 
     Object.assign(result, {
         url: page.url(),
-        emptyLibraryText: (await emptyLibrary.textContent())?.trim(),
+        libraryTitle: (await starter.textContent())?.trim(),
         accountMenuLabel: await accountMenu.getAttribute('aria-label'),
         pass: true,
     });

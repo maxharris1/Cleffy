@@ -611,7 +611,7 @@ export const viewportToPageClamped = (view: ViewState, layout: PageLayout, x: nu
 
 /** Backing-bitmap dimensions for a page canvas: css size × dpr, capped for iOS. */
 export const bitmapDims = (
-    layout: PageLayout,
+    layout: Pick<PageLayout, 'width' | 'height'>,
     scale: number,
     dpr: number,
 ): { width: number; height: number; pxPerBase: number } => {

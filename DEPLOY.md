@@ -504,7 +504,8 @@ applying an update.
 ## Refunds — a manual step
 
 The Refund Policy (`/refunds`, `src/features/legal/refundPolicy.ts`) promises a
-full refund on request within 14 days of the first purchase of a paid plan.
+full refund on request within 14 days of the first charge for a paid plan (a
+trial's $0 invoice does not count).
 After the refund, the subscription is cancelled and the account returns to free.
 Requests arrive at support@. The `/cancel` page's "request my 14-day refund"
 emails support@ with Reply-To set to the buyer.
@@ -538,8 +539,11 @@ once.
 Every refund is one Stripe action, a check and a log line:
 
 1. **Check eligibility.** It must be the customer's first paid subscription,
-   and the request must come within 14 days of it. Check the subscription's
-   `created` date in Stripe, or `checkout_consents.created_at` for the user.
+   and the request must come within 14 days of its first charge: the date of
+   the customer's earliest paid, non-zero invoice (Stripe → the customer →
+   Invoices, `Paid`), the rule `firstChargeAtOf` applies for `/cancel`. Do not
+   use the subscription's `created` date or `checkout_consents.created_at`:
+   for a Teacher trial those mark the trial start, not the first charge.
    Counsel still has to settle a re-subscription, a plan change within the 14
    days, and Academy (placeholder in the policy).
 2. **Refund the full amount**, tax included. Stripe → Payments → the charge →
@@ -1697,6 +1701,18 @@ production's redirect list allows both www URLs, for example with
 falls back to the Site URL and the user lands with no dialog to finish in. Dev
 gets its URLs from `[remotes.dev.auth]` in `supabase/config.toml`.
 
+Teacher sign-in (`/login`) and sign-up (`/register`) show Continue with Google.
+The button calls `signInWithOAuth({ provider: 'google' })` and returns to
+`/auth/callback` with no query string, so the allow list does not need a new
+path. Before it navigates it reads `GET /auth/v1/settings`. While
+`external.google` is not true, or that call fails, the button stays on the
+page and says Google sign-in isn’t available — it does not open the authorize
+URL, which is the raw "provider is not enabled" JSON page. No feature flag
+and no new env var: the provider switch is the switch. The code reads only the
+Supabase URL and anon key it already uses (`VITE_SUPABASE_URL` /
+`VITE_SUPABASE_ANON_KEY`, or `VITE_SUPABASE_PROD_*` / `VITE_SUPABASE_DEV_*`
+chosen by hostname). The Google client id and secret stay in the dashboard.
+
 Once a provider is on, delete-account accepts a sign-in made in the last 5
 minutes as re-auth for an account whose only identities are Google or
 Microsoft (Azure). An account with an email identity still needs its password.
@@ -1928,6 +1944,43 @@ supabase functions deploy guest-email-confirm   # link-guest age step
 **Rollback.** Unset `VITE_FEATURE_SHARE_V2` and `SHARE_V2_ENABLED`. Optionally
 rotate the signing secret; outstanding viewer tokens die within 10 minutes
 anyway. The migrations can stay: with no general links, nothing reads them.
+
+## Lesson calls — off until Max turns them on
+
+One-to-one video lesson calls on a score (#915 and the tickets after it). A
+teacher on the Teacher or Academy plan starts a call with one student; nothing
+is recorded. Calls are peer-to-peer WebRTC, signalled over a private Supabase
+Realtime `call:` topic, with Cloudflare TURN relay credentials from the
+`call-ice` Edge Function. Everything ships inert behind two switches. The
+global `Permissions-Policy` already allows `camera=(self)` and
+`microphone=(self)`, so only our own pages can ask for them.
+
+**Switches.** Both default off; turn on the backend first.
+
+| Where                       | Name                       | Value                                         |
+| --------------------------- | -------------------------- | --------------------------------------------- |
+| Edge secret                 | `LESSON_CALL_ENABLED`      | `1` turns on `call-ice`                       |
+| Vercel (Production/Preview) | `VITE_FEATURE_LESSON_CALL` | `1` shows the call button and the call window |
+
+**Secrets** (`supabase secrets set …`, per project; never in the repo):
+
+- `CLOUDFLARE_TURN_KEY_ID`: the Cloudflare Realtime TURN key's id.
+- `CLOUDFLARE_TURN_API_TOKEN`: that key's API token.
+
+**Rollout, by a human or Grokbot (never an agent):**
+
+1. In the Cloudflare dashboard, create a Realtime TURN key. Keep its key id
+   and API token.
+2. Set both as Edge Function secrets:
+   `supabase secrets set CLOUDFLARE_TURN_KEY_ID=… CLOUDFLARE_TURN_API_TOKEN=…`.
+3. Confirm Dashboard → Realtime → Settings → "Allow public access" is off, so
+   only the `call:` topic policy decides who joins a call's channel.
+4. Apply the `call:` topic policy migration and deploy the function:
+   `supabase functions deploy call-ice`.
+5. Set `LESSON_CALL_ENABLED=1` in Supabase, then `VITE_FEATURE_LESSON_CALL=1`
+   in Vercel: Preview first, then Production.
+
+**Rollback.** Unset `VITE_FEATURE_LESSON_CALL` and `LESSON_CALL_ENABLED`.
 
 ## Admin activity alerts — off until Max turns them on
 
