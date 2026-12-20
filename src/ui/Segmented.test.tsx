@@ -24,6 +24,20 @@ describe('Segmented', () => {
         expect(screen.getByRole('button', { name: 'Day' })).toHaveAttribute('aria-pressed', 'false');
     });
 
+    it('marks a live text segment without changing its accessible name', () => {
+        render(
+            <Segmented
+                label="View"
+                value="page"
+                options={[{ value: 'page', label: 'Lesson page', dot: true }]}
+                onChange={vi.fn()}
+            />,
+        );
+        expect(
+            screen.getByRole('button', { name: 'Lesson page' }).querySelector('[data-segmented-dot]'),
+        ).toHaveAttribute('aria-hidden', 'true');
+    });
+
     it('slides one segment-wide indicator to the chosen segment', () => {
         const { container, rerender } = render(
             <Segmented label="Range" value="day" options={OPTIONS} onChange={() => undefined} />,
@@ -75,7 +89,7 @@ describe('Segmented', () => {
 });
 
 describe('Segmented touch targets', () => {
-    it.each(['sm', 'md'] as const)('every %s key is at least 44px wide on a coarse pointer', (size) => {
+    it.each(['sm', 'md', 'lg'] as const)('every %s key is at least 44px wide on a coarse pointer', (size) => {
         render(
             <Segmented
                 label="View"

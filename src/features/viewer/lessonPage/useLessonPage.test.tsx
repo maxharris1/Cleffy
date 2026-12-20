@@ -54,8 +54,33 @@ describe('useLessonPage', () => {
         await waitFor(() => expect(result.current.status).toBe('ready'));
         rerender(false);
         expect(result.current.status).toBe('loading');
-        await waitFor(() => expect(result.current.status).toBe('error'));
+        await waitFor(() => expect(result.current.status).toBe('unavailable'));
         expect(listNoteRecipients).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        { reason: 'missing', rows: [] },
+        { reason: 'private', rows: [{ ...row('a'), student_user_id: 'ana' }] },
+        { reason: 'solo', rows: [{ ...row('a'), shared: true }] },
+        { reason: 'reassigned', rows: [{ ...row('a'), shared: true, student_user_id: 'leo' }] },
+    ])('keeps the page through a failed refresh until confirmed $reason', async ({ rows }) => {
+        const page = { ...row('a'), shared: true, student_user_id: 'ana' };
+        listLessonPages
+            .mockResolvedValueOnce([page])
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValue(rows);
+        const { result, rerender } = renderHook(
+            (refreshKey) => useLessonPage('doc-1', 'a', 'viewer', { authorId: 'ana', refreshKey }),
+            { initialProps: 0 },
+        );
+        await waitFor(() => expect(result.current.status).toBe('ready'));
+        rerender(1);
+        expect(result.current.status).toBe('ready');
+        await waitFor(() => expect(listLessonPages).toHaveBeenCalledTimes(2));
+        expect(result.current.status).toBe('ready');
+        rerender(2);
+        expect(result.current.status).toBe('ready');
+        await waitFor(() => expect(result.current.status).toBe('unavailable'));
     });
 
     it('opens a page saved after the open page loaded', async () => {
