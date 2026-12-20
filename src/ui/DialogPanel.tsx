@@ -140,6 +140,10 @@ export const DialogPanel = ({
         }
     };
 
+    const flush = sheet === 'flush';
+    const flushClasses = flush
+        ? 'max-sm:max-h-[90dvh] max-sm:max-w-none max-sm:rounded-b-none max-sm:px-[max(1.125rem,var(--safe-left),var(--safe-right))] max-sm:pb-[max(2.125rem,var(--safe-bottom))]'
+        : '';
     const Parts = alert ? AlertDialog : BaseDialog;
     const sheetDrag = useSheetDrag(popupRef, () => onCloseRef.current());
 
@@ -153,7 +157,7 @@ export const DialogPanel = ({
                     data-ui-overlay
                     onPointerDown={onScrimPointerDown}
                     onClick={onScrimClick}
-                    className={`fixed inset-0 z-40 flex justify-center ${size === 'full' ? '' : 'p-4'} ${sheet ? 'items-end sm:items-center' : 'items-center'}`}
+                    className={`fixed inset-0 z-40 flex justify-center ${size === 'full' ? '' : flush ? 'sm:p-4' : 'p-4'} ${sheet ? 'items-end sm:items-center' : 'items-center'}`}
                 >
                     <Parts.Popup
                         ref={popupRef}
@@ -165,7 +169,7 @@ export const DialogPanel = ({
                         className={
                             size === 'full'
                                 ? 'size-full overflow-y-auto overscroll-contain bg-paper outline-none'
-                                : `${sheet ? 'ui-sheet-pop' : 'ui-dialog-pop'} dialog-paper w-full ${panelSizeClasses(size, maxWidth)} overscroll-contain bg-paper p-7 shadow-[0_40px_90px_-30px_rgba(28,25,23,0.6),0_0_0_1px_rgba(28,25,23,0.08)] outline-none ${
+                                : `${sheet ? 'ui-sheet-pop' : 'ui-dialog-pop'} ${flushClasses} dialog-paper w-full ${panelSizeClasses(size, maxWidth)} overscroll-contain bg-paper p-7 shadow-[0_40px_90px_-30px_rgba(28,25,23,0.6),0_0_0_1px_rgba(28,25,23,0.08)] outline-none ${
                                       sheet
                                           ? 'max-h-[80dvh] overflow-y-auto overflow-x-hidden pb-[max(1.75rem,var(--safe-bottom))] pl-[max(1.75rem,var(--safe-left))] pr-[max(1.75rem,var(--safe-right))]'
                                           : 'max-h-[calc(100dvh-2rem)] overflow-y-auto'
@@ -195,7 +199,9 @@ export const DialogPanel = ({
                                         : '-mx-7 px-7'
                                 }`}
                             >
-                                <Parts.Title className={`${dialogTitleClassName} min-w-0 [overflow-wrap:anywhere]`}>
+                                <Parts.Title
+                                    className={`${dialogTitleClassName} ${flush ? 'max-sm:text-2xl' : ''} min-w-0 [overflow-wrap:anywhere]`}
+                                >
                                     {label}
                                 </Parts.Title>
                                 <CloseButton

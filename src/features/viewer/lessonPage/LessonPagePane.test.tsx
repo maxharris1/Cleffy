@@ -323,6 +323,37 @@ describe('LessonPagePane', () => {
         expect(screen.queryByText('Page settings')).toBeNull();
     };
 
+    it('reports the loaded page and unmounts its ink when a refresh revokes access', async () => {
+        const page = lessonPage();
+        vi.mocked(listLessonPages).mockResolvedValueOnce([page]).mockResolvedValue([]);
+        const onPageLoaded = vi.fn();
+        const onUnavailable = vi.fn();
+        const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect: vi.fn() };
+        const pane = (refreshKey: number) => (
+            <ViewerBackendProvider value={backend}>
+                <LessonPagePane
+                    documentId={DOC}
+                    lessonPageId={page.id}
+                    onOpenPage={vi.fn()}
+                    onClose={vi.fn()}
+                    handle={null}
+                    peers={[]}
+                    authorId="ana"
+                    role="viewer"
+                    refreshKey={refreshKey}
+                    onPageLoaded={onPageLoaded}
+                    onUnavailable={onUnavailable}
+                />
+            </ViewerBackendProvider>
+        );
+        const { rerender } = render(pane(0));
+        await waitFor(() => expect(onPageLoaded).toHaveBeenCalledWith(page));
+        rerender(pane(1));
+        await waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+        expect(onPageLoaded).toHaveBeenLastCalledWith(null);
+        expect(screen.queryByRole('region', { name: 'Lesson page' })).toBeNull();
+    });
+
     it('keeps the read-only footer when the teacher closes the page and drops the writing status', async () => {
         const page = lessonPage({ student_can_draw: false });
         const teacher = { ...anaPeer, userId: 'teacher-1', name: 'Teacher' };

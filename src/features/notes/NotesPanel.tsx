@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
+import { sharedWithStudent } from '@/features/notes/lessonAccess';
 import { listLessonPages, listPageInk, localIsoDate, type PageInk } from '@/features/notes/lessonPagesService';
 import { NewLessonPageDialog } from '@/features/notes/NewLessonPageDialog';
 import { NotebookView, type NotebookDay } from '@/features/notes/NotebookView';
@@ -166,11 +167,11 @@ export const NotesPanel = ({
      * mode's contract does not depend on which policy happened to match.
      */
     const visible = useMemo(
-        () => (notes ?? []).filter((note) => isOwner || sharedWith(note, userId)),
+        () => (notes ?? []).filter((note) => isOwner || sharedWithStudent(note, userId)),
         [notes, isOwner, userId],
     );
     const books = useMemo(
-        () => groupPages(isOwner ? pages : pages.filter((page) => sharedWith(page, userId))),
+        () => groupPages(isOwner ? pages : pages.filter((page) => sharedWithStudent(page, userId))),
         [pages, isOwner, userId],
     );
     const days = useMemo(() => groupByDay(visible, books), [visible, books]);
@@ -301,7 +302,7 @@ export const NotesPanel = ({
                     onClick={() => onOpenPage(first.id)}
                     className="flex w-full items-center gap-3.5 rounded-[14px] border border-panel-line bg-white px-3 py-3 text-left transition-colors hover:border-button-line"
                 >
-                    <PageThumb staff={first.paper === 'staff'} />
+                    <PageThumb staff={first.paper === 'staff'} size={isOwner ? 'lg' : 'md'} />
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
                         <span className="truncate text-[15px] font-semibold text-ink">
                             {isOwner || book.pages.length > 1
@@ -336,7 +337,10 @@ export const NotesPanel = ({
     const renderNoteRow = (note: PracticeNoteRow) => {
         const badge = noteBadge(note);
         return (
-            <li key={note.id} className="rounded-[14px] border border-panel-line bg-white px-4 py-3.5">
+            <li
+                key={note.id}
+                className={`rounded-[14px] border border-panel-line bg-white ${isOwner ? 'px-4 py-3.5' : 'px-3.5 py-3'}`}
+            >
                 <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
                         {editingId === note.id ? (
@@ -438,7 +442,7 @@ export const NotesPanel = ({
     };
 
     const renderItems = (items: DayItem[]) => (
-        <ul className="flex flex-col gap-2.5">
+        <ul className={`flex flex-col ${isOwner ? 'gap-2.5' : 'gap-3.5'}`}>
             {items.map((item) => (item.kind === 'note' ? renderNoteRow(item.note) : renderPageRow(item)))}
         </ul>
     );
@@ -603,7 +607,7 @@ export const NotesPanel = ({
             {composing ? composer : null}
             {running ? (
                 <div className="mt-3.5 flex items-center gap-3 border-t border-hairline pt-3.5">
-                    <PageThumb staff={running.paper === 'staff'} small />
+                    <PageThumb staff={running.paper === 'staff'} size="sm" />
                     <div className="min-w-0 flex-1">
                         <p className="truncate text-[15px] font-semibold text-ink">
                             {running.title ?? 'Practice page'}
@@ -666,7 +670,7 @@ export const NotesPanel = ({
                             {days.length > 0 ? (
                                 <Button
                                     variant="secondary"
-                                    className="mt-5 w-full bg-white"
+                                    className="mt-3.5 w-full bg-white"
                                     disabled={busy}
                                     onClick={() => selectDay(days[0]!.day)}
                                 >
@@ -721,7 +725,7 @@ export const NotesPanel = ({
     }
 
     return (
-        <Dialog label="Practice notes" onClose={onClose} sheet maxWidth={480}>
+        <Dialog label="Practice notes" onClose={onClose} sheet={isOwner ? true : 'flush'} maxWidth={480}>
             {openNotebook ? <div className="mb-3 flex justify-end">{openNotebook}</div> : null}
             {body}
         </Dialog>
@@ -752,11 +756,11 @@ const ChoiceCard = ({ title, line, accent = false, pressed, onClick }: ChoiceCar
     </button>
 );
 
-const PageThumb = ({ staff, small = false }: { staff: boolean; small?: boolean }) => (
+const PageThumb = ({ staff, size }: { staff: boolean; size: 'sm' | 'md' | 'lg' }) => (
     <span
         aria-hidden="true"
         className={`flex shrink-0 flex-col justify-evenly rounded-sm bg-white px-1 ring-1 ring-field-line ${
-            small ? 'h-14 w-11' : 'h-20 w-16'
+            size === 'sm' ? 'h-14 w-11' : size === 'md' ? 'h-[72px] w-14' : 'h-20 w-16'
         }`}
     >
         {staff
@@ -770,9 +774,6 @@ const PageThumb = ({ staff, small = false }: { staff: boolean; small?: boolean }
             : null}
     </span>
 );
-
-const sharedWith = (item: { shared: boolean; student_user_id: string | null }, userId: string | null): boolean =>
-    item.shared && item.student_user_id !== null && (!userId || item.student_user_id === userId);
 
 const latest = (a: string | null, b: string | null): string | null => (a && b ? (a > b ? a : b) : (a ?? b));
 

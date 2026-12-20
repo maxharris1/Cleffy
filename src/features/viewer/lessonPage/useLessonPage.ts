@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { sharedWithStudent } from '@/features/notes/lessonAccess';
 import { createLessonPage, listLessonPages } from '@/features/notes/lessonPagesService';
 import { listNoteRecipients, type NoteRecipient } from '@/features/notes/notesService';
 import type { LessonPageRow, MemberRole } from '@/types/database';
 
 type Loaded = { documentId: string; role: MemberRole | null } & (
     | { status: 'error'; message: string }
-    | { status: 'ready'; rows: LessonPageRow[]; recipients: NoteRecipient[]; refetchedFor: string | null }
+    | {
+          status: 'ready';
+          refreshKey: number;
+          rows: LessonPageRow[];
+          recipients: NoteRecipient[];
+          refetchedFor: string | null;
+      }
 );
 
 export type LessonPageState =
     | { status: 'loading' }
+    | { status: 'unavailable' }
     | { status: 'error'; message: string }
     | {
           status: 'ready';
@@ -20,13 +28,18 @@ export type LessonPageState =
           addPage: () => Promise<LessonPageRow>;
       };
 
-const loadPages = async (documentId: string, role: MemberRole | null, refetchedFor: string | null): Promise<Loaded> => {
+const loadPages = async (
+    documentId: string,
+    role: MemberRole | null,
+    refetchedFor: string | null,
+    refreshKey: number,
+): Promise<Loaded> => {
     try {
         const [rows, recipients] = await Promise.all([
             listLessonPages(documentId),
             role === 'owner' ? listNoteRecipients(documentId) : [],
         ]);
-        return { documentId, role, status: 'ready', rows, recipients, refetchedFor };
+        return { documentId, role, status: 'ready', rows, recipients, refetchedFor, refreshKey };
     } catch (err) {
         return {
             documentId,
@@ -42,6 +55,7 @@ export const useLessonPage = (
     documentId: string,
     lessonPageId: string,
     role: MemberRole | null = 'owner',
+    { authorId, refreshKey = 0 }: { authorId?: string | null; refreshKey?: number } = {},
 ): LessonPageState => {
     const [result, setLoaded] = useState<Loaded | null>(null);
     const loaded = result?.documentId === documentId && result.role === role ? result : null;
@@ -59,7 +73,7 @@ export const useLessonPage = (
             return;
         }
         let mounted = true;
-        void loadPages(documentId, role, refetchFor).then((next) => {
+        void loadPages(documentId, role, refetchFor, refreshKey).then((next) => {
             if (mounted) {
                 setLoaded(next);
             }
@@ -67,7 +81,29 @@ export const useLessonPage = (
         return () => {
             mounted = false;
         };
-    }, [documentId, role, needsLoad, refetchFor]);
+    }, [documentId, role, needsLoad, refetchFor, refreshKey]);
+
+    const refresh = !needsLoad && loaded?.status === 'ready' && loaded.refreshKey !== refreshKey;
+    useEffect(() => {
+        if (!refresh) {
+            return;
+        }
+        let mounted = true;
+        void listLessonPages(documentId)
+            .then((rows) => {
+                if (mounted) {
+                    setLoaded((current) =>
+                        current?.status === 'ready'
+                            ? { ...current, rows, refreshKey, refetchedFor: lessonPageId }
+                            : current,
+                    );
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            mounted = false;
+        };
+    }, [documentId, lessonPageId, role, refresh, refreshKey]);
 
     const page = loaded?.status === 'ready' ? loaded.rows.find((row) => row.id === lessonPageId) : undefined;
 
@@ -97,6 +133,9 @@ export const useLessonPage = (
     }
     if (loaded.status === 'error') {
         return { status: 'error', message: loaded.message };
+    }
+    if (role !== 'owner' && (!page || !sharedWithStudent(page, authorId))) {
+        return { status: 'unavailable' };
     }
     if (!page) {
         return { status: 'error', message: 'This lesson page is no longer here.' };

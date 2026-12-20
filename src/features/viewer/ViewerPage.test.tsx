@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as DocumentsService from '@/features/library/documentsService';
-import type * as LessonPagesService from '@/features/notes/lessonPagesService';
+import * as LessonPagesService from '@/features/notes/lessonPagesService';
 import type * as CopyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
 import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
@@ -255,16 +255,23 @@ vi.mock('@/features/notes/NotesPanel', async () => {
     return {
         NotesPanel: ({
             docked,
+            userId,
             readOnly,
             onOpenPage,
         }: {
             docked: boolean;
+            userId: string | null;
             readOnly: boolean;
             onOpenPage: (id: string) => void;
         }) => {
             const [draft, setDraft] = useState('');
             return (
-                <div data-testid="notes-panel" data-docked={String(docked)} data-read-only={String(readOnly)}>
+                <div
+                    data-testid="notes-panel"
+                    data-user-id={userId}
+                    data-docked={String(docked)}
+                    data-read-only={String(readOnly)}
+                >
                     <textarea aria-label="Stub note" value={draft} onChange={(event) => setDraft(event.target.value)} />
                     <button type="button" onClick={() => onOpenPage(notesPanelOpens.id)}>
                         Stub open page
@@ -2387,6 +2394,147 @@ describe('CloudViewer lesson page beside the score', () => {
         fetchDocument.mockResolvedValue(serverDoc({ page_count: 2 }));
     });
 
+    const teacher = { userId: 'owner', name: 'Teacher', color: '#000', page: 0, isAnonymous: false };
+    const writing = { ...teacher, lessonPageId: PAGE_ID };
+    const presence = (...peers: PresencePeer[]) => act(() => viewportSync.current?.onPeers?.(peers));
+    const connectOwner = () => {
+        const setLessonPage = vi.fn();
+        act(() =>
+            viewportConnection.current?.({ setPage: vi.fn(), setLessonPage, stop: vi.fn(), attachPage: vi.fn() }),
+        );
+        return setLessonPage;
+    };
+
+    it('advertises only shared student pages and clears presence on privacy changes', async () => {
+        const rows = [lessonPageRow()];
+        installLessonPageSupabase(rows);
+        renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+        await screen.findByTestId('lesson-page-surface');
+        const announce = connectOwner();
+        expect(announce).toHaveBeenLastCalledWith(PAGE_ID);
+        rows[0] = lessonPageRow({ shared: false });
+        presence();
+        await waitFor(() => expect(announce).toHaveBeenLastCalledWith(null));
+        expect(screen.getByText('Private')).toBeInTheDocument();
+        rows[0] = lessonPageRow({ student_user_id: null });
+        presence();
+        await waitFor(() => expect(screen.queryByText('Private')).toBeNull());
+        expect(announce.mock.calls.filter(([id]) => id)).toEqual([[PAGE_ID]]);
+    });
+
+    describe('student phone', () => {
+        afterEach(() => vi.restoreAllMocks());
+        const shared = lessonPageRow({ student_user_id: SESSION.user.id, author_id: teacher.userId });
+        beforeEach(() => {
+            fetchDocument.mockResolvedValue(serverDoc({ owner_id: teacher.userId }));
+            fetchMyRole.mockResolvedValue('viewer');
+            return mockPhoneViewport(true);
+        });
+
+        it('verifies the teacher’s page before opening and keeps it without live indicators after close', async () => {
+            installLessonPageSupabase([shared]);
+            const pending = deferred<LessonPageRow[]>();
+            const list = vi.spyOn(LessonPagesService, 'listLessonPages').mockReturnValueOnce(pending.promise);
+            renderViewer();
+            await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+            presence({ ...writing, userId: 'classmate' });
+            expect(list).not.toHaveBeenCalled();
+            presence(writing);
+            expect(list).toHaveBeenCalledWith(DOC_ID);
+            expect(screen.queryByRole('group', { name: 'View' })).toBeNull();
+            expect(screen.queryByTestId('lesson-page-surface')).toBeNull();
+            pending.resolve([shared]);
+            const page = await screen.findByTestId('lesson-page-surface');
+            const tab = screen.getByRole('button', { name: 'Lesson page' });
+            expect(tab).toHaveAttribute('aria-pressed', 'true');
+            expect(tab.querySelector('[data-segmented-dot]')).toBeInTheDocument();
+            expect(screen.getByText(/your teacher is writing/)).toBeInTheDocument();
+            expect(screen.getByTestId('search').textContent).toBe('');
+            expect(screen.queryByTestId('share-export-menu')).toBeNull();
+            expect(screen.getByRole('region', { name: 'Lesson page' }).parentElement).toHaveClass('max-sm:pb-8');
+            presence(teacher);
+            expect(screen.queryByText(/your teacher is writing/)).toBeNull();
+            expect(tab.querySelector('[data-segmented-dot]')).toBeNull();
+            expect(page).toBeVisible();
+            await userEvent.click(screen.getByRole('button', { name: 'Notes' }));
+            expect(screen.getByTestId('notes-panel')).toHaveAttribute('data-user-id', SESSION.user.id);
+        });
+
+        it('follows the confirmed owner while the score stays on cached bytes', async () => {
+            loadDocumentOffline.mockResolvedValue(cachedOpen('viewer'));
+            loadDocumentSource.mockRejectedValue(new Error('offline'));
+            installLessonPageSupabase([shared]);
+            renderViewer();
+            await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+            presence(writing);
+            expect(await screen.findByTestId('lesson-page-surface')).toBeVisible();
+        });
+
+        it('ignores a late verification after the teacher has stopped sharing the page', async () => {
+            const pending = deferred<LessonPageRow[]>();
+            const list = vi.spyOn(LessonPagesService, 'listLessonPages').mockReturnValueOnce(pending.promise);
+            renderViewer();
+            await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+            presence(writing);
+            expect(list).toHaveBeenCalledWith(DOC_ID);
+            presence(teacher);
+            await act(async () => pending.resolve([shared]));
+            expect(screen.queryByRole('group', { name: 'View' })).toBeNull();
+        });
+
+        it('never offers a private or misaddressed page and retries on a new presence', async () => {
+            const rows = [{ ...shared, shared: false }];
+            installLessonPageSupabase(rows);
+            renderViewer();
+            await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+            await act(async () => {
+                viewportSync.current?.onPeers?.([writing]);
+            });
+            expect(screen.queryByRole('group', { name: 'View' })).toBeNull();
+            rows[0] = { ...shared, student_user_id: 'someone-else' };
+            await act(async () => {
+                viewportSync.current?.onPeers?.([writing]);
+            });
+            expect(screen.queryByRole('group', { name: 'View' })).toBeNull();
+            rows[0] = { ...shared, student_can_draw: true };
+            presence(writing);
+            await screen.findByTestId('lesson-page-surface');
+            expect(screen.getByRole('region', { name: 'Lesson page' }).parentElement).toHaveClass(
+                'max-sm:pb-[5.25rem]',
+            );
+            expect(screen.getByText('Drawing here')).toBeInTheDocument();
+            expect(screen.queryByText(/Only your teacher/)).toBeNull();
+        });
+
+        it('returns to the score when the next presence still names a now-private page', async () => {
+            const rows = [shared];
+            installLessonPageSupabase(rows);
+            renderViewer();
+            await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+            presence(writing);
+            await screen.findByTestId('lesson-page-surface');
+            rows[0] = { ...shared, shared: false };
+            presence(writing);
+            await waitFor(() => expect(screen.queryByTestId('lesson-page-surface')).toBeNull());
+            expect(screen.queryByRole('group', { name: 'View' })).toBeNull();
+            expect(screen.getByRole('region', { name: 'Score' })).toBeVisible();
+        });
+
+        it('removes an inaccessible deep link on focus even on the Score tab', async () => {
+            const rows = [shared];
+            installLessonPageSupabase(rows);
+            renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
+            await screen.findByTestId('lesson-page-surface');
+            await userEvent.click(screen.getByRole('button', { name: 'Score' }));
+            rows.pop();
+            act(() => window.dispatchEvent(new Event('focus')));
+            await waitFor(() => expect(screen.getByTestId('search').textContent).toBe(''));
+            expect(screen.queryByTestId('lesson-page-surface')).toBeNull();
+            expect(screen.queryByRole('group', { name: 'View' })).toBeNull();
+            expect(screen.getByRole('region', { name: 'Score' })).toBeVisible();
+        });
+    });
+
     it('opening the viewer creates no lesson page', async () => {
         const page = lessonPageRow();
         const inserts = installLessonPageSupabase([page]);
@@ -2421,11 +2569,14 @@ describe('CloudViewer lesson page beside the score', () => {
         renderViewer(`/doc/${DOC_ID}?lessonPage=${PAGE_ID}`);
 
         await screen.findByTestId('lesson-page-surface');
+        const announce = connectOwner();
+        expect(announce).toHaveBeenLastCalledWith(PAGE_ID);
         const scoreBefore = viewport();
         expect(scoreBefore).toHaveAttribute('data-readonly', 'true');
 
         await userEvent.click(screen.getByRole('button', { name: 'Close lesson page' }));
 
+        expect(announce).toHaveBeenLastCalledWith(null);
         expect(screen.getByTestId('search').textContent).toBe('');
         expect(screen.queryByRole('region', { name: 'Lesson page' })).not.toBeInTheDocument();
         expect(viewport()).toBe(scoreBefore);

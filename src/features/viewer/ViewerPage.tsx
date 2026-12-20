@@ -38,6 +38,8 @@ import { removeCachedLibraryDocument } from '@/features/library/libraryBootstrap
 import { consumeViewerHandoff, createOneShotDownloadClaim, type ViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis } from '@/features/playback/useScoreAnalysis';
+import { canDrawOnPage, sharedWithStudent } from '@/features/notes/lessonAccess';
+import { listLessonPages } from '@/features/notes/lessonPagesService';
 import { NotesPanel } from '@/features/notes/NotesPanel';
 import { CopySwitcherMenu } from '@/features/roster/CopySwitcherMenu';
 import { ShareDialog } from '@/features/share/ShareDialog';
@@ -78,13 +80,13 @@ import type { AnnotationStore } from '@/sync/annotationStore';
 import { rememberScoreSource } from '@/sync/inkRecovery';
 import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
 import type { PresencePeer } from '@/sync/wire';
-import type { DocumentRow, MemberRole } from '@/types/database';
+import type { DocumentRow, LessonPageRow, MemberRole } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
-import { Segmented, type SegmentedOption } from '@/ui/Segmented';
+import { Segmented } from '@/ui/Segmented';
 import { ACTIVE_LABEL_ONLY, SwapLabel } from '@/ui/SwapLabel';
 import { buttonClassName, linkClassName } from '@/ui/classNames';
 import { INK_TEXT_ACTION } from '@/ui/onInk';
@@ -97,10 +99,8 @@ const TransportBar = lazy(() => import('@/features/playback/TransportBar').then(
 
 const PHONE = '(max-width: 39.99rem)';
 type PhonePane = 'score' | 'page';
-const PHONE_PANE_OPTIONS = [
-    { value: 'score', label: 'Score' },
-    { value: 'page', label: 'Lesson page' },
-] as const satisfies readonly SegmentedOption<PhonePane>[];
+type PageTarget = { docId: string; pageId: string };
+const NO_PEERS: PresencePeer[] = [];
 
 /**
  * What a confirmed row contributes to a cache-painted one before (or instead
@@ -108,6 +108,7 @@ const PHONE_PANE_OPTIONS = [
  * cannot carry (the viewer's Source button reads it).
  */
 const confirmedMeta = (doc: DocumentRow) => ({
+    owner_id: doc.owner_id,
     storage_path: doc.storage_path,
     archived_at: doc.archived_at,
     copy_kind: doc.copy_kind ?? null,
@@ -303,7 +304,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     // the analysis starts on its own — Generate inside the panel is the only
     // thing that requests an OMR run.
     const [playAlongOpen, setPlayAlongOpen] = useState(false);
-    const [peers, setPeers] = useState<PresencePeer[]>([]);
+    const [presence, setPresence] = useState<{ docId: string; peers: PresencePeer[] } | null>(null);
+    const peers = presence?.docId === docId ? presence.peers : NO_PEERS;
+    const [pageRefreshKey, setPageRefreshKey] = useState(0);
+    const refreshPage = useCallback(() => setPageRefreshKey((key) => key + 1), []);
     const [annotationStore, setAnnotationStore] = useState<AnnotationStore | null>(null);
     /** Bumped by the "couldn't be saved" banner's Export to open the Export menu. */
     const [exportSignal, setExportSignal] = useState(0);
@@ -382,6 +386,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
      * by exactly one more.
      */
     const recheckAccess = useCallback(() => {
+        refreshPage();
         if (!userId) {
             return;
         }
@@ -456,7 +461,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 accessRecheckPending.current = false;
             }
         })();
-    }, [docId, userId]);
+    }, [refreshPage, docId, userId]);
 
     const settleAccessLoss = useEffectEvent((accountId: string, isCancelled: () => boolean) => {
         void (async () => {
@@ -960,7 +965,17 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         },
         [docId, userId],
     );
-    const onPeers = useCallback((next: PresencePeer[]) => setPeers(next), []);
+    const [dismissedLivePage, setDismissedLivePage] = useState<PageTarget | null>(null);
+    const onPeers = useCallback(
+        (next: PresencePeer[]) => {
+            setPresence({ docId, peers: next });
+            setDismissedLivePage((target) =>
+                target && next.some((peer) => peer.lessonPageId === target.pageId) ? target : null,
+            );
+            refreshPage();
+        },
+        [docId, refreshPage],
+    );
     const presenceMembers = usePresenceMembers(docId, state?.role, peers, features.shareV2);
     // Referentially stable — the review panel's scan effect depends on it.
     const classify = useMemo(() => makeCloudClassifyFn(docId), [docId]);
@@ -983,8 +998,53 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const focusedPageIndex = useViewerStore((s) => s.focusedPageIndex);
     const standMode = useViewerStore((s) => s.standMode);
     const [phoneChoice, setPhoneChoice] = useState<{ pageId: string; pane: PhonePane } | null>(null);
-    const lessonPageId = searchParams.get('lessonPage') || null;
+    const [followedPage, setFollowedPage] = useState<PageTarget | null>(null);
+    const [loadedPage, setLoadedPage] = useState<LessonPageRow | null>(null);
+    const urlPageId = searchParams.get('lessonPage') || null;
+    const lessonPageId = urlPageId ?? (followedPage?.docId === docId ? followedPage.pageId : null);
+    const openPage = loadedPage?.document_id === docId && loadedPage.id === lessonPageId ? loadedPage : null;
+    const advertisedPageId = state?.role === 'owner' && openPage && sharedWithStudent(openPage) ? openPage.id : null;
+    useEffect(() => {
+        connection?.setLessonPage?.(advertisedPageId);
+    }, [connection, advertisedPageId]);
+
+    const teacher = peers.find((peer) => peer.userId !== userId && peer.userId === state?.doc.owner_id);
+    const livePageId = state?.role && state.role !== 'owner' ? teacher?.lessonPageId : undefined;
+    const dismissed = dismissedLivePage?.docId === docId && dismissedLivePage.pageId === livePageId;
+    useEffect(() => {
+        if (!livePageId || !userId || urlPageId || livePageId === lessonPageId || dismissed) {
+            return;
+        }
+        let current = true;
+        void listLessonPages(docId)
+            .then((rows) => {
+                if (current && rows.some((page) => page.id === livePageId && sharedWithStudent(page, userId))) {
+                    setFollowedPage({ docId, pageId: livePageId });
+                    setPhoneChoice(null);
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            current = false;
+        };
+    }, [docId, userId, livePageId, lessonPageId, urlPageId, dismissed, pageRefreshKey]);
     const pageOpen = lessonPageId !== null;
+    useEffect(() => {
+        if (!pageOpen) {
+            return;
+        }
+        const onVisibility = () => {
+            if (document.visibilityState === 'visible') {
+                refreshPage();
+            }
+        };
+        window.addEventListener('focus', refreshPage);
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+            window.removeEventListener('focus', refreshPage);
+            document.removeEventListener('visibilitychange', onVisibility);
+        };
+    }, [pageOpen, refreshPage]);
     const activePhonePane: PhonePane = lessonPageId && phoneChoice?.pageId === lessonPageId ? phoneChoice.pane : 'page';
     const openLessonPage = useCallback(
         (id: string) => {
@@ -1001,7 +1061,15 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         [setSearchParams],
     );
     const closeLessonPage = useCallback(() => {
+        if (livePageId === lessonPageId) {
+            setDismissedLivePage({ docId, pageId: livePageId });
+        }
+        setFollowedPage(null);
+        setLoadedPage(null);
         setPhoneChoice(null);
+        if (!urlPageId) {
+            return;
+        }
         setSearchParams(
             (prev) => {
                 const next = new URLSearchParams(prev);
@@ -1010,7 +1078,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             },
             { replace: true },
         );
-    }, [setSearchParams]);
+    }, [docId, lessonPageId, livePageId, urlPageId, setSearchParams]);
     const revealScore = useCallback(() => {
         if (lessonPageId) {
             setPhoneChoice({ pageId: lessonPageId, pane: 'score' });
@@ -1084,7 +1152,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }
 
     // Session may still be resolving on a warm Dexie open — paint the PDF anyway.
-    const resolvedUserId = userId ?? session?.user.id ?? '';
+    const resolvedUserId = userId ?? '';
     // Past the plan's score cap. RLS refuses every annotation write on an archived
     // score (annotations_insert/annotations_update both test document_is_archived),
     // and a refusal is not transient, so the sync engine discards the op — a whole
@@ -1114,9 +1182,11 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         pageCount && pageCount > 0
             ? `Score · page ${Math.min(focusedPageIndex + 1, pageCount)} of ${pageCount}`
             : 'Score';
+    const pageCanDraw = openPage && canDrawOnPage(openPage, state.role, resolvedUserId, viewerReadOnly);
     const notesDocked = notesOpen && !isPhone;
     const notesPanel = (
         <NotesPanel
+            userId={resolvedUserId || null}
             documentId={docId}
             scoreTitle={state.doc.title}
             role={state.role === 'owner' ? 'owner' : 'member'}
@@ -1131,6 +1201,18 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     );
     const hideScore = pageOpen && isPhone && activePhonePane !== 'score' && !standMode;
     const hidePage = isPhone && activePhonePane !== 'page';
+    const compactHeader = hideScore && state.role !== 'owner';
+    const notesButton = (
+        <button
+            type="button"
+            title="Practice notes — a journal by lesson day"
+            aria-pressed={notesOpen}
+            onClick={() => setNotesOpen((open) => !open)}
+            className={buttonClassName('inkGhost', 'sm', INK_TEXT_ACTION)}
+        >
+            Notes
+        </button>
+    );
 
     return (
         // Lifted over floating UI while the score is in stand mode (PdfViewport).
@@ -1149,8 +1231,11 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         />
                     ) : null
                 }
+                compact={compactHeader}
                 primary={
-                    confirmed && state.role === 'owner' ? (
+                    compactHeader ? (
+                        notesButton
+                    ) : confirmed && state.role === 'owner' ? (
                         // "Share" is sharing the score with people (links, who has
                         // access); sending a copy of it is "Export", beside it.
                         <Button
@@ -1210,22 +1295,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         onRestore={pageOpen ? closeLessonPage : undefined}
                     />
                 ) : null}
-                {/*
-                  Shown to everyone on the score, not just the owner. Whether a
-                  member has anything to read would take a query to know, and
-                  hiding the control until then makes it flicker in; opening it to
-                  "no notes yet" costs a student nothing and tells them where the
-                  notes will appear when there are some.
-                */}
-                <button
-                    type="button"
-                    title="Practice notes — a journal by lesson day"
-                    aria-pressed={notesOpen}
-                    onClick={() => setNotesOpen((open) => !open)}
-                    className={buttonClassName('inkGhost', 'sm', INK_TEXT_ACTION)}
-                >
-                    Notes
-                </button>
+                {notesButton}
                 {playAlongEnabled && analysisState.kind !== 'unavailable' ? (
                     <PlayAlongButton open={playAlongOpen} analyzing={analysisInFlight} onToggle={togglePlayAlong} />
                 ) : null}
@@ -1262,11 +1332,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             <main className="flex min-h-0 flex-1 flex-col bg-desk">
                 {pageOpen && isPhone ? (
                     <div className="shrink-0 px-4 pt-3 sm:hidden">
-                        <Segmented
+                        <Segmented<PhonePane>
                             label="View"
-                            size="md"
+                            size="lg"
                             value={activePhonePane}
-                            options={PHONE_PANE_OPTIONS}
+                            options={[
+                                { value: 'score', label: 'Score' },
+                                { value: 'page', label: 'Lesson page', dot: livePageId === lessonPageId },
+                            ]}
                             onChange={(pane) => setPhoneChoice({ pageId: lessonPageId, pane })}
                             className="w-full"
                         />
@@ -1381,7 +1454,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             className={
                                 hidePage
                                     ? 'hidden'
-                                    : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto max-sm:px-4 max-sm:pt-2.5 max-sm:pb-[5.25rem]'
+                                    : `flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto max-sm:px-4 max-sm:pt-2.5 ${pageCanDraw ? 'max-sm:pb-[5.25rem]' : 'max-sm:pb-8'}`
                             }
                         >
                             <LessonPagePane
@@ -1389,8 +1462,11 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                                 lessonPageId={lessonPageId}
                                 onOpenPage={openLessonPage}
                                 onClose={closeLessonPage}
+                                refreshKey={pageRefreshKey}
+                                onUnavailable={closeLessonPage}
+                                onPageLoaded={setLoadedPage}
                                 handle={connection}
-                                peers={peers}
+                                peers={state.role === 'owner' ? peers : teacher ? [teacher] : NO_PEERS}
                                 authorId={resolvedUserId || null}
                                 role={state.role}
                                 readOnly={viewerReadOnly}
