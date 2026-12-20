@@ -2357,7 +2357,6 @@ const createSignalingBus = (engines: () => Record<CallRole, CallPeerEngine>) => 
     const errors: unknown[] = [];
     const held: { to: CallRole; message: CallMessage }[] = [];
     let holdWhen: ((message: CallMessage) => boolean) | null = null;
-    let holding = false;
     let inFlight = 0;
 
     const deliver = (to: CallRole, message: CallMessage) => {
@@ -2377,10 +2376,7 @@ const createSignalingBus = (engines: () => Record<CallRole, CallPeerEngine>) => 
             expect(parseCallMessage(message.event, message.payload, wireIds)).toEqual(message);
             sent.push(message);
             const to: CallRole = from === 'teacher' ? 'student' : 'teacher';
-            if (!holding && holdWhen?.(message)) {
-                holding = true;
-            }
-            if (holding) {
+            if (holdWhen?.(message)) {
                 held.push({ to, message });
             } else {
                 deliver(to, message);
@@ -2395,11 +2391,10 @@ const createSignalingBus = (engines: () => Record<CallRole, CallPeerEngine>) => 
         errors,
         teacher: channelFor('teacher'),
         student: channelFor('student'),
-        holdFrom: (predicate: (message: CallMessage) => boolean) => {
+        hold: (predicate: (message: CallMessage) => boolean) => {
             holdWhen = predicate;
         },
         release: () => {
-            holding = false;
             holdWhen = null;
             for (const { to, message } of held.splice(0)) {
                 deliver(to, message);
@@ -2480,9 +2475,11 @@ describe('CallPeerEngine with linked FakePeerConnections', () => {
     it('offer collision resolves with the student polite and teacher impolite to reach connected', async () => {
         const { engines, pcs, histories, bus, settle } = createLinkedCall();
 
+        bus.hold(
+            (msg) => msg.event === 'call:ice' || (msg.event === 'call:offer' && msg.payload.from === wireIds.ownerId),
+        );
         await engines.teacher.start();
         await engines.student.join();
-        bus.holdFrom((msg) => msg.event === 'call:offer' && msg.payload.from === wireIds.ownerId);
         await settle();
 
         expect(pcs.teacher.signalingState).toBe('have-local-offer');
@@ -2493,6 +2490,10 @@ describe('CallPeerEngine with linked FakePeerConnections', () => {
         const [teacherOffer] = sdpsSentBy(bus.sent, wireIds.ownerId, 'call:offer');
         const collidingStudentOffer = sdpsSentBy(bus.sent, wireIds.studentId, 'call:offer').at(-1)!;
         expect(teacherOffer).toBeDefined();
+        expect(engines.teacher.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(engines.student.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(pcs.teacher.iceConnectionState).not.toBe('connected');
+        expect(pcs.student.iceConnectionState).not.toBe('connected');
 
         bus.release();
         await settle();
