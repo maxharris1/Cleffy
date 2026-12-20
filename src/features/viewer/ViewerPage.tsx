@@ -979,12 +979,12 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const presenceMembers = usePresenceMembers(docId, state?.role, peers, features.shareV2);
     // Referentially stable — the review panel's scan effect depends on it.
     const classify = useMemo(() => makeCloudClassifyFn(docId), [docId]);
+    // Owner and export chrome waits for the server (or, offline, for the
+    // stored role standing in for it); drawing and sync do not — see
+    // CloudDocState.unconfirmed.
+    const confirmed = state !== null && !state.provisional && !state.unconfirmed;
     const teachesCopies =
-        state?.role === 'owner' &&
-        !state.provisional &&
-        !state.unconfirmed &&
-        userTypeOf(session) !== 'student' &&
-        isRegisteredSession(session);
+        confirmed && state.role === 'owner' && userTypeOf(session) !== 'student' && isRegisteredSession(session);
     const copyFamily = useScoreCopies(docId, teachesCopies);
     const scoreCopies = copyFamily.copies;
     const studentCopy = teachesCopies && state.doc.copy_kind === 'student';
@@ -1001,6 +1001,18 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const [followedPage, setFollowedPage] = useState<PageTarget | null>(null);
     const [loadedPage, setLoadedPage] = useState<LessonPageRow | null>(null);
     const urlPageId = searchParams.get('lessonPage') || null;
+    const setUrlPage = useCallback(
+        (id: string | null) => {
+            const next = new URLSearchParams(searchParams);
+            if (id) {
+                next.set('lessonPage', id);
+            } else {
+                next.delete('lessonPage');
+            }
+            setSearchParams(next, { replace: true });
+        },
+        [searchParams, setSearchParams],
+    );
     const lessonPageId = urlPageId ?? (followedPage?.docId === docId ? followedPage.pageId : null);
     const openPage = loadedPage?.document_id === docId && loadedPage.id === lessonPageId ? loadedPage : null;
     const advertisedPageId = state?.role === 'owner' && openPage && sharedWithStudent(openPage) ? openPage.id : null;
@@ -1009,10 +1021,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, [connection, advertisedPageId]);
 
     const teacher = peers.find((peer) => peer.userId !== userId && peer.userId === state?.doc.owner_id);
-    const livePageId = state?.role && state.role !== 'owner' ? teacher?.lessonPageId : undefined;
+    const livePageId = confirmed && state.role && state.role !== 'owner' ? teacher?.lessonPageId : undefined;
     const dismissed = dismissedLivePage?.docId === docId && dismissedLivePage.pageId === livePageId;
     useEffect(() => {
-        if (!livePageId || !userId || urlPageId || livePageId === lessonPageId || dismissed) {
+        if (!livePageId || !userId || livePageId === lessonPageId || dismissed) {
             return;
         }
         let current = true;
@@ -1021,14 +1033,17 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 if (current && rows.some((page) => page.id === livePageId && sharedWithStudent(page, userId))) {
                     setFollowedPage({ docId, pageId: livePageId });
                     setPhoneChoice(null);
+                    if (urlPageId) {
+                        setUrlPage(null);
+                    }
                 }
             })
             .catch(() => undefined);
         return () => {
             current = false;
         };
-    }, [docId, userId, livePageId, lessonPageId, urlPageId, dismissed, pageRefreshKey]);
-    const pageOpen = lessonPageId !== null;
+    }, [docId, userId, livePageId, lessonPageId, urlPageId, setUrlPage, dismissed, pageRefreshKey]);
+    const pageOpen = lessonPageId !== null && !state?.provisional;
     useEffect(() => {
         if (!pageOpen) {
             return;
@@ -1048,37 +1063,26 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const activePhonePane: PhonePane = lessonPageId && phoneChoice?.pageId === lessonPageId ? phoneChoice.pane : 'page';
     const openLessonPage = useCallback(
         (id: string) => {
+            setDismissedLivePage(livePageId && livePageId !== id ? { docId, pageId: livePageId } : null);
             setPhoneChoice(null);
-            setSearchParams(
-                (prev) => {
-                    const next = new URLSearchParams(prev);
-                    next.set('lessonPage', id);
-                    return next;
-                },
-                { replace: true },
-            );
+            setUrlPage(id);
         },
-        [setSearchParams],
+        [docId, livePageId, setUrlPage],
     );
+    const clearLessonPage = useCallback(() => {
+        setFollowedPage(null);
+        setLoadedPage(null);
+        setPhoneChoice(null);
+        if (urlPageId) {
+            setUrlPage(null);
+        }
+    }, [urlPageId, setUrlPage]);
     const closeLessonPage = useCallback(() => {
         if (livePageId === lessonPageId) {
             setDismissedLivePage({ docId, pageId: livePageId });
         }
-        setFollowedPage(null);
-        setLoadedPage(null);
-        setPhoneChoice(null);
-        if (!urlPageId) {
-            return;
-        }
-        setSearchParams(
-            (prev) => {
-                const next = new URLSearchParams(prev);
-                next.delete('lessonPage');
-                return next;
-            },
-            { replace: true },
-        );
-    }, [docId, lessonPageId, livePageId, urlPageId, setSearchParams]);
+        clearLessonPage();
+    }, [docId, lessonPageId, livePageId, clearLessonPage]);
     const revealScore = useCallback(() => {
         if (lessonPageId) {
             setPhoneChoice({ pageId: lessonPageId, pane: 'score' });
@@ -1167,10 +1171,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const seatReadOnly = seat?.userId === resolvedUserId && seat.readOnly;
     const viewerReadOnly = archived || seatReadOnly || !resolvedUserId || state.provisional === true;
     const readOnly = viewerReadOnly || (state.role !== 'owner' && state.role !== 'editor');
-    // Owner and export chrome waits for the server (or, offline, for the
-    // stored role standing in for it); drawing and sync do not — see
-    // CloudDocState.unconfirmed.
-    const confirmed = !state.provisional && !state.unconfirmed;
     const syncing = Boolean(resolvedUserId) && !state.provisional;
     const back = backLinkFor(copyStudent, studentCopy, isRegisteredSession(session));
     // A roster student's scores are their teacher's to assign and withdraw
@@ -1463,7 +1463,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                                 onOpenPage={openLessonPage}
                                 onClose={closeLessonPage}
                                 refreshKey={pageRefreshKey}
-                                onUnavailable={closeLessonPage}
+                                onUnavailable={confirmed ? clearLessonPage : undefined}
                                 onPageLoaded={setLoadedPage}
                                 handle={connection}
                                 peers={state.role === 'owner' ? peers : teacher ? [teacher] : NO_PEERS}
