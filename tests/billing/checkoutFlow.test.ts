@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { purchaseMailsFor } from '../../supabase/functions/_shared/billingOutbox';
 import * as billingTerms from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
 import {
@@ -1762,7 +1763,7 @@ describe('14-day Teacher trial', () => {
         );
 
         expect(response.status).toBe(200);
-        const expectedTrialEnd = Math.floor(billingTerms.zonedInstant(endsOn, zone, '23:59:59') / 1000);
+        const expectedTrialEnd = Math.floor(billingTerms.endOfLocalDate(endsOn, zone) / 1000);
         expect(h.params[0]?.subscription_data).toEqual({
             metadata: {
                 user_id: USER,
@@ -1920,6 +1921,35 @@ describe('14-day Teacher trial', () => {
         );
         expect(grantNotice).not.toBeNull();
         expect('buyerTimeZone' in grantNotice!).toBe(false);
+
+        const completedAtMs = Date.parse('2026-12-20T08:10:00Z');
+        const mails = purchaseMailsFor({
+            ...notice!,
+            purchasedAt: new Date(completedAtMs).toISOString(),
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+            recurringAmountMinor: 19_000,
+        });
+        const reminderEntry = mails.find((entry) => entry.kind === 'trial_ending_reminder');
+        expect(reminderEntry?.sendAt).toBeDefined();
+        const sendAtMs = Date.parse(reminderEntry!.sendAt!);
+        const firstCronTickMs = Math.ceil(sendAtMs / 60_000) * 60_000;
+        const startedEmail = billingTerms.trialStartedEmail({
+            planName: 'Teacher',
+            interval: 'year',
+            currency: 'usd',
+            recurringAmountMinor: 19_000,
+            trialEndMs: Date.parse(notice!.trialEnd!),
+            chargeOn: notice!.firstChargeOn,
+            startedAtMs: completedAtMs,
+            cardLast4: '4242',
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+        expect(startedEmail.text).toContain('We will email you a reminder on Dec 30');
+        expect(billingTerms.isoDateInZone(sendAtMs, zone)).toBe('2026-12-30');
+        expect(billingTerms.isoDateInZone(firstCronTickMs, zone)).toBe('2026-12-30');
     });
 
     it.each(['paid', 'grant'] as const)(
@@ -1996,6 +2026,26 @@ describe('14-day Teacher trial', () => {
             Date.parse('2027-03-02T07:50:00Z'),
             '2027-03-16',
         ],
+        [
+            'America/Santiago 23:xx fall-back overlap',
+            'America/Santiago',
+            Date.parse('2026-03-22T03:00:00Z'),
+            '2026-04-04',
+        ],
+        [
+            'America/Santiago 23:xx late fall-back overlap',
+            'America/Santiago',
+            Date.parse('2026-03-22T03:45:00Z'),
+            '2026-04-04',
+        ],
+        ['Africa/Cairo 23:xx fall-back overlap', 'Africa/Cairo', Date.parse('2026-10-15T21:00:00Z'), '2026-10-29'],
+        [
+            'America/Godthab 23:xx spring-forward gap',
+            'America/Godthab',
+            Date.parse('2026-03-14T02:00:00Z'),
+            '2026-03-28',
+        ],
+        ['America/Nuuk 23:xx spring-forward gap', 'America/Nuuk', Date.parse('2026-03-14T02:00:00Z'), '2026-03-28'],
     ])('pins trial_end on the consented date in %s', async (_label, zone, nowMs, endsOn) => {
         const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => nowMs });
 

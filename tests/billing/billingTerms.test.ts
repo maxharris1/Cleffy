@@ -11,6 +11,7 @@ import {
     checkoutSubmitMessage,
     CONSENT_WORDING_VERSION,
     currencyForCountry,
+    endOfLocalDate,
     EUR_COUNTRIES,
     formatMoney,
     formatTrialDate,
@@ -930,5 +931,94 @@ describe('isoDateInZone / zonedInstant', () => {
         ]) {
             expect(trialEndsOnInZone(nowMs, runtimeZone)).toBe(trialEndsOnFor(new Date(nowMs)));
         }
+    });
+
+    it.each([
+        ['America/Santiago fall-back 23:xx overlap (start)', 'America/Santiago', 1_774_148_400_000, '2026-04-04'],
+        ['America/Santiago fall-back 23:xx overlap (late)', 'America/Santiago', 1_774_151_100_000, '2026-04-04'],
+        ['Africa/Cairo fall-back 23:xx overlap', 'Africa/Cairo', 1_792_098_000_000, '2026-10-29'],
+        ['America/Godthab spring-forward 23:xx gap', 'America/Godthab', 1_773_453_600_000, '2026-03-28'],
+        ['America/Nuuk spring-forward 23:xx gap', 'America/Nuuk', 1_773_453_600_000, '2026-03-28'],
+        [
+            'America/Havana midnight spring-forward gap',
+            'America/Havana',
+            Date.parse('2027-02-27T23:50:00-05:00'),
+            '2027-03-13',
+        ],
+    ])(
+        'endOfLocalDate stays on the consented date without shortening the trial for %s',
+        (_label, zone, nowMs, expectedDate) => {
+            const endsOn = trialEndsOnInZone(nowMs, zone);
+            expect(endsOn).toBe(expectedDate);
+            const end = endOfLocalDate(endsOn, zone);
+            expect(isoDateInZone(end, zone)).toBe(endsOn);
+            expect(isoDateInZone(end + 1000, zone)).not.toBe(endsOn);
+            expect(end).toBeGreaterThanOrEqual(nowMs + TRIAL_DAYS * DAY_MS);
+        },
+    );
+
+    it('endOfLocalDate stays on the consented date and never shortens trials across all IANA zones near transitions', () => {
+        const start = Date.UTC(2026, 0, 1);
+        const stop = Date.UTC(2027, 0, 1);
+        const step = 12 * 3_600_000;
+        const deltas = [-3_600_000, -1000, 0, 1000, 3_600_000];
+        let transitionCount = 0;
+
+        for (const zone of Intl.supportedValuesOf('timeZone')) {
+            const dtf = new Intl.DateTimeFormat('en-CA', {
+                timeZone: zone,
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hourCycle: 'h23',
+            });
+            const offsetOf = (ms: number): number => {
+                const parts = dtf.formatToParts(new Date(ms));
+                const get = (type: Intl.DateTimeFormatPartTypes) =>
+                    Number(parts.find((part) => part.type === type)?.value ?? 0);
+                return (
+                    Date.UTC(
+                        get('year'),
+                        get('month') - 1,
+                        get('day'),
+                        get('hour') % 24,
+                        get('minute'),
+                        get('second'),
+                    ) - ms
+                );
+            };
+            let prev = offsetOf(start);
+            for (let t = start + step; t <= stop; t += step) {
+                const next = offsetOf(t);
+                if (next === prev) {
+                    continue;
+                }
+                transitionCount += 1;
+                let lo = t - step;
+                let hi = t;
+                while (hi - lo > 1000) {
+                    const mid = Math.floor((lo + hi) / 2000) * 1000;
+                    if (offsetOf(mid) === prev) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                for (const delta of deltas) {
+                    const target = hi + delta;
+                    const nowMs = target - TRIAL_DAYS * DAY_MS;
+                    const endsOn = trialEndsOnInZone(nowMs, zone);
+                    const pinned = endOfLocalDate(endsOn, zone);
+                    expect(isoDateInZone(pinned, zone), `${zone} ${endsOn}`).toBe(endsOn);
+                    expect(isoDateInZone(pinned + 1000, zone), `${zone} ${endsOn} +1s`).not.toBe(endsOn);
+                    expect(pinned, `${zone} ${endsOn}`).toBeGreaterThanOrEqual(nowMs + TRIAL_DAYS * DAY_MS);
+                }
+                prev = next;
+            }
+        }
+        expect(transitionCount).toBeGreaterThan(100);
     });
 });

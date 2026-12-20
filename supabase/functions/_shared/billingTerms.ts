@@ -456,6 +456,9 @@ export const zonedInstant = (isoDate: string, zone: string, time = '00:00:00'): 
     return candBefore;
 };
 
+export const endOfLocalDate = (isoDate: string, zone: string): number =>
+    zonedInstant(formatIsoDateUtc(parseIsoDateUtc(isoDate) + DAY_MS), zone, '00:00:00') - 1000;
+
 export const trialEndsOnInZone = (nowMs: number, zone: string): string =>
     isoDateInZone(nowMs + TRIAL_DAYS * DAY_MS, zone);
 

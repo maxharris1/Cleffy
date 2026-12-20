@@ -176,7 +176,14 @@ export interface TrialStartedMail extends PurchaseMail {
 
 export type TrialReminderMail = Pick<
     TrialStartedMail,
-    'userId' | 'subscriptionId' | 'priceId' | 'currency' | 'recurringAmountMinor' | 'trialEnd' | 'firstChargeOn'
+    | 'userId'
+    | 'subscriptionId'
+    | 'priceId'
+    | 'currency'
+    | 'recurringAmountMinor'
+    | 'trialEnd'
+    | 'firstChargeOn'
+    | 'buyerTimeZone'
 >;
 
 export interface PurchaseMailEntry {
@@ -621,9 +628,101 @@ export const deliverTrialStarted = async (deps: ConfirmationDeps, row: OutboxRow
 export const trialReminderKey = (subscriptionId: string, trialEnd: string): string => `${subscriptionId}:${trialEnd}`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const REMINDER_LOCAL_HOUR = 9;
 
-export const trialReminderSendAt = (trialEnd: string): string =>
-    new Date(Date.parse(trialEnd) - 3 * DAY_MS).toISOString();
+const isValidTimeZone = (zone: string): boolean => {
+    if (!zone || zone !== zone.trim()) {
+        return false;
+    }
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: zone });
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const parseIsoDateUtc = (iso: string): number | null => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (!match) {
+        return null;
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const ms = Date.UTC(year, month - 1, day);
+    const date = new Date(ms);
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+        return null;
+    }
+    return ms;
+};
+
+const readDatePart = (parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? '';
+
+const formatZonedParts = (epochMs: number, zone: string, withTime: boolean): Intl.DateTimeFormatPart[] =>
+    new Intl.DateTimeFormat('en-CA', {
+        timeZone: zone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        ...(withTime ? { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' as const } : {}),
+    }).formatToParts(new Date(epochMs));
+
+const isoDateInZone = (epochMs: number, zone: string): string => {
+    const parts = formatZonedParts(epochMs, zone, false);
+    return `${readDatePart(parts, 'year').padStart(4, '0')}-${readDatePart(parts, 'month').padStart(2, '0')}-${readDatePart(parts, 'day').padStart(2, '0')}`;
+};
+
+const wallClockAsUtc = (epochMs: number, zone: string): number => {
+    const parts = formatZonedParts(epochMs, zone, true);
+    return Date.UTC(
+        Number(readDatePart(parts, 'year')),
+        Number(readDatePart(parts, 'month')) - 1,
+        Number(readDatePart(parts, 'day')),
+        Number(readDatePart(parts, 'hour')) % 24,
+        Number(readDatePart(parts, 'minute')),
+        Number(readDatePart(parts, 'second')),
+    );
+};
+
+const zonedReminderInstant = (firstChargeOn: string, zone: string): number | null => {
+    if (!isValidTimeZone(zone)) {
+        return null;
+    }
+    const chargeDateUtc = parseIsoDateUtc(firstChargeOn);
+    if (chargeDateUtc === null) {
+        return null;
+    }
+    const targetAsUtc = chargeDateUtc - 3 * DAY_MS + REMINDER_LOCAL_HOUR * HOUR_MS;
+    const offsetAt = (epochMs: number): number => wallClockAsUtc(epochMs, zone) - epochMs;
+    const approx = targetAsUtc - offsetAt(targetAsUtc);
+    const candBefore = targetAsUtc - offsetAt(approx - 3 * HOUR_MS);
+    if (wallClockAsUtc(candBefore, zone) === targetAsUtc) {
+        return candBefore;
+    }
+    const candAfter = targetAsUtc - offsetAt(approx + 3 * HOUR_MS);
+    if (wallClockAsUtc(candAfter, zone) === targetAsUtc) {
+        return candAfter;
+    }
+    return candBefore;
+};
+
+export const trialReminderSendAt = (
+    trialEnd: string,
+    firstChargeOn?: string | null,
+    buyerTimeZone?: string | null,
+): string => {
+    if (typeof firstChargeOn === 'string' && typeof buyerTimeZone === 'string') {
+        const zoned = zonedReminderInstant(firstChargeOn, buyerTimeZone);
+        if (zoned !== null) {
+            return new Date(zoned).toISOString();
+        }
+    }
+    return new Date(Date.parse(trialEnd) - 3 * DAY_MS).toISOString();
+};
 
 export const purchaseMailsFor = (mail: PurchaseMail): PurchaseMailEntry[] => {
     const { trialEnd } = mail;
@@ -639,6 +738,7 @@ export const purchaseMailsFor = (mail: PurchaseMail): PurchaseMailEntry[] => {
         recurringAmountMinor: mail.recurringAmountMinor,
         firstChargeOn: mail.firstChargeOn,
         trialEnd,
+        ...(mail.buyerTimeZone && isValidTimeZone(mail.buyerTimeZone) ? { buyerTimeZone: mail.buyerTimeZone } : {}),
     };
     return [
         { kind: 'trial_started', dedupeKey: mail.sessionId, payload: { ...started } },
@@ -646,7 +746,7 @@ export const purchaseMailsFor = (mail: PurchaseMail): PurchaseMailEntry[] => {
             kind: 'trial_ending_reminder',
             dedupeKey: trialReminderKey(mail.subscriptionId, trialEnd),
             payload: { ...reminder },
-            sendAt: trialReminderSendAt(trialEnd),
+            sendAt: trialReminderSendAt(trialEnd, mail.firstChargeOn, mail.buyerTimeZone),
         },
     ];
 };
@@ -674,15 +774,17 @@ export const deliverTrialReminder = async (deps: TrialReminderDeps, row: OutboxR
     const shiftMs = Date.parse(sub.trialEnd) - trialEndMs;
     if (shiftMs !== 0) {
         const firstChargeOn =
-            mail.firstChargeOn && shiftMs % DAY_MS === 0
-                ? new Date(Date.parse(mail.firstChargeOn) + shiftMs).toISOString().slice(0, 10)
-                : null;
+            typeof mail.buyerTimeZone === 'string' && isValidTimeZone(mail.buyerTimeZone)
+                ? isoDateInZone(Date.parse(sub.trialEnd), mail.buyerTimeZone)
+                : mail.firstChargeOn && shiftMs % DAY_MS === 0
+                  ? new Date(Date.parse(mail.firstChargeOn) + shiftMs).toISOString().slice(0, 10)
+                  : null;
         await deps.scheduleMail(
             'trial_ending_reminder',
             trialReminderKey(mail.subscriptionId, sub.trialEnd),
             row.mode,
             { ...withoutRenderedMessage(row.payload), trialEnd: sub.trialEnd, firstChargeOn },
-            trialReminderSendAt(sub.trialEnd),
+            trialReminderSendAt(sub.trialEnd, firstChargeOn, mail.buyerTimeZone),
         );
         return { outcome: 'done', reason: 'rescheduled' };
     }

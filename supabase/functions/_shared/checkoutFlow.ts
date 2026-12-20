@@ -461,8 +461,7 @@ export type CheckoutTermsDeps = Pick<
     | 'isTrialSlot'
     | 'acceptedTrialEndDates'
     | 'isValidTimeZone'
-    | 'isoDateInZone'
-    | 'zonedInstant'
+    | 'endOfLocalDate'
     | 'trialEndsOnInZone'
     | 'trialConsentText'
     | 'trialCheckoutSubmitMessage'
@@ -869,9 +868,7 @@ const openSessionUnderLock = async (
                 ? trial.timeZone
                     ? {
                           metadata: { ...metadata, first_charge_on: trial.endsOn, buyer_time_zone: trial.timeZone },
-                          trial_end: Math.floor(
-                              deps.terms.zonedInstant(trial.endsOn, trial.timeZone, '23:59:59') / 1000,
-                          ),
+                          trial_end: Math.floor(deps.terms.endOfLocalDate(trial.endsOn, trial.timeZone) / 1000),
                       }
                     : {
                           metadata: { ...metadata, first_charge_on: trial.endsOn },
