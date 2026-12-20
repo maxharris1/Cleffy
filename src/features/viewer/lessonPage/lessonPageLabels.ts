@@ -14,12 +14,15 @@ const localDate = (iso: string): Date => {
     return new Date(year!, month! - 1, day);
 };
 
-/** `Tue Dec 15`: formatToParts, since toLocaleDateString puts a comma after the weekday. `Today, ` in front on the day itself. */
-const dayLabel = (notedOn: string, today: string): string => {
-    const parts = Object.fromEntries(
-        dayFormat.formatToParts(localDate(notedOn)).map((part) => [part.type, part.value]),
-    );
-    const day = `${parts.weekday} ${parts.month} ${parts.day}`;
+/** `Tue Dec 15`: formatToParts, since toLocaleDateString puts a comma after the weekday. */
+export const shortDay = (iso: string): string => {
+    const parts = Object.fromEntries(dayFormat.formatToParts(localDate(iso)).map((part) => [part.type, part.value]));
+    return `${parts.weekday} ${parts.month} ${parts.day}`;
+};
+
+/** `Today, ` in front on the day itself, the year after it outside this year. */
+export const dayLabel = (notedOn: string, today: string): string => {
+    const day = shortDay(notedOn);
     if (notedOn === today) {
         return `Today, ${day}`;
     }
