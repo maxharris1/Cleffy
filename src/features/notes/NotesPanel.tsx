@@ -520,7 +520,7 @@ export const NotesPanel = ({ documentId, scoreTitle, role, docked = false, onOpe
                     ) : null}
                     {olderDays.map((day) => (
                         <section key={day.day} className="mt-5">
-                            <h3 className={`${fieldLabelClassName} mb-2`}>
+                            <h3 className="mb-2 text-[13px] font-semibold text-ink-muted">
                                 {day.day === today ? 'Today' : weekdayMonthDay(day.day, today)}
                             </h3>
                             {renderItems(day.items)}
