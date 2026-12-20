@@ -3,7 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { CallIceResult } from '@/features/call/callIceApi';
 import type * as PeerConnectionModule from '@/features/call/peerConnection';
-import type { CallPeerEngine as RealCallPeerEngine, CallPeerEngineOptions } from '@/features/call/peerConnection';
+import type {
+    CallPeerEngineOptions,
+    PeerConnectionIceEventLike,
+    PeerConnectionLike,
+    PeerConnectionTrackEventLike,
+    CallPeerEngine as RealCallPeerEngine,
+} from '@/features/call/peerConnection';
 import type { CallMessage } from '@/sync/wire';
 
 import { useLessonCall, type UseLessonCallOptions } from './useLessonCall';
@@ -61,6 +67,8 @@ const IDLE = {
     remoteStream: null,
     relay: false,
     teacherInCall: false,
+    start: expect.any(Function),
+    join: expect.any(Function),
 } as const;
 
 const teacherPresence = { userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false };
@@ -134,6 +142,7 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 it('does nothing while features.lessonCall is off', async () => {
@@ -387,4 +396,384 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
         await Promise.resolve();
     });
     expect(consoleError).not.toHaveBeenCalled();
+});
+
+type Broadcast = { event: string; payload: { from?: string } & Record<string, unknown> };
+
+const createTopicBus = () => {
+    const channels: LinkedChannel[] = [];
+    const presence = new Map<string, Record<string, unknown[]>>();
+    const sent: Broadcast[] = [];
+    const held: (() => void)[] = [];
+    let holdWhen: ((message: Broadcast) => boolean) | null = null;
+    let inFlight = 0;
+
+    const later = (task: () => void) => {
+        inFlight += 1;
+        setTimeout(() => {
+            inFlight -= 1;
+            task();
+        }, 0);
+    };
+    const live = (channel: LinkedChannel) => channels.includes(channel);
+    const syncTopic = (topic: string) => {
+        for (const channel of channels.filter((other) => other.topic === topic)) {
+            later(() => {
+                if (live(channel)) channel.sync?.();
+            });
+        }
+    };
+
+    class LinkedChannel {
+        sync?: () => void;
+        broadcast?: (message: Broadcast) => void;
+
+        constructor(
+            readonly topic: string,
+            readonly key: string,
+        ) {}
+
+        on(type: string, filter: { event?: string }, callback: (...args: never[]) => void) {
+            if (type === 'presence' && filter.event === 'sync') {
+                this.sync = callback as () => void;
+            } else if (type === 'broadcast') {
+                this.broadcast = callback as (message: Broadcast) => void;
+            }
+            return this;
+        }
+
+        subscribe(callback: (status: string) => void) {
+            later(() => {
+                if (live(this)) callback('SUBSCRIBED');
+            });
+            return this;
+        }
+
+        presenceState() {
+            return presence.get(this.topic) ?? {};
+        }
+
+        async track(state: unknown) {
+            presence.set(this.topic, { ...this.presenceState(), [this.key]: [state] });
+            syncTopic(this.topic);
+            return 'ok';
+        }
+
+        async send({ event, payload }: Broadcast & { type: string }) {
+            const message = { event, payload };
+            sent.push(message);
+            const deliver = () => {
+                for (const other of channels.filter((c) => c.topic === this.topic && c !== this)) {
+                    later(() => {
+                        if (live(other)) other.broadcast?.(message);
+                    });
+                }
+            };
+            if (holdWhen?.(message)) held.push(deliver);
+            else deliver();
+            return 'ok';
+        }
+    }
+
+    return {
+        sent,
+        client: {
+            channel: vi.fn((topic: string, opts: { config: { presence: { key: string } } }) => {
+                const channel = new LinkedChannel(topic, opts.config.presence.key);
+                channels.push(channel);
+                return channel;
+            }),
+            removeChannel: vi.fn(async (channel: LinkedChannel) => {
+                channels.splice(channels.indexOf(channel), 1);
+                const { [channel.key]: _removed, ...rest } = presence.get(channel.topic) ?? {};
+                presence.set(channel.topic, rest);
+                syncTopic(channel.topic);
+                return 'ok';
+            }),
+        },
+        hold: (predicate: (message: Broadcast) => boolean) => {
+            holdWhen = predicate;
+        },
+        release: () => {
+            holdWhen = null;
+            for (const deliver of held.splice(0)) deliver();
+        },
+        get idle() {
+            return inFlight === 0;
+        },
+    };
+};
+
+class FakePeerConnection implements PeerConnectionLike {
+    static instances: FakePeerConnection[] = [];
+
+    signalingState: RTCSignalingState = 'stable';
+    iceConnectionState: RTCIceConnectionState = 'new';
+    onnegotiationneeded: (() => void) | null = null;
+    onicecandidate: ((event: PeerConnectionIceEventLike) => void) | null = null;
+    oniceconnectionstatechange: (() => void) | null = null;
+    ontrack: ((event: PeerConnectionTrackEventLike) => void) | null = null;
+
+    readonly id = `pc${FakePeerConnection.instances.length}`;
+    readonly remoteSdps: string[] = [];
+    rolledBack = false;
+    private currentLocal: RTCSessionDescriptionInit | null = null;
+    private pendingLocal: RTCSessionDescriptionInit | null = null;
+    private currentRemote: RTCSessionDescriptionInit | null = null;
+    private pendingRemote: RTCSessionDescriptionInit | null = null;
+    private remoteCandidates = 0;
+    private negotiationNeeded = false;
+    private negotiationQueued = false;
+    private connectQueued = false;
+    private seq = 0;
+    private pendingTasks = 0;
+
+    constructor() {
+        FakePeerConnection.instances.push(this);
+    }
+
+    get localDescription() {
+        return this.pendingLocal ?? this.currentLocal;
+    }
+
+    get remoteDescription() {
+        return this.pendingRemote ?? this.currentRemote;
+    }
+
+    get idle() {
+        return this.pendingTasks === 0;
+    }
+
+    addTransceiver() {
+        this.needNegotiation();
+        return { sender: { replaceTrack: async () => {} } };
+    }
+
+    restartIce() {
+        this.needNegotiation();
+    }
+
+    async setLocalDescription() {
+        this.seq += 1;
+        if (this.signalingState === 'have-remote-offer') {
+            this.currentLocal = { type: 'answer', sdp: `${this.id}-answer-${this.seq}` };
+            this.currentRemote = this.pendingRemote;
+            this.pendingRemote = null;
+            this.signalingState = 'stable';
+        } else {
+            this.pendingLocal = { type: 'offer', sdp: `${this.id}-offer-${this.seq}` };
+            this.signalingState = 'have-local-offer';
+            this.negotiationNeeded = false;
+        }
+        const candidate = `candidate:${this.id}-${this.seq} 1 udp 2122260223 192.0.2.1 5000${this.seq} typ host`;
+        this.later(() => {
+            this.onicecandidate?.({ candidate: { candidate, sdpMid: '0', sdpMLineIndex: 0 } });
+            this.onicecandidate?.({ candidate: null });
+        });
+        this.stateChanged();
+    }
+
+    async setRemoteDescription(description: RTCSessionDescriptionInit) {
+        this.remoteSdps.push(description.sdp ?? '');
+        if (description.type === 'offer') {
+            if (this.signalingState === 'have-local-offer') {
+                this.pendingLocal = null;
+                this.negotiationNeeded = true;
+                this.rolledBack = true;
+            }
+            this.pendingRemote = description;
+            this.signalingState = 'have-remote-offer';
+        } else {
+            if (this.signalingState !== 'have-local-offer') {
+                throw new DOMException(`answer in ${this.signalingState}`, 'InvalidStateError');
+            }
+            this.currentLocal = this.pendingLocal;
+            this.currentRemote = description;
+            this.pendingLocal = null;
+            this.signalingState = 'stable';
+        }
+        this.stateChanged();
+    }
+
+    async addIceCandidate(candidate?: RTCIceCandidateInit | null) {
+        if (!this.remoteDescription) {
+            throw new DOMException('no remote description', 'InvalidStateError');
+        }
+        if (candidate?.candidate) this.remoteCandidates += 1;
+        this.stateChanged();
+    }
+
+    setConfiguration() {}
+
+    async getStats() {
+        return new Map<string, unknown>();
+    }
+
+    close() {}
+
+    private later(task: () => void) {
+        this.pendingTasks += 1;
+        setTimeout(() => {
+            this.pendingTasks -= 1;
+            task();
+        }, 0);
+    }
+
+    private needNegotiation() {
+        this.negotiationNeeded = true;
+        this.stateChanged();
+    }
+
+    private stateChanged() {
+        if (this.signalingState === 'stable' && this.negotiationNeeded && !this.negotiationQueued) {
+            this.negotiationQueued = true;
+            this.later(() => {
+                this.negotiationQueued = false;
+                if (this.signalingState === 'stable' && this.negotiationNeeded) this.onnegotiationneeded?.();
+            });
+        }
+        const canConnect =
+            this.signalingState === 'stable' &&
+            !!this.currentLocal &&
+            !!this.currentRemote &&
+            this.remoteCandidates > 0;
+        if (canConnect && this.iceConnectionState !== 'connected' && !this.connectQueued) {
+            this.connectQueued = true;
+            this.later(() => {
+                this.iceConnectionState = 'connected';
+                this.oniceconnectionstatechange?.();
+            });
+        }
+    }
+}
+
+async function setupLinkedCall() {
+    FakePeerConnection.instances = [];
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+    fetchCallIce.mockResolvedValue({
+        ok: true,
+        iceServers: [{ urls: 'turn:turn.example.test:3478', username: 'u', credential: 'c' }],
+        ttlSeconds: 14_400,
+        relay: true,
+    } satisfies CallIceResult);
+
+    const bus = createTopicBus();
+    const auth = {
+        onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+    };
+    getSupabase.mockReturnValue({ auth, rpc: vi.fn().mockResolvedValue(openEpoch(0)), ...bus.client });
+
+    const settle = async () => {
+        for (let turn = 0; turn < 200; turn += 1) {
+            await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+            if (bus.idle && FakePeerConnection.instances.every((pc) => pc.idle)) return;
+        }
+        throw new Error('linked call did not settle');
+    };
+
+    const renderSide = async (role: UseLessonCallOptions['role'], userId: string) => {
+        const history: string[] = [];
+        const view = renderHook(() => {
+            const call = useLessonCall({ scoreId: 'score', studentId: 'student', role });
+            if (history.at(-1) !== call.state.status) history.push(call.state.status);
+            return call;
+        });
+        const listener = auth.onAuthStateChange.mock.lastCall?.[0];
+        await act(async () => listener('INITIAL_SESSION', { user: { id: userId } }));
+        return { ...view, history };
+    };
+
+    const teacher = await renderSide('teacher', 'owner');
+    const student = await renderSide('student', 'student');
+    await settle();
+
+    const run = async (action: () => Promise<void>) => {
+        let pending!: Promise<void>;
+        act(() => {
+            pending = action();
+        });
+        await settle();
+        await pending;
+    };
+    const teardown = async () => {
+        act(() => {
+            teacher.unmount();
+            student.unmount();
+        });
+        await settle();
+    };
+
+    return { bus, teacher, student, settle, run, teardown };
+}
+
+const CONNECTED = { status: 'connected' };
+
+it('student join() is a no-op until the teacher is in the call', async () => {
+    const { student, run, teardown } = await setupLinkedCall();
+    expect(student.result.current.teacherInCall).toBe(false);
+
+    await run(() => student.result.current.join());
+
+    expect(student.result.current.state).toEqual({ status: 'idle' });
+    expect(fetchCallIce).not.toHaveBeenCalled();
+    expect(FakePeerConnection.instances).toHaveLength(0);
+    await teardown();
+});
+
+it('teacher start() then student join() reach connected on both sides', async () => {
+    const { bus, teacher, student, run, teardown } = await setupLinkedCall();
+
+    await run(() => teacher.result.current.start());
+    expect(teacher.result.current.state).toEqual({ status: 'ringing' });
+    expect(student.result.current.teacherInCall).toBe(true);
+
+    await run(() => student.result.current.join());
+
+    expect(teacher.result.current.state).toEqual(CONNECTED);
+    expect(student.result.current.state).toEqual(CONNECTED);
+    expect(teacher.history).toEqual(['idle', 'starting', 'ringing', 'connecting', 'connected']);
+    expect(student.history).toEqual(['idle', 'starting', 'connecting', 'connected']);
+    for (const pc of FakePeerConnection.instances) {
+        expect(pc.signalingState).toBe('stable');
+        expect(pc.iceConnectionState).toBe('connected');
+    }
+    expect(FakePeerConnection.instances).toHaveLength(2);
+    expect(bus.sent.map((message) => message.event)).not.toContain('call:hangup');
+    await teardown();
+});
+
+it('offer collision through useLessonCall still reaches connected on both sides', async () => {
+    const { bus, teacher, student, settle, run, teardown } = await setupLinkedCall();
+    bus.hold(
+        (message) =>
+            message.event === 'call:ice' || (message.event === 'call:offer' && message.payload.from === 'owner'),
+    );
+
+    await run(() => teacher.result.current.start());
+    await run(() => student.result.current.join());
+    const [teacherPc, studentPc] = FakePeerConnection.instances;
+    expect(teacherPc!.signalingState).toBe('have-local-offer');
+
+    act(() => studentPc!.restartIce());
+    await settle();
+    expect(studentPc!.signalingState).toBe('have-local-offer');
+    const collidingOffer = bus.sent
+        .filter((message) => message.event === 'call:offer' && message.payload.from === 'student')
+        .at(-1)!.payload.sdp;
+    expect(teacher.result.current.state).toEqual({ status: 'connecting' });
+    expect(student.result.current.state).toEqual({ status: 'connecting' });
+
+    bus.release();
+    await settle();
+
+    expect(studentPc!.rolledBack).toBe(true);
+    expect(teacherPc!.remoteSdps).not.toContain(collidingOffer);
+    expect(teacher.result.current.state).toEqual(CONNECTED);
+    expect(student.result.current.state).toEqual(CONNECTED);
+    for (const history of [teacher.history, student.history]) {
+        expect(history).not.toContain('failed');
+        expect(history).not.toContain('ended');
+    }
+    expect(bus.sent.map((message) => message.event)).not.toContain('call:hangup');
+    await teardown();
 });
