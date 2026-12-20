@@ -8,10 +8,16 @@ import {
     type CallRole,
     type CallSignalingChannel,
     type FetchCallIceFn,
+    type PeerConnectionIceEventLike,
     type PeerConnectionLike,
     type PeerConnectionTransceiverLike,
 } from '@/features/call/peerConnection';
-import type { CallMessage } from '@/sync/wire';
+import type { TypedSupabaseClient } from '@/lib/supabase';
+import { CallChannel } from '@/sync/callChannel';
+import { rejoinDelayMs } from '@/sync/realtimeChannel';
+import { parseCallMessage, type CallMessage, type CallPresencePeer } from '@/sync/wire';
+
+vi.mock('@/lib/features', () => ({ features: { lessonCall: true } }));
 
 const session = vi.hoisted(() => ({ token: 'tok-abc' as string | null }));
 
@@ -229,6 +235,16 @@ interface RecordedPeerConnection {
     configuration: RTCConfiguration;
     transceivers: RecordedTransceiverCall[];
     pc: PeerConnectionLike;
+    localDescriptions: (RTCLocalSessionDescriptionInit | undefined)[];
+    remoteDescriptions: RTCSessionDescriptionInit[];
+    iceCandidates: (RTCIceCandidateInit | null | undefined)[];
+    operations: string[];
+    isClosed: () => boolean;
+    setOnSetLocalDescription: (hook: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null) => void;
+    setOnAddIceCandidate: (hook: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null) => void;
+    fireNegotiationNeeded: () => void;
+    fireIceCandidate: (candidate: RTCIceCandidateInit | null) => void;
+    appendLocalSdpLine: (line: string) => void;
 }
 
 const createFakeChannel = () => {
@@ -250,31 +266,145 @@ const createRecordingPeerConnectionFactory = () => {
     const connections: RecordedPeerConnection[] = [];
     const createPeerConnection = vi.fn((configuration: RTCConfiguration): PeerConnectionLike => {
         const transceivers: RecordedTransceiverCall[] = [];
+        const localDescriptions: (RTCLocalSessionDescriptionInit | undefined)[] = [];
+        const remoteDescriptions: RTCSessionDescriptionInit[] = [];
+        const iceCandidates: (RTCIceCandidateInit | null | undefined)[] = [];
+        const operations: string[] = [];
+        let signalingState: RTCSignalingState = 'stable';
+        let localDescription: RTCSessionDescriptionInit | null = null;
+        let remoteDescription: RTCSessionDescriptionInit | null = null;
+        let negotiationHandler: (() => void) | null = null;
+        let iceCandidateHandler: ((event: PeerConnectionIceEventLike) => void) | null = null;
+        let onSetLocalDescription: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null = null;
+        let onAddIceCandidate: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null = null;
+        let offerSeq = 0;
+        let answerSeq = 0;
+        let closed = false;
+
         const pc: PeerConnectionLike = {
-            signalingState: 'stable',
-            localDescription: null,
-            remoteDescription: null,
+            get signalingState() {
+                return signalingState;
+            },
+            get localDescription() {
+                return localDescription;
+            },
+            get remoteDescription() {
+                return remoteDescription;
+            },
             iceConnectionState: 'new',
-            onnegotiationneeded: null,
-            onicecandidate: null,
+            get onnegotiationneeded() {
+                return negotiationHandler;
+            },
+            set onnegotiationneeded(handler) {
+                negotiationHandler = handler;
+            },
+            get onicecandidate() {
+                return iceCandidateHandler;
+            },
+            set onicecandidate(handler) {
+                iceCandidateHandler = handler;
+            },
             oniceconnectionstatechange: null,
             ontrack: null,
             addTransceiver: (trackOrKind, init): PeerConnectionTransceiverLike => {
+                operations.push(
+                    `addTransceiver:${String(trackOrKind)}:handlers=${negotiationHandler && iceCandidateHandler ? 'attached' : 'missing'}`,
+                );
                 transceivers.push({ trackOrKind, init });
                 return { sender: { replaceTrack: async () => undefined } };
             },
-            setLocalDescription: async () => undefined,
-            setRemoteDescription: async () => undefined,
-            addIceCandidate: async () => undefined,
+            setLocalDescription: async (description) => {
+                localDescriptions.push(description);
+                operations.push('setLocalDescription');
+                if (onSetLocalDescription) {
+                    await onSetLocalDescription(description);
+                }
+                if (description) {
+                    const type = description.type ?? (signalingState === 'have-remote-offer' ? 'answer' : 'offer');
+                    localDescription = { type, sdp: description.sdp };
+                    signalingState = type === 'offer' ? 'have-local-offer' : 'stable';
+                    return;
+                }
+                if (signalingState === 'have-remote-offer') {
+                    answerSeq += 1;
+                    localDescription = { type: 'answer', sdp: `v=0\r\nanswer-${answerSeq}` };
+                    signalingState = 'stable';
+                } else {
+                    offerSeq += 1;
+                    localDescription = { type: 'offer', sdp: `v=0\r\noffer-${offerSeq}` };
+                    signalingState = 'have-local-offer';
+                }
+            },
+            setRemoteDescription: async (description) => {
+                remoteDescriptions.push(description);
+                operations.push(`setRemoteDescription:${description.type}`);
+                remoteDescription = description;
+                signalingState = description.type === 'offer' ? 'have-remote-offer' : 'stable';
+            },
+            addIceCandidate: async (candidate) => {
+                iceCandidates.push(candidate);
+                operations.push(
+                    `addIceCandidate:${candidate === null ? 'end' : (candidate?.candidate ?? 'undefined')}`,
+                );
+                if (onAddIceCandidate) {
+                    await onAddIceCandidate(candidate);
+                }
+            },
             restartIce: () => undefined,
             setConfiguration: () => undefined,
             getStats: async () => new Map(),
-            close: () => undefined,
+            close: () => {
+                closed = true;
+                operations.push('close');
+            },
         };
-        connections.push({ configuration, transceivers, pc });
+        connections.push({
+            configuration,
+            transceivers,
+            pc,
+            localDescriptions,
+            remoteDescriptions,
+            iceCandidates,
+            operations,
+            isClosed: () => closed,
+            setOnSetLocalDescription: (hook) => {
+                onSetLocalDescription = hook;
+            },
+            setOnAddIceCandidate: (hook) => {
+                onAddIceCandidate = hook;
+            },
+            fireNegotiationNeeded: () => {
+                negotiationHandler?.();
+            },
+            fireIceCandidate: (candidate) => {
+                iceCandidateHandler?.({ candidate });
+            },
+            appendLocalSdpLine: (line) => {
+                if (localDescription?.sdp) {
+                    localDescription = {
+                        ...localDescription,
+                        sdp: `${localDescription.sdp}\r\n${line}`,
+                    };
+                }
+            },
+        });
         return pc;
     });
     return { createPeerConnection, connections };
+};
+
+const wireIds = { ownerId: 'teacher-1', studentId: 'student-1' };
+
+const expectAllSentValid = (sent: CallMessage[]) => {
+    for (const msg of sent) {
+        expect(parseCallMessage(msg.event, msg.payload, wireIds)).toEqual(msg);
+    }
+};
+
+const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+    }
 };
 
 const createEngine = (role: CallRole) => {
@@ -291,6 +421,56 @@ const createEngine = (role: CallRole) => {
         onChange: (snapshot) => snapshots.push(snapshot),
     });
     return { engine, channel, sent, presences, createPeerConnection, connections, snapshots };
+};
+
+const createFakeCallChannelHarness = () => {
+    type FakeRealtimeChannel = {
+        status: (status: string, error?: Error) => void;
+        track: ReturnType<typeof vi.fn>;
+        send: ReturnType<typeof vi.fn>;
+        presenceState: ReturnType<typeof vi.fn>;
+        on: () => FakeRealtimeChannel;
+        subscribe: (cb: (status: string, error?: Error) => void) => FakeRealtimeChannel;
+    };
+
+    const channels: FakeRealtimeChannel[] = [];
+    const supabase = {
+        rpc: vi.fn().mockResolvedValue({ data: { status: 'open', epoch: 0 }, error: null }),
+        channel: vi.fn(() => {
+            const ch: FakeRealtimeChannel = {
+                status: () => undefined,
+                track: vi.fn(async () => 'ok'),
+                send: vi.fn(async () => 'ok'),
+                presenceState: vi.fn(() => ({})),
+                on() {
+                    return ch;
+                },
+                subscribe(cb) {
+                    ch.status = cb;
+                    return ch;
+                },
+            };
+            channels.push(ch);
+            return ch;
+        }),
+        removeChannel: vi.fn(async () => 'ok'),
+    };
+    const selfPresence: CallPresencePeer = {
+        userId: 'student-1',
+        role: 'student',
+        inCall: false,
+        muted: true,
+        cameraOff: true,
+    };
+    const callChannel = new CallChannel({
+        supabase: supabase as unknown as TypedSupabaseClient,
+        scoreId: request.scoreId,
+        ownerId: 'teacher-1',
+        studentId: 'student-1',
+        self: selfPresence,
+        onPeers: () => undefined,
+    });
+    return { callChannel, channels };
 };
 
 const beginForRole = (engine: CallPeerEngine, role: CallRole, signal?: AbortSignal) =>
@@ -559,5 +739,895 @@ describe('CallPeerEngine', () => {
         expect(createPeerConnection).not.toHaveBeenCalled();
         expect(presences).toEqual([]);
         expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }]);
+    });
+
+    it('student join mints a callId and offers on negotiationneeded', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+
+        await student.engine.join();
+        const conn = student.connections[0];
+        expect(conn).toBeDefined();
+        expect(conn!.operations).toEqual([
+            'addTransceiver:audio:handlers=attached',
+            'addTransceiver:video:handlers=attached',
+        ]);
+        expect(conn!.pc.onnegotiationneeded).toBeTypeOf('function');
+        expect(conn!.pc.onicecandidate).toBeTypeOf('function');
+
+        conn!.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(student.sent).toHaveLength(1);
+        const offer = student.sent[0]!;
+        expect(offer.event).toBe('call:offer');
+        expect(offer.payload.from).toBe('student-1');
+        expect(offer.payload.callId).toMatch(/^[0-9a-f-]{36}$/i);
+        if (offer.event === 'call:offer') {
+            expect(offer.payload.sdp).toBe('v=0\r\noffer-1');
+        }
+        expectAllSentValid(student.sent);
+    });
+
+    it("ringing teacher skips negotiationneeded, adopts the student's callId on call:offer, moves to connecting and answers", async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+
+        await teacher.engine.start();
+        const conn = teacher.connections[0]!;
+        conn.fireNegotiationNeeded();
+        conn.fireIceCandidate({ candidate: 'candidate:1 1 udp 1 1.2.3.4 5000 typ host', sdpMid: '0' });
+        await flushMicrotasks();
+
+        expect(teacher.sent).toEqual([]);
+        expect(conn.localDescriptions).toEqual([]);
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'ringing' });
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-abc', sdp: 'v=0\r\nstudent-offer' },
+        });
+
+        expect(teacher.snapshots.map((s) => s.state)).toEqual([
+            { status: 'starting' },
+            { status: 'ringing' },
+            { status: 'connecting' },
+        ]);
+        expect(conn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\nstudent-offer' }]);
+        expect(teacher.sent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-abc', sdp: 'v=0\r\nanswer-1' },
+            },
+        ]);
+        expectAllSentValid(teacher.sent);
+    });
+
+    it('ringing teacher re-offers on the next negotiationneeded after adoption', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+
+        await teacher.engine.start();
+        const conn = teacher.connections[0]!;
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-adopted', sdp: 'v=0\r\nstudent-offer' },
+        });
+        expect(conn.pc.signalingState).toBe('stable');
+
+        conn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(teacher.sent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-adopted', sdp: 'v=0\r\nanswer-1' },
+            },
+            {
+                event: 'call:offer',
+                payload: { from: 'teacher-1', callId: 'call-adopted', sdp: 'v=0\r\noffer-1' },
+            },
+        ]);
+        expectAllSentValid(teacher.sent);
+    });
+
+    it('drops own, wrong-sender, pre-adoption and mismatched-callId messages', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+        const student = createEngine('student');
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-before-start', sdp: 'v=0\r\nignored' },
+        });
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'idle' });
+
+        await teacher.engine.start();
+        const teacherConn = teacher.connections[0]!;
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'teacher-1', callId: 'call-own', sdp: 'v=0\r\nown' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-2', callId: 'call-other', sdp: 'v=0\r\nwrong-peer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'student-1', callId: 'call-pre', sdp: 'v=0\r\npre-answer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:ice',
+            payload: {
+                from: 'student-1',
+                callId: 'call-pre',
+                candidate: { candidate: 'candidate:1 1 udp 1 1.2.3.4 5000 typ host', sdpMid: '0' },
+            },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:hangup',
+            payload: { from: 'student-1', callId: 'call-pre', reason: 'left' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:state',
+            payload: { from: 'student-1', callId: 'call-pre', muted: false, cameraOff: false },
+        });
+
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'ringing' });
+        expect(teacherConn.remoteDescriptions).toEqual([]);
+        expect(teacherConn.iceCandidates).toEqual([]);
+        expect(teacher.sent).toEqual([]);
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-live', sdp: 'v=0\r\nlive-offer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-stale', sdp: 'v=0\r\nstale-offer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'student-1', callId: 'call-stale', end: true },
+        });
+
+        expect(teacherConn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\nlive-offer' }]);
+        expect(teacherConn.iceCandidates).toEqual([]);
+        expect(teacher.sent).toHaveLength(1);
+        expectAllSentValid(teacher.sent);
+
+        await student.engine.join();
+        const studentConn = student.connections[0]!;
+        studentConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        const studentCallId = student.sent[0]!.payload.callId;
+
+        await student.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'student-1', callId: studentCallId, sdp: 'v=0\r\nself-answer' },
+        });
+        await student.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'teacher-1', callId: 'wrong-call-id', sdp: 'v=0\r\nwrong-id' },
+        });
+
+        expect(studentConn.remoteDescriptions).toEqual([]);
+        expectAllSentValid(student.sent);
+    });
+
+    it('impolite teacher ignores a colliding offer while making its own; polite student accepts a colliding offer and answers', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+        await teacher.engine.start();
+        const teacherConn = teacher.connections[0]!;
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-collide', sdp: 'v=0\r\ninitial-offer' },
+        });
+        expect(teacher.sent).toHaveLength(1);
+
+        let releaseTeacherOffer!: () => void;
+        teacherConn.setOnSetLocalDescription(
+            () =>
+                new Promise<void>((resolve) => {
+                    releaseTeacherOffer = resolve;
+                }),
+        );
+        teacherConn.setOnAddIceCandidate(async () => {
+            throw new Error('stale ufrag');
+        });
+
+        teacherConn.fireNegotiationNeeded();
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-collide', sdp: 'v=0\r\ncolliding-student-offer' },
+        });
+        await expect(
+            teacher.engine.handleMessage({
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId: 'call-collide',
+                    candidate: { candidate: 'candidate:9 1 udp 1 1.2.3.4 5009 typ host', sdpMid: '0' },
+                },
+            }),
+        ).resolves.toBeUndefined();
+
+        expect(teacherConn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\ninitial-offer' }]);
+        expect(teacher.sent).toHaveLength(1);
+
+        releaseTeacherOffer();
+        await flushMicrotasks();
+
+        expect(teacher.sent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-collide', sdp: 'v=0\r\nanswer-1' },
+            },
+            {
+                event: 'call:offer',
+                payload: { from: 'teacher-1', callId: 'call-collide', sdp: 'v=0\r\noffer-1' },
+            },
+        ]);
+        await teacher.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'student-1', callId: 'call-collide', sdp: 'v=0\r\nstudent-answer' },
+        });
+        await expect(
+            teacher.engine.handleMessage({
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId: 'call-collide',
+                    candidate: { candidate: 'candidate:10 1 udp 1 1.2.3.4 5010 typ host', sdpMid: '0' },
+                },
+            }),
+        ).rejects.toThrow('stale ufrag');
+        expectAllSentValid(teacher.sent);
+
+        const student = createEngine('student');
+        await student.engine.join();
+        const studentConn = student.connections[0]!;
+        studentConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        const studentCallId = student.sent[0]!.payload.callId;
+        expect(studentConn.pc.signalingState).toBe('have-local-offer');
+
+        await student.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'teacher-1', callId: studentCallId, sdp: 'v=0\r\ncolliding-teacher-offer' },
+        });
+
+        expect(studentConn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\ncolliding-teacher-offer' }]);
+        expect(studentConn.pc.signalingState).toBe('stable');
+        expect(student.sent).toEqual([
+            {
+                event: 'call:offer',
+                payload: { from: 'student-1', callId: studentCallId, sdp: 'v=0\r\noffer-1' },
+            },
+            {
+                event: 'call:answer',
+                payload: { from: 'student-1', callId: studentCallId, sdp: 'v=0\r\nanswer-1' },
+            },
+        ]);
+        expectAllSentValid(student.sent);
+    });
+
+    it('normalizes a browser candidate to the strict wire shape, sends end:true for null or blank, drops one without mid/mline', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+        await student.engine.join();
+        const conn = student.connections[0]!;
+
+        const browserLike = {
+            candidate: 'candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host',
+            sdpMid: '0',
+            sdpMLineIndex: 0,
+            usernameFragment: 'ufrag1',
+            foundation: '1',
+            address: '192.0.2.1',
+            port: 5000,
+            protocol: 'udp',
+        } as RTCIceCandidateInit;
+
+        conn.fireIceCandidate(browserLike);
+        conn.fireIceCandidate({
+            candidate: 'candidate:2 1 udp 100 192.0.2.2 5001 typ host',
+            sdpMid: null,
+            sdpMLineIndex: 0,
+            usernameFragment: null,
+        });
+        conn.fireIceCandidate(null);
+        conn.fireIceCandidate({ candidate: '', sdpMid: '0', sdpMLineIndex: 0 });
+        conn.fireIceCandidate({ candidate: '   ', sdpMid: '0', sdpMLineIndex: 0 });
+        conn.fireIceCandidate({
+            candidate: 'candidate:3 1 udp 100 192.0.2.3 5002 typ host',
+            sdpMid: null,
+            sdpMLineIndex: null,
+        });
+        conn.fireIceCandidate({
+            candidate: 'candidate:4 1 udp 100 192.0.2.4 5003 typ host',
+            sdpMid: '  ',
+        });
+        await flushMicrotasks();
+
+        expect(student.sent).toHaveLength(5);
+        const callId = student.sent[0]!.payload.callId;
+        expect(student.sent).toEqual([
+            {
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId,
+                    candidate: {
+                        candidate: 'candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host',
+                        sdpMid: '0',
+                        sdpMLineIndex: 0,
+                        usernameFragment: 'ufrag1',
+                    },
+                },
+            },
+            {
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId,
+                    candidate: {
+                        candidate: 'candidate:2 1 udp 100 192.0.2.2 5001 typ host',
+                        sdpMLineIndex: 0,
+                    },
+                },
+            },
+            { event: 'call:ice', payload: { from: 'student-1', callId, end: true } },
+            { event: 'call:ice', payload: { from: 'student-1', callId, end: true } },
+            { event: 'call:ice', payload: { from: 'student-1', callId, end: true } },
+        ]);
+        expectAllSentValid(student.sent);
+    });
+
+    it('buffers remote candidates, including end:true as null, until remoteDescription is set and flushes them in order', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        conn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        const callId = student.sent[0]!.payload.callId;
+        const first = { candidate: 'candidate:1 1 udp 1 192.0.2.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+        const second = { candidate: 'candidate:2 1 udp 1 192.0.2.2 5001 typ host', sdpMid: '1', sdpMLineIndex: 1 };
+        const third = { candidate: 'candidate:3 1 udp 1 192.0.2.3 5002 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, candidate: first },
+        });
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, candidate: second },
+        });
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, end: true },
+        });
+
+        expect(conn.iceCandidates).toEqual([]);
+
+        await student.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'teacher-1', callId, sdp: 'v=0\r\nteacher-answer' },
+        });
+
+        expect(conn.iceCandidates).toEqual([first, second, null]);
+        expect(conn.operations).toEqual([
+            'addTransceiver:audio:handlers=attached',
+            'addTransceiver:video:handlers=attached',
+            'setLocalDescription',
+            'setRemoteDescription:answer',
+            `addIceCandidate:${first.candidate}`,
+            `addIceCandidate:${second.candidate}`,
+            'addIceCandidate:end',
+        ]);
+
+        conn.setOnAddIceCandidate(async (candidate) => {
+            if (candidate && candidate.candidate === third.candidate) {
+                throw new Error('bad candidate');
+            }
+        });
+        await expect(
+            student.engine.handleMessage({
+                event: 'call:ice',
+                payload: { from: 'teacher-1', callId, candidate: third },
+            }),
+        ).rejects.toThrow('bad candidate');
+
+        const fourth = { candidate: 'candidate:4 1 udp 1 192.0.2.4 5003 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, candidate: fourth },
+        });
+        expect(conn.iceCandidates).toEqual([first, second, null, third, fourth]);
+        expectAllSentValid(student.sent);
+    });
+
+    it('isolates a buffered addIceCandidate OperationError so remaining candidates, end:true and any answer still flush', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+
+        const stale = {
+            candidate: 'candidate:1 1 udp 1 192.0.2.1 5000 typ host',
+            sdpMid: '0',
+            sdpMLineIndex: 0,
+            usernameFragment: 'stale-ufrag',
+        };
+        const fresh = {
+            candidate: 'candidate:2 1 udp 1 192.0.2.2 5001 typ host',
+            sdpMid: '0',
+            sdpMLineIndex: 0,
+            usernameFragment: 'fresh-ufrag',
+        };
+        const throwOnStale = async (candidate?: RTCIceCandidateInit | null) => {
+            if (candidate?.usernameFragment === 'stale-ufrag') {
+                throw new DOMException('Unknown ufrag', 'OperationError');
+            }
+        };
+
+        const answerStudent = createEngine('student');
+        await answerStudent.engine.join();
+        const answerConn = answerStudent.connections[0]!;
+        answerConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        const answerCallId = answerStudent.sent[0]!.payload.callId;
+
+        await answerStudent.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId: answerCallId, candidate: stale },
+        });
+        await answerStudent.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId: answerCallId, candidate: fresh },
+        });
+        await answerStudent.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId: answerCallId, end: true },
+        });
+        answerConn.setOnAddIceCandidate(throwOnStale);
+
+        await expect(
+            answerStudent.engine.handleMessage({
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: answerCallId, sdp: 'v=0\r\nteacher-answer' },
+            }),
+        ).resolves.toBeUndefined();
+
+        expect(answerConn.iceCandidates).toEqual([stale, fresh, null]);
+        expect(answerConn.pc.signalingState).toBe('stable');
+
+        const offerStudent = createEngine('student');
+        await offerStudent.engine.join();
+        const offerConn = offerStudent.connections[0]!;
+        offerConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        const offerCallId = offerStudent.sent[0]!.payload.callId;
+
+        await offerStudent.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId: offerCallId, candidate: stale },
+        });
+        await offerStudent.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId: offerCallId, candidate: fresh },
+        });
+        await offerStudent.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId: offerCallId, end: true },
+        });
+        offerConn.setOnAddIceCandidate(throwOnStale);
+
+        await expect(
+            offerStudent.engine.handleMessage({
+                event: 'call:offer',
+                payload: { from: 'teacher-1', callId: offerCallId, sdp: 'v=0\r\nteacher-offer' },
+            }),
+        ).resolves.toBeUndefined();
+
+        expect(offerConn.iceCandidates).toEqual([stale, fresh, null]);
+        expect(offerConn.pc.signalingState).toBe('stable');
+        expect(offerStudent.sent).toEqual([
+            {
+                event: 'call:offer',
+                payload: { from: 'student-1', callId: offerCallId, sdp: 'v=0\r\noffer-1' },
+            },
+            {
+                event: 'call:answer',
+                payload: { from: 'student-1', callId: offerCallId, sdp: 'v=0\r\nanswer-1' },
+            },
+        ]);
+        expectAllSentValid(offerStudent.sent);
+    });
+
+    it('retries an initial offer dropped by CallChannel CHANNEL_ERROR once the channel resubscribes', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+
+        const { callChannel, channels } = createFakeCallChannelHarness();
+        await callChannel.start();
+        channels[0]!.status('SUBSCRIBED');
+
+        const { createPeerConnection, connections } = createRecordingPeerConnectionFactory();
+        const engine = new CallPeerEngine({
+            role: 'student',
+            selfId: 'student-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: callChannel,
+            createPeerConnection,
+        });
+
+        await engine.join();
+        const conn = connections[0]!;
+
+        channels[0]!.status('CHANNEL_ERROR');
+        conn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(channels[0]!.send).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(0, false));
+        expect(channels).toHaveLength(2);
+        channels[1]!.status('SUBSCRIBED');
+
+        await engine.join();
+        await vi.advanceTimersByTimeAsync(31_000);
+
+        expect(channels[1]!.send).toHaveBeenCalledTimes(1);
+        const broadcast = channels[1]!.send.mock.calls[0]?.[0] as {
+            type: string;
+            event: string;
+            payload: CallMessage['payload'];
+        };
+        expect(broadcast.type).toBe('broadcast');
+        expect(broadcast.event).toBe('call:offer');
+        expect(parseCallMessage(broadcast.event, broadcast.payload, wireIds)).toEqual({
+            event: 'call:offer',
+            payload: {
+                from: 'student-1',
+                callId: broadcast.payload.callId,
+                sdp: 'v=0\r\noffer-1',
+            },
+        });
+        expect(vi.getTimerCount()).toBe(0);
+        callChannel.stop();
+    });
+
+    it('enters a recoverable failed state, clears presence and closes the PC when offer sends keep failing, then allows join() to retry', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+
+        let sendAvailable = false;
+        let failedAttempts = 0;
+        const sent: CallMessage[] = [];
+        const presences: CallPresenceUpdate[] = [];
+        const channel: CallSignalingChannel = {
+            send: async (message) => {
+                if (!sendAvailable) {
+                    failedAttempts += 1;
+                    if (failedAttempts === 1) {
+                        throw new Error('channel offline');
+                    }
+                    return false;
+                }
+                sent.push(message);
+                return true;
+            },
+            setPresence: (presence) => {
+                presences.push(presence);
+            },
+        };
+        const { createPeerConnection, connections } = createRecordingPeerConnectionFactory();
+        const snapshots: CallEngineSnapshot[] = [];
+        const engine = new CallPeerEngine({
+            role: 'student',
+            selfId: 'student-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel,
+            createPeerConnection,
+            onChange: (snapshot) => snapshots.push(snapshot),
+        });
+
+        await engine.join();
+        const firstConn = connections[0]!;
+        firstConn.fireNegotiationNeeded();
+        await vi.advanceTimersByTimeAsync(31_000);
+
+        expect(sent).toEqual([]);
+        expect(firstConn.isClosed()).toBe(true);
+        expect(presences).toEqual([
+            { inCall: true, muted: true, cameraOff: true },
+            { inCall: false, muted: true, cameraOff: true },
+        ]);
+        expect(engine.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+        expect(vi.getTimerCount()).toBe(0);
+
+        sendAvailable = true;
+        await engine.join();
+        expect(connections).toHaveLength(2);
+        connections[1]!.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(sent).toHaveLength(1);
+        expect(sent[0]!.event).toBe('call:offer');
+        expect(snapshots.map((s) => s.state)).toEqual([
+            { status: 'starting' },
+            { status: 'connecting' },
+            { status: 'failed', reason: 'connection' },
+            { status: 'starting' },
+            { status: 'connecting' },
+        ]);
+        expect(presences.at(-1)).toEqual({ inCall: true, muted: true, cameraOff: true });
+        expect(vi.getTimerCount()).toBe(0);
+        expectAllSentValid(sent);
+    });
+
+    it('retries a failed call:answer send and cancels pending offer retries once an answer arrives', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+
+        let failAnswerSends = 1;
+        const teacherSent: CallMessage[] = [];
+        const teacherChannel: CallSignalingChannel = {
+            send: async (message) => {
+                if (message.event === 'call:answer' && failAnswerSends > 0) {
+                    failAnswerSends -= 1;
+                    return false;
+                }
+                teacherSent.push(message);
+                return true;
+            },
+            setPresence: () => undefined,
+        };
+        const teacherPcFactory = createRecordingPeerConnectionFactory();
+        const teacher = new CallPeerEngine({
+            role: 'teacher',
+            selfId: 'teacher-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: teacherChannel,
+            createPeerConnection: teacherPcFactory.createPeerConnection,
+        });
+
+        await teacher.start();
+        await teacher.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-ans-retry', sdp: 'v=0\r\nstudent-offer' },
+        });
+        expect(teacherSent).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(teacherSent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-ans-retry', sdp: 'v=0\r\nanswer-1' },
+            },
+        ]);
+        expect(vi.getTimerCount()).toBe(0);
+        expectAllSentValid(teacherSent);
+
+        let sentCallId = '';
+        const spySend = vi.fn(async (message: CallMessage) => {
+            sentCallId = message.payload.callId;
+            return false;
+        });
+        const studentChannel: CallSignalingChannel = {
+            send: spySend,
+            setPresence: () => undefined,
+        };
+        const studentPcFactory = createRecordingPeerConnectionFactory();
+        const student = new CallPeerEngine({
+            role: 'student',
+            selfId: 'student-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: studentChannel,
+            createPeerConnection: studentPcFactory.createPeerConnection,
+        });
+
+        await student.join();
+        const studentConn = studentPcFactory.connections[0]!;
+        studentConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        expect(spySend).toHaveBeenCalledTimes(1);
+
+        await student.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'teacher-1', callId: sentCallId, sdp: 'v=0\r\nteacher-answer' },
+        });
+        await vi.advanceTimersByTimeAsync(31_000);
+
+        expect(spySend).toHaveBeenCalledTimes(1);
+        expect(student.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(studentConn.isClosed()).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('retries an initial offer with the updated SDP after ICE gathering mutates pending localDescription during CallChannel CHANNEL_ERROR', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+
+        const { callChannel, channels } = createFakeCallChannelHarness();
+        await callChannel.start();
+        channels[0]!.status('SUBSCRIBED');
+
+        const { createPeerConnection, connections } = createRecordingPeerConnectionFactory();
+        const engine = new CallPeerEngine({
+            role: 'student',
+            selfId: 'student-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: callChannel,
+            createPeerConnection,
+        });
+
+        await engine.join();
+        const conn = connections[0]!;
+
+        channels[0]!.status('CHANNEL_ERROR');
+        conn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        const candidateAttr = 'candidate:1 1 UDP 2122260223 192.0.2.1 54400 typ host';
+        await vi.advanceTimersByTimeAsync(10);
+        conn.appendLocalSdpLine(`a=${candidateAttr}`);
+        conn.fireIceCandidate({ candidate: candidateAttr, sdpMid: '0' });
+        await flushMicrotasks();
+
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(0, false) - 10);
+        expect(channels).toHaveLength(2);
+        channels[1]!.status('SUBSCRIBED');
+
+        await engine.join();
+        await vi.advanceTimersByTimeAsync(31_000);
+
+        expect(channels[1]!.send).toHaveBeenCalledTimes(1);
+        const broadcast = channels[1]!.send.mock.calls[0]?.[0] as {
+            type: string;
+            event: string;
+            payload: CallMessage['payload'];
+        };
+        expect(broadcast.type).toBe('broadcast');
+        expect(broadcast.event).toBe('call:offer');
+        expect(parseCallMessage(broadcast.event, broadcast.payload, wireIds)).toEqual({
+            event: 'call:offer',
+            payload: {
+                from: 'student-1',
+                callId: broadcast.payload.callId,
+                sdp: `v=0\r\noffer-1\r\na=${candidateAttr}`,
+            },
+        });
+        expect(vi.getTimerCount()).toBe(0);
+        callChannel.stop();
+    });
+
+    it('enters recoverable failure when offer retries keep failing after ICE gathering mutates localDescription, and still retries answers or cancels superseded retries', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+
+        const candidateAttr = 'candidate:1 1 UDP 2122260223 192.0.2.1 54400 typ host';
+        const presences: CallPresenceUpdate[] = [];
+        const studentSend = vi.fn(async (_message: CallMessage) => false);
+        const studentPcFactory = createRecordingPeerConnectionFactory();
+        const student = new CallPeerEngine({
+            role: 'student',
+            selfId: 'student-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: {
+                send: studentSend,
+                setPresence: (presence) => presences.push(presence),
+            },
+            createPeerConnection: studentPcFactory.createPeerConnection,
+        });
+
+        await student.join();
+        const firstConn = studentPcFactory.connections[0]!;
+        firstConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        await vi.advanceTimersByTimeAsync(10);
+        firstConn.appendLocalSdpLine(`a=${candidateAttr}`);
+        firstConn.fireIceCandidate({ candidate: candidateAttr, sdpMid: '0' });
+        await vi.advanceTimersByTimeAsync(31_000);
+
+        expect(studentSend.mock.calls.filter(([msg]) => msg.event === 'call:offer')).toHaveLength(6);
+        expect(firstConn.isClosed()).toBe(true);
+        expect(presences).toEqual([
+            { inCall: true, muted: true, cameraOff: true },
+            { inCall: false, muted: true, cameraOff: true },
+        ]);
+        expect(student.getSnapshot().state).toEqual({ status: 'failed', reason: 'connection' });
+        expect(vi.getTimerCount()).toBe(0);
+
+        let failAnswer = true;
+        const teacherSent: CallMessage[] = [];
+        const teacherPcFactory = createRecordingPeerConnectionFactory();
+        const teacher = new CallPeerEngine({
+            role: 'teacher',
+            selfId: 'teacher-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: {
+                send: async (message) => {
+                    if (message.event === 'call:answer' && failAnswer) {
+                        failAnswer = false;
+                        return false;
+                    }
+                    teacherSent.push(message);
+                    return true;
+                },
+                setPresence: () => undefined,
+            },
+            createPeerConnection: teacherPcFactory.createPeerConnection,
+        });
+
+        await teacher.start();
+        const teacherConn = teacherPcFactory.connections[0]!;
+        await teacher.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-ans-sdp', sdp: 'v=0\r\nstudent-offer' },
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        teacherConn.appendLocalSdpLine(`a=${candidateAttr}`);
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(teacherSent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-ans-sdp', sdp: `v=0\r\nanswer-1\r\na=${candidateAttr}` },
+            },
+        ]);
+        expect(vi.getTimerCount()).toBe(0);
+        expectAllSentValid(teacherSent);
+
+        let activeCallId = '';
+        const cancelSpySend = vi.fn(async (message: CallMessage) => {
+            if (message.event === 'call:offer') {
+                activeCallId = message.payload.callId;
+            }
+            return false;
+        });
+        const cancelPcFactory = createRecordingPeerConnectionFactory();
+        const cancelStudent = new CallPeerEngine({
+            role: 'student',
+            selfId: 'student-1',
+            scoreId: request.scoreId,
+            studentId: request.studentId,
+            channel: { send: cancelSpySend, setPresence: () => undefined },
+            createPeerConnection: cancelPcFactory.createPeerConnection,
+        });
+
+        await cancelStudent.join();
+        const cancelConn = cancelPcFactory.connections[0]!;
+        cancelConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        await vi.advanceTimersByTimeAsync(10);
+        cancelConn.appendLocalSdpLine(`a=${candidateAttr}`);
+
+        await cancelStudent.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'teacher-1', callId: activeCallId, sdp: 'v=0\r\nteacher-answer' },
+        });
+        await vi.advanceTimersByTimeAsync(31_000);
+
+        expect(cancelSpySend.mock.calls.filter(([msg]) => msg.event === 'call:offer')).toHaveLength(1);
+        expect(cancelStudent.getSnapshot().state).toEqual({ status: 'connecting' });
+        expect(cancelConn.isClosed()).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
     });
 });
