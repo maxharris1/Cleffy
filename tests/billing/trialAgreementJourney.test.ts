@@ -38,6 +38,7 @@ import {
     type ConsentRecord,
     handleCheckout,
 } from '../../supabase/functions/_shared/checkoutFlow';
+import { TIER_LIMITS } from '../../supabase/functions/_shared/entitlements';
 import { LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
 import { mailLimit } from '../../supabase/functions/_shared/mailBudget';
 import { readCappedJson } from '../../supabase/functions/_shared/readCappedJson';
@@ -68,6 +69,7 @@ export type JourneyStage =
     | 'webhook'
     | 'plan_change'
     | 'cancel'
+    | 'lapse'
     | 'account'
     | 'banner'
     | 'trial_started_mail'
@@ -128,6 +130,7 @@ const POST_CHECKOUT_STAGES: ReadonlySet<JourneyStage> = new Set([
     'webhook',
     'plan_change',
     'cancel',
+    'lapse',
     'account',
     'banner',
     'trial_started_mail',
@@ -323,6 +326,11 @@ export interface RunCancelResult {
     refundEmailsSent: number;
 }
 
+export interface RunLapseResult {
+    status: number;
+    row: SubscriptionUpsert;
+}
+
 const withTimeZone = <T>(zone: string, fn: () => T): T => {
     const prior = process.env.TZ;
     vi.stubEnv('TZ', zone);
@@ -387,6 +395,7 @@ export class JourneyBillingStore implements WebhookStore {
     readonly trials: Array<{ userId: string; subscriptionId: string; trialStartIso: string; trialEndIso: string }> = [];
     readonly invoices: InvoiceLike[] = [];
     readonly cancellationNotices: CancellationNotice[] = [];
+    readonly archivedCounts: number[] = [];
 
     constructor(
         readonly billing: FakeBilling,
@@ -428,7 +437,7 @@ export class JourneyBillingStore implements WebhookStore {
     userIdForSubscription = async (id: string) => this.subscriptions.get(id)?.user_id ?? null;
     storedStatusOf = async (id: string) => this.subscriptions.get(id)?.status ?? null;
     applyFreeTierArchival = async (userId: string) => {
-        await this.billing.applyFreeTierArchival(userId);
+        this.archivedCounts.push(await this.billing.applyFreeTierArchival(userId));
     };
     restorePlanArchivedScores = async (userId: string) => {
         await this.billing.restorePlanArchivedScores(userId);
@@ -481,6 +490,7 @@ export class TrialAgreementHarness {
     private webhookRan = false;
     private planChangeSeq = 0;
     private cancelSeq = 0;
+    private lapseSeq = 0;
     private claimSeq = 0;
     private consentSeq = 0;
     private outboxSeq = 0;
@@ -1085,6 +1095,55 @@ export class TrialAgreementHarness {
             summary: `${accountLabel} used a synthetic cancel link and local subscription store`,
         });
         return { ...responses, webhookStatus: result.status, row };
+    }
+
+    async runLapse(options: { atMs?: number } = {}): Promise<RunLapseResult> {
+        const { accountLabel, subscriptionId, subscriptionLabel } = this.config;
+        const remote = this.store.remote.get(subscriptionId);
+        if (!this.webhookRan || !remote) {
+            throw new Error('runWebhook() must run before runLapse()');
+        }
+        if (options.atMs !== undefined) {
+            this.setClock(options.atMs);
+        }
+        const endedSec = Math.floor(this.billing.now.getTime() / 1000);
+        const deleted: StripeSubscriptionLike = { ...remote, status: 'canceled', ended_at: endedSec };
+        this.store.remote.set(subscriptionId, deleted);
+
+        const event: StripeEventLike = {
+            id: `evt_lapse_deleted_${++this.lapseSeq}`,
+            type: 'customer.subscription.deleted',
+            created: endedSec,
+            data: { object: deleted },
+        };
+        const result = await handleStripeEvent(event, this.store, PRICE_TIERS);
+        const row = this.subscriptions.get(subscriptionId);
+        if (result.status !== 200 || result.body.applied !== 'subscription_upserted' || !row) {
+            throw new Error(`handleStripeEvent(lapse) failed with status ${result.status}`);
+        }
+        this.recordReceipt({
+            stage: 'lapse',
+            accountId: row.user_id,
+            subscriptionId: row.stripe_subscription_id,
+            summary: `${accountLabel} lapsed ${subscriptionLabel} to free tier`,
+        });
+        this.recordBoundary({
+            stage: 'lapse',
+            assertion: 'handleStripeEvent mirrors customer.subscription.deleted and archives excess scores',
+            boundary: 'real_local',
+            component: 'handleStripeEvent',
+            required: true,
+            summary: `${accountLabel} processed subscription.deleted into mirror`,
+        });
+        this.recordBoundary({
+            stage: 'lapse',
+            assertion: 'JourneyBillingStore and FakeBilling stand in for Postgres subscription mirror and archival',
+            boundary: 'simulated_boundary',
+            component: 'JourneyBillingStore / FakeBilling',
+            required: true,
+            summary: `${accountLabel} archived excess scores in FakeBilling on lapse`,
+        });
+        return { status: result.status, row };
     }
 
     private async projectAccountState(): Promise<{ entitlements: Entitlements; subscriptionId: string | null }> {
@@ -1738,6 +1797,358 @@ describe('ac-1: Teacher trial cancellation before expiry', () => {
             });
         expect(withCancel({ subscriptionId: 'sub_other' }).reasons).toContain('stage "cancel" subscription mismatch');
         expect(() => withCancel({ summary: harness.config.email })).toThrow(/outcome\(\) refused/);
+    });
+});
+
+interface ObservedCancellationLifecycle {
+    cancel: RunCancelResult;
+    cancellationNoticeEndsAt: string | null;
+    reminderDrained: number;
+    reminderSettled: Array<{ kind: OutboxRow['kind']; outcome: Delivery['outcome']; reason: string | null }>;
+    reminderEmailsSent: number;
+    reminderBudgetDelta: number;
+    beforeEnd: Entitlements;
+    planLapseBeforeEnd: number;
+    atEndBeforeLapse: Entitlements;
+    planLapseBeforeWebhook: number;
+    archivedCountsBeforeLapse: number[];
+    lapse: RunLapseResult;
+    atEndAfterLapse: Entitlements;
+    activeScoresAfterLapse: string[];
+    archivedScoresAfterLapse: Array<{ id: string; reason: 'plan_lapse' | 'owner' }>;
+    archivedCountsAfterLapse: number[];
+    firstChargeAt: number | null;
+    refundEligibleAfterLapse: boolean;
+    postLapseCancel: RunCancelResult;
+    totalDeliveredEmails: number;
+}
+
+const CANCEL_LAPSE_STAGES: readonly JourneyStage[] = [
+    'review',
+    'checkout',
+    'webhook',
+    'trial_started_mail',
+    'cancel',
+    'lapse',
+];
+
+const probeLifecycle = async (
+    probeEndIso: string,
+    options: { webhookTrialEndIso?: string } = {},
+): Promise<{ harness: TrialAgreementHarness; observed: ObservedCancellationLifecycle }> => {
+    const cancelledAtMs = Date.parse('2026-12-04T15:00:00.000Z');
+    const probeEndMs = Date.parse(probeEndIso);
+    const harness = new TrialAgreementHarness();
+    const { accountId } = harness.config;
+
+    harness.runReview();
+    await harness.runCheckout();
+    await harness.runWebhook(options.webhookTrialEndIso ? { trialEndIso: options.webhookTrialEndIso } : undefined);
+    await harness.runTrialStartedMail();
+
+    harness.store.invoices.push({
+        status: 'paid',
+        amount_paid: 0,
+        status_transitions: { paid_at: Math.floor(harness.billing.now.getTime() / 1000) },
+    });
+    for (const id of ['score-1', 'score-2', 'score-3', 'score-4', 'score-5']) {
+        await harness.billing.insertScore(accountId, id);
+    }
+    await harness.billing.insertScore(accountId, 'score-owner');
+    harness.billing.archiveScore(accountId, 'score-owner');
+
+    const cancel = await harness.runCancel({ atMs: cancelledAtMs, requestRefund: true });
+    const reminder = harness.outbox.find((row) => row.kind === 'trial_ending_reminder')!;
+    const budgetBefore = new Map(harness.budgetReserved);
+    const settledBefore = harness.settled.length;
+    const deliveredBefore = harness.resend.delivered.length;
+
+    harness.setClock(reminder.dueAt);
+    const drained = await harness.drainDueMail();
+    const budgetKeys = new Set([...budgetBefore.keys(), ...harness.budgetReserved.keys()]);
+    let reminderBudgetDelta = 0;
+    for (const key of budgetKeys) {
+        reminderBudgetDelta += (harness.budgetReserved.get(key) ?? 0) - (budgetBefore.get(key) ?? 0);
+    }
+
+    const planLapseCount = () =>
+        (harness.billing.archivedScores.get(accountId) ?? []).filter((entry) => entry.reason === 'plan_lapse').length;
+
+    harness.setClock(probeEndMs - 1);
+    const beforeEnd = await harness.projectEntitlements();
+    const planLapseBeforeEnd = planLapseCount();
+
+    harness.setClock(probeEndMs);
+    const atEndBeforeLapse = await harness.projectEntitlements();
+    const planLapseBeforeWebhook = planLapseCount();
+    const archivedCountsBeforeLapse = [...harness.store.archivedCounts];
+
+    const lapse = await harness.runLapse({ atMs: probeEndMs });
+    const atEndAfterLapse = await harness.projectEntitlements();
+    const firstChargeAt = firstChargeAtOf(harness.store.invoices);
+    const refundEligibleAfterLapse = billingTerms.withinRefundWindow(firstChargeAt, probeEndMs);
+    const postLapseCancel = await harness.runCancel({ atMs: probeEndMs, requestRefund: true });
+
+    return {
+        harness,
+        observed: {
+            cancel,
+            cancellationNoticeEndsAt: harness.store.cancellationNotices[0]?.endsAt ?? null,
+            reminderDrained: drained.length,
+            reminderSettled: harness.settled.slice(settledBefore),
+            reminderEmailsSent: harness.resend.delivered.length - deliveredBefore,
+            reminderBudgetDelta,
+            beforeEnd,
+            planLapseBeforeEnd,
+            atEndBeforeLapse,
+            planLapseBeforeWebhook,
+            archivedCountsBeforeLapse,
+            lapse,
+            atEndAfterLapse,
+            activeScoresAfterLapse: [...(harness.billing.activeScores.get(accountId) ?? [])],
+            archivedScoresAfterLapse: [...(harness.billing.archivedScores.get(accountId) ?? [])],
+            archivedCountsAfterLapse: [...harness.store.archivedCounts],
+            firstChargeAt,
+            refundEligibleAfterLapse,
+            postLapseCancel,
+            totalDeliveredEmails: harness.resend.delivered.length,
+        },
+    };
+};
+
+const lifecycleMismatches = (oracleEndIso: string, observed: ObservedCancellationLifecycle): string[] => {
+    const mismatches: string[] = [];
+    const check = (ok: boolean, message: string) => {
+        if (!ok) {
+            mismatches.push(message);
+        }
+    };
+    const { cancel, beforeEnd, atEndBeforeLapse, lapse, atEndAfterLapse, postLapseCancel } = observed;
+
+    check(cancel.peekStatus === 200, `cancel: peekStatus ${cancel.peekStatus} !== 200`);
+    check(
+        cancel.peek.periodEnd === oracleEndIso,
+        `cancel: peek.periodEnd ${String(cancel.peek.periodEnd)} !== ${oracleEndIso}`,
+    );
+    check(
+        cancel.cancelStatus === 200 && cancel.cancel.cancelled === true,
+        `cancel: cancelStatus ${cancel.cancelStatus}`,
+    );
+    check(cancel.cancel.endsAt === oracleEndIso, `cancel: endsAt ${String(cancel.cancel.endsAt)} !== ${oracleEndIso}`);
+    check(cancel.webhookStatus === 200, `cancel: webhookStatus ${String(cancel.webhookStatus)} !== 200`);
+    check(
+        cancel.row?.current_period_end === oracleEndIso,
+        `cancel: mirror current_period_end ${String(cancel.row?.current_period_end)} !== ${oracleEndIso}`,
+    );
+    check(cancel.row?.cancel_at_period_end === true, 'cancel: mirror cancel_at_period_end !== true');
+    check(
+        observed.cancellationNoticeEndsAt === oracleEndIso,
+        `cancel: cancellationNotice.endsAt ${String(observed.cancellationNoticeEndsAt)} !== ${oracleEndIso}`,
+    );
+
+    check(observed.reminderDrained === 0, `reminder: drained ${observed.reminderDrained} !== 0`);
+    check(
+        observed.reminderSettled.length === 1 &&
+            observed.reminderSettled[0]?.kind === 'trial_ending_reminder' &&
+            observed.reminderSettled[0]?.outcome === 'done' &&
+            observed.reminderSettled[0]?.reason === 'cancelling',
+        `reminder: settled ${JSON.stringify(observed.reminderSettled)}`,
+    );
+    check(observed.reminderEmailsSent === 0, `reminder: emailsSent ${observed.reminderEmailsSent} !== 0`);
+    check(observed.reminderBudgetDelta === 0, `reminder: budgetDelta ${observed.reminderBudgetDelta} !== 0`);
+
+    check(beforeEnd.tier === 'teacher', `beforeEnd: tier ${beforeEnd.tier} !== teacher`);
+    check(
+        beforeEnd.limits.cloud_scores === TIER_LIMITS.teacher.cloud_scores,
+        `beforeEnd: cloud_scores ${beforeEnd.limits.cloud_scores} !== ${TIER_LIMITS.teacher.cloud_scores}`,
+    );
+    check(beforeEnd.cancel_at_period_end === true, 'beforeEnd: cancel_at_period_end !== true');
+    check(observed.planLapseBeforeEnd === 0, `beforeEnd: plan_lapse archived ${observed.planLapseBeforeEnd} !== 0`);
+
+    check(atEndBeforeLapse.tier === 'free', `atEndBeforeLapse: tier ${atEndBeforeLapse.tier} !== free`);
+    check(
+        atEndBeforeLapse.limits.cloud_scores === TIER_LIMITS.free.cloud_scores,
+        `atEndBeforeLapse: cloud_scores ${atEndBeforeLapse.limits.cloud_scores} !== ${TIER_LIMITS.free.cloud_scores}`,
+    );
+    check(
+        observed.planLapseBeforeWebhook === 0,
+        `atEndBeforeLapse: plan_lapse archived ${observed.planLapseBeforeWebhook} !== 0`,
+    );
+    check(
+        observed.archivedCountsBeforeLapse.length === 0,
+        `atEndBeforeLapse: archivedCounts ${JSON.stringify(observed.archivedCountsBeforeLapse)}`,
+    );
+
+    check(lapse.status === 200, `lapse: status ${lapse.status} !== 200`);
+    check(lapse.row.tier === 'free', `lapse: mirror tier ${lapse.row.tier} !== free`);
+    check(lapse.row.status === 'canceled', `lapse: mirror status ${lapse.row.status} !== canceled`);
+    check(
+        lapse.row.ended_at === oracleEndIso,
+        `lapse: mirror ended_at ${String(lapse.row.ended_at)} !== ${oracleEndIso}`,
+    );
+    check(atEndAfterLapse.tier === 'free', `atEndAfterLapse: tier ${atEndAfterLapse.tier} !== free`);
+    check(
+        atEndAfterLapse.limits.cloud_scores === TIER_LIMITS.free.cloud_scores,
+        `atEndAfterLapse: cloud_scores ${atEndAfterLapse.limits.cloud_scores} !== ${TIER_LIMITS.free.cloud_scores}`,
+    );
+    check(
+        observed.activeScoresAfterLapse.join(',') === 'score-5,score-4,score-3',
+        `lapse: activeScores ${observed.activeScoresAfterLapse.join(',')}`,
+    );
+    const archivedBy = (reason: 'plan_lapse' | 'owner') =>
+        observed.archivedScoresAfterLapse
+            .filter((entry) => entry.reason === reason)
+            .map((entry) => entry.id)
+            .join(',');
+    check(archivedBy('plan_lapse') === 'score-2,score-1', `lapse: plan_lapse ids ${archivedBy('plan_lapse')}`);
+    check(archivedBy('owner') === 'score-owner', `lapse: owner archived ids ${archivedBy('owner')}`);
+    check(
+        observed.archivedCountsAfterLapse.join(',') === '2',
+        `lapse: archivedCounts ${observed.archivedCountsAfterLapse.join(',')} !== 2`,
+    );
+
+    check(cancel.peek.refundEligible === false, 'refund: mid-trial peek.refundEligible !== false');
+    check(
+        cancel.cancel.refundRequested === false && cancel.refundEmailsSent === 0,
+        'refund: mid-trial sent unexpected refund request',
+    );
+    check(observed.firstChargeAt === null, `refund: firstChargeAt ${String(observed.firstChargeAt)} !== null`);
+    check(observed.refundEligibleAfterLapse === false, 'refund: refundEligibleAfterLapse !== false');
+    check(
+        postLapseCancel.peekStatus === 404 && postLapseCancel.peek.code === 'nothing_to_cancel',
+        `refund: post-lapse peek ${postLapseCancel.peekStatus}/${String(postLapseCancel.peek.code)}`,
+    );
+    check(
+        postLapseCancel.cancelStatus === 404 && postLapseCancel.cancel.code === 'nothing_to_cancel',
+        `refund: post-lapse cancel ${postLapseCancel.cancelStatus}/${String(postLapseCancel.cancel.code)}`,
+    );
+    check(
+        postLapseCancel.refundEmailsSent === 0,
+        `refund: post-lapse refundEmailsSent ${postLapseCancel.refundEmailsSent} !== 0`,
+    );
+    check(observed.totalDeliveredEmails === 1, `refund: totalDeliveredEmails ${observed.totalDeliveredEmails} !== 1`);
+
+    return mismatches;
+};
+
+describe('ac-3: controlled-clock trial cancellation', () => {
+    it('proves cancel endsAt, reminder suppression, millisecond boundary, plan_lapse archival, and $0 refund posture against the oracle', async () => {
+        const { harness, observed } = await probeLifecycle(TRIAL_END_ORACLE);
+
+        expect(lifecycleMismatches(TRIAL_END_ORACLE, observed)).toEqual([]);
+        await expect(harness.billing.insertScore(harness.config.accountId, 'score-6')).rejects.toMatchObject({
+            code: 'P0001',
+            message: 'limit_reached',
+        });
+
+        const verdict = harness.evaluate(CANCEL_LAPSE_STAGES);
+        expect(verdict).toMatchObject({ verdict: 'complete', reasons: [] });
+        for (const stage of ['cancel', 'lapse'] as const) {
+            for (const boundary of ['real_local', 'simulated_boundary'] as const) {
+                expect(verdict.report[boundary]).toContainEqual(expect.objectContaining({ stage, required: true }));
+            }
+        }
+    });
+
+    it('declines refund mail on a webhook-lag lapsed trial with only a $0 invoice', async () => {
+        const trialEndMs = Date.parse(TRIAL_END_ORACLE);
+        const harness = new TrialAgreementHarness();
+        const { subscriptionId } = harness.config;
+
+        harness.runReview();
+        await harness.runCheckout();
+        await harness.runWebhook();
+        await harness.runTrialStartedMail();
+        harness.store.invoices.push({
+            status: 'paid',
+            amount_paid: 0,
+            status_transitions: { paid_at: Math.floor(harness.billing.now.getTime() / 1000) },
+        });
+
+        const remote = harness.store.remote.get(subscriptionId)!;
+        harness.store.remote.set(subscriptionId, {
+            ...remote,
+            status: 'canceled',
+            ended_at: Math.floor(trialEndMs / 1000),
+        });
+        expect(harness.subscriptions.get(subscriptionId)?.status).toBe('trialing');
+        expect(firstChargeAtOf(harness.store.invoices)).toBeNull();
+        expect(billingTerms.withinRefundWindow(null, trialEndMs)).toBe(false);
+
+        const lagCancel = await harness.runCancel({ atMs: trialEndMs, requestRefund: true });
+        expect(lagCancel).toMatchObject({
+            peekStatus: 404,
+            peek: { code: 'nothing_to_cancel' },
+            cancelStatus: 404,
+            cancel: { code: 'nothing_to_cancel', refundRequested: false, refundRequestFailed: false },
+            webhookStatus: null,
+            refundEmailsSent: 0,
+        });
+        expect(harness.resend.delivered).toHaveLength(1);
+    });
+
+    it.each([
+        {
+            name: 'oracle shifted +1s',
+            oracleEndIso: '2026-12-16T05:00:00.000Z',
+            probeEndIso: '2026-12-16T05:00:00.000Z',
+            expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
+        },
+        {
+            name: 'oracle shifted +1 day',
+            oracleEndIso: '2026-12-17T04:59:59.000Z',
+            probeEndIso: '2026-12-17T04:59:59.000Z',
+            expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
+        },
+        {
+            name: 'oracle shifted -1ms',
+            oracleEndIso: '2026-12-16T04:59:58.999Z',
+            probeEndIso: '2026-12-16T04:59:58.999Z',
+            expectedPatterns: [/cancel: endsAt/, /atEndBeforeLapse: tier teacher !== free/],
+        },
+        {
+            name: 'subscription end shifted +1s against fixed oracle',
+            oracleEndIso: TRIAL_END_ORACLE,
+            probeEndIso: TRIAL_END_ORACLE,
+            webhookTrialEndIso: '2026-12-16T05:00:00.000Z',
+            expectedPatterns: [/cancel: endsAt/, /atEndBeforeLapse: tier teacher !== free/],
+        },
+        {
+            name: 'subscription end shifted -1s against fixed oracle',
+            oracleEndIso: TRIAL_END_ORACLE,
+            probeEndIso: TRIAL_END_ORACLE,
+            webhookTrialEndIso: '2026-12-16T04:59:58.000Z',
+            expectedPatterns: [/cancel: endsAt/, /beforeEnd: tier free !== teacher/],
+        },
+    ])(
+        'fails loudly when the end instant is deliberately shifted ($name)',
+        async ({ oracleEndIso, probeEndIso, webhookTrialEndIso, expectedPatterns }) => {
+            const { observed } = await probeLifecycle(probeEndIso, { webhookTrialEndIso });
+            const mismatches = lifecycleMismatches(oracleEndIso, observed);
+            expect(mismatches.length).toBeGreaterThan(0);
+            for (const pattern of expectedPatterns) {
+                expect(mismatches.some((entry) => pattern.test(entry))).toBe(true);
+            }
+        },
+    );
+
+    it('rejects disconnected or unredacted lapse receipts', async () => {
+        const { harness } = await probeLifecycle(TRIAL_END_ORACLE);
+        const withLapse = (changes: Partial<StageReceipt>) =>
+            verdictOf(harness, {
+                requiredStages: CANCEL_LAPSE_STAGES,
+                receipts: harness.receipts.map((r) => (r.stage === 'lapse' ? { ...r, ...changes } : r)),
+            });
+
+        expect(withLapse({ subscriptionId: 'sub_other' })).toMatchObject({
+            verdict: 'incomplete',
+            reasons: expect.arrayContaining(['stage "lapse" subscription mismatch']),
+        });
+        expect(withLapse({ accountId: '00000000-0000-4000-8000-000000000999' })).toMatchObject({
+            verdict: 'incomplete',
+            reasons: expect.arrayContaining(['stage "lapse" account mismatch']),
+        });
+        expect(() => withLapse({ summary: harness.config.email })).toThrow(/outcome\(\) refused/);
     });
 });
 
