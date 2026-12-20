@@ -72,6 +72,21 @@ function browserQuoteMismatches(
     return mismatches;
 }
 
+/** Every page load since the last check names only `allowed` charges, and the latest load names exactly `latest`. */
+function chargeMismatches(
+    loads: readonly (readonly string[])[],
+    allowed: readonly string[],
+    latest?: string,
+): string[] {
+    const mismatches = loads.flatMap((charges, index) =>
+        charges.filter((charge) => !allowed.includes(charge)).map((charge) => `load-${index}:${charge}`),
+    );
+    if (latest !== undefined && JSON.stringify(loads.at(-1)) !== JSON.stringify([latest])) {
+        mismatches.push('latest-load');
+    }
+    return mismatches;
+}
+
 const swapCurrency = (spec: BrowserAgreementSpec): BrowserAgreementSpec => ({
     ...spec,
     currency: spec.currency === 'usd' ? 'gbp' : 'usd',
@@ -83,7 +98,7 @@ type Scenario = {
     priceId: string;
     days: number;
     initial: BrowserAgreementSpec;
-    browse: { country: string; code: string; interval: 'Monthly' | 'Annual'; price: string; symbol: string };
+    browse: { country: string; code: string; interval: 'Monthly' | 'Annual'; price: string };
     changed: BrowserAgreementSpec;
 };
 
@@ -95,7 +110,7 @@ const SCENARIOS: readonly Scenario[] = [
         priceId: 'price_qa_teacher_monthly',
         days: 2,
         initial: { currency: 'usd', amountMinor: 1900, interval: 'month', taxInclusive: false },
-        browse: { country: 'United Kingdom', code: 'GB', interval: 'Monthly', price: '£18', symbol: '£' },
+        browse: { country: 'United Kingdom', code: 'GB', interval: 'Monthly', price: '£18' },
         changed: { currency: 'usd', amountMinor: 19000, interval: 'year', taxInclusive: false },
     },
     {
@@ -104,7 +119,7 @@ const SCENARIOS: readonly Scenario[] = [
         priceId: 'price_qa_teacher_annual',
         days: 2,
         initial: { currency: 'gbp', amountMinor: 15000, interval: 'year', taxInclusive: true },
-        browse: { country: 'Germany', code: 'DE', interval: 'Annual', price: '€210', symbol: '€' },
+        browse: { country: 'Germany', code: 'DE', interval: 'Annual', price: '€210' },
         changed: { currency: 'gbp', amountMinor: 1800, interval: 'month', taxInclusive: true },
     },
 ];
@@ -217,6 +232,22 @@ describe('quoteJourney independent oracle and redaction', () => {
         ]);
     });
 
+    it('fails a wrong charge on any page load, including one a reload discarded', () => {
+        const [gbpYear, gbpMonth] = [expectedCharge(GBP.initial), expectedCharge(GBP.changed)];
+        expect(chargeMismatches([['$150 a year (VAT included)', gbpMonth]], [gbpYear, gbpMonth])).toEqual([
+            'load-0:$150 a year (VAT included)',
+        ]);
+        expect(chargeMismatches([[gbpYear, gbpMonth]], [gbpYear, gbpMonth])).toEqual([]);
+        expect(chargeMismatches([[gbpYear, '$150 a year (VAT included)'], [gbpYear]], [gbpYear], gbpYear)).toEqual([
+            'load-0:$150 a year (VAT included)',
+        ]);
+        expect(chargeMismatches([[gbpYear], [gbpYear]], [gbpYear], gbpYear)).toEqual([]);
+        expect(chargeMismatches([[gbpMonth], [gbpYear, gbpMonth]], [gbpYear, gbpMonth], gbpMonth)).toEqual([
+            'latest-load',
+        ]);
+        expect(chargeMismatches([], [gbpYear], gbpYear)).toEqual(['latest-load']);
+    });
+
     it('records only redacted outcomes', () => {
         for (const scenario of SCENARIOS) {
             for (const step of STEPS) expect(checkOutcome(outcomeText(scenario, step))).toBeTruthy();
@@ -232,20 +263,38 @@ const TERM_HOURS = 48;
 const SETTLE_MS = 20_000;
 const NONE_BLOCKED = { checkout: 0, portal: 0, billing: 0, mail: 0, function: 0, external: 0 };
 
-/** Every charge either surface names while the page lives, so a briefly shown wrong amount is caught. */
+/** Reports each charge either surface names, tagged with its page load, as soon as it renders. */
 const WATCH_CHARGES = () => {
+    const load = `${performance.timeOrigin}:${Math.random()}`;
     const seen = new Set<string>();
-    Object.assign(window, { cleffyChargesSeen: seen });
     new MutationObserver(() => {
         const text = document.body?.textContent ?? '';
         for (const pattern of [/We’ll charge (.+?) that day/g, /you’ll pay (.+?) then/g]) {
-            for (const match of text.matchAll(pattern)) seen.add(match[1]!);
+            for (const match of text.matchAll(pattern)) {
+                if (seen.has(match[1]!)) continue;
+                seen.add(match[1]!);
+                const report = window as unknown as {
+                    cleffyChargeSeen: (load: string, charge: string) => Promise<void>;
+                };
+                void report.cleffyChargeSeen(load, match[1]!);
+            }
         }
     }).observe(document, { subtree: true, childList: true, characterData: true });
 };
 
-const chargesSeen = (page: Page) =>
-    page.evaluate(() => [...(window as unknown as { cleffyChargesSeen: Set<string> }).cleffyChargesSeen]);
+/** Collects charges outside the page, so reloads and navigations keep every load's history until it is checked. */
+async function watchCharges(page: Page): Promise<() => string[][]> {
+    let loads = new Map<string, string[]>();
+    await page.exposeFunction('cleffyChargeSeen', (load: string, charge: string) => {
+        loads.set(load, [...(loads.get(load) ?? []), charge]);
+    });
+    await page.addInitScript(WATCH_CHARGES);
+    return () => {
+        const drained = [...loads.values()];
+        loads = new Map();
+        return drained;
+    };
+}
 
 // A string, so vitest's transform leaves the import() for the Vite dev server to resolve in the page.
 const OWN_TRIAL = `import('/src/lib/supabase.ts').then(async (m) => {
@@ -329,18 +378,20 @@ describeTrialBrowser('Teacher trial quote journey', (trial) => {
             `${scenario.label} agreement holds through Account reload, ${scenario.browse.code} browsing and a plan change`,
             async ({ page, context, stack, policy, outcome }) => {
                 expect(await context.storageState()).toEqual({ cookies: [], origins: [] });
-                await page.addInitScript(WATCH_CHARGES);
+                const drainCharges = await watchCharges(page);
                 await fixLocaleAndTimezone(page);
                 await signIn(page, stack, scenario.email);
                 const initialCharge = expectedCharge(scenario.initial);
                 const changedCharge = expectedCharge(scenario.changed);
+                const expectCharges = (allowed: string[], latest?: string) =>
+                    expect(chargeMismatches(drainCharges(), allowed, latest)).toEqual([]);
 
                 const { stored, date } = await readOwnTrial(page, scenario);
                 expect(browserQuoteMismatches(scenario.initial, date, { stored })).toEqual([]);
                 outcome(outcomeText(scenario, 'owner-rest'));
 
                 await settled(page, 'library', scenario.initial, date);
-                expect(await chargesSeen(page)).toEqual([initialCharge]);
+                expectCharges([initialCharge], initialCharge);
                 await open(page, stack.base, '/account');
                 for (const reload of [false, true]) {
                     if (reload) await open(page, stack.base, '/account', true);
@@ -351,7 +402,7 @@ describeTrialBrowser('Teacher trial quote journey', (trial) => {
                         })
                         .toEqual([`Trial · ${scenario.days} days left`]);
                     await settled(page, 'account', scenario.initial, date);
-                    expect(await chargesSeen(page)).toEqual([initialCharge]);
+                    expectCharges([initialCharge], initialCharge);
                 }
                 outcome(outcomeText(scenario, 'account-reload'));
 
@@ -368,11 +419,11 @@ describeTrialBrowser('Teacher trial quote journey', (trial) => {
 
                 await open(page, stack.base, '/account', true);
                 const browsedAccount = await settled(page, 'account', scenario.initial, date);
-                expect(await chargesSeen(page)).toEqual([initialCharge]);
+                expectCharges([initialCharge], initialCharge);
                 await open(page, stack.base, '/library');
                 await open(page, stack.base, '/library', true);
                 const browsedLibrary = await settled(page, 'library', scenario.initial, date);
-                expect(await chargesSeen(page)).toEqual([initialCharge]);
+                expectCharges([initialCharge], initialCharge);
                 outcome(outcomeText(scenario, 'region-browse'));
                 outcome(outcomeText(scenario, 'library-reminder'));
 
@@ -380,17 +431,15 @@ describeTrialBrowser('Teacher trial quote journey', (trial) => {
                 await open(page, stack.base, '/account');
                 await expect.poll(() => served.get_entitlements, { timeout: SETTLE_MS }).toBeGreaterThan(0);
                 await settled(page, 'account', scenario.changed, date);
-                expect((await chargesSeen(page)).filter((charge) => charge.includes(scenario.browse.symbol))).toEqual(
-                    [],
-                );
+                expectCharges([initialCharge, changedCharge]);
                 await open(page, stack.base, '/account', true);
                 const changedAccount = await settled(page, 'account', scenario.changed, date);
-                expect(await chargesSeen(page)).toEqual([changedCharge]);
+                expectCharges([changedCharge], changedCharge);
                 await open(page, stack.base, '/library');
                 await expect.poll(() => served.library_bootstrap, { timeout: SETTLE_MS }).toBeGreaterThan(0);
                 await open(page, stack.base, '/library', true);
                 const changedLibrary = await settled(page, 'library', scenario.changed, date);
-                expect(await chargesSeen(page)).toEqual([changedCharge]);
+                expectCharges([initialCharge, changedCharge], changedCharge);
                 expect(await billingCountry()).toBe(scenario.browse.code);
                 const untouched = await readOwnTrial(page, scenario);
                 expect(untouched).toEqual({ stored, date });
