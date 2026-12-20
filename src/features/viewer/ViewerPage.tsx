@@ -1204,6 +1204,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             userId={resolvedUserId || null}
             documentId={docId}
             scoreTitle={state.doc.title}
+            scoreExport={confirmed && session ? { doc: state.doc, role: state.role, session } : undefined}
             role={state.role === 'owner' ? 'owner' : 'member'}
             docked={!isPhone}
             readOnly={viewerReadOnly}
