@@ -1,6 +1,13 @@
 import type { Page } from 'playwright';
 import { expect } from 'vitest';
-import { describeTrialBrowser, expectAccountPlan, signIn, type NetworkPolicy, type TrialStack } from './harness';
+import {
+    describeTrialBrowser,
+    expectAccountPlan,
+    signIn,
+    withholdEntitlementQuote,
+    type NetworkPolicy,
+    type TrialStack,
+} from './harness';
 
 const TIMEZONE = 'America/New_York';
 const LOCALE = 'en-US';
@@ -307,15 +314,7 @@ describeTrialBrowser('Teacher trial account', (trial) => {
         async ({ page, context, stack, policy, outcome }) => {
             expect(await context.storageState()).toEqual({ cookies: [], origins: [] });
             await page.setViewportSize(PHONE);
-            let stripped = 0;
-            await page.route('**/rest/v1/rpc/get_entitlements', async (route) => {
-                const response = await route.fetch();
-                const real = (await response.json()) as Record<string, unknown>;
-                const withoutQuote = { ...real };
-                delete withoutQuote.quote;
-                stripped += 1;
-                await route.fulfill({ response, json: withoutQuote });
-            });
+            const stripped = await withholdEntitlementQuote(page);
             await fixLocaleAndTimezone(page);
             await signIn(page, stack, NEAR.email);
             const date = await seededEndDate(page, NEAR);
@@ -332,8 +331,12 @@ describeTrialBrowser('Teacher trial account', (trial) => {
                 .toEqual([`Trial · ${NEAR.days} days left`]);
             outcome('Account shows uncertainty without guessed amount');
 
+            const bootstrapBeforeLibrary = stripped.library_bootstrap;
             await page.goto(new URL('/library', stack.base).href);
             await page.waitForURL(/\/library$/);
+            await expect
+                .poll(() => stripped.library_bootstrap, { timeout: SETTLE_MS })
+                .toBeGreaterThan(bootstrapBeforeLibrary);
             const reminder = page.getByRole('status').filter({ hasText: /^Your Teacher trial ends/ });
             const reminderUnknown = `Your Teacher trial ends ${date}. We couldn’t confirm the amount you agreed to, so check Account before then, or cancel from Account.`;
             await expect
@@ -346,7 +349,8 @@ describeTrialBrowser('Teacher trial account', (trial) => {
             expect((await reminder.textContent()) ?? '').not.toMatch(/[$£€]|\d+ a (month|year)/);
             outcome('Library reminder shows uncertainty without guessed amount');
 
-            expect(stripped).toBeGreaterThan(0);
+            expect(stripped.get_entitlements).toBeGreaterThan(0);
+            expect(stripped.library_bootstrap).toBeGreaterThan(bootstrapBeforeLibrary);
             expectNothingBlocked(policy);
         },
     );
