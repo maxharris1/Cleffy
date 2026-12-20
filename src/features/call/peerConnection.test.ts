@@ -8,10 +8,11 @@ import {
     type CallRole,
     type CallSignalingChannel,
     type FetchCallIceFn,
+    type PeerConnectionIceEventLike,
     type PeerConnectionLike,
     type PeerConnectionTransceiverLike,
 } from '@/features/call/peerConnection';
-import type { CallMessage } from '@/sync/wire';
+import { parseCallMessage, type CallMessage } from '@/sync/wire';
 
 const session = vi.hoisted(() => ({ token: 'tok-abc' as string | null }));
 
@@ -229,6 +230,14 @@ interface RecordedPeerConnection {
     configuration: RTCConfiguration;
     transceivers: RecordedTransceiverCall[];
     pc: PeerConnectionLike;
+    localDescriptions: (RTCLocalSessionDescriptionInit | undefined)[];
+    remoteDescriptions: RTCSessionDescriptionInit[];
+    iceCandidates: (RTCIceCandidateInit | null | undefined)[];
+    operations: string[];
+    setOnSetLocalDescription: (hook: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null) => void;
+    setOnAddIceCandidate: (hook: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null) => void;
+    fireNegotiationNeeded: () => void;
+    fireIceCandidate: (candidate: RTCIceCandidateInit | null) => void;
 }
 
 const createFakeChannel = () => {
@@ -250,31 +259,132 @@ const createRecordingPeerConnectionFactory = () => {
     const connections: RecordedPeerConnection[] = [];
     const createPeerConnection = vi.fn((configuration: RTCConfiguration): PeerConnectionLike => {
         const transceivers: RecordedTransceiverCall[] = [];
+        const localDescriptions: (RTCLocalSessionDescriptionInit | undefined)[] = [];
+        const remoteDescriptions: RTCSessionDescriptionInit[] = [];
+        const iceCandidates: (RTCIceCandidateInit | null | undefined)[] = [];
+        const operations: string[] = [];
+        let signalingState: RTCSignalingState = 'stable';
+        let localDescription: RTCSessionDescriptionInit | null = null;
+        let remoteDescription: RTCSessionDescriptionInit | null = null;
+        let negotiationHandler: (() => void) | null = null;
+        let iceCandidateHandler: ((event: PeerConnectionIceEventLike) => void) | null = null;
+        let onSetLocalDescription: ((description?: RTCLocalSessionDescriptionInit) => Promise<void>) | null = null;
+        let onAddIceCandidate: ((candidate?: RTCIceCandidateInit | null) => Promise<void>) | null = null;
+        let offerSeq = 0;
+        let answerSeq = 0;
+
         const pc: PeerConnectionLike = {
-            signalingState: 'stable',
-            localDescription: null,
-            remoteDescription: null,
+            get signalingState() {
+                return signalingState;
+            },
+            get localDescription() {
+                return localDescription;
+            },
+            get remoteDescription() {
+                return remoteDescription;
+            },
             iceConnectionState: 'new',
-            onnegotiationneeded: null,
-            onicecandidate: null,
+            get onnegotiationneeded() {
+                return negotiationHandler;
+            },
+            set onnegotiationneeded(handler) {
+                negotiationHandler = handler;
+            },
+            get onicecandidate() {
+                return iceCandidateHandler;
+            },
+            set onicecandidate(handler) {
+                iceCandidateHandler = handler;
+            },
             oniceconnectionstatechange: null,
             ontrack: null,
             addTransceiver: (trackOrKind, init): PeerConnectionTransceiverLike => {
+                operations.push(
+                    `addTransceiver:${String(trackOrKind)}:handlers=${negotiationHandler && iceCandidateHandler ? 'attached' : 'missing'}`,
+                );
                 transceivers.push({ trackOrKind, init });
                 return { sender: { replaceTrack: async () => undefined } };
             },
-            setLocalDescription: async () => undefined,
-            setRemoteDescription: async () => undefined,
-            addIceCandidate: async () => undefined,
+            setLocalDescription: async (description) => {
+                localDescriptions.push(description);
+                operations.push('setLocalDescription');
+                if (onSetLocalDescription) {
+                    await onSetLocalDescription(description);
+                }
+                if (description) {
+                    const type = description.type ?? (signalingState === 'have-remote-offer' ? 'answer' : 'offer');
+                    localDescription = { type, sdp: description.sdp };
+                    signalingState = type === 'offer' ? 'have-local-offer' : 'stable';
+                    return;
+                }
+                if (signalingState === 'have-remote-offer') {
+                    answerSeq += 1;
+                    localDescription = { type: 'answer', sdp: `v=0\r\nanswer-${answerSeq}` };
+                    signalingState = 'stable';
+                } else {
+                    offerSeq += 1;
+                    localDescription = { type: 'offer', sdp: `v=0\r\noffer-${offerSeq}` };
+                    signalingState = 'have-local-offer';
+                }
+            },
+            setRemoteDescription: async (description) => {
+                remoteDescriptions.push(description);
+                operations.push(`setRemoteDescription:${description.type}`);
+                remoteDescription = description;
+                signalingState = description.type === 'offer' ? 'have-remote-offer' : 'stable';
+            },
+            addIceCandidate: async (candidate) => {
+                iceCandidates.push(candidate);
+                operations.push(
+                    `addIceCandidate:${candidate === null ? 'end' : (candidate?.candidate ?? 'undefined')}`,
+                );
+                if (onAddIceCandidate) {
+                    await onAddIceCandidate(candidate);
+                }
+            },
             restartIce: () => undefined,
             setConfiguration: () => undefined,
             getStats: async () => new Map(),
             close: () => undefined,
         };
-        connections.push({ configuration, transceivers, pc });
+        connections.push({
+            configuration,
+            transceivers,
+            pc,
+            localDescriptions,
+            remoteDescriptions,
+            iceCandidates,
+            operations,
+            setOnSetLocalDescription: (hook) => {
+                onSetLocalDescription = hook;
+            },
+            setOnAddIceCandidate: (hook) => {
+                onAddIceCandidate = hook;
+            },
+            fireNegotiationNeeded: () => {
+                negotiationHandler?.();
+            },
+            fireIceCandidate: (candidate) => {
+                iceCandidateHandler?.({ candidate });
+            },
+        });
         return pc;
     });
     return { createPeerConnection, connections };
+};
+
+const wireIds = { ownerId: 'teacher-1', studentId: 'student-1' };
+
+const expectAllSentValid = (sent: CallMessage[]) => {
+    for (const msg of sent) {
+        expect(parseCallMessage(msg.event, msg.payload, wireIds)).toEqual(msg);
+    }
+};
+
+const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+    }
 };
 
 const createEngine = (role: CallRole) => {
@@ -559,5 +669,419 @@ describe('CallPeerEngine', () => {
         expect(createPeerConnection).not.toHaveBeenCalled();
         expect(presences).toEqual([]);
         expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }]);
+    });
+
+    it('student join mints a callId and offers on negotiationneeded', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+
+        await student.engine.join();
+        const conn = student.connections[0];
+        expect(conn).toBeDefined();
+        expect(conn!.operations).toEqual([
+            'addTransceiver:audio:handlers=attached',
+            'addTransceiver:video:handlers=attached',
+        ]);
+        expect(conn!.pc.onnegotiationneeded).toBeTypeOf('function');
+        expect(conn!.pc.onicecandidate).toBeTypeOf('function');
+
+        conn!.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(student.sent).toHaveLength(1);
+        const offer = student.sent[0]!;
+        expect(offer.event).toBe('call:offer');
+        expect(offer.payload.from).toBe('student-1');
+        expect(offer.payload.callId).toMatch(/^[0-9a-f-]{36}$/i);
+        if (offer.event === 'call:offer') {
+            expect(offer.payload.sdp).toBe('v=0\r\noffer-1');
+        }
+        expectAllSentValid(student.sent);
+    });
+
+    it("ringing teacher skips negotiationneeded, adopts the student's callId on call:offer, moves to connecting and answers", async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+
+        await teacher.engine.start();
+        const conn = teacher.connections[0]!;
+        conn.fireNegotiationNeeded();
+        conn.fireIceCandidate({ candidate: 'candidate:1 1 udp 1 1.2.3.4 5000 typ host', sdpMid: '0' });
+        await flushMicrotasks();
+
+        expect(teacher.sent).toEqual([]);
+        expect(conn.localDescriptions).toEqual([]);
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'ringing' });
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-abc', sdp: 'v=0\r\nstudent-offer' },
+        });
+
+        expect(teacher.snapshots.map((s) => s.state)).toEqual([
+            { status: 'starting' },
+            { status: 'ringing' },
+            { status: 'connecting' },
+        ]);
+        expect(conn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\nstudent-offer' }]);
+        expect(teacher.sent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-abc', sdp: 'v=0\r\nanswer-1' },
+            },
+        ]);
+        expectAllSentValid(teacher.sent);
+    });
+
+    it('ringing teacher re-offers on the next negotiationneeded after adoption', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+
+        await teacher.engine.start();
+        const conn = teacher.connections[0]!;
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-adopted', sdp: 'v=0\r\nstudent-offer' },
+        });
+        expect(conn.pc.signalingState).toBe('stable');
+
+        conn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        expect(teacher.sent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-adopted', sdp: 'v=0\r\nanswer-1' },
+            },
+            {
+                event: 'call:offer',
+                payload: { from: 'teacher-1', callId: 'call-adopted', sdp: 'v=0\r\noffer-1' },
+            },
+        ]);
+        expectAllSentValid(teacher.sent);
+    });
+
+    it('drops own, wrong-sender, pre-adoption and mismatched-callId messages', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+        const student = createEngine('student');
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-before-start', sdp: 'v=0\r\nignored' },
+        });
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'idle' });
+
+        await teacher.engine.start();
+        const teacherConn = teacher.connections[0]!;
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'teacher-1', callId: 'call-own', sdp: 'v=0\r\nown' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-2', callId: 'call-other', sdp: 'v=0\r\nwrong-peer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'student-1', callId: 'call-pre', sdp: 'v=0\r\npre-answer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:ice',
+            payload: {
+                from: 'student-1',
+                callId: 'call-pre',
+                candidate: { candidate: 'candidate:1 1 udp 1 1.2.3.4 5000 typ host', sdpMid: '0' },
+            },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:hangup',
+            payload: { from: 'student-1', callId: 'call-pre', reason: 'left' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:state',
+            payload: { from: 'student-1', callId: 'call-pre', muted: false, cameraOff: false },
+        });
+
+        expect(teacher.engine.getSnapshot().state).toEqual({ status: 'ringing' });
+        expect(teacherConn.remoteDescriptions).toEqual([]);
+        expect(teacherConn.iceCandidates).toEqual([]);
+        expect(teacher.sent).toEqual([]);
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-live', sdp: 'v=0\r\nlive-offer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-stale', sdp: 'v=0\r\nstale-offer' },
+        });
+        await teacher.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'student-1', callId: 'call-stale', end: true },
+        });
+
+        expect(teacherConn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\nlive-offer' }]);
+        expect(teacherConn.iceCandidates).toEqual([]);
+        expect(teacher.sent).toHaveLength(1);
+        expectAllSentValid(teacher.sent);
+
+        await student.engine.join();
+        const studentConn = student.connections[0]!;
+        studentConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+        const studentCallId = student.sent[0]!.payload.callId;
+
+        await student.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'student-1', callId: studentCallId, sdp: 'v=0\r\nself-answer' },
+        });
+        await student.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'teacher-1', callId: 'wrong-call-id', sdp: 'v=0\r\nwrong-id' },
+        });
+
+        expect(studentConn.remoteDescriptions).toEqual([]);
+        expectAllSentValid(student.sent);
+    });
+
+    it('impolite teacher ignores a colliding offer while making its own; polite student accepts a colliding offer and answers', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const teacher = createEngine('teacher');
+        await teacher.engine.start();
+        const teacherConn = teacher.connections[0]!;
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-collide', sdp: 'v=0\r\ninitial-offer' },
+        });
+        expect(teacher.sent).toHaveLength(1);
+
+        let releaseTeacherOffer!: () => void;
+        teacherConn.setOnSetLocalDescription(
+            () =>
+                new Promise<void>((resolve) => {
+                    releaseTeacherOffer = resolve;
+                }),
+        );
+        teacherConn.setOnAddIceCandidate(async () => {
+            throw new Error('stale ufrag');
+        });
+
+        teacherConn.fireNegotiationNeeded();
+
+        await teacher.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-collide', sdp: 'v=0\r\ncolliding-student-offer' },
+        });
+        await expect(
+            teacher.engine.handleMessage({
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId: 'call-collide',
+                    candidate: { candidate: 'candidate:9 1 udp 1 1.2.3.4 5009 typ host', sdpMid: '0' },
+                },
+            }),
+        ).resolves.toBeUndefined();
+
+        expect(teacherConn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\ninitial-offer' }]);
+        expect(teacher.sent).toHaveLength(1);
+
+        releaseTeacherOffer();
+        await flushMicrotasks();
+
+        expect(teacher.sent).toEqual([
+            {
+                event: 'call:answer',
+                payload: { from: 'teacher-1', callId: 'call-collide', sdp: 'v=0\r\nanswer-1' },
+            },
+            {
+                event: 'call:offer',
+                payload: { from: 'teacher-1', callId: 'call-collide', sdp: 'v=0\r\noffer-1' },
+            },
+        ]);
+        await teacher.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'student-1', callId: 'call-collide', sdp: 'v=0\r\nstudent-answer' },
+        });
+        await expect(
+            teacher.engine.handleMessage({
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId: 'call-collide',
+                    candidate: { candidate: 'candidate:10 1 udp 1 1.2.3.4 5010 typ host', sdpMid: '0' },
+                },
+            }),
+        ).rejects.toThrow('stale ufrag');
+        expectAllSentValid(teacher.sent);
+
+        const student = createEngine('student');
+        await student.engine.join();
+        const studentConn = student.connections[0]!;
+        studentConn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        const studentCallId = student.sent[0]!.payload.callId;
+        expect(studentConn.pc.signalingState).toBe('have-local-offer');
+
+        await student.engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'teacher-1', callId: studentCallId, sdp: 'v=0\r\ncolliding-teacher-offer' },
+        });
+
+        expect(studentConn.remoteDescriptions).toEqual([{ type: 'offer', sdp: 'v=0\r\ncolliding-teacher-offer' }]);
+        expect(studentConn.pc.signalingState).toBe('stable');
+        expect(student.sent).toEqual([
+            {
+                event: 'call:offer',
+                payload: { from: 'student-1', callId: studentCallId, sdp: 'v=0\r\noffer-1' },
+            },
+            {
+                event: 'call:answer',
+                payload: { from: 'student-1', callId: studentCallId, sdp: 'v=0\r\nanswer-1' },
+            },
+        ]);
+        expectAllSentValid(student.sent);
+    });
+
+    it('normalizes a browser candidate to the strict wire shape, sends end:true for null or blank, drops one without mid/mline', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+        await student.engine.join();
+        const conn = student.connections[0]!;
+
+        const browserLike = {
+            candidate: 'candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host',
+            sdpMid: '0',
+            sdpMLineIndex: 0,
+            usernameFragment: 'ufrag1',
+            foundation: '1',
+            address: '192.0.2.1',
+            port: 5000,
+            protocol: 'udp',
+        } as RTCIceCandidateInit;
+
+        conn.fireIceCandidate(browserLike);
+        conn.fireIceCandidate({
+            candidate: 'candidate:2 1 udp 100 192.0.2.2 5001 typ host',
+            sdpMid: null,
+            sdpMLineIndex: 0,
+            usernameFragment: null,
+        });
+        conn.fireIceCandidate(null);
+        conn.fireIceCandidate({ candidate: '', sdpMid: '0', sdpMLineIndex: 0 });
+        conn.fireIceCandidate({ candidate: '   ', sdpMid: '0', sdpMLineIndex: 0 });
+        conn.fireIceCandidate({
+            candidate: 'candidate:3 1 udp 100 192.0.2.3 5002 typ host',
+            sdpMid: null,
+            sdpMLineIndex: null,
+        });
+        conn.fireIceCandidate({
+            candidate: 'candidate:4 1 udp 100 192.0.2.4 5003 typ host',
+            sdpMid: '  ',
+        });
+        await flushMicrotasks();
+
+        expect(student.sent).toHaveLength(5);
+        const callId = student.sent[0]!.payload.callId;
+        expect(student.sent).toEqual([
+            {
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId,
+                    candidate: {
+                        candidate: 'candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host',
+                        sdpMid: '0',
+                        sdpMLineIndex: 0,
+                        usernameFragment: 'ufrag1',
+                    },
+                },
+            },
+            {
+                event: 'call:ice',
+                payload: {
+                    from: 'student-1',
+                    callId,
+                    candidate: {
+                        candidate: 'candidate:2 1 udp 100 192.0.2.2 5001 typ host',
+                        sdpMLineIndex: 0,
+                    },
+                },
+            },
+            { event: 'call:ice', payload: { from: 'student-1', callId, end: true } },
+            { event: 'call:ice', payload: { from: 'student-1', callId, end: true } },
+            { event: 'call:ice', payload: { from: 'student-1', callId, end: true } },
+        ]);
+        expectAllSentValid(student.sent);
+    });
+
+    it('buffers remote candidates, including end:true as null, until remoteDescription is set and flushes them in order', async () => {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
+        const student = createEngine('student');
+        await student.engine.join();
+        const conn = student.connections[0]!;
+        conn.fireNegotiationNeeded();
+        await flushMicrotasks();
+
+        const callId = student.sent[0]!.payload.callId;
+        const first = { candidate: 'candidate:1 1 udp 1 192.0.2.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+        const second = { candidate: 'candidate:2 1 udp 1 192.0.2.2 5001 typ host', sdpMid: '1', sdpMLineIndex: 1 };
+        const third = { candidate: 'candidate:3 1 udp 1 192.0.2.3 5002 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, candidate: first },
+        });
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, candidate: second },
+        });
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, end: true },
+        });
+
+        expect(conn.iceCandidates).toEqual([]);
+
+        await student.engine.handleMessage({
+            event: 'call:answer',
+            payload: { from: 'teacher-1', callId, sdp: 'v=0\r\nteacher-answer' },
+        });
+
+        expect(conn.iceCandidates).toEqual([first, second, null]);
+        expect(conn.operations).toEqual([
+            'addTransceiver:audio:handlers=attached',
+            'addTransceiver:video:handlers=attached',
+            'setLocalDescription',
+            'setRemoteDescription:answer',
+            `addIceCandidate:${first.candidate}`,
+            `addIceCandidate:${second.candidate}`,
+            'addIceCandidate:end',
+        ]);
+
+        conn.setOnAddIceCandidate(async (candidate) => {
+            if (candidate && candidate.candidate === third.candidate) {
+                throw new Error('bad candidate');
+            }
+        });
+        await expect(
+            student.engine.handleMessage({
+                event: 'call:ice',
+                payload: { from: 'teacher-1', callId, candidate: third },
+            }),
+        ).rejects.toThrow('bad candidate');
+
+        const fourth = { candidate: 'candidate:4 1 udp 1 192.0.2.4 5003 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+        await student.engine.handleMessage({
+            event: 'call:ice',
+            payload: { from: 'teacher-1', callId, candidate: fourth },
+        });
+        expect(conn.iceCandidates).toEqual([first, second, null, third, fourth]);
+        expectAllSentValid(student.sent);
     });
 });

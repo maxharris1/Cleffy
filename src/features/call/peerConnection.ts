@@ -81,6 +81,45 @@ export interface CallPeerEngineOptions {
     onChange?: (snapshot: CallEngineSnapshot) => void;
 }
 
+type WireIceCandidate = {
+    candidate: string;
+    sdpMid?: string;
+    sdpMLineIndex?: number;
+    usernameFragment?: string;
+};
+
+type WireIcePayload = { end: true } | { candidate: WireIceCandidate };
+
+const hasText = (value: string | null | undefined): value is string => typeof value === 'string' && /\S/.test(value);
+
+const toWireIceCandidate = (candidate: RTCIceCandidateInit | null): WireIcePayload | null => {
+    if (!candidate || !hasText(candidate.candidate)) {
+        return { end: true };
+    }
+    const sdpMid = hasText(candidate.sdpMid) ? candidate.sdpMid : undefined;
+    const sdpMLineIndex =
+        typeof candidate.sdpMLineIndex === 'number' &&
+        Number.isInteger(candidate.sdpMLineIndex) &&
+        candidate.sdpMLineIndex >= 0 &&
+        candidate.sdpMLineIndex <= 65535
+            ? candidate.sdpMLineIndex
+            : undefined;
+    if (sdpMid === undefined && sdpMLineIndex === undefined) {
+        return null;
+    }
+    const wireCandidate: WireIceCandidate = { candidate: candidate.candidate };
+    if (sdpMid !== undefined) {
+        wireCandidate.sdpMid = sdpMid;
+    }
+    if (sdpMLineIndex !== undefined) {
+        wireCandidate.sdpMLineIndex = sdpMLineIndex;
+    }
+    if (hasText(candidate.usernameFragment)) {
+        wireCandidate.usernameFragment = candidate.usernameFragment;
+    }
+    return { candidate: wireCandidate };
+};
+
 const defaultCreatePeerConnection = (configuration: RTCConfiguration): PeerConnectionLike =>
     new RTCPeerConnection(configuration);
 
@@ -89,13 +128,22 @@ export class CallPeerEngine {
     protected audioTransceiver: PeerConnectionTransceiverLike | null = null;
     protected videoTransceiver: PeerConnectionTransceiverLike | null = null;
     protected iceTtlSeconds: number | null = null;
+    protected callId: string | null = null;
 
+    private readonly polite: boolean;
     private startAbort: AbortController | null = null;
     private state: CallState = { status: 'idle' };
     private remoteStream: MediaStream | null = null;
     private relay = false;
+    private makingOffer = false;
+    private ignoreOffer = false;
+    private isSettingRemoteAnswerPending = false;
+    private pendingCandidates: (RTCIceCandidateInit | null)[] = [];
+    private signalQueue: Promise<void> = Promise.resolve();
 
-    constructor(private readonly options: CallPeerEngineOptions) {}
+    constructor(private readonly options: CallPeerEngineOptions) {
+        this.polite = options.role === 'student';
+    }
 
     getSnapshot(): CallEngineSnapshot {
         return {
@@ -115,9 +163,170 @@ export class CallPeerEngine {
         await this.begin(options?.signal);
     }
 
+    handleMessage(msg: CallMessage): Promise<void> {
+        const run = this.signalQueue.then(() => this.processMessage(msg));
+        this.signalQueue = run.catch(() => undefined);
+        return run;
+    }
+
+    private isTerminal(): boolean {
+        return this.state.status === 'ended' || this.state.status === 'failed';
+    }
+
+    private isExpectedSender(from: string): boolean {
+        if (from === this.options.selfId) {
+            return false;
+        }
+        return this.options.role === 'teacher' ? from === this.options.studentId : from !== this.options.studentId;
+    }
+
     private transition(state: CallState): void {
         this.state = state;
         this.options.onChange?.(this.getSnapshot());
+    }
+
+    private attachPeerConnection(pc: PeerConnectionLike): void {
+        pc.onnegotiationneeded = () => {
+            void this.handleNegotiationNeeded(pc);
+        };
+        pc.onicecandidate = (event) => {
+            if (this.pc !== pc || !this.callId || this.isTerminal()) {
+                return;
+            }
+            const normalized = toWireIceCandidate(event.candidate);
+            if (!normalized) {
+                return;
+            }
+            void this.options.channel
+                .send({
+                    event: 'call:ice',
+                    payload: { from: this.options.selfId, callId: this.callId, ...normalized },
+                })
+                .catch(() => undefined);
+        };
+    }
+
+    private async handleNegotiationNeeded(pc: PeerConnectionLike): Promise<void> {
+        const callId = this.callId;
+        if (this.pc !== pc || !callId || this.isTerminal() || this.makingOffer) {
+            return;
+        }
+        this.makingOffer = true;
+        try {
+            await pc.setLocalDescription();
+            if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
+                return;
+            }
+            const description = pc.localDescription;
+            if (description?.type !== 'offer' || !hasText(description.sdp)) {
+                return;
+            }
+            await this.options.channel.send({
+                event: 'call:offer',
+                payload: { from: this.options.selfId, callId, sdp: description.sdp },
+            });
+        } catch {
+            return;
+        } finally {
+            if (this.pc === pc) {
+                this.makingOffer = false;
+            }
+        }
+    }
+
+    private async processMessage(msg: CallMessage): Promise<void> {
+        const pc = this.pc;
+        if (!pc || this.isTerminal() || !this.isExpectedSender(msg.payload.from)) {
+            return;
+        }
+        if (msg.event !== 'call:offer' && msg.event !== 'call:answer' && msg.event !== 'call:ice') {
+            return;
+        }
+
+        if (this.callId === null) {
+            if (this.options.role !== 'teacher' || this.state.status !== 'ringing' || msg.event !== 'call:offer') {
+                return;
+            }
+            this.callId = msg.payload.callId;
+            this.transition({ status: 'connecting' });
+            if (this.pc !== pc || this.isTerminal()) {
+                return;
+            }
+        } else if (msg.payload.callId !== this.callId) {
+            return;
+        }
+
+        if (msg.event === 'call:ice') {
+            const candidate: RTCIceCandidateInit | null = 'end' in msg.payload ? null : msg.payload.candidate;
+            if (!pc.remoteDescription) {
+                if (!this.ignoreOffer) {
+                    this.pendingCandidates.push(candidate);
+                }
+                return;
+            }
+            await this.applyIceCandidate(pc, candidate);
+            return;
+        }
+
+        await this.handleDescription(pc, this.callId, msg.event === 'call:offer' ? 'offer' : 'answer', msg.payload.sdp);
+    }
+
+    private async handleDescription(
+        pc: PeerConnectionLike,
+        callId: string,
+        type: 'offer' | 'answer',
+        sdp: string,
+    ): Promise<void> {
+        const readyForOffer =
+            !this.makingOffer && (pc.signalingState === 'stable' || this.isSettingRemoteAnswerPending);
+        const offerCollision = type === 'offer' && !readyForOffer;
+        this.ignoreOffer = !this.polite && offerCollision;
+        if (this.ignoreOffer) {
+            return;
+        }
+
+        this.isSettingRemoteAnswerPending = type === 'answer';
+        try {
+            await pc.setRemoteDescription({ type, sdp });
+        } finally {
+            this.isSettingRemoteAnswerPending = false;
+        }
+
+        if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
+            return;
+        }
+
+        const queued = this.pendingCandidates.splice(0);
+        for (const candidate of queued) {
+            if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
+                return;
+            }
+            await this.applyIceCandidate(pc, candidate);
+        }
+
+        if (type === 'offer') {
+            await pc.setLocalDescription();
+            if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
+                return;
+            }
+            const description = pc.localDescription;
+            if (description?.type === 'answer' && hasText(description.sdp)) {
+                await this.options.channel.send({
+                    event: 'call:answer',
+                    payload: { from: this.options.selfId, callId, sdp: description.sdp },
+                });
+            }
+        }
+    }
+
+    private async applyIceCandidate(pc: PeerConnectionLike, candidate: RTCIceCandidateInit | null): Promise<void> {
+        try {
+            await pc.addIceCandidate(candidate);
+        } catch (error) {
+            if (!this.ignoreOffer) {
+                throw error;
+            }
+        }
     }
 
     private async begin(externalSignal?: AbortSignal): Promise<void> {
@@ -128,9 +337,18 @@ export class CallPeerEngine {
             return;
         }
 
+        this.pc = null;
+        this.audioTransceiver = null;
+        this.videoTransceiver = null;
         this.remoteStream = null;
         this.relay = false;
         this.iceTtlSeconds = null;
+        this.callId = null;
+        this.makingOffer = false;
+        this.ignoreOffer = false;
+        this.isSettingRemoteAnswerPending = false;
+        this.pendingCandidates = [];
+        this.signalQueue = Promise.resolve();
         this.transition({ status: 'starting' });
         if (externalSignal?.aborted) {
             return;
@@ -171,7 +389,9 @@ export class CallPeerEngine {
 
         const createPeerConnection = this.options.createPeerConnection ?? defaultCreatePeerConnection;
         const pc = createPeerConnection({ iceServers: ice.iceServers });
+        this.callId = this.options.role === 'student' ? crypto.randomUUID() : null;
         this.pc = pc;
+        this.attachPeerConnection(pc);
         this.audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
         this.videoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
         this.iceTtlSeconds = ice.ttlSeconds;
