@@ -13,7 +13,8 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 
 import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/features/auth/session';
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
-import { LessonCallButton, LessonCallNotice } from '@/features/call/LessonCallButton';
+import { CallStartedNotice } from '@/features/call/CallStartedNotice';
+import { LessonCallButton } from '@/features/call/LessonCallButton';
 import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
 import { ShareExportMenu } from '@/features/export/ShareExportMenu';
 import { makeCloudClassifyFn } from '@/features/import/analyzeApi';
@@ -73,7 +74,7 @@ import { getLocalDoc, localDocId, putLocalDoc } from '@/lib/localDocs';
 import { recentPageKey } from '@/features/viewer/pdf/recentPage';
 import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
-import { linkViewerCount, presenceLabel } from '@/lib/presenceName';
+import { chosenPresenceName, linkViewerCount, presenceLabel } from '@/lib/presenceName';
 import { useDelayedFlag } from '@/lib/useDelayedFlag';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { isTransportFailure, useOnline } from '@/lib/useOnline';
@@ -1023,8 +1024,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, [connection, advertisedPageId]);
 
     const teacher = peers.find((peer) => peer.userId !== userId && peer.userId === state?.doc.owner_id);
-    const callUserId = confirmed && state.role && isRegisteredSession(session) ? session.user.id : null;
-    const teacherName = teacher ? presenceLabel(teacher, presenceMembers) : null;
+    const teacherName =
+        teacher && teacher.name !== 'Collaborator' && (!presenceMembers || presenceMembers.has(teacher.userId))
+            ? chosenPresenceName(teacher.name)
+            : null;
     const livePageId = confirmed && state.role && state.role !== 'owner' ? teacher?.lessonPageId : undefined;
     const dismissed = dismissedLivePage?.docId === docId && dismissedLivePage.pageId === livePageId;
     useEffect(() => {
@@ -1103,7 +1106,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
 
     const lessonCall = useLessonCallEntry({
         scoreId: docId,
-        userId: callUserId,
+        userId: confirmed && state.role ? (userId ?? null) : null,
+        registered: isRegisteredSession(session),
         owner: teachesCopies,
         studentId: copyStudent?.studentUserId ?? null,
     });
@@ -1369,7 +1373,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         visible on phones even while the score pane is hidden. */}
                     <ViewerNoticeRegion onInsetChange={setNoticeInset}>
                         <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
-                        <LessonCallNotice entry={lessonCall} teacherName={teacherName} />
+                        <CallStartedNotice entry={lessonCall} teacherName={teacherName} />
                         {accessNotice ? (
                             <ViewerNotice>
                                 <p className="min-w-0 flex-1">{accessNotice}</p>
