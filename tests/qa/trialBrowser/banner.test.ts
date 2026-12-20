@@ -11,7 +11,6 @@ const GIFT_ENDING = 'qa-gift-ending@cleffy.test';
 type ReminderRegionChange = {
     label: string;
     charge: string;
-    /** Agreed terms served in place of the seeded monthly USD row's. */
     served?: EntitlementQuote;
     browse: { country: string; code: string; interval: 'Monthly' | 'Annual'; price: string; symbol: string };
 };

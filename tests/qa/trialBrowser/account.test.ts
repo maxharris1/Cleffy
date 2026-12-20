@@ -57,9 +57,7 @@ type StoredTerms = { amount_minor: number; currency: string; renewal_interval: s
 type RegionChange = {
     label: string;
     trial: ActiveTrial;
-    /** The seeded subscription row's terms, read back before the case relies on them. */
     stored?: StoredTerms;
-    /** Agreed terms served in place of the seeded row's, for a currency the seed does not hold. */
     served?: EntitlementQuote;
     browse: { country: string; code: string; interval: 'Monthly' | 'Annual'; price: string; symbol: string };
 };
