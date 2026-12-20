@@ -177,6 +177,8 @@ export const setStandTarget = (el: HTMLElement | null): void => {
     standTarget = el;
 };
 
+export const useStandSurface = () => useViewerStore((s) => (s.standMode ? standTarget : null));
+
 /** Enter stand mode. Call from the click (or key) handler, so full screen is allowed. */
 export const enterStandMode = (): void => {
     if (!standTarget || useViewerStore.getState().standMode) {
