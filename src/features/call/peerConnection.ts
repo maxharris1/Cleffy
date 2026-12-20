@@ -91,6 +91,7 @@ type WireIceCandidate = {
 type WireIcePayload = { end: true } | { candidate: WireIceCandidate };
 
 type DescriptionMessage = Extract<CallMessage, { event: 'call:offer' | 'call:answer' }>;
+type DescriptionEvent = DescriptionMessage['event'];
 
 const DESCRIPTION_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000] as const;
 
@@ -225,12 +226,12 @@ export class CallPeerEngine {
             }
             const description = pc.localDescription;
             if (description?.type !== 'offer' || !hasText(description.sdp)) {
+                if (!pc.remoteDescription) {
+                    this.failConnection(pc);
+                }
                 return;
             }
-            await this.sendDescription(pc, callId, {
-                event: 'call:offer',
-                payload: { from: this.options.selfId, callId, sdp: description.sdp },
-            });
+            await this.sendDescription(pc, callId, 'call:offer');
         } catch {
             if (!pc.remoteDescription) {
                 this.failConnection(pc);
@@ -330,10 +331,7 @@ export class CallPeerEngine {
             }
             const description = pc.localDescription;
             if (description?.type === 'answer' && hasText(description.sdp)) {
-                await this.sendDescription(pc, callId, {
-                    event: 'call:answer',
-                    payload: { from: this.options.selfId, callId, sdp: description.sdp },
-                });
+                await this.sendDescription(pc, callId, 'call:answer');
             }
         }
     }
@@ -346,15 +344,51 @@ export class CallPeerEngine {
         }
     }
 
-    private isDescriptionPending(pc: PeerConnectionLike, callId: string, message: DescriptionMessage): boolean {
+    private buildPendingDescriptionMessage(
+        pc: PeerConnectionLike,
+        callId: string,
+        event: DescriptionEvent,
+    ): DescriptionMessage | null {
         if (this.pc !== pc || this.callId !== callId || this.isTerminal()) {
-            return false;
+            return null;
         }
-        const expectedType = message.event === 'call:offer' ? 'offer' : 'answer';
-        if (message.event === 'call:offer' && pc.signalingState !== 'have-local-offer') {
-            return false;
+        const expectedType = event === 'call:offer' ? 'offer' : 'answer';
+        const expectedSignalingState = event === 'call:offer' ? 'have-local-offer' : 'stable';
+        if (pc.signalingState !== expectedSignalingState) {
+            return null;
         }
-        return pc.localDescription?.type === expectedType && pc.localDescription.sdp === message.payload.sdp;
+        const description = pc.localDescription;
+        if (description?.type !== expectedType || !hasText(description.sdp)) {
+            return null;
+        }
+        return {
+            event,
+            payload: { from: this.options.selfId, callId, sdp: description.sdp },
+        };
+    }
+
+    private resolvePendingDescription(
+        pc: PeerConnectionLike,
+        callId: string,
+        event: DescriptionEvent,
+        token: number,
+    ): DescriptionMessage | null {
+        if (token !== this.sendRetryToken) {
+            return null;
+        }
+        const message = this.buildPendingDescriptionMessage(pc, callId, event);
+        if (!message) {
+            if (
+                this.callId === callId &&
+                event === 'call:offer' &&
+                !pc.remoteDescription &&
+                !this.isSettingRemoteAnswerPending
+            ) {
+                this.failConnection(pc);
+            }
+            return null;
+        }
+        return message;
     }
 
     private async trySend(message: CallMessage): Promise<boolean> {
@@ -365,22 +399,26 @@ export class CallPeerEngine {
         }
     }
 
-    private async sendDescription(pc: PeerConnectionLike, callId: string, message: DescriptionMessage): Promise<void> {
+    private async sendDescription(pc: PeerConnectionLike, callId: string, event: DescriptionEvent): Promise<void> {
         this.clearSendRetry();
         const token = this.sendRetryToken;
+        const message = this.resolvePendingDescription(pc, callId, event, token);
+        if (!message) {
+            return;
+        }
         if (await this.trySend(message)) {
             return;
         }
-        if (token !== this.sendRetryToken || !this.isDescriptionPending(pc, callId, message)) {
+        if (!this.resolvePendingDescription(pc, callId, event, token)) {
             return;
         }
-        this.scheduleDescriptionRetry(pc, callId, message, token, 0);
+        this.scheduleDescriptionRetry(pc, callId, event, token, 0);
     }
 
     private scheduleDescriptionRetry(
         pc: PeerConnectionLike,
         callId: string,
-        message: DescriptionMessage,
+        event: DescriptionEvent,
         token: number,
         attempt: number,
     ): void {
@@ -391,27 +429,28 @@ export class CallPeerEngine {
         }
         this.sendRetryTimer = setTimeout(() => {
             this.sendRetryTimer = null;
-            void this.retryDescriptionSend(pc, callId, message, token, attempt);
+            void this.retryDescriptionSend(pc, callId, event, token, attempt);
         }, delay);
     }
 
     private async retryDescriptionSend(
         pc: PeerConnectionLike,
         callId: string,
-        message: DescriptionMessage,
+        event: DescriptionEvent,
         token: number,
         attempt: number,
     ): Promise<void> {
-        if (token !== this.sendRetryToken || !this.isDescriptionPending(pc, callId, message)) {
+        const message = this.resolvePendingDescription(pc, callId, event, token);
+        if (!message) {
             return;
         }
         if (await this.trySend(message)) {
             return;
         }
-        if (token !== this.sendRetryToken || !this.isDescriptionPending(pc, callId, message)) {
+        if (!this.resolvePendingDescription(pc, callId, event, token)) {
             return;
         }
-        this.scheduleDescriptionRetry(pc, callId, message, token, attempt + 1);
+        this.scheduleDescriptionRetry(pc, callId, event, token, attempt + 1);
     }
 
     private resetPeerState(): void {
