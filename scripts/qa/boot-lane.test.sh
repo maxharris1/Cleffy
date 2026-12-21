@@ -729,7 +729,7 @@ EOF
     echo "OK lane-tools matrix"
 
     make_toolbin stripe
-    ln -s "$(type -P npm)" "$toolbin/npm"
+    for tool in npm sh; do ln -s "$(type -P "$tool")" "$toolbin/$tool"; done
     rm -rf "$lane" "$FIXTURE_CALLS" "$FAKE_NPX_CALLS"
     status=0
     out="$(NPM_PATH="$toolbin" npm_lane "$tree2" qa:boot)" || status=$?
