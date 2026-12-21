@@ -610,11 +610,22 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
         ['escaped', 'forced'],
     ];
 
+    const writableNpmCache = () => {
+        const cache = process.env.npm_config_cache;
+        if (!cache) return;
+        try {
+            accessSync(cache, constants.W_OK);
+            return cache;
+        } catch {
+            return undefined;
+        }
+    };
+
     const fixtureEnv = (...dirs: (string | undefined)[]): NodeJS.ProcessEnv => ({
         PATH: [...dirs, process.env.PATH ?? '/usr/bin:/bin'].filter(Boolean).join(delimiter),
         HOME: fixture.homeDir,
         CLEFFY_QA_LANE_DIR: fixture.laneDir,
-        npm_config_cache: process.env.npm_config_cache,
+        npm_config_cache: writableNpmCache(),
         TMPDIR: process.env.TMPDIR,
         npm_config_offline: 'true',
     });
@@ -681,7 +692,7 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
         `;
         const child = spawn(process.execPath, ['-e', script, ready, signalMarker], {
             cwd: tree1,
-            env: fixtureEnv(),
+            env: { ...fixtureEnv(), CLEFFY_QA_LANE_DIR: lane },
             detached: true,
             stdio: 'ignore',
         });
@@ -814,6 +825,10 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
             cleanupTargets.push({ pid: installer.pid, starttime: installer.starttime, group: true });
             cleanupTargets.push({ pid: descendant.pid, starttime: descendant.starttime, group: true });
 
+            if (variant === 'partial-vite') {
+                accessSync(join(fixture.tree2, 'node_modules/.bin/vite'), constants.X_OK);
+                expect(existsSync(join(fixture.tree2, 'node_modules/vite/dist/node/index.js'))).toBe(false);
+            }
             expect(installer.pgid).not.toBe(outerPid);
             if (variant === 'escaped') {
                 expect(descendant.pgid).toBe(descendant.pid);
