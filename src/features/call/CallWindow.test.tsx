@@ -533,7 +533,7 @@ describe('CallWindow', () => {
         expect(swapped?.getVideoTracks()).toEqual([camera]);
         expect(oldMic.stop).toHaveBeenCalledTimes(1);
         expect(camera.stop).not.toHaveBeenCalled();
-        expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Mute' })).toBeInTheDocument();
         expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false });
     });
 
