@@ -164,6 +164,8 @@ Without the build flag no account sees **Lesson call**, so a missing button on s
 - **Leave**, then **End call for both**, closing the teacher's window. The student's `Lesson call` window then reads `<Name> ended the call.` with **Close** as its only button.
 - A second, non-invited student seeing no **Join call** during the call.
 
+**Blocked camera.** This also needs a student's copy, so without a linked student it needs a human check, but it needs no running call. Use a full Chromium build (`channel: 'chromium'`) with `--use-fake-device-for-media-stream` and without `--use-fake-ui-for-media-stream`. The headless shell has no permission prompt and reports a different error, and with no camera at all the sheet reads **No camera or microphone found.** Set `camera` and `microphone` to `denied` with CDP `Browser.setPermission`, open the student's copy as `qa-gift` and press **Lesson call**. The **Call <student>** sheet opens reading **Your browser is blocking the camera. Allow it in the site settings, then try again.** with **Try again**. Its **Call <student>** button stays disabled.
+
 When done, passed or not, restore `.env.development.local` from the same repo root. Do it before you delete the lane folder:
 
 ```bash

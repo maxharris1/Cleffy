@@ -298,10 +298,6 @@ const OpenCallWindow = ({
     if (status === 'connected' && connectedAt === null) {
         setConnectedAt(Date.now);
     }
-    const { phone, surface, standSurface, docked, handleProps, resizeProps, frame } = useWindowFrame({
-        hidden: collapsed,
-        phoneWidth: 'w-40',
-    });
     const {
         stream: localStream,
         muted,
@@ -317,6 +313,16 @@ const OpenCallWindow = ({
         busy,
         issue,
     } = useCallMedia(call.setLocalStream, initialStream);
+    const [seenIssue, setSeenIssue] = useState(issue);
+    if (issue !== seenIssue) {
+        setSeenIssue(issue);
+        if (issue) setCollapsed(false);
+    }
+    const { phone, surface, standSurface, docked, handleProps, resizeProps, frame } = useWindowFrame({
+        hidden: collapsed,
+        fitContent: !!issue,
+        phoneWidth: 'w-40',
+    });
     const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
     const localAudioPaused = useTrackSnapshot(localStream, 'audio', isTrackPaused);
     const localVideoPaused = useTrackSnapshot(localStream, 'video', isTrackPaused);
@@ -375,7 +381,11 @@ const OpenCallWindow = ({
     );
 
     const callWindow = (
-        <section {...frame} hidden={collapsed || !!standSurface}>
+        <section
+            {...frame}
+            style={{ ...frame.style, ...(issue && SCROLL_TO_FIT) }}
+            hidden={collapsed || !!standSurface}
+        >
             <div className="flex items-center">
                 <div
                     {...(surface && {
@@ -406,7 +416,7 @@ const OpenCallWindow = ({
                 </div>
                 <CollapseButton onClick={() => setCollapsed(true)} />
             </div>
-            {!settingsOpen && error}
+            {!settingsOpen && !standSurface && error}
             <div className="relative">
                 <div className={phone ? 'relative aspect-[4/3]' : 'relative aspect-video'}>
                     {waiting ? (
@@ -545,7 +555,19 @@ const OpenCallWindow = ({
                     {error}
                 </CallSettingsSheet>
             )}
-            {standSurface ? createPortal(<StandCall {...pillProps} />, standSurface) : null}
+            {standSurface
+                ? createPortal(
+                      <>
+                          <StandCall {...pillProps} />
+                          {!settingsOpen && error && (
+                              <div className="absolute inset-x-4 bottom-[calc(5rem+var(--safe-bottom))] z-30">
+                                  {error}
+                              </div>
+                          )}
+                      </>,
+                      standSurface,
+                  )
+                : null}
         </>
     );
 };
