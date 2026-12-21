@@ -518,6 +518,26 @@ EOF
     kill -0 "$hang_pid" 2>/dev/null && fail "prepare-worktree.sh left the hung install's grandchild running"
     [ ! -e "$tree2/node_modules" ] || fail "prepare-worktree.sh left node_modules after a timeout"
 
+    for target in group script; do
+        rm -f "$fix/hang-pid"
+        setsid env -i PATH="$fix/npm-hang:$PATH" HOME="$fix" CLEFFY_QA_LANE_DIR="$lane" "${lane_settings[@]}" \
+            "$BASH" "$tree2/scripts/qa/prepare-worktree.sh" >"$fix/signal-out" 2>&1 &
+        prepare_pid=$!
+        await_lines "$fix/hang-pid" 1 || fail "hung install never started before SIGTERM to the $target"
+        hang_pid="$(cat "$fix/hang-pid")"
+        echo "$hang_pid" >>"$tmp/children"
+        [ -d "$tree2/node_modules/partial" ] || fail "hung install did not create a partial node_modules"
+        if [ "$target" = group ]; then kill -TERM -- "-$prepare_pid"; else kill -TERM "$prepare_pid"; fi
+        status=0
+        wait "$prepare_pid" || status=$?
+        [ "$status" -eq 143 ] || fail "prepare-worktree.sh exited $status after SIGTERM to the $target: $(cat "$fix/signal-out")"
+        [ "$(head -n 1 "$fix/signal-out")" = "FAILED worktree-prepare: npm ci was interrupted" ] ||
+            fail "prepare-worktree.sh after SIGTERM to the $target printed: $(cat "$fix/signal-out")"
+        for _ in $(seq 1 20); do kill -0 "$hang_pid" 2>/dev/null || break; sleep 0.1; done
+        kill -0 "$hang_pid" 2>/dev/null && fail "prepare-worktree.sh left the install running after SIGTERM to the $target"
+        [ ! -e "$tree2/node_modules" ] || fail "prepare-worktree.sh left a partial node_modules after SIGTERM to the $target"
+    done
+
     rm -f "$npm_calls"
     status=0
     out="$(prepare npm_config_script_shell=/bin/false npm_config_ignore_scripts=false)" || status=$?
@@ -566,13 +586,24 @@ EOF
     owner_stat() { stat -c '%u %g %a' "$1" "$1/.git"; }
     tree3="$fix/tree3" tree4="$fix/tree4"
     stat_before="$(owner_stat "$tree3")"
+    mkdir -p "$fix/owner-cache" "$fix/owner-tmp" "$fix/root-cache" "$fix/root-tmp"
+    chmod 555 "$fix/root-cache" "$fix/root-tmp"
+    owner_install() { grep -E "^-u fixture-owner -- env -i " "$fix/runuser-calls"; }
     status=0
-    out="$(as_root "$tree3" "")" || status=$?
+    out="$(as_root "$tree3" "umask 077; export npm_config_cache=$fix/owner-cache TMPDIR=$fix/owner-tmp")" || status=$?
     [ "$status" -eq 0 ] || fail "prepare-worktree.sh as root failed for a non-root owner: $out"
-    grep -Eq "^-u fixture-owner -- env -i .*HOME=$fix/owner-home USER=fixture-owner .*npm_config_ignore_scripts=true npm ci --no-audit --no-fund --ignore-scripts$" "$fix/runuser-calls" ||
+    grep -Eq "^-u fixture-owner -- env -i .*HOME=$fix/owner-home USER=fixture-owner TMPDIR=$fix/owner-tmp .*npm_config_cache=$fix/owner-cache .*npm_config_ignore_scripts=true npm ci --no-audit --no-fund --ignore-scripts$" "$fix/runuser-calls" ||
         fail "prepare-worktree.sh as root did not drop to the worktree owner: $(cat "$fix/runuser-calls" 2>/dev/null)"
     [ "$(node -p 'require(process.argv[1]).version' "$tree3/node_modules/vite/package.json")" = 0.0.2-fixture ] || fail "owner-drop install has the wrong vite"
     [ "$(owner_stat "$tree3")" = "$stat_before" ] || fail "prepare-worktree.sh as root changed tree3 ownership or mode"
+    unreadable="$(find "$tree3/node_modules" ! -perm -o+r -printf '%P %m\n')"
+    [ -z "$unreadable" ] || fail "owner-drop install under umask 077 is not world-readable: $unreadable"
+    rm -rf "$tree3/node_modules" "$fix/runuser-calls"
+    status=0
+    out="$(as_root "$tree3" "export npm_config_cache=$fix/root-cache TMPDIR=$fix/root-tmp; mktemp() { command mktemp $fix/prepare-log.XXXXXX; }")" || status=$?
+    [ "$status" -eq 0 ] || fail "prepare-worktree.sh as root failed with a cache and TMPDIR the owner cannot write: $out"
+    owner_install | grep -Eq "npm_config_cache=|TMPDIR=" &&
+        fail "prepare-worktree.sh forwarded a cache or TMPDIR the owner cannot write: $(owner_install)"
     rm -f "$fix/runuser-calls"
     status=0
     out="$(as_root "$tree4" 'worktree_owner_uid() { echo 0; }; umask 077')" || status=$?
