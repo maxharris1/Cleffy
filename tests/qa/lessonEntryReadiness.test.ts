@@ -531,7 +531,6 @@ export const { score, userId, plan, leak } = await (await fetch('/api' + locatio
 export const useEntitlements = id => ({
     entitlements: id && plan ? { user_id: userId, tier: plan.toLowerCase() } : null,
 });
-export const useLessonCall = () => ({ state: { status: 'idle' }, teacherInCall: false });
 `;
 
 const startVite = async (dir: string) => {
@@ -573,7 +572,6 @@ const startLane = (flag: '0' | '1') => {
         resolve: {
             alias: {
                 '@/features/billing/useEntitlements': join(dir, 'backend.js'),
-                '@/features/call/useLessonCall': join(dir, 'backend.js'),
                 '@': join(root, 'src'),
             },
         },

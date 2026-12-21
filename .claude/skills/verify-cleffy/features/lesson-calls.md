@@ -4,8 +4,8 @@ Check **Lesson call** on a Teacher-plan owner’s score and its absence for Free
 
 ## Sub-features
 
-- `src/features/call` holds the header entry point (`LessonCallButton.tsx`): **Lesson call** for a score's owner on the Teacher or Academy plan, **Join call** and its notice for the picked student while the teacher's call to them runs. It also holds the call presence and call hooks behind it.
-- `src/features/viewer` renders the button in the score header and the student's notice over the score.
+- `LessonCallProvider` in `src/app/App.tsx` owns one call engine and one `CallWindow` across routes. The window docks in the score’s right margin and floats 24 px from the bottom and right edges on other pages.
+- `src/features/viewer` registers the score pane with `callSurface`. Its header button and student notice use `useLessonCallEntry` to read the provider. Teacher and Academy owners can call the student whose copy is open. That student sees **Join call** while the teacher is calling.
 - Everything is behind the `lessonCall` build flag (`VITE_FEATURE_LESSON_CALL`). With it off the header has no call button and no call channel opens.
 
 ## How to get to it (user POV)

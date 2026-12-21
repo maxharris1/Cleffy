@@ -4,14 +4,10 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import type * as SessionModule from '@/features/auth/session';
 import type { CallIceResult } from '@/features/call/callIceApi';
+import { registerCallSurface } from '@/features/call/callSurface';
 import type * as PeerConnectionModule from '@/features/call/peerConnection';
-import type {
-    CallPeerEngineOptions,
-    PeerConnectionIceEventLike,
-    PeerConnectionLike,
-    PeerConnectionTrackEventLike,
-    CallPeerEngine as RealCallPeerEngine,
-} from '@/features/call/peerConnection';
+import type { CallPeerEngineOptions, CallPeerEngine as RealCallPeerEngine } from '@/features/call/peerConnection';
+import { stubPeerConnections } from '@/test/stubPeerConnections';
 import type { ManagedStudentRow } from '@/types/database';
 
 import { useLessonCallContext, type LessonCallContextValue } from './lessonCallContext';
@@ -143,30 +139,6 @@ class FakeChannel {
     }
 }
 
-class StubPeerConnection implements PeerConnectionLike {
-    signalingState: RTCSignalingState = 'stable';
-    localDescription: RTCSessionDescriptionInit | null = null;
-    remoteDescription: RTCSessionDescriptionInit | null = null;
-    iceConnectionState: RTCIceConnectionState = 'new';
-    onnegotiationneeded: (() => void) | null = null;
-    onicecandidate: ((event: PeerConnectionIceEventLike) => void) | null = null;
-    oniceconnectionstatechange: (() => void) | null = null;
-    ontrack: ((event: PeerConnectionTrackEventLike) => void) | null = null;
-
-    addTransceiver() {
-        return { sender: { replaceTrack: async () => {} } };
-    }
-    async setLocalDescription() {}
-    async setRemoteDescription() {}
-    async addIceCandidate() {}
-    restartIce() {}
-    setConfiguration() {}
-    async getStats() {
-        return new Map<string, unknown>();
-    }
-    close() {}
-}
-
 function setupSupabase(initialSession: ReturnType<typeof teacherSession> | ReturnType<typeof studentSession> | null) {
     let currentSession = initialSession;
     const listeners = new Set<(event: string, session: unknown) => void>();
@@ -215,6 +187,8 @@ beforeAll(async () => {
     await import('@/features/call/CallWindow');
 });
 
+let peers: ReturnType<typeof stubPeerConnections>;
+
 beforeEach(() => {
     flags.lessonCall = true;
     supabaseConfig.configured = true;
@@ -229,7 +203,7 @@ beforeEach(() => {
     } satisfies CallIceResult);
     sessionHook.useSession.mockReset();
     engineSpyState.instances.length = 0;
-    vi.stubGlobal('RTCPeerConnection', StubPeerConnection);
+    peers = stubPeerConnections();
 });
 
 afterEach(() => {
@@ -238,7 +212,13 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-it('keeps the call across routes', async () => {
+it('keeps the call across routes with one connected peer and one engine', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query.includes('min-width'),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+    }));
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 320 }));
     const firstRow = Promise.withResolvers<ManagedStudentRow | null>();
     findRosterStudent.mockImplementation((id: string) =>
         id === 'roster-1' ? firstRow.promise : Promise.resolve(makeRow(id, 'Leo Park')),
@@ -269,7 +249,14 @@ it('keeps the call across routes', async () => {
         <MemoryRouter initialEntries={['/doc/score-1']}>
             <LessonCallProvider>
                 <Routes>
-                    <Route path="/doc/:id" element={<Page label="score" />} />
+                    <Route
+                        path="/doc/:id"
+                        element={
+                            <main ref={registerCallSurface}>
+                                <Page label="score" />
+                            </main>
+                        }
+                    />
                     <Route path="/students/:studentId" element={<Page label="student" />} />
                 </Routes>
             </LessonCallProvider>
@@ -306,8 +293,9 @@ it('keeps the call across routes', async () => {
     expect(latest.rosterId).toBe('roster-1');
     expect(latest.remoteName).toBe('Ana Lopez');
 
-    channels[0]!.status?.('SUBSCRIBED');
-    expect(channels[0]!.track).toHaveBeenCalledWith({
+    const lessonChannel = channels[0]!;
+    lessonChannel.status?.('SUBSCRIBED');
+    expect(lessonChannel.track).toHaveBeenCalledWith({
         userId: 'owner',
         role: 'teacher',
         inCall: true,
@@ -326,19 +314,43 @@ it('keeps the call across routes', async () => {
     expect(engineSpyState.instances).toHaveLength(1);
     expect(latest.rosterId).toBe('roster-1');
 
+    await act(async () => {
+        lessonChannel.broadcast?.({
+            event: 'call:offer',
+            payload: { from: 'student-roster-1', callId: 'lesson-1', sdp: 'v=0\r\n' },
+        });
+    });
+    expect(lessonChannel.send).toHaveBeenCalledWith(expect.objectContaining({ event: 'call:answer' }));
+    act(() => peers[0]!.connect());
+
+    const expectConnected = () => {
+        expect(latest.state.status).toBe('connected');
+        expect(engineSpyState.instances).toHaveLength(1);
+        expect(engineSpyState.instances[0]!.leave).not.toHaveBeenCalled();
+        expect(peers).toHaveLength(1);
+        expect(peers[0]!.close).not.toHaveBeenCalled();
+        expect(lessonChannel.send).toHaveBeenCalledTimes(1);
+        return screen.getByRole('region', { name: 'Lesson call' });
+    };
+    const dockWidth = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
+    const expectDocked = () => {
+        const region = expectConnected();
+        expect(screen.getByRole('main')).toContainElement(region);
+        expect(region).toHaveClass('absolute', 'top-4', 'right-4');
+        expect(dockWidth()).toBe('336px');
+    };
+    expectDocked();
+
     fireEvent.click(screen.getByText('Go to student'));
     expect(screen.getByTestId('route')).toHaveTextContent('student:/students/roster-1');
-    expect(engineSpyState.instances).toHaveLength(1);
-    expect(engineSpyState.instances[0]!.leave).not.toHaveBeenCalled();
-    expect(channels[0]!.send).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'call:hangup' }));
-    expect(screen.getByLabelText('Lesson call')).toBeInTheDocument();
+    const floating = expectConnected();
+    expect(floating.parentElement).toBe(document.body);
+    expect(floating).toHaveClass('fixed', 'right-6', 'bottom-6');
+    expect(dockWidth()).toBe('');
 
     fireEvent.click(screen.getByText('Go to score'));
     expect(screen.getByTestId('route')).toHaveTextContent('score:/doc/score-1');
-    expect(engineSpyState.instances).toHaveLength(1);
-    expect(engineSpyState.instances[0]!.leave).not.toHaveBeenCalled();
-    expect(channels[0]!.send).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'call:hangup' }));
-    expect(screen.getByLabelText('Lesson call')).toBeInTheDocument();
+    expectDocked();
 
     act(() => latest.end());
     expect(latest.state).toEqual({ status: 'ended' });

@@ -2,6 +2,20 @@ import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '@/app/App';
+import * as session from '@/features/auth/session';
+import { IDLE_LESSON_CALL_CONTEXT, useLessonCallContext } from '@/features/call/lessonCallContext';
+import type * as Features from '@/lib/features';
+import * as supabase from '@/lib/supabase';
+
+vi.mock('@/lib/features', async (importOriginal) => {
+    const { features } = await importOriginal<typeof Features>();
+    return { features: { ...features, lessonCall: true } };
+});
+vi.mock('@/features/student/AssignmentsPage', () => ({
+    AssignmentsPage: () => (
+        <p>{useLessonCallContext() === IDLE_LESSON_CALL_CONTEXT ? 'No provider' : 'Calls enabled'}</p>
+    ),
+}));
 
 describe('App', () => {
     beforeEach(() => {
@@ -12,6 +26,8 @@ describe('App', () => {
     });
 
     afterEach(() => {
+        vi.restoreAllMocks();
+        window.history.replaceState(null, '', '/');
         vi.unstubAllEnvs();
     });
 
@@ -21,6 +37,14 @@ describe('App', () => {
         expect(await screen.findByText('Annotate scores on this device')).toBeInTheDocument();
         expect(screen.getAllByText('Cleffy').length).toBeGreaterThan(0);
         expect(screen.getByText('Open a score')).toBeInTheDocument();
+    });
+
+    it('provides lesson calls to the assignments route when enabled', async () => {
+        vi.spyOn(supabase, 'isSupabaseConfigured').mockReturnValue(true);
+        vi.spyOn(session, 'useSession').mockReturnValue({ session: null, loading: false, lastEvent: null });
+        window.history.replaceState(null, '', '/assignments');
+        render(<App />);
+        expect(await screen.findByText('Calls enabled')).toBeInTheDocument();
     });
 
     it('mounts Vercel Web Analytics', () => {

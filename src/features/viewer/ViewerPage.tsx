@@ -14,7 +14,6 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/features/auth/session';
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
 import { CallStartedNotice } from '@/features/call/CallStartedNotice';
-import { CallWindow } from '@/features/call/CallWindow';
 import { registerCallSurface } from '@/features/call/callSurface';
 import { LessonCallButton } from '@/features/call/LessonCallButton';
 import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
@@ -1375,19 +1374,15 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             : `relative flex min-h-0 flex-1 ${notesDocked ? 'flex-row' : 'flex-col'}`
                     }
                 >
-                    {features.lessonCall && lessonCall.running ? (
-                        <CallWindow
-                            call={lessonCall.call}
-                            role={teachesCopies ? 'teacher' : 'student'}
-                            remoteName={teachesCopies ? callStudentName : teacherName}
-                        />
-                    ) : null}
                     {/* Every notice floats over the active pane in one region, so one
                         coming or going never moves the music (ViewerNotice), and stays
                         visible on phones even while the score pane is hidden. */}
                     <ViewerNoticeRegion onInsetChange={setNoticeInset}>
                         <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
-                        <CallStartedNotice entry={lessonCall} teacherName={teacherName} />
+                        <CallStartedNotice
+                            entry={lessonCall}
+                            teacherName={teacherName ?? lessonCall.remoteName ?? null}
+                        />
                         {accessNotice ? (
                             <ViewerNotice>
                                 <p className="min-w-0 flex-1">{accessNotice}</p>
