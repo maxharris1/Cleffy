@@ -118,6 +118,7 @@ export const CallSettingsSheet = ({
                         label="Speakers"
                         devices={devices.speakers}
                         value={preferences.speakerId}
+                        defaultLabel="System default"
                         disabled={busy}
                         onChange={(speakerId) => onChange({ speakerId })}
                     />

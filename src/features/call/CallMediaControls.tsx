@@ -6,10 +6,18 @@ interface DevicePickerProps {
     devices: CallDevice[];
     value: string | null;
     disabled: boolean;
+    defaultLabel?: string;
     onChange: (deviceId: string | null) => void;
 }
 
-export const DevicePicker = ({ label, devices, value, disabled, onChange }: DevicePickerProps) => (
+export const DevicePicker = ({
+    label,
+    devices,
+    value,
+    disabled,
+    defaultLabel = 'Default',
+    onChange,
+}: DevicePickerProps) => (
     <label className="flex min-w-0 flex-col gap-1.5 text-[13px] font-semibold text-ink">
         {label}
         <select
@@ -18,7 +26,7 @@ export const DevicePicker = ({ label, devices, value, disabled, onChange }: Devi
             disabled={disabled || !devices.length}
             onChange={(event) => onChange(event.target.value || null)}
         >
-            <option value="">Default</option>
+            <option value="">{defaultLabel}</option>
             {devices.map(({ deviceId, label }) => (
                 <option key={deviceId} value={deviceId}>
                     {label}
