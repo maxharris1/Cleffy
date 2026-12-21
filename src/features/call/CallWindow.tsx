@@ -224,7 +224,7 @@ const OpenCallWindow = ({
     role,
     remoteName,
     remoteMuted,
-    remoteCameraOff = false,
+    remoteCameraOff,
     status,
 }: CallWindowProps & { status: OpenStatus }) => {
     const wide = useMediaQuery('(min-width: 1024px)');
@@ -253,6 +253,12 @@ const OpenCallWindow = ({
     );
     const { stream: localStream, muted, cameraOff, toggle } = useLocalMedia(call.setLocalStream);
     const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
+    const remotePresenceMuted = remoteMuted ?? call.remoteMuted;
+    const remoteCameraHidden = remoteCameraOff ?? call.remoteCameraOff ?? false;
+    const { setMediaState } = call;
+    useEffect(() => {
+        setMediaState({ muted: !localStream || muted, cameraOff: !localStream || cameraOff });
+    }, [setMediaState, localStream, muted, cameraOff]);
     const waiting = role === 'teacher' && (status === 'starting' || status === 'ringing');
     const connection = CONNECTION[status];
     const overlay = waiting
@@ -266,7 +272,7 @@ const OpenCallWindow = ({
     const pillProps = {
         stream: call.remoteStream,
         remoteName,
-        cameraOff: remoteCameraOff,
+        cameraOff: remoteCameraHidden,
         connection,
         connectedAt,
         muted,
@@ -325,8 +331,9 @@ const OpenCallWindow = ({
                             stream={call.remoteStream}
                             name={remoteName}
                             label={remoteName}
-                            muted={remoteMuted ?? remoteMicMuted}
-                            cameraOff={remoteCameraOff}
+                            muted={remotePresenceMuted ?? remoteMicMuted}
+                            micUnavailable={remotePresenceMuted === false && status === 'connected' && remoteMicMuted}
+                            cameraOff={remoteCameraHidden}
                             className="h-full w-full"
                         />
                         <div
