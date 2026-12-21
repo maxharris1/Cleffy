@@ -133,6 +133,12 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
         }
     }, [call, hasPendingStart, releaseUnusedHandoff]);
 
+    const [noticeDismissed, setNoticeDismissed] = useState(false);
+    if (noticeDismissed && !call.teacherInCall) {
+        setNoticeDismissed(false);
+    }
+    const dismissNotice = useCallback(() => setNoticeDismissed(true), []);
+
     const value = useMemo<LessonCallContextValue>(
         () => ({
             state: call.state,
@@ -143,8 +149,10 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             join,
             leave,
             end,
+            noticeDismissed,
+            dismissNotice,
         }),
-        [call, rosterId, remoteName, start, join, leave, end],
+        [call, rosterId, remoteName, start, join, leave, end, noticeDismissed, dismissNotice],
     );
 
     const role = seat?.role ?? null;

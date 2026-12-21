@@ -12,6 +12,8 @@ export interface LessonCallContextValue {
     join(stream?: MediaStream | null): Promise<void>;
     leave(): void;
     end(): void;
+    noticeDismissed: boolean;
+    dismissNotice(): void;
 }
 
 const noop = () => {};
@@ -41,6 +43,8 @@ export const IDLE_LESSON_CALL_CONTEXT: LessonCallContextValue = {
     join: noopAsync,
     leave: noop,
     end: noop,
+    noticeDismissed: false,
+    dismissNotice: noop,
 };
 
 export const LessonCallContext = createContext<LessonCallContextValue>(IDLE_LESSON_CALL_CONTEXT);

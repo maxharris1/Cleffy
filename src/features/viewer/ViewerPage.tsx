@@ -1380,10 +1380,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         visible on phones even while the score pane is hidden. */}
                     <ViewerNoticeRegion onInsetChange={setNoticeInset}>
                         <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
-                        <CallStartedNotice
-                            entry={lessonCall}
-                            teacherName={teacherName ?? lessonCall.remoteName ?? null}
-                        />
+                        <CallStartedNotice />
                         {accessNotice ? (
                             <ViewerNotice>
                                 <p className="min-w-0 flex-1">{accessNotice}</p>
