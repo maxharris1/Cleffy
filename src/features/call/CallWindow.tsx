@@ -12,6 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { CallPill } from '@/features/call/CallPill';
+import { useCallSurface } from '@/features/call/callSurface';
 import type { CallRole, CallState } from '@/features/call/peerConnection';
 import { loadMediaPreferences } from '@/features/call/localMedia';
 import { useRightDock } from '@/features/call/rightDock';
@@ -349,6 +350,7 @@ const OpenCallWindow = ({
     const wide = useMediaQuery('(min-width: 1024px)');
     const phone = !useMediaQuery('(min-width: 640px)');
     const tile = usePhoneTile();
+    const surface = useCallSurface();
     const standSurface = useStandSurface();
     const [collapsed, setCollapsed] = useState(false);
     const [connectedAt, setConnectedAt] = useState<number | null>(null);
@@ -358,7 +360,7 @@ const OpenCallWindow = ({
     const dockRef = useRightDock();
     const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement();
     const docked = !phone && placement.mode === 'docked';
-    const reservesDock = wide && docked && !collapsed && !standSurface;
+    const reservesDock = !!surface && wide && docked && !collapsed && !standSurface;
     const windowRef = useCallback(
         (node: HTMLElement | null) => {
             const unmeasure = measureRef(node);
@@ -422,14 +424,17 @@ const OpenCallWindow = ({
             aria-label="Lesson call"
             style={
                 phone
-                    ? tile.style
-                    : placement.mode === 'floating'
+                    ? surface
+                        ? tile.style
+                        : undefined
+                    : surface && placement.mode === 'floating'
                       ? { width: placement.width, left: placement.x, top: placement.y }
                       : { width: placement.width }
             }
             className={[
-                'absolute z-30 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10',
-                phone ? 'w-40' : docked ? (wide ? 'top-4 right-4' : 'right-4 bottom-4') : '',
+                'z-30 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10',
+                surface ? 'absolute' : 'fixed right-6 bottom-6',
+                phone ? 'w-40' : surface && docked ? (wide ? 'top-4 right-4' : 'right-4 bottom-4') : '',
             ].join(' ')}
         >
             <div className="flex items-center">
@@ -548,12 +553,16 @@ const OpenCallWindow = ({
 
     return (
         <>
-            {callWindow}
-            {standSurface ? (
-                createPortal(<StandCall {...pillProps} />, standSurface)
-            ) : collapsed ? (
-                <CallPill {...pillProps} onExpand={() => setCollapsed(false)} />
-            ) : null}
+            {createPortal(
+                <>
+                    {callWindow}
+                    {collapsed && !standSurface ? (
+                        <CallPill {...pillProps} onExpand={() => setCollapsed(false)} />
+                    ) : null}
+                </>,
+                surface ?? document.body,
+            )}
+            {standSurface ? createPortal(<StandCall {...pillProps} />, standSurface) : null}
         </>
     );
 };

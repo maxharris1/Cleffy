@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderWithoutSurface, screen } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { registerCallSurface } from '@/features/call/callSurface';
 import { CallWindow } from '@/features/call/CallWindow';
 import {
     CallPeerEngine,
@@ -12,6 +14,14 @@ import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { useBottomDock } from '@/features/viewer/bottomDock';
 
 const published = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
+
+const Surface = ({ children }: { children: ReactNode }) => (
+    <div ref={registerCallSurface} className="relative">
+        {children}
+    </div>
+);
+
+const render = (ui: ReactElement) => renderWithoutSurface(ui, { wrapper: Surface });
 
 const makeCall = (state: CallState, remoteStream: MediaStream | null = null): UseLessonCallResult => ({
     state,
@@ -218,6 +228,50 @@ describe('CallWindow', () => {
 
         expect(screen.getByRole('region', { name: 'Lesson call' })).toHaveClass('bottom-4');
         expect(published()).toBe('');
+    });
+
+    it('sits fixed in the bottom-right corner off a score', () => {
+        window.localStorage.setItem(
+            'cleffy:call-window',
+            JSON.stringify({ mode: 'floating', width: 304, x: 100, y: 200 }),
+        );
+        renderWithoutSurface(
+            <CallWindow role="teacher" remoteName="Ana Lopez" call={makeCall({ status: 'connected' })} />,
+        );
+
+        const region = screen.getByRole('region', { name: 'Lesson call' });
+        expect(region.parentElement).toBe(document.body);
+        expect(region).toHaveClass('fixed', 'right-6', 'bottom-6');
+        expect(region).not.toHaveClass('absolute', 'top-4');
+        expect(region.style.left).toBe('');
+        expect(region.style.top).toBe('');
+        expect(published()).toBe('');
+    });
+
+    it('keeps local media when the surface changes', async () => {
+        const tracks = [fakeTrack('audio'), fakeTrack('video')];
+        const getUserMedia = stubGetUserMedia(fakeStream(tracks));
+        const call = makeCall({ status: 'connected' });
+        const Page = ({ onScore }: { onScore: boolean }) => (
+            <>
+                {onScore ? <div ref={registerCallSurface} data-testid="score" /> : null}
+                <CallWindow role="teacher" remoteName="Ana Lopez" call={call} />
+            </>
+        );
+        const { rerender } = renderWithoutSurface(<Page onScore />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalled());
+        expect(screen.getByTestId('score')).toContainElement(screen.getByRole('region', { name: 'Lesson call' }));
+        expect(published()).toBe('336px');
+
+        rerender(<Page onScore={false} />);
+        expect(screen.getByRole('region', { name: 'Lesson call' })).toHaveClass('fixed');
+        expect(published()).toBe('');
+
+        rerender(<Page onScore />);
+        expect(screen.getByTestId('score')).toContainElement(screen.getByRole('region', { name: 'Lesson call' }));
+        expect(published()).toBe('336px');
+        expect(getUserMedia).toHaveBeenCalledTimes(1);
+        tracks.forEach((track) => expect(track.stop).not.toHaveBeenCalled());
     });
 
     it('renders the engine state: ringing, reconnecting, camera-off initials and muted badge', () => {
