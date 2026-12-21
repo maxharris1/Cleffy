@@ -14,7 +14,7 @@ as_lane_user() {
 read_lane_mode || exit 1
 stop_vite
 stop_pidfile "$LANE_DIR/functions.pid"
-stop_pidfile "$LANE_DIR/stripe-listen.pid"
+stop_stripe_listen
 if [ -d "$LANE_DIR/supabase" ]; then
     as_lane_user env SUPABASE_EXPERIMENTAL_STACK=1 supabase stop --workdir "$LANE_DIR" || true
 fi

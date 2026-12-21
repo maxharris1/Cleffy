@@ -18,7 +18,7 @@ LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !fou
 export LANG LC_ALL="$LANG"
 
 read_lane_mode() {
-    LANE_MODE="$(lane_mode)" && return 0
+    [ "${CLEFFY_QA_MODE-unset}" != "" ] && LANE_MODE="$(lane_mode)" && return 0
     echo "FAILED lane-mode: CLEFFY_QA_MODE must be standard or notebook" >&2
     return 1
 }
@@ -156,7 +156,7 @@ drop_lane_unsafe_settings() {
         esac
     done
     if [ "$LANE_MODE" = notebook ]; then
-        for name in $(settings); do unset "$name"; done
+        for name in $(settings) $(SETTINGS_DOC="$REPO_ROOT/scripts/qa/required-settings.txt" settings); do unset "$name"; done
     fi
 }
 
@@ -367,6 +367,10 @@ stop_vite() {
     stop_pidfile "$LANE_DIR/vite.pid" "--config $LANE_DIR/vite.config.mjs"
 }
 
+stop_stripe_listen() {
+    stop_pidfile "$LANE_DIR/stripe-listen.pid" " $LANE_DIR/stripe-listen listen "
+}
+
 start_functions() {
     stop_pidfile "$LANE_DIR/functions.pid"
     rm -f "$LANE_DIR/functions.url"
@@ -395,7 +399,7 @@ start_stripe_listen() {
         return 1
     fi
     mkdir -p "$LANE_DIR/logs"
-    stop_pidfile "$LANE_DIR/stripe-listen.pid"
+    stop_stripe_listen
     forward_url="${functions_url%/}/functions/v1/stripe-webhook"
     : >"$log"
     (
@@ -403,7 +407,7 @@ start_stripe_listen() {
         STRIPE_API_KEY="$STRIPE_SECRET_KEY_TEST" \
         STRIPE_NO_AUTO_UPDATE=1 \
         STRIPE_CLI_TELEMETRY_OPTOUT=1 \
-        detach bash -c 'stripe "$@" 2>&1 | sed -u -E "s/(whsec|sk_test|sk_live|rk_test|rk_live)_[A-Za-z0-9_-]+/\1_[redacted]/g"' _ "${STRIPE_LISTEN_ARGS[@]}" "$forward_url" \
+        detach bash -c 'stripe "$@" 2>&1 | sed -u -E "s/(whsec|sk_test|sk_live|rk_test|rk_live)_[A-Za-z0-9_-]+/\1_[redacted]/g"' "$LANE_DIR/stripe-listen" "${STRIPE_LISTEN_ARGS[@]}" "$forward_url" \
             >"$log" 2>&1 </dev/null &
         echo $! >"$LANE_DIR/stripe-listen.pid"
     )
@@ -419,7 +423,7 @@ start_stripe_listen() {
         fi
         sleep 0.2
     done
-    stop_pidfile "$LANE_DIR/stripe-listen.pid"
+    stop_stripe_listen
     snippet="$(tail -30 "$log" 2>/dev/null || true)"
     if [ "$log" -ef /dev/fd/2 ]; then
         : >"$log"
@@ -502,7 +506,7 @@ main() {
     run_step functions-start start_functions
     run_step functions wait_for "$(cat "$LANE_DIR/functions.url")/functions/v1/imslp-search" OPTIONS
     if [ "$LANE_MODE" = notebook ]; then
-        stop_pidfile "$LANE_DIR/stripe-listen.pid"
+        stop_stripe_listen
         run_step seeded-score env -i PATH="$PATH" CLEFFY_LOCAL_SUPABASE_URL="$(start_json API_URL)" \
             CLEFFY_LOCAL_ANON_KEY="$(start_json ANON_KEY)" node "$REPO_ROOT/scripts/qa/prepare-seeded-score.mjs"
     else

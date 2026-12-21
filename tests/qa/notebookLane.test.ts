@@ -755,6 +755,73 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
             }
         });
 
+        it(
+            'notebook cold start drops required-settings.txt names when CLEFFY_QA_SETTINGS_DOC lists others',
+            { timeout: 120_000 },
+            async () => {
+                const doc = join(dir, 'short-settings.txt');
+                writeFileSync(doc, 'ANTHROPIC_API_KEY\n');
+
+                const boot = await launch('qa:boot', {
+                    CLEFFY_QA_SETTINGS_DOC: doc,
+                    TURNSTILE_SECRET_KEY: 'dummy',
+                    VITE_STRIPE_TEST_PRICE_PERSONAL_MONTHLY: 'dummy',
+                    VITE_TURNSTILE_SITE_KEY: 'dummy',
+                });
+
+                expect(boot.status, boot.output).toBe(0);
+                expect(boot.output.endsWith(readyLine())).toBe(true);
+                for (const dump of [denoEnv, viteEnv]) {
+                    const names = readFileSync(dump, 'utf8').split('\n').filter(Boolean);
+                    expect(names).toContain('PATH');
+                    expect(names.filter((name) => REQUIRED_SETTINGS.includes(name))).toEqual([]);
+                }
+            },
+        );
+
+        it('notebook boot and recovery stop only a stripe listener this lane owns', { timeout: 180_000 }, async () => {
+            const spawnDetached = (args: string[]) => {
+                const child = spawn('bash', args, { detached: true, stdio: 'ignore' });
+                child.unref();
+                return child.pid as number;
+            };
+            mkdirSync(laneDir, { recursive: true });
+            const strangers: number[] = [];
+            try {
+                for (const script of ['qa:boot', 'qa:recover'] as const) {
+                    const stranger = spawnDetached(['-c', 'sleep 60; :']);
+                    strangers.push(stranger);
+                    writeFileSync(join(laneDir, 'stripe-listen.pid'), `${stranger}\n`);
+
+                    const result = await launch(script);
+
+                    expect(result.status, result.output).toBe(0);
+                    expect(result.output.endsWith(readyLine())).toBe(true);
+                    expect(isLive(stranger), `${script} stopped an unowned process`).toBe(true);
+                    expect(existsSync(join(laneDir, 'stripe-listen.pid'))).toBe(false);
+                }
+
+                const owned = spawnDetached([
+                    '-c',
+                    'sleep 60; :',
+                    join(laneDir, 'stripe-listen'),
+                    'listen',
+                    '--all-snapshot',
+                    '--forward-to',
+                    'http://127.0.0.1:9/functions/v1/stripe-webhook',
+                ]);
+                strangers.push(owned);
+                writeFileSync(join(laneDir, 'stripe-listen.pid'), `${owned}\n`);
+
+                const recover = await launch('qa:recover');
+
+                expect(recover.status, recover.output).toBe(0);
+                expect(isLive(owned)).toBe(false);
+            } finally {
+                strangers.forEach(kill);
+            }
+        });
+
         it('notebook recovery returns READY in the same mode', { timeout: 180_000 }, async () => {
             const boot = await launch('qa:boot');
             expect(boot.status, boot.output).toBe(0);
@@ -794,7 +861,7 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
             const callsBefore = readFileSync(calls, 'utf8');
             const record = readFileSync(join(laneDir, 'lane.mode'), 'utf8');
 
-            for (const mode of ['bogus', 'Notebook']) {
+            for (const mode of ['', 'bogus', 'Notebook']) {
                 for (const script of ['qa:boot', 'qa:recover'] as const) {
                     const result = await launch(script, { CLEFFY_QA_MODE: mode });
                     expect(result.status, `${script} ${mode}`).not.toBe(0);
