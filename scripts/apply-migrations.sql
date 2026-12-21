@@ -35541,3 +35541,301 @@ alter table public.subscriptions
     drop constraint if exists subscriptions_terms_all_or_none,
     add constraint subscriptions_terms_all_or_none
         check (num_nonnulls(amount_minor, currency, renewal_interval, tax_inclusive) in (0, 4));
+
+-- ===== supabase/migrations/20270103120000_subscription_write_terms.sql =====
+grant all on table public.subscriptions to service_role;
+
+drop function if exists public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz
+);
+
+create or replace function public.write_subscription_under_lock (
+    p_holder uuid,
+    p_subscription_id text,
+    p_user uuid,
+    p_mode text,
+    p_tier text,
+    p_status text,
+    p_price_id text,
+    p_current_period_end timestamptz,
+    p_cancel_at_period_end boolean,
+    p_last_event_created_at timestamptz,
+    p_collection_method text default null,
+    p_ended_at timestamptz default null,
+    p_amount_minor integer default null,
+    p_currency text default null,
+    p_renewal_interval text default null,
+    p_tax_inclusive boolean default null
+) returns text language plpgsql set search_path = public as $$
+declare
+    v_constraint text;
+begin
+    perform 1
+    from public.subscription_writes
+    where stripe_subscription_id = p_subscription_id and holder = p_holder
+    for update;
+
+    if not found then
+        return 'lost_lock';
+    end if;
+
+    begin
+        insert into public.subscriptions (
+            stripe_subscription_id,
+            user_id,
+            mode,
+            tier,
+            status,
+            price_id,
+            current_period_end,
+            cancel_at_period_end,
+            last_event_created_at,
+            collection_method,
+            ended_at,
+            amount_minor,
+            currency,
+            renewal_interval,
+            tax_inclusive,
+            updated_at
+        ) values (
+            p_subscription_id,
+            p_user,
+            p_mode,
+            p_tier,
+            p_status,
+            p_price_id,
+            p_current_period_end,
+            p_cancel_at_period_end,
+            p_last_event_created_at,
+            p_collection_method,
+            p_ended_at,
+            p_amount_minor,
+            p_currency,
+            p_renewal_interval,
+            p_tax_inclusive,
+            now()
+        )
+        on conflict (stripe_subscription_id) do update
+        set user_id = excluded.user_id,
+            mode = excluded.mode,
+            tier = excluded.tier,
+            status = excluded.status,
+            price_id = excluded.price_id,
+            current_period_end = excluded.current_period_end,
+            cancel_at_period_end = excluded.cancel_at_period_end,
+            last_event_created_at = excluded.last_event_created_at,
+            collection_method = coalesce(excluded.collection_method, subscriptions.collection_method),
+            ended_at = coalesce(excluded.ended_at, subscriptions.ended_at),
+            amount_minor = excluded.amount_minor,
+            currency = excluded.currency,
+            renewal_interval = excluded.renewal_interval,
+            tax_inclusive = excluded.tax_inclusive,
+            updated_at = now();
+    exception
+        when unique_violation then
+            get stacked diagnostics v_constraint = constraint_name;
+            if v_constraint = 'subscriptions_one_entitling_per_user_mode' then
+                return 'duplicate';
+            end if;
+            raise;
+        when foreign_key_violation then
+            return 'missing_user';
+    end;
+
+    return 'written';
+end;
+$$;
+
+revoke all on function public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz,
+    integer, text, text, boolean
+) from public, anon, authenticated;
+
+grant execute on function public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz,
+    integer, text, text, boolean
+) to service_role;
+
+-- ===== supabase/migrations/20270104120000_entitlements_quote.sql =====
+create or replace function public.entitlement_quote (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when p_ent ->> 'source' = 'subscription' then (
+            select case
+                when count(*) = 1
+                 and bool_and(
+                     s.amount_minor is not null
+                     and s.currency is not null
+                     and s.renewal_interval is not null
+                     and s.tax_inclusive is not null
+                 )
+                then (array_agg(jsonb_build_object(
+                    'known', true,
+                    'amount_minor', s.amount_minor,
+                    'currency', s.currency,
+                    'interval', s.renewal_interval,
+                    'tax_inclusive', s.tax_inclusive
+                )))[1]
+                else jsonb_build_object(
+                    'known', false,
+                    'amount_minor', null::integer,
+                    'currency', null::text,
+                    'interval', null::text,
+                    'tax_inclusive', null::boolean
+                )
+            end
+            from public.subscriptions s
+            where s.user_id = (p_ent ->> 'user_id')::uuid
+              and public.subscription_is_live (s)
+              and s.tier = p_ent ->> 'tier'
+              and s.current_period_end is not distinct from (p_ent ->> 'current_period_end')::timestamptz
+        )
+        else jsonb_build_object(
+            'known', false,
+            'amount_minor', null::integer,
+            'currency', null::text,
+            'interval', null::text,
+            'tax_inclusive', null::boolean
+        )
+    end;
+$$;
+
+revoke all on function public.entitlement_quote (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlement_quote (jsonb) to service_role;
+
+create or replace function public.get_entitlements (p_user uuid default null) returns jsonb language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_ent jsonb;
+begin
+    if v_caller is null then
+        if p_user is null then
+            raise exception 'get_entitlements requires p_user when unauthenticated' using errcode = '22023';
+        end if;
+        v_ent := public.entitlements_with_trial (public.resolve_entitlements (p_user));
+        return v_ent || jsonb_build_object('quote', public.entitlement_quote (v_ent));
+    end if;
+
+    if p_user is not null and p_user <> v_caller then
+        raise exception 'cannot read another user''s entitlements' using errcode = '42501';
+    end if;
+    v_ent := public.entitlements_with_trial (public.resolve_entitlements (v_caller));
+    return v_ent || jsonb_build_object('quote', public.entitlement_quote (v_ent));
+end;
+$$;
+
+-- ===== supabase/migrations/20270105120000_entitlement_quote_reasons.sql =====
+create or replace function public.entitlement_quote (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when p_ent ->> 'source' is distinct from 'subscription'
+          or p_ent ->> 'user_id' is null
+            then jsonb_build_object('known', false, 'reason', 'no_subscription')
+        else (
+            select case
+                when count(*) = 0
+                    then jsonb_build_object('known', false, 'reason', 'no_subscription')
+                when count(*) > 1
+                    then jsonb_build_object('known', false, 'reason', 'conflicting')
+                when bool_or(coalesce(s.cancel_at_period_end, false))
+                    then jsonb_build_object('known', false, 'reason', 'not_renewing')
+                when bool_or(s.status not in ('active', 'trialing'))
+                    then jsonb_build_object('known', false, 'reason', 'past_due')
+                when bool_or(
+                    s.amount_minor is null
+                    or s.currency is null
+                    or s.renewal_interval is null
+                    or s.tax_inclusive is null
+                )
+                    then jsonb_build_object('known', false, 'reason', 'missing_terms')
+                else (array_agg(jsonb_build_object(
+                    'known', true,
+                    'amount_minor', s.amount_minor,
+                    'currency', s.currency,
+                    'interval', s.renewal_interval,
+                    'tax_inclusive', s.tax_inclusive
+                )))[1]
+            end
+            from public.subscriptions s
+            where s.user_id = (p_ent ->> 'user_id')::uuid
+              and public.subscription_is_live (s)
+        )
+    end;
+$$;
+
+revoke all on function public.entitlement_quote (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlement_quote (jsonb) to service_role;
+
+-- ===== supabase/migrations/20270106120000_realtime_lesson_topics.sql =====
+create or replace function public.realtime_lesson_topic (topic text) returns uuid language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_parts text[];
+begin
+    v_parts := regexp_match(
+        topic,
+        '^lesson:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    );
+    if v_parts is null then
+        return null;
+    end if;
+    begin
+        return v_parts[1]::uuid;
+    exception when invalid_text_representation then
+        return null;
+    end;
+end;
+$$;
+
+revoke all on function public.realtime_lesson_topic (text) from public;
+revoke all on function public.realtime_lesson_topic (text) from anon;
+revoke all on function public.realtime_lesson_topic (text) from authenticated;
+
+create or replace function public.lesson_topic_allowed (topic text) returns boolean language sql stable security definer
+set search_path = public as $$
+    select coalesce(
+        (
+            select ms.archived_at is null
+                and (
+                    ms.teacher_id = auth.uid ()
+                    or (ms.student_user_id = auth.uid () and not public.student_access_revoked ())
+                )
+            from public.managed_students ms
+            where ms.id = public.realtime_lesson_topic (topic)
+        ),
+        false
+    );
+$$;
+
+revoke all on function public.lesson_topic_allowed (text) from public;
+revoke all on function public.lesson_topic_allowed (text) from anon;
+grant execute on function public.lesson_topic_allowed (text) to authenticated;
+
+drop policy if exists lesson_topic_receive on realtime.messages;
+create policy lesson_topic_receive on realtime.messages for select to authenticated
+using (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'lesson:%'
+    and public.lesson_topic_allowed (realtime.topic ())
+);
+
+drop policy if exists lesson_topic_send on realtime.messages;
+create policy lesson_topic_send on realtime.messages for insert to authenticated
+with check (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'lesson:%'
+    and public.lesson_topic_allowed (realtime.topic ())
+);

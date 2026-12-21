@@ -1,67 +1,65 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import {
-    computeDocumentLayout,
-    NO_OBSCURED,
-    type DocumentLayout,
-    type ObscuredEdges,
-} from '@/features/viewer/geometry';
+import { computeDocumentLayout, pagePointToViewport, type DocumentLayout } from '@/features/viewer/geometry';
 import { CanvasRegistry } from '@/features/viewer/ink/CanvasRegistry';
 import { GestureController } from '@/features/viewer/ink/GestureController';
-import { InkController } from '@/features/viewer/ink/InkController';
+import { InkController, type RemoteCursor, type TextIntent } from '@/features/viewer/ink/InkController';
+import { commitTextIntent } from '@/features/viewer/ink/commitTextIntent';
+import { TextEditorOverlay } from '@/features/viewer/ink/TextEditorOverlay';
 import { paperPdf } from '@/features/viewer/lessonPage/paperPdf';
 import { PageView } from '@/features/viewer/pdf/PageView';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
 import { PdfProvider } from '@/features/viewer/pdf/PdfProvider';
 import { Toolbar } from '@/features/viewer/toolbar/Toolbar';
-import { useViewerBackend, type ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
-import { AnnotationStore } from '@/sync/annotationStore';
+import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
+import { useViewerStore } from '@/state/store';
+import type { AnnotationStore } from '@/sync/annotationStore';
 import type { LessonPageRow } from '@/types/database';
 import type { ViewState } from '@/types/models';
 import { SkeletonBlock } from '@/ui/Skeleton';
 
 export interface LessonPageSurfaceProps {
     page: LessonPageRow;
-    authorId: string | null;
+    /** The page's own store, owned by the caller so it can show the store's save errors. */
+    store: AnnotationStore;
     handle: ViewerSyncHandle | null;
+    readOnly?: boolean;
+    remoteCursorLabel?: string;
 }
 
 const noop = () => undefined;
 
 /** Pages are fixed size: the whole sheet shows, with no pan or zoom. */
-const containView = (
-    layout: DocumentLayout,
-    width: number,
-    height: number,
-    obscured: ObscuredEdges,
-): ViewState | null => {
+const containView = (layout: DocumentLayout, width: number, height: number): ViewState | null => {
     const page = layout.layouts[0];
-    const top = Math.max(0, obscured.top);
-    const room = height - top - Math.max(0, obscured.bottom);
-    if (!page || width <= 0 || room <= 0) {
+    if (!page || width <= 0 || height <= 0) {
         return null;
     }
-    const scale = Math.min(width / page.width, room / page.height);
+    const scale = Math.min(width / page.width, height / page.height);
     return {
         scale,
         scrollX: page.left * scale - (width - page.width * scale) / 2,
-        scrollY: page.top * scale - top - (room - page.height * scale) / 2,
+        scrollY: page.top * scale - (height - page.height * scale) / 2,
     };
 };
 
-const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHandle | null }) => {
+const Sheet = ({ store, handle, readOnly = false, remoteCursorLabel }: Omit<LessonPageSurfaceProps, 'page'>) => {
     const { doc, pageSizes } = usePdf();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inkRef = useRef<InkController | null>(null);
     const [registry] = useState(() => new CanvasRegistry());
     const [size, setSize] = useState({ width: 0, height: 0 });
-    const [obscured, setObscured] = useState<ObscuredEdges>(NO_OBSCURED);
+    const [cursor, setCursor] = useState<RemoteCursor | null>(null);
+    const [textIntent, setTextIntent] = useState<TextIntent | null>(null);
+    const textIntentHandled = useRef(false);
     const layout = useMemo(() => computeDocumentLayout(pageSizes), [pageSizes]);
-    const view = containView(layout, size.width, size.height, obscured);
+    const view = containView(layout, size.width, size.height);
     const viewRef = useRef<ViewState>({ scale: 1, scrollX: 0, scrollY: 0 });
     const layoutRef = useRef(layout);
+    const readOnlyRef = useRef(readOnly);
     useLayoutEffect(() => {
         layoutRef.current = layout;
+        readOnlyRef.current = readOnly;
         if (view) {
             viewRef.current = view;
         }
@@ -85,7 +83,7 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
         const ink = new InkController({
             store,
             registry,
-            isReadOnly: () => false,
+            isReadOnly: () => readOnlyRef.current,
             panKeyHeld: () => false,
             getView: () => viewRef.current,
             getLayout: () => layoutRef.current,
@@ -93,9 +91,12 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
                 const rect = el.getBoundingClientRect();
                 return { x: e.clientX - rect.left, y: e.clientY - rect.top };
             },
-            // Typed notes on a page are a follow-up: they need PdfViewport's text commit pulled out.
-            onTextIntent: noop,
+            onTextIntent: (intent) => {
+                textIntentHandled.current = false;
+                setTextIntent(intent);
+            },
             onFingeringSelect: noop,
+            onRemoteCursor: remoteCursorLabel ? setCursor : undefined,
         });
         const gestures = new GestureController(el, {
             onPan: noop,
@@ -110,7 +111,7 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
             gestures.destroy();
             ink.destroy();
         };
-    }, [store, registry]);
+    }, [store, registry, remoteCursorLabel]);
 
     useEffect(() => {
         const ink = inkRef.current;
@@ -119,14 +120,33 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
         // page's rows without drawing them, and the store keeps its first read.
         store.load().catch((err: unknown) => console.warn('Could not load the marks on this page', err));
         return detach;
-    }, [handle, store]);
+    }, [handle, store, remoteCursorLabel]);
+
+    const commitText = (text: string, at?: { nx: number; ny: number }) => {
+        if (!textIntent || textIntentHandled.current) {
+            return;
+        }
+        textIntentHandled.current = true;
+        setTextIntent(null);
+        const createdId = commitTextIntent({
+            store,
+            intent: textIntent,
+            text,
+            at,
+            color: useViewerStore.getState().color,
+        });
+        if (createdId) {
+            inkRef.current?.selectTextNote(createdId, textIntent.pageIndex);
+        }
+    };
 
     const pageLayout = layout.layouts[0];
+    const tip = cursor && view && pageLayout ? pagePointToViewport(view, pageLayout, cursor.nx, cursor.ny) : null;
     return (
         <div ref={containerRef} data-lesson-page-surface="" className="relative h-full touch-none overflow-clip">
             {doc && view && pageLayout ? (
                 <div
-                    className="absolute left-0 top-0"
+                    className="absolute left-0 top-0 [&>div]:shadow-none"
                     style={{ transform: `translate(${-view.scrollX}px, ${-view.scrollY}px)` }}
                 >
                     <PageView
@@ -139,23 +159,44 @@ const Sheet = ({ store, handle }: { store: AnnotationStore; handle: ViewerSyncHa
                     />
                 </div>
             ) : null}
-            <Toolbar store={store} onObscuredChange={setObscured} />
+            {remoteCursorLabel && tip ? (
+                <span
+                    className="pointer-events-none absolute rounded-md bg-[#2563eb] px-1.5 py-0.5 text-[11px] font-bold leading-tight text-white"
+                    style={{
+                        left: tip.x,
+                        top: tip.y,
+                        transform: `translate(${tip.x > size.width - 60 ? '-100%' : '0'}, -50%)`,
+                    }}
+                >
+                    {remoteCursorLabel}
+                </span>
+            ) : null}
+            {!readOnly && textIntent && view && pageLayout ? (
+                <TextEditorOverlay
+                    intent={textIntent}
+                    layout={pageLayout}
+                    view={view}
+                    store={store}
+                    viewportWidth={size.width}
+                    viewportHeight={size.height}
+                    onCommit={commitText}
+                    onCancel={() => {
+                        textIntentHandled.current = true;
+                        setTextIntent(null);
+                    }}
+                />
+            ) : null}
+            {!readOnly ? <Toolbar store={store} dock="bottom" /> : null}
         </div>
     );
 };
 
 /**
  * A lesson page to write on with the score's own ink tools: its paper renders
- * through the PDF pipeline and its marks go to a store scoped to the page.
+ * through the PDF pipeline and its marks go to the page's store.
  * Key it by the page's id.
  */
-export const LessonPageSurface = ({ page, authorId, handle }: LessonPageSurfaceProps) => {
-    const backend = useViewerBackend();
-    const [store] = useState(() => {
-        const pageStore = new AnnotationStore(backend.db, page.document_id, page.id);
-        pageStore.setAuthor(authorId);
-        return pageStore;
-    });
+export const LessonPageSurface = ({ page, ...sheet }: LessonPageSurfaceProps) => {
     const [paper, setPaper] = useState<{ kind: LessonPageRow['paper']; bytes: ArrayBuffer } | null>(null);
 
     useEffect(() => {
@@ -175,7 +216,7 @@ export const LessonPageSurface = ({ page, authorId, handle }: LessonPageSurfaceP
     }
     return (
         <PdfProvider data={paper.bytes}>
-            <Sheet store={store} handle={handle} />
+            <Sheet {...sheet} />
         </PdfProvider>
     );
 };

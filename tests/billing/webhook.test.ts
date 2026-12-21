@@ -16,7 +16,10 @@ import {
     stopDeletedAccountSubscription,
 } from '../../supabase/functions/_shared/deletedAccountBilling';
 import { resolveEntitlements, TIER_LIMITS, UNLIMITED } from '../../supabase/functions/_shared/entitlements';
+import { CURRENCIES } from '../../supabase/functions/_shared/billingTerms';
 import {
+    AGREED_TERM_CURRENCIES,
+    agreedTermsOf,
     DISTRICT_PLAN_METADATA,
     duplicateUndoStateOf,
     EDGE_FUNCTION_WALL_CLOCK_MS,
@@ -3377,5 +3380,252 @@ describe('14-day Teacher trial', () => {
             const entries = [...store.outbox.values()];
             expect(entries.map((entry) => entry.kind)).toEqual(['trial_started', 'trial_ending_reminder']);
         });
+    });
+});
+
+describe('agreed terms', () => {
+    const NO_TERMS = { amount_minor: null, currency: null, renewal_interval: null, tax_inclusive: null };
+
+    type Item = NonNullable<NonNullable<NonNullable<StripeSubscriptionLike['items']>['data']>[number]>;
+    type Price = NonNullable<Item['price']>;
+
+    const usdMonthlyPrice: Price = {
+        id: 'price_teacher_monthly',
+        currency: 'usd',
+        unit_amount: 1234,
+        tax_behavior: 'exclusive',
+        billing_scheme: 'per_unit',
+        transform_quantity: null,
+        recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+    };
+
+    const gbpAnnualPrice: Price = {
+        id: 'price_teacher_annual',
+        currency: 'usd',
+        unit_amount: 12000,
+        tax_behavior: 'exclusive',
+        billing_scheme: 'per_unit',
+        transform_quantity: null,
+        recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' },
+        currency_options: {
+            usd: { unit_amount: 12000, tax_behavior: 'exclusive' },
+            gbp: { unit_amount: 9876, tax_behavior: 'inclusive' },
+        },
+    };
+
+    const sub = (
+        currency: string,
+        price: Price,
+        overrides: Partial<StripeSubscriptionLike> = {},
+        item: Partial<Item> = {},
+    ): StripeSubscriptionLike => ({
+        id: 'sub_terms',
+        status: 'active',
+        customer: 'cus_terms',
+        current_period_end: 1_800_000_000,
+        currency,
+        discount: null,
+        discounts: [],
+        items: { data: [{ price, quantity: 1, discounts: [], ...item }] },
+        metadata: { user_id: 'teacher-terms' },
+        ...overrides,
+    });
+
+    const termsOf = (row: SubscriptionUpsert | undefined) => ({
+        amount_minor: row?.amount_minor,
+        currency: row?.currency,
+        renewal_interval: row?.renewal_interval,
+        tax_inclusive: row?.tax_inclusive,
+    });
+
+    const recordingStore = () => {
+        const store = new FakeStore();
+        const sent: SubscriptionUpsert[] = [];
+        const upsert = store.upsertSubscription;
+        store.upsertSubscription = async (row, holder) => {
+            sent.push(row);
+            return upsert(row, holder);
+        };
+        return { store, sent };
+    };
+
+    const updated = (id: string, object: StripeSubscriptionLike): StripeEventLike => ({
+        id,
+        type: 'customer.subscription.updated',
+        created: EVENT_CREATED,
+        data: { object },
+    });
+
+    it("sends a monthly USD subscription's own terms to upsertSubscription", async () => {
+        const { store, sent } = recordingStore();
+        await deliver(store, updated('evt_terms_usd', sub('usd', usdMonthlyPrice)));
+        expect(sent).toHaveLength(1);
+        expect(termsOf(sent[0])).toEqual({
+            amount_minor: 1234,
+            currency: 'usd',
+            renewal_interval: 'month',
+            tax_inclusive: false,
+        });
+    });
+
+    it('sends the gbp currency option of an annual price that defaults to usd', async () => {
+        const { store, sent } = recordingStore();
+        await deliver(store, updated('evt_terms_gbp', sub('gbp', gbpAnnualPrice)));
+        expect(termsOf(sent[0])).toEqual({
+            amount_minor: 9876,
+            currency: 'gbp',
+            renewal_interval: 'year',
+            tax_inclusive: true,
+        });
+    });
+
+    it('sends two identical upserts when a failed delivery is replayed, and none once it is done', async () => {
+        const { store, sent } = recordingStore();
+        store.remote.set('sub_9', { ...sub('gbp', gbpAnnualPrice), id: 'sub_9', customer: 'cus_9', metadata: null });
+        const checkout: StripeEventLike = {
+            id: 'evt_terms_checkout',
+            type: 'checkout.session.completed',
+            created: EVENT_CREATED,
+            data: {
+                object: {
+                    id: 'cs_terms',
+                    customer: 'cus_9',
+                    subscription: 'sub_9',
+                    client_reference_id: 'teacher-9',
+                    metadata: { user_id: 'teacher-9', consent_id: 'consent-terms' },
+                    amount_total: 9876,
+                    currency: 'gbp',
+                    total_details: { amount_tax: 1646 },
+                    customer_details: { address: { country: 'gb' } },
+                },
+            },
+        };
+
+        store.noticeFails = true;
+        expect((await handleStripeEvent(checkout, store, PRICE_TIERS)).status).toBe(500);
+        store.noticeFails = false;
+        expect((await handleStripeEvent(checkout, store, PRICE_TIERS)).status).toBe(200);
+
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toEqual(sent[0]);
+        expect(termsOf(sent[0])).toEqual({
+            amount_minor: 9876,
+            currency: 'gbp',
+            renewal_interval: 'year',
+            tax_inclusive: true,
+        });
+
+        expect((await handleStripeEvent(checkout, store, PRICE_TIERS)).body).toMatchObject({ duplicate: true });
+        expect(sent).toHaveLength(2);
+    });
+
+    it("sends the switched-to annual price's own terms, never a catalogue price, and clears unprovable ones", async () => {
+        const { store, sent } = recordingStore();
+        await deliver(store, updated('evt_terms_monthly', sub('usd', usdMonthlyPrice)));
+
+        const offCatalogueAnnual: Price = {
+            ...usdMonthlyPrice,
+            id: 'price_teacher_annual',
+            unit_amount: 11111,
+            tax_behavior: 'inclusive',
+            recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' },
+        };
+        await deliver(store, updated('evt_terms_switch', sub('usd', offCatalogueAnnual)));
+        expect(termsOf(sent[1])).toEqual({
+            amount_minor: 11111,
+            currency: 'usd',
+            renewal_interval: 'year',
+            tax_inclusive: true,
+        });
+        expect(termsOf(store.subscriptions.get('sub_terms'))).toEqual(termsOf(sent[1]));
+
+        await deliver(
+            store,
+            updated('evt_terms_discounted', sub('usd', offCatalogueAnnual, { discounts: ['di_synthetic'] })),
+        );
+        expect(termsOf(sent[2])).toEqual(NO_TERMS);
+    });
+
+    it('agreedTermsOf answers all four fields or none', () => {
+        const monthly = { ...usdMonthlyPrice };
+        const cases: Array<[string, StripeSubscriptionLike]> = [
+            ['a missing currency option with a different default currency', sub('eur', gbpAnnualPrice)],
+            ['a default currency with no option and no match', sub('eur', monthly)],
+            ['an unsupported currency', sub('jpy', { ...monthly, currency: 'jpy' })],
+            ['no currency', sub('usd', monthly, { currency: null })],
+            ['a subscription discount', sub('usd', monthly, { discount: { id: 'di_synthetic' } })],
+            ['subscription discounts', sub('usd', monthly, { discounts: ['di_synthetic'] })],
+            ['an item discount', sub('usd', monthly, {}, { discounts: ['di_synthetic'] })],
+            [
+                'more than one item',
+                sub('usd', monthly, {
+                    items: {
+                        data: [
+                            { price: monthly, quantity: 1 },
+                            { price: monthly, quantity: 1 },
+                        ],
+                    },
+                }),
+            ],
+            ['no items', sub('usd', monthly, { items: { data: [] } })],
+            ['quantity 2', sub('usd', monthly, {}, { quantity: 2 })],
+            ['no quantity', sub('usd', monthly, {}, { quantity: undefined })],
+            ['no price', sub('usd', monthly, {}, { price: null })],
+            ['interval_count 2', sub('usd', { ...monthly, recurring: { interval: 'month', interval_count: 2 } })],
+            ['a weekly interval', sub('usd', { ...monthly, recurring: { interval: 'week', interval_count: 1 } })],
+            ['a one-off price', sub('usd', { ...monthly, recurring: null })],
+            [
+                'metered usage',
+                sub('usd', { ...monthly, recurring: { interval: 'month', interval_count: 1, usage_type: 'metered' } }),
+            ],
+            ['tiered billing', sub('usd', { ...monthly, billing_scheme: 'tiered' })],
+            ['a quantity transform', sub('usd', { ...monthly, transform_quantity: { divide_by: 10 } })],
+            ['tax_behavior unspecified', sub('usd', { ...monthly, tax_behavior: 'unspecified' })],
+            ['no tax_behavior', sub('usd', { ...monthly, tax_behavior: null })],
+            [
+                'an option with unspecified tax_behavior',
+                sub('gbp', {
+                    ...gbpAnnualPrice,
+                    currency_options: { gbp: { unit_amount: 9876, tax_behavior: 'unspecified' } },
+                }),
+            ],
+            ['a null unit_amount', sub('usd', { ...monthly, unit_amount: null })],
+            [
+                'an option with a null unit_amount',
+                sub('gbp', {
+                    ...gbpAnnualPrice,
+                    currency_options: { gbp: { unit_amount: null, tax_behavior: 'inclusive' } },
+                }),
+            ],
+            ['a fractional unit_amount', sub('usd', { ...monthly, unit_amount: 12.5 })],
+            ['a negative unit_amount', sub('usd', { ...monthly, unit_amount: -1 })],
+        ];
+        for (const [name, subscription] of cases) {
+            expect({ name, terms: agreedTermsOf(subscription) }).toEqual({ name, terms: NO_TERMS });
+        }
+        expect(agreedTermsOf(sub('USD', monthly))).toEqual({
+            amount_minor: 1234,
+            currency: 'usd',
+            renewal_interval: 'month',
+            tax_inclusive: false,
+        });
+    });
+
+    it('supports exactly the currencies billingTerms supports', () => {
+        expect(AGREED_TERM_CURRENCIES).toEqual(CURRENCIES);
+    });
+
+    it('stripe-webhook/index.ts reads currency options and writes all four terms', () => {
+        const source = readFileSync(resolve(process.cwd(), 'supabase/functions/stripe-webhook/index.ts'), 'utf8');
+        const fetch = source.slice(source.indexOf('fetchSubscription:'));
+        expect(fetch.slice(0, fetch.indexOf('} catch'))).toMatch(
+            /stripe\.subscriptions\.retrieve\(subscriptionId, \{\s*expand: \['items\.data\.price\.currency_options'\],?\s*\}\)/,
+        );
+        const write = source.slice(source.indexOf("admin.rpc('write_subscription_under_lock'"));
+        const params = write.slice(0, write.indexOf('});'));
+        expect(params).toContain('p_amount_minor: row.amount_minor');
+        expect(params).toContain('p_currency: row.currency');
+        expect(params).toContain('p_renewal_interval: row.renewal_interval');
+        expect(params).toContain('p_tax_inclusive: row.tax_inclusive');
     });
 });

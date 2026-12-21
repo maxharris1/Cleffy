@@ -155,13 +155,19 @@ export const PricingDialog = ({
         setSentTrialEndsOn(reviewTrialEndsOn);
         try {
             const consent = { accepted: true, country, text: consentText } as const;
+            const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
             redirectTo(
                 await createCheckoutSession(
                     priceId,
                     keepChargeOn
                         ? { ...consent, firstChargeOn: keepChargeOn }
                         : reviewTrialEndsOn
-                          ? { ...consent, trial: true, trialEndsOn: reviewTrialEndsOn }
+                          ? {
+                                ...consent,
+                                trial: true,
+                                trialEndsOn: reviewTrialEndsOn,
+                                ...(timeZone ? { timeZone } : {}),
+                            }
                           : consent,
                 ),
             );

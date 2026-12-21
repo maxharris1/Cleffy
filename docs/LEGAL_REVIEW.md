@@ -428,7 +428,7 @@ to agree again. The server records only the Terms and Refund Policy versions,
 which the flag does not change.
 
 Lesson call versions: a build with `VITE_FEATURE_LESSON_CALL` on shows the
-Privacy Policy and the Children's Privacy Notice as `2026-12-17` (`17 December
+Privacy Policy and the Children's Privacy Notice as `2026-12-21` (`21 December
 2026`) (`LESSON_CALL_LEGAL_VERSIONS`), and these win over the Share v2 stamps
 when both flags are on. The Edge Function mirror is unchanged, for the same
 reason as Share v2.

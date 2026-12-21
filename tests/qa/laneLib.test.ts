@@ -246,3 +246,48 @@ describe('QA lane helpers', () => {
         );
     });
 });
+
+describe('docs/qa-lane.md lane-tools check', () => {
+    const TOOLS = ['node', 'curl', 'supabase', 'deno', 'stripe'];
+
+    const documentedScript = (): string => {
+        const docs = readFileSync(join(ROOT, 'docs/qa-lane.md'), 'utf8');
+        const match = /runuser -u cleffy-qa -- env "PATH=\$PATH" bash -c '([^']+)'/.exec(docs);
+        expect(match, 'docs/qa-lane.md#lane-tools has no runuser check').not.toBeNull();
+        return match?.[1] ?? '';
+    };
+
+    const runWith = (modes: Record<string, number>) => {
+        const dir = mkdtempSync(join(tmpdir(), 'lane-tools-doc-'));
+        try {
+            for (const [tool, mode] of Object.entries(modes)) {
+                writeFileSync(join(dir, tool), '#!/bin/sh\n', { mode });
+            }
+            return spawnSync('/bin/bash', ['-c', documentedScript()], {
+                encoding: 'utf8',
+                env: { PATH: dir },
+            });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    };
+
+    it('fails like boot when a tool on PATH is not executable or is missing', () => {
+        const modes = Object.fromEntries(TOOLS.map((tool) => [tool, 0o755]));
+        modes.stripe = 0o644;
+        const nonExecutable = runWith(modes);
+        expect(nonExecutable.status).not.toBe(0);
+        expect(nonExecutable.stdout + nonExecutable.stderr).toContain('stripe');
+
+        delete modes.stripe;
+        delete modes.deno;
+        const missing = runWith(modes);
+        expect(missing.status).not.toBe(0);
+        expect(missing.stdout + missing.stderr).toMatch(/deno[\s\S]*stripe/);
+    });
+
+    it('passes when every tool is executable', () => {
+        const ok = runWith(Object.fromEntries(TOOLS.map((tool) => [tool, 0o755])));
+        expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    });
+});

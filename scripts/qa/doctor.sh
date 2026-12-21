@@ -7,7 +7,7 @@ REPO_ROOT="$(CDPATH= cd -- "$HERE/../.." && pwd)"
 source "$HERE/lane-lib.sh" || exit 1
 LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
 SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
-APP_URL="http://127.0.0.1:5173"
+APP_URL="http://127.0.0.1:${CLEFFY_QA_APP_PORT:-5173}"
 failed=0
 
 http_code() { curl -s -o /dev/null -m 10 -w '%{http_code}' "$@" || true; }

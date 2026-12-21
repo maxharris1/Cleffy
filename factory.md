@@ -59,6 +59,9 @@ qa:
             - npm run qa:doctor
         recover: npm run qa:recover
         base_url: http://127.0.0.1:5173
+        prerequisites:
+            executables: [supabase, deno, stripe]
+            boot_files: [scripts/qa/boot-lane.sh]
 ---
 
 ## QA

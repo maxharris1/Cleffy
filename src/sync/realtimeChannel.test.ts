@@ -68,7 +68,7 @@ class FakeChannel {
         return this;
     }
 
-    track = vi.fn(async () => 'ok');
+    track = vi.fn(async (_payload: unknown) => 'ok');
     send = vi.fn(async () => 'ok');
     presenceState = () => ({});
 
@@ -865,6 +865,22 @@ describe('DocRealtimeChannel message volume and server rate limits', () => {
         live.send.mockClear();
         drawFor(rt, 1000);
         expect(inkSent(live)).toHaveLength(2);
+    });
+
+    it('announces the open lesson page on join, change and close without a score page turn', () => {
+        const { rt, live } = setup();
+        rt.setLessonPage('first');
+        live.status('SUBSCRIBED');
+        expect(live.track).toHaveBeenLastCalledWith(expect.objectContaining({ lessonPageId: 'first' }));
+        rt.setLessonPage('second');
+        vi.advanceTimersByTime(PRESENCE_TRACK_MIN_MS);
+        expect(live.track).toHaveBeenLastCalledWith(expect.objectContaining({ lessonPageId: 'second' }));
+        rt.setLessonPage('second');
+        vi.advanceTimersByTime(PRESENCE_TRACK_MIN_MS);
+        expect(live.track).toHaveBeenCalledTimes(2);
+        rt.setLessonPage(null);
+        expect(live.track).toHaveBeenCalledTimes(3);
+        expect(live.track.mock.calls.at(-1)?.[0]).not.toHaveProperty('lessonPageId');
     });
 
     it('spaces presence updates, and further under the rate limit', () => {

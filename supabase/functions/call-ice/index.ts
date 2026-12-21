@@ -6,8 +6,6 @@ import { supabaseQuotaBackend } from '../_shared/quota.ts';
 import { checkRateLimit, serviceClient } from '../_shared/rateLimit.ts';
 import { readCappedJson } from '../_shared/readCappedJson.ts';
 
-/** Roles are read with the caller's token; only the owner's plan uses the service role. */
-
 const env = (name: string): string | undefined => Deno.env.get(name);
 
 Deno.serve((req) =>
@@ -37,6 +35,43 @@ Deno.serve((req) =>
                 return null;
             }
             return { role, ownerId: (doc?.owner_id as string | undefined) ?? null };
+        },
+        rosterAccess: async ({ userClient, userId }, rosterId) => {
+            const admin = serviceClient();
+            if (!admin) {
+                return { ok: false };
+            }
+            const { data, error } = await admin
+                .from('managed_students')
+                .select('teacher_id, student_user_id, archived_at, access_revoked_at')
+                .eq('id', rosterId)
+                .maybeSingle();
+            if (error) {
+                logError('call-ice', error, { code: 'call_ice_roster_read' });
+                return { ok: false };
+            }
+            if (!data) {
+                return { ok: true, row: null };
+            }
+            const archived = data.archived_at !== null;
+            let revoked = false;
+            if (!archived && userId === data.student_user_id && data.access_revoked_at !== null) {
+                const { data: isRevoked, error: revError } = await userClient.rpc('student_access_revoked');
+                if (revError) {
+                    logError('call-ice', revError, { code: 'call_ice_revocation_read' });
+                    return { ok: false };
+                }
+                revoked = isRevoked !== false;
+            }
+            return {
+                ok: true,
+                row: {
+                    teacherId: data.teacher_id as string,
+                    studentUserId: data.student_user_id as string,
+                    archived,
+                    revoked,
+                },
+            };
         },
         ownerEntitlements: (ownerId) => {
             const admin = serviceClient();

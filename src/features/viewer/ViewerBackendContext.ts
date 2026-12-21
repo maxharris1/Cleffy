@@ -36,6 +36,7 @@ export interface ViewerSyncArgs {
 
 export interface ViewerSyncHandle {
     setPage(page: number): void;
+    setLessonPage?(lessonPageId: string | null): void;
     /**
      * Sync a lesson page's store through this score's connection, and hand
      * its controller the live ink peers draw on that page. Returns the detach.
@@ -126,6 +127,7 @@ export const memberBackend: ViewerBackend = {
         installSnapshotRetry();
         return {
             setPage: (page) => channel.setPage(page),
+            setLessonPage: (id) => channel.setLessonPage(id),
             attachPage: (pageStore, pageInk) => {
                 const detach = engine.attachPage(pageStore);
                 inks.add(pageInk);

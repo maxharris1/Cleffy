@@ -9,6 +9,7 @@ import type { InkProgressMsg } from '@/sync/wire';
 const hoisted = vi.hoisted(() => ({
     channelOpts: null as null | Record<string, (...args: never[]) => void>,
     engine: null as null | { attachPage: ReturnType<typeof vi.fn>; detach: ReturnType<typeof vi.fn> },
+    setLessonPage: vi.fn(),
     publisher: { publish: () => undefined },
 }));
 
@@ -24,6 +25,7 @@ vi.mock('@/sync/realtimeChannel', () => ({
         }
         start() {}
         stop() {}
+        setLessonPage = hoisted.setLessonPage;
         setPage() {}
     },
 }));
@@ -89,6 +91,13 @@ beforeEach(() => {
 });
 
 describe('memberBackend attachPage', () => {
+    it('forwards lesson page presence to the score channel', () => {
+        const { handle } = connect();
+        handle.setLessonPage?.('page-1');
+        handle.setLessonPage?.(null);
+        expect(hoisted.setLessonPage.mock.calls).toEqual([['page-1'], [null]]);
+    });
+
     it('syncs the page store through the engine and fans remote ink out to the page until detached', () => {
         const { handle, scoreInk, remoteInk, dbChange, reconnect } = connect();
         const pageStore = { lessonPageId: 'page-1' } as AnnotationStore;

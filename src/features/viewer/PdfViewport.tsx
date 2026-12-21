@@ -11,6 +11,7 @@ import {
     type ComponentProps,
 } from 'react';
 
+import { useRightDockWidth } from '@/features/call/rightDock';
 import { LoopRangeOverlay } from '@/features/playback/LoopRangeOverlay';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { PlayheadController } from '@/features/playback/PlayheadController';
@@ -48,7 +49,8 @@ import { HandwritingController } from '@/features/viewer/ink/handwriting/handwri
 import { recognizeOnDevice } from '@/features/viewer/ink/handwriting/recognizer';
 import { warmPrintPipeline } from '@/features/viewer/ink/handwriting/warmup';
 import { InkController, type FingeringSelection, type TextIntent } from '@/features/viewer/ink/InkController';
-import { editedTextPayload, MIN_TEXT_NOTE_WIDTH, TEXT_NOTE_EDGE } from '@/features/viewer/ink/musicFont';
+import { MIN_TEXT_NOTE_WIDTH, TEXT_NOTE_EDGE } from '@/features/viewer/ink/musicFont';
+import { commitTextIntent } from '@/features/viewer/ink/commitTextIntent';
 import { TextEditorOverlay } from '@/features/viewer/ink/TextEditorOverlay';
 import {
     onInsetFrame,
@@ -84,7 +86,7 @@ import { AnnotationStore, settleEdit } from '@/sync/annotationStore';
 import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
 import type { PresencePeer, ScoreAnalysisBroadcast } from '@/sync/wire';
 import { useViewerStore } from '@/state/store';
-import { clampTextNote, isTextPayload, type ViewState } from '@/types/models';
+import type { ViewState } from '@/types/models';
 import type { ScoreData } from '@/types/scoreData';
 import { isDialogOpen } from '@/ui/dialogStack';
 import { ErrorText } from '@/ui/ErrorText';
@@ -120,9 +122,6 @@ const VIEW_SETTLE_MS = 120;
 /** The page wrapper's transform: live scroll, plus the CSS stretch while bitmaps lag the zoom. */
 const wrapperTransform = (view: ViewState, renderScale: number): string =>
     `translate(${-view.scrollX}px, ${-view.scrollY}px) scale(${view.scale / renderScale})`;
-
-/** Default text-note size as a fraction of page width. */
-const DEFAULT_TEXT_SIZE = 0.018;
 
 /**
  * Phones: the strip (px) the pager and zoom row cover above the bottom
@@ -313,6 +312,7 @@ export const PdfViewport = ({
     const preferredColumns = useViewerStore((s) => s.pageColumns);
     const spreadCover = useViewerStore((s) => s.spreadCover);
     const standMode = useViewerStore((s) => s.standMode);
+    const frameRef = useRef<HTMLDivElement | null>(null);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inkRef = useRef<InkController | null>(null);
     // Read through a ref: a new callback must not reconnect the score.
@@ -320,7 +320,13 @@ export const PdfViewport = ({
     useLayoutEffect(() => {
         onConnectionRef.current = onConnection;
     });
-    const [viewportSize, setViewportSize] = useState<ViewportSize>({ width: 0, height: 0 });
+    const [frameSize, setFrameSize] = useState<ViewportSize>({ width: 0, height: 0 });
+    const dockWidth = useRightDockWidth();
+    const rightDock = standMode || frameSize.width < 1024 ? 0 : Math.min(dockWidth, frameSize.width - 1);
+    const viewportSize = useMemo(
+        () => ({ width: frameSize.width - rightDock, height: frameSize.height, rightDock }),
+        [frameSize, rightDock],
+    );
     /** Px of the viewport's edges the toolbar covers; scrolling extends past them by as much. */
     const [obscured, setObscured] = useState<ObscuredEdges>(NO_OBSCURED);
     const [renderScale, setRenderScale] = useState<number | null>(null);
@@ -329,7 +335,7 @@ export const PdfViewport = ({
     const textIntentHandled = useRef(false);
     const didFitRef = useRef(false);
     /** Viewport the current view was last fitted/re-fitted for. */
-    const fittedViewportRef = useRef<ViewportSize | null>(null);
+    const fittedViewportRef = useRef<typeof viewportSize | null>(null);
     /** Columns of the layout that view was in (a rotation across `sm` changes them). */
     const fittedColumnsRef = useRef<PageColumns | null>(null);
     const fittedObscuredRef = useRef<ObscuredEdges>(NO_OBSCURED);
@@ -422,6 +428,8 @@ export const PdfViewport = ({
         /** The zoom as a multiple of fit-width. */
         relative: number;
         size: ViewportSize;
+        /** False when full screen started before the viewport had ever been fitted (e.g. hidden phone score). */
+        fitted: boolean;
     } | null>(null);
     /**
      * Just left stand mode: the page it was showing, put back at the top of
@@ -810,12 +818,13 @@ export const PdfViewport = ({
 
     // Track viewport size.
     useEffect(() => {
+        const frame = frameRef.current;
         const el = containerRef.current;
-        if (!el) {
+        if (!frame || !el) {
             return;
         }
         const measure = () => {
-            const width = el.clientWidth;
+            const width = standModeRef.current ? el.clientWidth : frame.clientWidth;
             const height = el.clientHeight;
             // A temporarily hidden container reports zero. Keep the last
             // usable layout so this delivery cannot unmount painted pages.
@@ -835,12 +844,13 @@ export const PdfViewport = ({
             // A resize in the same delivery clamps against the new size (below);
             // settling now would clamp against the old one first.
             const sized = viewportSizeRef.current;
-            if (safeBottomChanged && sized.width === width && sized.height === height) {
+            if (safeBottomChanged && sized.width + sized.rightDock === width && sized.height === height) {
                 settleIntoBounds();
             }
-            setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+            setFrameSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
         };
         const observer = new ResizeObserver(measure);
+        observer.observe(frame);
         observer.observe(el);
         if (safeBottomProbeRef.current) {
             observer.observe(safeBottomProbeRef.current);
@@ -883,10 +893,10 @@ export const PdfViewport = ({
         if (!didFitRef.current || !prev || viewportSize.width === 0 || viewportSize.height === 0) {
             return;
         }
+        fittedViewportRef.current = viewportSize;
         if (prev.width === viewportSize.width && prev.height === viewportSize.height) {
             return;
         }
-        fittedViewportRef.current = viewportSize;
         const { view: v, setView } = useViewerStore.getState();
         const prevColumns = fittedColumnsRef.current ?? pageColumns;
         fittedColumnsRef.current = pageColumns;
@@ -919,10 +929,15 @@ export const PdfViewport = ({
             const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * ratio));
             const cx = (v.scrollX + prev.width / 2) / v.scale;
             const cy = (v.scrollY + prev.height / 2) / v.scale;
+            const keepTop =
+                prev.rightDock !== viewportSize.rightDock &&
+                v.scrollY === rowTopScrollY(PAGE_GAP, v.scale, prev.width, prevEdges);
             next = {
                 scale,
                 scrollX: cx * scale - viewportSize.width / 2,
-                scrollY: cy * scale - viewportSize.height / 2,
+                scrollY: keepTop
+                    ? rowTopScrollY(PAGE_GAP, scale, viewportSize.width, obscuredRef.current)
+                    : cy * scale - viewportSize.height / 2,
             };
         }
         next = clampScroll(next, layout, viewportSize.width, viewportSize.height, obscuredRef.current);
@@ -939,8 +954,15 @@ export const PdfViewport = ({
             const v = useViewerStore.getState().view;
             const before = layoutRef.current;
             const size = viewportSizeRef.current;
-            const page = focusedPageIndex(v, size.height, before.layouts, obscuredRef.current, size.width);
-            standEntryRef.current = { view: v, page, relative: v.scale / fitPageWidthScale(before, size.width), size };
+            const fitted = didFitRef.current && size.width > 0 && size.height > 0 && before.layouts.length > 0;
+            const page = fitted ? focusedPageIndex(v, size.height, before.layouts, obscuredRef.current, size.width) : 0;
+            standEntryRef.current = {
+                view: v,
+                page,
+                relative: fitted ? v.scale / fitPageWidthScale(before, size.width) : 1,
+                size,
+                fitted,
+            };
             standReturnRef.current = null;
             // Nothing else moves the view while stand mode has it: a settle
             // under way stops here (a follow glide, on its next frame).
@@ -992,7 +1014,7 @@ export const PdfViewport = ({
         }
         const { entry } = back;
         const next =
-            back.page === entry.page && entry.size.width === width && entry.size.height === height
+            entry.fitted && back.page === entry.page && entry.size.width === width && entry.size.height === height
                 ? clampScroll(entry.view, layout, width, height, obscuredRef.current)
                 : pageTopView(layout, back.page, entry.relative, width, height, obscuredRef.current);
         setView(next);
@@ -1605,53 +1627,16 @@ export const PdfViewport = ({
         }
         textIntentHandled.current = true;
         setTextIntent(null);
-        // maxLength stops typing and pasting past the server's cap; this is the
-        // backstop for anything that reaches the textarea some other way.
-        const trimmed = clampTextNote(text.trim());
-        const { existing } = textIntent;
-        if (existing) {
-            const live = annotationStore.get(existing.id);
-            const base = live && isTextPayload(live.payload) ? live.payload : existing.payload;
-            if (!isTextPayload(base)) {
-                return;
-            }
-            // Live payload keeps a font change made while this editor is open.
-            const edited = editedTextPayload(base, trimmed);
-            // Typed in an editor moved in from the edge: the note goes where it was typed.
-            const next = at && typeof edited === 'object' ? { ...edited, x: at.nx, y: at.ny } : edited;
-            if (next === 'delete') {
-                settleEdit(annotationStore.delete(existing.id));
-            } else if (next !== 'unchanged') {
-                settleEdit(annotationStore.update(existing.id, { payload: next }));
-            }
-            return;
+        const createdId = commitTextIntent({
+            store: annotationStore,
+            intent: textIntent,
+            text,
+            at,
+            color: useViewerStore.getState().color,
+        });
+        if (createdId) {
+            inkRef.current?.selectTextNote(createdId, textIntent.pageIndex);
         }
-        if (trimmed === '') {
-            return;
-        }
-        const now = new Date().toISOString();
-        const id = crypto.randomUUID();
-        settleEdit(
-            annotationStore.create({
-                id,
-                docId,
-                page: textIntent.pageIndex,
-                kind: 'text',
-                color: useViewerStore.getState().color,
-                payload: {
-                    x: at?.nx ?? textIntent.nx,
-                    y: at?.ny ?? textIntent.ny,
-                    text: trimmed,
-                    size: DEFAULT_TEXT_SIZE,
-                },
-                createdBy: null,
-                createdAt: now,
-                updatedAt: now,
-                deletedAt: null,
-                seq: 0,
-            }),
-        );
-        inkRef.current?.selectTextNote(id, textIntent.pageIndex);
     };
 
     // Device pixels per CSS pixel for page bitmaps, reduced when everything
@@ -1772,7 +1757,7 @@ export const PdfViewport = ({
 
     // NOTE: the ref'd container must render in every state — the ResizeObserver
     // and GestureController bind once and would otherwise attach to nothing.
-    return (
+    const surface = (
         // overflow-clip, not -hidden: a hidden box still scrolls to show a focused
         // caret, which slid the whole viewer sideways while typing a note.
         // In stand mode it is the element shown full screen, or (no Fullscreen
@@ -1781,6 +1766,7 @@ export const PdfViewport = ({
         <div
             ref={containerRef}
             data-stand-mode={standMode || undefined}
+            style={{ marginRight: rightDock }}
             className="ink-surface relative h-full overflow-clip bg-desk data-stand-mode:fixed data-stand-mode:inset-x-0 data-stand-mode:top-0 data-stand-mode:z-[60] data-stand-mode:h-dvh"
         >
             <div
@@ -1931,6 +1917,12 @@ export const PdfViewport = ({
                     onInteract={keepStandMenu}
                 />
             ) : null}
+        </div>
+    );
+
+    return (
+        <div ref={frameRef} className="h-full bg-desk">
+            {surface}
         </div>
     );
 };

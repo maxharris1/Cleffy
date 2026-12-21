@@ -28,7 +28,8 @@ afterEach(() => {
     vi.resetModules();
 });
 
-const CALL_ITEM_IN_CHILDREN = /Lesson calls connect a teacher only with a signed-in student account/;
+const CALL_ITEM_IN_CHILDREN =
+    /A teacher can start a lesson call only with a signed-in student on their list, and calls are not recorded\./;
 const CALL_PLACEHOLDER = /Counsel to confirm the lesson-call wording/;
 
 describe('the Privacy Policy with lesson calls on', () => {
@@ -41,10 +42,14 @@ describe('the Privacy Policy with lesson calls on', () => {
         expect(collected).toMatch(/we do not store call audio or video/);
         expect(collected).toMatch(/including your IP address, passes through our servers .* and is not kept/);
         expect(collected).toMatch(/In a direct connection, the other person’s browser receives your IP address\./);
+        expect(collected).toMatch(
+            /During a call, the teacher’s app tells the student’s app which score the teacher has open, so the student can open their own copy\. This is not stored\./,
+        );
 
         expect(section('privacy', 'who-can-see')).toMatch(
-            /Only a score’s owner can start a lesson call on it, and only the student they pick can join it, while the call runs\./,
+            /Only a teacher can start a lesson call, with one student on their list, and only that student can join it while the call runs\./,
         );
+        expect(privacy).not.toMatch(/Only a score’s owner can start a lesson call/);
 
         const providers = section('privacy', 'service-providers');
         expect(providers).toMatch(/Cloudflare, Inc\. \(Realtime TURN\)/);
@@ -66,6 +71,7 @@ describe('the Children’s Notice with lesson calls on', () => {
         expect(noAccounts).toMatch(CALL_ITEM_IN_CHILDREN);
         expect(noAccounts).toMatch(/calls are not recorded/);
         expect(noAccounts).toMatch(CALL_PLACEHOLDER);
+        expect(noAccounts).not.toMatch(/Lesson calls connect a teacher only with/);
     });
 });
 
@@ -75,10 +81,11 @@ describe('legal stamps with lesson calls on', () => {
             lessonCall: true,
             shareV2: false,
         });
+        expect(LESSON_CALL_LEGAL_VERSIONS).toEqual({ privacy: '2026-12-21', children: '2026-12-21' });
         expect(LEGAL_VERSIONS.privacy).toBe(LESSON_CALL_LEGAL_VERSIONS.privacy);
         expect(LEGAL_VERSIONS.children).toBe(LESSON_CALL_LEGAL_VERSIONS.children);
-        expect(LEGAL_LAST_UPDATED.privacy).toBe('17 December 2026');
-        expect(LEGAL_LAST_UPDATED.children).toBe('17 December 2026');
+        expect(LEGAL_LAST_UPDATED.privacy).toBe('21 December 2026');
+        expect(LEGAL_LAST_UPDATED.children).toBe('21 December 2026');
         expect(LEGAL_VERSIONS.terms).toBe('2026-12-15');
         expect(LEGAL_VERSIONS.refunds).toBe('2026-12-15');
         expect(LEGAL_VERSIONS.copyright).toBe('2026-10-20');
@@ -93,12 +100,12 @@ describe('legal text with Share v2 and lesson calls on', () => {
         });
         const seen = section('privacy', 'who-can-see');
         expect(seen).toMatch(/renew a link/);
-        expect(seen).toMatch(/only the student they pick can join it/);
+        expect(seen).toMatch(/only that student can join it/);
         expect(section('children', 'no-accounts')).toMatch(CALL_ITEM_IN_CHILDREN);
         expect(LEGAL_VERSIONS.privacy).toBe(LESSON_CALL_LEGAL_VERSIONS.privacy);
         expect(LEGAL_VERSIONS.children).toBe(LESSON_CALL_LEGAL_VERSIONS.children);
-        expect(LEGAL_LAST_UPDATED.privacy).toBe('17 December 2026');
-        expect(LEGAL_LAST_UPDATED.children).toBe('17 December 2026');
+        expect(LEGAL_LAST_UPDATED.privacy).toBe('21 December 2026');
+        expect(LEGAL_LAST_UPDATED.children).toBe('21 December 2026');
     });
 });
 

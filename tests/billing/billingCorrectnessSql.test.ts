@@ -252,27 +252,29 @@ describe('billing-correctness RPC privileges', () => {
         expect(def).toMatch(/p_user\s*<>\s*v_caller/i);
         expect(def).toMatch(/errcode\s*=\s*'42501'/i);
         expect(def).toMatch(
-            /return\s+public\.entitlements_with_trial\s*\(\s*public\.resolve_entitlements\s*\(\s*v_caller\s*\)\s*\)/i,
+            /v_ent\s*:=\s*public\.entitlements_with_trial\s*\(\s*public\.resolve_entitlements\s*\(\s*v_caller\s*\)\s*\)\s*;\s*return\s+v_ent\s*\|\|\s*jsonb_build_object\s*\(\s*'quote'\s*,\s*public\.entitlement_quote\s*\(\s*v_ent\s*\)\s*\)/i,
         );
     });
 
-    it('wraps both get_entitlements return branches in service-only entitlements_with_trial', () => {
+    it('wraps both get_entitlements return branches in service-only entitlements_with_trial and entitlement_quote', () => {
         const getDef = definition(latestDefining('get_entitlements'), 'get_entitlements');
         expect(getDef).toMatch(
-            /return\s+public\.entitlements_with_trial\s*\(\s*public\.resolve_entitlements\s*\(\s*p_user\s*\)\s*\)/i,
+            /v_ent\s*:=\s*public\.entitlements_with_trial\s*\(\s*public\.resolve_entitlements\s*\(\s*p_user\s*\)\s*\)\s*;\s*return\s+v_ent\s*\|\|\s*jsonb_build_object\s*\(\s*'quote'\s*,\s*public\.entitlement_quote\s*\(\s*v_ent\s*\)\s*\)/i,
         );
         expect(getDef).toMatch(
-            /return\s+public\.entitlements_with_trial\s*\(\s*public\.resolve_entitlements\s*\(\s*v_caller\s*\)\s*\)/i,
+            /v_ent\s*:=\s*public\.entitlements_with_trial\s*\(\s*public\.resolve_entitlements\s*\(\s*v_caller\s*\)\s*\)\s*;\s*return\s+v_ent\s*\|\|\s*jsonb_build_object\s*\(\s*'quote'\s*,\s*public\.entitlement_quote\s*\(\s*v_ent\s*\)\s*\)/i,
         );
-        const sql = latestDefining('entitlements_with_trial');
-        const def = definition(sql, 'entitlements_with_trial');
-        expect(def).toMatch(/security\s+definer/i);
-        expect(def).toMatch(/\bstable\b/i);
-        expect(def).toMatch(/set\s+search_path\s*=\s*''/i);
-        expect(grants(sql, 'entitlements_with_trial', 'revoke', 'public,\\s*anon,\\s*authenticated')).toBe(true);
-        expect(grants(sql, 'entitlements_with_trial', 'grant', 'service_role')).toBe(true);
-        expect(grants(sql, 'entitlements_with_trial', 'grant', 'authenticated')).toBe(false);
-        expect(grants(sql, 'entitlements_with_trial', 'grant', 'anon')).toBe(false);
+        for (const fn of ['entitlements_with_trial', 'entitlement_quote']) {
+            const sql = latestDefining(fn);
+            const def = definition(sql, fn);
+            expect(def, fn).toMatch(/security\s+definer/i);
+            expect(def, fn).toMatch(/\bstable\b/i);
+            expect(def, fn).toMatch(/set\s+search_path\s*=\s*''/i);
+            expect(grants(sql, fn, 'revoke', 'public,\\s*anon,\\s*authenticated'), fn).toBe(true);
+            expect(grants(sql, fn, 'grant', 'service_role'), fn).toBe(true);
+            expect(grants(sql, fn, 'grant', 'authenticated'), fn).toBe(false);
+            expect(grants(sql, fn, 'grant', 'anon'), fn).toBe(false);
+        }
     });
 
     it('moved the entitlement resolution verbatim, mode filter included', () => {

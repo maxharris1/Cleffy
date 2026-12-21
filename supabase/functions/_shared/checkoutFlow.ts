@@ -280,16 +280,21 @@ export const SUBSCRIPTION_HISTORY_MAX_PAGES = 10;
 
 export type SubscriptionHistory =
     | { complete: true; statuses: string[]; pages: number }
+    | { complete: false; reason: 'matched'; matched: string; pages: number }
     | { complete: false; reason: 'page_failed' | 'repeated_cursor' | 'page_limit'; pages: number; error?: unknown };
 
-/** The page budget includes the initial lookup. Partial history cannot establish trial eligibility. */
 export const readSubscriptionHistory = async (
     first: SubscriptionPage,
     next: (startingAfter: string) => Promise<SubscriptionPageLookup>,
-    maxPages = SUBSCRIPTION_HISTORY_MAX_PAGES,
+    maxTotalPages = SUBSCRIPTION_HISTORY_MAX_PAGES,
+    stopOn?: (status: string) => boolean,
 ): Promise<SubscriptionHistory> => {
     let page = first;
     let pages = 1;
+    const firstMatch = stopOn ? page.statuses.find(stopOn) : undefined;
+    if (firstMatch !== undefined) {
+        return { complete: false, reason: 'matched', matched: firstMatch, pages };
+    }
     const statuses = [...first.statuses];
     const cursors = new Set<string>();
 
@@ -298,7 +303,7 @@ export const readSubscriptionHistory = async (
         if (!cursor || cursors.has(cursor)) {
             return { complete: false, reason: 'repeated_cursor', pages };
         }
-        if (pages >= maxPages) {
+        if (pages >= maxTotalPages) {
             return { complete: false, reason: 'page_limit', pages };
         }
 
@@ -308,8 +313,12 @@ export const readSubscriptionHistory = async (
             return { complete: false, reason: 'page_failed', pages, error: result.error };
         }
         page = result;
-        statuses.push(...page.statuses);
         pages++;
+        const matched = stopOn ? page.statuses.find(stopOn) : undefined;
+        if (matched !== undefined) {
+            return { complete: false, reason: 'matched', matched, pages };
+        }
+        statuses.push(...page.statuses);
     }
     return { complete: true, statuses, pages };
 };
@@ -413,7 +422,7 @@ export interface Purchase {
     terms: BillingTerms.PurchaseTerms;
     consentText: string;
     country: string;
-    trial: { endsOn: string } | null;
+    trial: { endsOn: string; timeZone: string | null } | null;
     /** A free-access grant at least 48h from its end: the first charge falls on it. */
     grant: { endsAtMs: number; chargeOn: string } | null;
 }
@@ -451,6 +460,9 @@ export type CheckoutTermsDeps = Pick<
     | 'TRIAL_CONSENT_WORDING_VERSION'
     | 'isTrialSlot'
     | 'acceptedTrialEndDates'
+    | 'isValidTimeZone'
+    | 'endOfLocalDate'
+    | 'trialEndsOnInZone'
     | 'trialConsentText'
     | 'trialCheckoutSubmitMessage'
     | 'GRANT_CONSENT_WORDING_VERSION'
@@ -468,12 +480,14 @@ export type CheckoutTermsDeps = Pick<
 export const purchaseKey = (
     priceId: string,
     currency: BillingTerms.Currency,
-    trialEndsOn?: string,
+    trial?: string | { endsOn: string; timeZone?: string | null },
     grant?: { endsAtMs: number; chargeOn: string },
 ): string => {
     const base = `${priceId}|${currency}`;
-    if (trialEndsOn) {
-        return `${base}|trial:${trialEndsOn}`;
+    if (trial) {
+        const endsOn = typeof trial === 'string' ? trial : trial.endsOn;
+        const timeZone = typeof trial === 'string' ? null : (trial.timeZone ?? null);
+        return timeZone ? `${base}|trial:${endsOn}@${timeZone}` : `${base}|trial:${endsOn}`;
     }
     return grant ? `${base}|grant:${Math.floor(grant.endsAtMs / 1000)}:${grant.chargeOn}` : base;
 };
@@ -714,29 +728,26 @@ const openSessionUnderLock = async (
     if (!remote.ok) {
         return unrecorded(unavailable(deps, 'stripe_subscription_list_failed', remote.error));
     }
-    // A paid checkout only needs the first page; a trial needs the whole
-    // history, or an older paid subscription past page one buys a second trial.
-    let statuses = remote.statuses;
-    if (purchase.trial !== null) {
-        const history = await readSubscriptionHistory(remote, (cursor) =>
-            deps.stripeSubscriptionStatuses(customerId, mode, cursor),
-        );
-        if (!history.complete) {
-            const err = new Error(`Stripe subscription history ${history.reason} after ${history.pages} pages`, {
-                cause: history.error,
-            });
-            return unrecorded(unavailable(deps, 'trial_history_incomplete', err));
+    const history = await readSubscriptionHistory(
+        remote,
+        (cursor) => deps.stripeSubscriptionStatuses(customerId, mode, cursor),
+        SUBSCRIPTION_HISTORY_MAX_PAGES,
+        (status) => SUBSCRIBED_STRIPE_STATUSES.includes(status),
+    );
+    if (!history.complete) {
+        if (history.reason === 'matched') {
+            deps.log(`checkout: ${caller.userId} already holds a ${history.matched} subscription in Stripe (${mode})`);
+            return unrecorded(deps.json(ALREADY_SUBSCRIBED, 409));
         }
-        statuses = history.statuses;
-    }
-    const subscribed = statuses.find((status) => SUBSCRIBED_STRIPE_STATUSES.includes(status));
-    if (subscribed) {
-        deps.log(`checkout: ${caller.userId} already holds a ${subscribed} subscription in Stripe (${mode})`);
-        return unrecorded(deps.json(ALREADY_SUBSCRIBED, 409));
+        const err = new Error(`Stripe subscription history ${history.reason} after ${history.pages} pages`, {
+            cause: history.error,
+        });
+        const code = purchase.trial !== null ? 'trial_history_incomplete' : 'stripe_subscription_history_incomplete';
+        return unrecorded(unavailable(deps, code, err));
     }
 
     if (purchase.trial !== null) {
-        if (statuses.some((status) => !ABANDONED_STRIPE_STATUSES.includes(status))) {
+        if (history.statuses.some((status) => !ABANDONED_STRIPE_STATUSES.includes(status))) {
             deps.log(`checkout: Stripe history rules out a free trial for ${caller.userId} (${mode})`);
             return unrecorded(deps.json(TRIAL_UNAVAILABLE, 409));
         }
@@ -854,7 +865,15 @@ const openSessionUnderLock = async (
             // A grant's first charge is a `trial_end` at the grant's end, not
             // the 14-day trial: the metadata is how stripeEvents.ts tells them apart.
             subscription_data: trial
-                ? { metadata: { ...metadata, first_charge_on: trial.endsOn }, trial_period_days: deps.terms.TRIAL_DAYS }
+                ? trial.timeZone
+                    ? {
+                          metadata: { ...metadata, first_charge_on: trial.endsOn, buyer_time_zone: trial.timeZone },
+                          trial_end: Math.floor(deps.terms.endOfLocalDate(trial.endsOn, trial.timeZone) / 1000),
+                      }
+                    : {
+                          metadata: { ...metadata, first_charge_on: trial.endsOn },
+                          trial_period_days: deps.terms.TRIAL_DAYS,
+                      }
                 : grant
                   ? {
                         metadata: { ...metadata, first_charge: 'grant_end', first_charge_on: grant.chargeOn },
@@ -1088,6 +1107,7 @@ interface CheckoutRequestBody {
         text?: string;
         trial?: boolean;
         trialEndsOn?: string;
+        timeZone?: string;
         firstChargeOn?: string;
     };
 }
@@ -1186,7 +1206,7 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
             ? grantRead.endsAtMs
             : null;
     const firstChargeOn = body.consent.firstChargeOn;
-    let trial: { endsOn: string } | null = null;
+    let trial: { endsOn: string; timeZone: string | null } | null = null;
     let grant: { endsAtMs: number; chargeOn: string } | null = null;
     let consentText: string;
     if (grantEndsAtMs !== null) {
@@ -1203,15 +1223,25 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
         return deps.json(CONSENT_OUTDATED, 409);
     } else if (body.consent.trial === true) {
         const endsOn = body.consent.trialEndsOn;
-        if (
-            !deps.terms.isTrialSlot(slot) ||
-            typeof endsOn !== 'string' ||
-            !deps.terms.acceptedTrialEndDates(deps.now()).includes(endsOn)
-        ) {
+        const rawTimeZone = body.consent.timeZone;
+        if (!deps.terms.isTrialSlot(slot) || typeof endsOn !== 'string') {
+            return deps.json(CONSENT_OUTDATED, 409);
+        }
+        let timeZone: string | null = null;
+        if (rawTimeZone !== undefined) {
+            if (
+                typeof rawTimeZone !== 'string' ||
+                !deps.terms.isValidTimeZone(rawTimeZone) ||
+                endsOn !== deps.terms.trialEndsOnInZone(deps.now(), rawTimeZone)
+            ) {
+                return deps.json(CONSENT_OUTDATED, 409);
+            }
+            timeZone = rawTimeZone;
+        } else if (!deps.terms.acceptedTrialEndDates(deps.now()).includes(endsOn)) {
             return deps.json(CONSENT_OUTDATED, 409);
         }
         consentText = deps.terms.trialConsentText(terms, endsOn);
-        trial = { endsOn };
+        trial = { endsOn, timeZone };
     } else {
         consentText = deps.terms.autoRenewalConsentText(terms);
     }
@@ -1220,7 +1250,7 @@ export const handleCheckout = async (req: Request, deps: CheckoutDeps): Promise<
     }
     const purchase: Purchase = {
         priceId,
-        key: purchaseKey(priceId, currency, trial?.endsOn, grant ?? undefined),
+        key: purchaseKey(priceId, currency, trial ?? undefined, grant ?? undefined),
         terms,
         consentText,
         country,

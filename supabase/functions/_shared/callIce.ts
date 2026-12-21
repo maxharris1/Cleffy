@@ -6,9 +6,11 @@ import type { RateLimitGate } from './rateLimit.ts';
 
 export type IceServer = { urls: string | string[]; username?: string; credential?: string };
 export type IceAnswer = { iceServers: IceServer[]; ttlSeconds: number; relay: boolean };
-export type CallIceRequest = { scoreId: string; studentId: string };
+export type CallIceRequest = { scoreId: string; studentId: string } | { rosterId: string };
 /** The caller's document_role() on the score and the owner_id they can read; both null for a non-member. */
 export type ScoreAccess = { role: string | null; ownerId: string | null };
+export type RosterAccess = { teacherId: string; studentUserId: string; archived: boolean; revoked: boolean };
+export type RosterAccessResult = { ok: true; row: RosterAccess | null } | { ok: false };
 
 export const CALL_ICE_TTL_SEC = 14400;
 export const CALL_ICE_RATE = { limit: 20, windowMs: 600_000 };
@@ -25,10 +27,30 @@ export interface CallIceDeps<C extends { userId: string } = { userId: string }> 
     checkRateLimit: (key: string, limit: number, windowMs: number) => Promise<RateLimitGate>;
     /** null: the read failed (503). A non-member is a ScoreAccess with null fields. */
     scoreAccess: (caller: C, scoreId: string) => Promise<ScoreAccess | null>;
+    /** ok: false signals a read failure (503); ok: true with row: null means no roster row (403). */
+    rosterAccess: (caller: C, rosterId: string) => Promise<RosterAccessResult>;
     /** null: the read failed. */
     ownerEntitlements: (ownerId: string) => Promise<Entitlements | null>;
     iceServers: (req: CallIceRequest) => Promise<IceAnswer>;
 }
+
+const parseCallIceRequest = (raw: unknown): CallIceRequest | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const { rosterId, scoreId, studentId } = raw as Record<string, unknown>;
+    const hasRoster = rosterId !== undefined;
+    const hasScore = scoreId !== undefined || studentId !== undefined;
+    if (hasRoster === hasScore) {
+        return null;
+    }
+    if (hasRoster) {
+        return typeof rosterId === 'string' && UUID.test(rosterId) ? { rosterId } : null;
+    }
+    return typeof scoreId === 'string' && UUID.test(scoreId) && typeof studentId === 'string' && UUID.test(studentId)
+        ? { scoreId, studentId }
+        : null;
+};
 
 export const callIceEnabled = (env: (name: string) => string | undefined): boolean =>
     env('LESSON_CALL_ENABLED') === '1';
@@ -74,21 +96,40 @@ export const handleCallIce = async <C extends { userId: string }>(
             ? json({ error: 'Request body too large', code: 'payload_too_large' }, 413)
             : json({ error: 'bad_request' }, 400);
     }
-    const body = read.value && typeof read.value === 'object' ? (read.value as Record<string, unknown>) : {};
-    const { scoreId, studentId } = body;
-    if (typeof scoreId !== 'string' || !UUID.test(scoreId) || typeof studentId !== 'string' || !UUID.test(studentId)) {
+    const parsed = parseCallIceRequest(read.value);
+    if (!parsed) {
         return json({ error: 'bad_request' }, 400);
     }
 
-    const access = await deps.scoreAccess(auth.caller, scoreId);
-    if (!access) {
-        return json({ error: 'unavailable' }, 503);
+    let ownerId: string;
+    if ('rosterId' in parsed) {
+        const access = await deps.rosterAccess(auth.caller, parsed.rosterId);
+        if (!access.ok) {
+            return json({ error: 'unavailable' }, 503);
+        }
+        const { row } = access;
+        if (!row || row.archived) {
+            return json({ error: 'forbidden' }, 403);
+        }
+        const allowed =
+            auth.caller.userId === row.teacherId || (auth.caller.userId === row.studentUserId && !row.revoked);
+        if (!allowed) {
+            return json({ error: 'forbidden' }, 403);
+        }
+        ownerId = row.teacherId;
+    } else {
+        const access = await deps.scoreAccess(auth.caller, parsed.scoreId);
+        if (!access) {
+            return json({ error: 'unavailable' }, 503);
+        }
+        const allowed = access.role === 'owner' || (access.role !== null && auth.caller.userId === parsed.studentId);
+        if (!allowed || !access.ownerId) {
+            return json({ error: 'forbidden' }, 403);
+        }
+        ownerId = access.ownerId;
     }
-    const allowed = access.role === 'owner' || (access.role !== null && auth.caller.userId === studentId);
-    if (!allowed || !access.ownerId) {
-        return json({ error: 'forbidden' }, 403);
-    }
-    const ent = await deps.ownerEntitlements(access.ownerId);
+
+    const ent = await deps.ownerEntitlements(ownerId);
     if (!ent) {
         return json({ error: 'unavailable' }, 503);
     }
@@ -96,7 +137,7 @@ export const handleCallIce = async <C extends { userId: string }>(
         return json({ error: 'plan' }, 402);
     }
 
-    return json(await deps.iceServers({ scoreId, studentId }));
+    return json(await deps.iceServers(parsed));
 };
 
 export const CLOUDFLARE_TIMEOUT_MS = 5000;

@@ -126,7 +126,7 @@ export const loadUsage = async (): Promise<Partial<Record<UsageMetric, number>>>
     const key = `${month.getUTCFullYear()}-${`${month.getUTCMonth() + 1}`.padStart(2, '0')}-01`;
     const { data, error } = await getSupabase().from('usage_counters').select('metric, count').eq('month', key);
     if (error || !data) {
-        return {};
+        throw new Error(error?.message ?? 'No usage returned');
     }
     const usage: Partial<Record<UsageMetric, number>> = {};
     for (const row of data) {

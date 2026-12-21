@@ -4,11 +4,13 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LANE_DIR="${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}"
 LANE_USER="${CLEFFY_QA_USER:-cleffy-qa}"
-APP_URL="http://127.0.0.1:5173"
+APP_PORT="${CLEFFY_QA_APP_PORT:-5173}"
+APP_URL="http://127.0.0.1:$APP_PORT"
 SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.txt}"
 # shellcheck source=lane-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane-lib.sh"
 STRIPE_LISTEN_ARGS=(listen --all-snapshot --forward-to)
+REQUIRED_LANE_TOOLS=(node curl supabase deno stripe)
 
 LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found ? found : "C.UTF-8" }')"
 export LANG LC_ALL="$LANG"
@@ -26,6 +28,35 @@ check_settings() {
             return 1
         fi
     done
+    if [[ ! "$APP_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$APP_PORT" -gt 65535 ]; then
+        echo "FAILED settings: CLEFFY_QA_APP_PORT must be a port number between 1 and 65535" >&2
+        return 1
+    fi
+}
+
+check_lane_tools() {
+    local tool missing=()
+    for tool in "${REQUIRED_LANE_TOOLS[@]}"; do
+        [ -x "$(type -P "$tool")" ] || missing+=("$tool")
+    done
+    [ "${#missing[@]}" -eq 0 ] && return 0
+    echo "FAILED lane-tools: $(id -un) cannot run ${missing[*]} from PATH; install them as described in docs/qa-lane.md#lane-tools" >&2
+    return 1
+}
+
+check_worktree_deps() {
+    local bin="$REPO_ROOT/node_modules/.bin/vite" entry="$REPO_ROOT/node_modules/vite/dist/node/index.js"
+    if [ -f "$bin" ] && [ -x "$bin" ] && [ -f "$entry" ] && [ -r "$entry" ] && node -e '
+        const fs = require("fs"), path = require("path");
+        const [root, ...files] = process.argv.slice(1);
+        const modules = path.join(fs.realpathSync(root), "node_modules");
+        const inside = (file) => fs.realpathSync(file).startsWith(modules + path.sep);
+        process.exit(fs.realpathSync(modules) === modules && files.every(inside) ? 0 : 1);
+    ' "$REPO_ROOT" "$bin" "$entry" 2>/dev/null; then
+        return 0
+    fi
+    echo "FAILED worktree-deps: $REPO_ROOT/node_modules has no vite of its own; run npm ci --no-audit --no-fund in $REPO_ROOT" >&2
+    return 1
 }
 
 run_step() {
@@ -66,16 +97,20 @@ blocked_parents() {
 reexec_as_lane_user() {
     id -u "$LANE_USER" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$LANE_USER"
     mkdir -p "$LANE_DIR"
-    chown -R "$LANE_USER" "$LANE_DIR" "$REPO_ROOT"
+    chown -R "$LANE_USER" "$LANE_DIR"
     local dir
     while IFS= read -r dir; do
         chmod o+x "$dir"
         echo "[boot-lane] let $LANE_USER enter $dir"
-    done < <(blocked_parents "$REPO_ROOT"; blocked_parents "$LANE_DIR")
+    done < <({ blocked_parents "$REPO_ROOT"; blocked_parents "$LANE_DIR"; } | awk '!seen[$0]++')
+    if ! runuser -u "$LANE_USER" -- test -r "$REPO_ROOT/scripts/qa/boot-lane.sh"; then
+        echo "FAILED lane-access: $LANE_USER cannot read $REPO_ROOT/scripts/qa/boot-lane.sh; boot-lane.sh will not widen permissions in $REPO_ROOT" >&2
+        return 1
+    fi
     local home; home="$(getent passwd "$LANE_USER" | cut -d: -f6)"
     local -a keep=("PATH=$PATH" "HOME=$home" "USER=$LANE_USER" "CLEFFY_QA_LANE_DIR=$LANE_DIR")
     local name
-    for name in $(settings) CLEFFY_QA_SETTINGS_DOC NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+    for name in $(settings) CLEFFY_QA_SETTINGS_DOC CLEFFY_QA_APP_PORT NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
         [ -n "${!name:-}" ] && keep+=("$name=${!name}")
     done
     exec runuser -u "$LANE_USER" -- env -i "${keep[@]}" bash "$REPO_ROOT/scripts/qa/boot-lane.sh"
@@ -84,6 +119,7 @@ reexec_as_lane_user() {
 write_config() {
     rm -rf "$LANE_DIR/supabase"
     cp -r "$REPO_ROOT/supabase" "$LANE_DIR/supabase"
+    chmod -R u+w "$LANE_DIR/supabase"
     rm -f "$LANE_DIR/supabase/supabase.lock" "$LANE_DIR/supabase/functions/.env"
     awk '
         /^\[remotes\./ { exit }
@@ -166,16 +202,141 @@ detach() {
     if command -v setsid >/dev/null; then exec setsid nohup "$@"; else exec nohup "$@"; fi
 }
 
+_stop_tree() {
+    local root="$1" my_pgid="$2" has_marker="$3" seeds="$4"
+    ps -e -o pid=,ppid=,pgid=,stat= 2>/dev/null | awk \
+        -v root="$root" -v my_pgid="$my_pgid" -v has_marker="$has_marker" -v seeds="$seeds" '
+        BEGIN {
+            n = split(seeds, list, " ")
+            for (i = 1; i <= n; i++) {
+                if (list[i] != "") seed[list[i]] = 1
+            }
+        }
+        {
+            p = $1; pp = $2; pg = $3; st = $4
+            if (st ~ /^[ZX]/) next
+            live[p] = 1
+            pgid[p] = pg
+            cnt = child_count[pp] + 1
+            child_count[pp] = cnt
+            child[pp, cnt] = p
+            if (root != "" && pg == root) group_has_live = 1
+        }
+        END {
+            is_leader = 0
+            if (root != "") {
+                if (root in live) {
+                    if (pgid[root] == root && root != my_pgid) is_leader = 1
+                } else if (!has_marker && root != my_pgid && group_has_live) {
+                    is_leader = 1
+                }
+            }
+            q_head = 1; q_tail = 0
+            for (s in seed) {
+                if (s in live && !(s in seen)) {
+                    seen[s] = 1
+                    q[++q_tail] = s
+                }
+            }
+            while (q_head <= q_tail) {
+                cur = q[q_head++]
+                out = (out == "" ? cur : out " " cur)
+                cnt = child_count[cur] + 0
+                for (i = 1; i <= cnt; i++) {
+                    c = child[cur, i]
+                    if (!(c in seen)) {
+                        seen[c] = 1
+                        q[++q_tail] = c
+                    }
+                }
+            }
+            printf "%d %s\n", is_leader, out
+        }
+    '
+}
+
+_stop_live_targets() {
+    local root="$1" is_leader="$2" targets="$3"
+    ps -e -o pid=,pgid=,stat= 2>/dev/null | awk \
+        -v root="$root" -v is_leader="$is_leader" -v targets="$targets" '
+        BEGIN {
+            n = split(targets, list, " ")
+            for (i = 1; i <= n; i++) {
+                if (list[i] != "") wanted[list[i]] = 1
+            }
+        }
+        {
+            p = $1; pg = $2; st = $3
+            if (st ~ /^[ZX]/) next
+            if (p in wanted) alive = (alive == "" ? p : alive " " p)
+            if (is_leader == 1 && pg == root) group_alive = 1
+        }
+        END {
+            printf "%d %s\n", group_alive + 0, alive
+        }
+    '
+}
+
 stop_pidfile() {
-    local file="$1" pid
-    [ -s "$file" ] || return 0
-    pid="$(cat "$file")"
-    kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 50); do
-        kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null || break
+    local file="$1" marker="${2:-}" pid="" args="" my_pgid="" has_marker=0
+    local is_leader=0 group_alive=0 targets="" target="" start=0 IFS=' '
+    [ -e "$file" ] || return 0
+    pid="$(tr -d '[:space:]' <"$file" 2>/dev/null || true)"
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+        rm -f "$file"
+        return 0
+    fi
+    if [ -n "$marker" ]; then
+        has_marker=1
+        args="$(ps -ww -o args= -p "$pid" 2>/dev/null || true)"
+        case "$args" in
+            *"$marker"*) ;;
+            *)
+                rm -f "$file"
+                return 0
+                ;;
+        esac
+    fi
+    my_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]' || true)"
+    read -r is_leader targets < <(_stop_tree "$pid" "$my_pgid" "$has_marker" "$pid")
+    if [ "$is_leader" -eq 0 ] && [ -z "$targets" ]; then
+        rm -f "$file"
+        return 0
+    fi
+    if [ "$is_leader" -eq 1 ]; then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+    fi
+    for target in $targets; do
+        kill -TERM "$target" 2>/dev/null || true
+    done
+    start="$SECONDS"
+    while :; do
+        read -r group_alive targets < <(_stop_live_targets "$pid" "$is_leader" "$targets")
+        [ "$group_alive" -eq 0 ] && [ -z "$targets" ] && break
+        [ "$((SECONDS - start))" -ge 10 ] && break
         sleep 0.2
     done
+    if [ "$group_alive" -eq 1 ] || [ -n "$targets" ]; then
+        if [ -n "$targets" ]; then
+            read -r _ targets < <(_stop_tree "" "" 1 "$targets")
+        fi
+        if [ "$is_leader" -eq 1 ]; then
+            kill -KILL -- "-$pid" 2>/dev/null || true
+        fi
+        for target in $targets; do
+            kill -KILL "$target" 2>/dev/null || true
+        done
+        for _ in $(seq 1 20); do
+            read -r group_alive targets < <(_stop_live_targets "$pid" "$is_leader" "$targets")
+            [ "$group_alive" -eq 0 ] && [ -z "$targets" ] && break
+            sleep 0.1
+        done
+    fi
     rm -f "$file"
+}
+
+stop_vite() {
+    stop_pidfile "$LANE_DIR/vite.pid" "--config $LANE_DIR/vite.config.mjs"
 }
 
 start_functions() {
@@ -246,22 +407,45 @@ start_stripe_listen() {
     return 1
 }
 
+# Vite's own config loaders write temp files and its cache into the worktree, so
+# the lane loads vite.config.ts in memory and keeps the cache in $LANE_DIR.
+write_vite_config() {
+    mkdir -p "$LANE_DIR/vite-cache"
+    node -e '
+        const fs = require("fs"), path = require("path"), { pathToFileURL } = require("url");
+        const [root, laneDir] = process.argv.slice(1).map((dir) => fs.realpathSync(dir));
+        const vite = pathToFileURL(path.join(root, "node_modules/vite/dist/node/index.js")).href;
+        fs.writeFileSync(path.join(laneDir, "vite.config.mjs"), `import { loadConfigFromFile, mergeConfig } from ${JSON.stringify(vite)};
+
+export default async (env) => {
+    const loaded = await loadConfigFromFile(env, undefined, ${JSON.stringify(root)}, undefined, undefined, "runner");
+    return mergeConfig(loaded?.config ?? {}, { cacheDir: ${JSON.stringify(path.join(laneDir, "vite-cache"))} });
+};
+`);
+    ' "$REPO_ROOT" "$LANE_DIR"
+}
+
 start_vite() {
-    stop_pidfile "$LANE_DIR/vite.pid"
+    check_worktree_deps || return 1
+    write_vite_config
+    stop_vite
     (cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
-        detach npx vite --host 127.0.0.1 --port 5173 --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
+        detach "$REPO_ROOT/node_modules/.bin/vite" --config "$LANE_DIR/vite.config.mjs" --configLoader native \
+        --host 127.0.0.1 --port "$APP_PORT" --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
         echo $! >"$LANE_DIR/vite.pid")
 }
 
 main() {
     check_settings || exit 1
     if [ "$(id -u)" = 0 ]; then
-        reexec_as_lane_user
+        reexec_as_lane_user || exit 1
     fi
+    check_lane_tools || exit 1
+    check_worktree_deps || exit 1
 
     mkdir -p "$LANE_DIR/logs"
 
-    if [ -s "$LANE_DIR/start.json" ] && bash "$REPO_ROOT/scripts/qa/doctor.sh" >/dev/null 2>&1; then
+    if [ -s "$LANE_DIR/start.json" ] && CLEFFY_QA_APP_PORT="$APP_PORT" bash "$REPO_ROOT/scripts/qa/doctor.sh" >/dev/null 2>&1; then
         echo "READY $APP_URL $(start_json API_URL)"
         exit 0
     fi

@@ -672,11 +672,25 @@ export class SyncEngine {
 
     private installHooks(store: AnnotationStore): void {
         store.setDirtyHook((ids) => {
+            if (this.stopped) {
+                return;
+            }
+            const pageId = store.lessonPageId;
+            if (pageId !== null) {
+                const current = this.pages.get(pageId);
+                if (current && current !== store) {
+                    void current.reloadFromMirror(ids, { includeQueued: true }).catch(() => undefined);
+                }
+            }
             this.announce('written', ids);
             this.requestFlush();
         });
         // Ink the store could not write: the status says so (see drain).
-        store.setHeldHook(() => this.requestFlush());
+        store.setHeldHook(() => {
+            if (!this.stopped) {
+                this.requestFlush();
+            }
+        });
         // Its Retry asks the server whether a newer version overtook a held
         // mark, and draws the server's version of any that one did.
         store.setRetryHooks({

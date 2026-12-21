@@ -67,6 +67,7 @@ const DEAD_COPY: Record<GiftDeadState, { title: string; line?: string }> = {
 
 const TIER_NAME: Record<GiftTier, string> = { teacher: 'Teacher', personal: 'Personal' };
 const GIFT_ERROR = 'Could not open this invite. Try again in a moment.';
+const USED_CHECK_ERROR = 'We couldn’t finish checking your invite. Try again in a moment.';
 const MS_PER_DAY = 86_400_000;
 const ACCOUNT_EXISTS = 'You already have an account. Sign in and the gift is added.';
 
@@ -327,7 +328,8 @@ const GiftSetup = ({
         if (!mountedRef.current) {
             return;
         }
-        if (preview.kind === 'used' && result.kind !== 'ok') {
+        const inconclusive = result.kind === 'unknown' || result.kind === 'rate_limited';
+        if (preview.kind === 'used' && result.kind !== 'ok' && !inconclusive) {
             onDead('used');
             return;
         }
@@ -351,7 +353,11 @@ const GiftSetup = ({
             case 'unknown':
             case 'rate_limited':
             case 'refused':
-                setStep({ kind: 'start', busy: false, error: GIFT_ERROR });
+                setStep({
+                    kind: 'start',
+                    busy: false,
+                    error: preview.kind === 'used' ? USED_CHECK_ERROR : GIFT_ERROR,
+                });
                 return;
         }
     };
@@ -402,7 +408,20 @@ const GiftSetup = ({
     }
 
     if (preview.kind === 'used') {
-        return step.kind === 'start' && step.busy ? <OpeningGift /> : <DeadGift state="used" token={preview.token} />;
+        if (step.kind === 'start' && step.busy) {
+            return <OpeningGift />;
+        }
+        if (step.kind === 'start' && step.error) {
+            return (
+                <SplitBrandShell art={<SignInArt />} title="Invite">
+                    <ErrorText>{step.error}</ErrorText>
+                    <Button size="lg" className="mt-4 w-full" onClick={() => void handleAccept()}>
+                        Try again
+                    </Button>
+                </SplitBrandShell>
+            );
+        }
+        return <DeadGift state="used" token={preview.token} />;
     }
 
     if (step.kind === 'check_email') {

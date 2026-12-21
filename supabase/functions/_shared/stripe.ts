@@ -85,8 +85,7 @@ export const expireOpenCheckoutSessions = async (stripe: Stripe, customerId: str
  * `status: 'all'` on purpose: the caller decides which statuses mean "already
  * subscribed", and that rule has to match the one applied to our own mirror
  * (holdsRunningSubscription), not Stripe's default of "everything except the
- * ended ones". A trial checkout pages on with `startingAfter` until Stripe has
- * no more, because an earlier paid subscription can sit past the first page.
+ * ended ones".
  */
 export const customerSubscriptionPage = async (
     stripe: Stripe,

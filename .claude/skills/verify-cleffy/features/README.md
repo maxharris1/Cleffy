@@ -1,6 +1,6 @@
 # Verify-cleffy journeys
 
-Ten journeys cover the directories under `src/`, `src/features/` and `supabase/functions/`.
+Eleven journeys cover the directories under `src/`, `src/features/` and `supabase/functions/`.
 
 ## Baseline
 
@@ -18,6 +18,7 @@ Follow [Launch](../SKILL.md#launch) and [Doctor](../SKILL.md#doctor) before any 
 8. [billing-and-subscriptions](./billing-and-subscriptions.md)
 9. [classroom-and-students](./classroom-and-students.md)
 10. [free-access](./free-access.md)
+11. [lesson-calls](./lesson-calls.md)
 
 ## Area map
 
@@ -37,6 +38,7 @@ Each row is one immediate child directory of `src/`, `src/features/` or `supabas
 | `src/features/account` | [auth-and-account](./auth-and-account.md) | Signed in as `qa-lapsed`, open `/account`; it shows the email and the Free plan. Deleting the account is driven only with `qa-new` on a lane you will reboot. |
 | `src/features/auth` | [auth-and-account](./auth-and-account.md) | Log in as `qa-new` with `node scripts/qa/drive-example.mjs`. `/register` shows its form. Needs a human check for the confirmation and reset emails. |
 | `src/features/billing` | [billing-and-subscriptions](./billing-and-subscriptions.md) | Signed in as `qa-subscribed`, the account menu shows `Personal`; signed in as `qa-lapsed`, it shows `Free`. Needs a human check for Stripe checkout and the Stripe portal. |
+| `src/features/call` | [lesson-calls](./lesson-calls.md) | Run `npm run test -- --maxWorkers=2 src/features/call` to check the call hooks and the header button. On a lane booted with `VITE_FEATURE_LESSON_CALL=1`, signed in as `qa-gift`, upload a score; its header shows `Lesson call`. Signed in as `qa-new`, an uploaded score's header shows none. |
 | `src/features/demo` | [landing-and-demo](./landing-and-demo.md) | Signed out, open `/try`; the demo score renders and the page can be marked up. |
 | `src/features/export` | [viewer-and-markup](./viewer-and-markup.md) | Signed in as `qa-new`, upload a score, open the Export menu and export a PDF; the download event fires with a `.pdf` file. |
 | `src/features/fingering` | [score-analysis-and-playback](./score-analysis-and-playback.md) | Needs a human check: suggestions read the scanned notes, and a lane cannot scan a score (see What cannot be driven). In a lane, signed in as `qa-new` with an uploaded score, the viewer opens without an error. |

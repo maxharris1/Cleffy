@@ -86,7 +86,7 @@ export const holdsRunningSubscription = (
  */
 export type CollectionMethod = 'charge_automatically' | 'send_invoice';
 
-export interface SubscriptionUpsert {
+export interface SubscriptionUpsert extends AgreedTerms {
     stripe_subscription_id: string;
     user_id: string;
     tier: BillingTier;
@@ -115,6 +115,35 @@ export interface SubscriptionUpsert {
     ended_at: string | null;
 }
 
+export type AgreedTermCurrency = 'usd' | 'eur' | 'gbp';
+export type AgreedRenewalInterval = 'month' | 'year';
+
+/** Must equal billingTerms.CURRENCIES; restated because this module has no imports. */
+export const AGREED_TERM_CURRENCIES: readonly AgreedTermCurrency[] = ['usd', 'eur', 'gbp'];
+
+/** All four fields are set or all are null (subscriptions_terms_all_or_none). */
+export interface AgreedTerms {
+    amount_minor: number | null;
+    currency: AgreedTermCurrency | null;
+    renewal_interval: AgreedRenewalInterval | null;
+    tax_inclusive: boolean | null;
+}
+
+interface StripePriceAmountLike {
+    unit_amount?: number | null;
+    tax_behavior?: string | null;
+}
+
+export interface StripePriceLike extends StripePriceAmountLike {
+    id?: string | null;
+    currency?: string | null;
+    billing_scheme?: string | null;
+    transform_quantity?: unknown;
+    recurring?: { interval?: string | null; interval_count?: number | null; usage_type?: string | null } | null;
+    /** Present only when the retrieve expands `items.data.price.currency_options`. */
+    currency_options?: Record<string, StripePriceAmountLike | undefined> | null;
+}
+
 /** Only the fields this handler reads — not a full mirror of Stripe's type. */
 export interface StripeSubscriptionLike {
     id: string;
@@ -130,8 +159,19 @@ export interface StripeSubscriptionLike {
     customer?: string | { id?: string } | null;
     collection_method?: string | null;
     metadata?: Record<string, string> | null;
+    currency?: string | null;
+    discount?: unknown;
+    discounts?: ReadonlyArray<unknown> | null;
     items?: {
-        data?: Array<{ price?: { id?: string | null } | null; current_period_end?: number | null } | undefined>;
+        data?: Array<
+            | {
+                  price?: StripePriceLike | null;
+                  quantity?: number | null;
+                  discounts?: ReadonlyArray<unknown> | null;
+                  current_period_end?: number | null;
+              }
+            | undefined
+        >;
     } | null;
 }
 
@@ -308,6 +348,7 @@ export interface PurchaseNotice {
     purchasedAt: string;
     trialEnd: string | null;
     firstChargeOn: string | null;
+    buyerTimeZone?: string;
 }
 
 /** A subscription that has just been set to end instead of renewing. */
@@ -713,6 +754,18 @@ export const cancellationNoticeFrom = (
 
 export const isGrantFirstCharge = (sub: StripeSubscriptionLike): boolean => sub.metadata?.first_charge === 'grant_end';
 
+const isValidTimeZone = (zone: string): boolean => {
+    if (!zone || zone !== zone.trim()) {
+        return false;
+    }
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: zone });
+        return true;
+    } catch {
+        return false;
+    }
+};
+
 export const purchaseNoticeFrom = (
     event: StripeEventLike,
     session: StripeCheckoutSessionLike,
@@ -727,6 +780,8 @@ export const purchaseNoticeFrom = (
     const grant = isGrantFirstCharge(sub);
     const trialEnd = grant ? null : (trialPeriodOf(sub)?.endIso ?? null);
     const firstChargeOn = grant || trialEnd ? (sub.metadata?.first_charge_on ?? '') : '';
+    const rawBuyerTimeZone = !grant && trialEnd ? (sub.metadata?.buyer_time_zone ?? '') : '';
+    const buyerTimeZone = isValidTimeZone(rawBuyerTimeZone) ? rawBuyerTimeZone : null;
     return {
         userId,
         sessionId: session.id,
@@ -746,6 +801,7 @@ export const purchaseNoticeFrom = (
             new Date().toISOString(),
         trialEnd,
         firstChargeOn: /^\d{4}-\d{2}-\d{2}$/.test(firstChargeOn) ? firstChargeOn : null,
+        ...(buyerTimeZone ? { buyerTimeZone } : {}),
     };
 };
 
@@ -784,6 +840,72 @@ export const eventStampOf = (event: StripeEventLike): string | null =>
         ? new Date(event.created * 1000).toISOString()
         : null;
 
+const NO_AGREED_TERMS: AgreedTerms = {
+    amount_minor: null,
+    currency: null,
+    renewal_interval: null,
+    tax_inclusive: null,
+};
+
+const hasAny = (list: ReadonlyArray<unknown> | null | undefined): boolean => Array.isArray(list) && list.length > 0;
+
+const isAgreedCurrency = (currency: string): currency is AgreedTermCurrency =>
+    (AGREED_TERM_CURRENCIES as readonly string[]).includes(currency);
+
+/** Null terms unless the subscription's own price alone decides the renewal charge. */
+export const agreedTermsOf = (sub: StripeSubscriptionLike): AgreedTerms => {
+    const currency = typeof sub.currency === 'string' ? sub.currency.toLowerCase() : null;
+    if (currency === null || !isAgreedCurrency(currency)) {
+        return NO_AGREED_TERMS;
+    }
+    if (sub.discount != null || hasAny(sub.discounts)) {
+        return NO_AGREED_TERMS;
+    }
+    const items = sub.items?.data ?? [];
+    const item = items[0];
+    if (items.length !== 1 || !item || item.quantity !== 1 || hasAny(item.discounts)) {
+        return NO_AGREED_TERMS;
+    }
+    const price = item.price;
+    if (!price || (price.billing_scheme != null && price.billing_scheme !== 'per_unit')) {
+        return NO_AGREED_TERMS;
+    }
+    if (price.transform_quantity != null) {
+        return NO_AGREED_TERMS;
+    }
+    const recurring = price.recurring;
+    const interval = recurring?.interval;
+    if (
+        !recurring ||
+        (interval !== 'month' && interval !== 'year') ||
+        recurring.interval_count !== 1 ||
+        (recurring.usage_type != null && recurring.usage_type !== 'licensed')
+    ) {
+        return NO_AGREED_TERMS;
+    }
+    const option =
+        price.currency_options && Object.hasOwn(price.currency_options, currency)
+            ? price.currency_options[currency]
+            : undefined;
+    const source = option ?? (price.currency?.toLowerCase() === currency ? price : null);
+    if (!source) {
+        return NO_AGREED_TERMS;
+    }
+    const amount = source.unit_amount;
+    if (typeof amount !== 'number' || !Number.isInteger(amount) || amount < 0) {
+        return NO_AGREED_TERMS;
+    }
+    if (source.tax_behavior !== 'inclusive' && source.tax_behavior !== 'exclusive') {
+        return NO_AGREED_TERMS;
+    }
+    return {
+        amount_minor: amount,
+        currency,
+        renewal_interval: interval,
+        tax_inclusive: source.tax_behavior === 'inclusive',
+    };
+};
+
 export const subscriptionRowFrom = (
     sub: StripeSubscriptionLike,
     userId: string,
@@ -804,6 +926,7 @@ export const subscriptionRowFrom = (
         last_event_created_at: lastEventCreatedAt,
         collection_method: collectionMethodOf(sub),
         ended_at: endedAtOf(sub),
+        ...agreedTermsOf(sub),
     };
 };
 

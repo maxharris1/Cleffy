@@ -74,6 +74,8 @@ export interface ToolbarProps {
      * the viewer can let the first and last page scroll clear of it.
      */
     onObscuredChange?: (edges: ObscuredEdges) => void;
+    /** 'bottom' pins the bar to the viewport's bottom edge at every width (side-by-side lesson page). */
+    dock?: 'auto' | 'bottom';
 }
 
 /**
@@ -87,7 +89,7 @@ export interface ToolbarProps {
  * viewer lets the first page scroll clear of it (onObscuredChange). Hidden
  * entirely for view-only roles (M3).
  */
-export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
+export const Toolbar = ({ store, onObscuredChange, dock = 'auto' }: ToolbarProps) => {
     const tool = useViewerStore((s) => s.tool);
     const color = useViewerStore((s) => s.color);
     const widthKey = useViewerStore((s) => s.widthKey);
@@ -269,7 +271,11 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
             ref={overlayRef}
             data-toolbar
             data-ui-overlay
-            className="pointer-events-none absolute bottom-[calc(0.75rem+var(--safe-bottom))] left-[max(0.5rem,var(--safe-left))] right-[max(0.5rem,var(--safe-right))] z-20 flex justify-center sm:inset-x-0 sm:bottom-auto sm:top-3"
+            className={
+                dock === 'bottom'
+                    ? 'pointer-events-none fixed bottom-[calc(0.75rem+var(--safe-bottom))] left-[max(0.5rem,var(--safe-left))] right-[max(0.5rem,var(--safe-right))] z-20 flex justify-center sm:inset-x-0 sm:bottom-4'
+                    : 'pointer-events-none absolute bottom-[calc(0.75rem+var(--safe-bottom))] left-[max(0.5rem,var(--safe-left))] right-[max(0.5rem,var(--safe-right))] z-20 flex justify-center sm:inset-x-0 sm:bottom-auto sm:top-3'
+            }
         >
             <div
                 ref={safeBottomProbeRef}
@@ -358,7 +364,11 @@ export const Toolbar = ({ store, onObscuredChange }: ToolbarProps) => {
                             aria-label={styleLabel}
                             // Lifts the viewer frame over floating UI while open (LocalViewerFrame).
                             data-toolbar-popup
-                            className={`ui-menu-pop absolute inset-x-0 bottom-full mx-auto mb-2 w-fit max-w-full rounded-[18px] bg-white px-3 py-2 ${BAR_SHADOW} [--transform-origin:bottom_center] sm:bottom-auto sm:[--transform-origin:top_center] sm:top-full sm:mb-0 sm:mt-2 lg:hidden`}
+                            className={`ui-menu-pop absolute inset-x-0 bottom-full mx-auto mb-2 w-fit max-w-full rounded-[18px] bg-white px-3 py-2 ${BAR_SHADOW} [--transform-origin:bottom_center] ${
+                                dock === 'bottom'
+                                    ? ''
+                                    : 'sm:bottom-auto sm:[--transform-origin:top_center] sm:top-full sm:mb-0 sm:mt-2 '
+                            }lg:hidden`}
                         >
                             {showColors ? (
                                 <>

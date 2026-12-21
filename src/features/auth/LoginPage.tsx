@@ -11,6 +11,7 @@ import { signInWithPassword } from '@/features/auth/session';
 import { CancelSubscriptionLink } from '@/features/billing/CancelSubscriptionLink';
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import { SignInArt } from '@/features/marketing/SignInArt';
+import { isSupabaseConfigured } from '@/lib/supabase';
 import { SplitBrandShell } from '@/ui/BrandShell';
 import { formNoteClassName, formNoteLinkClassName, linkClassName } from '@/ui/classNames';
 
@@ -103,7 +104,9 @@ const LoginForm = ({ next, explicitNext }: { next: AuthNextPath; explicitNext: b
                         setUnconfirmed(isEmailNotConfirmed(err) ? email : null);
                         throw err;
                     }
-                    navigate(next, { replace: true });
+                    if (!isSupabaseConfigured()) {
+                        navigate(next, { replace: true });
+                    }
                 }}
             />
         </SplitBrandShell>
