@@ -8,16 +8,91 @@ STRIPE_VERSION=1.56.0
 
 has_version_token() { tr -s '[:space:]' '\n' | grep -Fx -- "$1" >/dev/null; }
 
-install_cli() {
-    local name="$1" version="$2"
-    if "$name" --version 2>/dev/null | has_version_token "$version"; then
-        echo "[cloud-setup] $name $version already installed"
-    elif npm i -g "$name@$version"; then
-        echo "[cloud-setup] $name $version installed"
-    else
-        npm i -g --prefix "$HOME/.local" "$name@$version"
-        echo "[cloud-setup] $name $version installed in $HOME/.local/bin; put it on PATH"
+has_perm() {
+    [ -n "$(find "$1" -maxdepth 0 -perm "$2" 2>/dev/null || true)" ]
+}
+
+path_accessible_by_other() {
+    local path="$1" cur="/" hops=0 part next target final=""
+    local -a rem=() parts=()
+    [[ "$path" == /* && "$path" != */ ]] || return 1
+    [ -d / ] && has_perm / -0001 || return 1
+    IFS=/ read -r -a rem <<<"${path#/}"
+    while [ "${#rem[@]}" -gt 0 ]; do
+        part="${rem[0]}"
+        rem=("${rem[@]:1}")
+        if [ -z "$part" ] || [ "$part" = . ]; then
+            continue
+        fi
+        if [ "$part" = .. ]; then
+            cur="${cur%/*}"
+            cur="${cur:-/}"
+            continue
+        fi
+        if [ "$cur" = / ]; then next="/$part"; else next="$cur/$part"; fi
+        if [ -L "$next" ]; then
+            hops=$((hops + 1))
+            [ "$hops" -le 40 ] || return 1
+            target="$(readlink -- "$next")" || return 1
+            [ -n "$target" ] || return 1
+            if [[ "$target" == */ && "${#rem[@]}" -eq 0 ]]; then
+                return 1
+            fi
+            if [[ "$target" == /* ]]; then
+                cur="/"
+                target="${target#/}"
+            fi
+            IFS=/ read -r -a parts <<<"$target"
+            rem=(${parts[@]+"${parts[@]}"} ${rem[@]+"${rem[@]}"})
+            continue
+        fi
+        if [ "${#rem[@]}" -eq 0 ]; then
+            final="$next"
+            break
+        fi
+        [ -d "$next" ] && has_perm "$next" -0001 || return 1
+        cur="$next"
+    done
+    [ -n "$final" ] && [ -f "$final" ] && has_perm "$final" -0001 || return 1
+    if [ "$(od -An -tx1 -N2 -- "$final" 2>/dev/null | tr -d ' \n')" = 2321 ]; then
+        has_perm "$final" -0004 || return 1
     fi
+}
+
+verify_tool() {
+    local name="$1" version="$2" quiet="${3:-}" tool_path out status=0
+    tool_path="$(BASH_ENV= bash --noprofile --norc -c 'type -P -- "$1"' _ "$name" 2>/dev/null || true)"
+    if [[ -z "$tool_path" || "$tool_path" != /* ]]; then
+        [ "$quiet" = quiet ] || echo "[cloud-setup] FAILED $name: not found on PATH" >&2
+        return 1
+    fi
+    if [ "$(id -u)" = 0 ] && ! path_accessible_by_other "$tool_path"; then
+        [ "$quiet" = quiet ] || echo "[cloud-setup] FAILED $name: not accessible to a non-root lane user" >&2
+        return 1
+    fi
+    if [ "$name" = stripe ]; then
+        out="$(STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 BASH_ENV= bash --noprofile --norc -c '"$1" --version' _ "$tool_path" 2>/dev/null)" || status=$?
+    else
+        out="$(BASH_ENV= bash --noprofile --norc -c '"$1" --version' _ "$tool_path" 2>/dev/null)" || status=$?
+    fi
+    if [ "$status" -ne 0 ] || ! has_version_token "$version" <<<"$out"; then
+        [ "$quiet" = quiet ] || echo "[cloud-setup] FAILED $name: pinned version $version not resolved on PATH" >&2
+        return 1
+    fi
+}
+
+install_cli() {
+    local name="$1" version="$2" scope="installed"
+    if verify_tool "$name" "$version" quiet; then
+        echo "[cloud-setup] $name $version already installed"
+        return 0
+    fi
+    if ! npm i -g "$name@$version"; then
+        npm i -g --prefix "$HOME/.local" "$name@$version" || return 1
+        scope="installed locally"
+    fi
+    verify_tool "$name" "$version" || return 1
+    echo "[cloud-setup] $name $version $scope"
 }
 
 stripe_asset() {
@@ -45,7 +120,7 @@ install_stripe_tarball() {
 
 install_stripe() {
     local asset arch sha bindir dir status=0
-    if STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version 2>/dev/null | has_version_token "$STRIPE_VERSION"; then
+    if verify_tool stripe "$STRIPE_VERSION" quiet; then
         echo "[cloud-setup] stripe $STRIPE_VERSION already installed"
         return 0
     fi
@@ -60,8 +135,12 @@ install_stripe() {
     } || status=$?
     rm -rf "$dir"
     [ "$status" = 0 ] || return "$status"
-    echo "[cloud-setup] stripe $STRIPE_VERSION installed in $bindir"
-    [ "$bindir" = /usr/local/bin ] || echo "[cloud-setup] put $bindir on PATH"
+    verify_tool stripe "$STRIPE_VERSION" || return 1
+    if [ "$bindir" = /usr/local/bin ]; then
+        echo "[cloud-setup] stripe $STRIPE_VERSION installed"
+    else
+        echo "[cloud-setup] stripe $STRIPE_VERSION installed locally"
+    fi
 }
 
 main() {

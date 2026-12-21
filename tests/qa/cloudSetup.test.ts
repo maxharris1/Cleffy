@@ -1,13 +1,30 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 const SCRIPT = join(process.cwd(), 'scripts/qa/cloud-setup.sh');
+const PINNED_VERSIONS = {
+    supabase: '3.2.0',
+    deno: '2.7.14',
+    stripe: '1.56.0',
+} as const;
+const STRIPE_X86_64_SHA = '85c1508970251f7d0e99938e3d76a05fb85c6cf7d81237c2e7eb4f13cf2cc367';
 
 const STUBS: Record<string, string> = {
+    id: 'if [ "${1:-}" = -u ]; then echo 1000; else exit 1; fi',
     stripe: 'printf "stripe version %s\\n" "$FAKE_STRIPE_VERSION"',
     supabase: 'printf "%s\\n" "$FAKE_CLI_VERSION"',
     deno: 'printf "%b" "$FAKE_CLI_VERSION"',
@@ -40,6 +57,315 @@ const run = (command: string, env: Record<string, string>) => {
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
+};
+
+const SYS_TOOLS = [
+    'bash',
+    'sh',
+    'env',
+    'tr',
+    'grep',
+    'find',
+    'readlink',
+    'od',
+    'mktemp',
+    'tar',
+    'gzip',
+    'mkdir',
+    'rm',
+    'install',
+    'sha256sum',
+    'id',
+    'uname',
+    'dirname',
+    'cat',
+    'cp',
+    'chmod',
+    'ln',
+    'stat',
+];
+
+const resolveHostTool = (name: string): string => {
+    const searchDirs = (process.env.PATH ?? '/usr/bin:/bin').split(':').filter(Boolean);
+    for (const dir of searchDirs) {
+        const candidate = join(dir, name);
+        if (existsSync(candidate)) return candidate;
+    }
+    throw new Error(`Required host tool not found on PATH: ${name}`);
+};
+
+const REAL_SHA256SUM = resolveHostTool('sha256sum');
+const REAL_INSTALL = resolveHostTool('install');
+const REAL_CHMOD = resolveHostTool('chmod');
+
+const ancestorsWorldTraversable = (dir: string): boolean => {
+    let cur = resolve(dir);
+    for (;;) {
+        if ((statSync(cur).mode & 0o001) === 0) return false;
+        const parent = dirname(cur);
+        if (parent === cur) return true;
+        cur = parent;
+    }
+};
+
+const makeFixtureRoot = (worldTraversable: boolean): string => {
+    const base = worldTraversable && !ancestorsWorldTraversable(tmpdir()) ? '/tmp' : tmpdir();
+    const root = mkdtempSync(join(base, 'cloud-setup-fx-'));
+    if (worldTraversable) chmodSync(root, 0o755);
+    return root;
+};
+
+const writeExecutable = (filePath: string, body: string, mode = 0o755) => {
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(filePath, mode);
+};
+
+const writeToolStub = (filePath: string, tool: keyof typeof PINNED_VERSIONS, version: string, mode = 0o755) => {
+    const body =
+        tool === 'stripe'
+            ? `printf "stripe version %s\\n" "${version}"`
+            : tool === 'deno'
+              ? `printf "deno %s (stable, release, x86_64-unknown-linux-gnu)\\nv8 14.0.365.4-rusty\\n" "${version}"`
+              : `printf "%s\\n" "${version}"`;
+    writeExecutable(filePath, body, mode);
+};
+
+interface FullSetupFixtureOptions {
+    asRoot?: boolean;
+    homeMode?: number;
+    homeBinOnPath?: boolean;
+    homeBinBeforeGlobal?: boolean;
+    includeShadowBin?: boolean;
+    stubSha256?: boolean;
+    failGlobalNpm?: boolean | Array<'supabase' | 'deno'>;
+    failLocalNpm?: boolean;
+    npmInstallMode?: string;
+    npmSymlinkIntoHome?: boolean;
+    npmNoop?: boolean;
+    curlFail?: boolean;
+    stripeArchiveVersion?: string;
+    stripeInstallMode?: string;
+    recordPrivilegeTools?: boolean;
+    extraEnv?: Record<string, string>;
+}
+
+const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
+    const asRoot = opts.asRoot ?? false;
+    const root = makeFixtureRoot(asRoot);
+    const sysBin = join(root, 'sys-bin');
+    const stubs = join(root, 'stubs');
+    const globalBin = join(root, 'global-bin');
+    const shadowBin = join(root, 'shadow-bin');
+    const home = join(root, 'home');
+    const logs = join(root, 'logs');
+    const stripeStage = join(root, 'stripe-stage');
+    const stripeTarball = join(root, 'stripe.tar.gz');
+
+    for (const dir of [sysBin, stubs, globalBin, home, logs, stripeStage]) {
+        mkdirSync(dir, { recursive: true });
+        if (asRoot) chmodSync(dir, 0o755);
+    }
+    if (opts.includeShadowBin) {
+        mkdirSync(shadowBin, { recursive: true });
+        if (asRoot) chmodSync(shadowBin, 0o755);
+    }
+    if (opts.homeMode !== undefined) {
+        chmodSync(home, opts.homeMode);
+    }
+
+    for (const tool of SYS_TOOLS) {
+        symlinkSync(resolveHostTool(tool), join(sysBin, tool));
+    }
+
+    writeToolStub(join(stripeStage, 'stripe'), 'stripe', opts.stripeArchiveVersion ?? PINNED_VERSIONS.stripe, 0o755);
+    const tarResult = spawnSync('tar', ['-czf', stripeTarball, '-C', stripeStage, 'stripe'], { encoding: 'utf8' });
+    if (tarResult.status !== 0) {
+        throw new Error(`Failed to create stripe fixture tarball: ${tarResult.stderr}`);
+    }
+    const actualTarSha = spawnSync(REAL_SHA256SUM, [stripeTarball], { encoding: 'utf8' }).stdout.trim().split(/\s+/)[0];
+
+    const failGlobalList = Array.isArray(opts.failGlobalNpm)
+        ? opts.failGlobalNpm.join(',')
+        : opts.failGlobalNpm
+          ? 'supabase,deno'
+          : '';
+
+    writeExecutable(
+        join(stubs, 'npm'),
+        `set -euo pipefail
+printf '%s\\n' "$*" >>"$STUB_LOG/npm"
+if [ "\${1:-}" = ci ]; then exit 0; fi
+if [ "\${1:-}" = i ] && [ "\${2:-}" = -g ]; then
+    prefix=""
+    spec=""
+    if [ "\${3:-}" = --prefix ]; then
+        prefix="$4"
+        spec="$5"
+    else
+        spec="$3"
+    fi
+    pkg="\${spec%@*}"
+    ver="\${spec#*@}"
+    if [ -z "$prefix" ]; then
+        case ",\${NPM_FAIL_GLOBAL:-}," in
+            *,"$pkg",*) exit 1 ;;
+        esac
+        if [ "\${NPM_NOOP:-0}" = 1 ]; then exit 0; fi
+        if [ "\${NPM_SYMLINK_INTO_HOME:-0}" = 1 ]; then
+            target="$HOME/.local/lib/$pkg-bin"
+            mkdir -p "$HOME/.local/lib"
+            printf '#!/usr/bin/env bash\\nprintf "%s\\\\n" "%s"\\n' "$ver" >"$target"
+            "${REAL_CHMOD}" "\${NPM_INSTALL_MODE:-0755}" "$target"
+            ln -sf "$target" "$GLOBAL_BIN/$pkg"
+            exit 0
+        fi
+        dest="$GLOBAL_BIN/$pkg"
+    else
+        if [ "\${NPM_FAIL_LOCAL:-0}" = 1 ]; then exit 1; fi
+        if [ "\${NPM_NOOP:-0}" = 1 ]; then exit 0; fi
+        mkdir -p "$prefix/bin"
+        dest="$prefix/bin/$pkg"
+    fi
+    if [ "$pkg" = deno ]; then
+        printf '#!/usr/bin/env bash\\nprintf "deno %s (stable, release, x86_64-unknown-linux-gnu)\\\\n"\\n' "$ver" >"$dest"
+    else
+        printf '#!/usr/bin/env bash\\nprintf "%s\\\\n"\\n' "$ver" >"$dest"
+    fi
+    "${REAL_CHMOD}" "\${NPM_INSTALL_MODE:-0755}" "$dest"
+    exit 0
+fi
+exit 0`,
+    );
+
+    writeExecutable(join(stubs, 'npx'), `printf '%s\\n' "$*" >>"$STUB_LOG/npx"`);
+    writeExecutable(join(stubs, 'uname'), `case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac`);
+    writeExecutable(
+        join(stubs, 'curl'),
+        `printf '%s\\n' "$*" >>"$STUB_LOG/curl"
+if [ "\${CURL_FAIL:-0}" = 1 ]; then exit 22; fi
+out=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -o ]; then out="$2"; shift 2; continue; fi
+    shift
+done
+cp "$STRIPE_TARBALL" "$out"`,
+    );
+
+    if (opts.stubSha256 ?? true) {
+        writeExecutable(
+            join(stubs, 'sha256sum'),
+            `set -euo pipefail
+line="$(cat)"
+printf '%s\\n' "$line" >>"$STUB_LOG/sha256sum"
+expected_sha="\${line%% *}"
+file_path="\${line#*  }"
+[ "$expected_sha" = "${STRIPE_X86_64_SHA}" ] || exit 1
+printf '%s  %s\\n' "${actualTarSha}" "$file_path" | "${REAL_SHA256SUM}" -c --quiet -`,
+        );
+    }
+
+    writeExecutable(join(stubs, 'id'), `if [ "\${1:-}" = -u ]; then echo ${asRoot ? 0 : 1000}; else exit 1; fi`);
+    if (asRoot) {
+        writeExecutable(
+            join(stubs, 'install'),
+            `set -euo pipefail
+args=()
+mode_override="\${STRIPE_INSTALL_MODE:-}"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -m ] && [ -n "$mode_override" ]; then
+        args+=(-m "$mode_override")
+        shift 2
+        continue
+    fi
+    if [ "$1" = /usr/local/bin/stripe ]; then
+        args+=("$GLOBAL_BIN/stripe")
+    else
+        args+=("$1")
+    fi
+    shift
+done
+"${REAL_INSTALL}" "\${args[@]}"`,
+        );
+    }
+
+    if (opts.recordPrivilegeTools) {
+        writeExecutable(join(stubs, 'useradd'), `printf '%s\\n' "$*" >>"$STUB_LOG/useradd"; exit 99`);
+        writeExecutable(join(stubs, 'runuser'), `printf '%s\\n' "$*" >>"$STUB_LOG/runuser"; exit 99`);
+        writeExecutable(
+            join(stubs, 'chmod'),
+            `printf '%s\\n' "$*" >>"$STUB_LOG/chmod"
+exec "${REAL_CHMOD}" "$@"`,
+        );
+    }
+
+    const pathParts: string[] = [];
+    if (opts.includeShadowBin) pathParts.push(shadowBin);
+    if (opts.homeBinOnPath && opts.homeBinBeforeGlobal) pathParts.push(join(home, '.local/bin'));
+    pathParts.push(globalBin);
+    if (opts.homeBinOnPath && !opts.homeBinBeforeGlobal) pathParts.push(join(home, '.local/bin'));
+    pathParts.push(stubs, sysBin);
+    const lanePath = pathParts.join(':');
+
+    const baseEnv: Record<string, string> = {
+        PATH: lanePath,
+        HOME: home,
+        STUB_LOG: logs,
+        GLOBAL_BIN: globalBin,
+        STRIPE_TARBALL: stripeTarball,
+        NPM_FAIL_GLOBAL: failGlobalList,
+        NPM_FAIL_LOCAL: opts.failLocalNpm ? '1' : '0',
+        NPM_INSTALL_MODE: opts.npmInstallMode ?? '0755',
+        NPM_SYMLINK_INTO_HOME: opts.npmSymlinkIntoHome ? '1' : '0',
+        NPM_NOOP: opts.npmNoop ? '1' : '0',
+        CURL_FAIL: opts.curlFail ? '1' : '0',
+        STRIPE_INSTALL_MODE: opts.stripeInstallMode ?? '',
+        ...opts.extraEnv,
+    };
+
+    const log = (name: string) => {
+        try {
+            return readFileSync(join(logs, name), 'utf8');
+        } catch {
+            return '';
+        }
+    };
+
+    const runSetup = (overrideEnv: Record<string, string> = {}) =>
+        spawnSync(resolveHostTool('bash'), [SCRIPT], {
+            encoding: 'utf8',
+            env: { ...baseEnv, ...overrideEnv },
+        });
+
+    const runFreshShell = (cmd: string) =>
+        spawnSync(resolveHostTool('bash'), ['--noprofile', '--norc', '-c', cmd], {
+            encoding: 'utf8',
+            env: { PATH: lanePath, HOME: home },
+        });
+
+    const clearLogs = () => {
+        for (const name of ['npm', 'npx', 'curl', 'sha256sum', 'useradd', 'runuser', 'chmod']) {
+            rmSync(join(logs, name), { force: true });
+        }
+    };
+
+    const cleanup = () => {
+        if (existsSync(home)) chmodSync(home, 0o755);
+        rmSync(root, { recursive: true, force: true });
+    };
+
+    return {
+        root,
+        home,
+        globalBin,
+        shadowBin,
+        lanePath,
+        runSetup,
+        runFreshShell,
+        log,
+        clearLogs,
+        cleanup,
+    };
 };
 
 describe('cloud-setup.sh pinned CLI version check', () => {
@@ -78,5 +404,428 @@ describe('cloud-setup.sh pinned CLI version check', () => {
         });
         expect(result.stdout).toContain('deno 2.7.14 already installed');
         expect(result.npm).toBe('');
+    });
+});
+
+describe('cloud-setup.sh full entry point readiness (ac-1)', () => {
+    it('fails when global npm install fails for supabase and the local prefix fallback is off PATH', () => {
+        const fx = createFullSetupFixture({ failGlobalNpm: ['supabase'], homeBinOnPath: false });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain('supabase 3.2.0 installed');
+            expect(result.stderr).toContain('[cloud-setup] FAILED supabase: not found on PATH');
+            expect(existsSync(join(fx.home, '.local/bin/supabase'))).toBe(true);
+            expect(fx.runFreshShell('type -P supabase').status).not.toBe(0);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('fails when global npm install fails for deno and the local prefix fallback is off PATH', () => {
+        const fx = createFullSetupFixture({ failGlobalNpm: ['deno'], homeBinOnPath: false });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain('deno 2.7.14 installed');
+            expect(result.stderr).toContain('[cloud-setup] FAILED deno: not found on PATH');
+            expect(existsSync(join(fx.home, '.local/bin/deno'))).toBe(true);
+            expect(fx.runFreshShell('type -P deno').status).not.toBe(0);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('fails when stripe installs into $HOME/.local/bin while $HOME/.local/bin is off PATH', () => {
+        const fx = createFullSetupFixture({ homeBinOnPath: false });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain('stripe 1.56.0 installed');
+            expect(result.stderr).toContain('[cloud-setup] FAILED stripe: not found on PATH');
+            expect(existsSync(join(fx.home, '.local/bin/stripe'))).toBe(true);
+            expect(fx.runFreshShell('type -P stripe').status).not.toBe(0);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it.each([
+        { tool: 'supabase' as const, drifted: '3.1.0', pinned: PINNED_VERSIONS.supabase },
+        { tool: 'deno' as const, drifted: '2.7.13', pinned: PINNED_VERSIONS.deno },
+        { tool: 'stripe' as const, drifted: '1.55.0', pinned: PINNED_VERSIONS.stripe },
+    ])(
+        'fails when a drifted $tool version shadows the newly installed pin first on PATH',
+        ({ tool, drifted, pinned }) => {
+            const fx = createFullSetupFixture({ includeShadowBin: true, homeBinOnPath: true });
+            try {
+                writeToolStub(join(fx.shadowBin, tool), tool, drifted);
+                const result = fx.runSetup();
+                expect(result.status).not.toBe(0);
+                expect(result.stderr).toContain(
+                    `[cloud-setup] FAILED ${tool}: pinned version ${pinned} not resolved on PATH`,
+                );
+            } finally {
+                fx.cleanup();
+            }
+        },
+    );
+});
+
+describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac-2)', () => {
+    it('resolves exact pinned versions in a fresh shell after normal setup and on reuse without reinstalling', () => {
+        const fx = createFullSetupFixture({ homeBinOnPath: true });
+        try {
+            const first = fx.runSetup();
+            expect(first.status, first.stderr).toBe(0);
+            expect(fx.log('npm')).toContain(`i -g supabase@${PINNED_VERSIONS.supabase}`);
+            expect(fx.log('npm')).toContain(`i -g deno@${PINNED_VERSIONS.deno}`);
+            expect(fx.log('curl')).toContain(`stripe_${PINNED_VERSIONS.stripe}_linux_x86_64.tar.gz`);
+
+            const checkFresh = () => {
+                const supa = fx.runFreshShell('supabase --version');
+                expect(supa.status, supa.stderr).toBe(0);
+                expect(supa.stdout.trim()).toBe(PINNED_VERSIONS.supabase);
+
+                const deno = fx.runFreshShell('deno --version');
+                expect(deno.status, deno.stderr).toBe(0);
+                expect(deno.stdout).toContain(`deno ${PINNED_VERSIONS.deno}`);
+
+                const stripe = fx.runFreshShell(
+                    'STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version',
+                );
+                expect(stripe.status, stripe.stderr).toBe(0);
+                expect(stripe.stdout).toContain(PINNED_VERSIONS.stripe);
+            };
+
+            checkFresh();
+
+            fx.clearLogs();
+            const second = fx.runSetup();
+            expect(second.status, second.stderr).toBe(0);
+            expect(second.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
+            expect(second.stdout).toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+            expect(second.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} already installed`);
+            expect(fx.log('npm')).not.toContain('i -g');
+            expect(fx.log('curl')).toBe('');
+
+            checkFresh();
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('passes the root-mode global control on install and reuse without creating users or changing dir modes', () => {
+        const fx = createFullSetupFixture({ asRoot: true, homeMode: 0o700, recordPrivilegeTools: true });
+        try {
+            const first = fx.runSetup();
+            expect(first.status, first.stderr).toBe(0);
+            expect(fx.log('npx')).toContain('playwright install --with-deps chromium');
+            expect(fx.log('useradd')).toBe('');
+            expect(fx.log('runuser')).toBe('');
+            expect(fx.log('chmod')).toBe('');
+            expect(statSync(fx.home).mode & 0o777).toBe(0o700);
+            expect(statSync(fx.globalBin).mode & 0o777).toBe(0o755);
+
+            expect(fx.runFreshShell('supabase --version').stdout.trim()).toBe(PINNED_VERSIONS.supabase);
+            expect(fx.runFreshShell('deno --version').stdout).toContain(`deno ${PINNED_VERSIONS.deno}`);
+            expect(
+                fx.runFreshShell('STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version').stdout,
+            ).toContain(PINNED_VERSIONS.stripe);
+
+            fx.clearLogs();
+            const second = fx.runSetup();
+            expect(second.status, second.stderr).toBe(0);
+            expect(second.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
+            expect(second.stdout).toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+            expect(second.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} already installed`);
+            expect(fx.log('npm')).not.toContain('i -g');
+            expect(fx.log('curl')).toBe('');
+            expect(fx.log('useradd')).toBe('');
+            expect(fx.log('runuser')).toBe('');
+            expect(fx.log('chmod')).toBe('');
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('rejects tools under a 0700 private home on PATH when running as root (install and reuse)', () => {
+        const fx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            homeBinOnPath: true,
+            homeBinBeforeGlobal: true,
+            failGlobalNpm: ['supabase'],
+        });
+        try {
+            const onInstall = fx.runSetup();
+            expect(onInstall.status).not.toBe(0);
+            expect(onInstall.stderr).toContain('[cloud-setup] FAILED supabase: not accessible to a non-root lane user');
+
+            const onReuse = fx.runSetup({ NPM_FAIL_GLOBAL: '' });
+            expect(onReuse.status).not.toBe(0);
+            expect(onReuse.stdout).not.toContain('supabase 3.2.0 already installed');
+            expect(onReuse.stderr).toContain('[cloud-setup] FAILED supabase: not accessible to a non-root lane user');
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('rejects a symlink from a 0755 global bin into a 0700 private home when running as root (install and reuse)', () => {
+        const fx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            npmSymlinkIntoHome: true,
+        });
+        try {
+            const onInstall = fx.runSetup();
+            expect(onInstall.status).not.toBe(0);
+            expect(onInstall.stderr).toContain('[cloud-setup] FAILED supabase: not accessible to a non-root lane user');
+
+            const onReuse = fx.runSetup({ NPM_NOOP: '1' });
+            expect(onReuse.status).not.toBe(0);
+            expect(onReuse.stdout).not.toContain('supabase 3.2.0 already installed');
+            expect(onReuse.stderr).toContain('[cloud-setup] FAILED supabase: not accessible to a non-root lane user');
+
+            rmSync(join(fx.globalBin, 'supabase'));
+            symlinkSync('../home/.local/lib/supabase-bin', join(fx.globalBin, 'supabase'));
+            const onRelativeSymlink = fx.runSetup({ NPM_NOOP: '1' });
+            expect(onRelativeSymlink.status).not.toBe(0);
+            expect(onRelativeSymlink.stderr).toContain(
+                '[cloud-setup] FAILED supabase: not accessible to a non-root lane user',
+            );
+
+            const linkDir = join(fx.root, 'linked-bin');
+            symlinkSync(join(fx.home, '.local/lib'), linkDir);
+            symlinkSync('supabase-bin', join(fx.home, '.local/lib/supabase'));
+            const onSymlinkedDir = fx.runSetup({ NPM_NOOP: '1', PATH: `${linkDir}:${fx.lanePath}` });
+            expect(onSymlinkedDir.status).not.toBe(0);
+            expect(onSymlinkedDir.stderr).toContain(
+                '[cloud-setup] FAILED supabase: not accessible to a non-root lane user',
+            );
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('enforces #! readability, symlink-hop bounds, and non-directory targets in path_accessible_by_other', () => {
+        const root = makeFixtureRoot(true);
+        try {
+            const bin = join(root, 'bin');
+            mkdirSync(bin, { recursive: true });
+            chmodSync(bin, 0o755);
+
+            const binary = join(bin, 'elf-like');
+            writeFileSync(binary, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+            chmodSync(binary, 0o711);
+
+            const script = join(bin, 'shebang-script');
+            writeFileSync(script, '#!/bin/sh\necho ok\n');
+            chmodSync(script, 0o711);
+
+            const loopA = join(bin, 'loop-a');
+            const loopB = join(bin, 'loop-b');
+            symlinkSync(loopB, loopA);
+            symlinkSync(loopA, loopB);
+
+            const probe = (targetPath: string) =>
+                spawnSync('bash', ['-c', 'source "$1"; path_accessible_by_other "$2"', '_', SCRIPT, targetPath], {
+                    encoding: 'utf8',
+                });
+
+            expect(probe(binary).status).toBe(0);
+            expect(probe(script).status).not.toBe(0);
+            expect(probe(loopA).status).not.toBe(0);
+            expect(probe(bin).status).not.toBe(0);
+            expect(probe('relative/path').status).not.toBe(0);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        { tool: 'supabase' as const, mode: 0o700, label: '0700' },
+        { tool: 'supabase' as const, mode: 0o750, label: '0750' },
+        { tool: 'supabase' as const, mode: 0o711, label: '0711 #! script' },
+        { tool: 'deno' as const, mode: 0o700, label: '0700' },
+        { tool: 'deno' as const, mode: 0o750, label: '0750' },
+        { tool: 'deno' as const, mode: 0o711, label: '0711 #! script' },
+        { tool: 'stripe' as const, mode: 0o700, label: '0700' },
+        { tool: 'stripe' as const, mode: 0o750, label: '0750' },
+        { tool: 'stripe' as const, mode: 0o711, label: '0711 #! script' },
+    ])('rejects root-only $label executable for $tool in a 0755 global bin when running as root', ({ tool, mode }) => {
+        const modeOctal = `0${mode.toString(8)}`;
+        const fx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            npmInstallMode: tool === 'stripe' ? '0755' : modeOctal,
+            stripeInstallMode: tool === 'stripe' ? modeOctal : '',
+        });
+        try {
+            if (tool === 'deno') writeToolStub(join(fx.globalBin, 'supabase'), 'supabase', PINNED_VERSIONS.supabase);
+            if (tool === 'stripe') {
+                writeToolStub(join(fx.globalBin, 'supabase'), 'supabase', PINNED_VERSIONS.supabase);
+                writeToolStub(join(fx.globalBin, 'deno'), 'deno', PINNED_VERSIONS.deno);
+            }
+
+            const onInstall = fx.runSetup();
+            expect(onInstall.status).not.toBe(0);
+            expect(onInstall.stderr).toContain(`[cloud-setup] FAILED ${tool}: not accessible to a non-root lane user`);
+
+            const onReuse = fx.runSetup({ NPM_NOOP: '1' });
+            expect(onReuse.status).not.toBe(0);
+            expect(onReuse.stdout).not.toContain(`${tool} ${PINNED_VERSIONS[tool]} already installed`);
+            expect(onReuse.stderr).toContain(`[cloud-setup] FAILED ${tool}: not accessible to a non-root lane user`);
+        } finally {
+            fx.cleanup();
+        }
+    });
+});
+
+describe('cloud-setup.sh controls, failure paths, and diagnostic redaction (ac-3)', () => {
+    it('succeeds in the visible local control when non-root $HOME/.local/bin is on PATH', () => {
+        const fx = createFullSetupFixture({
+            homeMode: 0o700,
+            homeBinOnPath: true,
+            failGlobalNpm: true,
+        });
+        try {
+            const result = fx.runSetup();
+            expect(result.status, result.stderr).toBe(0);
+            expect(result.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} installed locally`);
+            expect(result.stdout).toContain(`deno ${PINNED_VERSIONS.deno} installed locally`);
+            expect(result.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} installed locally`);
+            expect(result.stdout).not.toContain(fx.home);
+            expect(result.stdout).not.toContain('put ');
+
+            expect(fx.runFreshShell('supabase --version').stdout.trim()).toBe(PINNED_VERSIONS.supabase);
+            expect(fx.runFreshShell('deno --version').stdout).toContain(`deno ${PINNED_VERSIONS.deno}`);
+            expect(
+                fx.runFreshShell('STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version').stdout,
+            ).toContain(PINNED_VERSIONS.stripe);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('repairs version drift in place when installers replace stale binaries on PATH', () => {
+        const fx = createFullSetupFixture({ asRoot: true, homeMode: 0o700 });
+        try {
+            writeToolStub(join(fx.globalBin, 'supabase'), 'supabase', '3.1.0');
+            writeToolStub(join(fx.globalBin, 'deno'), 'deno', '2.7.13');
+            writeToolStub(join(fx.globalBin, 'stripe'), 'stripe', '1.55.0');
+
+            const result = fx.runSetup();
+            expect(result.status, result.stderr).toBe(0);
+            expect(result.stdout).not.toContain('already installed');
+            expect(fx.runFreshShell('supabase --version').stdout.trim()).toBe(PINNED_VERSIONS.supabase);
+            expect(fx.runFreshShell('deno --version').stdout).toContain(`deno ${PINNED_VERSIONS.deno}`);
+            expect(
+                fx.runFreshShell('STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version').stdout,
+            ).toContain(PINNED_VERSIONS.stripe);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('fails closed when npm downloads fail globally and locally', () => {
+        const fx = createFullSetupFixture({ failGlobalNpm: true, failLocalNpm: true, homeBinOnPath: true });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain('installed locally');
+            expect(fx.log('curl')).toBe('');
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('fails closed when curl fails to download stripe and leaves no binary', () => {
+        const fx = createFullSetupFixture({ curlFail: true, homeBinOnPath: true });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(existsSync(join(fx.home, '.local/bin/stripe'))).toBe(false);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('enforces real sha256sum verification on stripe tarballs and leaves no binary on mismatch', () => {
+        const fx = createFullSetupFixture({ stubSha256: false, homeBinOnPath: true });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('[cloud-setup] FAILED stripe: checksum mismatch');
+            expect(existsSync(join(fx.home, '.local/bin/stripe'))).toBe(false);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('emits bounded diagnostics free of workspace paths, setting values, and unfiltered tool output', () => {
+        const sentinelSecret = 'sk_test_sentinel_do_not_leak_98765';
+        const sentinelStdout = 'UNFILTERED_STDOUT_LEAK_XYZ';
+        const sentinelStderr = 'UNFILTERED_STDERR_LEAK_ABC';
+
+        const assertRedacted = (combined: string, fixtureRoot: string) => {
+            expect(combined).not.toContain(process.cwd());
+            expect(combined).not.toContain(fixtureRoot);
+            expect(combined).not.toContain(sentinelSecret);
+            expect(combined).not.toContain(sentinelStdout);
+            expect(combined).not.toContain(sentinelStderr);
+        };
+
+        const missingFx = createFullSetupFixture({
+            failGlobalNpm: ['supabase'],
+            homeBinOnPath: false,
+            extraEnv: { STRIPE_SECRET_KEY_TEST: sentinelSecret },
+        });
+        try {
+            const result = missingFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('[cloud-setup] FAILED supabase: not found on PATH');
+            assertRedacted(`${result.stdout}\n${result.stderr}`, missingFx.root);
+        } finally {
+            missingFx.cleanup();
+        }
+
+        const rootPrivateFx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            homeBinOnPath: true,
+            homeBinBeforeGlobal: true,
+            failGlobalNpm: ['supabase'],
+            extraEnv: { STRIPE_SECRET_KEY_TEST: sentinelSecret },
+        });
+        try {
+            const result = rootPrivateFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('[cloud-setup] FAILED supabase: not accessible to a non-root lane user');
+            assertRedacted(`${result.stdout}\n${result.stderr}`, rootPrivateFx.root);
+        } finally {
+            rootPrivateFx.cleanup();
+        }
+
+        const noisyDriftFx = createFullSetupFixture({
+            includeShadowBin: true,
+            homeBinOnPath: true,
+            extraEnv: { STRIPE_SECRET_KEY_TEST: sentinelSecret },
+        });
+        try {
+            writeExecutable(
+                join(noisyDriftFx.shadowBin, 'supabase'),
+                `printf "3.1.0 %s %s %s\\n" "${sentinelStdout}" "${process.cwd()}" "$STRIPE_SECRET_KEY_TEST"
+printf "update available: %s %s\\n" "${PINNED_VERSIONS.supabase}" "${sentinelStderr}" >&2`,
+            );
+            const result = noisyDriftFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain(
+                `[cloud-setup] FAILED supabase: pinned version ${PINNED_VERSIONS.supabase} not resolved on PATH`,
+            );
+            assertRedacted(`${result.stdout}\n${result.stderr}`, noisyDriftFx.root);
+        } finally {
+            noisyDriftFx.cleanup();
+        }
     });
 });
