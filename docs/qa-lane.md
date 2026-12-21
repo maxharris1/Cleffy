@@ -6,13 +6,14 @@ process: no Docker. Supabase runs on the CLI's native runtime.
 
 ## Scripts
 
-| Script                           | npm          | What it does                                                                                                                                                  |
-| -------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scripts/qa/cloud-setup.sh`      |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0 (SHA256-checked). Starts nothing. |
-| `scripts/qa/prepare-worktree.sh` | `qa:boot`    | Runs first in `qa:boot`. Installs a worktree that has no `node_modules` from its own lockfile. Starts nothing.                                                |
-| `scripts/qa/boot-lane.sh`        | `qa:boot`    | Runs after `prepare-worktree.sh` succeeds. Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                   |
-| `scripts/qa/doctor.sh`           | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                                                        |
-| `scripts/qa/recover.sh`          | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                                                            |
+| Script                            | npm          | What it does                                                                                                                                                             |
+| --------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `scripts/qa/render-tool-setup.sh` |              | Renders a self-contained Bash installer (<= 16 KiB) for Supabase CLI 3.2.0, Deno 2.7.14 and Stripe CLI 1.56.0 that runs before a checkout, settings, Git or login exist. |
+| `scripts/qa/cloud-setup.sh`       |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0 (SHA256-checked). Starts nothing.            |
+| `scripts/qa/prepare-worktree.sh`  | `qa:boot`    | Runs first in `qa:boot`. Installs a worktree that has no `node_modules` from its own lockfile. Starts nothing.                                                           |
+| `scripts/qa/boot-lane.sh`         | `qa:boot`    | Runs after `prepare-worktree.sh` succeeds. Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                              |
+| `scripts/qa/doctor.sh`            | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                                                                   |
+| `scripts/qa/recover.sh`           | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                                                                       |
 
 The lane's state lives outside the worktree in `${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}`:
 the Supabase config copy, `start.json` (the start output), `functions.url`,
@@ -45,6 +46,127 @@ separate `HOME`, failing closed if it cannot switch to one). If a tool is
 missing from `PATH`, inaccessible to a non-root lane user, or shadowed by a
 different version, `cloud-setup.sh` exits 1 with a bounded
 `[cloud-setup] FAILED <tool>: ...` diagnostic.
+
+When a hosted setup field prepares a disposable image before a repository
+checkout or application settings exist, render only the checkout-independent
+tool installer from a trusted checkout with `bash scripts/qa/render-tool-setup.sh`.
+It sources `cloud-setup.sh`, emits the same pinned versions and verification
+functions (ending with `install_tools`), and fails closed with
+`[render-tool-setup] FAILED <reason>` if its output exceeds 16 KiB or contains
+build paths, credential-shaped strings, project dependencies or service
+commands.
+
+## Image preparation stages
+
+Each stage below has a distinct input boundary and proves a different first
+failure:
+
+| Stage                          | Command                                                                                                                                                                                               | Needs                                                                                                                                             | First failure it can prove                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Image tools                 | Render in a trusted checkout: `bash scripts/qa/render-tool-setup.sh > qa-tools.sh`. Run in the empty image: `bash qa-tools.sh`                                                                        | `bash`, `npm`, `curl`, `tar`, `sha256sum`, `install` (and `setpriv` as root). No checkout, Git, or app settings (`HOME` only for local fallback). | Render: `[render-tool-setup] FAILED <reason>`. Run: `[cloud-setup] FAILED <tool>: <reason>` (`not found on PATH`, `not accessible to a non-root lane user`, `pinned version ... not resolved on PATH`, `HOME is unset`, `install failed`, `download failed`, `checksum mismatch`, `unsupported platform ...`, `could not create temporary directory`, `could not create probe home`, `could not drop root privileges for probe`, `could not prepare probe home`). |
+| 2. Browser                     | After `npm ci --no-audit --no-fund` in a checkout: `npx playwright install --with-deps chromium` (root) or `npx playwright install chromium` (non-root); also run by `bash scripts/qa/cloud-setup.sh` | A checkout with lockfile-installed `playwright` in `node_modules`; root for `--with-deps` (or base-image OS libraries if non-root).               | Non-zero exit from `npx playwright install [--with-deps] chromium` (e.g., blocked download host or OS package failure), or a `chromium.launch` failure when driving the UI (`node scripts/qa/drive-example.mjs`), since `doctor.sh` does not launch Chromium.                                                                                                                                                                                                     |
+| 3. Exact-worktree dependencies | `bash scripts/qa/prepare-worktree.sh` (runs first inside `npm run qa:boot`)                                                                                                                           | Target PR worktree with regular `package.json` and `package-lock.json`, `node` and `npm`. No lane secrets.                                        | `FAILED worktree-prepare: <reason>` (with up to 20 redacted, 240-char log lines) from `prepare-worktree.sh`, or `FAILED worktree-deps: <worktree>/node_modules has no vite of its own; run npm ci --no-audit --no-fund in <worktree>` if `boot-lane.sh` is run directly.                                                                                                                                                                                          |
+| 4. Boot                        | `npm run qa:boot` (or `bash scripts/qa/boot-lane.sh` once prepared)                                                                                                                                   | Prepared worktree, lane tools on `PATH`, and outside-service settings (starting with `STRIPE_SECRET_KEY_TEST=sk_test_...`).                       | Stops at the first failure in `boot-lane.sh` order: `FAILED stripe-key:`, `FAILED settings:`, `FAILED lane-access:` (root only), `FAILED lane-tools:`, `FAILED worktree-deps:`, `FAILED stripe-secret:`, `FAILED stripe-listen:`, `FAILED vite-start:`, or `FAILED <step> (log: <log>)` for `config`, `supabase`, `env`, `functions-start`, `functions` and `vite`.                                                                                               |
+| 5. Doctor                      | `npm run qa:doctor` (`scripts/qa/doctor.sh`)                                                                                                                                                          | Booted lane and outside-service settings in the environment.                                                                                      | Prints every check without stopping early (`OK <check>` or `FAIL <check>: <reason>`) in order: `app`, `api`, `function`, `stripe listener`, `webhook secret`, `functions env`, `setting <NAME>`, `stripe key`. Exits 1 if any check fails.                                                                                                                                                                                                                        |
+
+### Where Chromium and system dependencies are prepared
+
+Chromium and its OS system dependencies are pinned to the **checkout-dependent
+browser stage** (Stage 2), not the standalone image-tool installer (Stage 1):
+
+- `scripts/qa/render-tool-setup.sh` explicitly forbids `npx`, `playwright` and
+  app package installs so the standalone installer stays independent of
+  per-revision lockfiles and never lets a cached image browser drift from the
+  revision's Playwright version.
+- Chromium and its OS system libraries are installed from the checkout's own
+  lockfile-installed Playwright after `npm ci --no-audit --no-fund`:
+  `npx playwright install --with-deps chromium` when run as root (the path
+  `scripts/qa/cloud-setup.sh` runs in repository setup), or
+  `npx playwright install chromium` as non-root when the base image already
+  supplies the OS libraries.
+- When Chromium is installed as root for a later non-root lane, the browser
+  cache (or `PLAYWRIGHT_BROWSERS_PATH`) must be readable by the lane user, or
+  the lane must set `CLEFFY_UI_CHROMIUM` to a readable Chromium binary.
+
+### No-secrets preflight for a subsequent independent lane
+
+Before injecting any outside-service settings or secrets, a subsequent
+independent lane can prove that all five lane tools (`node`, `curl`,
+`supabase`, `deno`, `stripe`) are executable and resolve the exact pinned
+versions in a clean shell with no app settings, without installing anything or
+changing permissions.
+
+As root (probing as `cleffy-qa`):
+
+```bash
+lane_home="$(getent passwd cleffy-qa | cut -d: -f6)"
+runuser -u cleffy-qa -- env -i "PATH=$PATH" "HOME=$lane_home" \
+    STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 \
+    bash --noprofile --norc -c '
+        set -euo pipefail
+        for t in node curl supabase deno stripe; do
+            p="$(type -P "$t" || true)"
+            [ -x "$p" ] || { echo "cannot run $t" >&2; exit 1; }
+        done
+        [ "$(supabase --version | awk "NR == 1 { sub(/\r$/, \"\"); print }")" = "3.2.0" ] || { echo "supabase pin mismatch" >&2; exit 1; }
+        deno --version | awk "NR == 1 { sub(/\r$/, \"\"); ok = (\$1 == \"deno\" && \$2 == \"2.7.14\") } END { exit(ok ? 0 : 1) }" || { echo "deno pin mismatch" >&2; exit 1; }
+        [ "$(stripe --version | awk "NR == 1 { sub(/\r$/, \"\"); print }")" = "stripe version 1.56.0" ] || { echo "stripe pin mismatch" >&2; exit 1; }
+        echo "OK lane-preflight"
+    '
+```
+
+If the lane already runs as a non-root user, run the
+`env -i "PATH=$PATH" "HOME=$HOME" ...` command directly without
+`runuser -u cleffy-qa --`.
+
+Two additional checks also require no lane secrets once a worktree is checked
+out:
+
+- `bash scripts/qa/prepare-worktree.sh` verifies or installs the worktree's own
+  `node_modules` with a scrubbed environment (`PATH`, `HOME`, `USER`, `TMPDIR`,
+  locale, npm cache, CA and proxy vars only).
+- Once Playwright's Chromium is installed in that checkout, a headless launch
+  probe confirms the browser and its OS libraries start cleanly:
+
+    ```bash
+    node -e "import('playwright').then(async ({ chromium }) => { const b = await chromium.launch(process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {}); await b.close(); console.log('OK browser'); })"
+    ```
+
+Re-running the rendered `bash qa-tools.sh` on an already-prepared image also
+requires no secrets and prints `[cloud-setup] <tool> <version> already installed`
+for all three pins without calling `npm` or `curl`, though unlike the read-only
+preflight above it will attempt to install a missing or mismatched pin.
+`npm run qa:boot` and `npm run qa:doctor` are not no-secrets checks because
+they require the outside-service settings (starting with
+`STRIPE_SECRET_KEY_TEST=sk_test_...`).
+
+### Observations requiring host verification
+
+Local offline tests (`tests/qa/standaloneToolSetup.test.ts` and
+`tests/qa/cloudSetup.test.ts`) exercise the real rendered installer against
+disposable tool doubles and stubbed `id`/`setpriv` on macOS (plus
+`unshare --map-root-user` on Linux CI). The following observations still
+require verification on the real hosted `qa-cleffy` runner image:
+
+- **Hosted setup-field caching before session variables exist:** confirming the
+  hosted setup field persists installed binaries (for example under
+  `/usr/local/bin` or the global npm prefix) into subsequent lane sessions
+  before per-session environment variables are injected.
+- **Allowlist reachability from the hosted image:** confirming real downloads
+  succeed through the `qa-cleffy` allowlist from `registry.npmjs.org`
+  (`supabase@3.2.0`, `deno@2.7.14`), `github.com` and
+  `release-assets.githubusercontent.com` (Stripe CLI tarball and Supabase
+  native services), and `cdn.playwright.dev` / `storage.googleapis.com` /
+  `playwright.download.prss.microsoft.com` (Chromium and ffmpeg).
+- **Real `setpriv` / `cleffy-qa` UID switching and `npm i -g` file modes:**
+  confirming real privilege dropping, `cleffy-qa` execution, and world-executable
+  permissions on globally installed CLIs under the hosted image's actual
+  `umask`, `PATH`, and npm global prefix (local tests model executable modes
+  explicitly while retaining the private `0700` refusal).
+- **Chromium OS system dependencies on the real base image:** confirming
+  `npx playwright install --with-deps chromium` succeeds on the hosted Linux
+  base image (or that a non-root `npx playwright install chromium` run has all
+  required shared libraries) and launches headless Chromium cleanly.
 
 ## Unattended boot
 
@@ -490,6 +612,8 @@ around both and does not wait on a fix.
 
 ## Running a lane by hand
 
+Repository setup (when a checkout already exists):
+
 ```bash
 bash scripts/qa/cloud-setup.sh
 export ANTHROPIC_API_KEY=...
@@ -497,6 +621,27 @@ export STRIPE_SECRET_KEY_TEST=sk_test_...
 export RESEND_API_KEY=...
 export TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
 export VITE_TURNSTILE_SITE_KEY=1x00000000000000000000AA
+npm run qa:boot
+npm run qa:doctor
+bash scripts/qa/prove-test-mode.sh checkout
+```
+
+Split standalone-image flow (when preparing a disposable image before a
+checkout or settings exist):
+
+```bash
+# 1. In a trusted checkout, render the standalone tool installer:
+bash scripts/qa/render-tool-setup.sh > qa-tools.sh
+
+# 2. In the empty image (no checkout, Git, or app settings):
+bash qa-tools.sh
+
+# 3. After checking out the target revision, install exact-worktree deps and Chromium:
+bash scripts/qa/prepare-worktree.sh
+npx playwright install --with-deps chromium   # or `npx playwright install chromium` as non-root
+
+# 4. Run the no-secrets preflight (see "No-secrets preflight for a subsequent independent lane"),
+#    then export every name in the settings block and boot:
 npm run qa:boot
 npm run qa:doctor
 bash scripts/qa/prove-test-mode.sh checkout
