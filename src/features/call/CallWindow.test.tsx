@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render as renderWithoutSurface, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderWithoutSurface, screen, within } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -246,6 +246,89 @@ describe('CallWindow', () => {
         expect(region.style.left).toBe('');
         expect(region.style.top).toBe('');
         expect(published()).toBe('');
+    });
+
+    it('keeps the collapsed pill fixed in the bottom-right corner off a score, and top-right on one', () => {
+        const callWindow = (
+            <CallWindow role="teacher" remoteName="Ana Lopez" call={makeCall({ status: 'connected' })} />
+        );
+        const collapsedPill = () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse call window' }));
+            return screen.getByRole('group', { name: 'Lesson call' });
+        };
+        const { unmount } = renderWithoutSurface(callWindow);
+        const offScore = collapsedPill();
+        expect(offScore.parentElement).toBe(document.body);
+        expect(offScore).toHaveClass('fixed', 'right-6', 'bottom-6');
+        expect(offScore).not.toHaveClass('absolute');
+        expect(offScore).not.toHaveClass('top-4');
+        unmount();
+
+        render(callWindow);
+        const onScore = collapsedPill();
+        expect(onScore).toHaveClass('absolute', 'top-4', 'right-4');
+        expect(onScore).not.toHaveClass('fixed');
+    });
+
+    it.each([
+        { name: 'a floating', placement: { mode: 'floating', width: 304, x: 100, y: 200 } },
+        { name: 'a docked', placement: { mode: 'docked', width: 304 } },
+    ])('cannot be moved or resized off a score, so $name score placement survives', ({ placement }) => {
+        vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(
+            DOMRect.fromRect({ width: 1200, height: 800 }),
+        );
+        const saved = JSON.stringify(placement);
+        window.localStorage.setItem('cleffy:call-window', saved);
+        const Page = ({ onScore }: { onScore: boolean }) => (
+            <>
+                {onScore ? <div ref={registerCallSurface} /> : null}
+                <CallWindow role="teacher" remoteName="Ana Lopez" call={makeCall({ status: 'connected' })} />
+            </>
+        );
+        const { rerender } = renderWithoutSurface(<Page onScore={false} />);
+        const region = screen.getByRole('region', { name: 'Lesson call' });
+        const header = within(region).getByText('Lesson call').parentElement!;
+
+        [header, ...region.querySelectorAll('[aria-hidden="true"]')].forEach((target) => {
+            fireEvent.pointerDown(target, { button: 0, clientX: 600, clientY: 400 });
+            fireEvent.pointerMove(target, { clientX: 500, clientY: 500 });
+            fireEvent.pointerUp(target, { clientX: 500, clientY: 500 });
+        });
+        fireEvent.keyDown(header, { key: 'ArrowLeft' });
+        fireEvent.keyDown(header, { key: 'ArrowLeft', shiftKey: true });
+
+        expect(window.localStorage.getItem('cleffy:call-window')).toBe(saved);
+        expect(region).toHaveStyle({ width: '304px' });
+        expect(screen.queryByRole('button', { name: /^Call window/ })).toBeNull();
+        expect(header).not.toHaveAttribute('tabindex');
+        expect(header).not.toHaveClass('cursor-grab');
+        expect(region.querySelector('.cursor-nwse-resize')).toBeNull();
+
+        rerender(<Page onScore />);
+        fireEvent.keyDown(screen.getByRole('button', { name: `Call window, ${placement.mode}` }), {
+            key: 'ArrowLeft',
+            shiftKey: true,
+        });
+        expect(JSON.parse(window.localStorage.getItem('cleffy:call-window')!)).toEqual({ ...placement, width: 288 });
+    });
+
+    it('keeps the phone tile in its score corner when arrowed off a score', () => {
+        setViewerWidth(390);
+        const Page = ({ onScore }: { onScore: boolean }) => (
+            <>
+                {onScore ? <div ref={registerCallSurface} /> : null}
+                <CallWindow role="student" remoteName="Clara" call={makeCall({ status: 'connected' })} />
+            </>
+        );
+        const { rerender } = renderWithoutSurface(<Page onScore={false} />);
+        const header = screen.getByText('In call · 2').parentElement!;
+        fireEvent.keyDown(header, { key: 'ArrowUp' });
+        rerender(<Page onScore />);
+        const region = screen.getByRole('region', { name: 'Lesson call' });
+        expect(region).toHaveStyle({ right: '16px', bottom: '16px' });
+
+        fireEvent.keyDown(screen.getByRole('button', { name: /^Call window/ }), { key: 'ArrowUp' });
+        expect(region).toHaveStyle({ right: '16px', top: '16px' });
     });
 
     it('keeps local media when the surface changes', async () => {

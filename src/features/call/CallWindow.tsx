@@ -439,11 +439,18 @@ const OpenCallWindow = ({
         >
             <div className="flex items-center">
                 <div
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Call window, ${docked ? 'docked' : 'floating'}`}
-                    {...(phone ? tile.handleProps : handleProps)}
-                    className="flex h-8 min-w-0 flex-1 cursor-grab touch-none items-center gap-1.5 px-2.5 text-xs text-stone-300 select-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white active:cursor-grabbing"
+                    {...(surface && {
+                        role: 'button',
+                        tabIndex: 0,
+                        'aria-label': `Call window, ${docked ? 'docked' : 'floating'}`,
+                        ...(phone ? tile.handleProps : handleProps),
+                    })}
+                    className={[
+                        'flex h-8 min-w-0 flex-1 items-center gap-1.5 px-2.5 text-xs text-stone-300 select-none',
+                        surface
+                            ? 'cursor-grab touch-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white active:cursor-grabbing'
+                            : '',
+                    ].join(' ')}
                 >
                     <span className="font-semibold text-white">
                         {phone && status === 'connected' ? 'In call · 2' : 'Lesson call'}
@@ -537,7 +544,7 @@ const OpenCallWindow = ({
                     <span className={phone ? 'sr-only' : undefined}>Leave</span>
                 </button>
             </div>
-            {!phone && (
+            {surface && !phone && (
                 <div
                     aria-hidden="true"
                     {...resizeProps}
@@ -557,7 +564,7 @@ const OpenCallWindow = ({
                 <>
                     {callWindow}
                     {collapsed && !standSurface ? (
-                        <CallPill {...pillProps} onExpand={() => setCollapsed(false)} />
+                        <CallPill {...pillProps} offScore={!surface} onExpand={() => setCollapsed(false)} />
                     ) : null}
                 </>,
                 surface ?? document.body,
