@@ -10,6 +10,7 @@ SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.
 # shellcheck source=lane-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane-lib.sh"
 STRIPE_LISTEN_ARGS=(listen --all-snapshot --forward-to)
+REQUIRED_LANE_TOOLS=(node curl supabase deno stripe)
 
 LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found ? found : "C.UTF-8" }')"
 export LANG LC_ALL="$LANG"
@@ -31,6 +32,16 @@ check_settings() {
         echo "FAILED settings: CLEFFY_QA_APP_PORT must be a port number between 1 and 65535" >&2
         return 1
     fi
+}
+
+check_lane_tools() {
+    local tool missing=()
+    for tool in "${REQUIRED_LANE_TOOLS[@]}"; do
+        [ -x "$(type -P "$tool")" ] || missing+=("$tool")
+    done
+    [ "${#missing[@]}" -eq 0 ] && return 0
+    echo "FAILED lane-tools: $(id -un) cannot run ${missing[*]} from PATH; install them as described in docs/qa-lane.md#lane-tools" >&2
+    return 1
 }
 
 check_worktree_deps() {
@@ -304,6 +315,7 @@ main() {
     if [ "$(id -u)" = 0 ]; then
         reexec_as_lane_user || exit 1
     fi
+    check_lane_tools || exit 1
     check_worktree_deps || exit 1
 
     mkdir -p "$LANE_DIR/logs"

@@ -322,7 +322,7 @@ EOF
 
     cd "$tree1"
     mkdir -p scripts/qa supabase/functions
-    cp "$HERE/boot-lane.sh" "$HERE/lane-lib.sh" "$HERE/required-settings.txt" scripts/qa/
+    cp "$HERE/boot-lane.sh" "$HERE/lane-lib.sh" "$HERE/doctor.sh" "$HERE/recover.sh" "$HERE/required-settings.txt" scripts/qa/
     printf '[api]\nport = 54321\n' >supabase/config.toml
     printf '{}\n' >supabase/functions/deno.json
     printf 'node_modules/\n' >.gitignore
@@ -337,10 +337,11 @@ EOF
     cd "$HERE"
 
     functions="$(serve 204)"
-    cat >"$stubs/supabase" <<'EOF'
+    api="$(serve 200)"
+    cat >"$stubs/supabase" <<EOF
 #!/usr/bin/env bash
-echo supabase >>"$FIXTURE_CALLS"
-echo '{"env":{"API_URL":"http://127.0.0.1:9","ANON_KEY":"fixture-anon"}}'
+echo supabase >>"\$FIXTURE_CALLS"
+echo '{"env":{"API_URL":"$api","ANON_KEY":"fixture-anon"}}'
 EOF
     cat >"$stubs/stripe" <<'EOF'
 #!/usr/bin/env bash
@@ -359,11 +360,28 @@ EOF
     chmod +x "$stubs"/*
     port="$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
 
+    sentinel="SENTINEL-7f3c9e1d"
+    lane_settings=()
+    while read -r name; do
+        case "$name" in
+            TURNSTILE_SECRET_KEY) lane_settings+=("$name=$TURNSTILE_TEST_SECRET_KEY") ;;
+            VITE_TURNSTILE_SITE_KEY) lane_settings+=("$name=$TURNSTILE_TEST_SITE_KEY") ;;
+            STRIPE_SECRET_KEY_TEST) lane_settings+=("$name=sk_test_$sentinel") ;;
+            *) lane_settings+=("$name=$sentinel") ;;
+        esac
+    done <"$HERE/required-settings.txt"
+    lane_path="$stubs:$tree1/node_modules/.bin:$PATH"
+
+    run_lane() {
+        local path="$1" script="$2"
+        shift 2
+        env -i PATH="$path" HOME="$fix" FIXTURE_CALLS="$FIXTURE_CALLS" FAKE_NPX_CALLS="$FAKE_NPX_CALLS" \
+            CLEFFY_QA_LANE_DIR="$lane" CLEFFY_QA_APP_PORT="$port" "${lane_settings[@]}" "$@" \
+            "$BASH" "$script" 2>&1
+    }
     boot() {
         rm -rf "$lane" "$FIXTURE_CALLS" "$FAKE_NPX_CALLS"
-        env -i PATH="$stubs:$tree1/node_modules/.bin:$PATH" HOME="$fix" FIXTURE_CALLS="$FIXTURE_CALLS" FAKE_NPX_CALLS="$FAKE_NPX_CALLS" \
-            CLEFFY_QA_LANE_DIR="$lane" CLEFFY_QA_APP_PORT="$port" STRIPE_SECRET_KEY_TEST=sk_test_fixture \
-            bash "$tree2/scripts/qa/boot-lane.sh" 2>&1
+        run_lane "${BOOT_PATH:-$lane_path}" "$tree2/scripts/qa/boot-lane.sh" "$@"
     }
     expect_deps_failure() {
         local out status=0
@@ -388,11 +406,60 @@ EOF
 
     (cd "$tree2" && npm ci --no-audit --no-fund >/dev/null 2>&1) || fail "npm ci failed in tree2"
     chmod -R a-w "$tree2"
+
+    toolbin="$fix/toolbin-$sentinel"
+    make_toolbin() {
+        local tool
+        rm -rf "${toolbin:?}"
+        mkdir -p "$toolbin"
+        for tool in bash env dirname locale awk grep id node curl; do ln -s "$(type -P "$tool")" "$toolbin/$tool"; done
+        for tool in supabase deno stripe; do ln -s "$stubs/$tool" "$toolbin/$tool"; done
+        for tool in "$@"; do rm "${toolbin:?}/$tool"; done
+    }
+    expect_tools_failure() {
+        local missing="$1" out status=0
+        shift
+        SECONDS=0
+        out="$(BOOT_PATH="$toolbin" boot "$@")" || status=$?
+        [ "$status" -ne 0 ] || fail "boot-lane.sh exited 0 without $missing"
+        [ "$out" = "FAILED lane-tools: $(id -un) cannot run $missing from PATH; install them as described in docs/qa-lane.md#lane-tools" ] ||
+            fail "boot-lane.sh without $missing did not report only lane-tools: $out"
+        [ ! -e "$lane/start.json" ] || fail "boot-lane.sh wrote start.json without $missing"
+        [ ! -e "$FIXTURE_CALLS" ] || fail "boot-lane.sh without $missing started: $(tr '\n' ' ' <"$FIXTURE_CALLS")"
+        [ -z "$(find "$lane" -name '*.pid' 2>/dev/null)" ] || fail "boot-lane.sh without $missing wrote a pid file"
+        [ "$SECONDS" -lt 5 ] || fail "boot-lane.sh took ${SECONDS}s to report $missing missing"
+    }
+    for tool in "${REQUIRED_LANE_TOOLS[@]}"; do
+        make_toolbin "$tool"
+        expect_tools_failure "$tool"
+    done
+    make_toolbin "${REQUIRED_LANE_TOOLS[@]}"
+    expect_tools_failure "${REQUIRED_LANE_TOOLS[*]}"
+    make_toolbin stripe
+    cp "$stubs/stripe" "$toolbin/stripe"
+    chmod 644 "$toolbin/stripe"
+    expect_tools_failure stripe
+    echo "OK lane-tools matrix"
+
+    make_toolbin deno
+    status=0
+    out="$(BOOT_PATH="$toolbin" boot STRIPE_SECRET_KEY_TEST="sk_live_$sentinel")" || status=$?
+    [ "$status" -ne 0 ] || fail "boot-lane.sh exited 0 with a live Stripe key"
+    [ "$out" = "FAILED stripe-key: STRIPE_SECRET_KEY_TEST does not start with sk_test_" ] ||
+        fail "boot-lane.sh with a live Stripe key and no deno printed: $out"
+    status=0
+    out="$(BOOT_PATH="$toolbin" boot ANTHROPIC_API_KEY="$sentinel"$'\n'"$sentinel")" || status=$?
+    [ "$status" -ne 0 ] || fail "boot-lane.sh exited 0 with a line break in ANTHROPIC_API_KEY"
+    [ "$out" = "FAILED settings: ANTHROPIC_API_KEY contains a line break" ] ||
+        fail "boot-lane.sh with a line break in ANTHROPIC_API_KEY printed: $out"
+    rm -rf "${toolbin:?}"
+
     status=0
     out="$(boot)" || status=$?
     for pidfile in "$lane"/*.pid; do [ -s "$pidfile" ] && cat "$pidfile" >>"$tmp/listener-pids"; done
     [ "$status" -eq 0 ] || fail "boot-lane.sh failed in prepared read-only tree2: $out $(cat "$lane"/logs/vite-server.log 2>/dev/null)"
-    grep -qx "READY http://127.0.0.1:$port http://127.0.0.1:9" <<<"$out" || fail "boot-lane.sh in tree2 did not print READY: $out"
+    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "boot-lane.sh in tree2 did not print READY: $out"
+    grep -Fq "$sentinel" <<<"$out" && fail "boot-lane.sh printed a setting value: $out"
     page="$(curl -s "http://127.0.0.1:$port/")"
     grep -qx 'app=tree2' <<<"$page" || fail "tree2 lane served another tree's index.html: $page"
     grep -qx 'vite=0.0.2-fixture config=tree2-config loader=runner configLoader=native' <<<"$page" || fail "tree2 lane ran the wrong Vite or config: $page"
@@ -400,8 +467,43 @@ EOF
     grep -qx 'vite 0.0.2-fixture' "$FIXTURE_CALLS" || fail "tree2 lane never ran tree2's Vite"
     grep -q 'vite 0.0.1-fixture' "$FIXTURE_CALLS" && fail "tree2 lane ran tree1's Vite"
     [ ! -e "$FAKE_NPX_CALLS" ] || fail "tree2 lane called npx: $(cat "$FAKE_NPX_CALLS")"
-    for pidfile in "$lane"/*.pid; do stop_pidfile "$pidfile"; done
     echo "OK two-worktree lane boots tree2's own Vite"
+
+    expect_doctor_ok() {
+        local out status=0 check
+        out="$(run_lane "$lane_path" "$tree2/scripts/qa/doctor.sh")" || status=$?
+        [ "$status" -eq 0 ] || fail "doctor.sh failed $1: $out"
+        while read -r check; do
+            grep -qx "OK $check" <<<"$out" || fail "doctor.sh $1 has no OK $check: $out"
+        done < <(printf '%s\n' app api function "stripe listener" "webhook secret" "functions env" "stripe key"; sed 's/^/setting /' "$HERE/required-settings.txt")
+        grep -Fq "$sentinel" <<<"$out" && fail "doctor.sh $1 printed a setting value: $out"
+        return 0
+    }
+    expect_doctor_ok "after the first boot"
+    vite_pid="$(cat "$lane/vite.pid")"
+    calls_before="$(wc -l <"$FIXTURE_CALLS")"
+    status=0
+    out="$(run_lane "$lane_path" "$tree2/scripts/qa/boot-lane.sh")" || status=$?
+    [ "$status" -eq 0 ] || fail "second boot-lane.sh failed: $out"
+    [ "$out" = "READY http://127.0.0.1:$port $api" ] || fail "second boot-lane.sh did not take the fast path: $out"
+    [ "$(wc -l <"$FIXTURE_CALLS")" -eq "$calls_before" ] || fail "second boot-lane.sh started services: $(tr '\n' ' ' <"$FIXTURE_CALLS")"
+    [ "$(cat "$lane/vite.pid")" = "$vite_pid" ] || fail "second boot-lane.sh replaced Vite"
+
+    status=0
+    out="$(run_lane "$lane_path" "$tree2/scripts/qa/recover.sh")" || status=$?
+    for pidfile in "$lane"/*.pid; do [ -s "$pidfile" ] && cat "$pidfile" >>"$tmp/listener-pids"; done
+    [ "$status" -eq 0 ] || fail "recover.sh failed: $out"
+    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "recover.sh did not print READY: $out"
+    grep -Fq "$sentinel" <<<"$out" && fail "recover.sh printed a setting value: $out"
+    restarted="$(tail -n +"$((calls_before + 1))" "$FIXTURE_CALLS")"
+    grep -qx supabase <<<"$restarted" || fail "recover.sh did not restart supabase: $restarted"
+    grep -qx 'vite 0.0.2-fixture' <<<"$restarted" || fail "recover.sh did not restart tree2's Vite: $restarted"
+    [ "$(cat "$lane/vite.pid")" != "$vite_pid" ] || fail "recover.sh kept the old Vite"
+    expect_doctor_ok "after recover.sh"
+    cmp -s "$tree2/scripts/qa/doctor.sh" "$HERE/doctor.sh" || fail "the fixture's doctor.sh differs from scripts/qa/doctor.sh"
+    for pidfile in "$lane"/*.pid; do stop_pidfile "$pidfile"; done
+    echo "OK prepared lane reuses and recovers to doctor"
+    echo "OK redacted lane diagnostics"
 )
 
 guard_lane="$tmp/guard-lane"

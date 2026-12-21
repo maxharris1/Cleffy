@@ -64,6 +64,10 @@ describe('scripts/qa/boot-lane.sh', () => {
         mkdirSync(join(dir, 'bin'), { recursive: true });
         writeFileSync(join(dir, 'bin/curl'), CURL_STUB);
         chmodSync(join(dir, 'bin/curl'), 0o755);
+        for (const tool of ['supabase', 'deno', 'stripe']) {
+            writeFileSync(join(dir, 'bin', tool), '#!/bin/sh\nexit 1\n');
+            chmodSync(join(dir, 'bin', tool), 0o755);
+        }
         writeFileSync(join(lane, 'start.json'), '{"env":{"API_URL":"http://127.0.0.1:54321"}}\n');
         writeFileSync(join(lane, 'functions.url'), 'http://127.0.0.1:54400\n');
         listener = spawn('sleep', ['300'], { stdio: 'ignore' });
