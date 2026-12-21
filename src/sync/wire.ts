@@ -54,6 +54,7 @@ export const CALL_LIMITS = {
     maxSdpLength: 64 * 1024,
     maxCandidateLength: 1024,
     maxUsernameFragmentLength: 256,
+    maxNameLength: 80,
 } as const;
 
 const callText = (maxLength: number) => z.string().max(maxLength).regex(/\S/);
@@ -110,6 +111,7 @@ export const callPresenceSchema = z.object({
     role: z.enum(['teacher', 'student']),
     inCall: z.boolean(),
     ...callState,
+    name: callText(CALL_LIMITS.maxNameLength).optional(),
 });
 
 export type CallPresencePeer = z.infer<typeof callPresenceSchema>;
