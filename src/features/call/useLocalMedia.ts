@@ -405,6 +405,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
                 createMediaStream: opts.createMediaStream,
                 callKey,
                 setLocalStream: makeGuardedSetter(epoch),
+                ownsStream: () => mountedRef.current && epoch === sessionEpochRef.current,
             });
 
             if (!mountedRef.current || epoch !== sessionEpochRef.current) {

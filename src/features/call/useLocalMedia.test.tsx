@@ -953,6 +953,49 @@ describe('useLocalMedia', () => {
         expect(mic.stop).not.toHaveBeenCalled();
     });
 
+    it('release() with a mic switch queued behind a camera switch keeps the released mic live', async () => {
+        const { result, unmount, mic, switching, resolveSwitch } = await startThenDeferSwitch();
+        let queued!: Promise<boolean>;
+        act(() => {
+            queued = result.current.switchMicrophone('mic-2');
+        });
+        let released: MediaStream | null = null;
+        act(() => {
+            released = result.current.release();
+        });
+        unmount();
+
+        await act(async () => {
+            resolveSwitch(createFakeStream([createFakeTrack('video', 'cam-new')]));
+            expect(await switching).toBe(false);
+            expect(await queued).toBe(false);
+        });
+
+        expect(released!.getTracks()).toContain(mic);
+        expect(mic.readyState).toBe('live');
+        expect(mic.stop).not.toHaveBeenCalled();
+    });
+
+    it('stop() with a mic switch queued behind a camera switch still stops the mic', async () => {
+        const { result, unmount, mic, switching, resolveSwitch } = await startThenDeferSwitch();
+        let queued!: Promise<boolean>;
+        act(() => {
+            queued = result.current.switchMicrophone('mic-2');
+        });
+        act(() => {
+            result.current.stop();
+        });
+        unmount();
+
+        await act(async () => {
+            resolveSwitch(createFakeStream([createFakeTrack('video', 'cam-new')]));
+            expect(await switching).toBe(false);
+            expect(await queued).toBe(false);
+        });
+
+        expect(mic.readyState).toBe('ended');
+    });
+
     it('stop() during an in-flight camera switch still stops the mic and the late replacement', async () => {
         const { result, unmount, mic, switching, resolveSwitch } = await startThenDeferSwitch();
         act(() => {
