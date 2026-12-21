@@ -82,7 +82,9 @@ const SYS_TOOLS = [
     'cat',
     'cp',
     'chmod',
+    'chown',
     'ln',
+    'setpriv',
 ];
 
 const resolveHostTool = (name: string): string => {
@@ -93,6 +95,18 @@ const resolveHostTool = (name: string): string => {
     }
     throw new Error(`Required host tool not found on PATH: ${name}`);
 };
+
+const CAN_UNSHARE_ROOT = (() => {
+    try {
+        return (
+            spawnSync(resolveHostTool('unshare'), ['--user', '--map-root-user', 'true'], {
+                encoding: 'utf8',
+            }).status === 0
+        );
+    } catch {
+        return false;
+    }
+})();
 
 const REAL_SHA256SUM = resolveHostTool('sha256sum');
 const REAL_INSTALL = resolveHostTool('install');
@@ -133,6 +147,8 @@ const writeToolStub = (filePath: string, tool: keyof typeof PINNED_VERSIONS, ver
 
 interface FullSetupFixtureOptions {
     asRoot?: boolean;
+    useUnshareRoot?: boolean;
+    omitSysTools?: string[];
     homeMode?: number;
     homeBinOnPath?: boolean;
     homeBinBeforeGlobal?: boolean;
@@ -152,7 +168,8 @@ interface FullSetupFixtureOptions {
 }
 
 const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
-    const asRoot = opts.asRoot ?? false;
+    const useUnshareRoot = opts.useUnshareRoot ?? false;
+    const asRoot = useUnshareRoot || (opts.asRoot ?? false);
     const root = makeFixtureRoot(asRoot);
     const sysBin = join(root, 'sys-bin');
     const stubs = join(root, 'stubs');
@@ -178,6 +195,7 @@ const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
     }
 
     for (const tool of SYS_TOOLS) {
+        if (opts.omitSysTools?.includes(tool)) continue;
         symlinkSync(resolveHostTool(tool), join(sysBin, tool));
     }
 
@@ -192,7 +210,9 @@ const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
     } else {
         writeToolStub(join(stripeStage, 'stripe'), 'stripe', PINNED_VERSIONS.stripe, 0o755);
     }
-    const tarResult = spawnSync('tar', ['-czf', stripeTarball, '-C', stripeStage, 'stripe'], { encoding: 'utf8' });
+    const tarResult = spawnSync('tar', ['--owner=0', '--group=0', '-czf', stripeTarball, '-C', stripeStage, 'stripe'], {
+        encoding: 'utf8',
+    });
     if (tarResult.status !== 0) {
         throw new Error(`Failed to create stripe fixture tarball: ${tarResult.stderr}`);
     }
@@ -280,7 +300,9 @@ printf '%s  %s\\n' "${actualTarSha}" "$file_path" | "${REAL_SHA256SUM}" -c --qui
         );
     }
 
-    writeExecutable(join(stubs, 'id'), `if [ "\${1:-}" = -u ]; then echo ${asRoot ? 0 : 1000}; else exit 1; fi`);
+    if (!useUnshareRoot) {
+        writeExecutable(join(stubs, 'id'), `if [ "\${1:-}" = -u ]; then echo ${asRoot ? 0 : 1000}; else exit 1; fi`);
+    }
     if (asRoot) {
         writeExecutable(
             join(stubs, 'install'),
@@ -347,11 +369,23 @@ exec "${REAL_CHMOD}" "$@"`,
         }
     };
 
-    const runSetup = (overrideEnv: Record<string, string> = {}) =>
-        spawnSync(resolveHostTool('bash'), [SCRIPT], {
+    const runSetup = (overrideEnv: Record<string, string> = {}) => {
+        const env = { ...baseEnv, ...overrideEnv };
+        if (useUnshareRoot) {
+            return spawnSync(
+                resolveHostTool('unshare'),
+                ['--user', '--map-root-user', resolveHostTool('bash'), SCRIPT],
+                {
+                    encoding: 'utf8',
+                    env,
+                },
+            );
+        }
+        return spawnSync(resolveHostTool('bash'), [SCRIPT], {
             encoding: 'utf8',
-            env: { ...baseEnv, ...overrideEnv },
+            env,
         });
+    };
 
     const runFreshShell = (cmd: string) =>
         spawnSync(resolveHostTool('bash'), ['--noprofile', '--norc', '-c', cmd], {
@@ -373,6 +407,7 @@ exec "${REAL_CHMOD}" "$@"`,
     return {
         root,
         home,
+        stubs,
         globalBin,
         shadowBin,
         lanePath,
@@ -680,6 +715,116 @@ describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac
         }
     });
 
+    it.runIf(CAN_UNSHARE_ROOT)(
+        'rejects a 0755 global deno launcher targeting a mode-000 installer home by absolute path in unshare root (install and reuse)',
+        () => {
+            const fx = createFullSetupFixture({ useUnshareRoot: true });
+            try {
+                writeToolStub(join(fx.globalBin, 'supabase'), 'supabase', PINNED_VERSIONS.supabase);
+                writeToolStub(join(fx.globalBin, 'stripe'), 'stripe', PINNED_VERSIONS.stripe);
+                const privateDeno = join(fx.home, '.deno/bin/deno');
+                writeToolStub(privateDeno, 'deno', PINNED_VERSIONS.deno, 0o755);
+                writeFileSync(
+                    join(fx.root, 'custom-scripts/deno'),
+                    `#!/usr/bin/env bash\nexec "${privateDeno}" "$@"\n`,
+                );
+                chmodSync(fx.home, 0o000);
+
+                const onInstall = fx.runSetup();
+                expect(onInstall.status).not.toBe(0);
+                expect(onInstall.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} installed`);
+                expect(onInstall.stderr).toContain(
+                    `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
+                );
+
+                const laneCheck = fx.runFreshShell(
+                    `PATH="$PATH:${dirname(resolveHostTool('node'))}:${dirname(resolveHostTool('curl'))}" bash --noprofile --norc -c 'source "${join(process.cwd(), 'scripts/qa/boot-lane.sh')}"; check_lane_tools'`,
+                );
+                expect(laneCheck.status, laneCheck.stderr).toBe(0);
+                expect(fx.runFreshShell('deno --version').status).toBe(126);
+
+                const onReuse = fx.runSetup({ NPM_NOOP: '1' });
+                expect(onReuse.status).not.toBe(0);
+                expect(onReuse.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+                expect(onReuse.stderr).toContain(
+                    `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
+                );
+            } finally {
+                fx.cleanup();
+            }
+        },
+    );
+
+    it.runIf(CAN_UNSHARE_ROOT)(
+        'passes install, reuse, and fresh non-root shell in unshare root with a mode-000 installer home when global tools are self-contained',
+        () => {
+            const fx = createFullSetupFixture({ useUnshareRoot: true });
+            try {
+                chmodSync(fx.home, 0o000);
+
+                const first = fx.runSetup();
+                expect(first.status, first.stderr).toBe(0);
+                expect(fx.runFreshShell('supabase --version').stdout.trim()).toBe(PINNED_VERSIONS.supabase);
+                expect(fx.runFreshShell('deno --version').stdout).toContain(`deno ${PINNED_VERSIONS.deno}`);
+                expect(
+                    fx.runFreshShell('STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version').stdout,
+                ).toContain(PINNED_VERSIONS.stripe);
+
+                fx.clearLogs();
+                const second = fx.runSetup();
+                expect(second.status, second.stderr).toBe(0);
+                expect(second.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
+                expect(second.stdout).toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+                expect(second.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} already installed`);
+                expect(fx.log('npm')).not.toContain('i -g');
+                expect(fx.log('curl')).toBe('');
+            } finally {
+                fx.cleanup();
+            }
+        },
+    );
+
+    it.runIf(CAN_UNSHARE_ROOT)('fails closed in unshare root when setpriv is unavailable to drop capabilities', () => {
+        const fx = createFullSetupFixture({ useUnshareRoot: true, omitSysTools: ['setpriv'] });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain(`supabase ${PINNED_VERSIONS.supabase} installed`);
+            expect(result.stderr).toContain('[cloud-setup] FAILED supabase: could not drop root privileges for probe');
+            expect(`${result.stdout}\n${result.stderr}`).not.toContain(process.cwd());
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('uses setpriv non-root uid/gid switching when available in root mode without calling useradd, runuser, or chmod', () => {
+        const fx = createFullSetupFixture({ asRoot: true, homeMode: 0o700, recordPrivilegeTools: true });
+        try {
+            writeExecutable(
+                join(fx.stubs, 'setpriv'),
+                `printf '%s\\n' "$*" >>"$STUB_LOG/setpriv"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -- ]; then shift; break; fi
+    shift
+done
+exec "$@"`,
+            );
+            writeExecutable(join(fx.stubs, 'chown'), `printf '%s\\n' "$*" >>"$STUB_LOG/chown"`);
+
+            const result = fx.runSetup();
+            expect(result.status, result.stderr).toBe(0);
+            expect(fx.log('setpriv')).toContain('--reuid=65534 --regid=65534 --clear-groups --no-new-privs');
+            expect(fx.log('chown')).toContain('65534:65534 ');
+            expect(fx.log('chown')).not.toContain(fx.home);
+            expect(fx.log('chown')).not.toContain(fx.globalBin);
+            expect(fx.log('useradd')).toBe('');
+            expect(fx.log('runuser')).toBe('');
+            expect(fx.log('chmod')).toBe('');
+        } finally {
+            fx.cleanup();
+        }
+    });
+
     it('rejects tools under a 0700 private home on PATH when running as root (install and reuse)', () => {
         const fx = createFullSetupFixture({
             asRoot: true,
@@ -978,6 +1123,60 @@ printf "update available: %s %s\\n" "${PINNED_VERSIONS.supabase}" "${sentinelStd
             } finally {
                 nulFx.cleanup();
             }
+        }
+    });
+
+    it('fails closed with a bounded tool diagnosis and no workspace path when TMPDIR is missing during root setup', () => {
+        const missingTmp = join(process.cwd(), 'missing');
+        const runMissingTmpCase = (useUnshareRoot: boolean) => {
+            const fx = createFullSetupFixture({ asRoot: true, useUnshareRoot, homeMode: 0o700 });
+            try {
+                writeToolStub(join(fx.globalBin, 'supabase'), 'supabase', PINNED_VERSIONS.supabase);
+                writeToolStub(join(fx.globalBin, 'deno'), 'deno', PINNED_VERSIONS.deno);
+                writeToolStub(join(fx.globalBin, 'stripe'), 'stripe', PINNED_VERSIONS.stripe);
+
+                const failed = fx.runSetup({ TMPDIR: missingTmp, NPM_NOOP: '1' });
+                expect(failed.status).not.toBe(0);
+                expect(failed.stderr).toContain('[cloud-setup] FAILED supabase: could not create probe home');
+                const combined = `${failed.stdout}\n${failed.stderr}`;
+                expect(combined).not.toContain(process.cwd());
+                expect(combined).not.toContain('missing');
+                expect(combined).not.toContain('mktemp');
+                expect(combined).not.toContain('already installed');
+
+                const validTmp = join(fx.root, 'valid-tmp');
+                mkdirSync(validTmp, { recursive: true });
+                chmodSync(validTmp, 0o755);
+                const passed = fx.runSetup({ TMPDIR: validTmp, NPM_NOOP: '1' });
+                expect(passed.status, passed.stderr).toBe(0);
+                expect(passed.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
+                expect(passed.stdout).toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+                expect(passed.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} already installed`);
+                expect(`${passed.stdout}\n${passed.stderr}`).not.toContain('mktemp');
+                expect(`${passed.stdout}\n${passed.stderr}`).not.toContain(process.cwd());
+            } finally {
+                fx.cleanup();
+            }
+        };
+
+        runMissingTmpCase(false);
+        if (CAN_UNSHARE_ROOT) {
+            runMissingTmpCase(true);
+        }
+
+        const stripeFx = createFullSetupFixture({ homeBinOnPath: true });
+        try {
+            writeToolStub(join(stripeFx.globalBin, 'supabase'), 'supabase', PINNED_VERSIONS.supabase);
+            writeToolStub(join(stripeFx.globalBin, 'deno'), 'deno', PINNED_VERSIONS.deno);
+            const failed = stripeFx.runSetup({ TMPDIR: missingTmp });
+            expect(failed.status).not.toBe(0);
+            expect(failed.stderr).toContain('[cloud-setup] FAILED stripe: could not create temporary directory');
+            const combined = `${failed.stdout}\n${failed.stderr}`;
+            expect(combined).not.toContain(process.cwd());
+            expect(combined).not.toContain('missing');
+            expect(combined).not.toContain('mktemp');
+        } finally {
+            stripeFx.cleanup();
         }
     });
 });

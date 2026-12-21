@@ -39,12 +39,10 @@ install directory receives the binary) must already be on the inherited `PATH`.
 After each install, and before reusing an existing CLI, `cloud-setup.sh`
 verifies that the tool resolves on `PATH` and reports the exact pinned version
 in a fresh shell (and, when run as root, that the resolved path is accessible
-to a non-root lane user and runs with a clean separate `HOME`). If a tool is
-missing from `PATH`, inaccessible to a non-root lane user, or shadowed by a
-different version, `cloud-setup.sh` exits 1 with a bounded
-`[cloud-setup] FAILED <tool>: ...` diagnostic (`not found on PATH`,
-`not accessible to a non-root lane user`, or
-`pinned version <version> not resolved on PATH`).
+to a non-root lane user and runs without root privileges with a clean separate
+`HOME`). If a tool is missing from `PATH`, inaccessible to a non-root lane user,
+or shadowed by a different version, `cloud-setup.sh` exits 1 with a bounded
+`[cloud-setup] FAILED <tool>: ...` diagnostic.
 
 ## Worktree dependencies
 
