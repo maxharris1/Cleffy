@@ -7,7 +7,8 @@ import { expect, it } from 'vitest';
 const ROOT = process.cwd();
 const CANONICAL = 'src/lib/isoCountryCodes.ts';
 /** Start of the ISO 3166-1 alpha-2 list copied into legal/countries and billingRegion. */
-const LIST_START = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ';
+const LIST_START =
+    'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ';
 
 const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
