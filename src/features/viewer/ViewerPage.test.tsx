@@ -2277,11 +2277,11 @@ describe('CloudViewer lesson call button', () => {
         expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
 
         const teacher = { userId: 'owner', role: 'teacher', name, muted: false, cameraOff: false } as const;
-        act(() => onPeers([{ ...teacher, inCall: true }]));
+        act(() => onPeers([{ ...teacher, inCall: true }], true));
         expect(scoreActions().getByRole('button', { name: 'Join call' })).toHaveClass('min-h-11', 'bg-ink-cta');
         expect(screen.getByText(`${label} started a lesson call`)).toBeInTheDocument();
 
-        act(() => onPeers([{ ...teacher, inCall: false }]));
+        act(() => onPeers([{ ...teacher, inCall: false }], true));
         expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
         expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
     });
@@ -2292,9 +2292,10 @@ describe('CloudViewer lesson call button', () => {
         await openSharedScore();
         await waitFor(() => expect(callChannels.opened).toHaveLength(1));
         act(() =>
-            callChannels.opened[0]!.onPeers([
-                { userId: 'owner', role: 'teacher', name: 'Ana Silva', inCall: true, muted: false, cameraOff: false },
-            ]),
+            callChannels.opened[0]!.onPeers(
+                [{ userId: 'owner', role: 'teacher', name: 'Ana Silva', inCall: true, muted: false, cameraOff: false }],
+                true,
+            ),
         );
         expect(screen.getByText('Ana started a lesson call')).toBeInTheDocument();
     });
@@ -2506,9 +2507,10 @@ describe('CloudViewer call window', () => {
             viewportSync.current?.onPeers?.([
                 { userId: 'owner', name: 'Ana Silva', color: '#000', page: 0, isAnonymous: false },
             ]);
-            callChannels.opened[0]!.onPeers([
-                { userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false },
-            ]);
+            callChannels.opened[0]!.onPeers(
+                [{ userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false }],
+                true,
+            );
         });
         expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
         expect(publishedDock()).toBe('');

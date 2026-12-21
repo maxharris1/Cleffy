@@ -501,6 +501,72 @@ it('opens the pre-join check from the join link once the teacher is in the call'
     expect(getUserMedia).toHaveBeenCalledTimes(1);
 });
 
+it('keeps the join link pending through a channel retry and opens the pre-join check on the first real sync', async () => {
+    const { getUserMedia } = stubGrantedPreview();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels } = setupSupabase(studentSession('student-roster-1'));
+    const maybeSingle = vi.fn(async () => ({
+        data: { id: 'roster-1', teacher_id: 'owner', student_user_id: 'student-roster-1', archived_at: null },
+        error: null,
+    }));
+    const rpc = vi.fn(async () => ({ data: false, error: null }));
+    const supabase = getSupabase();
+    getSupabase.mockReturnValue({
+        ...supabase,
+        from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }),
+        rpc,
+    });
+    renderJoinLink();
+
+    await waitFor(() => expect(channels).toHaveLength(1));
+    await act(async () => channels[0]!.status?.('TIMED_OUT'));
+
+    expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
+    expect(screen.getByTestId('url')).toHaveTextContent('/assignments?call=join');
+
+    await waitFor(() => expect(channels).toHaveLength(2), { timeout: 2000 });
+    expect(rpc).toHaveBeenCalledWith('student_access_revoked');
+    expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
+    expect(screen.getByTestId('url')).toHaveTextContent('/assignments?call=join');
+
+    channels[1]!.status?.('SUBSCRIBED');
+    channels[1]!.publishPresence(teacherPresence(true));
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('url')).toHaveTextContent(/^\/assignments$/);
+    await screen.findByText('You · mirrored');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+});
+
+it('says No call right now after a channel retry once a real sync shows no call', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels } = setupSupabase(studentSession('student-roster-1'));
+    const maybeSingle = vi.fn(async () => ({
+        data: { id: 'roster-1', teacher_id: 'owner', student_user_id: 'student-roster-1', archived_at: null },
+        error: null,
+    }));
+    const supabase = getSupabase();
+    getSupabase.mockReturnValue({
+        ...supabase,
+        from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }),
+        rpc: vi.fn(async () => ({ data: false, error: null })),
+    });
+    renderJoinLink();
+
+    await waitFor(() => expect(channels).toHaveLength(1));
+    await act(async () => channels[0]!.status?.('TIMED_OUT'));
+    await waitFor(() => expect(channels).toHaveLength(2), { timeout: 2000 });
+    expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
+
+    channels[1]!.status?.('SUBSCRIBED');
+    channels[1]!.publishPresence({});
+
+    expect(await screen.findByText('No call right now')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent(/^\/assignments$/));
+});
+
 it('says No call right now once presence shows no call, then offers Join call and Later for a later call', async () => {
     const { getUserMedia } = stubGrantedPreview();
     fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));

@@ -265,11 +265,11 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                     cameraOff: true,
                     ...(teacherName ? { name: teacherName } : {}),
                 },
-                onPeers: (peers) => {
+                onPeers: (peers, synced) => {
                     const teacherInCall = peers.some((peer) => peer.role === 'teacher' && peer.inCall);
                     const remotePeer = peers.find((peer) => peer.role !== role && peer.inCall);
                     if (active) active.teacherInCall = teacherInCall;
-                    update({ teacherInCall, presenceKnown: true, remotePeer });
+                    update({ teacherInCall, presenceKnown: synced, remotePeer });
                 },
                 onMessage: (message) => {
                     void active?.engine.handleMessage(message);

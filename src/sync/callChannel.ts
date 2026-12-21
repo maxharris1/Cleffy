@@ -13,7 +13,7 @@ export interface CallChannelOptions {
     ownerId: string;
     studentId: string;
     self: CallPresencePeer;
-    onPeers: (peers: CallPresencePeer[]) => void;
+    onPeers: (peers: CallPresencePeer[], synced: boolean) => void;
     onMessage?: (message: CallMessage) => void;
 }
 
@@ -87,7 +87,7 @@ export class CallChannel {
         const channel = this.channel;
         if (channel) {
             this.channel = null;
-            this.options.onPeers([]);
+            this.options.onPeers([], false);
             await this.options.supabase.removeChannel(channel).catch(() => undefined);
         }
     }
@@ -176,7 +176,7 @@ export class CallChannel {
                     }
                 }
             }
-            onPeers(peers);
+            onPeers(peers, true);
         });
         channel.on('broadcast', { event: '*' }, ({ event, payload }) => {
             if (this.channel === channel && this.state === 'joined' && onMessage) {
