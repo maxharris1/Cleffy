@@ -161,7 +161,7 @@ Without the build flag no account sees **Lesson call**, so a missing button on s
 - The notice `<Name> started a lesson call` or `Your teacher started a lesson call`.
 - The student joining, with remote video on both sides.
 - The connected call, `In call · 2`.
-- **End call** closing the call on both sides.
+- **Leave**, then **End call for both**, closing the teacher's window. The student's `Lesson call` window then reads `<Name> ended the call.` with **Close** as its only button.
 - A second, non-invited student seeing no **Join call** during the call.
 
 When done, passed or not, restore `.env.development.local` from the same repo root. Do it before you delete the lane folder:

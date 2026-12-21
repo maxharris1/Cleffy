@@ -8,6 +8,7 @@ import { CallWindow } from '@/features/call/CallWindow';
 import {
     CallPeerEngine,
     type CallPresenceUpdate,
+    type CallRole,
     type CallState,
     type PeerConnectionLike,
 } from '@/features/call/peerConnection';
@@ -15,6 +16,9 @@ import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { useBottomDock } from '@/features/viewer/bottomDock';
 
 const musicAudio = { echoCancellation: true, noiseSuppression: false, autoGainControl: false };
+
+const DROPPED = 'The call dropped. Check your connection and try again.';
+const UNAVAILABLE = 'This call is no longer available.';
 
 const published = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
 
@@ -1045,16 +1049,59 @@ describe('CallWindow', () => {
         expect(call.start).toHaveBeenCalledOnce();
     });
 
-    it('links teachers to plans but shows an unavailable call to students', () => {
-        const call = makeCall({ status: 'failed', reason: 'plan' });
-        const { rerender } = render(<CallWindow role="teacher" remoteName="Ana" call={call} />);
-        expect(screen.getByRole('alert')).toHaveTextContent('Lesson calls come with the Teacher plan.');
+    it.each([
+        ['teacher', { status: 'failed', reason: 'connection' }, DROPPED, 'Try again'],
+        ['student', { status: 'failed', reason: 'connection' }, DROPPED, 'Try again'],
+        ['teacher', { status: 'failed', reason: 'plan' }, 'Lesson calls come with the Teacher plan.', 'View plans'],
+        ['student', { status: 'failed', reason: 'plan' }, UNAVAILABLE, 'Close'],
+        ['student', { status: 'failed', reason: 'access' }, UNAVAILABLE, 'Close'],
+        ['teacher', { status: 'failed', reason: 'disabled' }, UNAVAILABLE, 'Close'],
+        ['student', { status: 'ended' }, 'Clara ended the call.', 'Close'],
+    ] as const)(
+        'shows the %s one message and one action inside the call window for %o',
+        (role, state, message, action) => {
+            render(<CallWindow role={role} remoteName="Clara" call={makeCall(state)} />);
+            const callWindow = within(screen.getByRole('region', { name: 'Lesson call' }));
+            expect(callWindow.getByRole('alert')).toHaveTextContent(message);
+            const actions = [...callWindow.queryAllByRole('button'), ...callWindow.queryAllByRole('link')];
+            expect(actions.map((element) => element.textContent)).toEqual([action]);
+        },
+    );
+
+    it('links teachers to the plans page', () => {
+        render(<CallWindow role="teacher" remoteName="Ana" call={makeCall({ status: 'failed', reason: 'plan' })} />);
         expect(screen.getByRole('link', { name: 'View plans' })).toHaveAttribute('href', '/pricing');
-        rerender(<CallWindow role="student" remoteName="Clara" call={call} />);
-        expect(screen.getByRole('alert')).toHaveTextContent('This call is no longer available.');
-        expect(screen.queryByRole('link')).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('closes the window once the student has read that the call ended', () => {
+        render(<CallWindow role="student" remoteName="Clara" call={makeCall({ status: 'ended' })} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
+    });
+
+    it('rejoins a dropped call as the student, or says it is over when the teacher has gone', () => {
+        const call = makeCall({ status: 'failed', reason: 'connection' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(call.join).toHaveBeenCalledOnce();
+        expect(screen.getByRole('alert')).toHaveTextContent(DROPPED);
+
+        cleanup();
+        render(<CallWindow role="student" remoteName={null} call={{ ...call, teacherInCall: false }} />);
+        expect(screen.getByRole('alert')).toHaveTextContent(DROPPED);
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(screen.getByRole('alert')).toHaveTextContent(UNAVAILABLE);
+        expect(screen.getByRole('button', { name: 'Close' })).toBeVisible();
+    });
+
+    it('keeps the ended message where the docked window was', () => {
+        const props = { role: 'student', remoteName: 'Clara' } as const;
+        const { rerender } = render(<CallWindow {...props} call={makeCall({ status: 'connected' })} />);
+        const { className, style } = screen.getByRole('region', { name: 'Lesson call' });
+        const width = style.width;
+        rerender(<CallWindow {...props} call={makeCall({ status: 'ended' })} />);
+        expect(screen.getByRole('region', { name: 'Lesson call' })).toHaveClass(className, { exact: true });
+        expect(screen.getByRole('region', { name: 'Lesson call' })).toHaveStyle({ width });
     });
 
     it('shows the connection route in the green dot tooltip and reconnects in amber', () => {
@@ -1098,12 +1145,14 @@ describe('CallWindow', () => {
 describe('CallWindow placement', () => {
     let viewer = { width: 1200, height: 800 };
     let observed: (() => void)[] = [];
+    let messageHeight = 0;
     const region = () => screen.getByRole('region', { name: 'Lesson call' });
     const sizeOf = (element: HTMLElement) => {
         const width = parseFloat(element.style.width) || 320;
         const left = element.style.left ? parseFloat(element.style.left) : viewer.width - 16 - width;
         const top = element.style.top ? parseFloat(element.style.top) : 16;
-        return DOMRect.fromRect({ x: left, y: top, width, height: 32 + (width * 9) / 16 });
+        const height = within(element).queryByRole('alert') ? messageHeight : 32 + (width * 9) / 16;
+        return DOMRect.fromRect({ x: left, y: top, width, height });
     };
     const renderCall = () =>
         render(<CallWindow role="teacher" remoteName="Ana Lopez" call={makeCall({ status: 'connected' })} />);
@@ -1205,6 +1254,52 @@ describe('CallWindow placement', () => {
         expect(screen.getByRole('button', { name: 'Call window, floating' })).toBeInTheDocument();
         expect(region()).toHaveStyle({ left: '848px', top: '16px', width: '304px' });
         expect(published()).toBe('');
+    });
+
+    describe('when the call stops in a window at the bottom left', () => {
+        const stopAt = (height: number, props: { role: CallRole; remoteName: string }, state: CallState) => {
+            messageHeight = height;
+            window.localStorage.setItem(
+                'cleffy:call-window',
+                JSON.stringify({ mode: 'floating', width: 200, x: 0, y: 655 }),
+            );
+            const { rerender } = render(<CallWindow {...props} call={makeCall({ status: 'connected' })} />);
+            expect(region()).toHaveStyle({ left: '0px', top: '655px', width: '200px' });
+            rerender(<CallWindow {...props} call={makeCall(state)} />);
+        };
+        const student = { role: 'student', remoteName: 'Dr. Alexandra Montgomery-Williams' } as const;
+
+        it.each([
+            ['the ended message', student, { status: 'ended' }],
+            [
+                'the teacher’s dropped message',
+                { role: 'teacher', remoteName: 'Ana' },
+                { status: 'failed', reason: 'connection' },
+            ],
+        ] as const)('moves up so %s and its button fit in the score', (_, props, state) => {
+            stopAt(215, props, state);
+            expect(region()).toHaveStyle({ left: '0px', top: '585px', width: '200px' });
+        });
+
+        it('stays put when the message is no taller than the video was', () => {
+            stopAt(145, student, { status: 'ended' });
+            expect(region()).toHaveStyle({ top: '655px' });
+        });
+
+        it('moves again when the message grows or the score shrinks', () => {
+            stopAt(145, student, { status: 'ended' });
+            messageHeight = 215;
+            remeasure();
+            expect(region()).toHaveStyle({ top: '585px' });
+            viewer = { width: 1200, height: 436 };
+            remeasure();
+            expect(region()).toHaveStyle({ top: '221px' });
+        });
+
+        it('scrolls when the score is shorter than the message', () => {
+            stopAt(215, student, { status: 'ended' });
+            expect(region()).toHaveStyle({ overflowY: 'auto' });
+        });
     });
 });
 
