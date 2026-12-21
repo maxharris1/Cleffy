@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import type * as SessionModule from '@/features/auth/session';
 import type { CallIceResult } from '@/features/call/callIceApi';
@@ -28,6 +28,7 @@ const engineSpyState = vi.hoisted(() => ({
         options: CallPeerEngineOptions;
         leave: ReturnType<typeof vi.fn>;
         start: ReturnType<typeof vi.fn>;
+        setLocalStream: ReturnType<typeof vi.fn>;
     }>,
 }));
 
@@ -51,6 +52,7 @@ vi.mock('./peerConnection', async (importOriginal) => {
     class RecordingCallPeerEngine extends actual.CallPeerEngine {
         readonly leaveSpy = vi.fn();
         readonly startSpy = vi.fn();
+        readonly setLocalStreamSpy = vi.fn();
 
         constructor(options: CallPeerEngineOptions) {
             super(options);
@@ -59,12 +61,18 @@ vi.mock('./peerConnection', async (importOriginal) => {
                 options,
                 leave: this.leaveSpy,
                 start: this.startSpy,
+                setLocalStream: this.setLocalStreamSpy,
             });
         }
 
         override leave(): void {
             this.leaveSpy();
             super.leave();
+        }
+
+        override setLocalStream(stream: MediaStream | null): Promise<void> {
+            this.setLocalStreamSpy(stream);
+            return super.setLocalStream(stream);
         }
 
         override start(options?: Parameters<RealCallPeerEngine['start']>[0]): Promise<void> {
@@ -542,5 +550,152 @@ it.each(['leave', 'end', 'sign-out', 'refused-row'] as const)(
             expect(latest.rosterId).toBe('roster-2');
             expect(latest.state).toEqual({ status: 'ringing' });
         }
+    },
+);
+
+const fakeTrack = (kind: 'audio' | 'video'): MediaStreamTrack => {
+    let readyState: MediaStreamTrackState = 'live';
+    return {
+        kind,
+        enabled: true,
+        muted: false,
+        get readyState() {
+            return readyState;
+        },
+        stop: vi.fn(() => {
+            readyState = 'ended';
+        }),
+    } as unknown as MediaStreamTrack;
+};
+
+const preJoinStream = () => {
+    const tracks = [fakeTrack('audio'), fakeTrack('video')];
+    const stream = {
+        getTracks: () => [...tracks],
+        getAudioTracks: () => tracks.filter((track) => track.kind === 'audio'),
+        getVideoTracks: () => tracks.filter((track) => track.kind === 'video'),
+    } as unknown as MediaStream;
+    return { stream, states: () => tracks.map((track) => track.readyState) };
+};
+
+const stubCallWindowEnvironment = () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query.includes('min-width'),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+    }));
+    const getUserMedia = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
+    onTestFinished(() => {
+        Reflect.deleteProperty(navigator, 'mediaDevices');
+    });
+    return { getUserMedia };
+};
+
+const renderReader = () => {
+    const ref: { current: LessonCallContextValue } = { current: undefined as unknown as LessonCallContextValue };
+    const Reader = () => {
+        ref.current = useLessonCallContext();
+        return null;
+    };
+    render(
+        <MemoryRouter initialEntries={['/students/roster-1']}>
+            <LessonCallProvider>
+                <Reader />
+            </LessonCallProvider>
+        </MemoryRouter>,
+    );
+    return ref;
+};
+
+it("hands the teacher's pre-join stream to the engine and call window across the seat change", async () => {
+    const { getUserMedia } = stubCallWindowEnvironment();
+    const row = Promise.withResolvers<ManagedStudentRow | null>();
+    findRosterStudent.mockReturnValue(row.promise);
+    setupSupabase(teacherSession('Ms. Clara'));
+    const latest = renderReader();
+    const { stream, states } = preJoinStream();
+
+    let started!: Promise<void>;
+    act(() => {
+        started = latest.current.start('roster-1', stream);
+    });
+    await waitFor(() => expect(findRosterStudent).toHaveBeenCalledWith('roster-1'));
+    expect(states()).toEqual(['live', 'live']);
+
+    await act(async () => {
+        row.resolve(makeRow('roster-1', 'Ana Lopez'));
+        await started;
+    });
+
+    expect(latest.current.state).toEqual({ status: 'ringing' });
+    expect(await screen.findByLabelText('Lesson call')).toBeInTheDocument();
+    await waitFor(() => expect(engineSpyState.instances[0]!.setLocalStream).toHaveBeenCalledWith(stream));
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(states()).toEqual(['live', 'live']);
+
+    act(() => latest.current.end());
+    expect(screen.queryByLabelText('Lesson call')).not.toBeInTheDocument();
+    expect(states()).toEqual(['ended', 'ended']);
+});
+
+it("hands the student's pre-join stream to the engine and call window on join", async () => {
+    const { getUserMedia } = stubCallWindowEnvironment();
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels } = setupSupabase(studentSession('student-roster-1'));
+    const latest = renderReader();
+    await waitFor(() => expect(channels).toHaveLength(1));
+    channels[0]!.status?.('SUBSCRIBED');
+    channels[0]!.publishPresence({
+        owner: [{ userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false, name: 'Ms. Clara' }],
+    });
+    const { stream, states } = preJoinStream();
+
+    await act(async () => {
+        await latest.current.join(stream);
+    });
+
+    expect(latest.current.state.status).not.toBe('idle');
+    expect(await screen.findByLabelText('Lesson call')).toBeInTheDocument();
+    await waitFor(() => expect(engineSpyState.instances[0]!.setLocalStream).toHaveBeenCalledWith(stream));
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(states()).toEqual(['live', 'live']);
+
+    act(() => latest.current.leave());
+    expect(states()).toEqual(['ended', 'ended']);
+});
+
+it.each(['refused-row', 'leave-before-ready', 'join-without-teacher'] as const)(
+    'stops a handed-off stream the call never used (%s)',
+    async (path) => {
+        const row = Promise.withResolvers<ManagedStudentRow | null>();
+        findRosterStudent.mockReturnValue(row.promise);
+        fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+        setupSupabase(path === 'join-without-teacher' ? studentSession('student-roster-1') : teacherSession());
+        const latest = renderReader();
+        const { stream, states } = preJoinStream();
+
+        if (path === 'join-without-teacher') {
+            await act(async () => {
+                await latest.current.join(stream);
+            });
+        } else {
+            let started!: Promise<void>;
+            act(() => {
+                started = latest.current.start('roster-1', stream);
+            });
+            await waitFor(() => expect(findRosterStudent).toHaveBeenCalled());
+            if (path === 'leave-before-ready') {
+                act(() => latest.current.leave());
+                expect(states()).toEqual(['ended', 'ended']);
+            }
+            await act(async () => {
+                row.resolve(path === 'refused-row' ? null : makeRow('roster-1', 'Ana Lopez'));
+                await started;
+            });
+        }
+
+        expect(latest.current.state).toEqual({ status: 'idle' });
+        expect(states()).toEqual(['ended', 'ended']);
     },
 );

@@ -54,6 +54,7 @@ export type UseLocalMediaResult = {
     level: number;
     start: () => Promise<MediaStream | null>;
     stop: () => void;
+    release: () => MediaStream | null;
     switchCamera: (deviceId: string | null) => Promise<boolean>;
     switchMicrophone: (deviceId: string | null) => Promise<boolean>;
     selectSpeaker: (deviceId: string | null) => void;
@@ -238,6 +239,19 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
             clearEngineStream();
         }
     }, [clearEngineStream, syncLevelMeter]);
+
+    const release = useCallback((): MediaStream | null => {
+        const released = streamRef.current;
+        sessionEpochRef.current += 1;
+        callKeyRef.current = {};
+        startPromiseRef.current = null;
+        syncLevelMeter(null);
+        streamRef.current = null;
+        if (mountedRef.current) {
+            setStream(null);
+        }
+        return released;
+    }, [syncLevelMeter]);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -488,6 +502,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
         level,
         start,
         stop,
+        release,
         switchCamera,
         switchMicrophone,
         selectSpeaker,

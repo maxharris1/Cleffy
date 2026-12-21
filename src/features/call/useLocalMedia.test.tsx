@@ -827,4 +827,67 @@ describe('useLocalMedia', () => {
             expect(cam.readyState).toBe('ended');
         });
     });
+
+    it('release() hands back the stream with live tracks, and a later stop or unmount leaves them running', async () => {
+        const mic = createFakeTrack('audio', 'mic-1');
+        const cam = createFakeTrack('video', 'cam-1');
+        const acquired = createFakeStream([mic, cam]);
+        const getUserMedia = vi.fn<MediaDevices['getUserMedia']>().mockResolvedValue(acquired);
+        const fake = createFakeMediaDevices(getUserMedia);
+        const audio = createFakeAudioHarness([[0.5]]);
+        const setLocalStream = vi.fn(async () => undefined);
+
+        const { result, unmount } = renderHook(() =>
+            useLocalMedia({
+                mediaDevices: fake.mediaDevices,
+                storage: createMemoryStorage(),
+                setLocalStream,
+                ...audio.options,
+            }),
+        );
+
+        await act(async () => {
+            await result.current.start();
+        });
+        expect(result.current.stream).toBe(acquired);
+        expect(audio.contexts).toHaveLength(1);
+        setLocalStream.mockClear();
+
+        let released: MediaStream | null = null;
+        act(() => {
+            released = result.current.release();
+        });
+
+        expect(released).toBe(acquired);
+        expect(result.current.stream).toBeNull();
+        expect(result.current.level).toBe(0);
+        expect(audio.contexts[0]!.close).toHaveBeenCalled();
+
+        act(() => result.current.stop());
+        unmount();
+
+        expect(mic.readyState).toBe('live');
+        expect(cam.readyState).toBe('live');
+        expect(mic.stop).not.toHaveBeenCalled();
+        expect(cam.stop).not.toHaveBeenCalled();
+        expect(setLocalStream).not.toHaveBeenCalled();
+    });
+
+    it('stop() still stops the tracks when nothing was released', async () => {
+        const mic = createFakeTrack('audio', 'mic-1');
+        const cam = createFakeTrack('video', 'cam-1');
+        const getUserMedia = vi.fn<MediaDevices['getUserMedia']>().mockResolvedValue(createFakeStream([mic, cam]));
+        const fake = createFakeMediaDevices(getUserMedia);
+
+        const { result, unmount } = renderHook(() =>
+            useLocalMedia({ mediaDevices: fake.mediaDevices, storage: createMemoryStorage() }),
+        );
+        await act(async () => {
+            await result.current.start();
+        });
+        unmount();
+
+        expect(mic.readyState).toBe('ended');
+        expect(cam.readyState).toBe('ended');
+    });
 });

@@ -30,8 +30,8 @@ export interface UseLessonCallResult extends CallEngineSnapshot {
     teacherInCall: boolean;
     remoteMuted: boolean | null;
     remoteCameraOff: boolean | null;
-    start(): Promise<void>;
-    join(): Promise<void>;
+    start(stream?: MediaStream | null): Promise<void>;
+    join(stream?: MediaStream | null): Promise<void>;
     leave(): void;
     end(): void;
     setLocalStream(stream: MediaStream | null): Promise<void>;
