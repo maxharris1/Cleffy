@@ -2,7 +2,7 @@
  * The browser's copy of supabase/functions/_shared/consentAge.ts: the youngest
  * age at which a person may use Cleffy on their own, by country.
  *
- * A mirror rather than an import so the age screen's chunk carries no Edge
+ * A mirror rather than an import so the browser bundle carries no Edge
  * Function path, and so the copy the user is judged against is visible in the
  * front end's own tree. tests/legal/consentAgeInSync.test.ts fails the build
  * when this, the server copy and public.consent_age() disagree — read the
@@ -51,10 +51,6 @@ export const CONSENT_AGES: Readonly<Record<string, number>> = {
     // United Kingdom.
     GB: 13,
 };
-
-/** Two ASCII letters, either case. Says nothing about whether ISO assigned it. */
-export const isCountryCode = (value: unknown): value is string =>
-    typeof value === 'string' && /^[A-Za-z]{2}$/.test(value);
 
 /** The consent age for a country code, case-insensitive; the default for anything unlisted. */
 export const consentAgeFor = (country: string): number => CONSENT_AGES[country.toUpperCase()] ?? DEFAULT_CONSENT_AGE;
