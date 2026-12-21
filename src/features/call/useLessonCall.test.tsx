@@ -850,7 +850,7 @@ it('shares media presence in both directions and clears remote flags when the pe
     await teardown();
 });
 
-it('End call for both closes both windows and clears teacher presence', async () => {
+it('End call for both closes the teacher window, tells the student and clears teacher presence', async () => {
     const { bus, teacher, student, settle, teardown } = await connectedCall();
     const teacherStream = localStream();
     const studentStream = localStream();
@@ -870,8 +870,9 @@ it('End call for both closes both windows and clears teacher presence', async ()
     await userEvent.click(screen.getByRole('menuitem', { name: 'End call for both' }));
     await settle();
     view.rerender(windows());
-    expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
-    expect(screen.getByRole('alert')).toHaveTextContent('Clara ended the call.');
+    const remaining = within(screen.getByRole('region', { name: 'Lesson call' }));
+    expect(remaining.getByRole('alert')).toHaveTextContent('Clara ended the call.');
+    expect(remaining.getAllByRole('button')).toHaveLength(1);
 
     expect(teacher.result.current.state).toEqual({ status: 'ended' });
     expect(student.result.current.state).toEqual({ status: 'ended' });

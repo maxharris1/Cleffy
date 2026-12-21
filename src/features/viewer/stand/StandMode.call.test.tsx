@@ -52,9 +52,9 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const renderCall = async () => {
+const renderCall = async (state: UseLessonCallResult['state'] = { status: 'connected' }) => {
     const call: UseLessonCallResult = {
-        state: { status: 'connected' },
+        state,
         remoteStream: null,
         teacherInCall: true,
         remoteMuted: null,
@@ -133,4 +133,14 @@ it.each(['docked', 'floating'])('leaving stand mode restores the earlier %s plac
     expect(screen.getByRole('button', { name: 'Call window, ' + mode })).toBeVisible();
     click('Full screen');
     expect(screen.getByRole('group', { name: 'Lesson call' })).toBeVisible();
+});
+
+it('shows a dropped call over the page in stand mode', async () => {
+    await renderCall({ status: 'failed', reason: 'connection' });
+    click('Full screen');
+    const surface = document.querySelector<HTMLElement>('[data-stand-mode]')!;
+    const callWindow = within(surface).getByRole('region', { name: 'Lesson call' });
+    expect(within(callWindow).getByRole('alert')).toHaveTextContent('The call dropped.');
+    expect(within(callWindow).getByRole('button', { name: 'Try again' })).toBeVisible();
+    expect(inset()).toBe('');
 });

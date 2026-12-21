@@ -16,6 +16,9 @@ import { useBottomDock } from '@/features/viewer/bottomDock';
 
 const musicAudio = { echoCancellation: true, noiseSuppression: false, autoGainControl: false };
 
+const DROPPED = 'The call dropped. Check your connection and try again.';
+const UNAVAILABLE = 'This call is no longer available.';
+
 const published = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
 
 const Surface = ({ children }: { children: ReactNode }) => (
@@ -1025,16 +1028,59 @@ describe('CallWindow', () => {
         expect(call.start).toHaveBeenCalledOnce();
     });
 
-    it('links teachers to plans but shows an unavailable call to students', () => {
-        const call = makeCall({ status: 'failed', reason: 'plan' });
-        const { rerender } = render(<CallWindow role="teacher" remoteName="Ana" call={call} />);
-        expect(screen.getByRole('alert')).toHaveTextContent('Lesson calls come with the Teacher plan.');
+    it.each([
+        ['teacher', { status: 'failed', reason: 'connection' }, DROPPED, 'Try again'],
+        ['student', { status: 'failed', reason: 'connection' }, DROPPED, 'Try again'],
+        ['teacher', { status: 'failed', reason: 'plan' }, 'Lesson calls come with the Teacher plan.', 'View plans'],
+        ['student', { status: 'failed', reason: 'plan' }, UNAVAILABLE, 'Close'],
+        ['student', { status: 'failed', reason: 'access' }, UNAVAILABLE, 'Close'],
+        ['teacher', { status: 'failed', reason: 'disabled' }, UNAVAILABLE, 'Close'],
+        ['student', { status: 'ended' }, 'Clara ended the call.', 'Close'],
+    ] as const)(
+        'shows the %s one message and one action inside the call window for %o',
+        (role, state, message, action) => {
+            render(<CallWindow role={role} remoteName="Clara" call={makeCall(state)} />);
+            const callWindow = within(screen.getByRole('region', { name: 'Lesson call' }));
+            expect(callWindow.getByRole('alert')).toHaveTextContent(message);
+            const actions = [...callWindow.queryAllByRole('button'), ...callWindow.queryAllByRole('link')];
+            expect(actions.map((element) => element.textContent)).toEqual([action]);
+        },
+    );
+
+    it('links teachers to the plans page', () => {
+        render(<CallWindow role="teacher" remoteName="Ana" call={makeCall({ status: 'failed', reason: 'plan' })} />);
         expect(screen.getByRole('link', { name: 'View plans' })).toHaveAttribute('href', '/pricing');
-        rerender(<CallWindow role="student" remoteName="Clara" call={call} />);
-        expect(screen.getByRole('alert')).toHaveTextContent('This call is no longer available.');
-        expect(screen.queryByRole('link')).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('closes the window once the student has read that the call ended', () => {
+        render(<CallWindow role="student" remoteName="Clara" call={makeCall({ status: 'ended' })} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
+    });
+
+    it('rejoins a dropped call as the student, or says it is over when the teacher has gone', () => {
+        const call = makeCall({ status: 'failed', reason: 'connection' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(call.join).toHaveBeenCalledOnce();
+        expect(screen.getByRole('alert')).toHaveTextContent(DROPPED);
+
+        cleanup();
+        render(<CallWindow role="student" remoteName={null} call={{ ...call, teacherInCall: false }} />);
+        expect(screen.getByRole('alert')).toHaveTextContent(DROPPED);
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(screen.getByRole('alert')).toHaveTextContent(UNAVAILABLE);
+        expect(screen.getByRole('button', { name: 'Close' })).toBeVisible();
+    });
+
+    it('keeps the ended message where the docked window was', () => {
+        const props = { role: 'student', remoteName: 'Clara' } as const;
+        const { rerender } = render(<CallWindow {...props} call={makeCall({ status: 'connected' })} />);
+        const { className, style } = screen.getByRole('region', { name: 'Lesson call' });
+        const width = style.width;
+        rerender(<CallWindow {...props} call={makeCall({ status: 'ended' })} />);
+        expect(screen.getByRole('region', { name: 'Lesson call' })).toHaveClass(className, { exact: true });
+        expect(screen.getByRole('region', { name: 'Lesson call' })).toHaveStyle({ width });
     });
 
     it('shows the connection route in the green dot tooltip and reconnects in amber', () => {

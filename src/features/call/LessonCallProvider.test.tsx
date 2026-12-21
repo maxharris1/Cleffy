@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -876,7 +876,7 @@ it("hands the student's pre-join stream to the engine and call window on join", 
     expect(states()).toEqual(['ended', 'ended']);
 });
 
-it('closes the student window and names the teacher even if presence clears before the hangup', async () => {
+it('names the teacher in the student window even if presence clears before the hangup', async () => {
     stubCallWindowEnvironment();
     fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
     const { channels } = setupSupabase(studentSession());
@@ -897,9 +897,11 @@ it('closes the student window and names the teacher even if presence clears befo
             payload: { from: 'owner', callId, reason: 'ended' },
         }),
     );
-    expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
     expect(states()).toEqual(['ended', 'ended']);
-    expect(screen.getByRole('alert')).toHaveTextContent('Ms. Clara ended the call.');
+    const callWindow = within(screen.getByRole('region', { name: 'Lesson call' }));
+    expect(callWindow.getByRole('alert')).toHaveTextContent('Ms. Clara ended the call.');
+    fireEvent.click(callWindow.getByRole('button'));
+    expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
 });
 
 it('shows the plan refusal after releasing the pre-join stream', async () => {

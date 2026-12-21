@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { callErrorFor, type CallStopReason } from '@/features/call/callErrors';
 import { CallMenu } from '@/features/call/CallMenu';
 import { CallPill } from '@/features/call/CallPill';
 import { CallSettingsSheet } from '@/features/call/CallSettingsSheet';
@@ -48,61 +49,19 @@ export interface CallWindowProps {
     initialStream?: MediaStream | null;
 }
 
-const CallNotice = ({ call, role, remoteName }: CallWindowProps) => {
-    const [dismissed, setDismissed] = useState(false);
-    const { state } = call;
-    if (dismissed) return null;
-    const failed = state.status === 'failed';
-    const plan = failed && state.reason === 'plan' && role === 'teacher';
-    const retry = failed && state.reason === 'connection' && (role === 'teacher' || call.teacherInCall);
-    const message = plan
-        ? 'Lesson calls come with the Teacher plan.'
-        : retry
-          ? 'The call dropped. Check your connection and try again.'
-          : failed
-            ? 'This call is no longer available.'
-            : `${remoteName ?? 'Your teacher'} ended the call.`;
-    return createPortal(
-        <div className="fixed right-6 bottom-6 z-30 w-80 max-w-[calc(100%-3rem)]">
-            <ViewerNotice role="alert" overlay>
-                {failed && (
-                    <span
-                        title="Failed"
-                        role="img"
-                        aria-label="Failed"
-                        className="size-2 shrink-0 rounded-full bg-red-400"
-                    />
-                )}
-                <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">{message}</p>
-                {plan ? (
-                    <a href="/pricing" className="font-semibold text-accent underline">
-                        View plans
-                    </a>
-                ) : retry ? (
-                    <Button size="sm" onClick={() => void (role === 'teacher' ? call.start() : call.join())}>
-                        Try again
-                    </Button>
-                ) : (
-                    <Button size="sm" variant="ghost" onClick={() => setDismissed(true)}>
-                        Dismiss
-                    </Button>
-                )}
-            </ViewerNotice>
-        </div>,
-        document.body,
-    );
-};
-
 export const CallWindow = (props: CallWindowProps) => {
-    const { status } = props.call.state;
-    if (status === 'idle') return null;
-    if (status === 'ended' && props.role === 'teacher') return null;
-    if (status === 'failed' || status === 'ended') return <CallNotice {...props} />;
-    return <OpenCallWindow {...props} status={status} />;
+    const { state } = props.call;
+    if (state.status === 'idle') return null;
+    if (state.status === 'failed') return <StoppedCallWindow {...props} reason={state.reason} />;
+    if (state.status === 'ended')
+        return props.role === 'teacher' ? null : <StoppedCallWindow {...props} reason="ended" />;
+    return <OpenCallWindow {...props} status={state.status} />;
 };
 
 const allMuted = (tracks: MediaStreamTrack[]) =>
     tracks.length > 0 && tracks.every((track) => track.muted || !track.enabled);
+
+const FRAME = 'z-30 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10';
 
 type Corner = 'br' | 'bl' | 'tr' | 'tl';
 
@@ -170,6 +129,103 @@ const usePhoneTile = () => {
     return { style, handleProps };
 };
 
+const useWindowFrame = ({ hidden = false, phoneWidth }: { hidden?: boolean; phoneWidth: string }) => {
+    const wide = useMediaQuery('(min-width: 1024px)');
+    const phone = !useMediaQuery('(min-width: 640px)');
+    const tile = usePhoneTile();
+    const surface = useCallSurface();
+    const standSurface = useStandSurface();
+    const dockRef = useRightDock();
+    const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement();
+    const docked = !phone && placement.mode === 'docked';
+    const reservesDock = !!surface && wide && docked && !hidden && !standSurface;
+    const ref = useCallback(
+        (node: HTMLElement | null) => {
+            const unmeasure = measureRef(node);
+            const undock = reservesDock ? dockRef(node) : undefined;
+            return () => {
+                unmeasure?.();
+                undock?.();
+            };
+        },
+        [measureRef, dockRef, reservesDock],
+    );
+    const floating: CSSProperties =
+        surface && placement.mode === 'floating' ? { left: placement.x, top: placement.y } : {};
+    return {
+        phone,
+        surface,
+        standSurface,
+        docked,
+        handleProps: phone ? tile.handleProps : handleProps,
+        resizeProps,
+        frame: {
+            ref,
+            'data-ui-overlay': true,
+            'aria-label': 'Lesson call',
+            style: phone ? (surface ? tile.style : undefined) : { width: placement.width, ...floating },
+            className: [
+                FRAME,
+                surface ? 'absolute' : 'fixed right-6 bottom-6',
+                phone ? phoneWidth : surface && docked ? (wide ? 'top-4 right-4' : 'right-4 bottom-4') : '',
+            ].join(' '),
+        },
+    };
+};
+
+const StoppedCallWindow = ({ call, role, remoteName, reason }: CallWindowProps & { reason: CallStopReason }) => {
+    const { surface, standSurface, frame } = useWindowFrame({ phoneWidth: 'w-64' });
+    const [closed, setClosed] = useState(false);
+    const [retried, setRetried] = useState(false);
+    if (closed) return null;
+    const { message, action } = callErrorFor(reason, role, {
+        teacherName: remoteName,
+        teacherGone: role === 'student' && retried && !call.teacherInCall,
+    });
+    const retry = () => {
+        setRetried(true);
+        void (role === 'teacher' ? call.start() : call.join());
+    };
+    const standFrame = {
+        style: undefined,
+        className: `${FRAME} absolute top-[calc(1rem+var(--safe-top))] right-4 w-80 max-w-[calc(100%-2rem)]`,
+    };
+    return createPortal(
+        <section {...frame} {...(standSurface && standFrame)}>
+            <div className="flex h-8 items-center gap-2 px-2.5 text-xs font-semibold text-white select-none">
+                Lesson call
+                {reason !== 'ended' && (
+                    <span
+                        role="img"
+                        title="Failed"
+                        aria-label="Failed"
+                        className="size-[7px] shrink-0 rounded-full bg-red-400"
+                    />
+                )}
+            </div>
+            <div className="px-2 pb-2">
+                <ViewerNotice role="alert">
+                    <p className="basis-full [overflow-wrap:anywhere]">{message}</p>
+                    {action === 'plans' ? (
+                        <a href="/pricing" className="font-semibold text-accent underline">
+                            View plans
+                        </a>
+                    ) : action === 'retry' ? (
+                        <Button size="sm" onClick={retry}>
+                            Try again
+                        </Button>
+                    ) : (
+                        <Button size="sm" variant="secondary" onClick={() => setClosed(true)}>
+                            Close
+                        </Button>
+                    )}
+                </ViewerNotice>
+            </div>
+        </section>,
+        standSurface ?? surface ?? document.body,
+    );
+};
+
 const CollapseButton = ({ onClick }: { onClick: () => void }) => (
     <button
         type="button"
@@ -217,11 +273,6 @@ const OpenCallWindow = ({
     initialStream = null,
     status,
 }: CallWindowProps & { status: OpenStatus }) => {
-    const wide = useMediaQuery('(min-width: 1024px)');
-    const phone = !useMediaQuery('(min-width: 640px)');
-    const tile = usePhoneTile();
-    const surface = useCallSurface();
-    const standSurface = useStandSurface();
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [mirrored, setMirrored] = useState(true);
     const [collapsed, setCollapsed] = useState(false);
@@ -229,21 +280,10 @@ const OpenCallWindow = ({
     if (status === 'connected' && connectedAt === null) {
         setConnectedAt(Date.now);
     }
-    const dockRef = useRightDock();
-    const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement();
-    const docked = !phone && placement.mode === 'docked';
-    const reservesDock = !!surface && wide && docked && !collapsed && !standSurface;
-    const windowRef = useCallback(
-        (node: HTMLElement | null) => {
-            const unmeasure = measureRef(node);
-            const undock = reservesDock ? dockRef(node) : undefined;
-            return () => {
-                unmeasure?.();
-                undock?.();
-            };
-        },
-        [measureRef, dockRef, reservesDock],
-    );
+    const { phone, surface, standSurface, docked, handleProps, resizeProps, frame } = useWindowFrame({
+        hidden: collapsed,
+        phoneWidth: 'w-40',
+    });
     const {
         stream: localStream,
         muted,
@@ -317,33 +357,14 @@ const OpenCallWindow = ({
     );
 
     const callWindow = (
-        <section
-            data-ui-overlay
-            hidden={collapsed || !!standSurface}
-            ref={windowRef}
-            aria-label="Lesson call"
-            style={
-                phone
-                    ? surface
-                        ? tile.style
-                        : undefined
-                    : surface && placement.mode === 'floating'
-                      ? { width: placement.width, left: placement.x, top: placement.y }
-                      : { width: placement.width }
-            }
-            className={[
-                'z-30 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10',
-                surface ? 'absolute' : 'fixed right-6 bottom-6',
-                phone ? 'w-40' : surface && docked ? (wide ? 'top-4 right-4' : 'right-4 bottom-4') : '',
-            ].join(' ')}
-        >
+        <section {...frame} hidden={collapsed || !!standSurface}>
             <div className="flex items-center">
                 <div
                     {...(surface && {
                         role: 'button',
                         tabIndex: 0,
                         'aria-label': `Call window, ${docked ? 'docked' : 'floating'}`,
-                        ...(phone ? tile.handleProps : handleProps),
+                        ...handleProps,
                     })}
                     className={[
                         'flex h-8 min-w-0 flex-1 items-center gap-1.5 px-2.5 text-xs text-stone-300 select-none',
