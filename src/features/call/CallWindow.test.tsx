@@ -2,7 +2,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CallWindow } from '@/features/call/CallWindow';
-import type { CallState } from '@/features/call/peerConnection';
+import {
+    CallPeerEngine,
+    type CallPresenceUpdate,
+    type CallState,
+    type PeerConnectionLike,
+} from '@/features/call/peerConnection';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { useBottomDock } from '@/features/viewer/bottomDock';
 
@@ -77,6 +82,98 @@ const setVisibilityState = (state: DocumentVisibilityState) => {
     act(() => {
         document.dispatchEvent(new Event('visibilitychange'));
     });
+};
+
+const createDeferred = <T = void,>() => {
+    let resolve: (value: T) => void = () => undefined;
+    let reject: (reason?: unknown) => void = () => undefined;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+};
+
+const createEngineCall = async (deferSecond?: 'audio' | 'video') => {
+    const presence: CallPresenceUpdate[] = [];
+    const senders: Record<'audio' | 'video', { track: MediaStreamTrack | null; calls: number }> = {
+        audio: { track: null, calls: 0 },
+        video: { track: null, calls: 0 },
+    };
+    let deferredSwap: ReturnType<typeof createDeferred> | null = null;
+
+    const pc: PeerConnectionLike = {
+        signalingState: 'stable',
+        localDescription: null,
+        remoteDescription: null,
+        iceConnectionState: 'connected',
+        onnegotiationneeded: null,
+        onicecandidate: null,
+        oniceconnectionstatechange: null,
+        ontrack: null,
+        addTransceiver: (kind) => {
+            const trackKind = kind === 'audio' ? 'audio' : 'video';
+            return {
+                sender: {
+                    replaceTrack: vi.fn(async (track: MediaStreamTrack | null) => {
+                        senders[trackKind].calls += 1;
+                        senders[trackKind].track = track;
+                        if (deferSecond === trackKind && senders[trackKind].calls === 2) {
+                            deferredSwap = createDeferred();
+                            await deferredSwap.promise;
+                        }
+                    }),
+                },
+            };
+        },
+        setLocalDescription: vi.fn(async () => undefined),
+        setRemoteDescription: vi.fn(async () => undefined),
+        addIceCandidate: vi.fn(async () => undefined),
+        restartIce: vi.fn(),
+        setConfiguration: vi.fn(),
+        getStats: vi.fn(async () => new Map()),
+        close: vi.fn(),
+    };
+
+    const engine = new CallPeerEngine({
+        role: 'student',
+        selfId: 'student-1',
+        scoreId: 'score-1',
+        studentId: 'student-1',
+        channel: {
+            send: vi.fn(async () => true),
+            setPresence: (update) => {
+                presence.push(update);
+            },
+        },
+        createPeerConnection: () => pc,
+        fetchIce: async () => ({
+            ok: true,
+            iceServers: [{ urls: 'stun:stun.example:3478' }],
+            ttlSeconds: 3600,
+            relay: false,
+        }),
+    });
+    await engine.join();
+
+    const call: UseLessonCallResult = {
+        ...makeCall({ status: 'connected' }),
+        setLocalStream: vi.fn((stream) => engine.setLocalStream(stream)),
+        setMediaState: vi.fn((media) => engine.setMediaState(media)),
+        leave: vi.fn(() => engine.leave()),
+    };
+
+    return {
+        call,
+        presence,
+        senders,
+        resolveSwap: async () => {
+            await act(async () => {
+                deferredSwap?.resolve(undefined);
+                await Promise.resolve();
+            });
+        },
+    };
 };
 
 const setViewerWidth = (width: number) => {
@@ -391,6 +488,140 @@ describe('CallWindow', () => {
         expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: true, video: false });
         expect(oldMic.stop).toHaveBeenCalledTimes(1);
         expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+    });
+
+    it.each(['video', 'audio'] as const)(
+        'applies Mute clicked while the %s sender is switching during restart, and still allows Unmute afterward',
+        async (deferredSender) => {
+            vi.stubGlobal('MediaStream', FakeMediaStream);
+            const oldMic = fakeTrack('audio');
+            const camera = fakeTrack('video');
+            const newMic = fakeTrack('audio');
+            const getUserMedia = vi
+                .fn()
+                .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+                .mockResolvedValueOnce(fakeStream([newMic]));
+            vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+            const { call, presence, senders, resolveSwap } = await createEngineCall(deferredSender);
+            render(<CallWindow role="student" remoteName="Clara" call={call} />);
+            await vi.waitFor(() => expect(senders.audio.calls).toBe(1));
+
+            setTrackMuted(oldMic, true);
+            fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+            await vi.waitFor(() => expect(senders[deferredSender].calls).toBe(2));
+
+            setTrackMuted(oldMic, false);
+            fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+
+            expect(screen.getByRole('button', { name: 'Unmute' })).toBeInTheDocument();
+            expect(presence.at(-1)?.muted).toBe(true);
+            expect(newMic.enabled).toBe(false);
+
+            await resolveSwap();
+            await vi.waitFor(() => expect(oldMic.stop).toHaveBeenCalled());
+
+            expect(screen.getByRole('button', { name: 'Unmute' })).toBeInTheDocument();
+            expect(presence.at(-1)?.muted).toBe(true);
+            expect(senders.audio.track).toBe(newMic);
+            expect(senders.audio.track?.enabled).toBe(false);
+
+            fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
+            expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+            expect(presence.at(-1)?.muted).toBe(false);
+            expect(senders.audio.track?.enabled).toBe(true);
+        },
+    );
+
+    it('re-enables the pending audio track if the user toggles Mute then Unmute while a restart swap is pending', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const newMic = fakeTrack('audio');
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockResolvedValueOnce(fakeStream([newMic]));
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const { call, senders, resolveSwap } = await createEngineCall('video');
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(senders.audio.calls).toBe(1));
+
+        setTrackMuted(oldMic, true);
+        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        await vi.waitFor(() => expect(senders.video.calls).toBe(2));
+
+        setTrackMuted(oldMic, false);
+        fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+        expect(newMic.enabled).toBe(false);
+        fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
+        expect(newMic.enabled).toBe(true);
+
+        await resolveSwap();
+        await vi.waitFor(() => expect(oldMic.stop).toHaveBeenCalled());
+        expect(senders.audio.track).toBe(newMic);
+        expect(senders.audio.track?.enabled).toBe(true);
+    });
+
+    it('does not start a fallback mic request when leaving and unmounting before exact-device capture rejects', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        window.localStorage.setItem('cleffy:call-media', JSON.stringify({ microphoneId: 'saved-mic' }));
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const exactCapture = createDeferred<MediaStream>();
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockReturnValueOnce(exactCapture.promise);
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'connected' });
+        const { unmount } = render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
+
+        setTrackMuted(oldMic, true);
+        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+        unmount();
+
+        await act(async () => {
+            exactCapture.reject(new DOMException('Missing mic', 'NotFoundError'));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
+    });
+
+    it('prevents fallback and visibility mic requests immediately after clicking Leave even before unmount', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        window.localStorage.setItem('cleffy:call-media', JSON.stringify({ microphoneId: 'saved-mic' }));
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const exactCapture = createDeferred<MediaStream>();
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockReturnValueOnce(exactCapture.promise);
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
+
+        setTrackMuted(oldMic, true);
+        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+
+        await act(async () => {
+            exactCapture.reject(new DOMException('Missing mic', 'OverconstrainedError'));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        setVisibilityState('visible');
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
     });
 
     it('applies mute and camera-off choices made before the camera resolves, before attaching the tracks', async () => {
