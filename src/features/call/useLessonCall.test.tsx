@@ -984,3 +984,53 @@ it('offer collision through useLessonCall still reaches connected on both sides'
     expect(bus.sent.map((message) => message.event)).not.toContain('call:hangup');
     await teardown();
 });
+
+it('announces a cleaned teacher name in presence and omits emails or student names', async () => {
+    const teacher = setup({ seat: TEACHER });
+    const listener = teacher.auth.onAuthStateChange.mock.lastCall?.[0];
+    await act(async () => {
+        listener('INITIAL_SESSION', { user: { id: 'owner', user_metadata: { display_name: '  Ms. Clara  ' } } });
+    });
+    teacher.channels[0]!.status?.('SUBSCRIBED');
+    expect(teacher.channels[0]!.track).toHaveBeenCalledWith({
+        userId: 'owner',
+        role: 'teacher',
+        inCall: false,
+        muted: true,
+        cameraOff: true,
+        name: 'Ms. Clara',
+    });
+    teacher.unmount();
+
+    const emailTeacher = setup({ seat: TEACHER });
+    const emailListener = emailTeacher.auth.onAuthStateChange.mock.lastCall?.[0];
+    await act(async () => {
+        emailListener('INITIAL_SESSION', {
+            user: { id: 'owner', user_metadata: { display_name: 'clara@school.edu' } },
+        });
+    });
+    emailTeacher.channels[0]!.status?.('SUBSCRIBED');
+    expect(emailTeacher.channels[0]!.track).toHaveBeenCalledWith({
+        userId: 'owner',
+        role: 'teacher',
+        inCall: false,
+        muted: true,
+        cameraOff: true,
+    });
+    emailTeacher.unmount();
+
+    const student = setup({ seat: STUDENT });
+    const studentListener = student.auth.onAuthStateChange.mock.lastCall?.[0];
+    await act(async () => {
+        studentListener('INITIAL_SESSION', { user: { id: 'student', user_metadata: { display_name: 'Ana' } } });
+    });
+    student.channels[0]!.status?.('SUBSCRIBED');
+    expect(student.channels[0]!.track).toHaveBeenCalledWith({
+        userId: 'student',
+        role: 'student',
+        inCall: false,
+        muted: true,
+        cameraOff: true,
+    });
+    student.unmount();
+});

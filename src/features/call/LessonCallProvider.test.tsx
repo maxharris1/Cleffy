@@ -1,0 +1,534 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+
+import type * as SessionModule from '@/features/auth/session';
+import type { CallIceResult } from '@/features/call/callIceApi';
+import type * as PeerConnectionModule from '@/features/call/peerConnection';
+import type {
+    CallPeerEngineOptions,
+    PeerConnectionIceEventLike,
+    PeerConnectionLike,
+    PeerConnectionTrackEventLike,
+    CallPeerEngine as RealCallPeerEngine,
+} from '@/features/call/peerConnection';
+import type { ManagedStudentRow } from '@/types/database';
+
+import { useLessonCallContext, type LessonCallContextValue } from './lessonCallContext';
+import { LessonCallProvider } from './LessonCallProvider';
+
+const flags = vi.hoisted(() => ({ lessonCall: true }));
+const supabaseConfig = vi.hoisted(() => ({ configured: true }));
+const getSupabase = vi.hoisted(() => vi.fn());
+const findRosterStudent = vi.hoisted(() => vi.fn());
+const fetchMyRosterProfile = vi.hoisted(() => vi.fn());
+const fetchCallIce = vi.hoisted(() => vi.fn());
+const sessionHook = vi.hoisted(() => ({
+    useSession: vi.fn(),
+}));
+const engineSpyState = vi.hoisted(() => ({
+    instances: [] as Array<{
+        engine: RealCallPeerEngine;
+        options: CallPeerEngineOptions;
+        leave: ReturnType<typeof vi.fn>;
+        start: ReturnType<typeof vi.fn>;
+    }>,
+}));
+
+vi.mock('@/lib/features', () => ({ features: flags }));
+vi.mock('@/lib/supabase', () => ({
+    getSupabase,
+    isSupabaseConfigured: () => supabaseConfig.configured,
+}));
+vi.mock('@/features/auth/session', async (importOriginal) => {
+    const actual = await importOriginal<typeof SessionModule>();
+    return {
+        ...actual,
+        useSession: () => sessionHook.useSession(),
+    };
+});
+vi.mock('@/features/roster/rosterService', () => ({ findRosterStudent }));
+vi.mock('@/features/student/studentApi', () => ({ fetchMyRosterProfile }));
+vi.mock('@/features/call/callIceApi', () => ({ fetchCallIce }));
+vi.mock('./peerConnection', async (importOriginal) => {
+    const actual = await importOriginal<typeof PeerConnectionModule>();
+    class RecordingCallPeerEngine extends actual.CallPeerEngine {
+        readonly leaveSpy = vi.fn();
+        readonly startSpy = vi.fn();
+
+        constructor(options: CallPeerEngineOptions) {
+            super(options);
+            engineSpyState.instances.push({
+                engine: this,
+                options,
+                leave: this.leaveSpy,
+                start: this.startSpy,
+            });
+        }
+
+        override leave(): void {
+            this.leaveSpy();
+            super.leave();
+        }
+
+        override start(options?: Parameters<RealCallPeerEngine['start']>[0]): Promise<void> {
+            this.startSpy();
+            return super.start(options);
+        }
+    }
+    return { ...actual, CallPeerEngine: RecordingCallPeerEngine };
+});
+
+const makeRow = (id: string, displayName: string): ManagedStudentRow => ({
+    id,
+    teacher_id: 'owner',
+    student_user_id: `student-${id}`,
+    display_name: displayName,
+    parent_email: null,
+    auth_method: 'code',
+    username: null,
+    student_email: null,
+    claimed_at: null,
+    archived_at: null,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    country: null,
+    age_attested_at: null,
+    age_attested_min_age: null,
+});
+
+const teacherSession = (displayName?: string) => ({
+    user: {
+        id: 'owner',
+        is_anonymous: false,
+        app_metadata: {},
+        user_metadata: displayName === undefined ? {} : { display_name: displayName },
+    },
+});
+
+const studentSession = (id = 'student-roster-1') => ({
+    user: {
+        id,
+        is_anonymous: false,
+        app_metadata: { user_type: 'student' },
+        user_metadata: {},
+    },
+});
+
+class FakeChannel {
+    sync?: () => void;
+    broadcast?: (msg: { event: string; payload: unknown }) => void;
+    status?: (status: string) => void;
+    track = vi.fn(async () => 'ok');
+    send = vi.fn(async () => 'ok');
+    presenceState = vi.fn((): Record<string, unknown[]> => ({}));
+
+    on(type: string, filter: { event?: string }, callback: (...args: unknown[]) => void) {
+        if (type === 'presence' && filter.event === 'sync') {
+            this.sync = callback as () => void;
+        } else if (type === 'broadcast') {
+            this.broadcast = callback as (msg: { event: string; payload: unknown }) => void;
+        }
+        return this;
+    }
+
+    subscribe(callback: (status: string) => void) {
+        this.status = callback;
+        return this;
+    }
+
+    publishPresence(state: Record<string, unknown[]>) {
+        this.presenceState.mockReturnValue(state);
+        act(() => this.sync?.());
+    }
+}
+
+class StubPeerConnection implements PeerConnectionLike {
+    signalingState: RTCSignalingState = 'stable';
+    localDescription: RTCSessionDescriptionInit | null = null;
+    remoteDescription: RTCSessionDescriptionInit | null = null;
+    iceConnectionState: RTCIceConnectionState = 'new';
+    onnegotiationneeded: (() => void) | null = null;
+    onicecandidate: ((event: PeerConnectionIceEventLike) => void) | null = null;
+    oniceconnectionstatechange: (() => void) | null = null;
+    ontrack: ((event: PeerConnectionTrackEventLike) => void) | null = null;
+
+    addTransceiver() {
+        return { sender: { replaceTrack: async () => {} } };
+    }
+    async setLocalDescription() {}
+    async setRemoteDescription() {}
+    async addIceCandidate() {}
+    restartIce() {}
+    setConfiguration() {}
+    async getStats() {
+        return new Map<string, unknown>();
+    }
+    close() {}
+}
+
+function setupSupabase(initialSession: ReturnType<typeof teacherSession> | ReturnType<typeof studentSession> | null) {
+    let currentSession = initialSession;
+    const listeners = new Set<(event: string, session: unknown) => void>();
+    const auth = {
+        onAuthStateChange: vi.fn((listener: (event: string, session: unknown) => void) => {
+            listeners.add(listener);
+            listener(currentSession ? 'INITIAL_SESSION' : 'SIGNED_OUT', currentSession);
+            return {
+                data: {
+                    subscription: {
+                        unsubscribe: () => {
+                            listeners.delete(listener);
+                        },
+                    },
+                },
+            };
+        }),
+    };
+    const channels: FakeChannel[] = [];
+    const channel = vi.fn(() => {
+        const fake = new FakeChannel();
+        channels.push(fake);
+        return fake;
+    });
+    const removeChannel = vi.fn(async () => 'ok');
+    getSupabase.mockReturnValue({ auth, channel, removeChannel });
+    sessionHook.useSession.mockImplementation(() => ({
+        session: currentSession,
+        loading: false,
+        lastEvent: null,
+    }));
+
+    const setSession = async (next: typeof currentSession) => {
+        currentSession = next;
+        await act(async () => {
+            for (const listener of listeners) {
+                listener(next ? 'SIGNED_IN' : 'SIGNED_OUT', next);
+            }
+        });
+    };
+
+    return { auth, channel, channels, removeChannel, setSession };
+}
+
+beforeAll(async () => {
+    await import('@/features/call/CallWindow');
+});
+
+beforeEach(() => {
+    flags.lessonCall = true;
+    supabaseConfig.configured = true;
+    getSupabase.mockReset();
+    findRosterStudent.mockReset();
+    fetchMyRosterProfile.mockReset();
+    fetchCallIce.mockReset().mockResolvedValue({
+        ok: true,
+        iceServers: [],
+        ttlSeconds: 600,
+        relay: false,
+    } satisfies CallIceResult);
+    sessionHook.useSession.mockReset();
+    engineSpyState.instances.length = 0;
+    vi.stubGlobal('RTCPeerConnection', StubPeerConnection);
+});
+
+afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+it('keeps the call across routes', async () => {
+    const firstRow = Promise.withResolvers<ManagedStudentRow | null>();
+    findRosterStudent.mockImplementation((id: string) =>
+        id === 'roster-1' ? firstRow.promise : Promise.resolve(makeRow(id, 'Leo Park')),
+    );
+    const { channel, channels } = setupSupabase(teacherSession('Ms. Clara'));
+
+    let latest!: LessonCallContextValue;
+    const Page = ({ label }: { label: string }) => {
+        latest = useLessonCallContext();
+        const navigate = useNavigate();
+        const location = useLocation();
+        return (
+            <div>
+                <p data-testid="route">
+                    {label}:{location.pathname}
+                </p>
+                <button type="button" onClick={() => navigate('/students/roster-1')}>
+                    Go to student
+                </button>
+                <button type="button" onClick={() => navigate('/doc/score-1')}>
+                    Go to score
+                </button>
+            </div>
+        );
+    };
+
+    render(
+        <MemoryRouter initialEntries={['/doc/score-1']}>
+            <LessonCallProvider>
+                <Routes>
+                    <Route path="/doc/:id" element={<Page label="score" />} />
+                    <Route path="/students/:studentId" element={<Page label="student" />} />
+                </Routes>
+            </LessonCallProvider>
+        </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('route')).toHaveTextContent('score:/doc/score-1');
+    expect(latest.state).toEqual({ status: 'idle' });
+    expect(latest.rosterId).toBeNull();
+    expect(latest.remoteName).toBeNull();
+    expect(findRosterStudent).not.toHaveBeenCalled();
+
+    let firstStart!: Promise<void>;
+    act(() => {
+        firstStart = latest.start('roster-1');
+        void latest.start('roster-1');
+        void latest.start('roster-2');
+    });
+
+    await waitFor(() => expect(findRosterStudent).toHaveBeenCalledTimes(1));
+    expect(findRosterStudent).toHaveBeenCalledWith('roster-1');
+    expect(engineSpyState.instances).toHaveLength(0);
+
+    await act(async () => {
+        firstRow.resolve(makeRow('roster-1', 'Ana Lopez'));
+        await firstStart;
+    });
+
+    expect(channel).toHaveBeenCalledTimes(1);
+    expect(channel).toHaveBeenCalledWith('lesson:roster-1', expect.anything());
+    expect(engineSpyState.instances).toHaveLength(1);
+    expect(engineSpyState.instances[0]!.start).toHaveBeenCalledTimes(1);
+    expect(latest.state).toEqual({ status: 'ringing' });
+    expect(latest.rosterId).toBe('roster-1');
+    expect(latest.remoteName).toBe('Ana Lopez');
+
+    channels[0]!.status?.('SUBSCRIBED');
+    expect(channels[0]!.track).toHaveBeenCalledWith({
+        userId: 'owner',
+        role: 'teacher',
+        inCall: true,
+        muted: true,
+        cameraOff: true,
+        name: 'Ms. Clara',
+    });
+
+    const callWindow = await screen.findByLabelText('Lesson call');
+    expect(callWindow.tagName).toBe('SECTION');
+
+    await act(async () => {
+        await latest.start('roster-2');
+    });
+    expect(findRosterStudent).toHaveBeenCalledTimes(1);
+    expect(engineSpyState.instances).toHaveLength(1);
+    expect(latest.rosterId).toBe('roster-1');
+
+    fireEvent.click(screen.getByText('Go to student'));
+    expect(screen.getByTestId('route')).toHaveTextContent('student:/students/roster-1');
+    expect(engineSpyState.instances).toHaveLength(1);
+    expect(engineSpyState.instances[0]!.leave).not.toHaveBeenCalled();
+    expect(channels[0]!.send).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'call:hangup' }));
+    expect(screen.getByLabelText('Lesson call')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Go to score'));
+    expect(screen.getByTestId('route')).toHaveTextContent('score:/doc/score-1');
+    expect(engineSpyState.instances).toHaveLength(1);
+    expect(engineSpyState.instances[0]!.leave).not.toHaveBeenCalled();
+    expect(channels[0]!.send).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'call:hangup' }));
+    expect(screen.getByLabelText('Lesson call')).toBeInTheDocument();
+
+    act(() => latest.end());
+    expect(latest.state).toEqual({ status: 'ended' });
+    expect(screen.queryByLabelText('Lesson call')).not.toBeInTheDocument();
+
+    let secondStart!: Promise<void>;
+    act(() => {
+        secondStart = latest.start('roster-2');
+    });
+    await act(async () => {
+        await secondStart;
+    });
+    expect(findRosterStudent).toHaveBeenCalledWith('roster-2');
+    expect(engineSpyState.instances).toHaveLength(2);
+    expect(latest.rosterId).toBe('roster-2');
+    expect(latest.remoteName).toBe('Leo Park');
+    expect(latest.state).toEqual({ status: 'ringing' });
+});
+
+it('tells a student on /assignments that their teacher is calling', async () => {
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channel, channels } = setupSupabase(studentSession('student-roster-1'));
+
+    let latest!: LessonCallContextValue;
+    const Assignments = () => {
+        latest = useLessonCallContext();
+        return (
+            <div data-testid="status">
+                {latest.call.teacherInCall ? `calling:${latest.remoteName ?? 'Your teacher'}` : 'quiet'}
+            </div>
+        );
+    };
+
+    render(
+        <MemoryRouter initialEntries={['/assignments']}>
+            <LessonCallProvider>
+                <Routes>
+                    <Route path="/assignments" element={<Assignments />} />
+                </Routes>
+            </LessonCallProvider>
+        </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(channel).toHaveBeenCalledWith('lesson:roster-1', expect.anything()));
+    expect(fetchMyRosterProfile).toHaveBeenCalledTimes(1);
+    expect(latest.rosterId).toBe('roster-1');
+    expect(latest.call.teacherInCall).toBe(false);
+    expect(latest.remoteName).toBeNull();
+    expect(screen.getByTestId('status')).toHaveTextContent('quiet');
+
+    const activeChannel = channels[0]!;
+    activeChannel.status?.('SUBSCRIBED');
+    activeChannel.publishPresence({
+        owner: [{ userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false, name: 'Ms. Clara' }],
+    });
+    expect(latest.call.teacherInCall).toBe(true);
+    expect(latest.remoteName).toBe('Ms. Clara');
+    expect(screen.getByTestId('status')).toHaveTextContent('calling:Ms. Clara');
+
+    activeChannel.publishPresence({
+        owner: [
+            {
+                userId: 'owner',
+                role: 'teacher',
+                inCall: true,
+                muted: false,
+                cameraOff: false,
+                name: 'clara@school.edu',
+            },
+        ],
+    });
+    expect(latest.call.teacherInCall).toBe(true);
+    expect(latest.remoteName).toBeNull();
+    expect(screen.getByTestId('status')).toHaveTextContent('calling:Your teacher');
+
+    activeChannel.publishPresence({
+        owner: [{ userId: 'owner', role: 'teacher', inCall: false, muted: true, cameraOff: true, name: 'Ms. Clara' }],
+    });
+    expect(latest.call.teacherInCall).toBe(false);
+    expect(latest.remoteName).toBeNull();
+    expect(screen.getByTestId('status')).toHaveTextContent('quiet');
+});
+
+it.each(['feature-flag', 'supabase-unconfigured'] as const)(
+    'renders children and touches no session, roster or channel when %s disables calls',
+    (reason) => {
+        if (reason === 'feature-flag') flags.lessonCall = false;
+        else supabaseConfig.configured = false;
+
+        let latest!: LessonCallContextValue;
+        const Child = () => {
+            latest = useLessonCallContext();
+            return <p>Library content</p>;
+        };
+
+        render(
+            <MemoryRouter initialEntries={['/library']}>
+                <LessonCallProvider>
+                    <Child />
+                </LessonCallProvider>
+            </MemoryRouter>,
+        );
+
+        expect(screen.getByText('Library content')).toBeInTheDocument();
+        expect(latest.state).toEqual({ status: 'idle' });
+        expect(latest.call.teacherInCall).toBe(false);
+        expect(latest.rosterId).toBeNull();
+        expect(latest.remoteName).toBeNull();
+        expect(sessionHook.useSession).not.toHaveBeenCalled();
+        expect(getSupabase).not.toHaveBeenCalled();
+        expect(findRosterStudent).not.toHaveBeenCalled();
+        expect(fetchMyRosterProfile).not.toHaveBeenCalled();
+    },
+);
+
+it.each(['leave', 'end', 'sign-out', 'refused-row'] as const)(
+    'clears a pending start request on %s',
+    async (interrupt) => {
+        const pendingRow = Promise.withResolvers<ManagedStudentRow | null>();
+        findRosterStudent.mockImplementation((id: string) =>
+            id === 'roster-1' ? pendingRow.promise : Promise.resolve(makeRow(id, 'Leo Park')),
+        );
+        const { setSession } = setupSupabase(teacherSession('Ms. Clara'));
+
+        let latest!: LessonCallContextValue;
+        const Reader = () => {
+            latest = useLessonCallContext();
+            return null;
+        };
+
+        const view = render(
+            <MemoryRouter initialEntries={['/students/roster-1']}>
+                <LessonCallProvider>
+                    <Reader />
+                </LessonCallProvider>
+            </MemoryRouter>,
+        );
+
+        let startPromise!: Promise<void>;
+        act(() => {
+            startPromise = latest.start('roster-1');
+        });
+        await waitFor(() => expect(findRosterStudent).toHaveBeenCalledWith('roster-1'));
+
+        if (interrupt === 'leave') {
+            act(() => latest.leave());
+            await act(async () => {
+                pendingRow.resolve(makeRow('roster-1', 'Ana Lopez'));
+                await startPromise;
+            });
+        } else if (interrupt === 'end') {
+            act(() => latest.end());
+            await act(async () => {
+                pendingRow.resolve(makeRow('roster-1', 'Ana Lopez'));
+                await startPromise;
+            });
+        } else if (interrupt === 'sign-out') {
+            await setSession(null);
+            view.rerender(
+                <MemoryRouter initialEntries={['/students/roster-1']}>
+                    <LessonCallProvider>
+                        <Reader />
+                    </LessonCallProvider>
+                </MemoryRouter>,
+            );
+            await act(async () => {
+                pendingRow.resolve(makeRow('roster-1', 'Ana Lopez'));
+                await startPromise;
+            });
+        } else {
+            await act(async () => {
+                pendingRow.resolve(null);
+                await startPromise;
+            });
+        }
+
+        expect(engineSpyState.instances).toHaveLength(0);
+        expect(latest.state).toEqual({ status: 'idle' });
+
+        if (interrupt === 'refused-row') {
+            let retryStart!: Promise<void>;
+            act(() => {
+                retryStart = latest.start('roster-2');
+            });
+            await act(async () => {
+                await retryStart;
+            });
+            expect(engineSpyState.instances).toHaveLength(1);
+            expect(latest.rosterId).toBe('roster-2');
+            expect(latest.state).toEqual({ status: 'ringing' });
+        }
+    },
+);

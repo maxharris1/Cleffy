@@ -91,8 +91,17 @@ describe('callPresenceSchema', () => {
     it.each(['teacher', 'student'])('reads %s presence without transport metadata', (role) => {
         const peer = { userId: 'peer', role, inCall: true, muted: false, cameraOff: true };
         expect(callPresenceSchema.parse({ ...peer, presence_ref: 'ref' })).toEqual(peer);
+        expect(callPresenceSchema.parse({ ...peer, name: 'Ms. Clara', presence_ref: 'ref' })).toEqual({
+            ...peer,
+            name: 'Ms. Clara',
+        });
         expect(callPresenceSchema.safeParse({ ...peer, role: 'viewer' }).success).toBe(false);
         expect(callPresenceSchema.safeParse({ ...peer, inCall: 'true' }).success).toBe(false);
+        expect(callPresenceSchema.safeParse({ ...peer, name: '   ' }).success).toBe(false);
+        expect(callPresenceSchema.safeParse({ ...peer, name: 'a'.repeat(CALL_LIMITS.maxNameLength + 1) }).success).toBe(
+            false,
+        );
+        expect(callPresenceSchema.safeParse({ ...peer, name: 42 }).success).toBe(false);
     });
 });
 
