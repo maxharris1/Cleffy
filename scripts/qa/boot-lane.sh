@@ -86,12 +86,16 @@ blocked_parents() {
 reexec_as_lane_user() {
     id -u "$LANE_USER" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$LANE_USER"
     mkdir -p "$LANE_DIR"
-    chown -R "$LANE_USER" "$LANE_DIR" "$REPO_ROOT"
+    chown -R "$LANE_USER" "$LANE_DIR"
     local dir
     while IFS= read -r dir; do
         chmod o+x "$dir"
         echo "[boot-lane] let $LANE_USER enter $dir"
-    done < <(blocked_parents "$REPO_ROOT"; blocked_parents "$LANE_DIR")
+    done < <({ blocked_parents "$REPO_ROOT"; blocked_parents "$LANE_DIR"; } | awk '!seen[$0]++')
+    if ! runuser -u "$LANE_USER" -- test -r "$REPO_ROOT/scripts/qa/boot-lane.sh"; then
+        echo "FAILED lane-access: $LANE_USER cannot read $REPO_ROOT/scripts/qa/boot-lane.sh; boot-lane.sh will not widen permissions in $REPO_ROOT" >&2
+        return 1
+    fi
     local home; home="$(getent passwd "$LANE_USER" | cut -d: -f6)"
     local -a keep=("PATH=$PATH" "HOME=$home" "USER=$LANE_USER" "CLEFFY_QA_LANE_DIR=$LANE_DIR")
     local name
@@ -298,7 +302,7 @@ start_vite() {
 main() {
     check_settings || exit 1
     if [ "$(id -u)" = 0 ]; then
-        reexec_as_lane_user
+        reexec_as_lane_user || exit 1
     fi
     check_worktree_deps || exit 1
 

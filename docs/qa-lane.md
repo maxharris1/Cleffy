@@ -310,28 +310,37 @@ all of them.
 ## Running as root
 
 The native runtime refuses root. When `boot-lane.sh` starts as root it creates a
-`cleffy-qa` user, gives it the worktree and the lane dir, and re-runs itself as
-that user with only `PATH`, `HOME`, the settings above and the proxy variables.
-The worktree's parent folders stay as they are, so a folder that other users
-cannot enter, such as `/root` or a `0750` home, would block that user. The boot
-adds the others-execute bit to each such folder and prints
-`[boot-lane] let cleffy-qa enter <folder>`. That bit lets a user pass through
-the folder. It does not let a user list it.
+`cleffy-qa` user, gives it the lane dir (the worktree keeps its owner and
+modes), and re-runs itself as that user with only `PATH`, `HOME`, the settings
+above and the proxy variables. The worktree's parent folders stay as they are,
+so a folder that other users cannot enter, such as `/root` or a `0750` home,
+would block that user. The boot adds the others-execute bit to each unique
+blocked parent folder and prints `[boot-lane] let cleffy-qa enter <folder>`.
+That bit lets a user pass through the folder. It does not let a user list it. If
+`cleffy-qa` still cannot read `scripts/qa/boot-lane.sh`, the boot fails closed
+with `FAILED lane-access` without widening permissions inside the worktree.
 
-`scripts/qa/prove-root-boot.sh` proves the drop. It must run as root. It first
-runs the real `stripe` with the listener's arguments against a dead API base,
-and fails unless the CLI accepts them and asks for `v1/stripecli/sessions`.
-Then it puts a stub `stripe` on `PATH` that prints a fixed `whsec_` secret and
-`Ready!`. It sets a placeholder value for each unset setting, then requires a
-`READY` line from the boot and exit 0 from `doctor.sh`. Then it prints every
-Postgres, PostgREST, Auth, Supabase, Deno, Vite and Stripe process from `ps`. It
-fails unless Postgres and Stripe processes are running and every listed process
-runs as `cleffy-qa`. It also checks each `VITE_*` setting in Vite's environment,
-`STRIPE_MODES=test`, `RESEND_ALLOWED_DOMAINS=resend.dev` and a `whsec_` secret
-in the `.env`, and a redacted `logs/stripe-listen.log`. The
-`QA lane root boot` workflow (`.github/workflows/qa-lane-root.yml`) runs it
-under `sudo` on a fresh GitHub runner for each pull request that changes
-`scripts/qa/` or `supabase/config.toml`.
+`scripts/qa/prove-root-boot.sh` proves the drop across both a first boot and a
+second-boot reuse. It must run as root. It first runs the real `stripe` with the
+listener's arguments against a dead API base, and fails unless the CLI accepts
+them and asks for `v1/stripecli/sessions`, then records the caller's `HEAD` SHA
+and baseline ownership and permissions on the worktree, `.git`, common gitdir
+and `node_modules`. Then it puts a stub `stripe` on `PATH` that prints a fixed
+`whsec_` secret and `Ready!`. It sets a placeholder value for each unset
+setting, then requires a `READY` line from the first boot and a second reuse
+boot (without restarting Supabase and keeping the same Vite PID) plus exit 0
+from `doctor.sh`. After each boot it verifies that caller Git (with global and
+system config ignored and no local `safe.directory`) still reads `HEAD` and
+clean tracked state, ownership and permissions on the worktree paths are
+unchanged, zero `cleffy-qa`-owned files exist in the worktree,
+`$LANE_DIR/vite-cache` is owned by `cleffy-qa`, Postgres and Stripe processes
+are running and every listed process runs as `cleffy-qa`, each `VITE_*` setting
+is in Vite's environment, `STRIPE_MODES=test`, `RESEND_ALLOWED_DOMAINS=resend.dev`
+and a `whsec_` secret are in `.env`, and `logs/stripe-listen.log` is redacted.
+On exit it stops the lane's pidfile processes. The `QA lane root boot` workflow
+(`.github/workflows/qa-lane-root.yml`) runs it under `sudo` on a fresh GitHub
+runner for each pull request that changes `scripts/qa/` or
+`supabase/config.toml`.
 
 ## Upstream notes
 
