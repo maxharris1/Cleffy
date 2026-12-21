@@ -918,6 +918,33 @@ describe('CallWindow', () => {
         expect(secondMic.stop).not.toHaveBeenCalled();
     });
 
+    it('stops a replacement camera on hangup even while Low data constraints are pending', async () => {
+        const constraints = createDeferred();
+        const camera = Object.assign(fakeTrack('video'), { applyConstraints: vi.fn().mockResolvedValue(undefined) });
+        const replacement = Object.assign(fakeTrack('video'), { applyConstraints: vi.fn(() => constraints.promise) });
+        vi.stubGlobal('navigator', {
+            mediaDevices: {
+                enumerateDevices: async () => [{ kind: 'videoinput', deviceId: 'piano', label: 'Piano camera' }],
+                getUserMedia: async () => fakeStream([replacement]),
+            },
+        });
+        const call = makeCall({ status: 'connected' });
+        const { rerender } = render(
+            <CallWindow role="student" remoteName="Clara" initialStream={fakeStream([camera])} call={call} />,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Call settings' }));
+        await screen.findByRole('option', { name: 'Piano camera' });
+        fireEvent.click(screen.getByRole('button', { name: 'Low data' }));
+        await screen.findByRole('button', { name: 'Low data', pressed: true });
+        fireEvent.change(screen.getByRole('combobox', { name: 'Camera' }), { target: { value: 'piano' } });
+        await vi.waitFor(() => expect(replacement.applyConstraints).toHaveBeenCalledOnce());
+
+        rerender(<CallWindow role="student" remoteName="Clara" call={{ ...call, state: { status: 'ended' } }} />);
+        expect(replacement.stop).toHaveBeenCalled();
+        await act(async () => constraints.resolve());
+        expect(call.setLocalStream).toHaveBeenCalledOnce();
+    });
+
     it('routes the remote participant to the selected speaker when supported', async () => {
         const setSinkId = vi
             .fn()

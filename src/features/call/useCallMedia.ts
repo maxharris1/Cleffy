@@ -76,7 +76,7 @@ export const useCallMedia = (setLocalStream: LocalMediaStreamSetter, initialStre
                     if (track.kind === 'audio') applyAudioTrackHint(track, prefs);
                     else if (low) await track.applyConstraints(LOW_DATA);
                 }
-                session.signal.throwIfAborted();
+                if (session.signal.aborted) return;
                 const old = acquired.current?.getTracks() ?? [];
                 let next = captured;
                 if (kind !== 'both') {
@@ -89,7 +89,7 @@ export const useCallMedia = (setLocalStream: LocalMediaStreamSetter, initialStre
                     next = new MediaStream([replacement, ...kept]);
                 }
                 await setLocalStream(next);
-                session.signal.throwIfAborted();
+                if (session.signal.aborted) return;
                 acquired.current = next;
                 setStream(next);
                 save(prefs);
@@ -118,6 +118,7 @@ export const useCallMedia = (setLocalStream: LocalMediaStreamSetter, initialStre
     const endSession = useCallback(() => {
         active.current?.abort();
         active.current = null;
+        pending.current?.getTracks().forEach((track) => track.stop());
         pending.current = null;
         capturing.current = false;
     }, []);
