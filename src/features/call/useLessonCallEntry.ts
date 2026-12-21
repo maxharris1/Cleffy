@@ -45,7 +45,7 @@ export const useLessonCallEntry = ({
     const call = useMemo<UseLessonCallResult>(
         () => ({
             ...ctx.call,
-            start: () => (entitled && rosterId ? ctx.start(rosterId) : Promise.resolve()),
+            start: (stream) => (entitled && rosterId ? ctx.start(rosterId, stream) : Promise.resolve()),
             join: ctx.join,
             leave: ctx.leave,
             end: ctx.end,

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { isRegisteredSession, userTypeOf, useSession } from '@/features/auth/session';
 import { LessonCallContext, type LessonCallContextValue } from '@/features/call/lessonCallContext';
@@ -13,6 +13,10 @@ const LazyCallWindow = lazy(() =>
 );
 
 const STUDENT_SEAT: LessonCallSeat = { role: 'student' };
+
+const stopTracks = (stream: MediaStream | null | undefined) => {
+    stream?.getTracks().forEach((track) => track.stop());
+};
 
 const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
     const { session } = useSession();
@@ -46,35 +50,88 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
         onRowRefused: handleRowRefused,
     });
 
+    const [handoff, setHandoff] = useState<MediaStream | null>(null);
+    const handoffRef = useRef<MediaStream | null>(null);
+
+    const adoptHandoff = useCallback((stream: MediaStream | null) => {
+        if (handoffRef.current !== stream) stopTracks(handoffRef.current);
+        handoffRef.current = stream;
+        setHandoff(stream);
+    }, []);
+
+    const releaseUnusedHandoff = useCallback(
+        (stream: MediaStream | null) => {
+            if (!stream || isRunning()) return;
+            stopTracks(stream);
+            if (handoffRef.current === stream) {
+                handoffRef.current = null;
+                setHandoff(null);
+            }
+        },
+        [isRunning],
+    );
+
+    const running = isCallRunning(call.state.status);
+    useEffect(() => {
+        if (!running || !handoff) return;
+        return () => stopTracks(handoff);
+    }, [running, handoff]);
+
     const start = useCallback(
-        async (targetRosterId: string) => {
-            if (!isTeacher || !userId || !targetRosterId || isRunning() || hasPendingStart()) return;
+        async (targetRosterId: string, stream: MediaStream | null = null) => {
+            if (!isTeacher || !userId || !targetRosterId || isRunning() || hasPendingStart()) {
+                stopTracks(stream);
+                return;
+            }
+            adoptHandoff(stream);
             const pending = requestStart(targetRosterId);
             setTeacherTarget((prev) =>
                 prev?.userId === userId && prev.rosterId === targetRosterId
                     ? prev
                     : { userId, rosterId: targetRosterId },
             );
-            await pending;
+            try {
+                await pending;
+            } finally {
+                releaseUnusedHandoff(stream);
+            }
         },
-        [isTeacher, userId, isRunning, hasPendingStart, requestStart],
+        [isTeacher, userId, isRunning, hasPendingStart, requestStart, adoptHandoff, releaseUnusedHandoff],
+    );
+
+    const join = useCallback(
+        async (stream: MediaStream | null = null) => {
+            if (isRunning()) {
+                stopTracks(stream);
+                return;
+            }
+            adoptHandoff(stream);
+            try {
+                await call.join();
+            } finally {
+                releaseUnusedHandoff(stream);
+            }
+        },
+        [call, isRunning, adoptHandoff, releaseUnusedHandoff],
     );
 
     const leave = useCallback(() => {
         const hadPending = hasPendingStart();
         call.leave();
+        releaseUnusedHandoff(handoffRef.current);
         if (hadPending) {
             setTeacherTarget(null);
         }
-    }, [call, hasPendingStart]);
+    }, [call, hasPendingStart, releaseUnusedHandoff]);
 
     const end = useCallback(() => {
         const hadPending = hasPendingStart();
         call.end();
         if (hadPending) {
+            releaseUnusedHandoff(handoffRef.current);
             setTeacherTarget(null);
         }
-    }, [call, hasPendingStart]);
+    }, [call, hasPendingStart, releaseUnusedHandoff]);
 
     const value = useMemo<LessonCallContextValue>(
         () => ({
@@ -83,22 +140,21 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             rosterId,
             remoteName,
             start,
-            join: call.join,
+            join,
             leave,
             end,
         }),
-        [call, rosterId, remoteName, start, leave, end],
+        [call, rosterId, remoteName, start, join, leave, end],
     );
 
     const role = seat?.role ?? null;
-    const running = isCallRunning(call.state.status);
 
     return (
         <LessonCallContext.Provider value={value}>
             {children}
             {running && role ? (
                 <Suspense fallback={null}>
-                    <LazyCallWindow call={call} role={role} remoteName={remoteName} />
+                    <LazyCallWindow call={call} role={role} remoteName={remoteName} initialStream={handoff} />
                 </Suspense>
             ) : null}
         </LessonCallContext.Provider>

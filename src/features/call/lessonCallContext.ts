@@ -8,8 +8,8 @@ export interface LessonCallContextValue {
     call: UseLessonCallResult;
     rosterId: string | null;
     remoteName: string | null;
-    start(rosterId: string): Promise<void>;
-    join(): Promise<void>;
+    start(rosterId: string, stream?: MediaStream | null): Promise<void>;
+    join(stream?: MediaStream | null): Promise<void>;
     leave(): void;
     end(): void;
 }

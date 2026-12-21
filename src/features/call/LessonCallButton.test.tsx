@@ -84,7 +84,7 @@ describe('LessonCallButton for the score owner', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Call Ana Lopez' }));
 
         expect(call.start).toHaveBeenCalledTimes(1);
-        expect(call.start).toHaveBeenCalledWith('roster-1');
+        expect(call.start).toHaveBeenCalledWith('roster-1', undefined);
     });
 
     it('lets a Teacher end a connected call even on a score without a student copy', async () => {

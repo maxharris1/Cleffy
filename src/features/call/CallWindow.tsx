@@ -49,6 +49,7 @@ export interface CallWindowProps {
     remoteName: string | null;
     remoteMuted?: boolean;
     remoteCameraOff?: boolean;
+    initialStream?: MediaStream | null;
 }
 
 export const CallWindow = (props: CallWindowProps) =>
@@ -94,8 +95,8 @@ const requestAudioTrack = async (
     }
 };
 
-const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) => {
-    const [stream, setStream] = useState<MediaStream | null>(null);
+const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream'], initialStream: MediaStream | null) => {
+    const [stream, setStream] = useState<MediaStream | null>(initialStream);
     const [off, setOff] = useState<Record<TrackKind, boolean>>({ audio: false, video: false });
     const choices = useRef(off);
     const acquired = useRef<MediaStream | null>(null);
@@ -109,7 +110,12 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
         sessionRef.current = session;
         activeSession.current = session;
         const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
-        if (media?.getUserMedia) {
+        if (initialStream) {
+            acquired.current = initialStream;
+            setKindEnabled(initialStream, 'audio', !choices.current.audio);
+            setKindEnabled(initialStream, 'video', !choices.current.video);
+            void setLocalStream(initialStream);
+        } else if (media?.getUserMedia) {
             const { cameraId, microphoneId } = loadMediaPreferences();
             media
                 .getUserMedia({
@@ -132,10 +138,13 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
         return () => {
             activeSession.current = null;
             pendingAudio.current = null;
-            acquired.current?.getTracks().forEach((track) => track.stop());
+            const handedOff = new Set(initialStream?.getTracks());
+            acquired.current?.getTracks().forEach((track) => {
+                if (!handedOff.has(track)) track.stop();
+            });
             acquired.current = null;
         };
-    }, [setLocalStream]);
+    }, [setLocalStream, initialStream]);
 
     const endSession = useCallback(() => {
         activeSession.current = null;
@@ -345,6 +354,7 @@ const OpenCallWindow = ({
     remoteName,
     remoteMuted,
     remoteCameraOff,
+    initialStream = null,
     status,
 }: CallWindowProps & { status: OpenStatus }) => {
     const wide = useMediaQuery('(min-width: 1024px)');
@@ -379,7 +389,7 @@ const OpenCallWindow = ({
         toggle,
         restartAudio,
         endSession,
-    } = useLocalMedia(call.setLocalStream);
+    } = useLocalMedia(call.setLocalStream, initialStream);
     const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
     const localAudioPaused = useTrackSnapshot(localStream, 'audio', isTrackPaused);
     const localVideoPaused = useTrackSnapshot(localStream, 'video', isTrackPaused);

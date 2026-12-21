@@ -208,6 +208,7 @@ export type SwitchLocalMediaTrackOptions = LocalMediaTarget & {
     settings?: MusicAudioSettings;
     mediaDevices?: LocalMediaDevices | null;
     createMediaStream?: LocalMediaStreamFactory;
+    ownsStream?: () => boolean;
 };
 
 export type SwitchLocalMediaTrackResult =
@@ -343,6 +344,10 @@ export async function switchLocalMediaTrack(
     const fallback = deviceId ? buildSingleTrackConstraints(options.kind, settings, null) : null;
 
     return serializeMedia<SwitchLocalMediaTrackResult>(mediaDevices, async (streams) => {
+        if (options.ownsStream && !options.ownsStream()) {
+            const error = new DOMException('The local stream changed owner', 'AbortError');
+            return { ok: false, failure: mapMediaError(error), stream: null, error };
+        }
         const requested = readStream();
         const key = options.callKey ?? requested;
         const currentStream = key && streams.has(key) ? streams.get(key) : requested;
