@@ -53,26 +53,28 @@ export const LessonCallButton = ({ entry, studentName, teacherName }: LessonCall
             {sheet === 'preview' && rosterId && (
                 <StartCallSheet rosterId={rosterId} studentName={studentName} onClose={close} />
             )}
-            {sheet === 'options' && (
-                <Dialog label="Lesson call" onClose={close} sheet maxWidth={460}>
-                    {running ? (
-                        <Button
-                            variant="danger"
-                            className="mt-2 w-full"
-                            onClick={() => {
-                                call.end();
-                                close();
-                            }}
-                        >
-                            End call
-                        </Button>
-                    ) : (
-                        <p className="text-[15px] leading-normal text-ink-muted">
-                            Open a student’s copy of this score to call them.
-                        </p>
-                    )}
-                </Dialog>
-            )}
+            {sheet === 'options' && <LessonCallOptionsSheet onEnd={running ? call.end : undefined} onClose={close} />}
         </>
     );
 };
+
+export const LessonCallOptionsSheet = ({ onEnd, onClose }: { onEnd?: () => void; onClose: () => void }) => (
+    <Dialog label="Lesson call" onClose={onClose} sheet maxWidth={460}>
+        {onEnd ? (
+            <Button
+                variant="danger"
+                className="mt-2 w-full"
+                onClick={() => {
+                    onEnd();
+                    onClose();
+                }}
+            >
+                End call
+            </Button>
+        ) : (
+            <p className="text-[15px] leading-normal text-ink-muted">
+                Open a student’s copy of this score to call them.
+            </p>
+        )}
+    </Dialog>
+);
