@@ -11,23 +11,33 @@ SETTINGS_DOC="${CLEFFY_QA_SETTINGS_DOC:-$REPO_ROOT/scripts/qa/required-settings.
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lane-lib.sh"
 STRIPE_LISTEN_ARGS=(listen --all-snapshot --forward-to)
 REQUIRED_LANE_TOOLS=(node curl supabase deno stripe)
+NOTEBOOK_LANE_TOOLS=(node curl supabase deno)
+LANE_MODE=standard
 
 LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found ? found : "C.UTF-8" }')"
 export LANG LC_ALL="$LANG"
 
+read_lane_mode() {
+    LANE_MODE="$(lane_mode)" && return 0
+    echo "FAILED lane-mode: CLEFFY_QA_MODE must be standard or notebook" >&2
+    return 1
+}
+
 check_settings() {
     local problem name
-    problem="$(stripe_test_key_problem)"
-    if [ -n "$problem" ]; then
-        echo "FAILED stripe-key: $problem" >&2
-        return 1
-    fi
-    for name in $(settings); do
-        if [ "$(setting_problem "$name")" = "contains a line break" ]; then
-            echo "FAILED settings: $name contains a line break" >&2
+    if [ "$LANE_MODE" = standard ]; then
+        problem="$(stripe_test_key_problem)"
+        if [ -n "$problem" ]; then
+            echo "FAILED stripe-key: $problem" >&2
             return 1
         fi
-    done
+        for name in $(settings); do
+            if [ "$(setting_problem "$name")" = "contains a line break" ]; then
+                echo "FAILED settings: $name contains a line break" >&2
+                return 1
+            fi
+        done
+    fi
     if [[ ! "$APP_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$APP_PORT" -gt 65535 ]; then
         echo "FAILED settings: CLEFFY_QA_APP_PORT must be a port number between 1 and 65535" >&2
         return 1
@@ -35,8 +45,9 @@ check_settings() {
 }
 
 check_lane_tools() {
-    local tool missing=()
-    for tool in "${REQUIRED_LANE_TOOLS[@]}"; do
+    local tool missing=() tools=("${REQUIRED_LANE_TOOLS[@]}")
+    [ "$LANE_MODE" = standard ] || tools=("${NOTEBOOK_LANE_TOOLS[@]}")
+    for tool in "${tools[@]}"; do
         [ -x "$(type -P "$tool")" ] || missing+=("$tool")
     done
     [ "${#missing[@]}" -eq 0 ] && return 0
@@ -109,8 +120,9 @@ reexec_as_lane_user() {
     fi
     local home; home="$(getent passwd "$LANE_USER" | cut -d: -f6)"
     local -a keep=("PATH=$PATH" "HOME=$home" "USER=$LANE_USER" "CLEFFY_QA_LANE_DIR=$LANE_DIR")
-    local name
-    for name in $(settings) CLEFFY_QA_SETTINGS_DOC CLEFFY_QA_APP_PORT NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+    local name provider_names=""
+    [ "$LANE_MODE" = notebook ] || provider_names="$(settings)"
+    for name in $provider_names CLEFFY_QA_MODE CLEFFY_QA_SETTINGS_DOC CLEFFY_QA_APP_PORT NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
         [ -n "${!name:-}" ] && keep+=("$name=${!name}")
     done
     exec runuser -u "$LANE_USER" -- env -i "${keep[@]}" bash "$REPO_ROOT/scripts/qa/boot-lane.sh"
@@ -138,8 +150,14 @@ drop_lane_unsafe_settings() {
             OMR_*|STRIPE_*LIVE*|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|STRIPE_WEBHOOK_SECRET_TEST|RESEND_WEBHOOK_SECRET)
                 unset "$name"
                 ;;
+            ANTHROPIC_*|STRIPE_*|RESEND_*)
+                [ "$LANE_MODE" = standard ] || unset "$name"
+                ;;
         esac
     done
+    if [ "$LANE_MODE" = notebook ]; then
+        for name in $(settings); do unset "$name"; done
+    fi
 }
 
 start_supabase() (
@@ -152,13 +170,17 @@ write_functions_env() {
     local env_file="$LANE_DIR/supabase/functions/.env" name cert=""
     : >"$env_file"
     chmod 600 "$env_file"
-    for name in $(settings); do
-        case "$name" in VITE_*|STRIPE_MODES|STRIPE_*LIVE*) continue ;; esac
-        [ -n "${!name:-}" ] && printf '%s=%s\n' "$name" "${!name}" >>"$env_file"
-    done
-    printf 'APP_URL=%s\n' "$APP_URL" >>"$env_file"
-    printf 'STRIPE_MODES=test\n' >>"$env_file"
-    printf 'RESEND_ALLOWED_DOMAINS=resend.dev\n' >>"$env_file"
+    if [ "$LANE_MODE" = notebook ]; then
+        printf 'APP_URL=%s\n' "$APP_URL" >>"$env_file"
+    else
+        for name in $(settings); do
+            case "$name" in VITE_*|STRIPE_MODES|STRIPE_*LIVE*) continue ;; esac
+            [ -n "${!name:-}" ] && printf '%s=%s\n' "$name" "${!name}" >>"$env_file"
+        done
+        printf 'APP_URL=%s\n' "$APP_URL" >>"$env_file"
+        printf 'STRIPE_MODES=test\n' >>"$env_file"
+        printf 'RESEND_ALLOWED_DOMAINS=resend.dev\n' >>"$env_file"
+    fi
     for name in NODE_EXTRA_CA_CERTS SSL_CERT_FILE; do
         if [ -n "${!name:-}" ] && [ -f "${!name}" ]; then cert="${!name}"; break; fi
     done
@@ -349,9 +371,9 @@ start_functions() {
     stop_pidfile "$LANE_DIR/functions.pid"
     rm -f "$LANE_DIR/functions.url"
     (drop_lane_unsafe_settings
+        [ "$LANE_MODE" = notebook ] || export STRIPE_MODES=test RESEND_ALLOWED_DOMAINS=resend.dev
         SUPABASE_URL="$(start_json API_URL)" SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
         SUPABASE_SERVICE_ROLE_KEY="$(start_json SERVICE_ROLE_KEY)" \
-        STRIPE_MODES=test RESEND_ALLOWED_DOMAINS=resend.dev \
         detach deno run -A --env-file="$LANE_DIR/supabase/functions/.env" \
         --config "$LANE_DIR/supabase/functions/deno.json" "$REPO_ROOT/scripts/qa/functions-server.ts" \
         "$LANE_DIR/supabase/functions" "$(start_json API_URL)" "$LANE_DIR/functions.url" \
@@ -449,13 +471,15 @@ start_vite() {
         echo "FAILED vite-start: something this lane did not start answers at $APP_URL" >&2
         return 1
     fi
-    (cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
+    ([ "$LANE_MODE" = standard ] || drop_lane_unsafe_settings
+        cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
         keep_in_launcher_group "$REPO_ROOT/node_modules/.bin/vite" --config "$LANE_DIR/vite.config.mjs" --configLoader native \
         --host 127.0.0.1 --port "$APP_PORT" --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
         echo $! >"$LANE_DIR/vite.pid")
 }
 
 main() {
+    read_lane_mode || exit 1
     check_settings || exit 1
     if [ "$(id -u)" = 0 ]; then
         reexec_as_lane_user || exit 1
@@ -470,15 +494,23 @@ main() {
         exit 0
     fi
 
+    rm -f "$LANE_DIR/lane.mode"
     run_step config write_config
     run_step supabase start_supabase
     run_step env write_functions_env
-    run_step stripe-secret inject_webhook_secret
+    [ "$LANE_MODE" = notebook ] || run_step stripe-secret inject_webhook_secret
     run_step functions-start start_functions
     run_step functions wait_for "$(cat "$LANE_DIR/functions.url")/functions/v1/imslp-search" OPTIONS
-    run_step stripe-listen start_stripe_listen
+    if [ "$LANE_MODE" = notebook ]; then
+        stop_pidfile "$LANE_DIR/stripe-listen.pid"
+        run_step seeded-score env -i PATH="$PATH" CLEFFY_LOCAL_SUPABASE_URL="$(start_json API_URL)" \
+            CLEFFY_LOCAL_ANON_KEY="$(start_json ANON_KEY)" node "$REPO_ROOT/scripts/qa/prepare-seeded-score.mjs"
+    else
+        run_step stripe-listen start_stripe_listen
+    fi
     run_step vite-start start_vite
     run_step vite wait_for "$APP_URL/" GET
+    printf 'mode=%s\nroot=%s\n' "$LANE_MODE" "$(cd "$REPO_ROOT" && pwd -P)" >"$LANE_DIR/lane.mode"
     echo "READY $APP_URL $(start_json API_URL)"
 }
 

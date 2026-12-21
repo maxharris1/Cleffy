@@ -1,8 +1,13 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import {
     chmodSync,
+    closeSync,
+    copyFileSync,
+    existsSync,
     mkdirSync,
     mkdtempSync,
+    openSync,
+    readdirSync,
     readFileSync,
     realpathSync,
     rmSync,
@@ -96,6 +101,38 @@ async function resolveBinary(name: string): Promise<string> {
     const found = res.stdout.trim();
     if (res.status !== 0 || !found) throw new Error(`Could not locate ${name} on PATH`);
     return found;
+}
+
+const VITE_STUB = `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.writeFileSync(process.env.FIXTURE_VITE_ENV, Object.keys(process.env).join('\\n') + '\\n');
+const flag = (name) => process.argv[process.argv.indexOf(name) + 1];
+require('node:http')
+    .createServer((_req, res) => res.end('ok'))
+    .on('error', () => process.exit(1))
+    .listen(Number(flag('--port')), flag('--host'));
+`;
+
+const PROVIDER_NAME = /^(ANTHROPIC|STRIPE|RESEND)_/;
+const BAD_MODE = 'FAILED lane-mode: CLEFFY_QA_MODE must be standard or notebook';
+
+function isLive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function kill(pid: number) {
+    for (const target of [-pid, pid]) {
+        try {
+            process.kill(target, 'SIGKILL');
+        } catch {
+            continue;
+        }
+    }
 }
 
 async function makePdf(pages: number): Promise<Buffer> {
@@ -538,4 +575,236 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
             }
         },
     );
+
+    describe('notebook boot and recovery', () => {
+        let tree: string;
+        let calls: string;
+        let denoEnv: string;
+        let viteEnv: string;
+        let port: number;
+        let env: Record<string, string>;
+
+        const writeExecutable = (file: string, content: string) => {
+            writeFileSync(file, content);
+            chmodSync(file, 0o755);
+        };
+
+        const lanePid = (name: string) => Number(readFileSync(join(laneDir, `${name}.pid`), 'utf8').trim());
+
+        const launch = (script: 'qa:boot' | 'qa:recover', extraEnv: Record<string, string> = {}) => {
+            const log = join(dir, 'launch.log');
+            const fd = openSync(log, 'w');
+            const child = spawn('npm', ['run', '-s', script], {
+                cwd: tree,
+                env: { ...env, ...extraEnv },
+                stdio: ['ignore', fd, fd],
+            });
+            closeSync(fd);
+            return new Promise<{ status: number | null; output: string }>((resolve) =>
+                child.on('exit', (status) => resolve({ status, output: readFileSync(log, 'utf8') })),
+            );
+        };
+
+        const runTreeDoctor = () => runCommand('bash', [join(tree, 'scripts/qa/doctor.sh')], env);
+
+        const readyLine = () => `READY http://127.0.0.1:${port} ${apiUrl}\n`;
+
+        const expectNotebookLane = async () => {
+            expect(readFileSync(join(laneDir, 'supabase/functions/.env'), 'utf8')).toBe(
+                `APP_URL=http://127.0.0.1:${port}\n`,
+            );
+            expect(readFileSync(join(laneDir, 'lane.mode'), 'utf8')).toBe(
+                `mode=notebook\nroot=${realpathSync(tree)}\n`,
+            );
+            expect(storedPdf?.equals(fixturePdf)).toBe(true);
+            const doctor = await runTreeDoctor();
+            expect(doctor.status, doctor.stdout).toBe(0);
+            expect(linesOf(doctor.stdout)).toEqual([
+                'OK lane mode',
+                'OK tools',
+                'OK app',
+                'OK api',
+                'OK function',
+                'OK functions env',
+                'OK seeded score',
+            ]);
+        };
+
+        beforeEach(async () => {
+            storedPdf = null;
+            tree = join(dir, 'tree');
+            calls = join(dir, 'calls.log');
+            denoEnv = join(dir, 'deno-env.txt');
+            viteEnv = join(dir, 'vite-env.txt');
+            port = await getClosedPort();
+
+            mkdirSync(join(tree, 'scripts/qa'), { recursive: true });
+            mkdirSync(join(tree, 'supabase/functions'), { recursive: true });
+            for (const file of [
+                'boot-lane.sh',
+                'lane-lib.sh',
+                'doctor.sh',
+                'recover.sh',
+                'prepare-worktree.sh',
+                'prepare-seeded-score.mjs',
+                'required-settings.txt',
+            ]) {
+                copyFileSync(join(ROOT, 'scripts/qa', file), join(tree, 'scripts/qa', file));
+            }
+            const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+                scripts: Record<string, string>;
+            };
+            writeFileSync(
+                join(tree, 'package.json'),
+                JSON.stringify({
+                    name: 'fixture',
+                    scripts: { 'qa:boot': scripts['qa:boot'], 'qa:recover': scripts['qa:recover'] },
+                }),
+            );
+            writeFileSync(join(tree, 'package-lock.json'), '{}\n');
+            writeFileSync(join(tree, 'supabase/config.toml'), '[api]\nport = 54321\n');
+            writeFileSync(join(tree, 'supabase/functions/deno.json'), '{}\n');
+            mkdirSync(join(tree, 'node_modules/vite/dist/node'), { recursive: true });
+            mkdirSync(join(tree, 'node_modules/.bin'), { recursive: true });
+            writeFileSync(join(tree, 'node_modules/vite/dist/node/index.js'), '');
+            writeExecutable(join(tree, 'node_modules/.bin/vite'), VITE_STUB);
+            symlinkSync(join(ROOT, 'node_modules/pdf-lib'), join(tree, 'node_modules/pdf-lib'));
+
+            const bin = join(dir, 'bin');
+            mkdirSync(bin);
+            symlinkSync(process.execPath, join(bin, 'node'));
+            symlinkSync(curlPath, join(bin, 'curl'));
+            symlinkSync(await resolveBinary('npm'), join(bin, 'npm'));
+            const stub = (name: string, body: string) =>
+                writeExecutable(
+                    join(bin, name),
+                    `#!/usr/bin/env bash\necho "${name} $1" >>"$FIXTURE_CALLS"\n${body}\n`,
+                );
+            stub(
+                'supabase',
+                `[ "\${FIXTURE_FAIL:-}" = supabase ] && exit 1\n[ "$1" = start ] && echo '${JSON.stringify({ env: { API_URL: apiUrl, ANON_KEY } })}'\nexit 0`,
+            );
+            stub('deno', `compgen -e >"$FIXTURE_DENO_ENV"\necho "$FIXTURE_FUNCTIONS" >"\${@: -1}"\nexec sleep 300`);
+            writeExecutable(join(bin, 'id'), '#!/bin/sh\necho 1000\n');
+
+            const pathEnv = `${bin}:/usr/bin:/bin`;
+            env = {
+                PATH: pathEnv,
+                HOME: dir,
+                npm_config_update_notifier: 'false',
+                CLEFFY_QA_MODE: 'notebook',
+                CLEFFY_QA_LANE_DIR: laneDir,
+                CLEFFY_QA_APP_PORT: String(port),
+                FIXTURE_CALLS: calls,
+                FIXTURE_DENO_ENV: denoEnv,
+                FIXTURE_VITE_ENV: viteEnv,
+                FIXTURE_FUNCTIONS: functionsOrigin,
+            };
+            await assertAbsentOnPath('stripe', pathEnv);
+        });
+
+        afterEach(() => {
+            for (const name of ['functions', 'vite']) {
+                if (existsSync(join(laneDir, `${name}.pid`))) kill(lanePid(name));
+            }
+        });
+
+        it(
+            'notebook cold start reaches READY with no stripe and no provider settings',
+            { timeout: 120_000 },
+            async () => {
+                const boot = await launch('qa:boot');
+
+                expect(boot.status, boot.output).toBe(0);
+                expect(boot.output).toContain('[boot-lane] seeded-score\n');
+                expect(boot.output.endsWith(readyLine())).toBe(true);
+                expect(readFileSync(calls, 'utf8')).not.toMatch(/^stripe/m);
+                await expectNotebookLane();
+            },
+        );
+
+        it('notebook cold start with provider settings set passes no provider name', { timeout: 120_000 }, async () => {
+            const providerEnv: Record<string, string> = {
+                ANTHROPIC_BASE_URL: 'provider-value-ANTHROPIC_BASE_URL',
+                STRIPE_API_KEY: 'provider-value-STRIPE_API_KEY',
+                RESEND_FROM: 'provider-value-RESEND_FROM',
+            };
+            for (const name of REQUIRED_SETTINGS) providerEnv[name] = `provider-value-${name}`;
+            providerEnv.STRIPE_SECRET_KEY_TEST = 'sk_test_fixture';
+            providerEnv.TURNSTILE_SECRET_KEY = TURNSTILE_SECRET;
+            providerEnv.VITE_TURNSTILE_SITE_KEY = TURNSTILE_SITE;
+
+            const boot = await launch('qa:boot', providerEnv);
+
+            expect(boot.status, boot.output).toBe(0);
+            expect(boot.output.endsWith(readyLine())).toBe(true);
+            expect(readFileSync(join(laneDir, 'supabase/functions/.env'), 'utf8')).toBe(
+                `APP_URL=http://127.0.0.1:${port}\n`,
+            );
+            for (const dump of [denoEnv, viteEnv]) {
+                const names = readFileSync(dump, 'utf8').split('\n').filter(Boolean);
+                expect(names).toContain('PATH');
+                expect(names.filter((name) => PROVIDER_NAME.test(name) || name in providerEnv)).toEqual([]);
+            }
+            const logs = readdirSync(join(laneDir, 'logs')).map((file) =>
+                readFileSync(join(laneDir, 'logs', file), 'utf8'),
+            );
+            for (const text of [boot.output, ...logs]) {
+                expect(text).not.toContain('provider-value-');
+                expect(text).not.toContain('sk_test_fixture');
+            }
+        });
+
+        it('notebook recovery returns READY in the same mode', { timeout: 180_000 }, async () => {
+            const boot = await launch('qa:boot');
+            expect(boot.status, boot.output).toBe(0);
+            const oldVite = lanePid('vite');
+            const oldFunctions = lanePid('functions');
+            writeFileSync(calls, '');
+
+            const recover = await launch('qa:recover');
+
+            expect(recover.status, recover.output).toBe(0);
+            expect(recover.output).toContain('[boot-lane] seeded-score\n');
+            expect(recover.output.endsWith(readyLine())).toBe(true);
+            expect(isLive(oldVite)).toBe(false);
+            expect(isLive(oldFunctions)).toBe(false);
+            expect(lanePid('vite')).not.toBe(oldVite);
+            expect(lanePid('functions')).not.toBe(oldFunctions);
+            expect(readFileSync(calls, 'utf8')).toMatch(/^supabase stop\nsupabase start\n/);
+            await expectNotebookLane();
+        });
+
+        it('a failed cold boot leaves no lane.mode', { timeout: 60_000 }, async () => {
+            mkdirSync(laneDir, { recursive: true });
+            writeFileSync(join(laneDir, 'lane.mode'), 'mode=notebook\nroot=/elsewhere\n');
+
+            const boot = await launch('qa:boot', { FIXTURE_FAIL: 'supabase' });
+
+            expect(boot.status).toBe(1);
+            expect(boot.output).toContain('FAILED supabase');
+            expect(boot.output).not.toContain('READY');
+            expect(existsSync(join(laneDir, 'lane.mode'))).toBe(false);
+        });
+
+        it('unknown CLEFFY_QA_MODE fails boot and recover before any lane step', { timeout: 180_000 }, async () => {
+            const boot = await launch('qa:boot');
+            expect(boot.status, boot.output).toBe(0);
+            const pids = [lanePid('vite'), lanePid('functions')];
+            const callsBefore = readFileSync(calls, 'utf8');
+            const record = readFileSync(join(laneDir, 'lane.mode'), 'utf8');
+
+            for (const mode of ['bogus', 'Notebook']) {
+                for (const script of ['qa:boot', 'qa:recover'] as const) {
+                    const result = await launch(script, { CLEFFY_QA_MODE: mode });
+                    expect(result.status, `${script} ${mode}`).not.toBe(0);
+                    expect(result.output).toBe(`${BAD_MODE}\n`);
+                }
+            }
+
+            expect(readFileSync(calls, 'utf8')).toBe(callsBefore);
+            expect(pids.every(isLive)).toBe(true);
+            expect(readFileSync(join(laneDir, 'lane.mode'), 'utf8')).toBe(record);
+        });
+    });
 });
