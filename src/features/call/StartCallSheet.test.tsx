@@ -161,3 +161,23 @@ describe('StartCallSheet for a teacher', () => {
         expect(onClose).toHaveBeenCalledOnce();
     });
 });
+
+describe('StartCallSheet media errors', () => {
+    it.each([
+        ['NotAllowedError', 'Your browser is blocking the camera. Allow it in the site settings, then try again.'],
+        ['NotFoundError', 'No camera or microphone found. Connect one, then try again.'],
+        ['NotReadableError', 'Another app is using your camera or microphone. Close it, then try again.'],
+    ])('shows the %s message, keeps Call Ana disabled and retries on Try again', async (errorName, message) => {
+        const { getUserMedia } = openSheet();
+        getUserMedia.mockRejectedValueOnce(new DOMException('failed', errorName));
+        fireEvent.click(await screen.findByRole('button', { name: 'Allow camera and microphone' }));
+        expect(await screen.findByText(message)).toBeVisible();
+        expect(screen.queryByText('Allow your camera and microphone to start the call.')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Call Ana' })).toBeDisabled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(await screen.findByText('You · mirrored')).toBeVisible();
+        expect(screen.queryByText(message)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Call Ana' })).toBeEnabled();
+    });
+});

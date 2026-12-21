@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useLessonCallContext } from '@/features/call/lessonCallContext';
-import type { CallDevice } from '@/features/call/localMedia';
+import type { CallDevice, MediaFailureState } from '@/features/call/localMedia';
 import { useLocalMedia } from '@/features/call/useLocalMedia';
 import { VideoTile } from '@/features/call/VideoTile';
 import { Button } from '@/ui/Button';
@@ -57,6 +57,12 @@ const DevicePicker = ({ label, devices, value, disabled, onChange }: DevicePicke
         </select>
     </label>
 );
+
+const FAILURE_MESSAGES: Record<MediaFailureState, string> = {
+    denied: 'Your browser is blocking the camera. Allow it in the site settings, then try again.',
+    'no-device': 'No camera or microphone found. Connect one, then try again.',
+    'in-use': 'Another app is using your camera or microphone. Close it, then try again.',
+};
 
 const BARS = 16;
 
@@ -131,6 +137,8 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
 
     const preview = media.permissionState === 'granted' ? (startingStream ?? media.stream) : null;
     const ready = !loading && !startingStream && !!preview;
+    const failure =
+        media.permissionState === 'granted' || media.permissionState === 'prompt' ? null : media.permissionState;
 
     return (
         <Dialog label={title} onClose={cancel} sheet maxWidth={520}>
@@ -153,14 +161,21 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
                         </>
                     ) : (
                         <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-sm">
-                            <p>Allow your camera and microphone to start the call.</p>
+                            {failure ? (
+                                <div role="alert" className="flex flex-col gap-1">
+                                    <p>{FAILURE_MESSAGES[failure]}</p>
+                                    {media.deniedHelp && <p className="text-ink-muted">{media.deniedHelp}</p>}
+                                </div>
+                            ) : (
+                                <p>Allow your camera and microphone to start the call.</p>
+                            )}
                             <Button
                                 variant="secondary"
                                 size="sm"
                                 className="whitespace-normal"
                                 onClick={() => void updatePreview(startPreview())}
                             >
-                                Allow camera and microphone
+                                {failure ? 'Try again' : 'Allow camera and microphone'}
                             </Button>
                         </div>
                     )}
