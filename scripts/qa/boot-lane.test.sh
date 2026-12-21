@@ -315,8 +315,17 @@ EOF
     write_tree() {
         local version="$1" name="$2" integrity
         integrity="$(node -e 'process.stdout.write("sha512-" + require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$fix/vite-$version.tgz")"
-        printf '{"name":"fixture","version":"0.0.0","scripts":{"preinstall":"echo preinstall >>%s","prepare":"echo prepare >>%s"},"devDependencies":{"vite":"file:../vite-%s.tgz"}}\n' \
-            "$fix/canary-root-$name" "$fix/canary-root-$name" "$version" >package.json
+        node -e '
+            const [repoPackage, canary, version] = process.argv.slice(1);
+            const { scripts } = JSON.parse(require("fs").readFileSync(repoPackage, "utf8"));
+            const lane = Object.fromEntries(["qa:boot", "qa:doctor", "qa:recover"].map((name) => [name, scripts[name]]));
+            console.log(JSON.stringify({
+                name: "fixture",
+                version: "0.0.0",
+                scripts: { preinstall: `echo preinstall >>${canary}`, prepare: `echo prepare >>${canary}`, ...lane },
+                devDependencies: { vite: `file:../vite-${version}.tgz` },
+            }));
+        ' "$HERE/../../package.json" "$fix/canary-root-$name" "$version" >package.json
         printf '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0","hasInstallScript":true,"devDependencies":{"vite":"file:../vite-%s.tgz"}},"node_modules/vite":{"version":"%s","resolved":"file:../vite-%s.tgz","integrity":"%s","dev":true,"hasInstallScript":true,"bin":{"vite":"bin/vite.js"}}}}\n' \
             "$version" "$version" "$version" "$integrity" >package-lock.json
         printf 'app=%s\n' "$name" >index.html
@@ -422,6 +431,7 @@ process.exit(spawnSync("$real_npm", process.argv.slice(2), { stdio: "inherit" })
 EOF
     cat >"$fix/npm-noisy/npm" <<EOF
 #!/usr/bin/env bash
+[ "\$1" = ci ] || exec "$real_npm" "\$@"
 mkdir -p node_modules/partial
 for i in \$(seq 1 80); do
     echo "line \$i sk_test_$sentinel https://u:hunter2@registry.example.invalid/x Bearer $sentinel $sentinel \$(printf 'x%.0s' {1..300})"
@@ -430,6 +440,7 @@ exit 3
 EOF
     cat >"$fix/npm-hang/npm" <<EOF
 #!/usr/bin/env bash
+[ "\$1" = ci ] || exec "$real_npm" "\$@"
 mkdir -p node_modules/partial
 sleep 300 &
 echo \$! >"$fix/hang-pid"
@@ -453,7 +464,24 @@ EOF
     chmod +x "$npmrec/npm" "$fix/npm-noisy/npm" "$fix/npm-hang/npm" "$fix/root-stubs"/*
     allowed_env=" PATH HOME USER TMPDIR LANG LC_ALL npm_config_cache NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy npm_config_ignore_scripts "
 
-    npm_call_count() { [ -e "$npm_calls" ] && wc -l <"$npm_calls" || echo 0; }
+    npm_call_count() { { grep -s '^{"argv":\["ci"' "$npm_calls" || true; } | wc -l; }
+    expect_scrubbed_ci() {
+        node -e '
+            const [file, allowed, sentinel] = process.argv.slice(1);
+            const calls = require("fs").readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+                .filter((call) => call.argv[0] === "ci");
+            if (calls.length !== 1) { console.log(`${calls.length} ci calls`); process.exit(1); }
+            const [{ argv, env }] = calls;
+            const problems = [];
+            if (argv.join(" ") !== "ci --no-audit --no-fund --ignore-scripts") problems.push(`argv ${argv.join(" ")}`);
+            for (const [name, value] of Object.entries(env)) {
+                if (!allowed.includes(` ${name} `)) problems.push(`env ${name}`);
+                if (value.includes(sentinel)) problems.push(`value of ${name}`);
+            }
+            if (env.npm_config_ignore_scripts !== "true") problems.push("npm_config_ignore_scripts");
+            if (problems.length) { console.log(problems.join(", ")); process.exit(1); }
+        ' "$npm_calls" "$allowed_env" "$sentinel" || fail "$1 ran npm unscrubbed"
+    }
     tree1_snapshot() { find "$tree1/node_modules" -printf '%P %y %m %s %T@ %i %l\n' | sort | sha256sum; }
     tree1_before="$(tree1_snapshot)"
     prepare() { run_lane "${PREPARE_PATH:-$npmrec:$PATH}" "$tree2/scripts/qa/prepare-worktree.sh" "$@"; }
@@ -471,6 +499,34 @@ EOF
         PREPARE_OUT="$out"
     }
     restore_tree2() { rm -f "$tree2/package.json" "$tree2/package-lock.json"; git -C "$tree2" checkout -q -- .; }
+    npm_lane() {
+        local tree="$1" script="$2"
+        shift 2
+        (cd "$tree" && env -i PATH="${NPM_PATH:-$npmrec:$lane_path}" HOME="$fix" FIXTURE_CALLS="$FIXTURE_CALLS" FAKE_NPX_CALLS="$FAKE_NPX_CALLS" \
+            CLEFFY_QA_LANE_DIR="$lane" CLEFFY_QA_APP_PORT="$port" npm_config_update_notifier=false "${lane_settings[@]}" "$@" \
+            npm run "$script" 2>&1)
+    }
+    expect_nothing_started() {
+        [ ! -e "$lane/start.json" ] || fail "$1 wrote start.json"
+        [ ! -e "$FIXTURE_CALLS" ] || fail "$1 started: $(tr '\n' ' ' <"$FIXTURE_CALLS")"
+        [ -z "$(find "$lane" -name '*.pid' 2>/dev/null)" ] || fail "$1 wrote a pid file"
+        [ ! -e "$FAKE_NPX_CALLS" ] || fail "$1 called npx"
+    }
+    expect_entry_failure() {
+        local reason="$1" expected="$2" out status=0
+        shift 2
+        rm -rf "$lane" "$FIXTURE_CALLS" "$FAKE_NPX_CALLS"
+        out="$(npm_lane "$tree2" qa:boot "$@")" || status=$?
+        [ "$status" -ne 0 ] || fail "npm run qa:boot exited 0 with $reason"
+        grep -Fxq "FAILED worktree-prepare: $expected" <<<"$out" || fail "npm run qa:boot with $reason printed: $out"
+        [ "$(wc -l <<<"$out")" -le 35 ] || fail "npm run qa:boot with $reason printed more than 35 lines: $out"
+        [ "$(awk '{ if (length($0) > max) max = length($0) } END { print max + 0 }' <<<"$out")" -le 260 ] ||
+            fail "npm run qa:boot with $reason printed a line over 260 chars"
+        grep -Eq "$sentinel|hunter2|sk_test_" <<<"$out" && fail "npm run qa:boot with $reason printed a secret: $out"
+        expect_nothing_started "npm run qa:boot with $reason"
+        [ "$(tree1_snapshot)" = "$tree1_before" ] || fail "npm run qa:boot with $reason changed tree1's node_modules"
+        ENTRY_OUT="$out"
+    }
 
     rm "$tree2/package-lock.json"
     expect_prepare_failure "no package-lock.json" "package-lock.json is missing"
@@ -508,6 +564,36 @@ EOF
     expect_prepare_failure "a non-numeric timeout" "CLEFFY_QA_PREPARE_TIMEOUT must be a whole number of seconds from 1 to 99999" CLEFFY_QA_PREPARE_TIMEOUT=abc
     [ "$(npm_call_count)" -eq 1 ] || fail "prepare-worktree.sh ran npm in a refusal case: $(npm_call_count) calls"
     echo "OK prepare-worktree failure controls"
+
+    rm "$tree2/package-lock.json"
+    expect_entry_failure "no package-lock.json" "package-lock.json is missing"
+    restore_tree2
+    sed -i 's/vite-0.0.2-fixture.tgz/vite-0.0.1-fixture.tgz/' "$tree2/package.json"
+    expect_entry_failure "an inconsistent lockfile" "npm ci failed (exit 1)"
+    [ ! -e "$tree2/node_modules" ] || fail "npm run qa:boot left node_modules after an inconsistent lockfile"
+    restore_tree2
+    NPM_PATH="$fix/npm-noisy:$npmrec:$lane_path" expect_entry_failure "a noisy failed install" "npm ci failed (exit 3)"
+    grep -Fq 'https://[redacted]@registry.example.invalid/x Bearer [redacted] [redacted]' <<<"$ENTRY_OUT" ||
+        fail "npm run qa:boot did not redact the failed install log: $ENTRY_OUT"
+    [ ! -e "$tree2/node_modules" ] || fail "npm run qa:boot left a partial node_modules after a failed install"
+    ln -s "$tree1/node_modules" "$tree2/node_modules"
+    expect_entry_failure "node_modules linked to tree1" "node_modules is a symlink; refusing to use or replace it"
+    [ "$(readlink "$tree2/node_modules")" = "$tree1/node_modules" ] || fail "npm run qa:boot changed the node_modules link"
+    rm "$tree2/node_modules"
+    mkdir -p "$tree2/node_modules/.bin" "$tree2/node_modules/vite"
+    ln -s "$tree1/node_modules/.bin/vite" "$tree2/node_modules/.bin/vite"
+    ln -s "$tree1/node_modules/vite/dist" "$tree2/node_modules/vite/dist"
+    expect_entry_failure "vite linked to tree1" "existing node_modules has no worktree-local vite; refusing to replace it"
+    [ "$(readlink "$tree2/node_modules/.bin/vite")" = "$tree1/node_modules/.bin/vite" ] &&
+        [ "$(readlink "$tree2/node_modules/vite/dist")" = "$tree1/node_modules/vite/dist" ] || fail "npm run qa:boot changed the foreign vite links"
+    rm -rf "$tree2/node_modules"
+    mkdir "$tree2/node_modules"
+    echo developer >"$tree2/node_modules/dev-marker.txt"
+    expect_entry_failure "a developer node_modules without vite" "existing node_modules has no worktree-local vite; refusing to replace it"
+    [ "$(cat "$tree2/node_modules/dev-marker.txt")" = developer ] || fail "npm run qa:boot changed a developer node_modules"
+    rm -rf "$tree2/node_modules"
+    [ "$(npm_call_count)" -eq 2 ] || fail "npm run qa:boot ran npm ci in a refusal case: $(npm_call_count) calls"
+    echo "OK qa:boot stops before services on failed preparation"
 
     SECONDS=0
     expect_prepare_failure "a hung install" "npm ci timed out after 1s" PATH="$fix/npm-hang:$PATH" CLEFFY_QA_PREPARE_TIMEOUT=1
@@ -550,18 +636,7 @@ EOF
     [ "$(tree1_snapshot)" = "$tree1_before" ] || fail "prepare-worktree.sh changed tree1's node_modules"
     [ ! -e "$fix/canary-0.0.2-fixture" ] && [ ! -e "$fix/canary-root-tree2" ] || fail "prepare-worktree.sh ran lifecycle scripts"
     [ "$(npm_call_count)" -eq 1 ] || fail "prepare-worktree.sh ran npm $(npm_call_count) times"
-    node -e '
-        const [file, allowed, sentinel] = process.argv.slice(1);
-        const { argv, env } = JSON.parse(require("fs").readFileSync(file, "utf8"));
-        const problems = [];
-        if (argv.join(" ") !== "ci --no-audit --no-fund --ignore-scripts") problems.push(`argv ${argv.join(" ")}`);
-        for (const [name, value] of Object.entries(env)) {
-            if (!allowed.includes(` ${name} `)) problems.push(`env ${name}`);
-            if (value.includes(sentinel)) problems.push(`value of ${name}`);
-        }
-        if (env.npm_config_ignore_scripts !== "true") problems.push("npm_config_ignore_scripts");
-        if (problems.length) { console.log(problems.join(", ")); process.exit(1); }
-    ' "$npm_calls" "$allowed_env" "$sentinel" || fail "prepare-worktree.sh ran npm unscrubbed"
+    expect_scrubbed_ci "prepare-worktree.sh"
     echo "OK prepare-worktree scrubbed ignore-scripts install"
 
     chmod -R a-w "$tree2"
@@ -653,6 +728,18 @@ EOF
     expect_tools_failure stripe
     echo "OK lane-tools matrix"
 
+    make_toolbin stripe
+    ln -s "$(type -P npm)" "$toolbin/npm"
+    rm -rf "$lane" "$FIXTURE_CALLS" "$FAKE_NPX_CALLS"
+    status=0
+    out="$(NPM_PATH="$toolbin" npm_lane "$tree2" qa:boot)" || status=$?
+    [ "$status" -ne 0 ] || fail "npm run qa:boot exited 0 without stripe"
+    grep -Fxq "FAILED lane-tools: $(id -un) cannot run stripe from PATH; install them as described in docs/qa-lane.md#lane-tools" <<<"$out" ||
+        fail "npm run qa:boot without stripe did not report lane-tools: $out"
+    grep -q '^FAILED worktree-prepare' <<<"$out" && fail "npm run qa:boot without stripe failed preparation: $out"
+    expect_nothing_started "npm run qa:boot without stripe"
+    echo "OK qa:boot keeps the lane-tools check"
+
     make_toolbin deno
     status=0
     out="$(BOOT_PATH="$toolbin" boot STRIPE_SECRET_KEY_TEST="sk_live_$sentinel")" || status=$?
@@ -666,56 +753,113 @@ EOF
         fail "boot-lane.sh with a line break in ANTHROPIC_API_KEY printed: $out"
     rm -rf "${toolbin:?}"
 
-    status=0
-    out="$(boot)" || status=$?
-    for pidfile in "$lane"/*.pid; do [ -s "$pidfile" ] && cat "$pidfile" >>"$tmp/listener-pids"; done
-    [ "$status" -eq 0 ] || fail "boot-lane.sh failed in prepared read-only tree2: $out $(cat "$lane"/logs/vite-server.log 2>/dev/null)"
-    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "boot-lane.sh in tree2 did not print READY: $out"
-    grep -Fq "$sentinel" <<<"$out" && fail "boot-lane.sh printed a setting value: $out"
-    page="$(curl -s "http://127.0.0.1:$port/")"
-    grep -qx 'app=tree2' <<<"$page" || fail "tree2 lane served another tree's index.html: $page"
-    grep -qx 'vite=0.0.2-fixture config=tree2-config loader=runner configLoader=native' <<<"$page" || fail "tree2 lane ran the wrong Vite or config: $page"
-    [ "$(cat "$lane/vite-cache/fixture.cache")" = 0.0.2-fixture ] || fail "tree2 Vite cache is not in the lane"
-    grep -qx 'vite 0.0.2-fixture' "$FIXTURE_CALLS" || fail "tree2 lane never ran tree2's Vite"
-    grep -q 'vite 0.0.1-fixture' "$FIXTURE_CALLS" && fail "tree2 lane ran tree1's Vite"
-    [ ! -e "$FAKE_NPX_CALLS" ] || fail "tree2 lane called npx: $(cat "$FAKE_NPX_CALLS")"
-    echo "OK two-worktree lane boots tree2's own Vite"
-
     expect_doctor_ok() {
         local out status=0 check
-        out="$(run_lane "$lane_path" "$tree2/scripts/qa/doctor.sh")" || status=$?
-        [ "$status" -eq 0 ] || fail "doctor.sh failed $1: $out"
+        out="$(npm_lane "$1" qa:doctor)" || status=$?
+        [ "$status" -eq 0 ] || fail "npm run qa:doctor failed $2: $out"
         while read -r check; do
-            grep -qx "OK $check" <<<"$out" || fail "doctor.sh $1 has no OK $check: $out"
+            grep -qx "OK $check" <<<"$out" || fail "npm run qa:doctor $2 has no OK $check: $out"
         done < <(printf '%s\n' app api function "stripe listener" "webhook secret" "functions env" "stripe key"; sed 's/^/setting /' "$HERE/required-settings.txt")
-        grep -Fq "$sentinel" <<<"$out" && fail "doctor.sh $1 printed a setting value: $out"
+        grep -Fq "$sentinel" <<<"$out" && fail "npm run qa:doctor $2 printed a setting value: $out"
         return 0
     }
-    expect_doctor_ok "after the first boot"
+    expect_clean_checkout() {
+        [ "$(git -C "$1" rev-parse HEAD)" = "$tree2_head" ] && [ -z "$(git -C "$1" status --porcelain)" ] ||
+            fail "$2 changed $1's checkout: $(git -C "$1" status --porcelain)"
+    }
+    record_listeners() { for pidfile in "$lane"/*.pid; do [ -s "$pidfile" ] && cat "$pidfile" >>"$tmp/listener-pids"; done; }
+
+    cold="$fix/cold"
+    git -C "$tree1" worktree add -q --detach "$cold" "$tree2_head"
+    [ ! -e "$cold/node_modules" ] || fail "the cold worktree already has node_modules"
+    rm -rf "$lane" "$FIXTURE_CALLS" "$FAKE_NPX_CALLS" "$npm_calls"
+    cold_owner="$(owner_stat "$cold")"
+    status=0
+    out="$(npm_lane "$cold" qa:boot)" || status=$?
+    record_listeners
+    [ "$status" -eq 0 ] || fail "npm run qa:boot failed in the cold worktree: $out $(cat "$lane"/logs/vite-server.log 2>/dev/null)"
+    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "npm run qa:boot in the cold worktree did not print READY: $out"
+    grep -Fq "$sentinel" <<<"$out" && fail "npm run qa:boot printed a setting value: $out"
+    page="$(curl -s "http://127.0.0.1:$port/")"
+    grep -qx 'app=tree2' <<<"$page" || fail "cold lane served another tree's index.html: $page"
+    grep -qx 'vite=0.0.2-fixture config=tree2-config loader=runner configLoader=native' <<<"$page" || fail "cold lane ran the wrong Vite or config: $page"
+    [ "$(cat "$lane/vite-cache/fixture.cache")" = 0.0.2-fixture ] || fail "cold lane's Vite cache is not in the lane"
+    grep -qx 'vite 0.0.2-fixture' "$FIXTURE_CALLS" || fail "cold lane never ran its own Vite"
+    grep -q 'vite 0.0.1-fixture' "$FIXTURE_CALLS" && fail "cold lane ran tree1's Vite"
+    [ ! -e "$FAKE_NPX_CALLS" ] || fail "cold lane called npx: $(cat "$FAKE_NPX_CALLS")"
+    [ ! -L "$cold/node_modules" ] && [ ! -L "$cold/node_modules/vite" ] || fail "npm run qa:boot installed vite as a link"
+    expect_doctor_ok "$cold" "after the first qa:boot"
+    expect_clean_checkout "$cold" "npm run qa:boot"
+    [ "$(npm_call_count)" -eq 1 ] || fail "npm run qa:boot ran npm ci $(npm_call_count) times"
+    [ "$(tree1_snapshot)" = "$tree1_before" ] || fail "npm run qa:boot changed tree1's node_modules"
+    echo "OK qa:boot boots a cold detached worktree to doctor"
+
+    expect_scrubbed_ci "npm run qa:boot"
+    [ ! -e "$fix/canary-0.0.2-fixture" ] && [ ! -e "$fix/canary-root-tree2" ] || fail "npm run qa:boot ran lifecycle scripts"
+    [ "$(owner_stat "$cold")" = "$cold_owner" ] || fail "npm run qa:boot changed the cold worktree's ownership or mode"
+    foreign="$(find "$cold" ! -user "$(id -u)" -printf '%P\n')"
+    [ -z "$foreign" ] || fail "npm run qa:boot left files the worktree owner does not own: $foreign"
+    vite_uid="$(ps -o uid= -p "$(cat "$lane/vite.pid")" | tr -d '[:space:]')"
+    [ "$vite_uid" != 0 ] && [ "$vite_uid" = "$(id -u)" ] || fail "the cold lane's Vite runs as uid $vite_uid"
+    echo "OK qa:boot keeps git ownership, ignore-scripts and a non-root app"
+
+    chmod -R a-w "$cold"
+    inode="$(stat -c %i "$cold/node_modules/vite/package.json")"
     vite_pid="$(cat "$lane/vite.pid")"
     calls_before="$(wc -l <"$FIXTURE_CALLS")"
     status=0
-    out="$(run_lane "$lane_path" "$tree2/scripts/qa/boot-lane.sh")" || status=$?
-    [ "$status" -eq 0 ] || fail "second boot-lane.sh failed: $out"
-    [ "$out" = "READY http://127.0.0.1:$port $api" ] || fail "second boot-lane.sh did not take the fast path: $out"
-    [ "$(wc -l <"$FIXTURE_CALLS")" -eq "$calls_before" ] || fail "second boot-lane.sh started services: $(tr '\n' ' ' <"$FIXTURE_CALLS")"
-    [ "$(cat "$lane/vite.pid")" = "$vite_pid" ] || fail "second boot-lane.sh replaced Vite"
+    out="$(npm_lane "$cold" qa:boot)" || status=$?
+    [ "$status" -eq 0 ] || fail "second npm run qa:boot failed: $out"
+    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "second npm run qa:boot did not print READY: $out"
+    grep -q '^\[boot-lane\]' <<<"$out" && fail "second npm run qa:boot did not take the fast path: $out"
+    [ "$(wc -l <"$FIXTURE_CALLS")" -eq "$calls_before" ] || fail "second npm run qa:boot started services: $(tr '\n' ' ' <"$FIXTURE_CALLS")"
+    [ "$(cat "$lane/vite.pid")" = "$vite_pid" ] || fail "second npm run qa:boot replaced Vite"
+    [ "$(npm_call_count)" -eq 1 ] || fail "second npm run qa:boot reinstalled"
+    [ "$(stat -c %i "$cold/node_modules/vite/package.json")" = "$inode" ] || fail "second npm run qa:boot replaced the cold worktree's vite"
+    expect_doctor_ok "$cold" "after the second qa:boot"
+    expect_clean_checkout "$cold" "the second npm run qa:boot"
+    echo "OK qa:boot reuses a healthy lane without reinstalling"
 
     status=0
-    out="$(run_lane "$lane_path" "$tree2/scripts/qa/recover.sh")" || status=$?
-    for pidfile in "$lane"/*.pid; do [ -s "$pidfile" ] && cat "$pidfile" >>"$tmp/listener-pids"; done
-    [ "$status" -eq 0 ] || fail "recover.sh failed: $out"
-    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "recover.sh did not print READY: $out"
-    grep -Fq "$sentinel" <<<"$out" && fail "recover.sh printed a setting value: $out"
+    out="$(npm_lane "$cold" qa:recover)" || status=$?
+    record_listeners
+    [ "$status" -eq 0 ] || fail "npm run qa:recover failed: $out"
+    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "npm run qa:recover did not print READY: $out"
+    grep -Fq "$sentinel" <<<"$out" && fail "npm run qa:recover printed a setting value: $out"
     restarted="$(tail -n +"$((calls_before + 1))" "$FIXTURE_CALLS")"
-    grep -qx supabase <<<"$restarted" || fail "recover.sh did not restart supabase: $restarted"
-    grep -qx 'vite 0.0.2-fixture' <<<"$restarted" || fail "recover.sh did not restart tree2's Vite: $restarted"
-    [ "$(cat "$lane/vite.pid")" != "$vite_pid" ] || fail "recover.sh kept the old Vite"
-    expect_doctor_ok "after recover.sh"
-    cmp -s "$tree2/scripts/qa/doctor.sh" "$HERE/doctor.sh" || fail "the fixture's doctor.sh differs from scripts/qa/doctor.sh"
+    grep -qx supabase <<<"$restarted" || fail "npm run qa:recover did not restart supabase: $restarted"
+    grep -qx 'vite 0.0.2-fixture' <<<"$restarted" || fail "npm run qa:recover did not restart the cold worktree's Vite: $restarted"
+    [ "$(cat "$lane/vite.pid")" != "$vite_pid" ] || fail "npm run qa:recover kept the old Vite"
+    expect_doctor_ok "$cold" "after qa:recover"
+    cmp -s "$cold/scripts/qa/doctor.sh" "$HERE/doctor.sh" || fail "the fixture's doctor.sh differs from scripts/qa/doctor.sh"
     for pidfile in "$lane"/*.pid; do stop_pidfile "$pidfile"; done
     echo "OK prepared lane reuses and recovers to doctor"
     echo "OK redacted lane diagnostics"
+
+    hung="$fix/hung"
+    git -C "$tree1" worktree add -q --detach "$hung" "$tree2_head"
+    rm -rf "$lane" "$FIXTURE_CALLS" "$FAKE_NPX_CALLS" "$fix/hang-pid"
+    SECONDS=0
+    status=0
+    out="$(NPM_PATH="$fix/npm-hang:$npmrec:$lane_path" npm_lane "$hung" qa:boot CLEFFY_QA_PREPARE_TIMEOUT=1)" || status=$?
+    [ "$status" -ne 0 ] || fail "npm run qa:boot exited 0 with a hung install"
+    grep -Fxq "FAILED worktree-prepare: npm ci timed out after 1s" <<<"$out" || fail "npm run qa:boot with a hung install printed: $out"
+    [ "$SECONDS" -lt 10 ] || fail "npm run qa:boot took ${SECONDS}s to time out"
+    hang_pid="$(cat "$fix/hang-pid")"
+    echo "$hang_pid" >>"$tmp/children"
+    for _ in $(seq 1 20); do kill -0 "$hang_pid" 2>/dev/null || break; sleep 0.1; done
+    kill -0 "$hang_pid" 2>/dev/null && fail "npm run qa:boot left the hung install's grandchild running"
+    [ ! -e "$hung/node_modules" ] || fail "npm run qa:boot left node_modules after a timeout"
+    expect_nothing_started "npm run qa:boot with a hung install"
+    status=0
+    out="$(npm_lane "$hung" qa:boot)" || status=$?
+    record_listeners
+    [ "$status" -eq 0 ] || fail "npm run qa:boot did not recover after a timed-out install: $out"
+    grep -qx "READY http://127.0.0.1:$port $api" <<<"$out" || fail "npm run qa:boot after a timeout did not print READY: $out"
+    expect_doctor_ok "$hung" "after recovering from a timed-out install"
+    expect_clean_checkout "$hung" "npm run qa:boot after a timeout"
+    for pidfile in "$lane"/*.pid; do stop_pidfile "$pidfile"; done
+    echo "OK qa:boot times out a hung install and recovers"
 )
 
 guard_lane="$tmp/guard-lane"
