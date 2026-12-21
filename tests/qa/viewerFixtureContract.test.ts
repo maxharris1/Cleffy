@@ -354,6 +354,7 @@ describe.skipIf(!live && process.env.CLEFFY_REQUIRE_LOCAL_DB !== '1')(
             await session.run({ file: task.file.name, name: 'seeded positive' }, async ({ page }) => {
                 await openSeed(page, stack());
                 seen.before = await observe(page, stack());
+                expect(seen.before).toEqual(seed);
                 await page.getByRole('button', { name: 'Notes', exact: true }).click();
                 const panel = page.getByRole('complementary', { name: 'Practice notes' });
                 await panel.getByRole('button', { name: /^Type a note/ }).click();
