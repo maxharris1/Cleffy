@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { IDLE_LESSON_CALL_CONTEXT, LessonCallContext } from '@/features/call/lessonCallContext';
@@ -62,7 +62,7 @@ describe('StartCallSheet for a teacher', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Allow camera and microphone' }));
         expect(await screen.findByText('You · mirrored')).toBeVisible();
         const video = dialog.querySelector('video');
-        expect(video?.srcObject).toBe(stream);
+        await waitFor(() => expect(video?.srcObject).toBe(stream));
         expect(video?.muted).toBe(true);
         expect(video).toHaveClass('-scale-x-100');
         expect(dialog.querySelector('fieldset')).toBeNull();
