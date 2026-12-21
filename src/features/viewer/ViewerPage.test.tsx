@@ -2265,7 +2265,6 @@ describe('CloudViewer lesson call button', () => {
         ['Ana Silva', 'Ana'],
         ['', 'Your teacher'],
         ['ana@example.com', 'Your teacher'],
-        ['Collaborator', 'Your teacher'],
     ])('shows the picked member a call from "%s" only while the teacher is calling', async (name, label) => {
         flags.lessonCall = true;
         sessionKind.userType = 'student';
@@ -2274,13 +2273,10 @@ describe('CloudViewer lesson call button', () => {
             expect(callChannels.opened).toMatchObject([{ rosterId: 'r-self', studentId: SESSION.user.id }]),
         );
         const { onPeers } = callChannels.opened[0]!;
-        act(() =>
-            viewportSync.current?.onPeers?.([{ userId: 'owner', name, color: '#000', page: 0, isAnonymous: false }]),
-        );
         expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
         expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
 
-        const teacher = { userId: 'owner', role: 'teacher', muted: false, cameraOff: false } as const;
+        const teacher = { userId: 'owner', role: 'teacher', name, muted: false, cameraOff: false } as const;
         act(() => onPeers([{ ...teacher, inCall: true }]));
         expect(scoreActions().getByRole('button', { name: 'Join call' })).toHaveClass('min-h-11', 'bg-ink-cta');
         expect(screen.getByText(`${label} started a lesson call`)).toBeInTheDocument();

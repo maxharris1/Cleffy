@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as sessionModule from '@/features/auth/session';
+import { IDLE_LESSON_CALL_CONTEXT, LessonCallContext } from '@/features/call/lessonCallContext';
 import { AssignmentsPage, ASSIGNMENTS_REFRESH_MS } from '@/features/student/AssignmentsPage';
 import type { AssignedScore } from '@/features/student/studentApi';
 import { getDb } from '@/sync/db';
@@ -340,5 +341,31 @@ describe('AssignmentsPage', () => {
 
         expect(await screen.findByRole('link', { name: /Prelude and Fugue/ })).toBeInTheDocument();
         expect(signOut).not.toHaveBeenCalled();
+    });
+
+    it('puts the teacher’s call notice with Join call and Later under the ink bar', async () => {
+        const dismissNotice = vi.fn();
+        render(
+            <LessonCallContext.Provider
+                value={{
+                    ...IDLE_LESSON_CALL_CONTEXT,
+                    call: { ...IDLE_LESSON_CALL_CONTEXT.call, teacherInCall: true },
+                    role: 'student',
+                    remoteName: 'Ana Silva',
+                    dismissNotice,
+                }}
+            >
+                <MemoryRouter initialEntries={['/assignments']}>
+                    <AssignmentsPage />
+                </MemoryRouter>
+            </LessonCallContext.Provider>,
+        );
+
+        const notice = await screen.findByRole('status');
+        expect(notice).toHaveTextContent('Ana started a lesson call');
+        expect(within(notice).getByRole('button', { name: 'Join call' })).toBeInTheDocument();
+        fireEvent.click(within(notice).getByRole('button', { name: 'Later' }));
+        expect(dismissNotice).toHaveBeenCalledOnce();
+        expect(inkBar().compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 });

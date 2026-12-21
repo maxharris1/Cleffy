@@ -6,7 +6,6 @@ import { IDLE_LESSON_CALL_CONTEXT, LessonCallContext } from '@/features/call/les
 import type { CallState } from '@/features/call/peerConnection';
 import type { EffectiveTier, Entitlements } from '@/types/database';
 
-import { CallStartedNotice } from './CallStartedNotice';
 import { LessonCallButton } from './LessonCallButton';
 import { useLessonCallEntry, type LessonCallEntryOptions } from './useLessonCallEntry';
 
@@ -49,12 +48,7 @@ const Header = (props: LessonCallEntryOptions) => (
 
 const HeaderActions = (props: LessonCallEntryOptions) => {
     const entry = useLessonCallEntry(props);
-    return (
-        <>
-            <LessonCallButton entry={entry} studentName="Ana Lopez" />
-            <CallStartedNotice entry={entry} teacherName="Ana Silva" />
-        </>
-    );
+    return <LessonCallButton entry={entry} studentName="Ana Lopez" />;
 };
 
 beforeEach(() => {
@@ -142,16 +136,13 @@ describe('LessonCallButton for the student', () => {
         expect(call.join).not.toHaveBeenCalled();
     });
 
-    it('shows Join call and the notice from the start to the end of the teacher’s call', async () => {
+    it('shows Join call from the start to the end of the teacher’s call', async () => {
         const { container, rerender } = render(<Header {...STUDENT} />);
         expect(container).toBeEmptyDOMElement();
 
         call.teacherInCall = true;
         rerender(<Header {...STUDENT} />);
-        expect(screen.getByText('Ana started a lesson call')).toBeInTheDocument();
-        const joins = screen.getAllByRole('button', { name: 'Join call' });
-        expect(joins).toHaveLength(2);
-        fireEvent.click(joins[0]!);
+        fireEvent.click(screen.getByRole('button', { name: 'Join call' }));
         const sheet = await screen.findByRole('dialog', { name: "Join your teacher's call" });
         expect(call.join).not.toHaveBeenCalled();
 
@@ -161,7 +152,7 @@ describe('LessonCallButton for the student', () => {
         expect(container).toBeEmptyDOMElement();
     });
 
-    it('drops Join call and the notice once the student is in the call', () => {
+    it('drops Join call once the student is in the call', () => {
         call.teacherInCall = true;
         call.state = { status: 'connecting' };
         const { container } = render(<Header {...STUDENT} />);
