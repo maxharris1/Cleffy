@@ -6,12 +6,13 @@ process: no Docker. Supabase runs on the CLI's native runtime.
 
 ## Scripts
 
-| Script                      | npm          | What it does                                                                                                                                                  |
-| --------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scripts/qa/cloud-setup.sh` |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0 (SHA256-checked). Starts nothing. |
-| `scripts/qa/boot-lane.sh`   | `qa:boot`    | Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                                                              |
-| `scripts/qa/doctor.sh`      | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                                                        |
-| `scripts/qa/recover.sh`     | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                                                            |
+| Script                           | npm          | What it does                                                                                                                                                  |
+| -------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/qa/cloud-setup.sh`      |              | Runs once when the lane image is built: `npm ci`, Playwright's Chromium, Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0 (SHA256-checked). Starts nothing. |
+| `scripts/qa/prepare-worktree.sh` | `qa:boot`    | Runs first in `qa:boot`. Installs a worktree that has no `node_modules` from its own lockfile. Starts nothing.                                                |
+| `scripts/qa/boot-lane.sh`        | `qa:boot`    | Runs after `prepare-worktree.sh` succeeds. Boots Supabase, the edge functions and Vite. Prints `READY <app url> <api url>`.                                   |
+| `scripts/qa/doctor.sh`           | `qa:doctor`  | One `OK` or `FAIL` line per check. Exits 0 only if every check passes.                                                                                        |
+| `scripts/qa/recover.sh`          | `qa:recover` | Stops what `boot-lane.sh` started and boots again.                                                                                                            |
 
 The lane's state lives outside the worktree in `${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}`:
 the Supabase config copy, `start.json` (the start output), `functions.url`,
@@ -45,22 +46,50 @@ missing from `PATH`, inaccessible to a non-root lane user, or shadowed by a
 different version, `cloud-setup.sh` exits 1 with a bounded
 `[cloud-setup] FAILED <tool>: ...` diagnostic.
 
-## Worktree dependencies
+## Unattended boot
+
+A QA agent boots a pull request without any manual install:
+
+1. The lane image runs `cloud-setup.sh` once, in its own checkout. It installs
+   that checkout's `node_modules` and no other worktree's.
+2. Factory adds a detached `git worktree` at the pull request's commit.
+3. Factory runs `npm run qa:boot` in that worktree. It runs
+   `prepare-worktree.sh`, then `boot-lane.sh` only if preparation exits 0.
+4. `npm run qa:doctor` checks the lane, and `npm run qa:recover` restarts it
+   when a check fails.
+
+`prepare-worktree.sh` runs as the caller, before the boot's
+[root re-exec](#running-as-root):
+
+- It checks that `package.json` and `package-lock.json` are regular files
+  inside the worktree.
+- A worktree whose `node_modules` already holds its own Vite is left as it is,
+  so a second `qa:boot` reinstalls nothing.
+- It refuses a `node_modules` that is a link, or that has no Vite of its own,
+  such as one linked into another checkout or a developer's partial install. It
+  never uses, replaces or deletes one.
+- Otherwise it runs `npm ci --no-audit --no-fund --ignore-scripts` from the
+  worktree's own lockfile, with no lifecycle scripts and an environment reduced
+  to `PATH`, `HOME`, `USER`, `TMPDIR`, the locale, the npm cache, the CA and
+  proxy settings. No lane setting reaches it. As root, it installs as the
+  worktree's owner.
+- The install stops after `CLEFFY_QA_PREPARE_TIMEOUT` seconds (default 600),
+  along with every process it started. A failed, timed-out or interrupted
+  install leaves no `node_modules` behind, so the next `qa:boot` starts clean.
+- On failure it prints `FAILED worktree-prepare: <reason>`, then at most the
+  last 20 lines of the install log, redacted and cut to 240 characters each.
+
+Because preparation runs first, a lane with a missing tool installs its
+dependencies and then stops at `lane-tools`. Nothing starts, and the install
+stays inside the worktree.
 
 `boot-lane.sh` runs the Vite installed in the worktree it boots,
-`node_modules/.bin/vite`, and never `npx` or a `vite` on `PATH`. `cloud-setup.sh`
-installs packages only in the image's checkout, so prepare any other worktree,
-such as a detached `git worktree` at another commit, from its own lockfile first:
-
-```sh
-cd <worktree> && npm ci --no-audit --no-fund
-```
-
-Before it starts anything, the boot checks that `node_modules/.bin/vite` and
-Vite's entry point are files inside that worktree's own `node_modules`, not
-links into another checkout. Otherwise it prints
-`FAILED worktree-deps: ... run npm ci --no-audit --no-fund in <worktree>` and
-exits 1.
+`node_modules/.bin/vite`, and never `npx` or a `vite` on `PATH`. Run on its
+own, it does not install anything. Before it starts anything, it checks that
+`node_modules/.bin/vite` and Vite's entry point are files inside that
+worktree's own `node_modules`, not links into another checkout. Otherwise it
+prints `FAILED worktree-deps: ... run npm ci --no-audit --no-fund in <worktree>`
+and exits 1.
 
 Vite loads the worktree's `vite.config.ts` through the lane's
 `vite.config.mjs`, which keeps Vite's cache in the lane directory, so the boot
@@ -100,8 +129,9 @@ This matches the boot's check: it prints each command the lane user cannot
 run and exits 1 if there is any. A bare `type -P` is not enough, because it also
 finds files the user cannot execute.
 
-The boot checks in this order and stops at the first failure:
+`npm run qa:boot` checks in this order and stops at the first failure:
 
+0. `worktree-prepare`, from `prepare-worktree.sh`.
 1. `stripe-key`, then `settings` (a line break in a setting, or a bad
    `CLEFFY_QA_APP_PORT`).
 2. As root only: `lane-access`, then the re-exec as `cleffy-qa`.
@@ -123,16 +153,17 @@ value. Read that output before you share it.
 
 The boot stops with one of these prefixes:
 
-| Prefix                  | Meaning                                                                    |
-| ----------------------- | -------------------------------------------------------------------------- |
-| `FAILED stripe-key:`    | `STRIPE_SECRET_KEY_TEST` is unset, not `sk_test_`, or has a line break.    |
-| `FAILED settings:`      | A setting has a line break, or `CLEFFY_QA_APP_PORT` is not a port number.  |
-| `FAILED lane-access:`   | As root: `cleffy-qa` cannot read `scripts/qa/boot-lane.sh`.                |
-| `FAILED lane-tools:`    | The lane user cannot run one of the [lane tools](#lane-tools) from `PATH`. |
-| `FAILED worktree-deps:` | The worktree has no Vite of its own. Run `npm ci` in it.                   |
-| `FAILED stripe-secret:` | `stripe listen --print-secret` did not print a `whsec_` secret.            |
-| `FAILED stripe-listen:` | The forwarding listener did not print `Ready!`, or exited after it.        |
-| `FAILED <step>`         | A service step failed. The line names the step's log under `logs/`.        |
+| Prefix                     | Meaning                                                                                       |
+| -------------------------- | --------------------------------------------------------------------------------------------- |
+| `FAILED worktree-prepare:` | The worktree could not be prepared. Nothing started. See [Unattended boot](#unattended-boot). |
+| `FAILED stripe-key:`       | `STRIPE_SECRET_KEY_TEST` is unset, not `sk_test_`, or has a line break.                       |
+| `FAILED settings:`         | A setting has a line break, or `CLEFFY_QA_APP_PORT` is not a port number.                     |
+| `FAILED lane-access:`      | As root: `cleffy-qa` cannot read `scripts/qa/boot-lane.sh`.                                   |
+| `FAILED lane-tools:`       | The lane user cannot run one of the [lane tools](#lane-tools) from `PATH`.                    |
+| `FAILED worktree-deps:`    | The worktree has no Vite of its own. Boot it with `npm run qa:boot`, which prepares it first. |
+| `FAILED stripe-secret:`    | `stripe listen --print-secret` did not print a `whsec_` secret.                               |
+| `FAILED stripe-listen:`    | The forwarding listener did not print `Ready!`, or exited after it.                           |
+| `FAILED <step>`            | A service step failed. The line names the step's log under `logs/`.                           |
 
 The doctor prints `OK <check>` or `FAIL <check>: <reason>`, and names a setting
 as `setting <NAME>`. [Test mode](#test-mode) lists the setting and Stripe key
@@ -345,22 +376,22 @@ rows below are the hosts the lane provably calls, not a copy of the live list.
 `stripe-cli.stripe.com` and `storage.googleapis.com` are additions to the
 existing 15.
 
-| Host                                     | Why                                                                      |
-| ---------------------------------------- | ------------------------------------------------------------------------ |
-| `api.stripe.com`                         | Stripe API: checkout, `stripe listen`, `stripe trigger`.                 |
-| `stripe-cli.stripe.com`                  | New. The websocket `stripe listen` receives events on.                   |
-| `api.resend.com`                         | Outgoing mail and `resend-inbound`.                                      |
-| `challenges.cloudflare.com`              | Turnstile widget and token check.                                        |
-| `api.anthropic.com`                      | `analyze-notes` and `analyze-annotations`.                               |
-| `github.com`                             | Stripe CLI and the Supabase CLI's native services, from GitHub Releases. |
-| `release-assets.githubusercontent.com`   | Both GitHub release downloads, after GitHub's redirect.                  |
-| `api.github.com`                         | Supabase CLI update notice.                                              |
-| `eu.i.posthog.com`                       | Supabase CLI telemetry, on unless consent is refused.                    |
-| `registry.npmjs.org`                     | `npm ci`, the Supabase CLI and Deno installs, and Deno's `npm:` imports. |
-| `cdn.playwright.dev`                     | Chromium, headless shell and ffmpeg downloads.                           |
-| `storage.googleapis.com`                 | New. Chromium and headless shell, after `cdn.playwright.dev`'s redirect. |
-| `playwright.download.prss.microsoft.com` | ffmpeg, after `cdn.playwright.dev`'s redirect.                           |
-| `imslp.org`                              | IMSLP search and download.                                               |
+| Host                                     | Why                                                                                                        |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `api.stripe.com`                         | Stripe API: checkout, `stripe listen`, `stripe trigger`.                                                   |
+| `stripe-cli.stripe.com`                  | New. The websocket `stripe listen` receives events on.                                                     |
+| `api.resend.com`                         | Outgoing mail and `resend-inbound`.                                                                        |
+| `challenges.cloudflare.com`              | Turnstile widget and token check.                                                                          |
+| `api.anthropic.com`                      | `analyze-notes` and `analyze-annotations`.                                                                 |
+| `github.com`                             | Stripe CLI and the Supabase CLI's native services, from GitHub Releases.                                   |
+| `release-assets.githubusercontent.com`   | Both GitHub release downloads, after GitHub's redirect.                                                    |
+| `api.github.com`                         | Supabase CLI update notice.                                                                                |
+| `eu.i.posthog.com`                       | Supabase CLI telemetry, on unless consent is refused.                                                      |
+| `registry.npmjs.org`                     | `npm ci` in `cloud-setup.sh` and `qa:boot`, the Supabase CLI and Deno installs, and Deno's `npm:` imports. |
+| `cdn.playwright.dev`                     | Chromium, headless shell and ffmpeg downloads.                                                             |
+| `storage.googleapis.com`                 | New. Chromium and headless shell, after `cdn.playwright.dev`'s redirect.                                   |
+| `playwright.download.prss.microsoft.com` | ffmpeg, after `cdn.playwright.dev`'s redirect.                                                             |
+| `imslp.org`                              | IMSLP search and download.                                                                                 |
 
 `checkout.stripe.com` and `js.stripe.com` are needed only when a journey drives
 hosted Checkout in the browser. `cli.stripe.com` and `r.stripe.com` are not
@@ -461,8 +492,6 @@ around both and does not wait on a fix.
 
 ```bash
 bash scripts/qa/cloud-setup.sh
-# Only for a worktree other than the image's checkout:
-cd <worktree> && npm ci --no-audit --no-fund
 export ANTHROPIC_API_KEY=...
 export STRIPE_SECRET_KEY_TEST=sk_test_...
 export RESEND_API_KEY=...
