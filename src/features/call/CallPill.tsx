@@ -10,6 +10,7 @@ interface CallPillProps {
     connection: { dot: string; label: string };
     connectedAt: number | null;
     muted: boolean;
+    micPaused?: boolean;
     onMute: () => void;
     onExpand: () => void;
     stand?: boolean;
@@ -36,6 +37,7 @@ export const CallPill = ({
     connection,
     connectedAt,
     muted,
+    micPaused = false,
     onMute,
     onExpand,
     stand,
@@ -85,14 +87,20 @@ export const CallPill = ({
         </button>
         <button
             type="button"
-            aria-label={muted ? 'Unmute' : 'Mute'}
+            aria-label={micPaused ? 'Mic paused, tap to restart' : muted ? 'Unmute' : 'Mute'}
             onClick={onMute}
             className={[
                 'absolute right-[42px] bottom-1.5 flex size-7 items-center justify-center rounded-full hover:bg-white/25',
                 stand ? 'max-sm:right-[calc(50%+4px)]' : '',
             ].join(' ')}
         >
-            {muted ? <MicOffIcon size={16} className="text-red-300" /> : <MicIcon size={16} />}
+            {micPaused ? (
+                <MicOffIcon size={16} className="text-amber-300" />
+            ) : muted ? (
+                <MicOffIcon size={16} className="text-red-300" />
+            ) : (
+                <MicIcon size={16} />
+            )}
         </button>
     </div>
 );
