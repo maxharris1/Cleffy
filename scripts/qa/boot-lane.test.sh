@@ -278,7 +278,9 @@ EOF
     for version in 0.0.1-fixture 0.0.2-fixture; do
         src="$fix/pkg-src/$version/package"
         mkdir -p "$src/bin" "$src/dist/node"
-        printf '{"name":"vite","version":"%s","type":"module","bin":{"vite":"bin/vite.js"},"exports":{".":"./dist/node/index.js"}}\n' "$version" >"$src/package.json"
+        canary="$fix/canary-$version"
+        printf '{"name":"vite","version":"%s","type":"module","bin":{"vite":"bin/vite.js"},"exports":{".":"./dist/node/index.js"},"scripts":{"preinstall":"echo preinstall >>%s","install":"echo install >>%s","postinstall":"echo postinstall >>%s","prepare":"echo prepare >>%s"}}\n' \
+            "$version" "$canary" "$canary" "$canary" "$canary" >"$src/package.json"
         cat >"$src/dist/node/index.js" <<'EOF'
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -313,8 +315,9 @@ EOF
     write_tree() {
         local version="$1" name="$2" integrity
         integrity="$(node -e 'process.stdout.write("sha512-" + require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64"))' "$fix/vite-$version.tgz")"
-        printf '{"name":"fixture","version":"0.0.0","devDependencies":{"vite":"file:../vite-%s.tgz"}}\n' "$version" >package.json
-        printf '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0","devDependencies":{"vite":"file:../vite-%s.tgz"}},"node_modules/vite":{"version":"%s","resolved":"file:../vite-%s.tgz","integrity":"%s","dev":true,"bin":{"vite":"bin/vite.js"}}}}\n' \
+        printf '{"name":"fixture","version":"0.0.0","scripts":{"preinstall":"echo preinstall >>%s","prepare":"echo prepare >>%s"},"devDependencies":{"vite":"file:../vite-%s.tgz"}}\n' \
+            "$fix/canary-root-$name" "$fix/canary-root-$name" "$version" >package.json
+        printf '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0","hasInstallScript":true,"devDependencies":{"vite":"file:../vite-%s.tgz"}},"node_modules/vite":{"version":"%s","resolved":"file:../vite-%s.tgz","integrity":"%s","dev":true,"hasInstallScript":true,"bin":{"vite":"bin/vite.js"}}}}\n' \
             "$version" "$version" "$version" "$integrity" >package-lock.json
         printf 'app=%s\n' "$name" >index.html
         printf 'export default { marker: "%s-config" };\n' "$name" >vite.config.mjs
@@ -322,7 +325,7 @@ EOF
 
     cd "$tree1"
     mkdir -p scripts/qa supabase/functions
-    cp "$HERE/boot-lane.sh" "$HERE/lane-lib.sh" "$HERE/doctor.sh" "$HERE/recover.sh" "$HERE/required-settings.txt" scripts/qa/
+    cp "$HERE/boot-lane.sh" "$HERE/prepare-worktree.sh" "$HERE/lane-lib.sh" "$HERE/doctor.sh" "$HERE/recover.sh" "$HERE/required-settings.txt" scripts/qa/
     printf '[api]\nport = 54321\n' >supabase/config.toml
     printf '{}\n' >supabase/functions/deno.json
     printf 'node_modules/\n' >.gitignore
@@ -334,6 +337,10 @@ EOF
     git worktree add -q --detach "$tree2" HEAD
     git checkout -q --detach HEAD~1
     npm ci --no-audit --no-fund >/dev/null 2>&1 || fail "npm ci failed in tree1"
+    grep -qx postinstall "$fix/canary-0.0.1-fixture" || fail "plain npm ci in tree1 did not run the fixture's lifecycle canaries"
+    tree2_head="$(git -C "$tree2" rev-parse HEAD)"
+    git worktree add -q --detach "$fix/tree3" "$tree2_head"
+    git worktree add -q --detach "$fix/tree4" "$tree2_head"
     cd "$HERE"
 
     functions="$(serve 204)"
@@ -404,8 +411,182 @@ EOF
     expect_deps_failure "vite linked to tree1"
     rm -rf "$tree2/node_modules"
 
-    (cd "$tree2" && npm ci --no-audit --no-fund >/dev/null 2>&1) || fail "npm ci failed in tree2"
+    real_npm="$(type -P npm)"
+    npmrec="$fix/npm-recorder" npm_calls="$fix/npm-calls"
+    mkdir -p "$npmrec" "$fix/npm-noisy" "$fix/npm-hang" "$fix/root-stubs" "$fix/owner-home"
+    cat >"$npmrec/npm" <<EOF
+#!/usr/bin/env node
+const { spawnSync } = require("child_process");
+require("fs").appendFileSync("$npm_calls", JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + "\n");
+process.exit(spawnSync("$real_npm", process.argv.slice(2), { stdio: "inherit" }).status ?? 1);
+EOF
+    cat >"$fix/npm-noisy/npm" <<EOF
+#!/usr/bin/env bash
+mkdir -p node_modules/partial
+for i in \$(seq 1 80); do
+    echo "line \$i sk_test_$sentinel https://u:hunter2@registry.example.invalid/x Bearer $sentinel $sentinel \$(printf 'x%.0s' {1..300})"
+done
+exit 3
+EOF
+    cat >"$fix/npm-hang/npm" <<EOF
+#!/usr/bin/env bash
+mkdir -p node_modules/partial
+sleep 300 &
+echo \$! >"$fix/hang-pid"
+wait
+EOF
+    cat >"$fix/root-stubs/runuser" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$fix/runuser-calls"
+while [ "\$1" != -- ]; do shift; done
+shift
+exec "\$@"
+EOF
+    cat >"$fix/root-stubs/getent" <<EOF
+#!/usr/bin/env bash
+[ -z "\${GETENT_STATUS:-}" ] || exit "\$GETENT_STATUS"
+echo "fixture-owner:x:\$2:\$2::$fix/owner-home:/bin/sh"
+EOF
+    for tool in chown chmod; do
+        printf '#!/usr/bin/env bash\necho "%s $*" >>"%s"\n' "$tool" "$fix/owner-calls" >"$fix/root-stubs/$tool"
+    done
+    chmod +x "$npmrec/npm" "$fix/npm-noisy/npm" "$fix/npm-hang/npm" "$fix/root-stubs"/*
+    allowed_env=" PATH HOME USER TMPDIR LANG LC_ALL npm_config_cache NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy npm_config_ignore_scripts "
+
+    npm_call_count() { [ -e "$npm_calls" ] && wc -l <"$npm_calls" || echo 0; }
+    tree1_snapshot() { find "$tree1/node_modules" -printf '%P %y %m %s %T@ %i %l\n' | sort | sha256sum; }
+    tree1_before="$(tree1_snapshot)"
+    prepare() { run_lane "${PREPARE_PATH:-$npmrec:$PATH}" "$tree2/scripts/qa/prepare-worktree.sh" "$@"; }
+    expect_prepare_failure() {
+        local reason="$1" expected="$2" out status=0
+        shift 2
+        out="$(prepare "$@")" || status=$?
+        [ "$status" -ne 0 ] || fail "prepare-worktree.sh exited 0 with $reason"
+        [ "$(head -n 1 <<<"$out")" = "FAILED worktree-prepare: $expected" ] || fail "prepare-worktree.sh with $reason printed: $out"
+        [ "$(wc -l <<<"$out")" -le 21 ] || fail "prepare-worktree.sh with $reason printed more than 21 lines"
+        [ "$(awk '{ if (length($0) > max) max = length($0) } END { print max + 0 }' <<<"$out")" -le 260 ] ||
+            fail "prepare-worktree.sh with $reason printed a line over 260 chars"
+        grep -Eq "$sentinel|hunter2|sk_test_" <<<"$out" && fail "prepare-worktree.sh with $reason printed a secret: $out"
+        [ "$(tree1_snapshot)" = "$tree1_before" ] || fail "prepare-worktree.sh with $reason changed tree1's node_modules"
+        PREPARE_OUT="$out"
+    }
+    restore_tree2() { rm -f "$tree2/package.json" "$tree2/package-lock.json"; git -C "$tree2" checkout -q -- .; }
+
+    rm "$tree2/package-lock.json"
+    expect_prepare_failure "no package-lock.json" "package-lock.json is missing"
+    restore_tree2
+    cp "$tree2/package.json" "$fix/outside-package.json"
+    rm "$tree2/package.json"
+    ln -s "$fix/outside-package.json" "$tree2/package.json"
+    expect_prepare_failure "package.json linked outside the tree" "package.json resolves outside the worktree"
+    restore_tree2
+    sed -i 's/vite-0.0.2-fixture.tgz/vite-0.0.1-fixture.tgz/' "$tree2/package.json"
+    expect_prepare_failure "an inconsistent lockfile" "npm ci failed (exit 1)"
+    [ ! -e "$tree2/node_modules" ] || fail "prepare-worktree.sh left node_modules after an inconsistent lockfile"
+    restore_tree2
+    expect_prepare_failure "a noisy failed install" "npm ci failed (exit 3)" PATH="$fix/npm-noisy:$PATH"
+    [ "$(wc -l <<<"$PREPARE_OUT")" -eq 21 ] || fail "prepare-worktree.sh did not print the last 20 log lines: $PREPARE_OUT"
+    grep -Fq 'https://[redacted]@registry.example.invalid/x Bearer [redacted] [redacted]' <<<"$PREPARE_OUT" ||
+        fail "prepare-worktree.sh did not redact the failed install log: $PREPARE_OUT"
+    [ ! -e "$tree2/node_modules" ] || fail "prepare-worktree.sh left a partial node_modules after a failed install"
+    ln -s "$tree1/node_modules" "$tree2/node_modules"
+    expect_prepare_failure "node_modules linked to tree1" "node_modules is a symlink; refusing to use or replace it"
+    [ "$(readlink "$tree2/node_modules")" = "$tree1/node_modules" ] || fail "prepare-worktree.sh changed the node_modules link"
+    rm "$tree2/node_modules"
+    mkdir -p "$tree2/node_modules/.bin" "$tree2/node_modules/vite"
+    ln -s "$tree1/node_modules/.bin/vite" "$tree2/node_modules/.bin/vite"
+    ln -s "$tree1/node_modules/vite/dist" "$tree2/node_modules/vite/dist"
+    expect_prepare_failure "vite linked to tree1" "existing node_modules has no worktree-local vite; refusing to replace it"
+    [ "$(readlink "$tree2/node_modules/.bin/vite")" = "$tree1/node_modules/.bin/vite" ] &&
+        [ "$(readlink "$tree2/node_modules/vite/dist")" = "$tree1/node_modules/vite/dist" ] || fail "prepare-worktree.sh changed the foreign vite links"
+    rm -rf "$tree2/node_modules"
+    mkdir "$tree2/node_modules"
+    echo developer >"$tree2/node_modules/dev-marker.txt"
+    expect_prepare_failure "a developer node_modules without vite" "existing node_modules has no worktree-local vite; refusing to replace it"
+    [ "$(cat "$tree2/node_modules/dev-marker.txt")" = developer ] || fail "prepare-worktree.sh changed a developer node_modules"
+    rm -rf "$tree2/node_modules"
+    expect_prepare_failure "a non-numeric timeout" "CLEFFY_QA_PREPARE_TIMEOUT must be a whole number of seconds from 1 to 99999" CLEFFY_QA_PREPARE_TIMEOUT=abc
+    [ "$(npm_call_count)" -eq 1 ] || fail "prepare-worktree.sh ran npm in a refusal case: $(npm_call_count) calls"
+    echo "OK prepare-worktree failure controls"
+
+    SECONDS=0
+    expect_prepare_failure "a hung install" "npm ci timed out after 1s" PATH="$fix/npm-hang:$PATH" CLEFFY_QA_PREPARE_TIMEOUT=1
+    [ "$SECONDS" -lt 10 ] || fail "prepare-worktree.sh took ${SECONDS}s to time out"
+    hang_pid="$(cat "$fix/hang-pid")"
+    echo "$hang_pid" >>"$tmp/children"
+    for _ in $(seq 1 20); do kill -0 "$hang_pid" 2>/dev/null || break; sleep 0.1; done
+    kill -0 "$hang_pid" 2>/dev/null && fail "prepare-worktree.sh left the hung install's grandchild running"
+    [ ! -e "$tree2/node_modules" ] || fail "prepare-worktree.sh left node_modules after a timeout"
+
+    rm -f "$npm_calls"
+    status=0
+    out="$(prepare npm_config_script_shell=/bin/false npm_config_ignore_scripts=false)" || status=$?
+    [ "$status" -eq 0 ] || fail "prepare-worktree.sh failed in cold tree2: $out"
+    bash -c 'source "$1"; check_worktree_deps' _ "$tree2/scripts/qa/boot-lane.sh" || fail "tree2 has no worktree-local vite after prepare-worktree.sh"
+    [ ! -L "$tree2/node_modules" ] && [ ! -L "$tree2/node_modules/vite" ] || fail "prepare-worktree.sh installed vite as a link"
+    [ "$(node -p 'require(process.argv[1]).version' "$tree2/node_modules/vite/package.json")" = 0.0.2-fixture ] || fail "tree2 got the wrong vite"
+    [ "$(git -C "$tree2" rev-parse HEAD)" = "$tree2_head" ] && [ -z "$(git -C "$tree2" status --porcelain)" ] ||
+        fail "prepare-worktree.sh changed tree2's checkout"
+    [ "$(tree1_snapshot)" = "$tree1_before" ] || fail "prepare-worktree.sh changed tree1's node_modules"
+    [ ! -e "$fix/canary-0.0.2-fixture" ] && [ ! -e "$fix/canary-root-tree2" ] || fail "prepare-worktree.sh ran lifecycle scripts"
+    [ "$(npm_call_count)" -eq 1 ] || fail "prepare-worktree.sh ran npm $(npm_call_count) times"
+    node -e '
+        const [file, allowed, sentinel] = process.argv.slice(1);
+        const { argv, env } = JSON.parse(require("fs").readFileSync(file, "utf8"));
+        const problems = [];
+        if (argv.join(" ") !== "ci --no-audit --no-fund --ignore-scripts") problems.push(`argv ${argv.join(" ")}`);
+        for (const [name, value] of Object.entries(env)) {
+            if (!allowed.includes(` ${name} `)) problems.push(`env ${name}`);
+            if (value.includes(sentinel)) problems.push(`value of ${name}`);
+        }
+        if (env.npm_config_ignore_scripts !== "true") problems.push("npm_config_ignore_scripts");
+        if (problems.length) { console.log(problems.join(", ")); process.exit(1); }
+    ' "$npm_calls" "$allowed_env" "$sentinel" || fail "prepare-worktree.sh ran npm unscrubbed"
+    echo "OK prepare-worktree scrubbed ignore-scripts install"
+
     chmod -R a-w "$tree2"
+    inode="$(stat -c %i "$tree2/node_modules/vite/package.json")"
+    status=0
+    out="$(prepare)" || status=$?
+    [ "$status" -eq 0 ] && [ -z "$out" ] || fail "prepare-worktree.sh failed on prepared read-only tree2: $out"
+    [ "$(npm_call_count)" -eq 1 ] || fail "prepare-worktree.sh reinstalled in a prepared tree"
+    [ "$(stat -c %i "$tree2/node_modules/vite/package.json")" = "$inode" ] || fail "prepare-worktree.sh replaced tree2's vite"
+    echo "OK prepare-worktree installs worktree-local vite and reuses read-only"
+
+    as_root() {
+        local tree="$1" setup="$2"
+        (
+            export PATH="$fix/root-stubs:$npmrec:$PATH" HOME="$fix"
+            source "$tree/scripts/qa/prepare-worktree.sh"
+            id() { if [ "$1" = -u ]; then echo 0; else command id "$@"; fi; }
+            eval "$setup"
+            main
+        ) 2>&1
+    }
+    owner_stat() { stat -c '%u %g %a' "$1" "$1/.git"; }
+    tree3="$fix/tree3" tree4="$fix/tree4"
+    stat_before="$(owner_stat "$tree3")"
+    status=0
+    out="$(as_root "$tree3" "")" || status=$?
+    [ "$status" -eq 0 ] || fail "prepare-worktree.sh as root failed for a non-root owner: $out"
+    grep -Eq "^-u fixture-owner -- env -i .*HOME=$fix/owner-home USER=fixture-owner .*npm_config_ignore_scripts=true npm ci --no-audit --no-fund --ignore-scripts$" "$fix/runuser-calls" ||
+        fail "prepare-worktree.sh as root did not drop to the worktree owner: $(cat "$fix/runuser-calls" 2>/dev/null)"
+    [ "$(node -p 'require(process.argv[1]).version' "$tree3/node_modules/vite/package.json")" = 0.0.2-fixture ] || fail "owner-drop install has the wrong vite"
+    [ "$(owner_stat "$tree3")" = "$stat_before" ] || fail "prepare-worktree.sh as root changed tree3 ownership or mode"
+    rm -f "$fix/runuser-calls"
+    status=0
+    out="$(as_root "$tree4" 'worktree_owner_uid() { echo 0; }; umask 077')" || status=$?
+    [ "$status" -eq 0 ] || fail "prepare-worktree.sh as root failed in a root-owned tree: $out"
+    [ ! -e "$fix/runuser-calls" ] || fail "prepare-worktree.sh dropped privileges in a root-owned tree"
+    [ $((0$(stat -c %a "$tree4/node_modules/vite/package.json") & 4)) -ne 0 ] || fail "root-owned install is not world-readable"
+    rm -rf "$tree4/node_modules"
+    expect_root_failure="FAILED worktree-prepare: cannot drop to worktree owner uid $(id -u)"
+    status=0
+    out="$(as_root "$tree4" 'export GETENT_STATUS=2')" || status=$?
+    [ "$status" -ne 0 ] && [ "$out" = "$expect_root_failure" ] || fail "prepare-worktree.sh as root with no owner user printed: $out"
+    [ ! -e "$tree4/node_modules" ] || fail "prepare-worktree.sh left node_modules when it could not drop privileges"
+    [ ! -e "$fix/owner-calls" ] || fail "prepare-worktree.sh called chown or chmod: $(cat "$fix/owner-calls")"
+    echo "OK prepare-worktree scrubbed ignore-scripts install, timeout and owner drop"
 
     toolbin="$fix/toolbin-$sentinel"
     make_toolbin() {
