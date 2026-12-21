@@ -44,8 +44,8 @@ const onPlan = (tier: EffectiveTier, source: Entitlements['source'] = 'subscript
     plan.entitlements = { user_id: 'teacher-1', tier, source } as Entitlements;
 };
 
-const OWNER: LessonCallEntryOptions = { scoreId: 'score-1', userId: 'teacher-1', owner: true, studentId: 'student-1' };
-const STUDENT: LessonCallEntryOptions = { scoreId: 'score-1', userId: 'student-1', owner: false, studentId: null };
+const OWNER: LessonCallEntryOptions = { scoreId: 'score-1', userId: 'teacher-1', owner: true, rosterId: 'roster-1' };
+const STUDENT: LessonCallEntryOptions = { scoreId: 'score-1', userId: 'student-1', owner: false, rosterId: null };
 
 const Header = (props: LessonCallEntryOptions) => {
     const entry = useLessonCallEntry(props);
@@ -75,7 +75,7 @@ describe('LessonCallButton for the score owner', () => {
         render(<Header {...OWNER} />);
 
         expect(screen.queryByRole('button')).not.toBeInTheDocument();
-        expect(call.options.at(-1)?.studentId).toBeNull();
+        expect(call.options.at(-1)?.seat).toBeNull();
     });
 
     it('shows Lesson call on an Academy seat and calls the student from the sheet', async () => {
@@ -86,7 +86,10 @@ describe('LessonCallButton for the score owner', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Call Ana Lopez' }));
 
         expect(call.start).toHaveBeenCalledTimes(1);
-        expect(call.options.at(-1)).toEqual({ scoreId: 'score-1', studentId: 'student-1', role: 'teacher' });
+        expect(call.options.at(-1)).toEqual({
+            scoreId: 'score-1',
+            seat: { role: 'teacher', rosterId: 'roster-1' },
+        });
     });
 
     it('shows Lesson call on the Teacher plan, and the count while the call runs', () => {
@@ -119,14 +122,14 @@ describe('LessonCallButton for the student', () => {
 
         expect(container).toBeEmptyDOMElement();
         expect(plan.askedFor).toEqual([null]);
-        expect(call.options.at(-1)?.studentId).toBeNull();
+        expect(call.options.at(-1)?.seat).toBeNull();
     });
 
     it('shows nothing for another member whose own channel has no teacher in call', () => {
         const { container } = render(<Header {...STUDENT} userId="other-member" />);
 
         expect(container).toBeEmptyDOMElement();
-        expect(call.options.at(-1)).toEqual({ scoreId: 'score-1', studentId: 'other-member', role: 'student' });
+        expect(call.options.at(-1)).toEqual({ scoreId: 'score-1', seat: { role: 'student' } });
     });
 
     it('shows Join call and the notice from the start to the end of the teacher’s call', () => {

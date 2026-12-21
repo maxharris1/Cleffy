@@ -9,6 +9,7 @@ import type * as DocumentsService from '@/features/library/documentsService';
 import * as LessonPagesService from '@/features/notes/lessonPagesService';
 import type * as CopyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
+import type * as RosterService from '@/features/roster/rosterService';
 import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
 import type * as Supabase from '@/lib/supabase';
@@ -62,6 +63,8 @@ const signOutKeepingChanges = vi.fn();
 const signOutDeletedAccount = vi.fn();
 const fetchSignInStillValid = vi.fn();
 const fetchAccountDeleted = vi.fn();
+const fetchMyRosterProfile = vi.fn();
+const findRosterStudent = vi.fn();
 
 const supabase = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock('@/lib/supabase', async (importOriginal) => {
@@ -81,6 +84,12 @@ vi.mock('@/features/auth/session', () => ({
 vi.mock('@/features/student/studentApi', () => ({
     fetchSignInStillValid: (...args: unknown[]) => fetchSignInStillValid(...args),
     fetchAccountDeleted: (...args: unknown[]) => fetchAccountDeleted(...args),
+    fetchMyRosterProfile: () => fetchMyRosterProfile(),
+}));
+
+vi.mock('@/features/roster/rosterService', async (importOriginal) => ({
+    ...(await importOriginal<typeof RosterService>()),
+    findRosterStudent: (rosterId: string) => findRosterStudent(rosterId),
 }));
 
 /** The sync wiring the viewer last handed the viewport, for driving realtime callbacks. */
@@ -510,6 +519,15 @@ beforeEach(() => {
     signOutDeletedAccount.mockResolvedValue(2);
     fetchSignInStillValid.mockResolvedValue(true);
     fetchAccountDeleted.mockResolvedValue(false);
+    fetchMyRosterProfile.mockResolvedValue({
+        id: 'r-self',
+        teacher_id: 'owner',
+        student_user_id: SESSION.user.id,
+        archived_at: null,
+    });
+    findRosterStudent.mockImplementation(async (id: string) =>
+        id === 'r-leo' ? { id, teacher_id: SESSION.user.id, student_user_id: 'u-leo', archived_at: null } : null,
+    );
     flags.playalong = false;
     flags.smartImport = false;
     flags.lessonCall = false;

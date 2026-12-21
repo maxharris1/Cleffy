@@ -12,11 +12,12 @@ import type {
 } from '@/features/call/peerConnection';
 import type { CallMessage } from '@/sync/wire';
 
-import { useLessonCall, type UseLessonCallOptions } from './useLessonCall';
+import { useLessonCall, type LessonCallSeat, type UseLessonCallOptions } from './useLessonCall';
 
 const flags = vi.hoisted(() => ({ lessonCall: true }));
 const getSupabase = vi.hoisted(() => vi.fn());
-const fetchDocument = vi.hoisted(() => vi.fn());
+const findRosterStudent = vi.hoisted(() => vi.fn());
+const fetchMyRosterProfile = vi.hoisted(() => vi.fn());
 const fetchCallIce = vi.hoisted(() => vi.fn());
 const engineSpyState = vi.hoisted(() => ({
     instances: [] as Array<{
@@ -30,7 +31,8 @@ const engineSpyState = vi.hoisted(() => ({
 
 vi.mock('@/lib/features', () => ({ features: flags }));
 vi.mock('@/lib/supabase', () => ({ getSupabase }));
-vi.mock('@/features/library/documentsService', () => ({ fetchDocument }));
+vi.mock('@/features/roster/rosterService', () => ({ findRosterStudent }));
+vi.mock('@/features/student/studentApi', () => ({ fetchMyRosterProfile }));
 vi.mock('@/features/call/callIceApi', () => ({ fetchCallIce }));
 vi.mock('./peerConnection', async (importOriginal) => {
     const actual = await importOriginal<typeof PeerConnectionModule>();
@@ -76,6 +78,10 @@ const IDLE = {
     setLocalStream: expect.any(Function),
     setMediaState: expect.any(Function),
 } as const;
+
+const TEACHER: LessonCallSeat = { role: 'teacher', rosterId: 'roster-1' };
+const STUDENT: LessonCallSeat = { role: 'student' };
+const ROW = { id: 'roster-1', teacher_id: 'owner', student_user_id: 'student', archived_at: null };
 
 const localStream = () => {
     const audio = { kind: 'audio', stop: vi.fn() };
@@ -126,7 +132,7 @@ class FakeChannel {
     }
 }
 
-function setup(initialProps: UseLessonCallOptions = { scoreId: 'score', studentId: 'student', role: 'teacher' }) {
+function setup(initialProps: UseLessonCallOptions = { scoreId: 'score', seat: TEACHER }) {
     const unsubscribe = vi.fn();
     const auth = { onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe } } }) };
     const rpc = vi.fn().mockResolvedValue(openEpoch(0));
@@ -153,7 +159,8 @@ function setup(initialProps: UseLessonCallOptions = { scoreId: 'score', studentI
 beforeEach(() => {
     flags.lessonCall = true;
     getSupabase.mockReset();
-    fetchDocument.mockReset().mockResolvedValue({ owner_id: 'owner' });
+    findRosterStudent.mockReset().mockResolvedValue(ROW);
+    fetchMyRosterProfile.mockReset().mockResolvedValue(ROW);
     fetchCallIce.mockReset().mockResolvedValue({ ok: false, reason: 'plan' } satisfies CallIceResult);
     engineSpyState.instances.length = 0;
     engineSpyState.onLeave = null;
@@ -168,11 +175,12 @@ afterEach(() => {
 it('does nothing while features.lessonCall is off', async () => {
     flags.lessonCall = false;
     const { result, rerender, rpc, channel } = setup();
-    rerender({ scoreId: 'score-2', studentId: 'student-2', role: 'student' });
+    rerender({ scoreId: 'score-2', seat: STUDENT });
 
     expect(result.current).toEqual(IDLE);
     expect(getSupabase).not.toHaveBeenCalled();
-    expect(fetchDocument).not.toHaveBeenCalled();
+    expect(findRosterStudent).not.toHaveBeenCalled();
+    expect(fetchMyRosterProfile).not.toHaveBeenCalled();
     expect(rpc).not.toHaveBeenCalled();
     expect(channel).not.toHaveBeenCalled();
     expect(engineSpyState.instances).toHaveLength(0);
@@ -244,7 +252,7 @@ it('releases replaced and cleared streams before connection', async () => {
 
 it('teacher end() releases buffered tracks while student end() keeps them', async () => {
     const teacher = setup();
-    const student = setup({ scoreId: 'score', studentId: 'student', role: 'student' });
+    const student = setup({ scoreId: 'score', seat: STUDENT });
     const teacherStream = localStream();
     const studentStream = localStream();
     await teacher.result.current.setLocalStream(teacherStream);
@@ -257,10 +265,10 @@ it('teacher end() releases buffered tracks while student end() keeps them', asyn
     expectStopped(studentStream);
 });
 
-it('retries the owner lookup after a transient error', async () => {
+it('retries the roster lookup after a transient error', async () => {
     vi.useFakeTimers();
 
-    fetchDocument.mockRejectedValueOnce(new Error('Could not load document: Failed to fetch'));
+    findRosterStudent.mockRejectedValueOnce(new Error('Could not load this student: Failed to fetch'));
     const recovered = setup();
     await recovered.identify('owner');
     expect(recovered.channel).not.toHaveBeenCalled();
@@ -272,66 +280,74 @@ it('retries the owner lookup after a transient error', async () => {
     recovered.unmount();
 
     engineSpyState.instances.length = 0;
-    fetchDocument.mockReset().mockRejectedValueOnce(new Error('Not found'));
+    findRosterStudent.mockReset().mockRejectedValueOnce(new Error('Not found'));
     const permanent = setup();
     await permanent.identify('owner');
     await act(() => vi.runAllTimersAsync());
-    expect(fetchDocument).toHaveBeenCalledTimes(1);
+    expect(findRosterStudent).toHaveBeenCalledTimes(1);
     expect(permanent.channel).not.toHaveBeenCalled();
     expect(engineSpyState.instances).toHaveLength(0);
     permanent.unmount();
 
     engineSpyState.instances.length = 0;
-    fetchDocument.mockReset().mockRejectedValueOnce(new Error('Too many requests'));
+    findRosterStudent.mockReset().mockRejectedValueOnce(new Error('Too many requests'));
     const cancelled = setup();
     await cancelled.identify('owner');
     cancelled.unmount();
     await act(() => vi.runAllTimersAsync());
-    expect(fetchDocument).toHaveBeenCalledTimes(1);
+    expect(findRosterStudent).toHaveBeenCalledTimes(1);
     expect(cancelled.channel).not.toHaveBeenCalled();
     expect(engineSpyState.instances).toHaveLength(0);
 });
 
-it('opens nothing when role and owner do not match', async () => {
-    const wrongTeacher = setup({ scoreId: 'score', studentId: 'student', role: 'teacher' });
-    await wrongTeacher.identify('other');
-    expect(wrongTeacher.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(wrongTeacher.result.current).toEqual(IDLE);
-    wrongTeacher.unmount();
+it("opens only for the row's teacher or student", async () => {
+    const open = async (seat: LessonCallSeat | null, userId: string, row: object | null = ROW) => {
+        engineSpyState.instances.length = 0;
+        findRosterStudent.mockReset().mockResolvedValue(row);
+        fetchMyRosterProfile.mockReset().mockResolvedValue(row);
+        const view = setup({ scoreId: 'score', seat });
+        await view.identify(userId);
+        const topics = view.channel.mock.calls.map(([topic]: unknown[]) => topic);
+        expect(engineSpyState.instances).toHaveLength(topics.length);
+        expect(view.result.current).toEqual(IDLE);
+        view.unmount();
+        return topics;
+    };
+    const archived = { ...ROW, archived_at: '2026-12-01T00:00:00Z' };
 
-    const wrongStudent = setup({ scoreId: 'score', studentId: 'student', role: 'student' });
-    await wrongStudent.identify('owner');
-    expect(wrongStudent.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(wrongStudent.result.current).toEqual(IDLE);
-    wrongStudent.unmount();
+    expect(await open(TEACHER, 'owner')).toEqual(['call:score:0:student']);
+    expect(findRosterStudent).toHaveBeenCalledExactlyOnceWith('roster-1');
+    expect(fetchMyRosterProfile).not.toHaveBeenCalled();
 
-    fetchDocument.mockResolvedValueOnce({ owner_id: 'student' });
-    const selfOwned = setup({ scoreId: 'score', studentId: 'student', role: 'teacher' });
-    await selfOwned.identify('student');
-    expect(selfOwned.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(selfOwned.result.current).toEqual(IDLE);
-    selfOwned.unmount();
+    expect(await open(STUDENT, 'student')).toEqual(['call:score:0:student']);
+    expect(fetchMyRosterProfile).toHaveBeenCalledExactlyOnceWith();
+    expect(findRosterStudent).not.toHaveBeenCalled();
 
-    const emptyStudent = setup({ scoreId: 'score', studentId: '', role: 'teacher' });
-    expect(emptyStudent.auth.onAuthStateChange).not.toHaveBeenCalled();
-    expect(emptyStudent.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(emptyStudent.result.current).toEqual(IDLE);
-    emptyStudent.rerender({ scoreId: 'score', studentId: null, role: 'teacher' });
-    expect(emptyStudent.auth.onAuthStateChange).not.toHaveBeenCalled();
-    expect(emptyStudent.channel).not.toHaveBeenCalled();
-    expect(emptyStudent.result.current).toEqual(IDLE);
-    emptyStudent.unmount();
+    for (const [seat, userId] of [
+        [TEACHER, 'owner'],
+        [STUDENT, 'student'],
+    ] as const) {
+        expect(await open(seat, userId, null)).toEqual([]);
+        expect(await open(seat, userId, archived)).toEqual([]);
+        expect(await open(seat, 'other')).toEqual([]);
+    }
+    expect(await open(TEACHER, 'student')).toEqual([]);
+    expect(await open(STUDENT, 'owner')).toEqual([]);
+    expect(await open(TEACHER, 'student', { ...ROW, teacher_id: 'student' })).toEqual([]);
+
+    for (const seat of [null, { role: 'teacher', rosterId: '' } as const]) {
+        const view = setup({ scoreId: 'score', seat });
+        expect(view.auth.onAuthStateChange).not.toHaveBeenCalled();
+        expect(view.channel).not.toHaveBeenCalled();
+        expect(view.result.current).toEqual(IDLE);
+        view.unmount();
+    }
 });
 
 it('opens a single CallChannel and reports teacherInCall from presence', async () => {
     const { result, identify, channel, channels } = setup({
         scoreId: 'score',
-        studentId: 'student',
-        role: 'student',
+        seat: STUDENT,
     });
 
     await identify('student');
@@ -366,8 +382,7 @@ it('binds one CallPeerEngine and forwards channel messages to it', async () => {
 
     const { result, identify, channels } = setup({
         scoreId: 'score',
-        studentId: 'student',
-        role: 'teacher',
+        seat: TEACHER,
     });
 
     await identify('owner');
@@ -418,8 +433,7 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
 
     const { result, identify, rerender, unmount, channels, removeChannel } = setup({
         scoreId: 'score-1',
-        studentId: 'student',
-        role: 'teacher',
+        seat: TEACHER,
     });
     removeChannel.mockImplementation(async () => {
         events.push('removeChannel');
@@ -439,7 +453,7 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     expect(result.current.teacherInCall).toBe(true);
 
     await act(async () => {
-        rerender({ scoreId: 'score-2', studentId: 'student', role: 'teacher' });
+        rerender({ scoreId: 'score-2', seat: TEACHER });
     });
     expect(events).toEqual(['leave', 'removeChannel']);
     expect(removeChannel).toHaveBeenCalledWith(firstChannel);
@@ -449,7 +463,7 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     expect(engineSpyState.instances).toHaveLength(2);
 
     await act(async () => {
-        rerender({ scoreId: 'score-1', studentId: 'student', role: 'teacher' });
+        rerender({ scoreId: 'score-1', seat: TEACHER });
     });
     expect(result.current).toEqual(IDLE);
     expect(channels).toHaveLength(3);
@@ -753,10 +767,10 @@ async function setupLinkedCall() {
         throw new Error('linked call did not settle');
     };
 
-    const renderSide = async (role: UseLessonCallOptions['role'], userId: string) => {
+    const renderSide = async (seat: LessonCallSeat, userId: string) => {
         const history: string[] = [];
         const view = renderHook(() => {
-            const call = useLessonCall({ scoreId: 'score', studentId: 'student', role });
+            const call = useLessonCall({ scoreId: 'score', seat });
             if (history.at(-1) !== call.state.status) history.push(call.state.status);
             return call;
         });
@@ -765,8 +779,8 @@ async function setupLinkedCall() {
         return { ...view, history };
     };
 
-    const teacher = await renderSide('teacher', 'owner');
-    const student = await renderSide('student', 'student');
+    const teacher = await renderSide(TEACHER, 'owner');
+    const student = await renderSide(STUDENT, 'student');
     await settle();
 
     const run = async (action: () => Promise<void>) => {
