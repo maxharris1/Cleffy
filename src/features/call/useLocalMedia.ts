@@ -125,6 +125,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
     const mountedRef = useRef(true);
     const meterRef = useRef<AudioLevelMeter | null>(null);
     const meterTrackRef = useRef<MediaStreamTrack | null>(null);
+    const releasedTracksRef = useRef(new WeakSet<MediaStreamTrack>());
 
     useLayoutEffect(() => {
         optionsRef.current = options;
@@ -203,16 +204,24 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
         }
     }, []);
 
+    const stopOwnedTracks = useCallback((stream: MediaStream | null) => {
+        for (const track of stream?.getTracks() ?? []) {
+            if (!releasedTracksRef.current.has(track)) {
+                track.stop();
+            }
+        }
+    }, []);
+
     const makeGuardedSetter = useCallback(
         (epoch: number): LocalMediaStreamSetter =>
             async (nextStream) => {
                 if (!mountedRef.current || epoch !== sessionEpochRef.current) {
-                    stopStreamTracks(nextStream);
+                    stopOwnedTracks(nextStream);
                     return;
                 }
                 await optionsRef.current.setLocalStream?.(nextStream);
             },
-        [],
+        [stopOwnedTracks],
     );
 
     const clearEngineStream = useCallback(() => {
@@ -242,6 +251,9 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
 
     const release = useCallback((): MediaStream | null => {
         const released = streamRef.current;
+        for (const track of released?.getTracks() ?? []) {
+            releasedTracksRef.current.add(track);
+        }
         sessionEpochRef.current += 1;
         callKeyRef.current = {};
         startPromiseRef.current = null;
@@ -396,7 +408,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
             });
 
             if (!mountedRef.current || epoch !== sessionEpochRef.current) {
-                stopStreamTracks(result.stream);
+                stopOwnedTracks(result.stream);
                 return false;
             }
 
@@ -419,7 +431,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
             }
             return true;
         },
-        [makeGuardedSetter, syncLevelMeter, updatePermissionState, updatePreferences],
+        [makeGuardedSetter, stopOwnedTracks, syncLevelMeter, updatePermissionState, updatePreferences],
     );
 
     const switchCamera = useCallback(
