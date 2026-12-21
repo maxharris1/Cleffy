@@ -120,6 +120,28 @@ describe(SCRIPT, () => {
         expect(verify.code).toBe(1);
     });
 
+    it('reports a complete body that ends before the page tree as corrupt', { timeout: 30_000 }, async () => {
+        await runScript();
+        const bytes = stub.object as Buffer;
+        stub.object = bytes.subarray(0, bytes.indexOf('11 0 obj'));
+
+        const verify = await runScript('--verify');
+
+        expect(result(verify.stdout)).toMatchObject({ status: 'setup_failure', code: 'corrupt' });
+        expect(verify.code).toBe(1);
+    });
+
+    it('reports a content stream missing its tail as corrupt', { timeout: 30_000 }, async () => {
+        await runScript();
+        const bytes = stub.object as Buffer;
+        stub.object = Buffer.concat([bytes.subarray(0, 120), bytes.subarray(519)]);
+
+        const verify = await runScript('--verify');
+
+        expect(result(verify.stdout)).toMatchObject({ status: 'setup_failure', code: 'corrupt' });
+        expect(verify.code).toBe(1);
+    });
+
     it('still refuses an intact three-page PDF that is not the fixture', { timeout: 30_000 }, async () => {
         const other = await PDFDocument.create();
         for (let n = 0; n < 3; n++) other.addPage().drawText(`other ${n}`);

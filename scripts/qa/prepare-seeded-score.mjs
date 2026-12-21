@@ -5,7 +5,7 @@
 //     CLEFFY_LOCAL_SUPABASE_URL="$API_URL" CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
 //         node scripts/qa/prepare-seeded-score.mjs [--verify]
 
-import { constants, inflateSync } from 'node:zlib';
+import { inflateSync } from 'node:zlib';
 
 import { PDFDocument, PDFName, PDFRawStream, StandardFonts, rgb } from 'pdf-lib';
 
@@ -72,7 +72,7 @@ const damagedStream = (pdf) => {
             continue;
         }
         try {
-            inflateSync(object.contents, { finishFlush: constants.Z_SYNC_FLUSH });
+            inflateSync(object.contents);
         } catch (error) {
             return `object ${ref.toString()} does not inflate: ${error.message}`;
         }
@@ -220,15 +220,16 @@ const run = async (mode, env) => {
 
     if (mode === 'verify') {
         if (!existing) setupFailure('missing', `${objectPath} does not exist`);
-        let pdf;
+        let damage;
+        let pageCount;
         try {
-            pdf = await PDFDocument.load(existing, { updateMetadata: false });
+            const pdf = await PDFDocument.load(existing, { updateMetadata: false });
+            damage = damagedStream(pdf);
+            pageCount = pdf.getPageCount();
         } catch (error) {
             setupFailure('corrupt', `${objectPath} is not a readable PDF: ${error.message}`);
         }
-        const damage = damagedStream(pdf);
         if (damage) setupFailure('corrupt', `${objectPath} has a damaged stream: ${damage}`);
-        const pageCount = pdf.getPageCount();
         if (pageCount !== FIXTURE.pageCount) {
             setupFailure('wrong_page_count', `${objectPath} has ${pageCount} pages, not ${FIXTURE.pageCount}`);
         }
