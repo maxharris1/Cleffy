@@ -30,7 +30,6 @@ export const FollowNotice = ({ className }: { className?: string }) => {
     );
 };
 
-/** Teacher, on an original the call's student holds no copy of. */
 export const ShareScoreNotice = ({
     documentId,
     documentTitle,

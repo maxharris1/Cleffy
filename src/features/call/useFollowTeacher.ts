@@ -25,7 +25,7 @@ export const IDLE_FOLLOW: FollowTeacher = {
     open: () => {},
 };
 
-/** The student's own document for the one the teacher has open, or null when they hold none. */
+/** The student's copy of the teacher's open score, or null. */
 export const mapTeacherDocument = (
     teacherDocId: string,
     mine: ReadonlyArray<{ id: string; copyOf: string | null }>,
