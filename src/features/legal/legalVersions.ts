@@ -55,13 +55,13 @@ const SHARE_V2_LEGAL_LAST_UPDATED = {
 } as const satisfies Record<keyof typeof SHARE_V2_LEGAL_VERSIONS, string>;
 
 export const LESSON_CALL_LEGAL_VERSIONS = {
-    privacy: '2026-12-20',
-    children: '2026-12-20',
+    privacy: '2026-12-21',
+    children: '2026-12-21',
 } as const satisfies Partial<Record<LegalDocumentId, string>>;
 
 const LESSON_CALL_LEGAL_LAST_UPDATED = {
-    privacy: '20 December 2026',
-    children: '20 December 2026',
+    privacy: '21 December 2026',
+    children: '21 December 2026',
 } as const satisfies Record<keyof typeof LESSON_CALL_LEGAL_VERSIONS, string>;
 
 export const LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = {
