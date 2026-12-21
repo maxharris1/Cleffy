@@ -10,12 +10,15 @@ import type * as supabaseModule from '@/lib/supabase';
 
 import { CallStartedNotice } from './CallStartedNotice';
 
-const auth = vi.hoisted(() => ({ session: null as Session | null }));
+const auth = vi.hoisted(() => ({ session: null as Session | null, configured: true }));
 const callState = vi.hoisted(() => ({ teacherInCall: false, state: { status: 'idle' } as CallState }));
 
 vi.mock('@/features/auth/session', async (importOriginal) => ({
     ...(await importOriginal<typeof sessionModule>()),
-    useSession: () => ({ session: auth.session, loading: false, lastEvent: null }),
+    useSession: () => {
+        if (!auth.configured) throw new Error('Supabase is not configured');
+        return { session: auth.session, loading: false, lastEvent: null };
+    },
 }));
 
 vi.mock('@/features/call/useLessonCall', async (importOriginal) => {
@@ -49,7 +52,7 @@ vi.mock('@/features/call/useLessonCall', async (importOriginal) => {
 vi.mock('@/lib/features', () => ({ features: { lessonCall: true } }));
 vi.mock('@/lib/supabase', async (importOriginal) => ({
     ...(await importOriginal<typeof supabaseModule>()),
-    isSupabaseConfigured: () => true,
+    isSupabaseConfigured: () => auth.configured,
 }));
 
 const { LessonCallProvider } = await import('./LessonCallProvider');
@@ -74,6 +77,7 @@ const Page = ({ route }: { route: string }) => (
 
 beforeEach(() => {
     auth.session = sessionAs('student');
+    auth.configured = true;
     callState.teacherInCall = false;
     callState.state = { status: 'idle' };
 });
@@ -158,6 +162,19 @@ describe('CallStartedNotice', () => {
         expect(screen.queryByText('Ana started a lesson call')).not.toBeInTheDocument();
     });
 
+    it('renders nothing, without reading the session, where Supabase is not configured', () => {
+        auth.configured = false;
+        callState.teacherInCall = true;
+        render(
+            <LessonCallProvider>
+                <Page route="/doc/duet" />
+            </LessonCallProvider>,
+        );
+
+        expect(screen.getByRole('heading', { name: '/doc/duet' })).toBeInTheDocument();
+        expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
+    });
+
     it('uses Your teacher when the call has no teacher name', () => {
         const value: LessonCallContextValue = {
             state: { status: 'idle' },
@@ -175,6 +192,7 @@ describe('CallStartedNotice', () => {
                 setLocalStream: vi.fn(),
                 setMediaState: vi.fn(),
             },
+            role: 'student',
             rosterId: null,
             remoteName: '   ',
             start: vi.fn(),

@@ -513,7 +513,7 @@ function Score() {
             {!missingButton && <LessonCallButton entry={entry} studentName={null} />}
             {fault === 'leak' && !owner && <button>Join call</button>}
         </header>
-        <CallStartedNotice entry={entry} teacherName={null} />
+        <CallStartedNotice />
     </>;
 }
 GlobalWorkerOptions.workerSrc = worker;

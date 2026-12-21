@@ -350,6 +350,7 @@ describe('AssignmentsPage', () => {
                 value={{
                     ...IDLE_LESSON_CALL_CONTEXT,
                     call: { ...IDLE_LESSON_CALL_CONTEXT.call, teacherInCall: true },
+                    role: 'student',
                     remoteName: 'Ana Silva',
                     dismissNotice,
                 }}
