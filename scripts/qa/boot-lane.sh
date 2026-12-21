@@ -202,6 +202,12 @@ detach() {
     if command -v setsid >/dev/null; then exec setsid nohup "$@"; else exec nohup "$@"; fi
 }
 
+# Factory accepts Vite only in the launcher's process group. A terminal hangs up
+# that group, and Node resets the SIGHUP that nohup ignores.
+keep_in_launcher_group() {
+    if (: </dev/tty) 2>/dev/null; then detach "$@"; else exec nohup "$@"; fi
+}
+
 _stop_tree() {
     local root="$1" my_pgid="$2" has_marker="$3" seeds="$4"
     ps -e -o pid=,ppid=,pgid=,stat= 2>/dev/null | awk \
@@ -425,12 +431,26 @@ export default async (env) => {
     ' "$REPO_ROOT" "$LANE_DIR"
 }
 
+stranger_on_app_port() {
+    local pid="" args=""
+    (: <"/dev/tcp/127.0.0.1/$APP_PORT") 2>/dev/null || return 1
+    [ -r "$LANE_DIR/vite.pid" ] || return 0
+    pid="$(tr -d '[:space:]' <"$LANE_DIR/vite.pid")"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+    args="$(ps -ww -o args= -p "$pid" 2>/dev/null || true)"
+    [[ "$args" != *"--config $LANE_DIR/vite.config.mjs "*" --port $APP_PORT "* ]]
+}
+
 start_vite() {
     check_worktree_deps || return 1
     write_vite_config
     stop_vite
+    if stranger_on_app_port; then
+        echo "FAILED vite-start: something this lane did not start answers at $APP_URL" >&2
+        return 1
+    fi
     (cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
-        detach "$REPO_ROOT/node_modules/.bin/vite" --config "$LANE_DIR/vite.config.mjs" --configLoader native \
+        keep_in_launcher_group "$REPO_ROOT/node_modules/.bin/vite" --config "$LANE_DIR/vite.config.mjs" --configLoader native \
         --host 127.0.0.1 --port "$APP_PORT" --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
         echo $! >"$LANE_DIR/vite.pid")
 }
@@ -445,7 +465,7 @@ main() {
 
     mkdir -p "$LANE_DIR/logs"
 
-    if [ -s "$LANE_DIR/start.json" ] && CLEFFY_QA_APP_PORT="$APP_PORT" bash "$REPO_ROOT/scripts/qa/doctor.sh" >/dev/null 2>&1; then
+    if [ -s "$LANE_DIR/start.json" ] && ! stranger_on_app_port && CLEFFY_QA_APP_PORT="$APP_PORT" bash "$REPO_ROOT/scripts/qa/doctor.sh" >/dev/null 2>&1; then
         echo "READY $APP_URL $(start_json API_URL)"
         exit 0
     fi
