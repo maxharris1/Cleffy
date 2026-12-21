@@ -1,0 +1,53 @@
+{
+    "date": "2026-12-17",
+    "environment": "dev.cleffy.io",
+    "database": "qdbnlrgylelelvwbkvnm",
+    "PR": 896,
+    "base": "bff3496458164be7cdb4a2ce2ba33076c9773137",
+    "feature": "433585566f7af52fd1098f133ad11b9e10487886",
+    "merged": "b46d1d5d351d039a75df50faa9effb1e2f6195ef",
+    "testedTreeMatchesMerge": true,
+    "before": {
+        "ci": 50153683675,
+        "vercel": "BbJfDsUpRLzL8inBfKigP4xBSZzT",
+        "bundle": "index-B8X4H2uU.js",
+        "latestMigration": "20261228120200_entitlements_trial_end_recorded_trials",
+        "download": 167,
+        "search": 156,
+        "work": 160,
+        "windows": [
+            ["20:50:39", "20:55:26"],
+            ["20:56:17", "20:57:57"]
+        ]
+    },
+    "after": {
+        "ci": 50156950039,
+        "vercel": "7ARsmtakvQSYWxH2o4pZUajL1u8S",
+        "bundle": "index-B6dZLKo3.js",
+        "latestMigration": "20261228120300_imslp_import_preflight",
+        "download": 168,
+        "search": 156,
+        "work": 160,
+        "windows": [
+            ["21:04:25", "21:06:48"],
+            ["21:07:38", "21:08:31"]
+        ]
+    },
+    "grantsAndBodyHash": [
+        {
+            "proname": "imslp_import_preflight",
+            "invoker": true,
+            "anon": false,
+            "authenticated": false,
+            "service": true,
+            "body": "fce56d2284b183cfc9fc41bcf9d58809"
+        }
+    ],
+    "prChecks": {
+        "ci": 50154387135,
+        "layoutTimeoutJobs": [154660545578, 154664653447],
+        "passingJob": 154666979580
+    },
+    "originalLinkCount": 2,
+    "originalLinkSetUnchanged": true
+}

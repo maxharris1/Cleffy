@@ -1,0 +1,64 @@
+{
+    "project": "qdbnlrgylelelvwbkvnm",
+    "pr": 1358,
+    "base": "dev",
+    "head": "07fcdfda44c1830eed0124a82b07263cb497336e",
+    "sha": "7867ece5ef0615d8909df5f4d2f69aea17b33922",
+    "ciRun": 50885866194,
+    "layoutRetry": true,
+    "checks": [
+        ["plan", "SUCCESS"],
+        ["fast-checks", "SUCCESS"],
+        ["test (1/2)", "SUCCESS"],
+        ["test (2/2)", "SUCCESS"],
+        ["db-proofs", "SUCCESS"],
+        ["ui-chrome-tests (viewer-presence)", "SUCCESS"],
+        ["ui-chrome-tests (layouts)", "SUCCESS"],
+        ["stack-tests", "SUCCESS"],
+        ["omr-service", "SUCCESS"],
+        ["supabase-drift", "SUCCESS"],
+        ["edge-functions-deno", "SKIPPED"],
+        ["checks", "SUCCESS"],
+        ["Supabase Preview", "SKIPPED"],
+        ["Vercel", "SUCCESS"],
+        ["Vercel Preview Comments", "SUCCESS"]
+    ],
+    "before": {
+        "observed_at": "2026-12-21 20:04:24.936386+00",
+        "latest": "20270106120000",
+        "recorded": 0,
+        "body_md5": "fc38ffa560dc11492586f31c3e7f2c9a",
+        "definer": true,
+        "options": ["search_path=public"],
+        "authenticated_access": false,
+        "anon_access": false,
+        "service_access": true
+    },
+    "after": {
+        "observed_at": "2026-12-21 20:07:31.43127+00",
+        "latest": "20270107120000",
+        "recorded": 1,
+        "body_md5": "01f6ff41175050f9aee175904144bc6a",
+        "definer": true,
+        "options": ["search_path=pg_catalog, public, pg_temp"],
+        "authenticated_access": false,
+        "anon_access": false,
+        "service_access": true
+    },
+    "catalogBefore": {
+        "works": 244670,
+        "titles": 244670,
+        "romantic": 105448,
+        "piano": 69159,
+        "body_md5": "fc38ffa560dc11492586f31c3e7f2c9a",
+        "checked": "2026-12-21 19:49:08.081713+00"
+    },
+    "catalogAfter": {
+        "works": 244670,
+        "titles": 244670,
+        "romantic": 105448,
+        "piano": 69159,
+        "body_md5": "01f6ff41175050f9aee175904144bc6a",
+        "checked": "2026-12-21 20:07:35.112995+00"
+    }
+}

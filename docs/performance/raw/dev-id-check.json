@@ -1,0 +1,72 @@
+[
+    {
+        "term": "bach",
+        "source": "direct",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "3d986b9a4d30a2003a2c3af61aa314d6"
+    },
+    {
+        "term": "bach",
+        "source": "snapshot",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "3d986b9a4d30a2003a2c3af61aa314d6"
+    },
+    {
+        "term": "beethoven",
+        "source": "direct",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "6ee4b5c39a0b745b81cd80c2fd6ddc6f"
+    },
+    {
+        "term": "beethoven",
+        "source": "snapshot",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "6ee4b5c39a0b745b81cd80c2fd6ddc6f"
+    },
+    {
+        "term": "nocturne",
+        "source": "direct",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "56bf01a4fc0fe5bb0ce94bb46f07bf49"
+    },
+    {
+        "term": "nocturne",
+        "source": "snapshot",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "56bf01a4fc0fe5bb0ce94bb46f07bf49"
+    },
+    {
+        "term": "piano",
+        "source": "direct",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "88c2f1c94e3459e0f8ea2a6572e2ea99"
+    },
+    {
+        "term": "piano",
+        "source": "snapshot",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "88c2f1c94e3459e0f8ea2a6572e2ea99"
+    },
+    {
+        "term": "sonata",
+        "source": "direct",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "60db0fd4afb5351ba4cc9a21204742fa"
+    },
+    {
+        "term": "sonata",
+        "source": "snapshot",
+        "n": 200,
+        "unique_count": 200,
+        "id_digest": "60db0fd4afb5351ba4cc9a21204742fa"
+    }
+]

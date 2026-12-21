@@ -1,0 +1,53 @@
+[
+    {
+        "time": "2026-12-18T00:54:48.010000",
+        "ms": 591.4,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 157.4,
+            "auth": 148,
+            "import_preflight": 92.2,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.4,
+            "db_doc_write": 127.8,
+            "url_sign": 60.8
+        }
+    },
+    {
+        "time": "2026-12-18T00:55:15.894000",
+        "ms": 498.5,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 88.4,
+            "auth": 82.3,
+            "import_preflight": 77.4,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 149.9,
+            "url_sign": 99.2
+        }
+    },
+    {
+        "time": "2026-12-18T00:55:31.042000",
+        "ms": 538.5,
+        "cold": true,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 131.3,
+            "auth": 57.4,
+            "import_preflight": 95.1,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.4,
+            "db_doc_write": 158.4,
+            "url_sign": 90.4
+        }
+    }
+]

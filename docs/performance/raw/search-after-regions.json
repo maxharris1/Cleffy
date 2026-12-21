@@ -1,0 +1,58 @@
+[
+    {
+        "aws": "",
+        "colo": "",
+        "edge": "",
+        "n": 3,
+        "region": "us-west-2",
+        "source": "auth_logs"
+    },
+    {
+        "aws": "",
+        "colo": "",
+        "edge": "",
+        "n": 65,
+        "region": "us-west-2",
+        "source": "pgbouncer_logs"
+    },
+    {
+        "aws": "",
+        "colo": "IAD",
+        "edge": "",
+        "n": 101,
+        "region": "",
+        "source": "edge_logs"
+    },
+    {
+        "aws": "",
+        "colo": "EWR",
+        "edge": "us-east-1",
+        "n": 72,
+        "region": "",
+        "source": "function_edge_logs"
+    },
+    {
+        "aws": "",
+        "colo": "",
+        "edge": "",
+        "n": 46,
+        "region": "us-west-2",
+        "source": "storage_logs"
+    },
+    {
+        "aws": "",
+        "colo": "EWR",
+        "edge": "",
+        "n": 271,
+        "region": "",
+        "source": "edge_logs"
+    },
+    {
+        "aws": "",
+        "colo": "",
+        "edge": "",
+        "n": 36,
+        "region": "us-west-2",
+        "source": "postgres_logs"
+    }
+]

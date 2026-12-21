@@ -1,0 +1,2473 @@
+[
+    {
+        "tag": "dev",
+        "at": "2026-12-17T21:44:37.662Z",
+        "b": "/assets/index-BfcUYozO.js",
+        "width": 2056,
+        "height": 1198,
+        "originals": true
+    },
+    {
+        "tag": "first Find",
+        "at": "2026-12-17T21:44:37.662Z",
+        "bounds": {
+            "editable": [0, 121]
+        },
+        "action": 90,
+        "info": ["visible"]
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:44:37.799Z",
+        "bounds": {
+            "target": [0, 82],
+            "done": [485, 634],
+            "ready": [485, 634]
+        },
+        "action": 53,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:44:38.935Z",
+        "bounds": {
+            "add": [0, 59],
+            "panel": [0, 59]
+        },
+        "action": 44,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:39.216Z",
+        "bounds": {
+            "popular": [0, 294]
+        },
+        "action": 271,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:44:39.528Z",
+        "bounds": {
+            "target": [0, 83],
+            "done": [306, 399],
+            "ready": [306, 399]
+        },
+        "action": 49,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:44:40.427Z",
+        "bounds": {
+            "add": [0, 143],
+            "panel": [0, 143]
+        },
+        "action": 120,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:40.839Z",
+        "bounds": {
+            "popular": [0, 321]
+        },
+        "action": 286,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:44:41.222Z",
+        "bounds": {
+            "target": [0, 72],
+            "done": [324, 444],
+            "ready": [324, 444]
+        },
+        "action": 51,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false]
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:44:42.167Z",
+        "bounds": {
+            "add": [0, 210],
+            "panel": [0, 210]
+        },
+        "action": 176,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:42.639Z",
+        "bounds": {
+            "popular": [0, 548]
+        },
+        "action": 516,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:44:43.234Z",
+        "bounds": {
+            "target": [0, 76],
+            "done": [472, 567],
+            "ready": [472, 567]
+        },
+        "action": 42,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:44:44.302Z",
+        "bounds": {
+            "add": [0, 50],
+            "panel": [0, 50]
+        },
+        "action": 29,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:44.635Z",
+        "bounds": {
+            "popular": [0, 313]
+        },
+        "action": 302,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T21:44:44.958Z",
+        "bounds": {
+            "done": [652, 682],
+            "ready": [652, 682]
+        },
+        "action": 12,
+        "info": [50, "Bach Album Bach, Johann Sebastian", 462411940, "visible", "Piano · 50 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:45.640Z",
+        "bounds": {
+            "popular": [0, 287]
+        },
+        "action": 268,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Mozart",
+        "at": "2026-12-17T21:44:45.943Z",
+        "bounds": {
+            "done": [367, 440],
+            "ready": [367, 440]
+        },
+        "action": 31,
+        "info": [69, "Mozartiana Mozart, Wolfgang Amadeus", -109558004, "visible", "Piano · 69 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:46.383Z",
+        "bounds": {
+            "popular": [0, 298]
+        },
+        "action": 275,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T21:44:46.698Z",
+        "bounds": {
+            "done": [541, 597],
+            "ready": [541, 597]
+        },
+        "action": 27,
+        "info": [91, "Beethoven-Album Beethoven, Ludwig van", -1132230014, "visible", "Piano · 91 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:47.295Z",
+        "bounds": {
+            "popular": [0, 616]
+        },
+        "action": 288,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Chopin",
+        "at": "2026-12-17T21:44:47.929Z",
+        "bounds": {
+            "done": [521, 575],
+            "ready": [521, 575]
+        },
+        "action": 28,
+        "info": [100, "Chopin-Album Chopin, Frédéric", -2023543998, "visible", "Piano · 100 of 175", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:48.504Z",
+        "bounds": {
+            "popular": [0, 306]
+        },
+        "action": 290,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T21:44:48.824Z",
+        "bounds": {
+            "done": [513, 552],
+            "ready": [513, 552]
+        },
+        "action": 12,
+        "info": [100, "Nocturne Shi, Jack", 96742047, "visible", "Piano · 100 of 115", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:49.376Z",
+        "bounds": {
+            "popular": [0, 302]
+        },
+        "action": 269,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T21:44:49.689Z",
+        "bounds": {
+            "done": [944, 990],
+            "ready": [944, 990]
+        },
+        "action": 14,
+        "info": [48, "Sonata Naddei, Sergio", 984374725, "visible", "Piano · 48 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:50.679Z",
+        "bounds": {
+            "popular": [0, 667]
+        },
+        "action": 628,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Chopin nocturne",
+        "at": "2026-12-17T21:44:51.370Z",
+        "bounds": {
+            "done": [334, 376],
+            "ready": [334, 376]
+        },
+        "action": 23,
+        "info": [15, "Nocturnes, Op.9 Chopin, Frédéric", 223387562, "visible", "Piano · 15 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:51.746Z",
+        "bounds": {
+            "popular": [0, 291]
+        },
+        "action": 266,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Well-Tempered Clavier",
+        "at": "2026-12-17T21:44:52.056Z",
+        "bounds": {
+            "done": [370, 408],
+            "ready": [370, 408]
+        },
+        "action": 14,
+        "info": [
+            2,
+            "Das wohltemperierte Klavier I, BWV 846-869 Bach, Johann Sebastian",
+            317210504,
+            "visible",
+            "Piano · 2 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:52.464Z",
+        "bounds": {
+            "popular": [0, 280]
+        },
+        "action": 266,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill BWV 846",
+        "at": "2026-12-17T21:44:57.861Z",
+        "bounds": {
+            "done": [1089, 1125],
+            "ready": [1089, 1125]
+        },
+        "action": 16,
+        "info": [
+            38,
+            "Prelude and Fugue in C major, BWV 846 Bach, Johann Sebastian",
+            -2121695151,
+            "visible",
+            "Piano · 38 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:58.986Z",
+        "bounds": {
+            "popular": [0, 300]
+        },
+        "action": 280,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clementi sonatina",
+        "at": "2026-12-17T21:44:59.302Z",
+        "bounds": {
+            "done": [860, 950],
+            "ready": [860, 950]
+        },
+        "action": 15,
+        "info": [
+            69,
+            "6 Piano Sonatinas, Op.36 Clementi, Muzio Sonatina in C major (No.1)",
+            -1191907993,
+            "visible",
+            "Piano · 69 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:00.252Z",
+        "bounds": {
+            "popular": [0, 494]
+        },
+        "action": 279,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill liszt transcendental",
+        "at": "2026-12-17T21:45:00.762Z",
+        "bounds": {
+            "done": [1608, 2487],
+            "ready": [1608, 2487]
+        },
+        "action": 23,
+        "info": [
+            55,
+            "Études d'exécution transcendante, S.139 Liszt, Franz Edition of 1837 version with corrections and revisions by Liszt",
+            2065961016,
+            "visible",
+            "Piano · 55 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:03.249Z",
+        "bounds": {
+            "popular": [0, 611]
+        },
+        "action": 406,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Alkan esquisses",
+        "at": "2026-12-17T21:45:04.593Z",
+        "bounds": {
+            "done": [284, 1347],
+            "ready": [284, 1347]
+        },
+        "action": 198,
+        "info": [
+            55,
+            "Esquisses, Op.63 Alkan, Charles-Valentin Claudio Colombo, piano",
+            1966867924,
+            "visible",
+            "Piano · 55 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:05.940Z",
+        "bounds": {
+            "popular": [0, 2061]
+        },
+        "action": 1378,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill moonli",
+        "at": "2026-12-17T21:45:08.021Z",
+        "bounds": {
+            "done": [0, 2142],
+            "ready": [0, 2142]
+        },
+        "action": 38,
+        "info": [45, "Moonlight Shi, Jack", 210093899, "visible", "Piano · 45 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:10.163Z",
+        "bounds": {
+            "popular": [0, 1338]
+        },
+        "action": 1309,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill beethovn",
+        "at": "2026-12-17T21:45:12.300Z",
+        "bounds": {
+            "done": [494, 1771],
+            "ready": [494, 1771]
+        },
+        "action": 90,
+        "info": [
+            43,
+            "Piano Sonata No.8, Op.13 Beethoven, Ludwig van",
+            -1099131599,
+            "visible",
+            "Piano · 43 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:14.071Z",
+        "bounds": {
+            "popular": [0, 2648]
+        },
+        "action": 2466,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Für Elise",
+        "at": "2026-12-17T21:45:16.838Z",
+        "bounds": {
+            "done": [368, 511],
+            "ready": [368, 511]
+        },
+        "action": 36,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:17.349Z",
+        "bounds": {
+            "popular": [0, 2112]
+        },
+        "action": 2059,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopédies",
+        "at": "2026-12-17T21:45:19.473Z",
+        "bounds": {
+            "done": [441, 535],
+            "ready": [441, 535]
+        },
+        "action": 13,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:20.008Z",
+        "bounds": {
+            "popular": [0, 570]
+        },
+        "action": 549,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill zxqvklmnost",
+        "at": "2026-12-17T21:45:20.868Z",
+        "bounds": {
+            "done": [37, 1360]
+        },
+        "action": 489,
+        "info": [0, null, 0, "visible", "Piano · 0 results", true]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:22.228Z",
+        "bounds": {
+            "popular": [0, 426]
+        },
+        "action": 296,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "type moonlight",
+        "at": "2026-12-17T21:45:22.683Z",
+        "bounds": {
+            "done": [0, 3200],
+            "ready": [0, 3200],
+            "target": [0, 3200]
+        },
+        "action": 2355,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:25.883Z",
+        "bounds": {
+            "popular": [0, 408]
+        },
+        "action": 306,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "type fur elise",
+        "at": "2026-12-17T21:45:26.362Z",
+        "bounds": {
+            "done": [0, 960],
+            "ready": [0, 960],
+            "target": [0, 960]
+        },
+        "action": 919,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:45:27.322Z",
+        "bounds": {
+            "popular": [0, 285]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T21:45:27.607Z",
+        "bounds": {
+            "done": [0, 129],
+            "ready": [0, 129]
+        },
+        "action": 75,
+        "info": [50, "Bach Album Bach, Johann Sebastian", 462411940, "visible", "Piano · 50 results", false]
+    },
+    {
+        "tag": "filter Baroque",
+        "at": "2026-12-17T21:45:27.795Z",
+        "bounds": {
+            "done": [802, 846]
+        },
+        "action": 25,
+        "info": [10, "Bach Album Bach, Johann Sebastian", 856319542, "visible", "Piano · Baroque · 10 results", false]
+    },
+    {
+        "tag": "filter Violin",
+        "at": "2026-12-17T21:45:28.663Z",
+        "bounds": {
+            "done": [686, 714]
+        },
+        "action": 12,
+        "info": [
+            10,
+            "Bach Album Bach, Johann Sebastian",
+            856319542,
+            "visible",
+            "Piano · Violin · Baroque · 10 results",
+            false
+        ]
+    },
+    {
+        "tag": "library after filters",
+        "at": "2026-12-17T21:45:29.377Z",
+        "bounds": {
+            "actual": [0, 64],
+            "titles": [0, 64]
+        },
+        "action": 51,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "key Find",
+        "at": "2026-12-17T21:45:29.441Z",
+        "bounds": {
+            "editable": [0, 33]
+        },
+        "action": 21,
+        "info": ["visible"]
+    },
+    {
+        "tag": "key Library",
+        "at": "2026-12-17T21:45:29.474Z",
+        "bounds": {
+            "actual": [0, 40],
+            "titles": [0, 40]
+        },
+        "action": 30,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "click Find",
+        "at": "2026-12-17T21:45:29.514Z",
+        "bounds": {
+            "editable": [0, 64]
+        },
+        "action": 43,
+        "info": ["visible"]
+    },
+    {
+        "tag": "click Library",
+        "at": "2026-12-17T21:45:29.578Z",
+        "bounds": {
+            "actual": [0, 52],
+            "titles": [0, 52]
+        },
+        "action": 39,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "key Find",
+        "at": "2026-12-17T21:45:29.630Z",
+        "bounds": {
+            "editable": [0, 41]
+        },
+        "action": 25,
+        "info": ["visible"]
+    },
+    {
+        "tag": "key Library",
+        "at": "2026-12-17T21:45:29.671Z",
+        "bounds": {
+            "actual": [0, 39],
+            "titles": [0, 39]
+        },
+        "action": 26,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "click Find",
+        "at": "2026-12-17T21:45:29.710Z",
+        "bounds": {
+            "editable": [0, 59]
+        },
+        "action": 38,
+        "info": ["visible"]
+    },
+    {
+        "tag": "click Library",
+        "at": "2026-12-17T21:45:29.769Z",
+        "bounds": {
+            "actual": [0, 59],
+            "titles": [0, 59]
+        },
+        "action": 46,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "key Find",
+        "at": "2026-12-17T21:45:29.828Z",
+        "bounds": {
+            "editable": [0, 35]
+        },
+        "action": 20,
+        "info": ["visible"]
+    },
+    {
+        "tag": "key Library",
+        "at": "2026-12-17T21:45:29.863Z",
+        "bounds": {
+            "actual": [0, 37],
+            "titles": [0, 37]
+        },
+        "action": 27,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "click Find",
+        "at": "2026-12-17T21:45:29.900Z",
+        "bounds": {
+            "editable": [0, 51]
+        },
+        "action": 38,
+        "info": ["visible"]
+    },
+    {
+        "tag": "click Library",
+        "at": "2026-12-17T21:45:29.951Z",
+        "bounds": {
+            "actual": [0, 53],
+            "titles": [0, 53]
+        },
+        "action": 41,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "key Find",
+        "at": "2026-12-17T21:45:30.004Z",
+        "bounds": {
+            "editable": [0, 25]
+        },
+        "action": 16,
+        "info": ["visible"]
+    },
+    {
+        "tag": "key Library",
+        "at": "2026-12-17T21:45:30.029Z",
+        "bounds": {
+            "actual": [0, 37],
+            "titles": [0, 37]
+        },
+        "action": 28,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "click Find",
+        "at": "2026-12-17T21:45:30.066Z",
+        "bounds": {
+            "editable": [0, 44]
+        },
+        "action": 31,
+        "info": ["visible"]
+    },
+    {
+        "tag": "click Library",
+        "at": "2026-12-17T21:45:30.110Z",
+        "bounds": {
+            "actual": [0, 55],
+            "titles": [0, 55]
+        },
+        "action": 39,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "key Find",
+        "at": "2026-12-17T21:45:30.165Z",
+        "bounds": {
+            "editable": [0, 33]
+        },
+        "action": 16,
+        "info": ["visible"]
+    },
+    {
+        "tag": "key Library",
+        "at": "2026-12-17T21:45:30.198Z",
+        "bounds": {
+            "actual": [0, 43],
+            "titles": [0, 43]
+        },
+        "action": 30,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "click Find",
+        "at": "2026-12-17T21:45:30.241Z",
+        "bounds": {
+            "editable": [0, 66]
+        },
+        "action": 45,
+        "info": ["visible"]
+    },
+    {
+        "tag": "click Library",
+        "at": "2026-12-17T21:45:30.307Z",
+        "bounds": {
+            "actual": [0, 50],
+            "titles": [0, 50]
+        },
+        "action": 38,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:45:33.925Z",
+        "bounds": {
+            "done": [0, 29],
+            "ready": [0, 29],
+            "target": [0, 29]
+        },
+        "action": 16,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:45:34.456Z",
+        "bounds": {
+            "add": [0, 57],
+            "panel": [0, 57]
+        },
+        "action": 43,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "add 0",
+        "at": "2026-12-17T21:45:35.017Z",
+        "bounds": {
+            "viewer": [2773, 3064],
+            "canvas": [3735, 4015]
+        },
+        "action": 264,
+        "info": ["visible", 998, 1412, 16, 164.8359375, 998.578125, 1412.2734375],
+        "id": "78199658-b2c2-4c84-8598-a0a25a5ddd66",
+        "i": 0,
+        "shots": [
+            [3752, 4069],
+            [3922, 4573],
+            [4309, 4636],
+            [4372, 4676],
+            [4493, 4802],
+            [4713, 5042],
+            [4953, 5290],
+            [5213, 5531],
+            [5493, 5822],
+            [5803, 6122],
+            [6153, 6488],
+            [6553, 6872],
+            [7153, 7485]
+        ],
+        "clip": {
+            "x": 355,
+            "y": 560,
+            "width": 320,
+            "height": 130
+        },
+        "sizes": [1092, 8083, 8083, 8083, 8083, 8083, 8083, 8083, 8083, 8083, 8083, 8083, 1095],
+        "back": {
+            "action": 28,
+            "visibleUpper": 251,
+            "at": "2026-12-17T21:45:42.503Z",
+            "js": "/assets/index-BfcUYozO.js"
+        },
+        "reload": {
+            "action": 46,
+            "visibleUpper": 251,
+            "at": "2026-12-17T21:45:42.965Z",
+            "js": "/assets/index-BfcUYozO.js"
+        },
+        "content": [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
+        "sameFirstImage": true
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:45:43.687Z",
+        "bounds": {
+            "target": [0, 28],
+            "done": [346, 389],
+            "ready": [346, 389]
+        },
+        "action": 18,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:45:44.577Z",
+        "bounds": {
+            "add": [0, 48],
+            "panel": [0, 48]
+        },
+        "action": 35,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "add 1",
+        "at": "2026-12-17T21:45:45.132Z",
+        "bounds": {
+            "viewer": [1395, 1685],
+            "canvas": [2135, 2416]
+        },
+        "action": 263,
+        "info": ["visible", 1625, 2113, 16, 161.7734375, 1000.109375, 1300.6953125],
+        "id": "113be7c3-e9c3-4491-9a06-bcfb1582aab6",
+        "i": 1,
+        "shots": [
+            [2155, 2673],
+            [2410, 2719],
+            [2506, 2803],
+            [2695, 3392],
+            [3129, 3730],
+            [3467, 3779],
+            [3516, 3812],
+            [3616, 3920],
+            [3896, 4360],
+            [4205, 4605],
+            [4556, 5079],
+            [4955, 5371],
+            [5556, 5865]
+        ],
+        "clip": {
+            "x": 356,
+            "y": 526,
+            "width": 320,
+            "height": 130
+        },
+        "sizes": [1092, 1092, 1092, 1092, 18403, 18403, 18403, 18403, 18403, 18403, 18403, 1095, 18403],
+        "back": {
+            "action": 51,
+            "visibleUpper": 278,
+            "at": "2026-12-17T21:45:50.999Z",
+            "js": "/assets/index-BfcUYozO.js"
+        },
+        "reload": {
+            "action": 235,
+            "visibleUpper": 467,
+            "at": "2026-12-17T21:45:51.459Z",
+            "js": "/assets/index-BfcUYozO.js"
+        },
+        "content": [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1],
+        "sameFirstImage": true
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:46:02.395Z",
+        "bounds": {
+            "target": [0, 26],
+            "done": [270, 331],
+            "ready": [270, 331]
+        },
+        "action": 17,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false]
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:46:03.227Z",
+        "bounds": {
+            "add": [0, 40],
+            "panel": [0, 40]
+        },
+        "action": 31,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "add 2",
+        "at": "2026-12-17T21:46:04.138Z",
+        "bounds": {
+            "viewer": [1955, 2265],
+            "canvas": [3556, 3854]
+        },
+        "action": 273,
+        "info": ["visible", 1124, 1543, 16, 162.609375, 999.6875, 1372.1796875],
+        "id": "4e12c9ab-a655-408c-b084-20dafd7bef91",
+        "i": 2,
+        "shots": [
+            [3583, 3907],
+            [3755, 4081],
+            [3933, 4290],
+            [4123, 4513],
+            [4325, 4639],
+            [4543, 4864],
+            [4784, 5197],
+            [5044, 5348],
+            [5324, 5704],
+            [5634, 5947],
+            [5984, 6364],
+            [6384, 6713],
+            [6984, 7355]
+        ],
+        "clip": {
+            "x": 356,
+            "y": 547,
+            "width": 320,
+            "height": 130
+        },
+        "sizes": [1092, 3966, 3966, 3966, 3966, 3966, 3966, 3966, 3966, 3966, 3966, 3966, 3966],
+        "back": {
+            "action": 26,
+            "visibleUpper": 241,
+            "at": "2026-12-17T21:46:11.493Z",
+            "js": "/assets/index-BfcUYozO.js"
+        },
+        "reload": {
+            "action": 39,
+            "visibleUpper": 232,
+            "at": "2026-12-17T21:46:11.931Z",
+            "js": "/assets/index-BfcUYozO.js"
+        },
+        "content": [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        "sameFirstImage": true
+    },
+    {
+        "tag": "Find repeat",
+        "at": "2026-12-17T21:46:42.273Z",
+        "bounds": {
+            "editable": [0, 58]
+        },
+        "action": 42,
+        "info": ["visible"]
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:46:42.331Z",
+        "bounds": {
+            "target": [0, 106],
+            "done": [692, 755],
+            "ready": [692, 755]
+        },
+        "action": 43,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:43.086Z",
+        "bounds": {
+            "add": [97, 174],
+            "panel": [97, 174]
+        },
+        "action": 26,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:43.451Z",
+        "bounds": {
+            "popular": [0, 359]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:46:43.810Z",
+        "bounds": {
+            "target": [0, 53],
+            "done": [392, 445],
+            "ready": [392, 445]
+        },
+        "action": 31,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:44.906Z",
+        "bounds": {
+            "add": [0, 47],
+            "panel": [0, 47]
+        },
+        "action": 31,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:45.226Z",
+        "bounds": {
+            "popular": [0, 295]
+        },
+        "action": 278,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:46:45.521Z",
+        "bounds": {
+            "target": [0, 32],
+            "done": [670, 708],
+            "ready": [670, 708]
+        },
+        "action": 18,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false]
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:46:46.229Z",
+        "bounds": {
+            "add": [0, 62],
+            "panel": [0, 62]
+        },
+        "action": 47,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:46.424Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:46:46.708Z",
+        "bounds": {
+            "target": [0, 40],
+            "done": [341, 389],
+            "ready": [341, 389]
+        },
+        "action": 18,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:46:47.748Z",
+        "bounds": {
+            "add": [0, 47],
+            "panel": [0, 47]
+        },
+        "action": 33,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:47.974Z",
+        "bounds": {
+            "popular": [0, 293]
+        },
+        "action": 277,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:46:48.267Z",
+        "bounds": {
+            "target": [0, 35],
+            "done": [0, 50],
+            "ready": [0, 50]
+        },
+        "action": 21,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:48.968Z",
+        "bounds": {
+            "add": [0, 93],
+            "panel": [0, 93]
+        },
+        "action": 74,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:49.218Z",
+        "bounds": {
+            "popular": [0, 290]
+        },
+        "action": 275,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:46:49.508Z",
+        "bounds": {
+            "done": [0, 29],
+            "ready": [0, 29],
+            "target": [0, 29]
+        },
+        "action": 17,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:49.537Z",
+        "bounds": {
+            "add": [0, 36],
+            "panel": [0, 36]
+        },
+        "action": 23,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:49.738Z",
+        "bounds": {
+            "popular": [0, 283]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:46:50.021Z",
+        "bounds": {
+            "target": [0, 33],
+            "done": [0, 42],
+            "ready": [0, 42]
+        },
+        "action": 19,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false]
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:46:50.714Z",
+        "bounds": {
+            "add": [0, 45],
+            "panel": [0, 45]
+        },
+        "action": 33,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:50.990Z",
+        "bounds": {
+            "popular": [0, 291]
+        },
+        "action": 279,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:46:51.281Z",
+        "bounds": {
+            "target": [0, 29],
+            "done": [0, 37],
+            "ready": [0, 37]
+        },
+        "action": 16,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:46:51.318Z",
+        "bounds": {
+            "add": [0, 29],
+            "panel": [0, 29]
+        },
+        "action": 19,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:51.509Z",
+        "bounds": {
+            "popular": [0, 295]
+        },
+        "action": 277,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:46:51.804Z",
+        "bounds": {
+            "target": [0, 73],
+            "done": [0, 88],
+            "ready": [0, 88]
+        },
+        "action": 16,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:51.892Z",
+        "bounds": {
+            "add": [0, 41],
+            "panel": [0, 41]
+        },
+        "action": 22,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:52.155Z",
+        "bounds": {
+            "popular": [0, 290]
+        },
+        "action": 275,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:46:52.445Z",
+        "bounds": {
+            "done": [0, 31],
+            "ready": [0, 31],
+            "target": [0, 31]
+        },
+        "action": 19,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:53.126Z",
+        "bounds": {
+            "add": [0, 42],
+            "panel": [0, 42]
+        },
+        "action": 28,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:53.318Z",
+        "bounds": {
+            "popular": [0, 285]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:46:53.603Z",
+        "bounds": {
+            "target": [0, 257],
+            "done": [0, 292],
+            "ready": [0, 292]
+        },
+        "action": 20,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false]
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:46:53.895Z",
+        "bounds": {
+            "add": [0, 47],
+            "panel": [0, 47]
+        },
+        "action": 33,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:54.153Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 271,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:46:54.437Z",
+        "bounds": {
+            "target": [0, 30],
+            "done": [0, 38],
+            "ready": [0, 38]
+        },
+        "action": 21,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:46:55.127Z",
+        "bounds": {
+            "add": [0, 49],
+            "panel": [0, 49]
+        },
+        "action": 38,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:55.316Z",
+        "bounds": {
+            "popular": [0, 281]
+        },
+        "action": 268,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:46:55.597Z",
+        "bounds": {
+            "target": [0, 33],
+            "done": [0, 44],
+            "ready": [0, 44]
+        },
+        "action": 20,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:56.293Z",
+        "bounds": {
+            "add": [0, 45],
+            "panel": [0, 45]
+        },
+        "action": 37,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:56.519Z",
+        "bounds": {
+            "popular": [0, 289]
+        },
+        "action": 274,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:46:56.808Z",
+        "bounds": {
+            "done": [0, 35],
+            "ready": [0, 35],
+            "target": [0, 35]
+        },
+        "action": 21,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:56.843Z",
+        "bounds": {
+            "add": [0, 34],
+            "panel": [0, 34]
+        },
+        "action": 22,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:57.049Z",
+        "bounds": {
+            "popular": [0, 286]
+        },
+        "action": 273,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:46:57.335Z",
+        "bounds": {
+            "target": [0, 37],
+            "done": [0, 49],
+            "ready": [0, 49]
+        },
+        "action": 24,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false]
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:46:58.035Z",
+        "bounds": {
+            "add": [0, 52],
+            "panel": [0, 52]
+        },
+        "action": 33,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:58.326Z",
+        "bounds": {
+            "popular": [0, 292]
+        },
+        "action": 273,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:46:58.618Z",
+        "bounds": {
+            "done": [0, 24],
+            "ready": [0, 24],
+            "target": [0, 24]
+        },
+        "action": 13,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:46:58.642Z",
+        "bounds": {
+            "add": [0, 46],
+            "panel": [0, 46]
+        },
+        "action": 28,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:58.845Z",
+        "bounds": {
+            "popular": [0, 289]
+        },
+        "action": 272,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:46:59.134Z",
+        "bounds": {
+            "target": [0, 38],
+            "done": [0, 82],
+            "ready": [0, 82]
+        },
+        "action": 26,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ]
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:46:59.216Z",
+        "bounds": {
+            "add": [0, 55],
+            "panel": [0, 55]
+        },
+        "action": 46,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:46:59.489Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:46:59.773Z",
+        "bounds": {
+            "done": [0, 33],
+            "ready": [0, 33],
+            "target": [0, 33]
+        },
+        "action": 18,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:47:00.457Z",
+        "bounds": {
+            "add": [0, 41],
+            "panel": [0, 41]
+        },
+        "action": 31,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:00.632Z",
+        "bounds": {
+            "popular": [0, 281]
+        },
+        "action": 268,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:47:00.913Z",
+        "bounds": {
+            "target": [0, 41],
+            "done": [0, 54],
+            "ready": [0, 54]
+        },
+        "action": 20,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false]
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:47:00.967Z",
+        "bounds": {
+            "add": [0, 32],
+            "panel": [0, 32]
+        },
+        "action": 24,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "thinkMs": 0,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:01.156Z",
+        "bounds": {
+            "popular": [0, 389]
+        },
+        "action": 269,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:47:01.545Z",
+        "bounds": {
+            "target": [0, 76],
+            "done": [0, 118],
+            "ready": [0, 118]
+        },
+        "action": 42,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:47:02.314Z",
+        "bounds": {
+            "add": [0, 43],
+            "panel": [0, 43]
+        },
+        "action": 30,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "thinkMs": 650,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:02.541Z",
+        "bounds": {
+            "popular": [0, 302]
+        },
+        "action": 273,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "library repeated",
+        "at": "2026-12-17T21:47:02.843Z",
+        "bounds": {
+            "actual": [0, 57],
+            "titles": [0, 57]
+        },
+        "action": 42,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:07.502Z",
+        "bounds": {
+            "titles": [0, 143],
+            "actual": [0, 151]
+        },
+        "action": 46,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:09.310Z",
+        "bounds": {
+            "editable": [0, 62]
+        },
+        "action": 42,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:09.372Z",
+        "bounds": {
+            "actual": [0, 36],
+            "titles": [0, 36]
+        },
+        "action": 23,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:09.408Z",
+        "bounds": {
+            "titles": [0, 122],
+            "actual": [0, 137]
+        },
+        "action": 32,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:11.154Z",
+        "bounds": {
+            "editable": [0, 70]
+        },
+        "action": 37,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:11.224Z",
+        "bounds": {
+            "actual": [0, 38],
+            "titles": [0, 38]
+        },
+        "action": 26,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:11.262Z",
+        "bounds": {
+            "titles": [0, 123],
+            "actual": [0, 139]
+        },
+        "action": 35,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:13.235Z",
+        "bounds": {
+            "editable": [0, 47]
+        },
+        "action": 32,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:13.282Z",
+        "bounds": {
+            "actual": [0, 45],
+            "titles": [0, 45]
+        },
+        "action": 21,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:13.327Z",
+        "bounds": {
+            "titles": [0, 124],
+            "actual": [0, 143]
+        },
+        "action": 34,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:15.080Z",
+        "bounds": {
+            "editable": [0, 61]
+        },
+        "action": 39,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:15.141Z",
+        "bounds": {
+            "actual": [0, 35],
+            "titles": [0, 35]
+        },
+        "action": 27,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:15.176Z",
+        "bounds": {
+            "titles": [0, 120],
+            "actual": [0, 129]
+        },
+        "action": 31,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:16.907Z",
+        "bounds": {
+            "editable": [0, 58]
+        },
+        "action": 46,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:16.965Z",
+        "bounds": {
+            "actual": [0, 47],
+            "titles": [0, 47]
+        },
+        "action": 35,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:17.012Z",
+        "bounds": {
+            "actual": [0, 120],
+            "titles": [0, 120]
+        },
+        "action": 36,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:18.756Z",
+        "bounds": {
+            "editable": [0, 58]
+        },
+        "action": 39,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:18.814Z",
+        "bounds": {
+            "actual": [0, 40],
+            "titles": [0, 40]
+        },
+        "action": 29,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:18.854Z",
+        "bounds": {
+            "actual": [0, 123],
+            "titles": [0, 123]
+        },
+        "action": 32,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:20.605Z",
+        "bounds": {
+            "editable": [0, 67]
+        },
+        "action": 38,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:20.672Z",
+        "bounds": {
+            "actual": [0, 43],
+            "titles": [0, 43]
+        },
+        "action": 31,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:20.715Z",
+        "bounds": {
+            "titles": [0, 118],
+            "actual": [0, 128]
+        },
+        "action": 30,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:22.483Z",
+        "bounds": {
+            "editable": [0, 58]
+        },
+        "action": 40,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:22.541Z",
+        "bounds": {
+            "actual": [0, 47],
+            "titles": [0, 47]
+        },
+        "action": 34,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:22.588Z",
+        "bounds": {
+            "titles": [0, 120],
+            "actual": [0, 136]
+        },
+        "action": 31,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:24.315Z",
+        "bounds": {
+            "editable": [0, 61]
+        },
+        "action": 43,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:24.376Z",
+        "bounds": {
+            "actual": [0, 40],
+            "titles": [0, 40]
+        },
+        "action": 28,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:47:24.416Z",
+        "bounds": {
+            "titles": [0, 133],
+            "actual": [0, 155]
+        },
+        "action": 33,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:47:26.187Z",
+        "bounds": {
+            "editable": [0, 63]
+        },
+        "action": 44,
+        "info": ["visible"]
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:47:26.250Z",
+        "bounds": {
+            "actual": [0, 43],
+            "titles": [0, 43]
+        },
+        "action": 31,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "repeat mixed Find",
+        "at": "2026-12-17T21:47:49.351Z",
+        "bounds": {
+            "editable": [0, 50]
+        },
+        "action": 32,
+        "info": ["visible"]
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T21:47:49.410Z",
+        "bounds": {
+            "done": [767, 811],
+            "ready": [767, 811]
+        },
+        "action": 22,
+        "info": [50, "Bach Album Bach, Johann Sebastian", 462411940, "visible", "Piano · 50 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:50.221Z",
+        "bounds": {
+            "popular": [0, 280]
+        },
+        "action": 267,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Mozart",
+        "at": "2026-12-17T21:47:50.512Z",
+        "bounds": {
+            "done": [501, 530],
+            "ready": [501, 530]
+        },
+        "action": 10,
+        "info": [69, "Mozartiana Mozart, Wolfgang Amadeus", -109558004, "visible", "Piano · 69 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:51.042Z",
+        "bounds": {
+            "popular": [0, 287]
+        },
+        "action": 274,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T21:47:51.342Z",
+        "bounds": {
+            "done": [523, 557],
+            "ready": [523, 557]
+        },
+        "action": 12,
+        "info": [91, "Beethoven-Album Beethoven, Ludwig van", -1132230014, "visible", "Piano · 91 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:51.899Z",
+        "bounds": {
+            "popular": [0, 297]
+        },
+        "action": 274,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Chopin",
+        "at": "2026-12-17T21:47:52.214Z",
+        "bounds": {
+            "done": [539, 587],
+            "ready": [539, 587]
+        },
+        "action": 20,
+        "info": [100, "Chopin-Album Chopin, Frédéric", -2023543998, "visible", "Piano · 100 of 175", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:52.801Z",
+        "bounds": {
+            "popular": [0, 297]
+        },
+        "action": 280,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T21:47:53.113Z",
+        "bounds": {
+            "done": [538, 581],
+            "ready": [538, 581]
+        },
+        "action": 20,
+        "info": [100, "Nocturne Shi, Jack", 96742047, "visible", "Piano · 100 of 115", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:53.694Z",
+        "bounds": {
+            "popular": [0, 291]
+        },
+        "action": 277,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T21:47:53.998Z",
+        "bounds": {
+            "done": [678, 714],
+            "ready": [678, 714]
+        },
+        "action": 17,
+        "info": [48, "Sonata Naddei, Sergio", 984374725, "visible", "Piano · 48 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:54.712Z",
+        "bounds": {
+            "popular": [0, 292]
+        },
+        "action": 277,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Chopin nocturne",
+        "at": "2026-12-17T21:47:55.015Z",
+        "bounds": {
+            "done": [486, 527],
+            "ready": [486, 527]
+        },
+        "action": 15,
+        "info": [15, "Nocturnes, Op.9 Chopin, Frédéric", 223387562, "visible", "Piano · 15 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:55.542Z",
+        "bounds": {
+            "popular": [0, 286]
+        },
+        "action": 272,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Well-Tempered Clavier",
+        "at": "2026-12-17T21:47:55.839Z",
+        "bounds": {
+            "done": [472, 504],
+            "ready": [472, 504]
+        },
+        "action": 18,
+        "info": [
+            2,
+            "Das wohltemperierte Klavier I, BWV 846-869 Bach, Johann Sebastian",
+            317210504,
+            "visible",
+            "Piano · 2 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:56.343Z",
+        "bounds": {
+            "popular": [0, 273]
+        },
+        "action": 262,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill BWV 846",
+        "at": "2026-12-17T21:47:56.629Z",
+        "bounds": {
+            "done": [996, 1043],
+            "ready": [996, 1043]
+        },
+        "action": 16,
+        "info": [
+            38,
+            "Prelude and Fugue in C major, BWV 846 Bach, Johann Sebastian",
+            -2121695151,
+            "visible",
+            "Piano · 38 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:57.672Z",
+        "bounds": {
+            "popular": [0, 280]
+        },
+        "action": 268,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill clementi sonatina",
+        "at": "2026-12-17T21:47:57.963Z",
+        "bounds": {
+            "done": [627, 669],
+            "ready": [627, 669]
+        },
+        "action": 16,
+        "info": [
+            69,
+            "6 Piano Sonatinas, Op.36 Clementi, Muzio Sonatina in C major (No.1)",
+            -1191907993,
+            "visible",
+            "Piano · 69 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:58.632Z",
+        "bounds": {
+            "popular": [0, 295]
+        },
+        "action": 277,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill liszt transcendental",
+        "at": "2026-12-17T21:47:58.938Z",
+        "bounds": {
+            "done": [818, 859],
+            "ready": [818, 859]
+        },
+        "action": 13,
+        "info": [
+            55,
+            "Études d'exécution transcendante, S.139 Liszt, Franz Edition of 1837 version with corrections and revisions by Liszt",
+            2065961016,
+            "visible",
+            "Piano · 55 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:47:59.797Z",
+        "bounds": {
+            "popular": [0, 292]
+        },
+        "action": 280,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Alkan esquisses",
+        "at": "2026-12-17T21:48:00.099Z",
+        "bounds": {
+            "done": [1912, 1960],
+            "ready": [1912, 1960]
+        },
+        "action": 18,
+        "info": [
+            55,
+            "Esquisses, Op.63 Alkan, Charles-Valentin Claudio Colombo, piano",
+            1966867924,
+            "visible",
+            "Piano · 55 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:48:02.059Z",
+        "bounds": {
+            "popular": [0, 292]
+        },
+        "action": 280,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill moonli",
+        "at": "2026-12-17T21:48:02.362Z",
+        "bounds": {
+            "done": [281, 321],
+            "ready": [281, 321]
+        },
+        "action": 16,
+        "info": [45, "Moonlight Shi, Jack", 210093899, "visible", "Piano · 45 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:48:02.683Z",
+        "bounds": {
+            "popular": [0, 277]
+        },
+        "action": 264,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill beethovn",
+        "at": "2026-12-17T21:48:02.972Z",
+        "bounds": {
+            "done": [631, 668],
+            "ready": [631, 668]
+        },
+        "action": 18,
+        "info": [
+            43,
+            "Piano Sonata No.8, Op.13 Beethoven, Ludwig van",
+            -1099131599,
+            "visible",
+            "Piano · 43 results",
+            false
+        ]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:48:03.640Z",
+        "bounds": {
+            "popular": [0, 282]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill Für Elise",
+        "at": "2026-12-17T21:48:03.934Z",
+        "bounds": {
+            "done": [359, 399],
+            "ready": [359, 399]
+        },
+        "action": 23,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:48:04.333Z",
+        "bounds": {
+            "popular": [0, 280]
+        },
+        "action": 268,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill gymnopédies",
+        "at": "2026-12-17T21:48:04.624Z",
+        "bounds": {
+            "done": [306, 332],
+            "ready": [306, 332]
+        },
+        "action": 14,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:48:04.956Z",
+        "bounds": {
+            "popular": [0, 275]
+        },
+        "action": 262,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "fill zxqvklmnost",
+        "at": "2026-12-17T21:48:05.244Z",
+        "bounds": {
+            "done": [491, 525]
+        },
+        "action": 18,
+        "info": [0, null, 0, "visible", "Piano · 0 results", true]
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:48:05.769Z",
+        "bounds": {
+            "popular": [0, 287]
+        },
+        "action": 275,
+        "info": ["", "POPULAR\nBach"]
+    },
+    {
+        "tag": "final Library",
+        "at": "2026-12-17T21:48:06.056Z",
+        "bounds": {
+            "actual": [0, 45],
+            "titles": [0, 45]
+        },
+        "action": 33,
+        "info": [2, 2, "visible"]
+    },
+    {
+        "tag": "dev",
+        "at": "2026-12-17T21:43:58.244Z",
+        "b": "/assets/index-BfcUYozO.js",
+        "width": 2056,
+        "height": 1198,
+        "originals": true,
+        "partial": true
+    },
+    {
+        "tag": "first Find",
+        "at": "2026-12-17T21:43:58.244Z",
+        "bounds": {
+            "editable": [0, 601]
+        },
+        "action": 554,
+        "info": ["visible"],
+        "partial": true
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:43:59.060Z",
+        "bounds": {
+            "target": [0, 359],
+            "done": [1185, 1820],
+            "ready": [1185, 1820]
+        },
+        "action": 285,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ],
+        "partial": true
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:44:01.381Z",
+        "bounds": {
+            "add": [0, 1412],
+            "panel": [0, 1412]
+        },
+        "action": 1158,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "thinkMs": 500,
+        "edition": "123",
+        "publisher": "Ullstein, 1918",
+        "partial": true
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:44:10.244Z",
+        "bounds": {},
+        "error": "Error: CDP operation exceeded its deadline before command dispatc",
+        "partial": true
+    }
+]

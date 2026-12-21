@@ -1,0 +1,271 @@
+arm,metric,n,median,p75,p95,maximum
+prior,reload titles,10,209.5,371,,1032
+prior,return titles,11,130,443,,2294
+prior,reload covers,10,215.5,371,,1105
+prior,return covers,11,130,443,,2294
+prior,reload action,10,90.5,228,,950
+prior,return action,11,107,385,,1303
+control,reload titles,12,110.0,131,,149
+control,return titles,12,40.5,41,,47
+control,reload covers,12,144.0,149,,170
+control,return covers,12,40.5,41,,47
+control,reload action,12,35.0,40,,51
+control,return action,12,28.5,29,,36
+control,session-known,12,23.0,24,,33
+control,library-cache-paint,12,118.5,121,,136
+library,reload titles,12,91.0,91,,4435
+library,return titles,12,45.0,48,,78
+library,reload covers,12,142.0,143,,4487
+library,return covers,12,45.0,48,,78
+library,reload action,12,35.0,36,,4379
+library,return action,12,32.0,33,,48
+library,session-known,12,23.0,23,,24
+library,library-cache-paint,12,118.0,118,,123
+before refresh,cache paint,8,117.0,,,228
+before refresh,all titles,8,266.0,,,701
+before refresh,first test titles,8,259.5,,,689
+before refresh,stale first snapshot,8,1.0,,,1
+after refresh,cache paint,8,117.5,,,120
+after refresh,all titles,8,219.5,,,469
+after refresh,first test titles,8,219.5,,,469
+after refresh,stale first snapshot,8,0.0,,,0
+after resize control,reopen paint,24,667.5,1011,1092,1174
+after resize control,reopen ready,24,667.5,1011,1092,1174
+after resize control,reopen detached,24,0.0,0,0,0
+after resize control,reopen empty,24,0.0,0,0,0
+after resize control,reopen sizes,24,23.5,24,28,29
+after resize control,reopen raster,24,635.5,977,1064,1143
+after resize control,reopen confirmed,24,146.5,216,342,362
+after resize control,reopen metadataGets,24,2.0,2,2,2
+after resize control,reopen back,24,38.5,41,51,51
+batched control,add paint,6,1968.0,,,3075
+batched control,add ready,6,1968.0,,,3075
+batched control,add postEdge,6,818.5,,,945
+batched control,add edgeBrowser,6,595.5,,,1627
+batched control,add detached,6,0.0,,,1
+batched control,add empty,6,0.0,,,1
+batched control,add sizes,6,1362.5,,,2575
+batched control,add raster,6,527.0,,,854
+batched control,add confirmed,6,260.0,,,360
+batched control,add metadataGets,6,2.0,,,2
+batched control,add edge,6,572.5,,,1608
+batched control,add handler,6,457.55,,,659.1
+batched control,add checks,6,99.95,,,116.1
+batched control,add transfer,6,816.0,,,914
+batched control,add headers,6,419.0,,,466
+batched control,add created,6,466.5,,,1454
+batched control,add back,6,231.0,,,586
+before resize control,reopen paint,24,728.5,943,1073,1122
+before resize control,reopen ready,24,728.5,943,1073,1122
+before resize control,reopen detached,24,0.0,0,0,1
+before resize control,reopen empty,24,0.0,0,0,1
+before resize control,reopen sizes,24,23.5,24,38,116
+before resize control,reopen raster,24,698.5,906,1045,1091
+before resize control,reopen confirmed,24,141.0,205,293,371
+before resize control,reopen metadataGets,24,2.0,2,2,2
+before resize control,reopen back,24,42.0,44,52,58
+first control,reopen paint,6,754.5,,,1335
+first control,reopen ready,6,754.5,,,1335
+first control,reopen detached,6,0.0,,,0
+first control,reopen empty,6,0.0,,,0
+first control,reopen sizes,6,17.5,,,44
+first control,reopen raster,6,731.5,,,1311
+first control,reopen confirmed,6,197.5,,,322
+first control,reopen metadataGets,6,2.0,,,2
+first control,reopen back,6,198.5,,,242
+first page,reopen paint,6,643.5,,,898
+first page,reopen ready,6,643.5,,,898
+first page,reopen detached,6,0.0,,,0
+first page,reopen empty,6,0.0,,,0
+first page,reopen sizes,6,20.5,,,23
+first page,reopen raster,6,617.0,,,867
+first page,reopen confirmed,6,148.5,,,276
+first page,reopen metadataGets,6,2.0,,,2
+first page,reopen back,6,194.0,,,248
+fresh bytes,add paint,6,1039.5,,,1643
+fresh bytes,add ready,6,1039.5,,,1643
+fresh bytes,add postEdge,6,18.5,,,29
+fresh bytes,add edgeBrowser,6,545.0,,,644
+fresh bytes,add detached,6,0.0,,,0
+fresh bytes,add empty,6,0.0,,,0
+fresh bytes,add sizes,6,569.5,,,666
+fresh bytes,add raster,6,477.0,,,1003
+fresh bytes,add confirmed,6,183.0,,,306
+fresh bytes,add metadataGets,6,2.0,,,2
+fresh bytes,add edge,6,525.0,,,625
+fresh bytes,add handler,6,425.7,,,510.5
+fresh bytes,add checks,6,91.7,,,102.2
+fresh bytes,add created,6,386.5,,,490
+fresh bytes,add back,6,38.0,,,44
+fresh control,add paint,6,2494.0,,,2818
+fresh control,add ready,6,2494.0,,,2818
+fresh control,add postEdge,6,1040.5,,,1147
+fresh control,add edgeBrowser,6,710.5,,,1309
+fresh control,add detached,6,0.0,,,0
+fresh control,add empty,6,0.0,,,0
+fresh control,add sizes,6,1837.0,,,2344
+fresh control,add raster,6,471.0,,,853
+fresh control,add confirmed,6,304.5,,,394
+fresh control,add metadataGets,6,2.0,,,2
+fresh control,add edge,6,597.5,,,883
+fresh control,add handler,6,485.85,,,780.8
+fresh control,add checks,6,92.75,,,162.7
+fresh control,add transfer,6,1037.5,,,1142
+fresh control,add headers,6,578.0,,,671
+fresh control,add created,6,484.5,,,1090
+fresh control,add back,6,39.0,,,51
+immediate control,reopen paint,6,752.5,,,1231
+immediate control,reopen ready,6,752.5,,,1231
+immediate control,reopen detached,6,0.0,,,0
+immediate control,reopen empty,6,0.0,,,0
+immediate control,reopen sizes,6,20.0,,,26
+immediate control,reopen raster,6,727.5,,,1199
+immediate control,reopen confirmed,6,224.0,,,397
+immediate control,reopen metadataGets,6,2.0,,,2
+immediate control,reopen back,6,160.0,,,173
+immediate page,reopen paint,6,25.0,,,175
+immediate page,reopen ready,6,134.5,,,175
+immediate page,reopen detached,6,0.0,,,0
+immediate page,reopen empty,6,0.0,,,0
+immediate page,reopen sizes,6,19.5,,,26
+immediate page,reopen confirmed,6,134.0,,,151
+immediate page,reopen metadataGets,6,2.0,,,2
+immediate page,reopen back,6,171.5,,,211
+initial control,add paint,6,1800.0,,,4116
+initial control,add ready,6,1800.0,,,4116
+initial control,add postEdge,6,801.5,,,2175
+initial control,add edgeBrowser,6,684.5,,,1103
+initial control,add detached,6,0.0,,,0
+initial control,add empty,6,0.0,,,0
+initial control,add sizes,6,1434.0,,,3286
+initial control,add raster,6,466.5,,,851
+initial control,add confirmed,6,221.5,,,248
+initial control,add metadataGets,6,2.0,,,2
+initial control,add edge,6,622.5,,,1080
+initial control,add handler,6,499.05,,,655.6
+initial control,add checks,6,144.6,,,232.2
+initial control,add transfer,6,797.5,,,2126
+initial control,add headers,6,356.0,,,1499
+initial control,add created,6,492.5,,,640
+initial control,add back,6,203.0,,,293
+initial control,reopen paint,6,697.5,,,1447
+initial control,reopen ready,6,697.5,,,1447
+initial control,reopen detached,6,0.0,,,0
+initial control,reopen empty,6,0.0,,,0
+initial control,reopen sizes,6,23.0,,,63
+initial control,reopen raster,6,647.5,,,1427
+initial control,reopen confirmed,6,155.0,,,208
+initial control,reopen metadataGets,6,2.0,,,2
+initial control,reopen back,6,161.5,,,266
+initial join,add paint,6,2112.0,,,2394
+initial join,add ready,6,2112.0,,,2394
+initial join,add postEdge,6,1061.5,,,1218
+initial join,add edgeBrowser,6,581.0,,,625
+initial join,add detached,6,0.0,,,1
+initial join,add empty,6,0.0,,,0
+initial join,add sizes,6,1637.0,,,1849
+initial join,add raster,6,463.0,,,855
+initial join,add confirmed,6,176.0,,,266
+initial join,add metadataGets,6,1.0,,,1
+initial join,add edge,6,536.5,,,552
+initial join,add handler,6,409.85,,,430.3
+initial join,add checks,6,119.1,,,130.9
+initial join,add transfer,6,1058.0,,,1213
+initial join,add headers,6,588.5,,,767
+initial join,add created,6,427.5,,,1373
+initial join,add back,6,202.0,,,266
+initial join,reopen paint,6,830.5,,,1534
+initial join,reopen ready,6,830.5,,,1534
+initial join,reopen detached,6,0.0,,,0
+initial join,reopen empty,6,0.0,,,0
+initial join,reopen sizes,6,19.0,,,25
+initial join,reopen raster,6,802.5,,,1471
+initial join,reopen confirmed,6,165.0,,,204
+initial join,reopen metadataGets,6,1.0,,,1
+initial join,reopen back,6,214.5,,,391
+initial raster,add paint,6,2160.0,,,2540
+initial raster,add ready,6,2160.0,,,2540
+initial raster,add postEdge,6,895.0,,,1067
+initial raster,add edgeBrowser,6,629.5,,,1300
+initial raster,add detached,6,0.0,,,3
+initial raster,add empty,6,0.0,,,0
+initial raster,add sizes,6,1611.5,,,2372
+initial raster,add raster,6,457.0,,,836
+initial raster,add confirmed,6,202.0,,,289
+initial raster,add metadataGets,6,2.0,,,2
+initial raster,add edge,6,604.5,,,1250
+initial raster,add handler,6,467.55,,,954.2
+initial raster,add checks,6,129.65,,,164.4
+initial raster,add transfer,6,892.0,,,1064
+initial raster,add headers,6,457.5,,,559
+initial raster,add created,6,454.0,,,661
+initial raster,add back,6,287.0,,,1909
+initial raster,reopen paint,6,763.5,,,1474
+initial raster,reopen ready,6,763.5,,,1474
+initial raster,reopen detached,6,0.0,,,2
+initial raster,reopen empty,6,0.0,,,0
+initial raster,reopen sizes,6,12.5,,,23
+initial raster,reopen raster,6,745.0,,,1454
+initial raster,reopen confirmed,6,276.0,,,363
+initial raster,reopen metadataGets,6,2.0,,,2
+initial raster,reopen back,6,195.0,,,265
+initial transfer,add paint,6,1853.0,,,2935
+initial transfer,add ready,6,1853.0,,,2935
+initial transfer,add postEdge,6,954.5,,,1092
+initial transfer,add edgeBrowser,6,621.0,,,1037
+initial transfer,add detached,6,0.0,,,1
+initial transfer,add empty,6,0.0,,,0
+initial transfer,add sizes,6,1568.5,,,2132
+initial transfer,add raster,6,450.0,,,835
+initial transfer,add confirmed,6,156.5,,,270
+initial transfer,add metadataGets,6,2.0,,,2
+initial transfer,add edge,6,598.0,,,1013
+initial transfer,add handler,6,485.4,,,704.6
+initial transfer,add checks,6,142.6,,,175.8
+initial transfer,add transfer,6,951.0,,,1052
+initial transfer,add headers,6,488.0,,,532
+initial transfer,add created,6,453.0,,,717
+initial transfer,add back,6,166.5,,,185
+initial transfer,reopen paint,6,708.5,,,1183
+initial transfer,reopen ready,6,708.5,,,1183
+initial transfer,reopen detached,6,0.0,,,0
+initial transfer,reopen empty,6,0.0,,,0
+initial transfer,reopen sizes,6,10.5,,,44
+initial transfer,reopen raster,6,692.5,,,1160
+initial transfer,reopen confirmed,6,155.5,,,233
+initial transfer,reopen metadataGets,6,2.0,,,2
+initial transfer,reopen back,6,188.5,,,271
+pre-fix bytes,add paint,6,1832.5,,,2537
+pre-fix bytes,add ready,6,1832.5,,,2537
+pre-fix bytes,add postEdge,6,820.0,,,1065
+pre-fix bytes,add edgeBrowser,6,556.5,,,631
+pre-fix bytes,add detached,6,0.0,,,0
+pre-fix bytes,add empty,6,0.0,,,0
+pre-fix bytes,add sizes,6,1415.0,,,1680
+pre-fix bytes,add raster,6,507.0,,,855
+pre-fix bytes,add confirmed,6,182.5,,,308
+pre-fix bytes,add metadataGets,6,2.0,,,2
+pre-fix bytes,add edge,6,534.5,,,589
+pre-fix bytes,add handler,6,426.7,,,473.4
+pre-fix bytes,add checks,6,120.55,,,140.1
+pre-fix bytes,add transfer,6,817.0,,,1058
+pre-fix bytes,add headers,6,407.0,,,526
+pre-fix bytes,add created,6,392.5,,,441
+pre-fix bytes,add back,6,175.5,,,227
+pre-fix control,add paint,6,2178.0,,,3009
+pre-fix control,add ready,6,2178.0,,,3009
+pre-fix control,add postEdge,6,842.0,,,1820
+pre-fix control,add edgeBrowser,6,637.0,,,1172
+pre-fix control,add detached,6,0.0,,,0
+pre-fix control,add empty,6,0.0,,,0
+pre-fix control,add sizes,6,1519.0,,,2515
+pre-fix control,add raster,6,526.5,,,857
+pre-fix control,add confirmed,6,192.0,,,215
+pre-fix control,add metadataGets,6,2.0,,,2
+pre-fix control,add edge,6,561.5,,,1080
+pre-fix control,add handler,6,422.75,,,944.2
+pre-fix control,add checks,6,116.05,,,154.8
+pre-fix control,add transfer,6,838.5,,,1816
+pre-fix control,add headers,6,370.0,,,1786
+pre-fix control,add created,6,450.5,,,730
+pre-fix control,add back,6,156.5,,,185

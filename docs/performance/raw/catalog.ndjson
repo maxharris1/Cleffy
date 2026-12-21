@@ -1,0 +1,321 @@
+{"oldBytes" : 145235968, "newBytes" : 102768640, "rewriteMs" : 3906.01}
+{"variant":"original","run":1,"query":"bach","ms":51.44,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:31.012531+00:00"}
+{"variant":"original","run":1,"query":"sonata","ms":53.93,"n":200,"fingerprint":"6995deed7dbc33ef392f6aac56e7cd99","piano":52,"sampled":"2026-12-17T04:29:31.064086+00:00"}
+{"variant":"original","run":1,"query":"piano","ms":47.75,"n":200,"fingerprint":"0e3db3187de13b8df8789d9162eed6bc","piano":102,"sampled":"2026-12-17T04:29:31.118048+00:00"}
+{"variant":"original","run":1,"query":"nocturne","ms":11.82,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:31.165835+00:00"}
+{"variant":"original","run":1,"query":"moonlight","ms":1.46,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:31.177687+00:00"}
+{"variant":"original","run":1,"query":"fur elise","ms":0.52,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:31.179155+00:00"}
+{"variant":"original","run":1,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:31.179682+00:00"}
+{"variant":"original","run":1,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:31.179897+00:00"}
+{"variant":"original","run":2,"query":"bach","ms":43.55,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:31.180013+00:00"}
+{"variant":"original","run":2,"query":"sonata","ms":132.46,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:31.223597+00:00"}
+{"variant":"original","run":2,"query":"piano","ms":102.19,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:31.356084+00:00"}
+{"variant":"original","run":2,"query":"nocturne","ms":10.97,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:31.458306+00:00"}
+{"variant":"original","run":2,"query":"moonlight","ms":1.31,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:31.469313+00:00"}
+{"variant":"original","run":2,"query":"fur elise","ms":0.30,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:31.470628+00:00"}
+{"variant":"original","run":2,"query":"bwv 846","ms":0.17,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:31.470933+00:00"}
+{"variant":"original","run":2,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:31.471107+00:00"}
+{"variant":"original","run":3,"query":"bach","ms":42.50,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:31.471212+00:00"}
+{"variant":"original","run":3,"query":"sonata","ms":130.12,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:31.513748+00:00"}
+{"variant":"original","run":3,"query":"piano","ms":103.22,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:31.6439+00:00"}
+{"variant":"original","run":3,"query":"nocturne","ms":10.91,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:31.747156+00:00"}
+{"variant":"original","run":3,"query":"moonlight","ms":1.49,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:31.758097+00:00"}
+{"variant":"original","run":3,"query":"fur elise","ms":0.33,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:31.759605+00:00"}
+{"variant":"original","run":3,"query":"bwv 846","ms":0.18,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:31.759943+00:00"}
+{"variant":"original","run":3,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:31.760123+00:00"}
+{"variant":"original","run":4,"query":"bach","ms":41.85,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:31.760231+00:00"}
+{"variant":"original","run":4,"query":"sonata","ms":126.38,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:31.802121+00:00"}
+{"variant":"original","run":4,"query":"piano","ms":105.93,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:31.928544+00:00"}
+{"variant":"original","run":4,"query":"nocturne","ms":11.05,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:32.034516+00:00"}
+{"variant":"original","run":4,"query":"moonlight","ms":1.57,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:32.045594+00:00"}
+{"variant":"original","run":4,"query":"fur elise","ms":0.41,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:32.047184+00:00"}
+{"variant":"original","run":4,"query":"bwv 846","ms":0.20,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:32.047604+00:00"}
+{"variant":"original","run":4,"query":"liszt transcendental","ms":0.16,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:32.047804+00:00"}
+{"variant":"original","run":5,"query":"bach","ms":43.41,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:32.047965+00:00"}
+{"variant":"original","run":5,"query":"sonata","ms":126.94,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:32.091407+00:00"}
+{"variant":"original","run":5,"query":"piano","ms":106.81,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:32.218379+00:00"}
+{"variant":"original","run":5,"query":"nocturne","ms":11.69,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:32.325236+00:00"}
+{"variant":"original","run":5,"query":"moonlight","ms":1.59,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:32.336965+00:00"}
+{"variant":"original","run":5,"query":"fur elise","ms":0.37,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:32.338572+00:00"}
+{"variant":"original","run":5,"query":"bwv 846","ms":0.19,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:32.338948+00:00"}
+{"variant":"original","run":5,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:32.33914+00:00"}
+{"variant":"original","run":6,"query":"bach","ms":42.20,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:32.339256+00:00"}
+{"variant":"original","run":6,"query":"sonata","ms":127.55,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:32.381493+00:00"}
+{"variant":"original","run":6,"query":"piano","ms":98.61,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:32.509078+00:00"}
+{"variant":"original","run":6,"query":"nocturne","ms":10.63,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:32.607731+00:00"}
+{"variant":"original","run":6,"query":"moonlight","ms":1.51,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:32.618385+00:00"}
+{"variant":"original","run":6,"query":"fur elise","ms":0.34,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:32.619905+00:00"}
+{"variant":"original","run":6,"query":"bwv 846","ms":0.20,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:32.620253+00:00"}
+{"variant":"original","run":6,"query":"liszt transcendental","ms":0.09,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:32.620453+00:00"}
+{"variant":"original","run":7,"query":"bach","ms":42.23,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:32.620548+00:00"}
+{"variant":"original","run":7,"query":"sonata","ms":125.15,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:32.662811+00:00"}
+{"variant":"original","run":7,"query":"piano","ms":99.21,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:32.787991+00:00"}
+{"variant":"original","run":7,"query":"nocturne","ms":11.02,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:32.88724+00:00"}
+{"variant":"original","run":7,"query":"moonlight","ms":1.53,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:32.898298+00:00"}
+{"variant":"original","run":7,"query":"fur elise","ms":0.39,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:32.899853+00:00"}
+{"variant":"original","run":7,"query":"bwv 846","ms":0.19,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:32.90025+00:00"}
+{"variant":"original","run":7,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:32.900442+00:00"}
+{"variant":"original","run":8,"query":"bach","ms":40.43,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:32.900543+00:00"}
+{"variant":"original","run":8,"query":"sonata","ms":124.32,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:32.941005+00:00"}
+{"variant":"original","run":8,"query":"piano","ms":99.18,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:33.065356+00:00"}
+{"variant":"original","run":8,"query":"nocturne","ms":10.63,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:33.164564+00:00"}
+{"variant":"original","run":8,"query":"moonlight","ms":1.29,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:33.175228+00:00"}
+{"variant":"original","run":8,"query":"fur elise","ms":0.30,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:33.176531+00:00"}
+{"variant":"original","run":8,"query":"bwv 846","ms":0.16,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:33.176837+00:00"}
+{"variant":"original","run":8,"query":"liszt transcendental","ms":0.25,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:33.176999+00:00"}
+{"variant":"original","run":9,"query":"bach","ms":41.66,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:33.177253+00:00"}
+{"variant":"original","run":9,"query":"sonata","ms":125.13,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:33.218956+00:00"}
+{"variant":"original","run":9,"query":"piano","ms":103.26,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:33.344117+00:00"}
+{"variant":"original","run":9,"query":"nocturne","ms":10.91,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:33.447419+00:00"}
+{"variant":"original","run":9,"query":"moonlight","ms":1.41,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:33.458358+00:00"}
+{"variant":"original","run":9,"query":"fur elise","ms":0.31,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:33.459777+00:00"}
+{"variant":"original","run":9,"query":"bwv 846","ms":0.17,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:33.460086+00:00"}
+{"variant":"original","run":9,"query":"liszt transcendental","ms":0.09,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:33.460257+00:00"}
+{"variant":"original","run":10,"query":"bach","ms":41.78,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:33.46035+00:00"}
+{"variant":"original","run":10,"query":"sonata","ms":123.78,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:33.50217+00:00"}
+{"variant":"original","run":10,"query":"piano","ms":100.84,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:33.626235+00:00"}
+{"variant":"original","run":10,"query":"nocturne","ms":11.02,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:33.727105+00:00"}
+{"variant":"original","run":10,"query":"moonlight","ms":1.55,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:33.738157+00:00"}
+{"variant":"original","run":10,"query":"fur elise","ms":0.38,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:33.739732+00:00"}
+{"variant":"original","run":10,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:33.740128+00:00"}
+{"variant":"original","run":10,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:33.740342+00:00"}
+{"variant":"snapshot","run":1,"query":"bach","ms":42.34,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:33.741591+00:00"}
+{"variant":"snapshot","run":1,"query":"sonata","ms":125.55,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:33.783954+00:00"}
+{"variant":"snapshot","run":1,"query":"piano","ms":100.44,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:33.909529+00:00"}
+{"variant":"snapshot","run":1,"query":"nocturne","ms":10.86,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:34.010009+00:00"}
+{"variant":"snapshot","run":1,"query":"moonlight","ms":2.08,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:34.020903+00:00"}
+{"variant":"snapshot","run":1,"query":"fur elise","ms":0.52,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:34.023011+00:00"}
+{"variant":"snapshot","run":1,"query":"bwv 846","ms":0.25,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:34.023541+00:00"}
+{"variant":"snapshot","run":1,"query":"liszt transcendental","ms":0.14,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:34.023791+00:00"}
+{"variant":"snapshot","run":2,"query":"bach","ms":41.66,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:34.023935+00:00"}
+{"variant":"snapshot","run":2,"query":"sonata","ms":124.85,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:34.065622+00:00"}
+{"variant":"snapshot","run":2,"query":"piano","ms":99.64,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:34.190504+00:00"}
+{"variant":"snapshot","run":2,"query":"nocturne","ms":11.90,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:34.290179+00:00"}
+{"variant":"snapshot","run":2,"query":"moonlight","ms":1.91,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:34.302104+00:00"}
+{"variant":"snapshot","run":2,"query":"fur elise","ms":0.42,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:34.304027+00:00"}
+{"variant":"snapshot","run":2,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:34.304447+00:00"}
+{"variant":"snapshot","run":2,"query":"liszt transcendental","ms":0.12,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:34.304656+00:00"}
+{"variant":"snapshot","run":3,"query":"bach","ms":43.62,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:34.304777+00:00"}
+{"variant":"snapshot","run":3,"query":"sonata","ms":126.45,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:34.348428+00:00"}
+{"variant":"snapshot","run":3,"query":"piano","ms":100.29,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:34.474921+00:00"}
+{"variant":"snapshot","run":3,"query":"nocturne","ms":11.60,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:34.575252+00:00"}
+{"variant":"snapshot","run":3,"query":"moonlight","ms":1.68,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:34.586881+00:00"}
+{"variant":"snapshot","run":3,"query":"fur elise","ms":0.35,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:34.588567+00:00"}
+{"variant":"snapshot","run":3,"query":"bwv 846","ms":0.20,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:34.588925+00:00"}
+{"variant":"snapshot","run":3,"query":"liszt transcendental","ms":0.12,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:34.589128+00:00"}
+{"variant":"snapshot","run":4,"query":"bach","ms":40.91,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:34.589254+00:00"}
+{"variant":"snapshot","run":4,"query":"sonata","ms":127.93,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:34.630202+00:00"}
+{"variant":"snapshot","run":4,"query":"piano","ms":99.16,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:34.758173+00:00"}
+{"variant":"snapshot","run":4,"query":"nocturne","ms":11.96,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:34.857368+00:00"}
+{"variant":"snapshot","run":4,"query":"moonlight","ms":1.64,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:34.869354+00:00"}
+{"variant":"snapshot","run":4,"query":"fur elise","ms":0.36,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:34.871003+00:00"}
+{"variant":"snapshot","run":4,"query":"bwv 846","ms":0.19,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:34.871365+00:00"}
+{"variant":"snapshot","run":4,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:34.871558+00:00"}
+{"variant":"snapshot","run":5,"query":"bach","ms":41.63,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:34.871675+00:00"}
+{"variant":"snapshot","run":5,"query":"sonata","ms":127.34,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:34.913349+00:00"}
+{"variant":"snapshot","run":5,"query":"piano","ms":104.41,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:35.040713+00:00"}
+{"variant":"snapshot","run":5,"query":"nocturne","ms":11.75,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:35.145156+00:00"}
+{"variant":"snapshot","run":5,"query":"moonlight","ms":1.93,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:35.156949+00:00"}
+{"variant":"snapshot","run":5,"query":"fur elise","ms":0.44,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:35.158894+00:00"}
+{"variant":"snapshot","run":5,"query":"bwv 846","ms":0.20,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:35.159344+00:00"}
+{"variant":"snapshot","run":5,"query":"liszt transcendental","ms":0.13,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:35.159551+00:00"}
+{"variant":"snapshot","run":6,"query":"bach","ms":41.93,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:35.159679+00:00"}
+{"variant":"snapshot","run":6,"query":"sonata","ms":123.70,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:35.201646+00:00"}
+{"variant":"snapshot","run":6,"query":"piano","ms":98.98,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:35.325378+00:00"}
+{"variant":"snapshot","run":6,"query":"nocturne","ms":11.42,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:35.424399+00:00"}
+{"variant":"snapshot","run":6,"query":"moonlight","ms":1.77,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:35.435836+00:00"}
+{"variant":"snapshot","run":6,"query":"fur elise","ms":0.38,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:35.437612+00:00"}
+{"variant":"snapshot","run":6,"query":"bwv 846","ms":0.22,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:35.437994+00:00"}
+{"variant":"snapshot","run":6,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:35.438217+00:00"}
+{"variant":"snapshot","run":7,"query":"bach","ms":41.56,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:35.43833+00:00"}
+{"variant":"snapshot","run":7,"query":"sonata","ms":130.27,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:35.479929+00:00"}
+{"variant":"snapshot","run":7,"query":"piano","ms":102.74,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:35.61024+00:00"}
+{"variant":"snapshot","run":7,"query":"nocturne","ms":11.90,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:35.71301+00:00"}
+{"variant":"snapshot","run":7,"query":"moonlight","ms":2.15,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:35.724936+00:00"}
+{"variant":"snapshot","run":7,"query":"fur elise","ms":0.45,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:35.727101+00:00"}
+{"variant":"snapshot","run":7,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:35.727558+00:00"}
+{"variant":"snapshot","run":7,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:35.727768+00:00"}
+{"variant":"snapshot","run":8,"query":"bach","ms":42.02,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:35.727885+00:00"}
+{"variant":"snapshot","run":8,"query":"sonata","ms":125.84,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:35.769936+00:00"}
+{"variant":"snapshot","run":8,"query":"piano","ms":101.02,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:35.895804+00:00"}
+{"variant":"snapshot","run":8,"query":"nocturne","ms":11.76,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:35.996848+00:00"}
+{"variant":"snapshot","run":8,"query":"moonlight","ms":1.88,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:36.008637+00:00"}
+{"variant":"snapshot","run":8,"query":"fur elise","ms":0.41,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:36.010527+00:00"}
+{"variant":"snapshot","run":8,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:36.010942+00:00"}
+{"variant":"snapshot","run":8,"query":"liszt transcendental","ms":0.14,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:36.011154+00:00"}
+{"variant":"snapshot","run":9,"query":"bach","ms":43.95,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:36.011298+00:00"}
+{"variant":"snapshot","run":9,"query":"sonata","ms":124.81,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:36.055304+00:00"}
+{"variant":"snapshot","run":9,"query":"piano","ms":100.10,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:36.180143+00:00"}
+{"variant":"snapshot","run":9,"query":"nocturne","ms":11.33,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:36.280315+00:00"}
+{"variant":"snapshot","run":9,"query":"moonlight","ms":1.76,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:36.291666+00:00"}
+{"variant":"snapshot","run":9,"query":"fur elise","ms":0.61,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:36.293431+00:00"}
+{"variant":"snapshot","run":9,"query":"bwv 846","ms":0.29,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:36.294053+00:00"}
+{"variant":"snapshot","run":9,"query":"liszt transcendental","ms":0.15,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:36.294344+00:00"}
+{"variant":"snapshot","run":10,"query":"bach","ms":42.35,"n":200,"fingerprint":"b9840fc71c2e95c5f65744ddd54cbfa6","piano":51,"sampled":"2026-12-17T04:29:36.2945+00:00"}
+{"variant":"snapshot","run":10,"query":"sonata","ms":126.30,"n":200,"fingerprint":"d7acc5cc449cc52af3d5a44546890b52","piano":50,"sampled":"2026-12-17T04:29:36.336883+00:00"}
+{"variant":"snapshot","run":10,"query":"piano","ms":99.51,"n":200,"fingerprint":"85caff62ecffc14248ff8f29d66b13bb","piano":105,"sampled":"2026-12-17T04:29:36.463228+00:00"}
+{"variant":"snapshot","run":10,"query":"nocturne","ms":16.31,"n":200,"fingerprint":"fbdfb84663edfe134c2447f0f0c7a6dd","piano":117,"sampled":"2026-12-17T04:29:36.562775+00:00"}
+{"variant":"snapshot","run":10,"query":"moonlight","ms":1.92,"n":112,"fingerprint":"c5b83582a97b8cc922bd3d74c970243c","piano":36,"sampled":"2026-12-17T04:29:36.579115+00:00"}
+{"variant":"snapshot","run":10,"query":"fur elise","ms":0.44,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:36.581055+00:00"}
+{"variant":"snapshot","run":10,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:36.581503+00:00"}
+{"variant":"snapshot","run":10,"query":"liszt transcendental","ms":0.12,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:36.58172+00:00"}
+{"variant":"tie","run":1,"query":"bach","ms":41.73,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:36.583337+00:00"}
+{"variant":"tie","run":1,"query":"sonata","ms":47.78,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:36.625093+00:00"}
+{"variant":"tie","run":1,"query":"piano","ms":40.49,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:36.672915+00:00"}
+{"variant":"tie","run":1,"query":"nocturne","ms":11.64,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:36.71344+00:00"}
+{"variant":"tie","run":1,"query":"moonlight","ms":1.61,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:36.725113+00:00"}
+{"variant":"tie","run":1,"query":"fur elise","ms":0.56,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:36.726738+00:00"}
+{"variant":"tie","run":1,"query":"bwv 846","ms":0.20,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:36.727303+00:00"}
+{"variant":"tie","run":1,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:36.727512+00:00"}
+{"variant":"tie","run":2,"query":"bach","ms":43.84,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:36.727619+00:00"}
+{"variant":"tie","run":2,"query":"sonata","ms":130.89,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:36.771489+00:00"}
+{"variant":"tie","run":2,"query":"piano","ms":104.58,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:36.902413+00:00"}
+{"variant":"tie","run":2,"query":"nocturne","ms":11.40,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:37.007031+00:00"}
+{"variant":"tie","run":2,"query":"moonlight","ms":1.53,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:37.018466+00:00"}
+{"variant":"tie","run":2,"query":"fur elise","ms":0.36,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:37.020004+00:00"}
+{"variant":"tie","run":2,"query":"bwv 846","ms":0.18,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:37.020369+00:00"}
+{"variant":"tie","run":2,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:37.020555+00:00"}
+{"variant":"tie","run":3,"query":"bach","ms":45.68,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:37.020664+00:00"}
+{"variant":"tie","run":3,"query":"sonata","ms":135.11,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:37.066384+00:00"}
+{"variant":"tie","run":3,"query":"piano","ms":108.54,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:37.201538+00:00"}
+{"variant":"tie","run":3,"query":"nocturne","ms":10.98,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:37.310114+00:00"}
+{"variant":"tie","run":3,"query":"moonlight","ms":1.65,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:37.321119+00:00"}
+{"variant":"tie","run":3,"query":"fur elise","ms":0.41,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:37.322798+00:00"}
+{"variant":"tie","run":3,"query":"bwv 846","ms":0.17,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:37.323217+00:00"}
+{"variant":"tie","run":3,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:37.323391+00:00"}
+{"variant":"tie","run":4,"query":"bach","ms":48.32,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:37.323495+00:00"}
+{"variant":"tie","run":4,"query":"sonata","ms":137.86,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:37.371846+00:00"}
+{"variant":"tie","run":4,"query":"piano","ms":105.67,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:37.509742+00:00"}
+{"variant":"tie","run":4,"query":"nocturne","ms":11.27,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:37.615445+00:00"}
+{"variant":"tie","run":4,"query":"moonlight","ms":1.46,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:37.626735+00:00"}
+{"variant":"tie","run":4,"query":"fur elise","ms":0.35,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:37.628202+00:00"}
+{"variant":"tie","run":4,"query":"bwv 846","ms":0.18,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:37.628554+00:00"}
+{"variant":"tie","run":4,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:37.628733+00:00"}
+{"variant":"tie","run":5,"query":"bach","ms":46.81,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:37.628836+00:00"}
+{"variant":"tie","run":5,"query":"sonata","ms":128.79,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:37.67568+00:00"}
+{"variant":"tie","run":5,"query":"piano","ms":106.58,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:37.804505+00:00"}
+{"variant":"tie","run":5,"query":"nocturne","ms":11.36,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:37.911116+00:00"}
+{"variant":"tie","run":5,"query":"moonlight","ms":1.89,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:37.9225+00:00"}
+{"variant":"tie","run":5,"query":"fur elise","ms":0.47,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:37.924414+00:00"}
+{"variant":"tie","run":5,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:37.924892+00:00"}
+{"variant":"tie","run":5,"query":"liszt transcendental","ms":0.12,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:37.925106+00:00"}
+{"variant":"tie","run":6,"query":"bach","ms":46.00,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:37.925233+00:00"}
+{"variant":"tie","run":6,"query":"sonata","ms":130.64,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:37.97127+00:00"}
+{"variant":"tie","run":6,"query":"piano","ms":108.82,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:38.101943+00:00"}
+{"variant":"tie","run":6,"query":"nocturne","ms":11.39,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:38.210795+00:00"}
+{"variant":"tie","run":6,"query":"moonlight","ms":1.63,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:38.22223+00:00"}
+{"variant":"tie","run":6,"query":"fur elise","ms":0.44,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:38.223879+00:00"}
+{"variant":"tie","run":6,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:38.224327+00:00"}
+{"variant":"tie","run":6,"query":"liszt transcendental","ms":0.12,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:38.224542+00:00"}
+{"variant":"tie","run":7,"query":"bach","ms":43.16,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:38.224663+00:00"}
+{"variant":"tie","run":7,"query":"sonata","ms":130.74,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:38.267858+00:00"}
+{"variant":"tie","run":7,"query":"piano","ms":102.80,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:38.398632+00:00"}
+{"variant":"tie","run":7,"query":"nocturne","ms":11.42,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:38.501471+00:00"}
+{"variant":"tie","run":7,"query":"moonlight","ms":1.69,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:38.512925+00:00"}
+{"variant":"tie","run":7,"query":"fur elise","ms":0.43,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:38.514642+00:00"}
+{"variant":"tie","run":7,"query":"bwv 846","ms":0.21,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:38.515083+00:00"}
+{"variant":"tie","run":7,"query":"liszt transcendental","ms":0.12,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:38.515301+00:00"}
+{"variant":"tie","run":8,"query":"bach","ms":43.11,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:38.515424+00:00"}
+{"variant":"tie","run":8,"query":"sonata","ms":130.76,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:38.558579+00:00"}
+{"variant":"tie","run":8,"query":"piano","ms":102.72,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:38.689377+00:00"}
+{"variant":"tie","run":8,"query":"nocturne","ms":11.23,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:38.792134+00:00"}
+{"variant":"tie","run":8,"query":"moonlight","ms":1.45,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:38.803387+00:00"}
+{"variant":"tie","run":8,"query":"fur elise","ms":0.33,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:38.804844+00:00"}
+{"variant":"tie","run":8,"query":"bwv 846","ms":0.18,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:38.805182+00:00"}
+{"variant":"tie","run":8,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:38.805363+00:00"}
+{"variant":"tie","run":9,"query":"bach","ms":43.44,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:38.805463+00:00"}
+{"variant":"tie","run":9,"query":"sonata","ms":129.24,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:38.848991+00:00"}
+{"variant":"tie","run":9,"query":"piano","ms":105.07,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:38.978265+00:00"}
+{"variant":"tie","run":9,"query":"nocturne","ms":12.31,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:39.083374+00:00"}
+{"variant":"tie","run":9,"query":"moonlight","ms":1.49,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:39.095719+00:00"}
+{"variant":"tie","run":9,"query":"fur elise","ms":0.35,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:39.097226+00:00"}
+{"variant":"tie","run":9,"query":"bwv 846","ms":0.17,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:39.097578+00:00"}
+{"variant":"tie","run":9,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:39.097753+00:00"}
+{"variant":"tie","run":10,"query":"bach","ms":42.93,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:39.097852+00:00"}
+{"variant":"tie","run":10,"query":"sonata","ms":134.63,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:39.140809+00:00"}
+{"variant":"tie","run":10,"query":"piano","ms":102.56,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:39.275477+00:00"}
+{"variant":"tie","run":10,"query":"nocturne","ms":13.17,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:39.378067+00:00"}
+{"variant":"tie","run":10,"query":"moonlight","ms":1.49,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:39.391268+00:00"}
+{"variant":"tie","run":10,"query":"fur elise","ms":0.35,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:39.392765+00:00"}
+{"variant":"tie","run":10,"query":"bwv 846","ms":0.20,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:39.393123+00:00"}
+{"variant":"tie","run":10,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:39.393328+00:00"}
+{"variant":"stored","run":1,"query":"bach","ms":9.79,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.301272+00:00"}
+{"variant":"stored","run":1,"query":"sonata","ms":32.18,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.311101+00:00"}
+{"variant":"stored","run":1,"query":"piano","ms":21.24,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.343313+00:00"}
+{"variant":"stored","run":1,"query":"nocturne","ms":3.48,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.364595+00:00"}
+{"variant":"stored","run":1,"query":"moonlight","ms":0.69,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.368097+00:00"}
+{"variant":"stored","run":1,"query":"fur elise","ms":0.39,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.368804+00:00"}
+{"variant":"stored","run":1,"query":"bwv 846","ms":0.15,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.369194+00:00"}
+{"variant":"stored","run":1,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.369345+00:00"}
+{"variant":"stored","run":2,"query":"bach","ms":4.34,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.369446+00:00"}
+{"variant":"stored","run":2,"query":"sonata","ms":13.43,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.373815+00:00"}
+{"variant":"stored","run":2,"query":"piano","ms":10.42,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.387271+00:00"}
+{"variant":"stored","run":2,"query":"nocturne","ms":2.00,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.397711+00:00"}
+{"variant":"stored","run":2,"query":"moonlight","ms":0.43,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.399729+00:00"}
+{"variant":"stored","run":2,"query":"fur elise","ms":0.27,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.400167+00:00"}
+{"variant":"stored","run":2,"query":"bwv 846","ms":0.14,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.400437+00:00"}
+{"variant":"stored","run":2,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.400576+00:00"}
+{"variant":"stored","run":3,"query":"bach","ms":4.56,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.400678+00:00"}
+{"variant":"stored","run":3,"query":"sonata","ms":14.80,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.405253+00:00"}
+{"variant":"stored","run":3,"query":"piano","ms":10.59,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.420085+00:00"}
+{"variant":"stored","run":3,"query":"nocturne","ms":2.07,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.430699+00:00"}
+{"variant":"stored","run":3,"query":"moonlight","ms":0.40,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.432782+00:00"}
+{"variant":"stored","run":3,"query":"fur elise","ms":0.25,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.433192+00:00"}
+{"variant":"stored","run":3,"query":"bwv 846","ms":0.13,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.433447+00:00"}
+{"variant":"stored","run":3,"query":"liszt transcendental","ms":0.19,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.43358+00:00"}
+{"variant":"stored","run":4,"query":"bach","ms":3.86,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.433772+00:00"}
+{"variant":"stored","run":4,"query":"sonata","ms":12.02,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.437647+00:00"}
+{"variant":"stored","run":4,"query":"piano","ms":11.15,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.44968+00:00"}
+{"variant":"stored","run":4,"query":"nocturne","ms":2.02,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.460851+00:00"}
+{"variant":"stored","run":4,"query":"moonlight","ms":0.40,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.462883+00:00"}
+{"variant":"stored","run":4,"query":"fur elise","ms":0.25,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.463292+00:00"}
+{"variant":"stored","run":4,"query":"bwv 846","ms":0.13,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.463547+00:00"}
+{"variant":"stored","run":4,"query":"liszt transcendental","ms":0.20,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.463677+00:00"}
+{"variant":"stored","run":5,"query":"bach","ms":4.18,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.463893+00:00"}
+{"variant":"stored","run":5,"query":"sonata","ms":12.32,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.468084+00:00"}
+{"variant":"stored","run":5,"query":"piano","ms":10.80,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.480421+00:00"}
+{"variant":"stored","run":5,"query":"nocturne","ms":2.21,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.491245+00:00"}
+{"variant":"stored","run":5,"query":"moonlight","ms":0.47,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.49347+00:00"}
+{"variant":"stored","run":5,"query":"fur elise","ms":0.27,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.493947+00:00"}
+{"variant":"stored","run":5,"query":"bwv 846","ms":0.13,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.494219+00:00"}
+{"variant":"stored","run":5,"query":"liszt transcendental","ms":0.09,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.494355+00:00"}
+{"variant":"stored","run":6,"query":"bach","ms":3.99,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.494453+00:00"}
+{"variant":"stored","run":6,"query":"sonata","ms":14.95,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.498457+00:00"}
+{"variant":"stored","run":6,"query":"piano","ms":10.53,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.51344+00:00"}
+{"variant":"stored","run":6,"query":"nocturne","ms":1.97,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.523988+00:00"}
+{"variant":"stored","run":6,"query":"moonlight","ms":0.42,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.525968+00:00"}
+{"variant":"stored","run":6,"query":"fur elise","ms":0.25,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.526399+00:00"}
+{"variant":"stored","run":6,"query":"bwv 846","ms":0.13,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.526654+00:00"}
+{"variant":"stored","run":6,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.52679+00:00"}
+{"variant":"stored","run":7,"query":"bach","ms":3.91,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.52689+00:00"}
+{"variant":"stored","run":7,"query":"sonata","ms":11.84,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.53081+00:00"}
+{"variant":"stored","run":7,"query":"piano","ms":10.26,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.542663+00:00"}
+{"variant":"stored","run":7,"query":"nocturne","ms":2.32,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.552944+00:00"}
+{"variant":"stored","run":7,"query":"moonlight","ms":0.53,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.555298+00:00"}
+{"variant":"stored","run":7,"query":"fur elise","ms":0.28,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.555841+00:00"}
+{"variant":"stored","run":7,"query":"bwv 846","ms":0.16,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.556126+00:00"}
+{"variant":"stored","run":7,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.556285+00:00"}
+{"variant":"stored","run":8,"query":"bach","ms":4.29,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.556391+00:00"}
+{"variant":"stored","run":8,"query":"sonata","ms":14.12,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.5607+00:00"}
+{"variant":"stored","run":8,"query":"piano","ms":10.89,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.574848+00:00"}
+{"variant":"stored","run":8,"query":"nocturne","ms":2.32,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.585773+00:00"}
+{"variant":"stored","run":8,"query":"moonlight","ms":0.47,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.588112+00:00"}
+{"variant":"stored","run":8,"query":"fur elise","ms":0.26,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.588587+00:00"}
+{"variant":"stored","run":8,"query":"bwv 846","ms":0.14,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.588902+00:00"}
+{"variant":"stored","run":8,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.589048+00:00"}
+{"variant":"stored","run":9,"query":"bach","ms":4.14,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.589151+00:00"}
+{"variant":"stored","run":9,"query":"sonata","ms":13.35,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.593301+00:00"}
+{"variant":"stored","run":9,"query":"piano","ms":10.85,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.606676+00:00"}
+{"variant":"stored","run":9,"query":"nocturne","ms":2.29,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.617557+00:00"}
+{"variant":"stored","run":9,"query":"moonlight","ms":0.47,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.619864+00:00"}
+{"variant":"stored","run":9,"query":"fur elise","ms":0.32,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.62034+00:00"}
+{"variant":"stored","run":9,"query":"bwv 846","ms":0.19,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.620665+00:00"}
+{"variant":"stored","run":9,"query":"liszt transcendental","ms":0.11,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.620859+00:00"}
+{"variant":"stored","run":10,"query":"bach","ms":3.96,"n":200,"fingerprint":"6ea57e97fb7130edb308cfe3b9df001d","piano":50,"sampled":"2026-12-17T04:29:43.620975+00:00"}
+{"variant":"stored","run":10,"query":"sonata","ms":16.98,"n":200,"fingerprint":"3d62332ffba056bd9edddd831edf4d7a","piano":49,"sampled":"2026-12-17T04:29:43.624947+00:00"}
+{"variant":"stored","run":10,"query":"piano","ms":12.09,"n":200,"fingerprint":"672fdc49c75d1d22d7e8a0747c376801","piano":102,"sampled":"2026-12-17T04:29:43.641968+00:00"}
+{"variant":"stored","run":10,"query":"nocturne","ms":2.49,"n":200,"fingerprint":"1ed69906ab169f81e641a461b1ea1842","piano":116,"sampled":"2026-12-17T04:29:43.654091+00:00"}
+{"variant":"stored","run":10,"query":"moonlight","ms":0.68,"n":112,"fingerprint":"30adc8fa84cf80f0f1f860e17c66ba69","piano":36,"sampled":"2026-12-17T04:29:43.656608+00:00"}
+{"variant":"stored","run":10,"query":"fur elise","ms":0.36,"n":7,"fingerprint":"1badcb1338b0741fc57a601995562841","piano":5,"sampled":"2026-12-17T04:29:43.657311+00:00"}
+{"variant":"stored","run":10,"query":"bwv 846","ms":0.15,"n":3,"fingerprint":"e4fe809f875b96b85342779b06412a4c","piano":3,"sampled":"2026-12-17T04:29:43.657681+00:00"}
+{"variant":"stored","run":10,"query":"liszt transcendental","ms":0.10,"n":null,"fingerprint":null,"piano":0,"sampled":"2026-12-17T04:29:43.657839+00:00"}

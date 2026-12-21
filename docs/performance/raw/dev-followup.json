@@ -1,0 +1,1018 @@
+[
+    {
+        "tag": "rank-reload",
+        "at": "2026-12-17T14:48:19.247Z",
+        "bounds": {
+            "titles": [0, 156],
+            "actual": [102, 166],
+            "covers": [102, 166]
+        },
+        "action": 40,
+        "info": [2, 2, "visible", 2],
+        "samples": 3
+    },
+    {
+        "tag": "rank-find",
+        "at": "2026-12-17T14:48:19.413Z",
+        "bounds": {
+            "editable": [0, 50]
+        },
+        "action": 35,
+        "info": [true, "visible"],
+        "samples": 1
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T14:48:19.476Z",
+        "bounds": {
+            "done": [854, 889],
+            "ready": [854, 889]
+        },
+        "action": 17,
+        "info": [
+            45,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -813851261,
+            "visible",
+            "Piano · 45 results",
+            false
+        ],
+        "samples": 124
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:20.365Z",
+        "bounds": {
+            "popular": [0, 49]
+        },
+        "action": 36,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T14:48:20.414Z",
+        "bounds": {
+            "done": [908, 945],
+            "ready": [908, 945]
+        },
+        "action": 13,
+        "info": [
+            48,
+            "Piano Sonata No.29, Op.106 Beethoven, Ludwig van ll-Tempered Clavier, Book I (Busoni cat. no. BV B 25, part 1). Extracted",
+            1297227432,
+            "visible",
+            "Piano · 48 results",
+            false
+        ],
+        "samples": 129
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:21.359Z",
+        "bounds": {
+            "popular": [0, 44]
+        },
+        "action": 33,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T14:48:21.403Z",
+        "bounds": {
+            "done": [768, 806],
+            "ready": [768, 806]
+        },
+        "action": 14,
+        "info": [
+            49,
+            "Piano Sonata No.8, Op.13 Beethoven, Ludwig van",
+            162016715,
+            "visible",
+            "Piano · 49 results",
+            false
+        ],
+        "samples": 108
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:22.209Z",
+        "bounds": {
+            "popular": [0, 50]
+        },
+        "action": 35,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T14:48:22.259Z",
+        "bounds": {
+            "done": [964, 996],
+            "ready": [964, 996]
+        },
+        "action": 12,
+        "info": [37, "Nocturnes, Op.27 Chopin, Frédéric", 1569716891, "visible", "Piano · 37 results", false],
+        "samples": 136
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:23.255Z",
+        "bounds": {
+            "popular": [0, 29]
+        },
+        "action": 22,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T14:48:23.284Z",
+        "bounds": {
+            "done": [858, 888],
+            "ready": [858, 888]
+        },
+        "action": 10,
+        "info": [
+            22,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -1999317038,
+            "visible",
+            "Piano · 22 results",
+            true
+        ],
+        "samples": 125
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:24.172Z",
+        "bounds": {
+            "popular": [0, 48]
+        },
+        "action": 35,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "rank-back",
+        "at": "2026-12-17T14:48:24.220Z",
+        "bounds": {
+            "actual": [0, 40],
+            "covers": [0, 40],
+            "titles": [0, 40]
+        },
+        "action": 27,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "rank-reload",
+        "at": "2026-12-17T14:48:24.260Z",
+        "bounds": {
+            "actual": [58, 137],
+            "covers": [58, 137],
+            "titles": [58, 137]
+        },
+        "action": 36,
+        "info": [2, 2, "visible", 2],
+        "samples": 3
+    },
+    {
+        "tag": "rank-find",
+        "at": "2026-12-17T14:48:24.397Z",
+        "bounds": {
+            "editable": [0, 43]
+        },
+        "action": 30,
+        "info": [true, "visible"],
+        "samples": 1
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T14:48:24.455Z",
+        "bounds": {
+            "done": [734, 780],
+            "ready": [734, 780]
+        },
+        "action": 22,
+        "info": [
+            45,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -813851261,
+            "visible",
+            "Piano · 45 results",
+            false
+        ],
+        "samples": 99
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:25.235Z",
+        "bounds": {
+            "popular": [0, 50]
+        },
+        "action": 38,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T14:48:25.285Z",
+        "bounds": {
+            "done": [620, 659],
+            "ready": [620, 659]
+        },
+        "action": 15,
+        "info": [
+            48,
+            "Piano Sonata No.29, Op.106 Beethoven, Ludwig van ll-Tempered Clavier, Book I (Busoni cat. no. BV B 25, part 1). Extracted",
+            1297227432,
+            "visible",
+            "Piano · 48 results",
+            false
+        ],
+        "samples": 84
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:25.944Z",
+        "bounds": {
+            "popular": [0, 46]
+        },
+        "action": 32,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T14:48:25.990Z",
+        "bounds": {
+            "done": [714, 754],
+            "ready": [714, 754]
+        },
+        "action": 16,
+        "info": [
+            49,
+            "Piano Sonata No.8, Op.13 Beethoven, Ludwig van",
+            162016715,
+            "visible",
+            "Piano · 49 results",
+            false
+        ],
+        "samples": 102
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:26.744Z",
+        "bounds": {
+            "popular": [0, 52]
+        },
+        "action": 34,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T14:48:26.796Z",
+        "bounds": {
+            "done": [927, 964],
+            "ready": [927, 964]
+        },
+        "action": 14,
+        "info": [37, "Nocturnes, Op.27 Chopin, Frédéric", 1569716891, "visible", "Piano · 37 results", false],
+        "samples": 130
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:27.760Z",
+        "bounds": {
+            "popular": [0, 40]
+        },
+        "action": 24,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T14:48:27.800Z",
+        "bounds": {
+            "done": [667, 696],
+            "ready": [667, 696]
+        },
+        "action": 11,
+        "info": [
+            22,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -1999317038,
+            "visible",
+            "Piano · 22 results",
+            true
+        ],
+        "samples": 94
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:28.496Z",
+        "bounds": {
+            "popular": [0, 32]
+        },
+        "action": 21,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "rank-back",
+        "at": "2026-12-17T14:48:28.528Z",
+        "bounds": {
+            "actual": [0, 33],
+            "covers": [0, 33],
+            "titles": [0, 33]
+        },
+        "action": 21,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "rank-reload",
+        "at": "2026-12-17T14:48:28.561Z",
+        "bounds": {
+            "titles": [0, 89],
+            "actual": [0, 128],
+            "covers": [0, 128]
+        },
+        "action": 34,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "rank-find",
+        "at": "2026-12-17T14:48:28.689Z",
+        "bounds": {
+            "editable": [0, 87]
+        },
+        "action": 71,
+        "info": [true, "visible"],
+        "samples": 1
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T14:48:28.788Z",
+        "bounds": {
+            "done": [715, 759],
+            "ready": [715, 759]
+        },
+        "action": 20,
+        "info": [
+            45,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -813851261,
+            "visible",
+            "Piano · 45 results",
+            false
+        ],
+        "samples": 84
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:29.547Z",
+        "bounds": {
+            "popular": [0, 38]
+        },
+        "action": 27,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T14:48:29.585Z",
+        "bounds": {
+            "done": [719, 756],
+            "ready": [719, 756]
+        },
+        "action": 13,
+        "info": [
+            48,
+            "Piano Sonata No.29, Op.106 Beethoven, Ludwig van ll-Tempered Clavier, Book I (Busoni cat. no. BV B 25, part 1). Extracted",
+            1297227432,
+            "visible",
+            "Piano · 48 results",
+            false
+        ],
+        "samples": 86
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:30.341Z",
+        "bounds": {
+            "popular": [0, 39]
+        },
+        "action": 31,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T14:48:30.380Z",
+        "bounds": {
+            "done": [715, 751],
+            "ready": [715, 751]
+        },
+        "action": 13,
+        "info": [
+            49,
+            "Piano Sonata No.8, Op.13 Beethoven, Ludwig van",
+            162016715,
+            "visible",
+            "Piano · 49 results",
+            false
+        ],
+        "samples": 94
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:31.131Z",
+        "bounds": {
+            "popular": [0, 35]
+        },
+        "action": 21,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T14:48:31.166Z",
+        "bounds": {
+            "done": [632, 668],
+            "ready": [632, 668]
+        },
+        "action": 11,
+        "info": [37, "Nocturnes, Op.27 Chopin, Frédéric", 1569716891, "visible", "Piano · 37 results", false],
+        "samples": 85
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:31.834Z",
+        "bounds": {
+            "popular": [0, 35]
+        },
+        "action": 26,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T14:48:31.869Z",
+        "bounds": {
+            "done": [794, 824],
+            "ready": [794, 824]
+        },
+        "action": 12,
+        "info": [
+            22,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -1999317038,
+            "visible",
+            "Piano · 22 results",
+            true
+        ],
+        "samples": 104
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:32.693Z",
+        "bounds": {
+            "popular": [0, 30]
+        },
+        "action": 21,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "rank-back",
+        "at": "2026-12-17T14:48:32.723Z",
+        "bounds": {
+            "actual": [0, 36],
+            "covers": [0, 36],
+            "titles": [0, 36]
+        },
+        "action": 20,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "rank-reload",
+        "at": "2026-12-17T14:48:36.947Z",
+        "bounds": {
+            "titles": [0, 169],
+            "actual": [108, 183],
+            "covers": [108, 183]
+        },
+        "action": 39,
+        "info": [2, 2, "visible", 2],
+        "samples": 3
+    },
+    {
+        "tag": "rank-find",
+        "at": "2026-12-17T14:48:37.130Z",
+        "bounds": {
+            "editable": [0, 48]
+        },
+        "action": 28,
+        "info": [true, "visible"],
+        "samples": 1
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T14:48:37.190Z",
+        "bounds": {
+            "done": [734, 771],
+            "ready": [734, 771]
+        },
+        "action": 15,
+        "info": [
+            45,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -813851261,
+            "visible",
+            "Piano · 45 results",
+            false
+        ],
+        "samples": 95
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:37.961Z",
+        "bounds": {
+            "popular": [0, 37]
+        },
+        "action": 27,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T14:48:37.998Z",
+        "bounds": {
+            "done": [743, 776],
+            "ready": [743, 776]
+        },
+        "action": 13,
+        "info": [
+            48,
+            "Piano Sonata No.29, Op.106 Beethoven, Ludwig van ll-Tempered Clavier, Book I (Busoni cat. no. BV B 25, part 1). Extracted",
+            1297227432,
+            "visible",
+            "Piano · 48 results",
+            false
+        ],
+        "samples": 92
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:38.774Z",
+        "bounds": {
+            "popular": [0, 43]
+        },
+        "action": 31,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T14:48:38.817Z",
+        "bounds": {
+            "done": [691, 726],
+            "ready": [691, 726]
+        },
+        "action": 14,
+        "info": [
+            49,
+            "Piano Sonata No.8, Op.13 Beethoven, Ludwig van",
+            162016715,
+            "visible",
+            "Piano · 49 results",
+            false
+        ],
+        "samples": 93
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:39.543Z",
+        "bounds": {
+            "popular": [0, 55]
+        },
+        "action": 44,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T14:48:39.598Z",
+        "bounds": {
+            "done": [747, 782],
+            "ready": [747, 782]
+        },
+        "action": 15,
+        "info": [37, "Nocturnes, Op.27 Chopin, Frédéric", 1569716891, "visible", "Piano · 37 results", false],
+        "samples": 97
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:40.380Z",
+        "bounds": {
+            "popular": [0, 43]
+        },
+        "action": 30,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T14:48:40.423Z",
+        "bounds": {
+            "done": [684, 722],
+            "ready": [684, 722]
+        },
+        "action": 17,
+        "info": [
+            22,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -1999317038,
+            "visible",
+            "Piano · 22 results",
+            true
+        ],
+        "samples": 92
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:41.145Z",
+        "bounds": {
+            "popular": [0, 33]
+        },
+        "action": 22,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "rank-back",
+        "at": "2026-12-17T14:48:41.178Z",
+        "bounds": {
+            "actual": [0, 37],
+            "covers": [0, 37],
+            "titles": [0, 37]
+        },
+        "action": 24,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "rank-reload",
+        "at": "2026-12-17T14:48:41.215Z",
+        "bounds": {
+            "actual": [0, 87],
+            "covers": [0, 87],
+            "titles": [0, 87]
+        },
+        "action": 33,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "rank-find",
+        "at": "2026-12-17T14:48:41.302Z",
+        "bounds": {
+            "editable": [0, 77]
+        },
+        "action": 67,
+        "info": [true, "visible"],
+        "samples": 1
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T14:48:41.391Z",
+        "bounds": {
+            "done": [790, 824],
+            "ready": [790, 824]
+        },
+        "action": 15,
+        "info": [
+            45,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -813851261,
+            "visible",
+            "Piano · 45 results",
+            false
+        ],
+        "samples": 109
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:42.215Z",
+        "bounds": {
+            "popular": [0, 33]
+        },
+        "action": 25,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T14:48:42.248Z",
+        "bounds": {
+            "done": [710, 743],
+            "ready": [710, 743]
+        },
+        "action": 11,
+        "info": [
+            48,
+            "Piano Sonata No.29, Op.106 Beethoven, Ludwig van ll-Tempered Clavier, Book I (Busoni cat. no. BV B 25, part 1). Extracted",
+            1297227432,
+            "visible",
+            "Piano · 48 results",
+            false
+        ],
+        "samples": 95
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:42.991Z",
+        "bounds": {
+            "popular": [0, 43]
+        },
+        "action": 30,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T14:48:43.034Z",
+        "bounds": {
+            "done": [731, 787],
+            "ready": [731, 787]
+        },
+        "action": 18,
+        "info": [
+            49,
+            "Piano Sonata No.8, Op.13 Beethoven, Ludwig van",
+            162016715,
+            "visible",
+            "Piano · 49 results",
+            false
+        ],
+        "samples": 100
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:43.821Z",
+        "bounds": {
+            "popular": [0, 48]
+        },
+        "action": 37,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T14:48:43.869Z",
+        "bounds": {
+            "done": [743, 778],
+            "ready": [743, 778]
+        },
+        "action": 15,
+        "info": [37, "Nocturnes, Op.27 Chopin, Frédéric", 1569716891, "visible", "Piano · 37 results", false],
+        "samples": 97
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:44.647Z",
+        "bounds": {
+            "popular": [0, 32]
+        },
+        "action": 23,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T14:48:44.679Z",
+        "bounds": {
+            "done": [707, 739],
+            "ready": [707, 739]
+        },
+        "action": 13,
+        "info": [
+            22,
+            "Piano Sonata in E major, D.157 Schubert, Franz Piano Sonata in E major",
+            -1999317038,
+            "visible",
+            "Piano · 22 results",
+            true
+        ],
+        "samples": 98
+    },
+    {
+        "tag": "clear-key",
+        "at": "2026-12-17T14:48:45.418Z",
+        "bounds": {
+            "popular": [0, 30]
+        },
+        "action": 21,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "rank-back",
+        "at": "2026-12-17T14:48:45.449Z",
+        "bounds": {
+            "actual": [0, 33],
+            "covers": [0, 33],
+            "titles": [0, 33]
+        },
+        "action": 21,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "work": "moonlight",
+        "publisher": "Ullstein, 1918",
+        "search": {
+            "tag": "fill moonlight",
+            "at": "2026-12-17T14:49:25.477Z",
+            "bounds": {
+                "target": [0, 23],
+                "done": [864, 894],
+                "ready": [864, 894]
+            },
+            "action": 15,
+            "info": [
+                23,
+                "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+                -1209233803,
+                "visible",
+                "Piano · 23 results",
+                false
+            ],
+            "samples": 123
+        },
+        "pick": {
+            "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            "at": "2026-12-17T14:49:26.371Z",
+            "bounds": {
+                "add": [0, 31],
+                "editions": [0, 31],
+                "panel": [0, 31]
+            },
+            "action": 21,
+            "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+            "samples": 1,
+            "edition": "123",
+            "publisher": "Ullstein, 1918"
+        },
+        "screens": [4332, 10660],
+        "trial": {
+            "tag": "add moonlight",
+            "at": "2026-12-17T14:49:48.979Z",
+            "bounds": {
+                "viewer": [2983, 3035],
+                "canvas": [4235, 4279]
+            },
+            "action": 23,
+            "info": [998, 1412, "visible"],
+            "samples": 574
+        },
+        "id": "d7496eb0-f66d-4e80-89ff-13af5aeabb4e",
+        "observedBlank": 1,
+        "pageOne": "Music",
+        "count": 3,
+        "originalsPresent": true,
+        "beforeReload": "Piano Sonata No.14, Op.27 No.2",
+        "returnBy": 332,
+        "inLibraryBy": 20105,
+        "afterReload": "Piano Sonata No.14, Op.27 No.2",
+        "reloadBy": 281,
+        "removedAt": "2026-12-17T14:52:50.687Z"
+    },
+    {
+        "work": "fur elise",
+        "publisher": "Bessel",
+        "search": {
+            "tag": "fill fur elise",
+            "at": "2026-12-17T14:50:09.410Z",
+            "bounds": {
+                "target": [0, 33],
+                "done": [1401, 1441],
+                "ready": [1401, 1441]
+            },
+            "action": 21,
+            "info": [
+                25,
+                "Für Elise, WoO 59 Beethoven, Ludwig van Fur Elise - A Conversation for Two Trumpets",
+                -96064360,
+                "visible",
+                "Piano · 25 results",
+                false
+            ],
+            "samples": 197
+        },
+        "pick": {
+            "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van Fur Elise - A Conversation for Two Trumpets",
+            "at": "2026-12-17T14:50:10.851Z",
+            "bounds": {
+                "add": [0, 45],
+                "editions": [0, 45],
+                "panel": [0, 45]
+            },
+            "action": 34,
+            "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+            "samples": 1,
+            "edition": "44",
+            "publisher": "Bessel"
+        },
+        "screens": [3437, 3487, 3538, 12715],
+        "trial": {
+            "tag": "add fur elise",
+            "at": "2026-12-17T14:50:15.573Z",
+            "bounds": {
+                "viewer": [1736, 2192],
+                "canvas": [2796, 3383]
+            },
+            "action": 19,
+            "info": [1625, 2113, "visible"],
+            "samples": 101
+        },
+        "id": "c1a3bafb-ce94-4cdb-bd4b-dd63decec1ac",
+        "count": 4,
+        "originalsPresent": true,
+        "beforeReload": "Für Elise, WoO 59",
+        "returnBy": 187,
+        "inLibraryBy": 12905,
+        "afterReload": "Für Elise, WoO 59",
+        "reloadBy": 417,
+        "observedBlank": 3,
+        "pageOne": "Printed contents page",
+        "removedAt": "2026-12-17T14:52:40.244Z"
+    },
+    {
+        "work": "clair de lune",
+        "publisher": "E. Fromont, 1905",
+        "search": {
+            "tag": "fill clair de lune",
+            "at": "2026-12-17T14:50:28.952Z",
+            "bounds": {
+                "target": [0, 193],
+                "done": [1359, 1428],
+                "ready": [1359, 1428]
+            },
+            "action": 25,
+            "info": [
+                40,
+                "Suite bergamasque, CD 82 Debussy, Claude Source: Internet Archive",
+                -134867234,
+                "visible",
+                "Piano · 40 results",
+                false
+            ],
+            "samples": 161
+        },
+        "pick": {
+            "tag": "pick Suite bergamasque, CD 82 Debussy, Claude Source: Internet Archive",
+            "at": "2026-12-17T14:50:30.380Z",
+            "bounds": {
+                "add": [0, 51],
+                "editions": [0, 51],
+                "panel": [0, 51]
+            },
+            "action": 39,
+            "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+            "samples": 1,
+            "edition": "145",
+            "publisher": "E. Fromont, 1905"
+        },
+        "screens": [5827, 5865, 5914, 5953, 5993],
+        "trial": {
+            "tag": "add clair de lune",
+            "at": "2026-12-17T14:51:02.534Z",
+            "bounds": {
+                "canvas": [2283, 5729],
+                "viewer": [2283, 5729]
+            },
+            "action": 17,
+            "info": [1124, 1543, "visible"],
+            "samples": 348
+        },
+        "id": "5b1deb78-8d1e-4e4b-9065-370b0e2074d6",
+        "edition": "SheetMusic 29267",
+        "observedBlank": 0,
+        "pageOne": "Printed title page",
+        "count": 5,
+        "originalsPresent": true,
+        "beforeReload": "Suite bergamasque, CD 82",
+        "returnBy": 271,
+        "inLibraryBy": 22773,
+        "afterReload": "Suite bergamasque, CD 82",
+        "reloadBy": 276,
+        "removedAt": "2026-12-17T14:52:33.803Z"
+    }
+]
