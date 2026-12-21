@@ -131,6 +131,48 @@ describe('CallWindow', () => {
         expect(screen.queryByRole('img', { name: 'Ana Lopez is muted' })).toBeNull();
     });
 
+    it('sends presence muted on Mute and unmuted on Unmute once the microphone is granted', async () => {
+        stubGetUserMedia(fakeStream([fakeTrack('audio'), fakeTrack('video')]));
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: true, cameraOff: true });
+
+        await vi.waitFor(() => expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false }));
+        fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: true, cameraOff: false });
+        fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false });
+        fireEvent.click(screen.getByRole('button', { name: 'Turn camera off' }));
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: true });
+    });
+
+    it("shows the other person's presence mute and camera state on the remote tile", () => {
+        const remote = fakeStream([fakeTrack('audio'), fakeTrack('video')]);
+        const call = { ...makeCall({ status: 'connected' }, remote), remoteMuted: true, remoteCameraOff: true };
+        render(<CallWindow role="teacher" remoteName="Ana Lopez" call={call} />);
+
+        expect(screen.getByRole('img', { name: 'Ana Lopez is muted' })).toBeInTheDocument();
+        expect(screen.getByText('AL')).toBeInTheDocument();
+    });
+
+    it("shows the mic isn't coming through when presence is unmuted but every received audio track is muted", () => {
+        const remoteMic = fakeTrack('audio');
+        remoteMic.muted = true;
+        const remote = fakeStream([remoteMic]);
+        const props = { role: 'teacher', remoteName: 'Ana Lopez' } as const;
+        const { rerender } = render(
+            <CallWindow {...props} call={{ ...makeCall({ status: 'reconnecting' }, remote), remoteMuted: false }} />,
+        );
+        expect(screen.queryByRole('img', { name: /Ana Lopez/ })).toBeNull();
+
+        rerender(<CallWindow {...props} call={{ ...makeCall({ status: 'connected' }, remote), remoteMuted: false }} />);
+        expect(screen.getByRole('img', { name: "Ana Lopez's mic isn't coming through" })).toBeInTheDocument();
+        expect(screen.queryByRole('img', { name: 'Ana Lopez is muted' })).toBeNull();
+
+        setTrackMuted(remoteMic, false);
+        expect(screen.queryByRole('img', { name: /Ana Lopez/ })).toBeNull();
+    });
+
     it('applies mute and camera-off choices made before the camera resolves, before attaching the tracks', async () => {
         const mic = fakeTrack('audio');
         const camera = fakeTrack('video');
