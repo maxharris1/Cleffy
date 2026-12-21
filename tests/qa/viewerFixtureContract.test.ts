@@ -411,7 +411,9 @@ describe.skipIf(!live && process.env.CLEFFY_REQUIRE_LOCAL_DB !== '1')(
                     },
                 );
                 await openSeed(page, stack());
-                await page.getByText('Couldn’t open this score. Try again in a moment.').waitFor();
+                await page
+                    .getByText('Couldn’t reach Cleffy to open this score. Check your connection — we’ll keep trying.')
+                    .waitFor();
             });
             expect(aborted).toBeGreaterThan(0);
             expect(classifySeededRun(readContract(), observation(helper, {}))).toBe('product_failure');
