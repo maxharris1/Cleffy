@@ -65,42 +65,131 @@ const setKindEnabled = (stream: MediaStream | null, kind: TrackKind, enabled: bo
     });
 };
 
+const isTrackPaused = (tracks: MediaStreamTrack[]) =>
+    tracks.length > 0 && tracks.every((track) => track.muted || track.readyState === 'ended');
+
+const mediaErrorName = (error: unknown): string =>
+    typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
+
+const requestAudioTrack = async (media: Pick<MediaDevices, 'getUserMedia'>): Promise<MediaStream> => {
+    const { microphoneId } = loadMediaPreferences();
+    if (!microphoneId) {
+        return media.getUserMedia({ audio: true, video: false });
+    }
+    try {
+        return await media.getUserMedia({ audio: { deviceId: { exact: microphoneId } }, video: false });
+    } catch (error) {
+        const name = mediaErrorName(error);
+        if (name !== 'OverconstrainedError' && name !== 'NotFoundError') {
+            throw error;
+        }
+        return media.getUserMedia({ audio: true, video: false });
+    }
+};
+
 const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) => {
     const [stream, setStream] = useState<MediaStream | null>(null);
     const [off, setOff] = useState<Record<TrackKind, boolean>>({ audio: false, video: false });
     const choices = useRef(off);
     const acquired = useRef<MediaStream | null>(null);
+    const sessionRef = useRef(0);
+    const restarting = useRef(false);
 
     useEffect(() => {
+        const session = sessionRef.current + 1;
+        sessionRef.current = session;
         const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
-        if (!media?.getUserMedia) {
-            return;
+        if (media?.getUserMedia) {
+            const { cameraId, microphoneId } = loadMediaPreferences();
+            media
+                .getUserMedia({
+                    audio: microphoneId ? { deviceId: { exact: microphoneId } } : true,
+                    video: cameraId ? { deviceId: { exact: cameraId } } : true,
+                })
+                .then((granted) => {
+                    if (sessionRef.current !== session) {
+                        granted.getTracks().forEach((track) => track.stop());
+                        return;
+                    }
+                    acquired.current = granted;
+                    setKindEnabled(granted, 'audio', !choices.current.audio);
+                    setKindEnabled(granted, 'video', !choices.current.video);
+                    setStream(granted);
+                    void setLocalStream(granted);
+                })
+                .catch(() => undefined);
         }
-        let cancelled = false;
-        const { cameraId, microphoneId } = loadMediaPreferences();
-        media
-            .getUserMedia({
-                audio: microphoneId ? { deviceId: { exact: microphoneId } } : true,
-                video: cameraId ? { deviceId: { exact: cameraId } } : true,
-            })
-            .then((granted) => {
-                if (cancelled) {
-                    granted.getTracks().forEach((track) => track.stop());
-                    return;
-                }
-                acquired.current = granted;
-                setKindEnabled(granted, 'audio', !choices.current.audio);
-                setKindEnabled(granted, 'video', !choices.current.video);
-                setStream(granted);
-                void setLocalStream(granted);
-            })
-            .catch(() => undefined);
         return () => {
-            cancelled = true;
+            sessionRef.current += 1;
             acquired.current?.getTracks().forEach((track) => track.stop());
             acquired.current = null;
         };
     }, [setLocalStream]);
+
+    const restartAudio = useCallback(async () => {
+        if (restarting.current) {
+            return;
+        }
+        const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+        if (!media?.getUserMedia) {
+            return;
+        }
+        const session = sessionRef.current;
+        restarting.current = true;
+        let newAudio: MediaStreamTrack | undefined;
+        try {
+            const captured = await requestAudioTrack(media);
+            const capturedTracks = captured.getTracks();
+            if (sessionRef.current !== session) {
+                capturedTracks.forEach((track) => track.stop());
+                return;
+            }
+            newAudio = captured.getAudioTracks?.()[0] ?? capturedTracks.find((track) => track.kind === 'audio');
+            capturedTracks.forEach((track) => {
+                if (track !== newAudio) {
+                    track.stop();
+                }
+            });
+            if (!newAudio) {
+                return;
+            }
+            newAudio.enabled = !choices.current.audio;
+            const previous = acquired.current;
+            const oldAudio = previous?.getAudioTracks?.() ?? [];
+            const keptVideo = (previous?.getVideoTracks?.() ?? []).filter((track) => track.readyState !== 'ended');
+            const nextStream = new MediaStream([newAudio, ...keptVideo]);
+            await setLocalStream(nextStream);
+            if (sessionRef.current !== session) {
+                newAudio.stop();
+                return;
+            }
+            newAudio = undefined;
+            acquired.current = nextStream;
+            setStream(nextStream);
+            oldAudio.forEach((track) => track.stop());
+        } catch {
+            newAudio?.stop();
+        } finally {
+            restarting.current = false;
+        }
+    }, [setLocalStream]);
+
+    useEffect(() => {
+        if (typeof document === 'undefined') {
+            return;
+        }
+        const onVisibilityChange = () => {
+            if (
+                document.visibilityState === 'visible' &&
+                !choices.current.audio &&
+                isTrackPaused(acquired.current?.getAudioTracks?.() ?? [])
+            ) {
+                void restartAudio();
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    }, [restartAudio]);
 
     const toggle = (kind: TrackKind) => {
         const next = { ...choices.current, [kind]: !choices.current[kind] };
@@ -109,7 +198,7 @@ const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) =>
         setOff(next);
     };
 
-    return { stream, muted: off.audio, cameraOff: off.video, toggle };
+    return { stream, muted: off.audio, cameraOff: off.video, toggle, restartAudio };
 };
 
 const allMuted = (tracks: MediaStreamTrack[]) =>
@@ -251,14 +340,19 @@ const OpenCallWindow = ({
         },
         [measureRef, dockRef, reservesDock],
     );
-    const { stream: localStream, muted, cameraOff, toggle } = useLocalMedia(call.setLocalStream);
+    const { stream: localStream, muted, cameraOff, toggle, restartAudio } = useLocalMedia(call.setLocalStream);
     const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
+    const localAudioPaused = useTrackSnapshot(localStream, 'audio', isTrackPaused);
+    const localVideoPaused = useTrackSnapshot(localStream, 'video', isTrackPaused);
+    const micPaused = !muted && localAudioPaused;
+    const reportedMuted = !localStream || muted || localAudioPaused;
+    const reportedCameraOff = !localStream || cameraOff || localVideoPaused;
     const remotePresenceMuted = remoteMuted ?? call.remoteMuted;
     const remoteCameraHidden = remoteCameraOff ?? call.remoteCameraOff ?? false;
     const { setMediaState } = call;
     useEffect(() => {
-        setMediaState({ muted: !localStream || muted, cameraOff: !localStream || cameraOff });
-    }, [setMediaState, localStream, muted, cameraOff]);
+        setMediaState({ muted: reportedMuted, cameraOff: reportedCameraOff });
+    }, [setMediaState, reportedMuted, reportedCameraOff]);
     const waiting = role === 'teacher' && (status === 'starting' || status === 'ringing');
     const connection = CONNECTION[status];
     const overlay = waiting
@@ -269,6 +363,9 @@ const OpenCallWindow = ({
             ? null
             : 'Connecting…';
 
+    const micLabel = micPaused ? 'Mic paused, tap to restart' : muted ? 'Unmute' : 'Mute';
+    const handleMicClick = micPaused ? () => void restartAudio() : () => toggle('audio');
+
     const pillProps = {
         stream: call.remoteStream,
         remoteName,
@@ -276,7 +373,8 @@ const OpenCallWindow = ({
         connection,
         connectedAt,
         muted,
-        onMute: () => toggle('audio'),
+        micPaused,
+        onMute: handleMicClick,
     };
 
     const callWindow = (
@@ -367,12 +465,16 @@ const OpenCallWindow = ({
                         : 'absolute inset-x-0 bottom-0 flex h-[52px] items-center justify-center gap-2 bg-gradient-to-b from-transparent to-black/55'
                 }
             >
-                <ControlButton label={muted ? 'Unmute' : 'Mute'} active={muted} onClick={() => toggle('audio')}>
-                    {muted ? <MicOffIcon size={18} /> : <MicIcon size={18} />}
+                <ControlButton
+                    label={micLabel}
+                    tone={micPaused ? 'warning' : muted ? 'active' : 'default'}
+                    onClick={handleMicClick}
+                >
+                    {micPaused || muted ? <MicOffIcon size={18} /> : <MicIcon size={18} />}
                 </ControlButton>
                 <ControlButton
                     label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
-                    active={cameraOff}
+                    tone={cameraOff ? 'active' : 'default'}
                     onClick={() => toggle('video')}
                 >
                     {cameraOff ? <VideoOffIcon size={18} /> : <VideoIcon size={18} />}
@@ -415,14 +517,20 @@ const OpenCallWindow = ({
     );
 };
 
+const CONTROL_TONES = {
+    default: 'bg-white/15 hover:bg-white/25',
+    active: 'bg-red-600 hover:bg-red-700',
+    warning: 'bg-amber-600 hover:bg-amber-700',
+} as const;
+
 const ControlButton = ({
     label,
-    active = false,
+    tone = 'default',
     onClick,
     children,
 }: {
     label: string;
-    active?: boolean;
+    tone?: keyof typeof CONTROL_TONES;
     onClick?: () => void;
     children: ReactNode;
 }) => (
@@ -431,10 +539,7 @@ const ControlButton = ({
         aria-label={label}
         title={label}
         onClick={onClick}
-        className={[
-            'inline-flex h-9 w-9 items-center justify-center rounded-full text-white',
-            active ? 'bg-red-600 hover:bg-red-700' : 'bg-white/15 hover:bg-white/25',
-        ].join(' ')}
+        className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-white ${CONTROL_TONES[tone]}`}
     >
         {children}
     </button>

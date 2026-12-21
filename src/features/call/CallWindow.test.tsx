@@ -48,8 +48,36 @@ const setTrackMuted = (track: FakeTrack, muted: boolean) => {
     });
 };
 
-const stubGetUserMedia = (result: Promise<MediaStream> | MediaStream) =>
-    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(() => Promise.resolve(result)) } });
+const endTrack = (track: FakeTrack) => {
+    track.readyState = 'ended';
+    act(() => {
+        track.dispatchEvent(new Event('ended'));
+    });
+};
+
+class FakeMediaStream extends EventTarget {
+    private readonly tracks: FakeTrack[];
+    constructor(tracks: FakeTrack[] = []) {
+        super();
+        this.tracks = [...tracks];
+    }
+    getTracks = () => [...this.tracks];
+    getAudioTracks = () => this.tracks.filter((track) => track.kind === 'audio');
+    getVideoTracks = () => this.tracks.filter((track) => track.kind === 'video');
+}
+
+const stubGetUserMedia = (result: Promise<MediaStream> | MediaStream) => {
+    const getUserMedia = vi.fn(() => Promise.resolve(result));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    return getUserMedia;
+};
+
+const setVisibilityState = (state: DocumentVisibilityState) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+    });
+};
 
 const setViewerWidth = (width: number) => {
     vi.stubGlobal('matchMedia', (query: string) => ({
@@ -68,6 +96,8 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+    window.localStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -171,6 +201,196 @@ describe('CallWindow', () => {
 
         setTrackMuted(remoteMic, false);
         expect(screen.queryByRole('img', { name: /Ana Lopez/ })).toBeNull();
+    });
+
+    it('shows amber paused mic button and sends muted presence when local audio pauses or ends while unmuted', async () => {
+        const mic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        stubGetUserMedia(fakeStream([mic, camera]));
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false }));
+
+        setTrackMuted(mic, true);
+        const pausedButton = screen.getByRole('button', { name: 'Mic paused, tap to restart' });
+        expect(pausedButton).toHaveClass('bg-amber-600');
+        expect(pausedButton).not.toHaveClass('bg-red-600');
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: true, cameraOff: false });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse call window' }));
+        const pillPausedButton = screen.getByRole('button', { name: 'Mic paused, tap to restart' });
+        expect(pillPausedButton).toBeVisible();
+        expect(pillPausedButton.querySelector('svg')).toHaveClass('text-amber-300');
+        fireEvent.click(screen.getByRole('button', { name: 'Expand call window' }));
+
+        setTrackMuted(mic, false);
+        expect(screen.getByRole('button', { name: 'Mute' })).not.toHaveClass('bg-amber-600');
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false });
+
+        setTrackMuted(camera, true);
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: true });
+        expect(screen.getByRole('button', { name: 'Turn camera off' })).toBeInTheDocument();
+        setTrackMuted(camera, false);
+
+        endTrack(mic);
+        expect(screen.getByRole('button', { name: 'Mic paused, tap to restart' })).toBeInTheDocument();
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: true, cameraOff: false });
+    });
+
+    it('keeps the red Unmute button when local audio pauses after the user chose Mute', async () => {
+        const mic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        stubGetUserMedia(fakeStream([mic, camera]));
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false }));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+        setTrackMuted(mic, true);
+
+        expect(screen.getByRole('button', { name: 'Unmute' })).toHaveClass('bg-red-600');
+        expect(screen.queryByRole('button', { name: 'Mic paused, tap to restart' })).toBeNull();
+    });
+
+    it('restarts audio on tap with new audio track, kept video track, and stops the old audio track', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const newMic = fakeTrack('audio');
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockResolvedValueOnce(fakeStream([newMic]));
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
+
+        setTrackMuted(oldMic, true);
+        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: true, video: false });
+        const swapped = vi.mocked(call.setLocalStream).mock.calls[1]?.[0];
+        expect(swapped?.getAudioTracks()).toEqual([newMic]);
+        expect(swapped?.getVideoTracks()).toEqual([camera]);
+        expect(oldMic.stop).toHaveBeenCalledTimes(1);
+        expect(camera.stop).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false });
+    });
+
+    it('falls back once without deviceId when restarting audio hits OverconstrainedError', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        window.localStorage.setItem('cleffy:call-media', JSON.stringify({ microphoneId: 'saved-mic' }));
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const newMic = fakeTrack('audio');
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockRejectedValueOnce(new DOMException('Missing mic', 'OverconstrainedError'))
+            .mockResolvedValueOnce(fakeStream([newMic]));
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
+
+        setTrackMuted(oldMic, true);
+        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+            audio: { deviceId: { exact: 'saved-mic' } },
+            video: false,
+        });
+        expect(getUserMedia).toHaveBeenNthCalledWith(3, { audio: true, video: false });
+        expect(oldMic.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the paused state without retrying when restart getUserMedia rejects', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
+
+        setTrackMuted(oldMic, true);
+        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+
+        await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
+        expect(call.setLocalStream).toHaveBeenCalledTimes(1);
+        expect(oldMic.stop).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Mic paused, tap to restart' })).toBeInTheDocument();
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: true, cameraOff: false });
+    });
+
+    it('stops the newly captured audio track and keeps paused state if setLocalStream rejects', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const newMic = fakeTrack('audio');
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockResolvedValueOnce(fakeStream([newMic]));
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'connected' });
+        vi.mocked(call.setLocalStream)
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new Error('replaceTrack failed'));
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
+
+        setTrackMuted(oldMic, true);
+        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+
+        await vi.waitFor(() => expect(newMic.stop).toHaveBeenCalledTimes(1));
+        expect(oldMic.stop).not.toHaveBeenCalled();
+        expect(camera.stop).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Mic paused, tap to restart' })).toBeInTheDocument();
+        expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: true, cameraOff: false });
+    });
+
+    it('restarts paused audio once when the page becomes visible if unmuted, and skips when muted', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        const oldMic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const newMic = fakeTrack('audio');
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([oldMic, camera]))
+            .mockResolvedValueOnce(fakeStream([newMic]));
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+        setTrackMuted(oldMic, true);
+        setVisibilityState('visible');
+        expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
+        setVisibilityState('hidden');
+        expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+        setVisibilityState('visible');
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: true, video: false });
+        expect(oldMic.stop).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
     });
 
     it('applies mute and camera-off choices made before the camera resolves, before attaching the tracks', async () => {
