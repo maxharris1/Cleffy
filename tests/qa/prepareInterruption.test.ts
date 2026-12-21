@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
     accessSync,
@@ -21,11 +21,12 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ROOT = process.cwd();
+const PREPARE_SCRIPT = 'scripts/qa/prepare-worktree.sh';
 const QA_FILES = [
-    'scripts/qa/prepare-worktree.sh',
+    PREPARE_SCRIPT,
     'scripts/qa/boot-lane.sh',
     'scripts/qa/lane-lib.sh',
     'scripts/qa/required-settings.txt',
@@ -91,8 +92,21 @@ interface ObserverReport {
 }
 
 interface OuterExit {
+    stderr: string;
     code: number | null;
     signal: NodeJS.Signals | null;
+}
+
+interface ScriptContract {
+    prepareTimeout: string;
+    installEnv: string[];
+    installArgs: string[];
+}
+
+interface NpmCallRecord {
+    argv: string[];
+    ignoreScripts?: string;
+    env: NodeJS.ProcessEnv;
 }
 
 interface Fixture {
@@ -346,7 +360,28 @@ echo unfinished > node_modules/partial/marker.txt
 printf '#!/bin/bash\\ntouch ../service-calls\\n' > node_modules/.bin/vite
 chmod +x node_modules/.bin/vite`;
 
-const buildStubInstaller = (fixture: Fixture, variant: InstallerVariant): string => {
+const readScriptContract = (scriptPath: string): ScriptContract => {
+    const script = `
+        unset CLEFFY_QA_PREPARE_TIMEOUT
+        source "$1"
+        printf '%s\\0' "$PREPARE_TIMEOUT" "\${#INSTALL_ENV[@]}" "\${INSTALL_ENV[@]}" "\${INSTALL_ARGS[@]}"
+    `;
+    const fields = execFileSync('bash', ['-c', script, '_', scriptPath], {
+        env: { PATH: process.env.PATH },
+        encoding: 'utf8',
+    }).split('\0');
+    const envEnd = 2 + Number(fields[1]);
+    return { prepareTimeout: fields[0]!, installEnv: fields.slice(2, envEnd), installArgs: fields.slice(envEnd, -1) };
+};
+
+const checkInstallerArgs = (args: string[]) => `
+[ "$#" -eq ${args.length} ] || exit 99
+for expected in ${args.map(shellQuote).join(' ')}; do
+    [ "$1" = "$expected" ] || exit 99
+    shift
+done`;
+
+const buildStubInstaller = (fixture: Fixture, variant: InstallerVariant, args: string[]): string => {
     const installerIgnoresTerm = variant === 'resistant' || variant === 'escaped' || variant === 'partial-vite';
     const descendantIgnoresTerm = variant !== 'responsive';
     const descendantEscapes = variant === 'escaped';
@@ -391,7 +426,7 @@ const buildStubInstaller = (fixture: Fixture, variant: InstallerVariant): string
     return [
         '#!/usr/bin/env bash',
         'set -euo pipefail',
-        '[ "${1:-}" = "ci" ] || exit 99',
+        checkInstallerArgs(args),
         installerIgnoresTerm ? "trap '' TERM" : '',
         recordFn,
         variant === 'partial-vite' ? partialVite : 'mkdir -p node_modules/partial',
@@ -407,20 +442,27 @@ const buildStubInstaller = (fixture: Fixture, variant: InstallerVariant): string
         .join('\n');
 };
 
-const readRepoQaBoot = (): string => {
-    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+const readQaBoot = (dir: string): string => {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
         scripts?: Record<string, string>;
     };
     const qaBoot = pkg.scripts?.['qa:boot'];
     if (!qaBoot) {
-        throw new Error('Repo package.json is missing scripts["qa:boot"]');
+        throw new Error(`${dir}/package.json is missing scripts["qa:boot"]`);
     }
     return qaBoot;
 };
 
-describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh outer-stop interruption', () => {
+describe.skipIf(process.platform !== 'linux')(PREPARE_SCRIPT, () => {
     const npmAbs = resolveExecutable('npm');
-    const repoQaBoot = readRepoQaBoot();
+    const repoQaBoot = readQaBoot(ROOT);
+    let scriptContract: ScriptContract;
+    let ciArgs: string[];
+
+    beforeAll(() => {
+        scriptContract = readScriptContract(join(ROOT, PREPARE_SCRIPT));
+        ciArgs = scriptContract.installArgs.slice(1);
+    });
 
     let fixture: Fixture;
     let cleanupTargets: Array<{ pid: number; starttime: string; group?: boolean }> = [];
@@ -513,6 +555,7 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
             killIfMatching(target.pid, target.starttime, target.group);
         }
         cleanupTargets = [];
+        execFileSync('chmod', ['-R', 'u+w', fixture.root]);
         rmSync(fixture.root, { recursive: true, force: true });
     });
 
@@ -534,14 +577,25 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
         for (const relPath of QA_FILES) {
             expect(readFileSync(join(fixture.tree2, relPath)).equals(readFileSync(join(ROOT, relPath)))).toBe(true);
         }
-        const fixturePkg = JSON.parse(readFileSync(join(fixture.tree2, 'package.json'), 'utf8')) as {
-            scripts: Record<string, string>;
-        };
-        expect(fixturePkg.scripts['qa:boot']).toBe(repoQaBoot);
-        expect(repoQaBoot.startsWith('bash scripts/qa/prepare-worktree.sh && ')).toBe(true);
-        expect(readFileSync(join(fixture.tree2, 'scripts/qa/prepare-worktree.sh'), 'utf8')).toContain(
-            'PREPARE_TIMEOUT="${CLEFFY_QA_PREPARE_TIMEOUT:-600}"',
-        );
+        expect(readScriptContract(join(fixture.tree2, PREPARE_SCRIPT))).toEqual(scriptContract);
+        expect(scriptContract.prepareTimeout).toBe('600');
+        expect(scriptContract.installArgs.slice(0, 2)).toEqual(['npm', 'ci']);
+        expect(ciArgs).toContain('--ignore-scripts');
+        expect(repoQaBoot).toBe('bash scripts/qa/prepare-worktree.sh && bash scripts/qa/boot-lane.sh');
+        expect(readQaBoot(fixture.tree2)).toBe(repoQaBoot);
+        writeOfflineTree(fixture.tree2, '0.0.2-fixture');
+        expect(readQaBoot(fixture.tree2)).toBe(repoQaBoot);
+
+        const stub = join(fixture.stubDir, 'npm');
+        writeFileSync(stub, buildStubInstaller(fixture, 'responsive', ciArgs), { mode: 0o755 });
+        for (const args of [
+            ciArgs.slice(0, -1),
+            [...ciArgs, '--unexpected'],
+            [...ciArgs.slice(0, -1), '--unexpected'],
+        ]) {
+            expect(spawnSync(stub, args, { cwd: fixture.tree2, env: fixtureEnv() }).status).toBe(99);
+        }
+        expect(existsSync(join(fixture.tree2, 'node_modules'))).toBe(false);
     });
 
     it(
@@ -707,14 +761,15 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
         const modules = join(tree2, 'node_modules');
         writeOfflineTree(tree1, '0.0.1-fixture');
         writeOfflineTree(tree2, '0.0.2-fixture');
-        execFileSync(npmAbs, ['ci', '--offline', '--no-audit', '--no-fund', '--ignore-scripts'], {
+        execFileSync(npmAbs, [...ciArgs, '--offline'], {
             cwd: tree1,
             env: fixtureEnv(),
         });
         accessSync(join(siblingModules, '.bin/vite'), constants.X_OK);
         accessSync(join(siblingModules, 'vite/dist/node/index.js'), constants.R_OK);
         const before = snapshotTree(siblingModules);
-        const git = (...args: string[]) => execFileSync('git', args, { cwd: tree2, env: fixtureEnv() });
+        const git = (...args: string[]) =>
+            execFileSync('git', args, { cwd: tree2, env: fixtureEnv(), encoding: 'utf8' });
         git('init', '-q');
         git('add', '.');
         git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
@@ -730,13 +785,13 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
         const npmLog = join(root, 'npm-calls');
         const recorder = `#!/usr/bin/env node
 const argv = process.argv.slice(2);
-const call = { argv, ignoreScripts: process.env.npm_config_ignore_scripts };
+const call = { argv, ignoreScripts: process.env.npm_config_ignore_scripts, env: process.env };
 require('node:fs').appendFileSync(${JSON.stringify(npmLog)}, JSON.stringify(call) + '\\n');
 const env = { ...process.env, npm_config_offline: 'true' };
 process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, argv, { env, stdio: 'inherit' }).status ?? 1);
 `;
         writeFileSync(join(serviceDir, 'npm'), recorder, { mode: 0o755 });
-        const npmCalls = () =>
+        const npmCalls = (): NpmCallRecord[] =>
             existsSync(npmLog)
                 ? readFileSync(npmLog, 'utf8')
                       .trim()
@@ -756,6 +811,7 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
         return {
             modules,
             siblingModules,
+            git,
             sibling: laneB.record,
             serviceDir,
             env: fixtureEnv(serviceDir),
@@ -791,6 +847,171 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
     const checkDeps = 'source scripts/qa/boot-lane.sh && check_worktree_deps';
     const invalidExisting = 'existing node_modules has no worktree-local vite; refusing to replace it';
     const timeoutArgs = ['-k', `${OUTER_GRACE_MS / 1000}s`, '15s'];
+    const prepare = (env: NodeJS.ProcessEnv, args = [PREPARE_SCRIPT]) =>
+        spawnSync('timeout', [...timeoutArgs, 'bash', ...args], { cwd: fixture.tree2, env, encoding: 'utf8' });
+
+    const expectLocalVite = (modules: string, env: NodeJS.ProcessEnv) => {
+        execFileSync('bash', ['-c', checkDeps], { cwd: fixture.tree2, env });
+        expect(lstatSync(modules).isDirectory()).toBe(true);
+        expect(lstatSync(join(modules, 'vite')).isDirectory()).toBe(true);
+        const manifest = join(modules, 'vite/package.json');
+        expect(JSON.parse(readFileSync(manifest, 'utf8')).version).toBe('0.0.2-fixture');
+        return manifest;
+    };
+
+    const callerOverrides = { npm_config_ignore_scripts: 'false', npm_config_script_shell: '/bin/false' };
+
+    it('installs tree2 dependencies cold and reuses them when read-only', { timeout: CASE_TIMEOUT_MS }, async () => {
+        const { modules, env, assertIntact, npmCalls, git } = await setupOfflineFixture();
+        const head = git('rev-parse', 'HEAD');
+        const cold = prepare({ ...env, ...callerOverrides });
+        expect(cold.status, cold.stderr).toBe(0);
+        const manifest = expectLocalVite(modules, env);
+        expect(npmCalls()).toMatchObject([{ argv: ciArgs, ignoreScripts: 'true' }]);
+        expect(git('rev-parse', 'HEAD')).toBe(head);
+        expect(git('status', '--porcelain')).toBe('');
+        assertIntact();
+
+        const inode = lstatSync(manifest).ino;
+        execFileSync('chmod', ['-R', 'a-w', fixture.tree2]);
+        try {
+            const before = snapshotTree(modules);
+            const reuse = prepare(env);
+            expect(reuse.status, reuse.stderr).toBe(0);
+            expect(reuse.stdout).toBe('');
+            expect(reuse.stderr).toBe('');
+            expect(npmCalls()).toHaveLength(1);
+            expect(lstatSync(manifest).ino).toBe(inode);
+            expect(snapshotTree(modules)).toEqual(before);
+            assertIntact();
+        } finally {
+            execFileSync('chmod', ['-R', 'u+w', fixture.tree2]);
+        }
+    });
+
+    it('scrubs caller secrets and enforces ignore-scripts during npm ci', { timeout: CASE_TIMEOUT_MS }, async () => {
+        const { env, assertIntact, npmCalls } = await setupOfflineFixture();
+        const sentinel = 'SENTINEL-7f3c9e1d';
+        const result = prepare({
+            ...env,
+            ...callerOverrides,
+            SUPABASE_SERVICE_ROLE_KEY: sentinel,
+            STRIPE_SECRET_KEY_TEST: sentinel,
+            GH_TOKEN: sentinel,
+            ANTHROPIC_API_KEY: sentinel,
+            TURNSTILE_SECRET_KEY: sentinel,
+            NPM_TOKEN: sentinel,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const calls = npmCalls();
+        expect(calls).toHaveLength(1);
+        const call = calls[0]!;
+        expect(call.argv).toEqual(ciArgs);
+        const allowed = new Set([...scriptContract.installEnv, 'npm_config_ignore_scripts']);
+        for (const [name, value] of Object.entries(call.env)) {
+            expect(allowed.has(name), name).toBe(true);
+            expect(value, name).not.toContain(sentinel);
+        }
+        expect(call.env.npm_config_ignore_scripts).toBe('true');
+        expect(call.env.npm_config_script_shell).toBeUndefined();
+        assertIntact();
+    });
+
+    it.each(['non-root owner', 'unwritable cache and tmp', 'root-owned tree', 'missing owner'])(
+        'handles preparation as simulated root with %s',
+        { timeout: CASE_TIMEOUT_MS },
+        async (scenario) => {
+            const { root, tree2 } = fixture;
+            const { modules, serviceDir, env, npmCalls, assertIntact } = await setupOfflineFixture();
+            const ownerHome = join(root, 'owner-home');
+            const stubs = join(root, 'root-stubs');
+            const runuserCalls = join(root, 'runuser-calls');
+            const ownerCalls = join(root, 'owner-calls');
+            mkdirSync(stubs);
+            mkdirSync(ownerHome);
+            const stub = (tool: string, body: string) =>
+                writeFileSync(join(stubs, tool), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
+            stub(
+                'runuser',
+                `
+                echo "$*" >> ${shellQuote(runuserCalls)}
+                [ "$1" = -u ] && [ "$2" = fixture-owner ] && [ "$3" = -- ] || exit 99
+                shift 3
+                exec "$@"
+            `,
+            );
+            const uid = lstatSync(tree2).uid;
+            stub(
+                'getent',
+                `
+                [ "$1" = passwd ] && [ "$2" = ${uid} ] || exit 99
+                [ -z "\${GETENT_STATUS:-}" ] || exit "$GETENT_STATUS"
+                echo ${shellQuote(`fixture-owner:x:${uid}:${uid}::${ownerHome}:/bin/sh`)}
+            `,
+            );
+            for (const tool of ['chown', 'chmod']) stub(tool, `echo "$0 $*" >> ${shellQuote(ownerCalls)}`);
+
+            const unwritable = scenario === 'unwritable cache and tmp';
+            const cache = join(root, unwritable ? 'root-cache' : 'owner-cache');
+            const tmp = join(root, unwritable ? 'root-tmp' : 'owner-tmp');
+            for (const dir of [cache, tmp]) {
+                mkdirSync(dir);
+                if (unwritable) chmodSync(dir, 0o555);
+            }
+            const ownership = () =>
+                [tree2, join(tree2, '.git')].map((path) => {
+                    const { uid, gid, mode } = lstatSync(path);
+                    return { uid, gid, mode };
+                });
+            const before = ownership();
+            const rootEnv = { ...fixtureEnv(stubs, serviceDir), npm_config_cache: cache, TMPDIR: tmp };
+            const script = `
+                source ${PREPARE_SCRIPT}
+                id() { if [ "\${1:-}" = -u ]; then echo 0; else command id "$@"; fi; }
+                umask 077
+                ${unwritable ? `mktemp() { command mktemp ${shellQuote(join(root, 'prepare-log.XXXXXX'))}; }` : ''}
+                ${scenario === 'root-owned tree' ? 'worktree_owner_uid() { echo 0; }' : ''}
+                ${scenario === 'missing owner' ? 'export GETENT_STATUS=2' : ''}
+                main
+            `;
+            const result = prepare(rootEnv, ['-c', script]);
+            expect(existsSync(ownerCalls)).toBe(false);
+            expect(ownership()).toEqual(before);
+            assertIntact();
+            if (scenario === 'missing owner') {
+                expect(result.status).toBe(1);
+                expect(result.stderr.trim()).toBe(`FAILED worktree-prepare: cannot drop to worktree owner uid ${uid}`);
+                expect(lstatSync(modules, { throwIfNoEntry: false })).toBeUndefined();
+                expect(npmCalls()).toEqual([]);
+                return;
+            }
+
+            expect(result.status, result.stderr).toBe(0);
+            expectLocalVite(modules, env);
+            const calls = npmCalls();
+            expect(calls).toMatchObject([{ argv: ciArgs, ignoreScripts: 'true' }]);
+            for (const name of ['', ...readdirSync(modules, { recursive: true, encoding: 'utf8' })]) {
+                expect(lstatSync(join(modules, name)).mode & 0o004, name).toBeTruthy();
+            }
+            if (scenario === 'root-owned tree') {
+                expect(existsSync(runuserCalls)).toBe(false);
+                return;
+            }
+            const installs = readFileSync(runuserCalls, 'utf8')
+                .split('\n')
+                .filter((line) => line.startsWith('-u fixture-owner -- env -i '));
+            expect(installs).toHaveLength(1);
+            expect(
+                installs[0]!.endsWith(` npm_config_ignore_scripts=true ${scriptContract.installArgs.join(' ')}`),
+            ).toBe(true);
+            const received = calls[0]!.env;
+            expect(received.HOME).toBe(ownerHome);
+            expect(received.USER).toBe('fixture-owner');
+            expect(received.TMPDIR).toBe(unwritable ? undefined : tmp);
+            expect(received.npm_config_cache).toBe(unwritable ? undefined : cache);
+        },
+    );
+
     const expectBootRefusal = (env: NodeJS.ProcessEnv, reason: string) => {
         const result = spawnSync('timeout', [...timeoutArgs, npmAbs, 'run', 'qa:boot'], {
             cwd: fixture.tree2,
@@ -801,73 +1022,128 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
         expect(result.stderr.split('\n')).toContain(`FAILED worktree-prepare: ${reason}`);
     };
 
+    const startStubBoot = async (variant: InstallerVariant, serviceDir?: string, timeout?: string) => {
+        const stubPath = join(fixture.stubDir, 'npm');
+        writeFileSync(stubPath, buildStubInstaller(fixture, variant, ciArgs), { mode: 0o755 });
+
+        const spawnEnv = fixtureEnv(fixture.stubDir, serviceDir);
+        expect(spawnEnv.CLEFFY_QA_PREPARE_TIMEOUT).toBeUndefined();
+
+        if (timeout) spawnEnv.CLEFFY_QA_PREPARE_TIMEOUT = timeout;
+        const outer = spawn(npmAbs, ['run', 'qa:boot'], {
+            cwd: fixture.tree2,
+            detached: true,
+            stdio: timeout ? ['ignore', 'pipe', 'pipe'] : 'ignore',
+            env: spawnEnv,
+        });
+        const outerExitPromise = new Promise<OuterExit>((resolve) => {
+            let stderr = '';
+            outer.stdout?.resume();
+            outer.stderr?.setEncoding('utf8').on('data', (chunk) => {
+                stderr += chunk;
+            });
+            outer.once('close', (code, signal) => resolve({ code, signal, stderr }));
+        });
+
+        expect(outer.pid).toBeDefined();
+        const outerPid = outer.pid!;
+        registerForCleanup(outerPid, true);
+
+        const outerStat = readProcStat(outerPid);
+        expect(outerStat).not.toBeNull();
+        expect(outerStat!.pgid).toBe(outerPid);
+
+        const [installer, descendant] = await Promise.all([
+            waitForJsonFile<ProcessRecord>(join(fixture.recordsDir, 'installer.json'), 15_000),
+            waitForJsonFile<ProcessRecord>(join(fixture.recordsDir, 'descendant.json'), 15_000),
+        ]);
+        const recordsReadyAtMs = Date.now();
+        cleanupTargets.push({ pid: installer.pid, starttime: installer.starttime, group: true });
+        cleanupTargets.push({ pid: descendant.pid, starttime: descendant.starttime, group: true });
+
+        if (variant === 'partial-vite') {
+            accessSync(join(fixture.tree2, 'node_modules/.bin/vite'), constants.X_OK);
+            expect(existsSync(join(fixture.tree2, 'node_modules/vite/dist/node/index.js'))).toBe(false);
+        }
+        expect(installer.pgid).not.toBe(outerPid);
+        if (variant === 'escaped') {
+            expect(descendant.pgid).toBe(descendant.pid);
+            expect(descendant.pgid).not.toBe(installer.pgid);
+        } else {
+            expect(descendant.pgid).toBe(installer.pgid);
+        }
+
+        return { outerPid, outerExitPromise, installer, descendant, recordsReadyAtMs };
+    };
+
+    const observeInstall = async (
+        { outerPid, installer, descendant }: Awaited<ReturnType<typeof startStubBoot>>,
+        sibling?: ProcessRecord,
+        settleMs = OBSERVER_SETTLE_MS,
+    ) => {
+        const preReadyPath = join(fixture.reportDir, 'observer-ready.json');
+        const stopSignalPath = join(fixture.reportDir, 'stop-sent.json');
+        const reportPath = join(fixture.reportDir, 'observer.json');
+
+        const observer = await spawnObserver({
+            fixtureRoot: fixture.root,
+            tree2Modules: join(fixture.tree2, 'node_modules'),
+            lateMarkers: [fixture.insideLateMarker, fixture.outsideLateMarker],
+            recorded: [installer, descendant],
+            ignoredProcesses: sibling ? [sibling] : [],
+            preReadyPath,
+            stopSignalPath,
+            reportPath,
+            settleMs,
+            pollIntervalMs: OBSERVER_POLL_MS,
+            maxWaitForStopMs: 10_000,
+        });
+        expect(observer.pgid).not.toBe(outerPid);
+
+        return { stopSignalPath, reportPath };
+    };
+
+    const expectCleanStop = (report: ObserverReport) => {
+        expect(report.settledSampleCount).toBeGreaterThan(0);
+        expect(report).toMatchObject({
+            postSettleRecordedSurvivors: [],
+            postSettleFixtureSurvivors: [],
+            lateMarkersSeen: [],
+            lateMarkersPresentAtEnd: [],
+            nodeModulesPresentAtEnd: false,
+        });
+    };
+
+    it(
+        'enforces CLEFFY_QA_PREPARE_TIMEOUT and cleans up escaped descendants',
+        { timeout: CASE_TIMEOUT_MS },
+        async () => {
+            const { serviceDir, sibling, assertIntact } = await setupOfflineFixture();
+            const started = Date.now();
+            const boot = await startStubBoot('escaped', serviceDir, '1');
+            const exit = await boot.outerExitPromise;
+            const stopCompletedAtMs = Date.now();
+            expect(exit.code, exit.stderr).toBe(1);
+            expect(exit.signal).toBeNull();
+            expect(exit.stderr.split('\n')).toContain('FAILED worktree-prepare: npm ci timed out after 1s');
+            expect(stopCompletedAtMs - started).toBeLessThan(10_000);
+
+            const { stopSignalPath, reportPath } = await observeInstall(boot, sibling, 0);
+            writeJsonAtomic(stopSignalPath, {
+                stopCompletedAtMs,
+                windowEndMs: boot.recordsReadyAtMs + DELAYED_WRITE_MS + OBSERVER_TAIL_MS,
+            });
+            expectCleanStop(await waitForJsonFile<ObserverReport>(reportPath, 10_000));
+            assertIntact();
+        },
+    );
+
     const interruptedBootCase =
         (offline?: { serviceDir: string; sibling: ProcessRecord }) =>
         async (variant: InstallerVariant, stopMode: StopMode) => {
-            const stubPath = join(fixture.stubDir, 'npm');
-            writeFileSync(stubPath, buildStubInstaller(fixture, variant));
-            chmodSync(stubPath, 0o755);
-
-            const spawnEnv = fixtureEnv(fixture.stubDir, offline?.serviceDir);
-            expect(spawnEnv.CLEFFY_QA_PREPARE_TIMEOUT).toBeUndefined();
-
-            const outer: ChildProcess = spawn(npmAbs, ['run', 'qa:boot'], {
-                cwd: fixture.tree2,
-                detached: true,
-                stdio: 'ignore',
-                env: spawnEnv,
-            });
-            const outerExitPromise = new Promise<OuterExit>((resolve) => {
-                outer.once('exit', (code, signal) => resolve({ code, signal }));
-            });
-
-            expect(outer.pid).toBeDefined();
-            const outerPid = outer.pid!;
-            registerForCleanup(outerPid, true);
-
-            const outerStat = readProcStat(outerPid);
-            expect(outerStat).not.toBeNull();
-            expect(outerStat!.pgid).toBe(outerPid);
-
-            const [installer, descendant] = await Promise.all([
-                waitForJsonFile<ProcessRecord>(join(fixture.recordsDir, 'installer.json'), 15_000),
-                waitForJsonFile<ProcessRecord>(join(fixture.recordsDir, 'descendant.json'), 15_000),
-            ]);
-            const recordsReadyAtMs = Date.now();
-            cleanupTargets.push({ pid: installer.pid, starttime: installer.starttime, group: true });
-            cleanupTargets.push({ pid: descendant.pid, starttime: descendant.starttime, group: true });
-
-            if (variant === 'partial-vite') {
-                accessSync(join(fixture.tree2, 'node_modules/.bin/vite'), constants.X_OK);
-                expect(existsSync(join(fixture.tree2, 'node_modules/vite/dist/node/index.js'))).toBe(false);
-            }
-            expect(installer.pgid).not.toBe(outerPid);
-            if (variant === 'escaped') {
-                expect(descendant.pgid).toBe(descendant.pid);
-                expect(descendant.pgid).not.toBe(installer.pgid);
-            } else {
-                expect(descendant.pgid).toBe(installer.pgid);
-            }
-
-            const preReadyPath = join(fixture.reportDir, 'observer-ready.json');
-            const stopSignalPath = join(fixture.reportDir, 'stop-sent.json');
-            const reportPath = join(fixture.reportDir, 'observer.json');
-
-            const observer = await spawnObserver({
-                fixtureRoot: fixture.root,
-                tree2Modules: join(fixture.tree2, 'node_modules'),
-                lateMarkers: [fixture.insideLateMarker, fixture.outsideLateMarker],
-                recorded: [installer, descendant],
-                ignoredProcesses: offline ? [offline.sibling] : [],
-                preReadyPath,
-                stopSignalPath,
-                reportPath,
-                settleMs: OBSERVER_SETTLE_MS,
-                pollIntervalMs: OBSERVER_POLL_MS,
-                maxWaitForStopMs: 10_000,
-            });
-            expect(observer.pgid).not.toBe(outerPid);
-
+            const boot = await startStubBoot(variant, offline?.serviceDir);
+            const { outerPid, outerExitPromise, installer, descendant, recordsReadyAtMs } = boot;
+            const { stopSignalPath, reportPath } = await observeInstall(boot, offline?.sibling);
             const remainingWatchdogMs = recordsReadyAtMs + WATCHDOG_AFTER_RECORDS_MS - Date.now();
             if (remainingWatchdogMs > 0) {
                 await sleep(remainingWatchdogMs);
@@ -908,20 +1184,7 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
             expect(existsSync(join(fixture.laneDir, 'start.json'))).toBe(false);
             expect(report.preStopSeenPids).toContain(installer.pid);
             expect(report.preStopSeenPids).toContain(descendant.pid);
-            expect(report.settledSampleCount).toBeGreaterThan(0);
-            expect({
-                postSettleRecordedSurvivors: report.postSettleRecordedSurvivors,
-                postSettleFixtureSurvivors: report.postSettleFixtureSurvivors,
-                lateMarkersSeen: report.lateMarkersSeen,
-                lateMarkersPresentAtEnd: report.lateMarkersPresentAtEnd,
-                nodeModulesPresentAtEnd: report.nodeModulesPresentAtEnd,
-            }).toEqual({
-                postSettleRecordedSurvivors: [],
-                postSettleFixtureSurvivors: [],
-                lateMarkersSeen: [],
-                lateMarkersPresentAtEnd: [],
-                nodeModulesPresentAtEnd: false,
-            });
+            expectCleanStop(report);
         };
 
     it.each(matrix)(
@@ -944,20 +1207,15 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
             const offline = await setupOfflineFixture();
             const interrupt = interruptedBootCase(offline);
             await interrupt(variant, stopMode);
-            const { modules, env, assertIntact, npmCalls } = offline;
+            const { modules, env, assertIntact, npmCalls, git } = offline;
             expect(lstatSync(modules, { throwIfNoEntry: false })).toBeUndefined();
             assertIntact();
 
-            const options = { cwd: fixture.tree2, env, encoding: 'utf8' } as const;
-            execFileSync('timeout', [...timeoutArgs, 'bash', 'scripts/qa/prepare-worktree.sh'], options);
-            execFileSync('bash', ['-c', checkDeps], options);
-            expect(lstatSync(modules).isDirectory()).toBe(true);
-            expect(lstatSync(join(modules, 'vite')).isDirectory()).toBe(true);
-            expect(JSON.parse(readFileSync(join(modules, 'vite/package.json'), 'utf8')).version).toBe('0.0.2-fixture');
-            expect(npmCalls()).toEqual([
-                { argv: ['ci', '--no-audit', '--no-fund', '--ignore-scripts'], ignoreScripts: 'true' },
-            ]);
-            expect(execFileSync('git', ['status', '--porcelain'], options)).toBe('');
+            const result = prepare(env);
+            expect(result.status, result.stderr).toBe(0);
+            expectLocalVite(modules, env);
+            expect(npmCalls()).toMatchObject([{ argv: ciArgs, ignoreScripts: 'true' }]);
+            expect(git('status', '--porcelain')).toBe('');
             assertIntact();
         },
     );
@@ -976,9 +1234,8 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
         assertIntact();
 
         rmSync(modules, { recursive: true });
-        writeFileSync(join(fixture.stubDir, 'npm'), `#!/bin/bash\nset -e\n[ "$1" = ci ]\n${partialVite}\n`, {
-            mode: 0o755,
-        });
+        const partialInstaller = `#!/bin/bash\nset -e\n${checkInstallerArgs(ciArgs)}\n${partialVite}\n`;
+        writeFileSync(join(fixture.stubDir, 'npm'), partialInstaller, { mode: 0o755 });
         expectBootRefusal(
             { ...env, PATH: `${fixture.stubDir}:${env.PATH}` },
             'installed node_modules has no worktree-local vite',
