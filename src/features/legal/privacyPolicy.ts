@@ -71,6 +71,8 @@ const lessonCallCollection = [
     'Call audio and video travel encrypted between the two browsers, directly where possible.Calls are not recorded, and we do not store call audio or video.',
     // src/sync/callChannel.ts (#918): Realtime broadcast, not persisted.
     'Call setup information, including your IP address, passes through our servers to connect the call and is not kept. In a direct connection, the other person’s browser receives your IP address.',
+    // Lesson calls 1b (#1267): the teacher's open score is relayed over the call channel, not persisted.
+    'During a call, the teacher’s app tells the student’s app which score the teacher has open, so the student can open their own copy. This is not stored.',
 ];
 
 const aiSection: LegalDocument['sections'] =
@@ -243,8 +245,8 @@ export const PRIVACY_POLICY: LegalDocument = {
                     'Teachers see their students’ work on the scores they assign. A teacher’s practice notes are private to the teacher unless they choose to share them with the student.',
                     ...(features.lessonCall
                         ? [
-                              // src/features/call/useLessonCall.ts (#919): owner starts, picks one shared student.
-                              'Only a score’s owner can start a lesson call on it, and only the student they pick can join it, while the call runs.',
+                              // Lesson calls 1b (#1267): a teacher starts from a student's page, with one student on their list.
+                              'Only a teacher can start a lesson call, with one student on their list, and only that student can join it while the call runs.',
                           ]
                         : []),
                 ),
