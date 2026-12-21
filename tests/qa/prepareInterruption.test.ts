@@ -21,7 +21,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ROOT = process.cwd();
 const QA_FILES = [
@@ -610,22 +610,10 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
         ['escaped', 'forced'],
     ];
 
-    const writableNpmCache = () => {
-        const cache = process.env.npm_config_cache;
-        if (!cache) return;
-        try {
-            accessSync(cache, constants.W_OK);
-            return cache;
-        } catch {
-            return undefined;
-        }
-    };
-
     const fixtureEnv = (...dirs: (string | undefined)[]): NodeJS.ProcessEnv => ({
         PATH: [...dirs, process.env.PATH ?? '/usr/bin:/bin'].filter(Boolean).join(delimiter),
         HOME: fixture.homeDir,
         CLEFFY_QA_LANE_DIR: fixture.laneDir,
-        npm_config_cache: writableNpmCache(),
         TMPDIR: process.env.TMPDIR,
         npm_config_offline: 'true',
     });
@@ -775,6 +763,30 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
             assertIntact,
         };
     };
+
+    it.each(['sticky directory', 'regular file'])(
+        'isolates offline installs when the host cache is a %s',
+        async (kind) => {
+            const cache = join(fixture.root, 'host-cache');
+            if (kind === 'sticky directory') {
+                const tmp = join(cache, '_cacache/tmp');
+                mkdirSync(tmp, { recursive: true });
+                chmodSync(cache, 0o1777);
+                chmodSync(tmp, 0o555);
+            } else {
+                writeFileSync(cache, '');
+            }
+            const before = snapshotTree(cache);
+            vi.stubEnv('npm_config_cache', cache);
+            try {
+                const { assertIntact } = await setupOfflineFixture();
+                assertIntact();
+                expect(snapshotTree(cache)).toEqual(before);
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        },
+    );
 
     const checkDeps = 'source scripts/qa/boot-lane.sh && check_worktree_deps';
     const invalidExisting = 'existing node_modules has no worktree-local vite; refusing to replace it';
