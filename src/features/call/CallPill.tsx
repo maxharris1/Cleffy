@@ -14,6 +14,7 @@ interface CallPillProps {
     onMute: () => void;
     onExpand: () => void;
     stand?: boolean;
+    offScore?: boolean;
 }
 
 const CallTime = ({ start }: { start: number }) => {
@@ -41,16 +42,19 @@ export const CallPill = ({
     onMute,
     onExpand,
     stand,
+    offScore,
 }: CallPillProps) => (
     <div
         role="group"
         aria-label="Lesson call"
         data-ui-overlay
         className={[
-            'absolute z-30 w-max rounded-full bg-stone-900 text-[13px] text-white shadow-xl',
+            'z-30 w-max rounded-full bg-stone-900 text-[13px] text-white shadow-xl',
             stand
-                ? 'top-[calc(1rem+var(--safe-top))] left-1/2 max-w-[30%] -translate-x-1/2 max-sm:rounded-2xl'
-                : 'top-4 right-4 max-w-[calc(100%-2rem)]',
+                ? 'absolute top-[calc(1rem+var(--safe-top))] left-1/2 max-w-[30%] -translate-x-1/2 max-sm:rounded-2xl'
+                : offScore
+                  ? 'fixed right-6 bottom-6 max-w-[calc(100%-3rem)]'
+                  : 'absolute top-4 right-4 max-w-[calc(100%-2rem)]',
         ].join(' ')}
     >
         <button

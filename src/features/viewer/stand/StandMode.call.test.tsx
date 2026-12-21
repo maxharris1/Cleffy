@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { registerCallSurface } from '@/features/call/callSurface';
 import { CallWindow } from '@/features/call/CallWindow';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { computeDocumentLayout, pageFitView } from '@/features/viewer/geometry';
@@ -68,11 +69,11 @@ const renderCall = async () => {
     };
     const ready = vi.fn();
     render(
-        <>
+        <div ref={registerCallSurface}>
             <StandModeButton />
             <CallWindow call={call} role="teacher" remoteName="Ana Lopez" />
             <PdfViewport docId="stand-call" onStoreReady={ready} />
-        </>,
+        </div>,
     );
     await waitFor(() => expect(ready).toHaveBeenCalledWith(expect.anything()));
     await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(1));

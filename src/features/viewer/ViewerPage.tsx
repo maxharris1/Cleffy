@@ -15,6 +15,7 @@ import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/f
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
 import { CallStartedNotice } from '@/features/call/CallStartedNotice';
 import { CallWindow } from '@/features/call/CallWindow';
+import { registerCallSurface } from '@/features/call/callSurface';
 import { LessonCallButton } from '@/features/call/LessonCallButton';
 import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
 import { ShareExportMenu } from '@/features/export/ShareExportMenu';
@@ -1368,6 +1369,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     </div>
                 ) : null}
                 <div
+                    ref={registerCallSurface}
                     className={
                         pageOpen
                             ? 'relative flex min-h-0 flex-1 flex-col sm:flex-row sm:gap-5 sm:px-5 sm:pt-4 sm:pb-[5.5rem]'
