@@ -129,14 +129,22 @@ const usePhoneTile = () => {
     return { style, handleProps };
 };
 
-const useWindowFrame = ({ hidden = false, phoneWidth }: { hidden?: boolean; phoneWidth: string }) => {
+const useWindowFrame = ({
+    hidden = false,
+    fitContent,
+    phoneWidth,
+}: {
+    hidden?: boolean;
+    fitContent?: boolean;
+    phoneWidth: string;
+}) => {
     const wide = useMediaQuery('(min-width: 1024px)');
     const phone = !useMediaQuery('(min-width: 640px)');
     const tile = usePhoneTile();
     const surface = useCallSurface();
     const standSurface = useStandSurface();
     const dockRef = useRightDock();
-    const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement();
+    const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement({ fitContent });
     const docked = !phone && placement.mode === 'docked';
     const reservesDock = !!surface && wide && docked && !hidden && !standSurface;
     const ref = useCallback(
@@ -173,8 +181,10 @@ const useWindowFrame = ({ hidden = false, phoneWidth }: { hidden?: boolean; phon
     };
 };
 
+const SCROLL_TO_FIT: CSSProperties = { maxHeight: 'calc(100% - 2rem - var(--safe-top))', overflowY: 'auto' };
+
 const StoppedCallWindow = ({ call, role, remoteName, reason }: CallWindowProps & { reason: CallStopReason }) => {
-    const { surface, standSurface, frame } = useWindowFrame({ phoneWidth: 'w-64' });
+    const { surface, standSurface, frame } = useWindowFrame({ fitContent: true, phoneWidth: 'w-64' });
     const [closed, setClosed] = useState(false);
     const [retried, setRetried] = useState(false);
     if (closed) return null;
@@ -187,11 +197,14 @@ const StoppedCallWindow = ({ call, role, remoteName, reason }: CallWindowProps &
         void (role === 'teacher' ? call.start() : call.join());
     };
     const standFrame = {
-        style: undefined,
         className: `${FRAME} absolute top-[calc(1rem+var(--safe-top))] right-4 w-80 max-w-[calc(100%-2rem)]`,
     };
     return createPortal(
-        <section {...frame} {...(standSurface && standFrame)}>
+        <section
+            {...frame}
+            {...(standSurface && standFrame)}
+            style={{ ...(!standSurface && frame.style), ...SCROLL_TO_FIT }}
+        >
             <div className="flex h-8 items-center gap-2 px-2.5 text-xs font-semibold text-white select-none">
                 Lesson call
                 {reason !== 'ended' && (
@@ -206,19 +219,21 @@ const StoppedCallWindow = ({ call, role, remoteName, reason }: CallWindowProps &
             <div className="px-2 pb-2">
                 <ViewerNotice role="alert">
                     <p className="basis-full [overflow-wrap:anywhere]">{message}</p>
-                    {action === 'plans' ? (
-                        <a href="/pricing" className="font-semibold text-accent underline">
-                            View plans
-                        </a>
-                    ) : action === 'retry' ? (
-                        <Button size="sm" onClick={retry}>
-                            Try again
-                        </Button>
-                    ) : (
-                        <Button size="sm" variant="secondary" onClick={() => setClosed(true)}>
-                            Close
-                        </Button>
-                    )}
+                    <div className="sticky bottom-0 basis-full bg-paper">
+                        {action === 'plans' ? (
+                            <a href="/pricing" className="font-semibold text-accent underline">
+                                View plans
+                            </a>
+                        ) : action === 'retry' ? (
+                            <Button size="sm" onClick={retry}>
+                                Try again
+                            </Button>
+                        ) : (
+                            <Button size="sm" variant="secondary" onClick={() => setClosed(true)}>
+                                Close
+                            </Button>
+                        )}
+                    </div>
                 </ViewerNotice>
             </div>
         </section>,

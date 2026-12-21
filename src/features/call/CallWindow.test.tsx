@@ -8,6 +8,7 @@ import { CallWindow } from '@/features/call/CallWindow';
 import {
     CallPeerEngine,
     type CallPresenceUpdate,
+    type CallRole,
     type CallState,
     type PeerConnectionLike,
 } from '@/features/call/peerConnection';
@@ -1124,12 +1125,14 @@ describe('CallWindow', () => {
 describe('CallWindow placement', () => {
     let viewer = { width: 1200, height: 800 };
     let observed: (() => void)[] = [];
+    let messageHeight = 0;
     const region = () => screen.getByRole('region', { name: 'Lesson call' });
     const sizeOf = (element: HTMLElement) => {
         const width = parseFloat(element.style.width) || 320;
         const left = element.style.left ? parseFloat(element.style.left) : viewer.width - 16 - width;
         const top = element.style.top ? parseFloat(element.style.top) : 16;
-        return DOMRect.fromRect({ x: left, y: top, width, height: 32 + (width * 9) / 16 });
+        const height = within(element).queryByRole('alert') ? messageHeight : 32 + (width * 9) / 16;
+        return DOMRect.fromRect({ x: left, y: top, width, height });
     };
     const renderCall = () =>
         render(<CallWindow role="teacher" remoteName="Ana Lopez" call={makeCall({ status: 'connected' })} />);
@@ -1231,6 +1234,52 @@ describe('CallWindow placement', () => {
         expect(screen.getByRole('button', { name: 'Call window, floating' })).toBeInTheDocument();
         expect(region()).toHaveStyle({ left: '848px', top: '16px', width: '304px' });
         expect(published()).toBe('');
+    });
+
+    describe('when the call stops in a window at the bottom left', () => {
+        const stopAt = (height: number, props: { role: CallRole; remoteName: string }, state: CallState) => {
+            messageHeight = height;
+            window.localStorage.setItem(
+                'cleffy:call-window',
+                JSON.stringify({ mode: 'floating', width: 200, x: 0, y: 655 }),
+            );
+            const { rerender } = render(<CallWindow {...props} call={makeCall({ status: 'connected' })} />);
+            expect(region()).toHaveStyle({ left: '0px', top: '655px', width: '200px' });
+            rerender(<CallWindow {...props} call={makeCall(state)} />);
+        };
+        const student = { role: 'student', remoteName: 'Dr. Alexandra Montgomery-Williams' } as const;
+
+        it.each([
+            ['the ended message', student, { status: 'ended' }],
+            [
+                'the teacher’s dropped message',
+                { role: 'teacher', remoteName: 'Ana' },
+                { status: 'failed', reason: 'connection' },
+            ],
+        ] as const)('moves up so %s and its button fit in the score', (_, props, state) => {
+            stopAt(215, props, state);
+            expect(region()).toHaveStyle({ left: '0px', top: '585px', width: '200px' });
+        });
+
+        it('stays put when the message is no taller than the video was', () => {
+            stopAt(145, student, { status: 'ended' });
+            expect(region()).toHaveStyle({ top: '655px' });
+        });
+
+        it('moves again when the message grows or the score shrinks', () => {
+            stopAt(145, student, { status: 'ended' });
+            messageHeight = 215;
+            remeasure();
+            expect(region()).toHaveStyle({ top: '585px' });
+            viewer = { width: 1200, height: 436 };
+            remeasure();
+            expect(region()).toHaveStyle({ top: '221px' });
+        });
+
+        it('scrolls when the score is shorter than the message', () => {
+            stopAt(215, student, { status: 'ended' });
+            expect(region()).toHaveStyle({ overflowY: 'auto' });
+        });
     });
 });
 
