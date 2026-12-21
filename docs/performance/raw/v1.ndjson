@@ -1,0 +1,161 @@
+{"start": 1797481149950.8, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DKNkK4lH.js"}
+{"start": 1797481149950.8, "mark": "session-known", "at": 139.3}
+{"start": 1797481149950.8, "mark": "library-cache-paint", "at": 183.6}
+{"start": 1797481149950.8, "mark": "library-network-paint", "at": 215.8}
+{"start": 1797481149950.8, "endpoint": "thumbnails", "at": 188.9, "ms": 39.7, "status": 200}
+{"start": 1797481149950.8, "event": "reload", "at": 50, "title": 100, "titles": 100.6, "covers": 177.6, "allRows": 185.9}
+{"start": 1797481149950.8, "endpoint": "thumbnails", "at": 191, "ms": 42.7, "status": 200}
+{"start": 1797481149950.8, "endpoint": "documents", "at": 234.7, "ms": 7, "status": 204}
+{"start": 1797481149950.8, "endpoint": "documents", "at": 291.8, "ms": 20.7, "status": 204}
+{"start": 1797481149950.8, "event": "find", "at": 487.1, "editable": 14, "focus": false}
+{"start": 1797481149950.8, "mark": "library-cache-paint", "at": 828.2}
+{"start": 1797481149950.8, "mark": "library-network-paint", "at": 845.5}
+{"start": 1797481149950.8, "event": "library", "at": 814.5, "title": 10.7, "titles": 11.3, "covers": 11.5, "allRows": 44.7}
+{"start": 1797481149950.8, "event": "find", "at": 892.7, "editable": 18.8, "focus": false}
+{"start": 1797481149950.8, "mark": "library-cache-paint", "at": 1224.6}
+{"start": 1797481149950.8, "mark": "library-network-paint", "at": 1241.6}
+{"start": 1797481149950.8, "event": "library", "at": 1210.5, "title": 10.7, "titles": 11.3, "covers": 11.6, "allRows": 43.5}
+{"start": 1797481149950.8, "event": "find", "at": 1309.8, "editable": 10.3, "focus": false}
+{"start": 1797481149950.8, "mark": "library-cache-paint", "at": 1670.5}
+{"start": 1797481149950.8, "mark": "library-network-paint", "at": 1692}
+{"start": 1797481149950.8, "event": "library", "at": 1651.5, "title": 15.4, "titles": 16.1, "covers": 16.5, "allRows": 54.5}
+{"start": 1797481149950.8, "event": "find", "at": 1733.6, "editable": 11.3, "focus": false}
+{"start": 1797481149950.8, "mark": "library-cache-paint", "at": 2065.8}
+{"start": 1797481149950.8, "mark": "library-network-paint", "at": 2083.5}
+{"start": 1797481149950.8, "event": "library", "at": 2051.7, "title": 10.7, "titles": 11.4, "covers": 11.7, "allRows": 44.8}
+{"start": 1797481149950.8, "event": "find", "at": 2143.9, "editable": 11.8, "focus": false}
+{"start": 1797481149950.8, "endpoint": "imslp-search", "at": 2464.1, "ms": 164.2, "status": 200}
+{"start": 1797481149950.8, "event": "search", "at": 2450.8, "q": "moonlight", "first": 9.1, "target": 9.1, "complete": 186.2, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481149950.8, "endpoint": "imslp-work", "at": 2620, "ms": 103.8, "status": 200}
+{"start": 1797481149950.8, "event": "work", "at": 3165.3, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 13.1, "enabled": 13.2}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 3165.5}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 3165.6}
+{"start": 1797481149950.8, "event": "clear", "at": 3335.9, "popular": 32.8}
+{"start": 1797481149950.8, "endpoint": "imslp-search", "at": 3681.7, "ms": 24, "status": 200}
+{"start": 1797481149950.8, "event": "search", "at": 3664.6, "q": "fur elise", "first": 10.6, "target": 10.7, "complete": 50.6, "count": 5, "firstTitle": "F\u00fcr Elise, WoO 59", "hash": 1396539864}
+{"start": 1797481149950.8, "endpoint": "imslp-work", "at": 3831, "ms": 24.4, "status": 200}
+{"start": 1797481149950.8, "event": "work", "at": 4281, "q": "F\u00fcr Elise, WoO 59", "panel": 3.9, "enabled": 3.9}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 4281.1}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 4281.1}
+{"start": 1797481149950.8, "event": "clear", "at": 4432.1, "popular": 29.5}
+{"start": 1797481149950.8, "endpoint": "imslp-search", "at": 4755.4, "ms": 19.1, "status": 200}
+{"start": 1797481149950.8, "event": "search", "at": 4747.6, "q": "clair de lune", "first": 4.6, "target": 4.6, "complete": 35.1, "count": 23, "firstTitle": "Suite bergamasque, CD 82", "hash": -2050140522}
+{"start": 1797481149950.8, "endpoint": "imslp-work", "at": 4912.4, "ms": 17.7, "status": 200}
+{"start": 1797481149950.8, "event": "work", "at": 5318, "q": "Suite bergamasque, CD 82", "panel": 7.5, "enabled": 7.6}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 5318.1}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 5318.2}
+{"start": 1797481149950.8, "event": "clear", "at": 5473.5, "popular": 17.9}
+{"start": 1797481149950.8, "endpoint": "imslp-search", "at": 5788.3, "ms": 19.9, "status": 200}
+{"start": 1797481149950.8, "event": "search", "at": 5779.5, "q": "gymnopedies", "first": 6, "target": 6.1, "complete": 36.1, "count": 6, "firstTitle": "3 Gymnop\u00e9dies", "hash": -1714892077}
+{"start": 1797481149950.8, "endpoint": "imslp-work", "at": 5947.5, "ms": 25.4, "status": 200}
+{"start": 1797481149950.8, "event": "work", "at": 6336, "q": "3 Gymnop\u00e9dies", "panel": 5.7, "enabled": 5.8}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 6336.1}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 6336.1}
+{"start": 1797481149950.8, "event": "clear", "at": 6490.3, "popular": 43.3}
+{"start": 1797481149950.8, "event": "search", "at": 11046.7, "q": "moonlight", "first": 12.9, "target": 13, "complete": 13, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481149950.8, "event": "work", "at": 11110.7, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 4.2, "enabled": 4.2}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 11110.9}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 11110.9}
+{"start": 1797481149950.8, "event": "clear", "at": 11285, "popular": 13.9}
+{"start": 1797481149950.8, "event": "longtask", "at": 11577.3, "ms": 121}
+{"start": 1797481149950.8, "event": "search", "at": 11749.8, "q": "moonlight", "first": 15.4, "target": 15.4, "complete": 15.5, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481149950.8, "event": "work", "at": 11798, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 6.4, "enabled": 6.4}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 11798.1}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 11798.1}
+{"start": 1797481149950.8, "event": "clear", "at": 11951.5, "popular": 11.4}
+{"start": 1797481149950.8, "event": "search", "at": 12248.8, "q": "moonlight", "first": 11.7, "target": 11.8, "complete": 11.8, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481149950.8, "event": "work", "at": 12286.5, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 4.9, "enabled": 4.9}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 12286.5}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 12286.6}
+{"start": 1797481149950.8, "event": "clear", "at": 12441.5, "popular": 26.7}
+{"start": 1797481149950.8, "event": "search", "at": 12756.2, "q": "moonlight", "first": 12.2, "target": 12.3, "complete": 12.3, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481149950.8, "event": "work", "at": 12794.9, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 4.7, "enabled": 4.7}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 12795}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 12795}
+{"start": 1797481149950.8, "event": "clear", "at": 12940.8, "popular": 34.3}
+{"start": 1797481149950.8, "event": "search", "at": 13262.9, "q": "moonlight", "first": 10.4, "target": 10.5, "complete": 10.5, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481149950.8, "event": "work", "at": 13293.7, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 6, "enabled": 6}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 13293.7}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 13293.7}
+{"start": 1797481149950.8, "event": "clear", "at": 13443.9, "popular": 44.3}
+{"start": 1797481149950.8, "event": "search", "at": 13766.2, "q": "moonlight", "first": 11.3, "target": 11.3, "complete": 11.3, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481149950.8, "event": "work", "at": 13805.1, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 3.6, "enabled": 3.6}
+{"start": 1797481149950.8, "mark": "imslp-work-click", "at": 13805.2}
+{"start": 1797481149950.8, "mark": "imslp-work-ready", "at": 13805.2}
+{"start": 1797481149950.8, "event": "clear", "at": 13948.1, "popular": 17.2}
+{"start": 1797481149950.8, "mark": "library-cache-paint", "at": 14260.5}
+{"start": 1797481149950.8, "mark": "library-network-paint", "at": 14275.1}
+{"start": 1797481149950.8, "event": "library", "at": 14245.2, "title": 12.4, "titles": 13, "covers": 13.2, "allRows": 41.3}
+{"start": 1797481164241.8, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DKNkK4lH.js"}
+{"start": 1797481164241.8, "mark": "session-known", "at": 53.7}
+{"start": 1797481164241.8, "mark": "library-network-paint", "at": 152.6}
+{"start": 1797481164241.8, "endpoint": "thumbnails", "at": 156.8, "ms": 21.8, "status": 200}
+{"start": 1797481164241.8, "endpoint": "thumbnails", "at": 158.9, "ms": 23.8, "status": 200}
+{"start": 1797481164241.8, "event": "reload", "at": 29.5, "title": 32.4, "titles": 32.9, "covers": 148.4, "allRows": 163.6}
+{"start": 1797481164241.8, "endpoint": "documents", "at": 188.8, "ms": 6.5, "status": 204}
+{"start": 1797481164241.8, "endpoint": "documents", "at": 190, "ms": 5.7, "status": 204}
+{"start": 1797481164241.8, "event": "find", "at": 1688, "editable": 16.4, "focus": false}
+{"start": 1797481164241.8, "mark": "library-cache-paint", "at": 2031.7}
+{"start": 1797481164241.8, "mark": "library-network-paint", "at": 2047.5}
+{"start": 1797481164241.8, "event": "library", "at": 2019.5, "title": 9.3, "titles": 9.8, "covers": 10, "allRows": 44.8}
+{"start": 1797481166309.7, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DKNkK4lH.js"}
+{"start": 1797481166309.7, "mark": "session-known", "at": 23.5}
+{"start": 1797481166309.7, "mark": "library-cache-paint", "at": 78.9}
+{"start": 1797481166309.7, "endpoint": "thumbnails", "at": 79.6, "ms": 12.9, "status": 200}
+{"start": 1797481166309.7, "mark": "library-network-paint", "at": 137.1}
+{"start": 1797481166309.7, "endpoint": "thumbnails", "at": 127.1, "ms": 16.1, "status": 200}
+{"start": 1797481166309.7, "endpoint": "documents", "at": 145.8, "ms": 3.9, "status": 204}
+{"start": 1797481166309.7, "event": "reload", "at": 19, "title": 12.9, "titles": 13.4, "covers": 123.6, "allRows": 142.4}
+{"start": 1797481166309.7, "endpoint": "documents", "at": 157.2, "ms": 4.3, "status": 204}
+{"start": 1797481166309.7, "event": "find", "at": 1646.2, "editable": 10.2, "focus": false}
+{"start": 1797481166309.7, "mark": "library-cache-paint", "at": 2016.7}
+{"start": 1797481166309.7, "mark": "library-network-paint", "at": 2037.4}
+{"start": 1797481166309.7, "event": "library", "at": 1998, "title": 23.6, "titles": 24.3, "covers": 24.6, "allRows": 50.1}
+{"start": 1797481168370.3, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DKNkK4lH.js"}
+{"start": 1797481168370.3, "mark": "session-known", "at": 127.1}
+{"start": 1797481168370.3, "mark": "library-cache-paint", "at": 164.3}
+{"start": 1797481168370.3, "mark": "library-network-paint", "at": 164.7}
+{"start": 1797481168370.3, "endpoint": "thumbnails", "at": 169, "ms": 19.7, "status": 200}
+{"start": 1797481168370.3, "endpoint": "thumbnails", "at": 171.2, "ms": 19.5, "status": 200}
+{"start": 1797481168370.3, "event": "reload", "at": 30.9, "title": 102.4, "titles": 103, "covers": 159, "allRows": 186.3}
+{"start": 1797481168370.3, "endpoint": "documents", "at": 209.5, "ms": 4.8, "status": 204}
+{"start": 1797481168370.3, "endpoint": "documents", "at": 209.7, "ms": 5, "status": 204}
+{"start": 1797481168370.3, "event": "find", "at": 1716.5, "editable": 19.6, "focus": false}
+{"start": 1797481168370.3, "mark": "library-cache-paint", "at": 2052.7}
+{"start": 1797481168370.3, "mark": "library-network-paint", "at": 2074.4}
+{"start": 1797481168370.3, "event": "library", "at": 2032.4, "title": 25.6, "titles": 26.3, "covers": 26.5, "allRows": 58.6}
+{"start": 1797481168370.3, "event": "find", "at": 2128.4, "editable": 12.4, "focus": false}
+{"start": 1797481168370.3, "endpoint": "imslp-search", "at": 2455.6, "ms": 24, "status": 200}
+{"start": 1797481168370.3, "event": "search", "at": 2442.4, "q": "moonlight", "first": 7.4, "target": 7.5, "complete": 45.9, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -801683856}
+{"start": 1797481168370.3, "endpoint": "imslp-work", "at": 2608.6, "ms": 18.5, "status": 200}
+{"start": 1797481168370.3, "event": "work", "at": 3008, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 5.5, "enabled": 5.6}
+{"start": 1797481168370.3, "mark": "imslp-work-click", "at": 3008.1}
+{"start": 1797481168370.3, "mark": "imslp-work-ready", "at": 3008.2}
+{"start": 1797481168370.3, "event": "add", "at": 3348.3}
+{"start": 1797481168370.3, "mark": "imslp-add-click", "at": 3348.3}
+{"start": 1797481168370.3, "mark": "imslp-edge-start", "at": 3351.5}
+{"start": 1797481168370.3, "endpoint": "imslp-download", "at": 3351.7, "ms": 174.3, "status": 200}
+{"start": 1797481168370.3, "mark": "imslp-edge-done", "at": 3526.4}
+{"start": 1797481168370.3, "mark": "imslp-fetch-doc-done", "at": 3527}
+{"start": 1797481168370.3, "mark": "imslp-navigate", "at": 3527.3}
+{"start": 1797481168370.3, "mark": "pdf-doc-open", "at": 3539.4}
+{"start": 1797481168370.3, "mark": "viewer-mount", "at": 3539.7}
+{"start": 1797481168370.3, "endpoint": "documents", "at": 3541.5, "ms": 10.3, "status": 200}
+{"start": 1797481168370.3, "endpoint": "scores", "at": 3539.7, "ms": 29.1, "status": 200}
+{"start": 1797481168370.3, "endpoint": "scores", "at": 3556.7, "ms": 12.3, "status": null}
+{"start": 1797481168370.3, "mark": "pdf-sizes-ready", "at": 3572.6}
+{"start": 1797481168370.3, "mark": "viewer-confirmed", "at": 3581.4}
+{"start": 1797481168370.3, "mark": "pdf-page1-painted", "at": 3855.2}
+{"start": 1797481168370.3, "mark": "library-cache-paint", "at": 5308.7}
+{"start": 1797481168370.3, "mark": "library-network-paint", "at": 5333.4}
+{"start": 1797481173703.4, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DKNkK4lH.js"}
+{"start": 1797481173703.4, "mark": "session-known", "at": 132.2}
+{"start": 1797481173703.4, "mark": "library-cache-paint", "at": 169.9}
+{"start": 1797481173703.4, "mark": "library-network-paint", "at": 170.6}
+{"start": 1797481173703.4, "endpoint": "thumbnails", "at": 175.4, "ms": 24.1, "status": 200}
+{"start": 1797481173703.4, "event": "reload", "at": 31.2, "title": 110.9, "titles": 111.5, "covers": 168.7, "allRows": 182.7}
+{"start": 1797481173703.4, "endpoint": "thumbnails", "at": 184.2, "ms": 25.9, "status": 200}
+{"start": 1797481173703.4, "endpoint": "documents", "at": 208.1, "ms": 12.7, "status": 204}
+{"start": 1797481173703.4, "endpoint": "documents", "at": 215.2, "ms": 11.4, "status": 204}
+{"start": 1797481173703.4, "endpoint": "thumbnails", "at": 397.4, "ms": 29.5, "status": 200}
+{"start": 1797481173703.4, "endpoint": "documents", "at": 428.6, "ms": 4.4, "status": 204}

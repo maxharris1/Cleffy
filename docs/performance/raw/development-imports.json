@@ -1,0 +1,168 @@
+[
+    {
+        "work": "moonlight",
+        "publisher": "Ullstein, 1918",
+        "trial": {
+            "tag": "add moonlight",
+            "at": "2026-12-17T13:12:28.346Z",
+            "bounds": { "viewer": [4369, 4404], "canvas": [4796, 4835] },
+            "action": 18,
+            "info": [998, 1412, "visible"],
+            "samples": 841
+        },
+        "id": "a3fdc072-e3dd-48ee-b6f7-5bf8e42c3cc5",
+        "screens": [15140],
+        "observedBlankAt": 4912,
+        "visibleBy": 15140,
+        "returnBy": 135,
+        "inLibraryBy": 28205,
+        "beforeReload": "Piano Sonata No.14, Op.27 No.2",
+        "reloadBy": 233,
+        "afterReload": "Piano Sonata No.14, Op.27 No.2",
+        "count": 3,
+        "originalsPresent": true,
+        "pageOne": "Music",
+        "removedAt": "2026-12-17T13:16:44.883Z",
+        "search": {
+            "tag": "fill moonlight",
+            "at": "2026-12-17T13:12:02.303Z",
+            "bounds": { "done": [2195, 2258], "ready": [2195, 2258] },
+            "action": 14,
+            "info": [
+                23,
+                "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+                -1209233803,
+                "visible",
+                "Piano · 23 results",
+                false
+            ],
+            "samples": 316
+        },
+        "selection": {
+            "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            "at": "2026-12-17T13:12:04.561Z",
+            "bounds": { "add": [812, 855], "panel": [812, 855] },
+            "action": 23,
+            "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+            "samples": 113,
+            "edition": "123",
+            "publisher": "Ullstein, 1918"
+        }
+    },
+    {
+        "work": "fur elise",
+        "publisher": "Bessel",
+        "trial": {
+            "tag": "add fur elise",
+            "at": "2026-12-17T13:13:26.303Z",
+            "bounds": { "viewer": [6396, 6431], "canvas": [7112, 7144] },
+            "action": 18,
+            "info": [1625, 2113, "visible"],
+            "samples": 1203
+        },
+        "id": "689f66b8-fd86-40d4-b114-94d9a5e52721",
+        "observedBy": 7252,
+        "frames": [
+            [7261, 7290],
+            [7411, 7441],
+            [7622, 7746],
+            [8088, 8119],
+            [8661, 8771]
+        ],
+        "visibleBy": 8771,
+        "blankFrames": 4,
+        "pageOne": "Printed catalog page",
+        "returnBy": 39,
+        "inLibraryBy": 19030,
+        "beforeReload": "Für Elise, WoO 59",
+        "reloadBy": 150,
+        "afterReload": "Für Elise, WoO 59",
+        "count": 4,
+        "originalsPresent": true,
+        "removedAt": "2026-12-17T13:16:34.895Z",
+        "search": {
+            "tag": "fill fur elise",
+            "at": "2026-12-17T13:13:12.257Z",
+            "bounds": { "done": [1573, 1607], "ready": [1573, 1607] },
+            "action": 11,
+            "info": [
+                25,
+                "Für Elise, WoO 59 Beethoven, Ludwig van Fur Elise - A Conversation for Two Trumpets",
+                -96064360,
+                "visible",
+                "Piano · 25 results",
+                false
+            ],
+            "samples": 241
+        },
+        "selection": {
+            "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van Fur Elise - A Conversation for Two Trumpets",
+            "at": "2026-12-17T13:13:13.864Z",
+            "bounds": { "add": [840, 881], "panel": [840, 881] },
+            "action": 25,
+            "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+            "samples": 139,
+            "edition": "44",
+            "publisher": "Bessel"
+        }
+    },
+    {
+        "work": "clair de lune",
+        "publisher": "E. Fromont, 1905",
+        "trial": {
+            "tag": "add clair de lune",
+            "at": "2026-12-17T13:14:13.837Z",
+            "bounds": { "viewer": [9380, 9407], "canvas": [10149, 10185] },
+            "action": 13,
+            "info": [1124, 1543, "visible"],
+            "samples": 1653
+        },
+        "id": "ee8cd00c-6155-441a-b787-30ef080fa37b",
+        "observedBy": 10231,
+        "frames": [
+            [10239, 10280],
+            [10402, 10480],
+            [10661, 10702],
+            [11043, 11133],
+            [11675, 11729]
+        ],
+        "screens": [18865],
+        "visibleBy": 18865,
+        "blankFrames": 5,
+        "pageOne": "Clair de lune title page",
+        "returnBy": 43,
+        "inLibraryBy": 26897,
+        "beforeReload": "Suite bergamasque, CD 82",
+        "reloadBy": 145,
+        "afterReload": "Suite bergamasque, CD 82",
+        "count": 5,
+        "originalsPresent": true,
+        "removedAt": "2026-12-17T13:16:20.504Z",
+        "search": {
+            "tag": "fill clair de lune",
+            "at": "2026-12-17T13:13:46.297Z",
+            "bounds": { "done": [1423, 1463], "ready": [1423, 1463] },
+            "action": 13,
+            "info": [
+                40,
+                "Suite bergamasque, CD 82 Debussy, Claude Source: Internet Archive",
+                -134867234,
+                "visible",
+                "Piano · 40 results",
+                false
+            ],
+            "samples": 219
+        },
+        "selection": {
+            "tag": "pick Suite bergamasque, CD 82 Debussy, Claude Source: Internet Archive",
+            "at": "2026-12-17T13:13:47.760Z",
+            "bounds": { "add": [690, 739], "panel": [690, 739] },
+            "action": 27,
+            "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+            "samples": 111,
+            "edition": "145",
+            "publisher": "E. Fromont, 1905"
+        }
+    },
+    { "at": "2026-12-17T13:16:56.434Z", "sameOriginals": true, "originalCount": 2, "finalCount": 2, "testIdsLeft": [] }
+]

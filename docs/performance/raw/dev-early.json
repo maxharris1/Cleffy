@@ -1,0 +1,118 @@
+[
+    {
+        "tag": "early moonlight",
+        "at": "2026-12-17T14:57:11.701Z",
+        "bounds": {
+            "target": [0, 63]
+        },
+        "action": 39,
+        "info": [0, null, 0, "visible", "Piano · Searching scores…", false],
+        "samples": 1,
+        "preview": {
+            "busy": "true",
+            "enabled": true,
+            "name": "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van"
+        }
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T14:57:11.775Z",
+        "bounds": {
+            "add": [945, 1043],
+            "editions": [945, 1043],
+            "panel": [945, 1043]
+        },
+        "action": 58,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "samples": 93,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "early fur elise",
+        "at": "2026-12-17T14:57:18.086Z",
+        "bounds": {
+            "target": [0, 29]
+        },
+        "action": 18,
+        "info": [0, null, 0, "visible", "Piano · Searching scores…", false],
+        "samples": 1,
+        "preview": {
+            "busy": "true",
+            "enabled": true,
+            "name": "Für Elise, WoO 59 Beethoven, Ludwig van"
+        }
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T14:57:18.125Z",
+        "bounds": {
+            "add": [405, 449],
+            "editions": [405, 449],
+            "panel": [405, 449]
+        },
+        "action": 25,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "samples": 56,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "early clair de lune",
+        "at": "2026-12-17T14:57:18.868Z",
+        "bounds": {
+            "target": [0, 35]
+        },
+        "action": 23,
+        "info": [0, null, 0, "visible", "Piano · Searching scores…", false],
+        "samples": 1,
+        "preview": {
+            "busy": "true",
+            "enabled": true,
+            "name": "Suite bergamasque, CD 82 Debussy, Claude"
+        }
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T14:57:18.920Z",
+        "bounds": {
+            "add": [384, 425],
+            "editions": [384, 425],
+            "panel": [384, 425]
+        },
+        "action": 22,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "samples": 52,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "early gymnopedies",
+        "at": "2026-12-17T14:57:19.545Z",
+        "bounds": {
+            "target": [0, 26]
+        },
+        "action": 14,
+        "info": [0, null, 0, "visible", "Piano · Searching scores…", false],
+        "samples": 1,
+        "preview": {
+            "busy": "true",
+            "enabled": true,
+            "name": "3 Gymnopédies Satie, Erik"
+        }
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T14:57:19.580Z",
+        "bounds": {
+            "add": [360, 397],
+            "editions": [360, 397],
+            "panel": [360, 397]
+        },
+        "action": 21,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "samples": 51,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    }
+]

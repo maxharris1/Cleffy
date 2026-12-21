@@ -1,0 +1,33 @@
+[
+    {
+        "time": "2026-12-17T21:43:59.635000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 2.3,
+        "spans": {},
+        "coldStart": true
+    },
+    {
+        "time": "2026-12-17T21:43:59.998000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 201.6,
+        "spans": {
+            "work_cache": 195.8
+        },
+        "coldStart": true,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T21:44:00.226000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 502.8,
+        "spans": {
+            "search_preflight": 483.6
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 113
+    }
+]

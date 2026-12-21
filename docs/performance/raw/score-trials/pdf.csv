@@ -1,0 +1,151 @@
+group,arm,kind,scan,at,id,command,ready,postEdge,edgeBrowser,paint,sizes,raster,confirmed,metadataGets,empty,detached,restored,verifiedCopy,matched,samples,edge,handler,checks,transfer,headers,ranges,created,back
+initial,control,add,Ullstein,2026-12-17T23:26:30.599Z,0fdc1d07-1a78-41d7-b1cf-3fc93ea81d05,25,1603,789,659,1603,1451,149,226,2,0,0,False,False,7,7,637,511,110.1,785,191,1,507,174
+initial,control,add,Bessel,2026-12-17T23:26:33.701Z,510c248a-96c1-434d-994e-b4369c18217a,17,1523,461,549,1523,1015,503,248,2,0,0,False,False,7,7,527,406.2,118.7,459,414,1,400,170
+initial,control,reopen,Bessel,2026-12-17T23:26:47.472Z,510c248a-96c1-434d-994e-b4369c18217a,18,1447,,,1447,10,1427,208,2,0,0,False,False,7,7,,,,,,,,146
+initial,control,reopen,Fromont,2026-12-17T23:26:49.537Z,9b6f93ba-79d4-45eb-bbab-4e0371aabb11,17,890,,,890,22,859,179,2,0,0,False,False,7,7,,,,,,,,164
+initial,control,reopen,Ullstein,2026-12-17T23:26:50.926Z,0fdc1d07-1a78-41d7-b1cf-3fc93ea81d05,19,505,,,505,63,436,158,2,0,0,False,False,7,7,,,,,,,,138
+initial,transfer,add,Ullstein,2026-12-17T23:27:01.810Z,cd5be09f-7672-41bc-a0e2-e5c7db7e6a56,17,1739,975,590,1739,1571,161,138,2,0,0,False,False,7,7,568,447.6,141.6,970,523,1,436,157
+initial,transfer,add,Bessel,2026-12-17T23:27:04.699Z,e050dd1d-c73d-4421-a9ba-c54a9913a320,25,1967,934,570,1967,1507,454,158,2,0,0,False,False,7,7,550,442.1,125.8,932,218,1,422,147
+initial,transfer,add,Fromont,2026-12-17T23:27:08.109Z,be69cb04-d240-4fc8-87fe-3d8332da440c,17,1712,299,564,1712,867,835,144,2,0,0,False,False,7,7,534,423.1,127.6,296,200,1,426,168
+initial,transfer,reopen,Bessel,2026-12-17T23:27:10.374Z,e050dd1d-c73d-4421-a9ba-c54a9913a320,18,1183,,,1183,11,1160,115,2,0,0,False,False,7,7,,,,,,,,217
+initial,transfer,reopen,Fromont,2026-12-17T23:27:12.406Z,be69cb04-d240-4fc8-87fe-3d8332da440c,18,890,,,890,10,875,175,2,0,0,False,False,7,7,,,,,,,,183
+initial,transfer,reopen,Ullstein,2026-12-17T23:27:13.859Z,cd5be09f-7672-41bc-a0e2-e5c7db7e6a56,18,451,,,451,10,407,136,2,0,0,False,False,7,7,,,,,,,,144
+initial,control,add,Fromont,2026-12-17T23:27:57.919Z,890838b9-4859-4fca-a2a0-717fa5310d83,17,2278,814,601,2278,1417,851,217,2,0,0,False,False,7,7,579,483.2,126.6,810,315,1,470,184
+initial,raster,add,Ullstein,2026-12-17T23:28:02.163Z,cce098ed-497f-4c0e-a601-a31c730e91a2,18,2540,1067,1300,2540,2372,161,227,2,0,0,False,False,7,7,1250,954.2,107.5,1064,540,1,591,253
+initial,raster,add,Bessel,2026-12-17T23:28:06.125Z,b21f0410-578a-4a1d-86f7-93e31a0c1a34,16,1823,787,560,1823,1349,470,289,2,0,1,False,False,7,7,529,404.9,120.9,784,454,1,401,1095
+initial,raster,add,Fromont,2026-12-17T23:28:12.248Z,89d910ec-a914-4ac7-b203-6eb6c04f7533,27,2450,929,670,2450,1602,836,168,2,0,0,False,False,7,7,644,492,164.4,926,404,1,470,321
+initial,raster,reopen,Bessel,2026-12-17T23:28:15.379Z,b21f0410-578a-4a1d-86f7-93e31a0c1a34,27,1474,,,1474,13,1454,363,2,0,0,False,False,7,7,,,,,,,,226
+initial,raster,reopen,Fromont,2026-12-17T23:28:17.780Z,89d910ec-a914-4ac7-b203-6eb6c04f7533,23,871,,,871,10,851,251,2,0,0,False,False,7,7,,,,,,,,167
+initial,raster,reopen,Ullstein,2026-12-17T23:28:19.225Z,cce098ed-497f-4c0e-a601-a31c730e91a2,17,656,,,656,12,639,301,2,0,0,False,False,7,7,,,,,,,,154
+initial,join,add,Ullstein,2026-12-17T23:28:28.565Z,d634811d-2510-4200-9849-5e81a280788a,18,2020,1218,625,2020,1849,163,187,1,0,0,False,False,7,7,462,356.3,117.8,1213,767,1,500,211
+initial,join,add,Bessel,2026-12-17T23:28:32.028Z,62d4324d-6c1f-437d-a7a7-e1c76e0deea2,10,2204,1157,580,2204,1739,460,231,1,0,0,False,False,7,7,552,427.3,120.2,1154,525,1,426,195
+initial,join,add,Fromont,2026-12-17T23:28:37.327Z,1a9581b4-8581-4b3c-ae2a-30d6fa389fc4,15,2394,908,625,2394,1535,848,165,1,0,0,False,False,7,7,545,430.3,120.1,905,389,1,429,180
+initial,join,reopen,Bessel,2026-12-17T23:28:40.326Z,62d4324d-6c1f-437d-a7a7-e1c76e0deea2,26,1534,,,1534,23,1471,194,1,0,0,False,False,7,7,,,,,,,,184
+initial,join,reopen,Fromont,2026-12-17T23:28:42.721Z,1a9581b4-8581-4b3c-ae2a-30d6fa389fc4,23,996,,,996,25,964,170,1,0,0,False,False,7,7,,,,,,,,194
+initial,join,reopen,Ullstein,2026-12-17T23:28:44.322Z,d634811d-2510-4200-9849-5e81a280788a,19,665,,,665,11,641,160,1,0,0,False,False,7,7,,,,,,,,342
+initial,join,add,Fromont,2026-12-17T23:29:06.018Z,d9aca08f-0a62-4edf-86c9-44ade76df685,979,1906,484,557,1906,1044,855,266,1,0,1,False,False,7,7,528,403.9,118.1,453,292,1,1373,209
+initial,join,add,Bessel,2026-12-17T23:29:11.588Z,cef0382a-d293-4827-97a2-d1a603218a85,17,2215,1157,582,2215,1743,466,161,1,0,0,False,False,7,7,545,415.8,130.9,1155,691,1,419,168
+initial,join,add,Ullstein,2026-12-17T23:29:15.326Z,d82dd066-28ef-4d47-aa95-060b7d4d53ca,25,1672,966,530,1672,1499,167,156,1,0,0,False,False,7,7,502,379.9,107.4,962,652,1,399,266
+initial,join,reopen,Bessel,2026-12-17T23:29:17.756Z,cef0382a-d293-4827-97a2-d1a603218a85,24,514,,,514,19,489,154,1,0,0,False,False,7,7,,,,,,,,235
+initial,join,reopen,Fromont,2026-12-17T23:29:19.197Z,d9aca08f-0a62-4edf-86c9-44ade76df685,29,1039,,,1039,19,1011,150,1,0,0,False,False,7,7,,,,,,,,391
+initial,join,reopen,Ullstein,2026-12-17T23:29:21.323Z,d82dd066-28ef-4d47-aa95-060b7d4d53ca,366,204,,,172,15,153,204,1,0,0,False,False,7,7,,,,,,,,178
+initial,raster,add,Fromont,2026-12-17T23:29:31.002Z,8cc35d1a-a08c-45bc-be21-1a7a8cf97cba,550,2443,807,811,2443,1621,815,236,2,0,3,False,False,7,7,784,570.8,156.9,773,461,1,661,1909
+initial,raster,add,Bessel,2026-12-17T23:29:55.895Z,4a2910b3-8ad3-4c43-b26b-0f6b071f269e,34,1877,861,558,1877,1426,444,177,2,0,0,False,False,7,7,535,416.4,135.1,858,447,1,438,197
+initial,raster,add,Ullstein,2026-12-17T23:29:59.300Z,5c0f2dd3-e654-46ea-a37b-0f50ecdb87c9,23,1795,1043,589,1795,1635,154,160,2,0,0,False,False,7,7,565,443.1,124.2,1040,559,1,433,204
+initial,raster,reopen,Bessel,2026-12-17T23:30:01.720Z,4a2910b3-8ad3-4c43-b26b-0f6b071f269e,23,512,,,512,21,486,138,2,0,0,False,False,7,7,,,,,,,,215
+initial,raster,reopen,Fromont,2026-12-17T23:30:02.944Z,8cc35d1a-a08c-45bc-be21-1a7a8cf97cba,19,893,,,893,10,870,323,2,0,2,False,False,7,7,,,,,,,,265
+initial,raster,reopen,Ullstein,2026-12-17T23:30:06.347Z,5c0f2dd3-e654-46ea-a37b-0f50ecdb87c9,23,188,,,188,23,153,165,2,0,0,False,False,7,7,,,,,,,,175
+initial,transfer,add,Fromont,2026-12-17T23:30:33.274Z,1c728964-c90a-46bb-a8c8-4a9b994fe294,29,2935,1092,1037,2935,2132,792,270,2,0,1,False,False,7,7,1013,704.6,150.7,1052,532,1,717,165
+initial,transfer,add,Bessel,2026-12-17T23:30:38.136Z,950c5184-410f-438b-a403-231018afe034,17,2199,1050,694,2199,1747,446,155,2,0,0,False,False,7,7,636,523.2,143.6,1047,523,1,470,179
+initial,transfer,add,Ullstein,2026-12-17T23:30:42.019Z,d78b78ef-17a3-433e-bcdb-bbc4548b7976,20,1713,912,652,1713,1566,140,187,2,0,0,False,False,7,7,628,533.7,175.8,908,453,1,487,185
+initial,transfer,reopen,Bessel,2026-12-17T23:30:44.368Z,950c5184-410f-438b-a403-231018afe034,38,468,,,468,9,452,209,2,0,0,False,False,7,7,,,,,,,,185
+initial,transfer,reopen,Fromont,2026-12-17T23:30:45.517Z,1c728964-c90a-46bb-a8c8-4a9b994fe294,31,939,,,939,44,883,233,2,0,0,False,False,7,7,,,,,,,,192
+initial,transfer,reopen,Ullstein,2026-12-17T23:30:47.049Z,d78b78ef-17a3-433e-bcdb-bbc4548b7976,19,527,,,527,11,510,128,2,0,0,False,False,7,7,,,,,,,,271
+initial,control,add,Fromont,2026-12-17T23:30:59.570Z,a356f9c2-6770-4be5-b127-b2b704d1e398,30,4116,2175,1103,4116,3286,821,232,2,0,0,False,False,7,7,1080,655.6,232.2,2126,1499,1,570,236
+initial,control,add,Bessel,2026-12-17T23:31:05.295Z,a9e54471-d342-448c-b5d2-417102dc654d,16,1773,625,710,1773,1338,430,182,2,0,0,False,False,7,7,608,487.1,162.6,622,248,1,478,293
+initial,control,add,Ullstein,2026-12-17T23:31:08.877Z,c38aeedb-9de5-48b5-8ab3-6de6636d8822,27,1827,830,829,1827,1662,159,173,2,0,0,False,False,7,7,688,578.6,198.7,826,397,1,640,222
+initial,control,reopen,Bessel,2026-12-17T23:31:11.304Z,a9e54471-d342-448c-b5d2-417102dc654d,72,453,,,453,24,424,136,2,0,0,False,False,7,7,,,,,,,,159
+initial,control,reopen,Fromont,2026-12-17T23:31:12.451Z,a356f9c2-6770-4be5-b127-b2b704d1e398,22,967,,,967,61,898,150,2,0,0,False,False,7,7,,,,,,,,215
+initial,control,reopen,Ullstein,2026-12-17T23:31:14.368Z,c38aeedb-9de5-48b5-8ab3-6de6636d8822,25,414,,,414,19,384,152,2,0,0,False,False,7,7,,,,,,,,266
+pre-fix,control,add,Ullstein,2026-12-17T23:46:27.054Z,392501ce-df19-4980-90e8-5072607b89fa,20,1661,814,676,1661,1494,154,215,2,0,0,False,False,4,4,658,357.6,106.9,810,354,1,535,185
+pre-fix,control,add,Bessel,2026-12-17T23:46:29.928Z,96f23157-4c4a-489e-825a-0d9336cc3a54,22,2500,751,1172,2500,1926,568,144,2,0,0,False,False,4,4,1080,944.2,119.2,748,386,1,439,154
+pre-fix,control,add,Fromont,2026-12-17T23:46:34.448Z,1d773dbb-f564-49ea-af47-496a50a8f365,65,2129,657,598,2129,1259,857,215,2,0,0,False,False,4,4,580,472.5,154.8,654,341,1,462,163
+pre-fix,bytes,add,Ullstein,2026-12-17T23:46:38.241Z,cafe746c-aecf-44c7-8dfa-e9335f9f4822,31,1187,518,505,1187,1025,155,198,2,0,0,False,False,4,4,484,385.6,111.7,513,206,1,372,140
+pre-fix,bytes,add,Bessel,2026-12-17T23:46:40.578Z,b73ed238-8f66-4745-af96-e27afcda579d,14,1731,645,549,1731,1196,531,308,2,0,0,False,False,4,4,530,421.2,119.3,641,282,1,373,227
+pre-fix,bytes,add,Fromont,2026-12-17T23:46:44.102Z,6d32905b-4b32-49b5-80c1-a4cce371a37d,21,2251,751,631,2251,1384,855,134,2,0,0,False,False,4,4,539,427.1,140.1,748,334,1,401,148
+first,page,reopen,Ullstein,2026-12-17T23:46:57.375Z,72e8a392-683d-4a26-bf67-07dd5715f30b,33,198,,,198,12,178,154,2,0,0,False,False,4,4,,,,,,,,192
+immediate,page,reopen,Ullstein,2026-12-17T23:46:58.255Z,72e8a392-683d-4a26-bf67-07dd5715f30b,16,116,,,24,16,,115,2,0,0,True,False,4,4,,,,,,,,153
+first,page,reopen,Bessel,2026-12-17T23:46:58.710Z,dd64e8a6-a252-4983-a459-37e7a4135a61,20,515,,,515,22,484,187,2,0,0,False,False,4,4,,,,,,,,248
+immediate,page,reopen,Bessel,2026-12-17T23:47:00.005Z,dd64e8a6-a252-4983-a459-37e7a4135a61,42,127,,,25,14,,126,2,0,0,True,False,4,4,,,,,,,,190
+first,page,reopen,Fromont,2026-12-17T23:47:01.136Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,21,898,,,898,23,867,143,2,0,0,False,False,4,4,,,,,,,,140
+immediate,page,reopen,Fromont,2026-12-17T23:47:02.415Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,19,150,,,24,19,,149,2,0,0,True,False,4,4,,,,,,,,174
+first,control,reopen,Ullstein,2026-12-17T23:47:49.811Z,72e8a392-683d-4a26-bf67-07dd5715f30b,33,613,,,613,44,531,322,2,0,0,False,False,4,4,,,,,,,,227
+immediate,control,reopen,Ullstein,2026-12-17T23:47:50.918Z,72e8a392-683d-4a26-bf67-07dd5715f30b,36,397,,,198,20,168,397,2,0,0,False,False,4,4,,,,,,,,146
+first,control,reopen,Bessel,2026-12-17T23:47:51.638Z,dd64e8a6-a252-4983-a459-37e7a4135a61,18,633,,,633,18,610,208,2,0,0,False,False,4,4,,,,,,,,242
+immediate,control,reopen,Bessel,2026-12-17T23:47:52.931Z,dd64e8a6-a252-4983-a459-37e7a4135a61,23,907,,,907,20,879,320,2,0,0,False,False,4,4,,,,,,,,158
+first,control,reopen,Fromont,2026-12-17T23:47:54.349Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,20,883,,,883,20,859,142,2,0,0,False,False,4,4,,,,,,,,177
+immediate,control,reopen,Fromont,2026-12-17T23:47:55.701Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,20,1076,,,1076,19,1050,121,2,0,0,False,False,4,4,,,,,,,,162
+first,control,reopen,Fromont,2026-12-17T23:48:02.911Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,73,876,,,876,10,853,118,2,0,0,False,False,4,4,,,,,,,,200
+immediate,control,reopen,Fromont,2026-12-17T23:48:04.624Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,30,1231,,,1231,22,1199,128,2,0,0,False,False,4,4,,,,,,,,165
+first,control,reopen,Bessel,2026-12-17T23:48:06.331Z,dd64e8a6-a252-4983-a459-37e7a4135a61,19,1335,,,1335,17,1311,187,2,0,0,False,False,4,4,,,,,,,,197
+immediate,control,reopen,Bessel,2026-12-17T23:48:08.813Z,dd64e8a6-a252-4983-a459-37e7a4135a61,18,598,,,598,10,576,360,2,0,0,False,False,4,4,,,,,,,,173
+first,control,reopen,Ullstein,2026-12-17T23:48:09.972Z,72e8a392-683d-4a26-bf67-07dd5715f30b,19,398,,,398,13,377,211,2,0,0,False,False,4,4,,,,,,,,144
+immediate,control,reopen,Ullstein,2026-12-17T23:48:10.926Z,72e8a392-683d-4a26-bf67-07dd5715f30b,50,196,,,196,26,160,127,2,0,0,False,False,4,4,,,,,,,,157
+first,page,reopen,Fromont,2026-12-17T23:48:11.987Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,28,873,,,873,19,847,142,2,0,0,False,False,4,4,,,,,,,,213
+immediate,page,reopen,Fromont,2026-12-17T23:48:13.385Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,26,175,,,175,26,,151,2,0,0,True,False,4,4,,,,,,,,211
+first,page,reopen,Bessel,2026-12-17T23:48:14.567Z,dd64e8a6-a252-4983-a459-37e7a4135a61,18,772,,,772,10,750,109,2,0,0,False,False,4,4,,,,,,,,196
+immediate,page,reopen,Bessel,2026-12-17T23:48:16.005Z,dd64e8a6-a252-4983-a459-37e7a4135a61,24,117,,,25,20,,116,2,0,0,True,False,4,4,,,,,,,,169
+first,page,reopen,Ullstein,2026-12-17T23:48:16.809Z,72e8a392-683d-4a26-bf67-07dd5715f30b,18,276,,,187,23,160,276,2,0,0,False,False,4,4,,,,,,,,185
+immediate,page,reopen,Ullstein,2026-12-17T23:48:17.598Z,72e8a392-683d-4a26-bf67-07dd5715f30b,21,142,,,31,22,,142,2,0,0,True,False,4,4,,,,,,,,151
+pre-fix,bytes,add,Fromont,2026-12-17T23:48:23.994Z,2786149e-4d06-439a-9a74-55e41b8b0b7d,20,2537,1065,612,2537,1680,851,257,2,0,0,False,False,4,4,589,473.4,115.4,1058,526,1,441,171
+pre-fix,bytes,add,Bessel,2026-12-17T23:48:28.156Z,111ee934-abe5-47cb-a827-8086739ef8c3,17,1934,889,552,1934,1446,483,167,2,0,0,False,False,4,4,530,431.9,121.8,886,509,1,384,180
+pre-fix,bytes,add,Ullstein,2026-12-17T23:48:31.810Z,2665e310-1489-40d4-8c33-f049f3003f9c,14,1678,945,561,1678,1508,156,144,2,0,0,False,False,4,4,540,426.3,133.9,941,480,1,401,198
+pre-fix,control,add,Fromont,2026-12-17T23:48:35.202Z,0a4593ab-2910-46f4-8005-77c08d788eb7,14,2227,870,501,2227,1373,848,177,2,0,0,False,False,4,4,484,375.3,104.6,867,284,1,334,157
+pre-fix,control,add,Bessel,2026-12-17T23:48:39.534Z,f584567a-9263-4c7b-b07a-a4992a35e3fc,180,3009,1820,690,3009,2515,485,207,2,0,0,False,False,4,4,543,432.1,115.1,1816,1786,1,730,140
+pre-fix,control,add,Ullstein,2026-12-17T23:48:44.454Z,627c3394-98e5-48d0-a8b0-e51223b44e91,17,1716,974,562,1716,1544,160,169,2,0,0,False,False,4,4,539,413.4,117.0,971,520,1,415,156
+batched,control,add,Ullstein,2026-12-17T23:50:24.784Z,1b8c1e4a-417d-4973-af63-ac1c447a3605,25,3075,945,1627,3075,2575,493,196,2,1,1,False,False,4,4,1608,659.1,100.3,914,432,1,1454,586
+batched,control,add,Bessel,2026-12-17T23:50:30.403Z,958c93d7-6967-4c82-8eea-5b4cd6d7d86c,19,1953,885,508,1953,1400,535,347,2,0,0,False,False,4,4,489,389.9,98.6,883,458,1,366,218
+batched,control,add,Fromont,2026-12-17T23:50:34.671Z,8b2bfae1-1161-44fa-9826-4721d2946203,25,2189,783,540,2189,1325,854,292,2,0,0,False,False,4,4,514,387.9,101.5,781,466,1,411,253
+batched,control,add,Fromont,2026-12-17T23:50:47.743Z,4cf9939e-d4fd-4de4-bc8b-7049faefbabc,17,1983,614,500,1983,1118,851,360,2,0,0,False,False,4,4,479,376,87.9,611,291,1,355,199
+batched,control,add,Bessel,2026-12-17T23:50:52.576Z,183d9370-9999-4767-952f-793fe6dd9832,626,1711,186,991,1711,1180,519,228,2,1,1,False,False,4,4,918,611.9,116.1,182,154,1,819,244
+batched,control,add,Ullstein,2026-12-17T23:50:57.935Z,cdf47c8a-62e3-4f4b-bd47-b6cac5b8479f,134,1678,854,651,1678,1508,160,135,2,0,0,False,False,4,4,631,525.2,99.6,851,406,1,522,213
+fresh,control,add,Ullstein,2026-12-18T00:00:16.649Z,e808be3b-65cb-4221-96f0-deb7ad1649b8,22,2507,1031,1309,2507,2344,155,292,2,0,0,False,False,4,4,883,780.8,106.7,1023,562,1,1090,51
+fresh,control,add,Bessel,2026-12-18T00:00:21.252Z,ae60d100-c6ac-4eca-98cc-371bb57f90cb,18,2538,1050,982,2538,2035,491,394,2,0,0,False,False,4,4,846,753.2,85.6,1047,671,1,519,33
+fresh,control,add,Fromont,2026-12-18T00:00:25.892Z,d6a91f4d-02ea-4bb1-b829-7a93f28c430f,16,2481,1031,590,2481,1623,849,203,2,0,0,False,False,4,4,572,411.5,98.4,1028,563,1,427,44
+fresh,bytes,add,Ullstein,2026-12-18T00:00:32.638Z,5950944c-60b4-4568-91a5-d1564d8e99be,17,873,25,546,873,573,286,130,2,0,0,False,True,4,4,528,420.3,72.9,,,0,388,42
+fresh,bytes,add,Bessel,2026-12-18T00:00:34.592Z,4ad42518-48c6-4658-934f-9bb2caa95c9b,15,1048,18,544,1048,566,477,204,2,0,0,False,True,4,4,520,414.1,102.2,,,0,372,39
+fresh,bytes,add,Fromont,2026-12-18T00:00:36.882Z,4771cbcd-b62c-4384-a96d-ee4b162afc8c,20,1537,18,644,1537,666,860,306,2,0,0,False,True,4,4,625,510.5,93.4,,,0,490,44
+fresh,bytes,add,Fromont,2026-12-18T00:00:51.766Z,9dca0294-82b4-463c-85a3-3e012f850904,18,1643,29,589,1643,620,1003,162,2,0,0,False,True,4,4,569,477.1,90,,,0,430,37
+fresh,bytes,add,Bessel,2026-12-18T00:00:54.772Z,5a6f209c-7b63-4410-971b-e564344e2a34,17,1031,18,521,1031,541,477,140,2,0,0,False,True,4,4,501,399,93.4,,,0,355,35
+fresh,bytes,add,Ullstein,2026-12-18T00:00:57.135Z,09c30c56-af64-4943-8f99-fb33fddd1d60,17,794,19,541,730,562,155,242,2,0,0,False,True,4,4,522,431.1,88,,,0,385,36
+before resize,control,reopen,Ullstein,2026-12-18T00:01:07.159Z,72e8a392-683d-4a26-bf67-07dd5715f30b,44,377,,,377,23,314,137,2,0,0,False,False,4,4,,,,,,,,43
+before resize,control,reopen,Ullstein,2026-12-18T00:01:08.131Z,72e8a392-683d-4a26-bf67-07dd5715f30b,17,181,,,181,19,155,125,2,0,0,False,False,4,4,,,,,,,,58
+before resize,control,reopen,Bessel,2026-12-18T00:01:08.633Z,dd64e8a6-a252-4983-a459-37e7a4135a61,22,514,,,514,24,485,293,2,0,0,False,False,4,4,,,,,,,,42
+before resize,control,reopen,Bessel,2026-12-18T00:01:09.523Z,dd64e8a6-a252-4983-a459-37e7a4135a61,22,885,,,885,20,854,107,2,0,0,False,False,4,4,,,,,,,,49
+before resize,control,reopen,Fromont,2026-12-18T00:01:11.189Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,21,896,,,896,25,863,284,2,0,0,False,False,4,4,,,,,,,,42
+before resize,control,reopen,Fromont,2026-12-18T00:01:12.374Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,20,943,,,943,24,906,195,2,0,0,False,False,4,4,,,,,,,,42
+before resize,control,reopen,Fromont,2026-12-18T00:01:18.795Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,39,1023,,,1023,20,985,147,2,0,0,False,False,4,4,,,,,,,,36
+before resize,control,reopen,Fromont,2026-12-18T00:01:20.422Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,21,1024,,,1024,24,991,112,2,0,0,False,False,4,4,,,,,,,,37
+before resize,control,reopen,Bessel,2026-12-18T00:01:21.680Z,dd64e8a6-a252-4983-a459-37e7a4135a61,34,752,,,752,23,723,195,2,0,0,False,False,4,4,,,,,,,,37
+before resize,control,reopen,Bessel,2026-12-18T00:01:23.143Z,dd64e8a6-a252-4983-a459-37e7a4135a61,26,612,,,612,20,578,290,2,0,0,False,False,4,4,,,,,,,,46
+before resize,control,reopen,Ullstein,2026-12-18T00:01:24.338Z,72e8a392-683d-4a26-bf67-07dd5715f30b,20,291,,,190,12,166,290,2,1,1,False,False,4,4,,,,,,,,43
+before resize,control,reopen,Ullstein,2026-12-18T00:01:25.115Z,72e8a392-683d-4a26-bf67-07dd5715f30b,22,189,,,189,19,159,144,2,0,0,False,False,4,4,,,,,,,,42
+fresh,control,add,Fromont,2026-12-18T00:01:30.711Z,a633b034-cd3d-4272-958a-a5f41729eb32,23,2818,1147,807,2818,1956,853,317,2,0,0,False,False,4,4,600,479.6,87.1,1142,635,1,637,37
+fresh,control,add,Bessel,2026-12-18T00:01:34.595Z,bad9eda3-faf6-4179-b9f2-e6006e88776a,12,1994,948,582,1994,1535,451,332,2,0,0,False,False,4,4,556,460.6,162.7,945,545,1,445,38
+fresh,control,add,Ullstein,2026-12-18T00:01:38.181Z,172d238a-f6cb-4266-8237-ce120ad0900b,17,1880,1098,614,1880,1718,156,136,2,0,0,False,False,4,4,595,492.1,67.4,1095,593,1,450,40
+before resize,control,reopen,Ullstein,2026-12-18T00:01:44.732Z,72e8a392-683d-4a26-bf67-07dd5715f30b,36,205,,,182,17,159,205,2,0,0,False,False,4,4,,,,,,,,45
+before resize,control,reopen,Ullstein,2026-12-18T00:01:45.201Z,72e8a392-683d-4a26-bf67-07dd5715f30b,19,189,,,189,24,154,129,2,0,0,False,False,4,4,,,,,,,,41
+before resize,control,reopen,Bessel,2026-12-18T00:01:45.631Z,dd64e8a6-a252-4983-a459-37e7a4135a61,18,491,,,491,21,463,371,2,0,0,False,False,4,4,,,,,,,,32
+before resize,control,reopen,Bessel,2026-12-18T00:01:46.451Z,dd64e8a6-a252-4983-a459-37e7a4135a61,19,705,,,705,25,674,186,2,0,0,False,False,4,4,,,,,,,,35
+before resize,control,reopen,Fromont,2026-12-18T00:01:47.862Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,20,882,,,882,24,852,135,2,0,0,False,False,4,4,,,,,,,,36
+before resize,control,reopen,Fromont,2026-12-18T00:01:49.020Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,21,1073,,,1073,24,1045,133,2,0,0,False,False,4,4,,,,,,,,41
+before resize,control,reopen,Fromont,2026-12-18T00:01:50.921Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,42,1060,,,1060,38,1002,125,2,0,0,False,False,4,4,,,,,,,,42
+before resize,control,reopen,Fromont,2026-12-18T00:01:52.293Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,20,1034,,,1034,25,1002,119,2,0,0,False,False,4,4,,,,,,,,44
+before resize,control,reopen,Bessel,2026-12-18T00:01:53.568Z,dd64e8a6-a252-4983-a459-37e7a4135a61,28,1122,,,1122,21,1091,131,2,0,0,False,False,4,4,,,,,,,,52
+before resize,control,reopen,Bessel,2026-12-18T00:01:55.205Z,dd64e8a6-a252-4983-a459-37e7a4135a61,21,840,,,840,23,804,216,2,0,0,False,False,4,4,,,,,,,,39
+before resize,control,reopen,Ullstein,2026-12-18T00:01:56.464Z,72e8a392-683d-4a26-bf67-07dd5715f30b,21,198,,,198,25,161,138,2,0,0,False,False,4,4,,,,,,,,46
+before resize,control,reopen,Ullstein,2026-12-18T00:01:57.010Z,72e8a392-683d-4a26-bf67-07dd5715f30b,23,296,,,296,116,170,120,2,0,0,False,False,4,4,,,,,,,,36
+after resize,control,reopen,Ullstein,2026-12-18T00:03:32.775Z,72e8a392-683d-4a26-bf67-07dd5715f30b,44,305,,,305,24,262,139,2,0,0,False,False,4,4,,,,,,,,51
+after resize,control,reopen,Ullstein,2026-12-18T00:03:33.668Z,72e8a392-683d-4a26-bf67-07dd5715f30b,25,342,,,205,23,173,342,2,0,0,False,False,4,4,,,,,,,,40
+after resize,control,reopen,Bessel,2026-12-18T00:03:34.230Z,dd64e8a6-a252-4983-a459-37e7a4135a61,22,921,,,921,24,892,312,2,0,0,False,False,4,4,,,,,,,,41
+after resize,control,reopen,Bessel,2026-12-18T00:03:35.577Z,dd64e8a6-a252-4983-a459-37e7a4135a61,20,848,,,848,28,808,271,2,0,0,False,False,4,4,,,,,,,,32
+after resize,control,reopen,Fromont,2026-12-18T00:03:37.098Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,23,888,,,888,19,863,189,2,0,0,False,False,4,4,,,,,,,,35
+after resize,control,reopen,Fromont,2026-12-18T00:03:38.277Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,20,1174,,,1174,24,1143,275,2,0,0,False,False,4,4,,,,,,,,47
+after resize,control,reopen,Fromont,2026-12-18T00:03:40.167Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,38,1011,,,1011,15,977,117,2,0,0,False,False,4,4,,,,,,,,39
+after resize,control,reopen,Fromont,2026-12-18T00:03:41.795Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,21,1092,,,1092,20,1064,189,2,0,0,False,False,4,4,,,,,,,,37
+after resize,control,reopen,Bessel,2026-12-18T00:03:43.113Z,dd64e8a6-a252-4983-a459-37e7a4135a61,26,642,,,642,25,607,117,2,0,0,False,False,4,4,,,,,,,,37
+after resize,control,reopen,Bessel,2026-12-18T00:03:44.601Z,dd64e8a6-a252-4983-a459-37e7a4135a61,24,693,,,693,24,664,115,2,0,0,False,False,4,4,,,,,,,,40
+after resize,control,reopen,Ullstein,2026-12-18T00:03:45.717Z,72e8a392-683d-4a26-bf67-07dd5715f30b,18,206,,,206,23,172,163,2,0,0,False,False,4,4,,,,,,,,41
+after resize,control,reopen,Ullstein,2026-12-18T00:03:46.291Z,72e8a392-683d-4a26-bf67-07dd5715f30b,23,333,,,333,23,300,244,2,0,0,False,False,4,4,,,,,,,,43
+after resize,control,reopen,Ullstein,2026-12-18T00:03:51.141Z,72e8a392-683d-4a26-bf67-07dd5715f30b,36,331,,,331,16,294,122,2,0,0,False,False,4,4,,,,,,,,43
+after resize,control,reopen,Ullstein,2026-12-18T00:03:51.987Z,72e8a392-683d-4a26-bf67-07dd5715f30b,13,362,,,172,12,148,362,2,0,0,False,False,4,4,,,,,,,,36
+after resize,control,reopen,Bessel,2026-12-18T00:03:52.555Z,dd64e8a6-a252-4983-a459-37e7a4135a61,20,516,,,516,24,486,114,2,0,0,False,False,4,4,,,,,,,,40
+after resize,control,reopen,Bessel,2026-12-18T00:03:53.399Z,dd64e8a6-a252-4983-a459-37e7a4135a61,18,497,,,497,25,467,137,2,0,0,False,False,4,4,,,,,,,,36
+after resize,control,reopen,Fromont,2026-12-18T00:03:54.498Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,16,882,,,882,25,852,136,2,0,0,False,False,4,4,,,,,,,,36
+after resize,control,reopen,Fromont,2026-12-18T00:03:55.641Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,17,1016,,,1016,24,986,119,2,0,0,False,False,4,4,,,,,,,,35
+after resize,control,reopen,Fromont,2026-12-18T00:03:57.311Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,40,1016,,,1016,17,980,133,2,0,0,False,False,4,4,,,,,,,,38
+after resize,control,reopen,Fromont,2026-12-18T00:03:58.930Z,c7a0d396-5fa4-40ca-8a4f-34843dc3c0ce,20,1073,,,1073,23,1041,116,2,0,0,False,False,4,4,,,,,,,,51
+after resize,control,reopen,Bessel,2026-12-18T00:04:00.258Z,dd64e8a6-a252-4983-a459-37e7a4135a61,18,1039,,,1039,29,1002,117,2,0,0,False,False,4,4,,,,,,,,44
+after resize,control,reopen,Bessel,2026-12-18T00:04:01.783Z,dd64e8a6-a252-4983-a459-37e7a4135a61,20,598,,,598,26,565,154,2,0,0,False,False,4,4,,,,,,,,38
+after resize,control,reopen,Ullstein,2026-12-18T00:04:03.158Z,72e8a392-683d-4a26-bf67-07dd5715f30b,15,291,,,291,18,268,207,2,0,0,False,False,4,4,,,,,,,,31
+after resize,control,reopen,Ullstein,2026-12-18T00:04:03.822Z,72e8a392-683d-4a26-bf67-07dd5715f30b,17,216,,,215,23,187,216,2,0,0,False,False,4,4,,,,,,,,36

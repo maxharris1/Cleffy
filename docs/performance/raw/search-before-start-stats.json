@@ -1,0 +1,26 @@
+[
+    {
+        "rpc": "import_preflight",
+        "exec_sum_ms": 57.613475,
+        "shapes": 1,
+        "calls": "9",
+        "mean_exec_ms": "6.40",
+        "max_exec_ms": "10.34"
+    },
+    {
+        "rpc": "rate_limit",
+        "exec_sum_ms": 833.789432,
+        "shapes": 1,
+        "calls": "899",
+        "mean_exec_ms": "0.93",
+        "max_exec_ms": "8.47"
+    },
+    {
+        "rpc": "search_snapshot",
+        "exec_sum_ms": 10014.080072,
+        "shapes": 1,
+        "calls": "234",
+        "mean_exec_ms": "42.80",
+        "max_exec_ms": "775.89"
+    }
+]

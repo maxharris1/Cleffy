@@ -1,0 +1,29 @@
+01 imslp_works_fts_gin GIN index exists on public.imslp_works|t|
+02 imslp_work_editions_cache ACL names postgres and service_role only|t|
+03 imslp_work_editions_cache has RLS enabled and no client policies|t|
+04 imslp_search_works is executable by service_role only|t|
+05 authenticated cannot read imslp_work_editions_cache|t|42501 permission denied for table imslp_work_editions_cache
+06 authenticated cannot execute imslp_search_works|t|42501 permission denied for function imslp_search_works
+07 anon cannot read imslp_work_editions_cache|t|42501 permission denied for table imslp_work_editions_cache
+08 anon cannot execute imslp_search_works|t|42501 permission denied for function imslp_search_works
+09 service_role accent-folded FTS matches Frédéric (Op.9) and Dvořák (No.9) without accents|t|
+10 prefix matching finds partial tokens (noct + chopi)|t|
+11 alias titles rank first and deduplicate with FTS matches|t|
+12 empty or punctuation-only tokens return 0 rows cleanly without error|t|
+13 service_role can upsert and read imslp_work_editions_cache|t|
+14 editions check constraint rejects non-array jsonb|t|23514 new row for relation "imslp_work_editions_cache" violates check constraint "imslp_work_editions_cache_editions_check"
+15 snapshots are service-only invokers|t|
+16 no search candidates when any required category is missing|t|
+17 bundled candidates preserve original order and properties|t|
+18 metadata is independent of license coverage and omits credits|t|
+19 lookup by edition ID joins the actual file license|t|
+20 sibling blocks and license changes take effect on the next read|t|
+21 misses stay distinct from blocked hits|t|
+22 tied candidates keep ascending IDs across the cutoff|t|
+23 aliases outrank ties without appearing twice|t|
+24 preflight keeps the shared takedown and license lookup|t|
+25 legacy path sees the same caller reservation|t|
+26 caller limit denies before reading deletion or cache|t|
+27 empty cache has an explicit null snapshot|t|
+28 pending deletion consumes the request and stops before snapshot|t|
+0|28

@@ -1,0 +1,1150 @@
+[
+    {
+        "tag": "Find repeat",
+        "at": "2026-12-17T21:07:41.090Z",
+        "bounds": {
+            "editable": [0, 54],
+            "popular": [0, 54]
+        },
+        "action": 36,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:07:41.144Z",
+        "bounds": {
+            "target": [0, 52],
+            "done": [1402, 1456],
+            "ready": [1402, 1456]
+        },
+        "action": 33,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ],
+        "samples": 177
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:42.600Z",
+        "bounds": {
+            "add": [0, 36],
+            "editions": [0, 36],
+            "panel": [0, 36]
+        },
+        "action": 27,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:42.849Z",
+        "bounds": {
+            "popular": [0, 283]
+        },
+        "action": 272,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:07:43.132Z",
+        "bounds": {
+            "target": [0, 23],
+            "done": [898, 928],
+            "ready": [898, 928]
+        },
+        "action": 15,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false],
+        "samples": 112
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:44.711Z",
+        "bounds": {
+            "add": [0, 44],
+            "editions": [0, 44],
+            "panel": [0, 44]
+        },
+        "action": 34,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:44.924Z",
+        "bounds": {
+            "popular": [0, 304]
+        },
+        "action": 271,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:07:45.228Z",
+        "bounds": {
+            "target": [0, 57],
+            "done": [788, 855],
+            "ready": [788, 855]
+        },
+        "action": 40,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false],
+        "samples": 74
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:07:46.083Z",
+        "bounds": {
+            "add": [0, 49],
+            "editions": [0, 49],
+            "panel": [0, 49]
+        },
+        "action": 36,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:46.292Z",
+        "bounds": {
+            "popular": [0, 287]
+        },
+        "action": 269,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:07:46.579Z",
+        "bounds": {
+            "target": [0, 36],
+            "done": [759, 813],
+            "ready": [759, 813]
+        },
+        "action": 23,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false],
+        "samples": 71
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:07:48.044Z",
+        "bounds": {
+            "add": [0, 44],
+            "editions": [0, 44],
+            "panel": [0, 44]
+        },
+        "action": 33,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:48.352Z",
+        "bounds": {
+            "popular": [0, 287]
+        },
+        "action": 276,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:07:48.639Z",
+        "bounds": {
+            "target": [0, 32],
+            "done": [0, 45],
+            "ready": [0, 45]
+        },
+        "action": 19,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ],
+        "samples": 2
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:49.335Z",
+        "bounds": {
+            "add": [0, 50],
+            "editions": [0, 50],
+            "panel": [0, 50]
+        },
+        "action": 40,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:49.536Z",
+        "bounds": {
+            "popular": [0, 292]
+        },
+        "action": 275,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:07:49.828Z",
+        "bounds": {
+            "target": [0, 31],
+            "done": [0, 41],
+            "ready": [0, 41]
+        },
+        "action": 19,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:49.869Z",
+        "bounds": {
+            "add": [0, 41],
+            "editions": [0, 41],
+            "panel": [0, 41]
+        },
+        "action": 30,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:50.075Z",
+        "bounds": {
+            "popular": [0, 281]
+        },
+        "action": 269,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:07:50.356Z",
+        "bounds": {
+            "target": [0, 34],
+            "done": [0, 49],
+            "ready": [0, 49]
+        },
+        "action": 22,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:07:51.056Z",
+        "bounds": {
+            "add": [0, 64],
+            "editions": [0, 64],
+            "panel": [0, 64]
+        },
+        "action": 47,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:51.361Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 272,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:07:51.645Z",
+        "bounds": {
+            "target": [0, 32],
+            "done": [0, 44],
+            "ready": [0, 44]
+        },
+        "action": 19,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:07:51.689Z",
+        "bounds": {
+            "add": [0, 48],
+            "editions": [0, 48],
+            "panel": [0, 48]
+        },
+        "action": 38,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:51.902Z",
+        "bounds": {
+            "popular": [0, 286]
+        },
+        "action": 272,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:07:52.188Z",
+        "bounds": {
+            "target": [0, 39],
+            "done": [0, 53],
+            "ready": [0, 53]
+        },
+        "action": 22,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ],
+        "samples": 2
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:52.241Z",
+        "bounds": {
+            "add": [0, 41],
+            "editions": [0, 41],
+            "panel": [0, 41]
+        },
+        "action": 32,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:52.553Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 272,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:07:52.837Z",
+        "bounds": {
+            "target": [0, 26],
+            "done": [0, 36],
+            "ready": [0, 36]
+        },
+        "action": 16,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:53.524Z",
+        "bounds": {
+            "add": [0, 39],
+            "editions": [0, 39],
+            "panel": [0, 39]
+        },
+        "action": 28,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:53.737Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 271,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:07:54.021Z",
+        "bounds": {
+            "target": [0, 37],
+            "done": [0, 49],
+            "ready": [0, 49]
+        },
+        "action": 24,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:07:54.070Z",
+        "bounds": {
+            "add": [0, 35],
+            "editions": [0, 35],
+            "panel": [0, 35]
+        },
+        "action": 25,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:54.379Z",
+        "bounds": {
+            "popular": [0, 280]
+        },
+        "action": 269,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:07:54.659Z",
+        "bounds": {
+            "target": [0, 34],
+            "done": [0, 44],
+            "ready": [0, 44]
+        },
+        "action": 22,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:07:55.354Z",
+        "bounds": {
+            "add": [0, 35],
+            "editions": [0, 35],
+            "panel": [0, 35]
+        },
+        "action": 27,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:55.541Z",
+        "bounds": {
+            "popular": [0, 277]
+        },
+        "action": 265,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:07:55.818Z",
+        "bounds": {
+            "target": [0, 28],
+            "done": [0, 37],
+            "ready": [0, 37]
+        },
+        "action": 16,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ],
+        "samples": 2
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:56.507Z",
+        "bounds": {
+            "add": [0, 40],
+            "editions": [0, 40],
+            "panel": [0, 40]
+        },
+        "action": 30,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:56.703Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 271,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:07:56.987Z",
+        "bounds": {
+            "done": [0, 23],
+            "ready": [0, 23],
+            "target": [0, 23]
+        },
+        "action": 15,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false],
+        "samples": 1
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:57.010Z",
+        "bounds": {
+            "add": [0, 24],
+            "editions": [0, 24],
+            "panel": [0, 24]
+        },
+        "action": 17,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:57.249Z",
+        "bounds": {
+            "popular": [0, 277]
+        },
+        "action": 267,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:07:57.526Z",
+        "bounds": {
+            "target": [0, 26],
+            "done": [0, 34],
+            "ready": [0, 34]
+        },
+        "action": 16,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:07:58.211Z",
+        "bounds": {
+            "add": [0, 55],
+            "editions": [0, 55],
+            "panel": [0, 55]
+        },
+        "action": 46,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:58.430Z",
+        "bounds": {
+            "popular": [0, 280]
+        },
+        "action": 270,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:07:58.710Z",
+        "bounds": {
+            "done": [0, 25],
+            "ready": [0, 25],
+            "target": [0, 25]
+        },
+        "action": 16,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false],
+        "samples": 1
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:07:58.735Z",
+        "bounds": {
+            "add": [0, 25],
+            "editions": [0, 25],
+            "panel": [0, 25]
+        },
+        "action": 17,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:58.935Z",
+        "bounds": {
+            "popular": [0, 284]
+        },
+        "action": 272,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill moonlight",
+        "at": "2026-12-17T21:07:59.219Z",
+        "bounds": {
+            "target": [0, 31],
+            "done": [0, 41],
+            "ready": [0, 41]
+        },
+        "action": 20,
+        "info": [
+            37,
+            "Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+            -1203154944,
+            "visible",
+            "Piano · 37 results",
+            false
+        ],
+        "samples": 2
+    },
+    {
+        "tag": "pick Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:07:59.260Z",
+        "bounds": {
+            "add": [0, 40],
+            "editions": [0, 40],
+            "panel": [0, 40]
+        },
+        "action": 29,
+        "info": ["Piano Sonata No.14, Op.27 No.2", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "123",
+        "publisher": "Ullstein, 1918"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:07:59.436Z",
+        "bounds": {
+            "popular": [0, 286]
+        },
+        "action": 273,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill fur elise",
+        "at": "2026-12-17T21:07:59.722Z",
+        "bounds": {
+            "done": [0, 27],
+            "ready": [0, 27],
+            "target": [0, 27]
+        },
+        "action": 16,
+        "info": [5, "Für Elise, WoO 59 Beethoven, Ludwig van", 1396539864, "visible", "Piano · 5 results", false],
+        "samples": 1
+    },
+    {
+        "tag": "pick Für Elise, WoO 59 Beethoven, Ludwig van",
+        "at": "2026-12-17T21:08:00.400Z",
+        "bounds": {
+            "add": [0, 33],
+            "editions": [0, 33],
+            "panel": [0, 33]
+        },
+        "action": 25,
+        "info": ["Für Elise, WoO 59", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "44",
+        "publisher": "Bessel"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:08:00.618Z",
+        "bounds": {
+            "popular": [0, 282]
+        },
+        "action": 273,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill clair de lune",
+        "at": "2026-12-17T21:08:00.900Z",
+        "bounds": {
+            "target": [0, 26],
+            "done": [0, 35],
+            "ready": [0, 35]
+        },
+        "action": 16,
+        "info": [23, "Suite bergamasque, CD 82 Debussy, Claude", 359180552, "visible", "Piano · 23 results", false],
+        "samples": 2
+    },
+    {
+        "tag": "pick Suite bergamasque, CD 82 Debussy, Claude",
+        "at": "2026-12-17T21:08:00.935Z",
+        "bounds": {
+            "add": [0, 31],
+            "editions": [0, 31],
+            "panel": [0, 31]
+        },
+        "action": 22,
+        "info": ["Suite bergamasque, CD 82", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 0,
+        "edition": "145",
+        "publisher": "E. Fromont, 1905"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:08:01.176Z",
+        "bounds": {
+            "popular": [0, 325]
+        },
+        "action": 275,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill gymnopedies",
+        "at": "2026-12-17T21:08:01.501Z",
+        "bounds": {
+            "done": [0, 32],
+            "ready": [0, 32],
+            "target": [0, 32]
+        },
+        "action": 22,
+        "info": [6, "3 Gymnopédies Satie, Erik", -1714892077, "visible", "Piano · 6 results", false],
+        "samples": 1
+    },
+    {
+        "tag": "pick 3 Gymnopédies Satie, Erik",
+        "at": "2026-12-17T21:08:02.184Z",
+        "bounds": {
+            "add": [0, 30],
+            "editions": [0, 30],
+            "panel": [0, 30]
+        },
+        "action": 22,
+        "info": ["3 Gymnopédies", "Add to my library", "visible"],
+        "samples": 1,
+        "thinkMs": 650,
+        "edition": "63",
+        "publisher": "Unknown publisher"
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T21:08:02.507Z",
+        "bounds": {
+            "popular": [0, 297]
+        },
+        "action": 267,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "library repeated",
+        "at": "2026-12-17T21:08:02.804Z",
+        "bounds": {
+            "actual": [0, 49],
+            "covers": [0, 49],
+            "titles": [0, 49]
+        },
+        "action": 34,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:09.670Z",
+        "bounds": {
+            "titles": [0, 143],
+            "actual": [0, 153],
+            "covers": [0, 153]
+        },
+        "action": 46,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:11.424Z",
+        "bounds": {
+            "editable": [0, 58],
+            "popular": [0, 58]
+        },
+        "action": 38,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:11.482Z",
+        "bounds": {
+            "actual": [0, 74],
+            "covers": [0, 74],
+            "titles": [0, 74]
+        },
+        "action": 33,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:11.556Z",
+        "bounds": {
+            "titles": [0, 136],
+            "actual": [0, 145],
+            "covers": [0, 145]
+        },
+        "action": 39,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:13.352Z",
+        "bounds": {
+            "editable": [0, 49],
+            "popular": [0, 49]
+        },
+        "action": 36,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:13.401Z",
+        "bounds": {
+            "actual": [0, 36],
+            "covers": [0, 36],
+            "titles": [0, 36]
+        },
+        "action": 28,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:13.437Z",
+        "bounds": {
+            "titles": [0, 121],
+            "actual": [0, 130],
+            "covers": [0, 130]
+        },
+        "action": 32,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:15.222Z",
+        "bounds": {
+            "editable": [0, 53],
+            "popular": [0, 53]
+        },
+        "action": 34,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:15.275Z",
+        "bounds": {
+            "actual": [0, 48],
+            "covers": [0, 48],
+            "titles": [0, 48]
+        },
+        "action": 23,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:15.323Z",
+        "bounds": {
+            "actual": [0, 81],
+            "covers": [0, 81],
+            "titles": [0, 81]
+        },
+        "action": 44,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:17.026Z",
+        "bounds": {
+            "editable": [0, 54],
+            "popular": [0, 54]
+        },
+        "action": 36,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:17.080Z",
+        "bounds": {
+            "actual": [0, 44],
+            "covers": [0, 44],
+            "titles": [0, 44]
+        },
+        "action": 27,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:17.124Z",
+        "bounds": {
+            "titles": [0, 150],
+            "actual": [0, 162],
+            "covers": [0, 162]
+        },
+        "action": 46,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:18.900Z",
+        "bounds": {
+            "editable": [0, 60],
+            "popular": [0, 60]
+        },
+        "action": 37,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:18.960Z",
+        "bounds": {
+            "actual": [0, 64],
+            "covers": [0, 64],
+            "titles": [0, 64]
+        },
+        "action": 34,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:19.024Z",
+        "bounds": {
+            "titles": [0, 126],
+            "actual": [0, 137],
+            "covers": [0, 137]
+        },
+        "action": 36,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:20.772Z",
+        "bounds": {
+            "editable": [0, 51],
+            "popular": [0, 51]
+        },
+        "action": 33,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:20.823Z",
+        "bounds": {
+            "actual": [0, 34],
+            "covers": [0, 34],
+            "titles": [0, 34]
+        },
+        "action": 24,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:20.857Z",
+        "bounds": {
+            "titles": [0, 122],
+            "actual": [0, 131],
+            "covers": [0, 131]
+        },
+        "action": 32,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:22.666Z",
+        "bounds": {
+            "editable": [0, 61],
+            "popular": [0, 61]
+        },
+        "action": 47,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:22.727Z",
+        "bounds": {
+            "actual": [0, 51],
+            "covers": [0, 51],
+            "titles": [0, 51]
+        },
+        "action": 34,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:22.778Z",
+        "bounds": {
+            "titles": [0, 92],
+            "actual": [54, 140],
+            "covers": [54, 140]
+        },
+        "action": 38,
+        "info": [2, 2, "visible", 2],
+        "samples": 3
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:24.594Z",
+        "bounds": {
+            "editable": [0, 71],
+            "popular": [0, 71]
+        },
+        "action": 42,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:24.665Z",
+        "bounds": {
+            "actual": [0, 68],
+            "covers": [0, 68],
+            "titles": [0, 68]
+        },
+        "action": 58,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:24.733Z",
+        "bounds": {
+            "actual": [0, 145],
+            "covers": [0, 145],
+            "titles": [0, 145]
+        },
+        "action": 50,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:26.510Z",
+        "bounds": {
+            "editable": [0, 77],
+            "popular": [0, 77]
+        },
+        "action": 60,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:26.587Z",
+        "bounds": {
+            "actual": [0, 40],
+            "covers": [0, 40],
+            "titles": [0, 40]
+        },
+        "action": 27,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload Library",
+        "at": "2026-12-17T21:08:26.627Z",
+        "bounds": {
+            "titles": [0, 119],
+            "actual": [0, 133],
+            "covers": [0, 133]
+        },
+        "action": 31,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "idle Find",
+        "at": "2026-12-17T21:08:28.596Z",
+        "bounds": {
+            "editable": [0, 60],
+            "popular": [0, 60]
+        },
+        "action": 45,
+        "info": [],
+        "samples": 1
+    },
+    {
+        "tag": "idle Library",
+        "at": "2026-12-17T21:08:28.656Z",
+        "bounds": {
+            "actual": [0, 45],
+            "covers": [0, 45],
+            "titles": [0, 45]
+        },
+        "action": 36,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    }
+]
