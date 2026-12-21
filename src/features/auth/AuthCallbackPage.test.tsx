@@ -1,11 +1,12 @@
 import type { Session } from '@supabase/supabase-js';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthCallbackPage } from '@/features/auth/AuthCallbackPage';
 import { GOOGLE_SIGN_IN_CANCELLED, GOOGLE_SIGN_IN_UNAVAILABLE } from '@/features/auth/authErrors';
 import {
+    AUTH_NEXT_EMAIL_KEY,
     GOOGLE_AUTH_NEXT_KEY,
     __resetGoogleAuthNextForTests,
     rememberGoogleAuthNext,
@@ -30,27 +31,40 @@ vi.mock('@/features/auth/session', async (importOriginal) => {
     };
 });
 
-const teacher = (createdAt: string, provider: string): Session =>
+const teacher = (createdAt: string, provider: string, email?: string): Session =>
     ({
         user: {
             id: 'teacher-1',
             is_anonymous: false,
             created_at: createdAt,
+            email,
             app_metadata: { provider },
         },
     }) as Session;
 
-const renderCallback = () =>
-    render(
-        <MemoryRouter initialEntries={['/auth/callback']}>
-            <Routes>
-                <Route path="/auth/callback" element={<AuthCallbackPage />} />
-                <Route path="/library" element={<p>library</p>} />
-                <Route path="/assignments" element={<p>assignments</p>} />
-                <Route path="/login" element={<p>login</p>} />
-            </Routes>
-        </MemoryRouter>,
-    );
+const anonymousSession = (): Session =>
+    ({
+        user: {
+            id: 'anon-1',
+            is_anonymous: true,
+            created_at: '2026-01-01T00:00:00.000Z',
+            app_metadata: {},
+        },
+    }) as Session;
+
+const callbackRoutes = () => (
+    <MemoryRouter initialEntries={['/auth/callback']}>
+        <Routes>
+            <Route path="/auth/callback" element={<AuthCallbackPage />} />
+            <Route path="/library" element={<p>library</p>} />
+            <Route path="/assignments" element={<p>assignments</p>} />
+            <Route path="/gift" element={<p>gift</p>} />
+            <Route path="/login" element={<p>login</p>} />
+        </Routes>
+    </MemoryRouter>
+);
+
+const renderCallback = () => render(callbackRoutes());
 
 describe('AuthCallbackPage', () => {
     beforeEach(() => {
@@ -156,5 +170,253 @@ describe('AuthCallbackPage', () => {
         );
         renderCallback();
         expect(screen.getByText(GOOGLE_SIGN_IN_UNAVAILABLE)).toBeInTheDocument();
+    });
+
+    describe('late sign-in', () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('ordinary email at 7,990 ms opens the library', () => {
+            window.history.replaceState(null, '', '/auth/callback#access_token=abc&refresh_token=def&type=magiclink');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(7_990);
+            });
+            expect(screen.getByRole('heading', { name: 'Signing you in…' })).toBeInTheDocument();
+
+            sessionState.current = {
+                session: teacher('2026-01-01T00:00:00.000Z', 'email', 'teacher@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByText('library')).toBeInTheDocument();
+            act(() => {
+                vi.advanceTimersByTime(15_000);
+            });
+            expect(screen.getByText('library')).toBeInTheDocument();
+        });
+
+        it('ordinary email at 8,100 ms leaves the recovery screen for the library', () => {
+            window.history.replaceState(null, '', '/auth/callback#access_token=abc&refresh_token=def&type=magiclink');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            expect(screen.getByRole('heading', { name: "Sign-in didn't complete" })).toBeInTheDocument();
+            expect(screen.getByRole('link', { name: 'Back to log in' })).toHaveAttribute('href', '/login');
+
+            sessionState.current = {
+                session: teacher('2026-01-01T00:00:00.000Z', 'email', 'teacher@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByText('library')).toBeInTheDocument();
+            act(() => {
+                vi.advanceTimersByTime(15_000);
+            });
+            expect(screen.getByText('library')).toBeInTheDocument();
+            expect(screen.queryByRole('heading', { name: 'Signing you in…' })).not.toBeInTheDocument();
+        });
+
+        it('gift recipient at 7,990 ms opens /gift', () => {
+            rememberGoogleAuthNext('/gift', 'recipient@cleffy.test');
+            window.history.replaceState(null, '', '/auth/callback?code=email-code&type=signup');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(7_990);
+            });
+
+            sessionState.current = {
+                session: teacher('2026-01-01T00:00:00.000Z', 'email', 'Recipient@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByText('gift')).toBeInTheDocument();
+            act(() => {
+                vi.advanceTimersByTime(15_000);
+            });
+            expect(screen.getByText('gift')).toBeInTheDocument();
+        });
+
+        it('gift recipient at 8,100 ms still opens /gift', () => {
+            rememberGoogleAuthNext('/gift', 'recipient@cleffy.test');
+            window.history.replaceState(null, '', '/auth/callback?code=email-code&type=signup');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            expect(screen.getByRole('heading', { name: "Sign-in didn't complete" })).toBeInTheDocument();
+            expect(sessionStorage.getItem(GOOGLE_AUTH_NEXT_KEY)).toBeNull();
+            expect(sessionStorage.getItem(AUTH_NEXT_EMAIL_KEY)).toBeNull();
+
+            sessionState.current = {
+                session: teacher('2026-01-01T00:00:00.000Z', 'email', 'Recipient@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByText('gift')).toBeInTheDocument();
+            act(() => {
+                vi.advanceTimersByTime(15_000);
+            });
+            expect(screen.getByText('gift')).toBeInTheDocument();
+            expect(screen.queryByRole('heading', { name: 'Signing you in…' })).not.toBeInTheDocument();
+        });
+
+        it('timeout without success keeps the recovery link and drops the stored next', () => {
+            rememberGoogleAuthNext('/gift', 'recipient@cleffy.test');
+            window.history.replaceState(null, '', '/auth/callback?code=email-code&type=signup');
+            renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            act(() => {
+                vi.advanceTimersByTime(15_000);
+            });
+
+            expect(screen.getByRole('heading', { name: "Sign-in didn't complete" })).toBeInTheDocument();
+            expect(screen.getByRole('link', { name: 'Back to log in' })).toHaveAttribute('href', '/login');
+            expect(sessionStorage.getItem(GOOGLE_AUTH_NEXT_KEY)).toBeNull();
+            expect(sessionStorage.getItem(AUTH_NEXT_EMAIL_KEY)).toBeNull();
+        });
+
+        it('late anonymous SIGNED_IN does not navigate', () => {
+            window.history.replaceState(null, '', '/auth/callback#access_token=abc&refresh_token=def');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            sessionState.current = {
+                session: anonymousSession(),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByRole('heading', { name: "Sign-in didn't complete" })).toBeInTheDocument();
+            expect(screen.queryByText('library')).not.toBeInTheDocument();
+        });
+
+        it('late stale INITIAL_SESSION does not count', () => {
+            window.history.replaceState(null, '', '/auth/callback#access_token=abc&refresh_token=def');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            sessionState.current = {
+                session: teacher('2020-01-01T00:00:00.000Z', 'email', 'stale@cleffy.test'),
+                loading: false,
+                lastEvent: 'INITIAL_SESSION',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByRole('heading', { name: "Sign-in didn't complete" })).toBeInTheDocument();
+            expect(screen.queryByText('library')).not.toBeInTheDocument();
+        });
+
+        it('late PASSWORD_RECOVERY on a recovery link does not navigate', () => {
+            window.history.replaceState(null, '', '/auth/callback#access_token=abc&refresh_token=def&type=recovery');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            sessionState.current = {
+                session: teacher('2020-01-01T00:00:00.000Z', 'email', 'user@cleffy.test'),
+                loading: false,
+                lastEvent: 'PASSWORD_RECOVERY',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByRole('heading', { name: "Sign-in didn't complete" })).toBeInTheDocument();
+            expect(screen.queryByText('library')).not.toBeInTheDocument();
+        });
+
+        it('late success for a different account lands on the library, not the gift', () => {
+            rememberGoogleAuthNext('/gift', 'recipient@cleffy.test');
+            window.history.replaceState(null, '', '/auth/callback?code=email-code&type=signup');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            sessionState.current = {
+                session: teacher('2026-01-01T00:00:00.000Z', 'email', 'other@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+
+            expect(screen.getByText('library')).toBeInTheDocument();
+            expect(screen.queryByText('gift')).not.toBeInTheDocument();
+        });
+
+        it('remount after the timeout never resumes the stale next', () => {
+            rememberGoogleAuthNext('/gift', 'recipient@cleffy.test');
+            window.history.replaceState(null, '', '/auth/callback?code=email-code&type=signup');
+            const first = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            expect(screen.getByRole('heading', { name: "Sign-in didn't complete" })).toBeInTheDocument();
+            first.unmount();
+
+            sessionState.current = {
+                session: teacher('2026-01-01T00:00:00.000Z', 'email', 'recipient@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            renderCallback();
+
+            expect(screen.getByText('library')).toBeInTheDocument();
+            expect(screen.queryByText('gift')).not.toBeInTheDocument();
+        });
+
+        it('late first Google sign-up counts once', () => {
+            vi.setSystemTime(new Date('2026-12-19T12:00:00.000Z'));
+            window.history.replaceState(null, '', '/auth/callback?code=pkce-code');
+            const { rerender } = renderCallback();
+
+            act(() => {
+                vi.advanceTimersByTime(8_100);
+            });
+            sessionState.current = {
+                session: teacher(new Date().toISOString(), 'google', 'new@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+            expect(screen.getByText('library')).toBeInTheDocument();
+
+            sessionState.current = {
+                session: teacher(new Date().toISOString(), 'google', 'new@cleffy.test'),
+                loading: false,
+                lastEvent: 'SIGNED_IN',
+            };
+            rerender(callbackRoutes());
+
+            expect(track).toHaveBeenCalledExactlyOnceWith('signup_completed', '/library');
+            expect(screen.getByText('library')).toBeInTheDocument();
+        });
     });
 });

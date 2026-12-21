@@ -60,6 +60,22 @@ export const AUTH_NEXT_EMAIL_KEY = 'cleffy:auth-next-email';
 
 const normalizeEmail = (email: string | null | undefined): string => (email ?? '').trim().toLowerCase();
 
+const matchesAuthNextEmail = (forEmail: string | null, sessionEmail?: string | null): boolean => {
+    const bound = normalizeEmail(forEmail);
+    return !bound || bound === normalizeEmail(sessionEmail);
+};
+
+const readStoredAuthNext = (): { raw: string | null; forEmail: string | null } => {
+    try {
+        return {
+            raw: sessionStorage.getItem(GOOGLE_AUTH_NEXT_KEY),
+            forEmail: sessionStorage.getItem(AUTH_NEXT_EMAIL_KEY),
+        };
+    } catch {
+        return { raw: null, forEmail: null };
+    }
+};
+
 /** Store where the next callback lands. Pass `forEmail` for an emailed link; a Google round trip passes none. */
 export const rememberGoogleAuthNext = (next: AuthNextPath, forEmail?: string): void => {
     takenNext = null;
@@ -96,15 +112,8 @@ export const takeGoogleAuthNext = (sessionEmail?: string | null): AuthNextPath =
     if (takenNext) {
         return takenNext;
     }
-    let raw: string | null = null;
-    let forEmail: string | null = null;
-    try {
-        raw = sessionStorage.getItem(GOOGLE_AUTH_NEXT_KEY);
-        forEmail = sessionStorage.getItem(AUTH_NEXT_EMAIL_KEY);
-    } catch {
-        // Storage blocked. The callback falls back to the library.
-    }
-    if (forEmail && forEmail !== normalizeEmail(sessionEmail)) {
+    const { raw, forEmail } = readStoredAuthNext();
+    if (!matchesAuthNextEmail(forEmail, sessionEmail)) {
         return parseAuthNext(null);
     }
     try {
@@ -115,6 +124,14 @@ export const takeGoogleAuthNext = (sessionEmail?: string | null): AuthNextPath =
     }
     takenNext = parseAuthNext(raw);
     return takenNext;
+};
+
+export type ResolveAuthNext = (sessionEmail?: string | null) => AuthNextPath;
+
+export const detachGoogleAuthNext = (): ResolveAuthNext => {
+    const { raw, forEmail } = readStoredAuthNext();
+    clearGoogleAuthNext();
+    return (sessionEmail) => (matchesAuthNextEmail(forEmail, sessionEmail) ? parseAuthNext(raw) : parseAuthNext(null));
 };
 
 /** Test-only. Production calls go through remember / clear / take. */
