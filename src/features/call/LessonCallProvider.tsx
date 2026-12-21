@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router';
 
 import { isRegisteredSession, userTypeOf, useSession } from '@/features/auth/session';
+import { isCallJoinSearch } from '@/features/call/joinLink';
 import { LessonCallContext, type LessonCallContextValue } from '@/features/call/lessonCallContext';
 import { isCallRunning, useLessonCallSession, type LessonCallSeat } from '@/features/call/useLessonCall';
 import { features } from '@/lib/features';
@@ -10,6 +12,10 @@ export type { LessonCallContextValue };
 
 const LazyCallWindow = lazy(() =>
     import('@/features/call/CallWindow').then((module) => ({ default: module.CallWindow })),
+);
+
+const LazyStartCallSheet = lazy(() =>
+    import('@/features/call/StartCallSheet').then((module) => ({ default: module.StartCallSheet })),
 );
 
 const STUDENT_SEAT: LessonCallSeat = { role: 'student' };
@@ -140,6 +146,25 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
     const dismissNotice = useCallback(() => setNoticeDismissed(true), []);
     const role = seat?.role ?? null;
 
+    const [searchParams, setSearchParams] = useSearchParams();
+    const joinLinkOpened = isStudent && isCallJoinSearch(searchParams.toString());
+    const joinLinkReady = joinLinkOpened && call.teacherInCall && !running;
+    const [joinSheetOpen, setJoinSheetOpen] = useState(false);
+    if (joinLinkReady && !joinSheetOpen) {
+        setJoinSheetOpen(true);
+    }
+    useEffect(() => {
+        if (!joinLinkReady) return;
+        setSearchParams(
+            (params) => {
+                params.delete('call');
+                return params;
+            },
+            { replace: true },
+        );
+    }, [joinLinkReady, setSearchParams]);
+    const awaitingCall = joinLinkOpened && !call.teacherInCall && !running;
+
     const value = useMemo<LessonCallContextValue>(
         () => ({
             state: call.state,
@@ -153,8 +178,9 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             end,
             noticeDismissed,
             dismissNotice,
+            awaitingCall,
         }),
-        [call, role, rosterId, remoteName, start, join, leave, end, noticeDismissed, dismissNotice],
+        [call, role, rosterId, remoteName, start, join, leave, end, noticeDismissed, dismissNotice, awaitingCall],
     );
 
     return (
@@ -163,6 +189,11 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             {running && role ? (
                 <Suspense fallback={null}>
                     <LazyCallWindow call={call} role={role} remoteName={remoteName} initialStream={handoff} />
+                </Suspense>
+            ) : null}
+            {joinSheetOpen && isStudent ? (
+                <Suspense fallback={null}>
+                    <LazyStartCallSheet teacherName={remoteName} onClose={() => setJoinSheetOpen(false)} />
                 </Suspense>
             ) : null}
         </LessonCallContext.Provider>

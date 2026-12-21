@@ -10,6 +10,7 @@ import type { CallPeerEngineOptions, CallPeerEngine as RealCallPeerEngine } from
 import { stubPeerConnections } from '@/test/stubPeerConnections';
 import type { ManagedStudentRow } from '@/types/database';
 
+import { CallStartedNotice } from './CallStartedNotice';
 import { useLessonCallContext, type LessonCallContextValue } from './lessonCallContext';
 import { LessonCallProvider } from './LessonCallProvider';
 
@@ -440,6 +441,60 @@ it('tells a student on /assignments that their teacher is calling', async () => 
     expect(latest.call.teacherInCall).toBe(false);
     expect(latest.remoteName).toBeNull();
     expect(screen.getByTestId('status')).toHaveTextContent('quiet');
+});
+
+it('opens the pre-join check from the join link once the teacher is in the call', async () => {
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channel, channels } = setupSupabase(studentSession('student-roster-1'));
+    const Assignments = () => {
+        const location = useLocation();
+        return (
+            <>
+                <p data-testid="url">{location.pathname + location.search}</p>
+                <CallStartedNotice />
+            </>
+        );
+    };
+
+    render(
+        <MemoryRouter initialEntries={['/assignments?call=join']}>
+            <LessonCallProvider>
+                <Routes>
+                    <Route path="/assignments" element={<Assignments />} />
+                </Routes>
+            </LessonCallProvider>
+        </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(channel).toHaveBeenCalledWith('lesson:roster-1', expect.anything()));
+    expect(screen.getByText('No call right now')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    const activeChannel = channels[0]!;
+    activeChannel.status?.('SUBSCRIBED');
+    activeChannel.publishPresence({
+        owner: [{ userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false, name: 'Ms. Clara' }],
+    });
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
+    expect(screen.getByTestId('url')).toHaveTextContent(/^\/assignments$/);
+});
+
+it('shows no join-link notice to a student who opened /assignments without the link', async () => {
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channel } = setupSupabase(studentSession('student-roster-1'));
+
+    render(
+        <MemoryRouter initialEntries={['/assignments']}>
+            <LessonCallProvider>
+                <CallStartedNotice />
+            </LessonCallProvider>
+        </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(channel).toHaveBeenCalledWith('lesson:roster-1', expect.anything()));
+    expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
 });
 
 it.each(['feature-flag', 'supabase-unconfigured'] as const)(

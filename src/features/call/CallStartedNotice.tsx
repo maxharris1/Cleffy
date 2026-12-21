@@ -5,7 +5,14 @@ import { ViewerNotice } from '@/features/viewer/ViewerNotice';
 import { Button } from '@/ui/Button';
 
 export const CallStartedNotice = ({ className }: { className?: string }) => {
-    const { call, role, remoteName, noticeDismissed, dismissNotice } = useLessonCallContext();
+    const { call, role, remoteName, noticeDismissed, dismissNotice, awaitingCall } = useLessonCallContext();
+    if (awaitingCall) {
+        return (
+            <ViewerNotice className={className}>
+                <p>No call right now</p>
+            </ViewerNotice>
+        );
+    }
     if (role !== 'student' || !call.teacherInCall || isCallRunning(call.state.status) || noticeDismissed) {
         return null;
     }

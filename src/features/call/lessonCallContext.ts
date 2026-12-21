@@ -15,6 +15,7 @@ export interface LessonCallContextValue {
     end(): void;
     noticeDismissed: boolean;
     dismissNotice(): void;
+    awaitingCall: boolean;
 }
 
 const noop = () => {};
@@ -47,6 +48,7 @@ export const IDLE_LESSON_CALL_CONTEXT: LessonCallContextValue = {
     end: noop,
     noticeDismissed: false,
     dismissNotice: noop,
+    awaitingCall: false,
 };
 
 export const LessonCallContext = createContext<LessonCallContextValue>(IDLE_LESSON_CALL_CONTEXT);

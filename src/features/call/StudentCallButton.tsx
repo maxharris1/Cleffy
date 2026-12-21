@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 
 import { LessonCallOptionsSheet } from '@/features/call/LessonCallButton';
+import { CALL_JOIN_PATH } from '@/features/call/joinLink';
 import { useLessonCallContext } from '@/features/call/lessonCallContext';
 import { StartCallSheet } from '@/features/call/StartCallSheet';
 import { isCallRunning } from '@/features/call/useLessonCall';
@@ -17,7 +18,7 @@ const ActiveCallActions = ({ firstName, end }: { firstName: string; end: () => v
 
     const copyLink = async () => {
         try {
-            await navigator.clipboard.writeText(`${location.origin}/assignments?call=join`);
+            await navigator.clipboard.writeText(`${location.origin}${CALL_JOIN_PATH}`);
             toast.success(`Join link copied. Text it to ${firstName}.`);
         } catch {
             toast.error('Could not copy the join link.');

@@ -1,8 +1,9 @@
 import type { Session } from '@supabase/supabase-js';
 import type { ReactNode } from 'react';
-import { Navigate } from 'react-router';
+import { Navigate, useLocation } from 'react-router';
 
 import { registeredGuestPath } from '@/features/auth/authRedirect';
+import { isCallJoinSearch } from '@/features/call/joinLink';
 import { isRegisteredSession, userTypeOf, useSession } from '@/features/auth/session';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import { BrandLoading } from '@/ui/BrandShell';
@@ -69,11 +70,12 @@ export const RequireGuest = ({ children, next }: { children: ReactNode; next?: s
  */
 export const RequireStudent = ({ children }: { children: (session: Session) => ReactNode }) => {
     const { session, loading } = useSession();
+    const { search } = useLocation();
     if (loading && !session) {
         return <BrandLoading />;
     }
     if (!isRegisteredSession(session)) {
-        return <Navigate to="/student" replace />;
+        return <Navigate to={isCallJoinSearch(search) ? '/student?call=join' : '/student'} replace />;
     }
     if (userTypeOf(session) !== 'student') {
         return <Navigate to="/library" replace />;
