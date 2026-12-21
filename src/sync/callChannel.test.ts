@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TypedSupabaseClient } from '@/lib/supabase';
 import { CallChannel, lessonTopic } from '@/sync/callChannel';
 import { rejoinDelayMs } from '@/sync/realtimeChannel';
-import { CALL_LIMITS, callPresenceSchema, parseCallMessage, type CallPresencePeer } from '@/sync/wire';
+import {
+    CALL_LIMITS,
+    callPresenceSchema,
+    parseCallMessage,
+    parseViewingMessage,
+    type CallPresencePeer,
+} from '@/sync/wire';
 
 const participants = { ownerId: 'owner', studentId: 'student' };
 const sender = { from: participants.ownerId, callId: 'lesson-1' };
@@ -87,6 +93,26 @@ describe('parseCallMessage', () => {
     });
 });
 
+describe('parseViewingMessage', () => {
+    const viewing = { from: 'owner', documentId: 'doc-1', lessonPageId: 'page-1', title: 'Gymnopédie No. 1' };
+
+    it('accepts ids and a title only from the roster owner', () => {
+        expect(parseViewingMessage('call:viewing', viewing, participants)).toEqual(viewing);
+        expect(parseViewingMessage('call:viewing', { from: 'owner', documentId: null }, participants)).toEqual({
+            from: 'owner',
+            documentId: null,
+        });
+        expect(parseViewingMessage('call:viewing', { ...viewing, from: 'student' }, participants)).toBeNull();
+        expect(parseViewingMessage('call:state', viewing, participants)).toBeNull();
+    });
+
+    it('rejects marks, score content or an oversized title', () => {
+        expect(parseViewingMessage('call:viewing', { ...viewing, marks: [] }, participants)).toBeNull();
+        expect(parseViewingMessage('call:viewing', { ...viewing, title: 'a'.repeat(201) }, participants)).toBeNull();
+        expect(parseViewingMessage('call:viewing', { from: 'owner' }, participants)).toBeNull();
+    });
+});
+
 describe('callPresenceSchema', () => {
     it.each(['teacher', 'student'])('reads %s presence without transport metadata', (role) => {
         const peer = { userId: 'peer', role, inCall: true, muted: false, cameraOff: true };
@@ -158,6 +184,7 @@ function setup(self = student, rosterId = activeRow.id) {
     };
     const onPeers = vi.fn();
     const onMessage = vi.fn();
+    const onViewing = vi.fn();
     const call = new CallChannel({
         supabase: supabase as unknown as TypedSupabaseClient,
         rosterId,
@@ -165,8 +192,21 @@ function setup(self = student, rosterId = activeRow.id) {
         self,
         onPeers,
         onMessage,
+        onViewing,
     });
-    return { call, supabase, from, select, eq, maybeSingle, rpc, current: () => latest, onPeers, onMessage };
+    return {
+        call,
+        supabase,
+        from,
+        select,
+        eq,
+        maybeSingle,
+        rpc,
+        current: () => latest,
+        onPeers,
+        onMessage,
+        onViewing,
+    };
 }
 
 describe('CallChannel', () => {
@@ -402,5 +442,36 @@ describe('CallChannel', () => {
         await call.send(answer);
         expect(onMessage).toHaveBeenCalledTimes(1);
         expect(channel.send).toHaveBeenCalledExactlyOnceWith({ type: 'broadcast', ...answer });
+    });
+
+    it('routes call:viewing to onViewing only from the owner and sends only its own', async () => {
+        const { call, current, onMessage, onViewing } = setup();
+        await call.start();
+        const channel = current();
+        channel.status('SUBSCRIBED');
+        const viewing = { from: 'owner', documentId: 'doc-1', title: 'Clair de lune' };
+        channel.emit('*', { event: 'call:viewing', payload: viewing });
+        channel.emit('*', { event: 'call:viewing', payload: { ...viewing, from: 'student' } });
+        channel.emit('*', { event: 'call:viewing', payload: { ...viewing, marks: ['x'] } });
+        expect(onViewing).toHaveBeenCalledExactlyOnceWith(viewing);
+        expect(onMessage).not.toHaveBeenCalled();
+        expect(await call.sendViewing(viewing)).toBe(false);
+        expect(channel.send).not.toHaveBeenCalled();
+    });
+
+    it('sends the teacher viewing message once joined', async () => {
+        const { call, current } = setup(teacher);
+        await call.start();
+        const channel = current();
+        const viewing = { from: 'owner', documentId: null };
+        expect(await call.sendViewing(viewing)).toBe(false);
+        channel.status('SUBSCRIBED');
+        expect(await call.sendViewing(viewing)).toBe(true);
+        expect(await call.sendViewing({ ...viewing, from: 'student' })).toBe(false);
+        expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+            type: 'broadcast',
+            event: 'call:viewing',
+            payload: viewing,
+        });
     });
 });

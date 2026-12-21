@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as sessionModule from '@/features/auth/session';
 import { LessonCallContext, type LessonCallContextValue } from '@/features/call/lessonCallContext';
 import type { CallState } from '@/features/call/peerConnection';
+import { IDLE_FOLLOW } from '@/features/call/useFollowTeacher';
 import type * as lessonCallModule from '@/features/call/useLessonCall';
 import type * as supabaseModule from '@/lib/supabase';
 
@@ -207,6 +208,9 @@ describe('CallStartedNotice', () => {
             noticeDismissed: false,
             dismissNotice: vi.fn(),
             awaitingCall: false,
+            reportViewing: vi.fn(),
+            announceViewing: vi.fn(),
+            follow: IDLE_FOLLOW,
         };
         render(
             <LessonCallContext.Provider value={value}>

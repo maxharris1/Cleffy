@@ -1,7 +1,8 @@
 import { createContext, useContext } from 'react';
 
 import type { CallState } from '@/features/call/peerConnection';
-import type { LessonCallSeat, UseLessonCallResult } from '@/features/call/useLessonCall';
+import { IDLE_FOLLOW, type FollowTeacher } from '@/features/call/useFollowTeacher';
+import type { LessonCallSeat, UseLessonCallResult, Viewing } from '@/features/call/useLessonCall';
 
 export interface LessonCallContextValue {
     state: CallState;
@@ -16,6 +17,11 @@ export interface LessonCallContextValue {
     noticeDismissed: boolean;
     dismissNotice(): void;
     awaitingCall: boolean;
+    /** The score (and lesson page) this app has open, or null off a score. */
+    reportViewing(viewing: Viewing | null): void;
+    /** Teacher: say again what is open, so the student hears of a copy shared just now. */
+    announceViewing(): void;
+    follow: FollowTeacher;
 }
 
 const noop = () => {};
@@ -49,6 +55,9 @@ export const IDLE_LESSON_CALL_CONTEXT: LessonCallContextValue = {
     noticeDismissed: false,
     dismissNotice: noop,
     awaitingCall: false,
+    reportViewing: noop,
+    announceViewing: noop,
+    follow: IDLE_FOLLOW,
 };
 
 export const LessonCallContext = createContext<LessonCallContextValue>(IDLE_LESSON_CALL_CONTEXT);

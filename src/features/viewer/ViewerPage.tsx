@@ -15,7 +15,9 @@ import { isRegisteredSession, presenceNameOf, userTypeOf, useSession } from '@/f
 import { UpgradeBanner } from '@/features/auth/UpgradeBanner';
 import { CallStartedNotice } from '@/features/call/CallStartedNotice';
 import { registerCallSurface } from '@/features/call/callSurface';
+import { FollowNotice, ShareScoreNotice } from '@/features/call/FollowNotice';
 import { LessonCallButton } from '@/features/call/LessonCallButton';
+import { useLessonCallContext } from '@/features/call/lessonCallContext';
 import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
 import { ShareExportMenu } from '@/features/export/ShareExportMenu';
 import { makeCloudClassifyFn } from '@/features/import/analyzeApi';
@@ -83,7 +85,7 @@ import { useViewerStore } from '@/state/store';
 import type { AnnotationStore } from '@/sync/annotationStore';
 import { rememberScoreSource } from '@/sync/inkRecovery';
 import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
-import type { PresencePeer } from '@/sync/wire';
+import { CALL_VIEWING_TITLE_MAX, type PresencePeer } from '@/sync/wire';
 import type { DocumentRow, LessonPageRow, MemberRole } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
@@ -1024,6 +1026,18 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         connection?.setLessonPage?.(advertisedPageId);
     }, [connection, advertisedPageId]);
 
+    const { reportViewing } = useLessonCallContext();
+    const viewingTitle = confirmed ? state.doc.title.slice(0, CALL_VIEWING_TITLE_MAX) : null;
+    useEffect(() => {
+        if (viewingTitle === null) return;
+        reportViewing({
+            documentId: docId,
+            ...(viewingTitle.trim() ? { title: viewingTitle } : {}),
+            ...(advertisedPageId ? { lessonPageId: advertisedPageId } : {}),
+        });
+        return () => reportViewing(null);
+    }, [reportViewing, docId, viewingTitle, advertisedPageId]);
+
     const teacher = peers.find((peer) => peer.userId !== userId && peer.userId === state?.doc.owner_id);
     const teacherName =
         teacher && teacher.name !== 'Collaborator' && (!presenceMembers || presenceMembers.has(teacher.userId))
@@ -1381,6 +1395,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     <ViewerNoticeRegion onInsetChange={setNoticeInset}>
                         <UpgradeBanner isGuest={Boolean(session?.user.is_anonymous)} role={state.role} />
                         <CallStartedNotice />
+                        <FollowNotice />
+                        {teachesCopies && !state.doc.copy_kind && !copyFamily.pending ? (
+                            <ShareScoreNotice
+                                documentId={docId}
+                                documentTitle={state.doc.title}
+                                copies={scoreCopies?.copies ?? []}
+                            />
+                        ) : null}
                         {accessNotice ? (
                             <ViewerNotice>
                                 <p className="min-w-0 flex-1">{accessNotice}</p>

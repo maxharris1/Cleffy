@@ -106,6 +106,32 @@ export const parseCallMessage = (
     return from === ownerId || from === studentId ? parsed.data : null;
 };
 
+export const CALL_VIEWING_EVENT = 'call:viewing';
+
+export const CALL_VIEWING_TITLE_MAX = 200;
+
+/** What the teacher has open: ids and a title only, never marks or score content. */
+const callViewingPayloadSchema = z.strictObject({
+    from: callIdSchema,
+    documentId: callIdSchema.nullable(),
+    lessonPageId: callIdSchema.optional(),
+    title: callText(CALL_VIEWING_TITLE_MAX).optional(),
+});
+
+export type CallViewing = z.infer<typeof callViewingPayloadSchema>;
+
+export const parseViewingMessage = (
+    event: string,
+    payload: unknown,
+    { ownerId }: { ownerId: string },
+): CallViewing | null => {
+    if (event !== CALL_VIEWING_EVENT) {
+        return null;
+    }
+    const parsed = callViewingPayloadSchema.safeParse(payload);
+    return parsed.success && parsed.data.from === ownerId ? parsed.data : null;
+};
+
 export const callPresenceSchema = z.object({
     userId: callIdSchema,
     role: z.enum(['teacher', 'student']),

@@ -4,7 +4,8 @@ import { useSearchParams } from 'react-router';
 import { isRegisteredSession, userTypeOf, useSession } from '@/features/auth/session';
 import { isCallJoinSearch } from '@/features/call/joinLink';
 import { LessonCallContext, type LessonCallContextValue } from '@/features/call/lessonCallContext';
-import { isCallRunning, useLessonCallSession, type LessonCallSeat } from '@/features/call/useLessonCall';
+import { useFollowTeacher } from '@/features/call/useFollowTeacher';
+import { isCallRunning, useLessonCallSession, type LessonCallSeat, type Viewing } from '@/features/call/useLessonCall';
 import { features } from '@/lib/features';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
@@ -51,11 +52,22 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
         setTeacherTarget((prev) => (prev?.rosterId === refusedRosterId ? null : prev));
     }, []);
 
-    const { call, rosterId, remoteName, presenceKnown, isRunning, hasPendingStart, requestStart } =
-        useLessonCallSession({
-            seat,
-            onRowRefused: handleRowRefused,
-        });
+    const {
+        call,
+        rosterId,
+        remoteName,
+        studentUserId,
+        remoteInCall,
+        teacherViewing,
+        sendViewing,
+        presenceKnown,
+        isRunning,
+        hasPendingStart,
+        requestStart,
+    } = useLessonCallSession({
+        seat,
+        onRowRefused: handleRowRefused,
+    });
 
     const [handoff, setHandoff] = useState<MediaStream | null>(null);
     const handoffRef = useRef<MediaStream | null>(null);
@@ -179,6 +191,23 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             { replace: true },
         );
     }, [joinLinkResolved, setSearchParams]);
+    const [localViewing, setLocalViewing] = useState<Viewing | null>(null);
+    const [announced, setAnnounced] = useState(0);
+    const announceViewing = useCallback(() => setAnnounced((n) => n + 1), []);
+    useEffect(() => {
+        if (role === 'teacher' && running && remoteInCall) {
+            sendViewing(localViewing ?? { documentId: null });
+        }
+    }, [role, running, remoteInCall, localViewing, announced, sendViewing]);
+
+    const follow = useFollowTeacher({
+        studentUserId: isStudent ? studentUserId : null,
+        teacherViewing,
+        teacherName: remoteName,
+        running,
+        localDocumentId: localViewing?.documentId ?? null,
+    });
+
     const joinSheetOpen = !!studentId && joinSheetFor === studentId && call.teacherInCall;
     const awaitingCall = !!studentId && noCallNoticeFor === studentId && !call.teacherInCall;
 
@@ -198,8 +227,25 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             noticeDismissed,
             dismissNotice,
             awaitingCall,
+            reportViewing: setLocalViewing,
+            announceViewing,
+            follow,
         }),
-        [call, role, rosterId, remoteName, start, join, leave, end, noticeDismissed, dismissNotice, awaitingCall],
+        [
+            call,
+            role,
+            rosterId,
+            remoteName,
+            start,
+            join,
+            leave,
+            end,
+            noticeDismissed,
+            dismissNotice,
+            awaitingCall,
+            announceViewing,
+            follow,
+        ],
     );
 
     return (
@@ -212,6 +258,15 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
                         role={role}
                         remoteName={teacherEnded ? joinedTeacher : remoteName}
                         initialStream={handoff}
+                        follow={
+                            follow.strip
+                                ? {
+                                      teacherName: follow.strip.teacherName,
+                                      title: follow.strip.title,
+                                      onGo: follow.open,
+                                  }
+                                : undefined
+                        }
                     />
                 </Suspense>
             ) : null}

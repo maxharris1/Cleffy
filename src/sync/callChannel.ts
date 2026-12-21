@@ -3,7 +3,15 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { features } from '@/lib/features';
 import type { TypedSupabaseClient } from '@/lib/supabase';
 import { isRateLimitText, rejoinDelayMs } from '@/sync/realtimeChannel';
-import { callPresenceSchema, parseCallMessage, type CallMessage, type CallPresencePeer } from '@/sync/wire';
+import {
+    CALL_VIEWING_EVENT,
+    callPresenceSchema,
+    parseCallMessage,
+    parseViewingMessage,
+    type CallMessage,
+    type CallPresencePeer,
+    type CallViewing,
+} from '@/sync/wire';
 
 export const lessonTopic = (rosterId: string): string => `lesson:${rosterId}`;
 
@@ -15,6 +23,7 @@ export interface CallChannelOptions {
     self: CallPresencePeer;
     onPeers: (peers: CallPresencePeer[], synced: boolean) => void;
     onMessage?: (message: CallMessage) => void;
+    onViewing?: (viewing: CallViewing) => void;
 }
 
 type AccessRead = 'allowed' | 'denied' | 'failed' | 'rate-limited';
@@ -80,6 +89,17 @@ export class CallChannel {
         }
         const message = parseCallMessage(event, payload, this.options);
         return !!message && (await this.channel.send({ type: 'broadcast', ...message })) === 'ok';
+    }
+
+    async sendViewing(payload: CallViewing): Promise<boolean> {
+        if (!this.channel || this.state !== 'joined' || payload.from !== this.self.userId) {
+            return false;
+        }
+        const viewing = parseViewingMessage(CALL_VIEWING_EVENT, payload, this.options);
+        return (
+            !!viewing &&
+            (await this.channel.send({ type: 'broadcast', event: CALL_VIEWING_EVENT, payload: viewing })) === 'ok'
+        );
     }
 
     private async detach(next: 'connecting' | 'stopped'): Promise<void> {
@@ -157,7 +177,7 @@ export class CallChannel {
     }
 
     private open(): void {
-        const { supabase, rosterId, onPeers, onMessage } = this.options;
+        const { supabase, rosterId, onPeers, onMessage, onViewing } = this.options;
         const channel = supabase.channel(lessonTopic(rosterId), {
             config: { private: true, presence: { key: this.self.userId } },
         });
@@ -179,7 +199,15 @@ export class CallChannel {
             onPeers(peers, true);
         });
         channel.on('broadcast', { event: '*' }, ({ event, payload }) => {
-            if (this.channel === channel && this.state === 'joined' && onMessage) {
+            if (this.channel !== channel || this.state !== 'joined') {
+                return;
+            }
+            if (event === CALL_VIEWING_EVENT) {
+                const viewing = parseViewingMessage(event, payload, this.options);
+                if (viewing && viewing.from !== this.self.userId) {
+                    onViewing?.(viewing);
+                }
+            } else if (onMessage) {
                 const message = parseCallMessage(event, payload, this.options);
                 if (message && message.payload.from !== this.self.userId) {
                     onMessage(message);

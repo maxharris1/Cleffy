@@ -14,7 +14,7 @@ import { getSupabase } from '@/lib/supabase';
 import { isTransportFailure } from '@/lib/useOnline';
 import { CallChannel } from '@/sync/callChannel';
 import { isRateLimitText, rejoinDelayMs } from '@/sync/realtimeChannel';
-import type { CallPresencePeer } from '@/sync/wire';
+import type { CallPresencePeer, CallViewing } from '@/sync/wire';
 
 export type LessonCallSeat = { role: 'teacher'; rosterId: string } | { role: 'student' };
 
@@ -38,10 +38,18 @@ export interface UseLessonCallResult extends CallEngineSnapshot {
     setMediaState(media: CallMediaState): void;
 }
 
+export type Viewing = Omit<CallViewing, 'from'>;
+
 export interface LessonCallSession {
     call: UseLessonCallResult;
     rosterId: string | null;
     remoteName: string | null;
+    /** The call's student account, known once the roster row is read. */
+    studentUserId: string | null;
+    remoteInCall: boolean;
+    /** For a student: what the teacher last said they have open, unknown again after a rejoin or a channel drop. */
+    teacherViewing: Viewing | null;
+    sendViewing(viewing: Viewing): void;
     presenceKnown: boolean;
     isRunning(): boolean;
     hasPendingStart(): boolean;
@@ -68,6 +76,8 @@ interface Session {
     remotePeer?: CallPresencePeer;
     rosterId: string | null;
     studentName: string | null;
+    studentUserId: string | null;
+    teacherViewing: Viewing | null;
 }
 
 const IDLE_ENGINE: CallEngineSnapshot = {
@@ -97,6 +107,7 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
     const [userId, setUserId] = useState<string | null>(null);
     const [session, setSession] = useState<Session | null>(null);
     const activeRef = useRef<ActiveCall | null>(null);
+    const channelRef = useRef<{ channel: CallChannel; selfId: string } | null>(null);
     const pendingStream = useRef<MediaStream | null>(null);
     const pendingMedia = useRef<CallMediaState | null>(null);
     const pendingStartRef = useRef<PendingStart | null>(null);
@@ -213,6 +224,8 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                               presenceKnown: false,
                               rosterId: null,
                               studentName: null,
+                              studentUserId: null,
+                              teacherViewing: null,
                           };
                 return { ...base, ...patch };
             });
@@ -269,13 +282,25 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                     const teacherInCall = peers.some((peer) => peer.role === 'teacher' && peer.inCall);
                     const remotePeer = peers.find((peer) => peer.role !== role && peer.inCall);
                     if (active) active.teacherInCall = teacherInCall;
-                    update({ teacherInCall, presenceKnown: synced, remotePeer });
+                    update({
+                        teacherInCall,
+                        presenceKnown: synced,
+                        remotePeer,
+                        ...(synced ? {} : { teacherViewing: null }),
+                    });
                 },
                 onMessage: (message) => {
                     void active?.engine.handleMessage(message);
                 },
+                onViewing: (viewing) => {
+                    if (role === 'student') {
+                        const { from: _from, ...rest } = viewing;
+                        update({ teacherViewing: rest });
+                    }
+                },
             });
             call = activeCall;
+            channelRef.current = { channel: activeCall, selfId: userId };
             const engine = new CallPeerEngine({
                 role,
                 selfId: userId,
@@ -283,12 +308,15 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                 studentId,
                 channel: activeCall,
                 onChange: (snapshot) => {
-                    update({ engine: snapshot });
+                    update({
+                        engine: snapshot,
+                        ...(snapshot.state.status === 'starting' ? { teacherViewing: null } : {}),
+                    });
                 },
             });
             active = { rosterId: row.id, engine, teacherInCall: false };
             activeRef.current = active;
-            update({ rosterId: row.id, studentName: row.display_name?.trim() || null });
+            update({ rosterId: row.id, studentName: row.display_name?.trim() || null, studentUserId: studentId });
             if (pendingMedia.current) {
                 engine.setMediaState(pendingMedia.current);
                 pendingMedia.current = null;
@@ -313,6 +341,7 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
             if (active) active.engine.leave();
             else clearPendingMedia();
             if (activeRef.current === active) activeRef.current = null;
+            if (channelRef.current?.channel === call) channelRef.current = null;
             call?.stop();
             setSession((prev) => (prev?.key === sessionKey ? null : prev));
         };
@@ -324,6 +353,14 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
     }, []);
 
     const hasPendingStart = useCallback(() => pendingStartRef.current !== null, []);
+
+    const sendViewing = useCallback(
+        (viewing: Viewing) => {
+            const current = channelRef.current;
+            if (role === 'teacher' && current) void current.channel.sendViewing({ ...viewing, from: current.selfId });
+        },
+        [role],
+    );
 
     const requestStart = useCallback(
         async (targetRosterId: string) => {
@@ -392,6 +429,10 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
         call,
         rosterId: current?.rosterId ?? null,
         remoteName: role === 'teacher' ? (current?.studentName ?? null) : chosenPresenceName(current?.remotePeer?.name),
+        studentUserId: current?.studentUserId ?? null,
+        remoteInCall: !!current?.remotePeer,
+        teacherViewing: current?.teacherViewing ?? null,
+        sendViewing,
         presenceKnown: current?.presenceKnown ?? false,
         isRunning,
         hasPendingStart,
