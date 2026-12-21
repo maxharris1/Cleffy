@@ -603,7 +603,7 @@ describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { 
     let browser: Browser;
     beforeAll(async () => {
         browser = await chromium.launch({ executablePath: chrome });
-    });
+    }, 60_000);
     afterAll(async () => browser?.close());
 
     const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
