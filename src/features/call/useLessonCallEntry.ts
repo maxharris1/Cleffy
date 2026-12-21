@@ -15,7 +15,6 @@ const RUNNING: ReadonlySet<CallState['status']> = new Set([
 ]);
 
 export interface LessonCallEntryOptions {
-    scoreId: string;
     userId: string | null;
     registered?: boolean;
     owner: boolean;
@@ -29,7 +28,6 @@ export interface LessonCallEntry {
 }
 
 export const useLessonCallEntry = ({
-    scoreId,
     userId,
     registered = true,
     owner,
@@ -41,7 +39,7 @@ export const useLessonCallEntry = ({
         owner && !!participantId && entitlements?.user_id === participantId && CALL_TIERS.has(entitlements.tier);
     const studentSeat: LessonCallSeat | null = participantId ? { role: 'student' } : null;
     const teacherSeat: LessonCallSeat | null = entitled && rosterId ? { role: 'teacher', rosterId } : null;
-    const call = useLessonCall({ scoreId, seat: owner ? teacherSeat : studentSeat });
+    const call = useLessonCall({ seat: owner ? teacherSeat : studentSeat });
     const running = RUNNING.has(call.state.status);
     const invited = participantId && !owner && call.teacherInCall && !running;
     const seat = entitled ? 'teacher' : invited ? 'student' : null;

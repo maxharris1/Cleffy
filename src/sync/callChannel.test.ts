@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TypedSupabaseClient } from '@/lib/supabase';
-import { CallChannel, callTopic } from '@/sync/callChannel';
-import { rejoinDelayMs, rotationJitterMs } from '@/sync/realtimeChannel';
+import { CallChannel, lessonTopic } from '@/sync/callChannel';
+import { rejoinDelayMs } from '@/sync/realtimeChannel';
 import { CALL_LIMITS, callPresenceSchema, parseCallMessage, type CallPresencePeer } from '@/sync/wire';
 
 const participants = { ownerId: 'owner', studentId: 'student' };
@@ -124,12 +124,23 @@ class FakeChannel {
     }
 }
 
-const open = (epoch: number) => ({ data: { status: 'open', epoch }, error: null });
+const activeRow = {
+    id: 'roster-1',
+    teacher_id: participants.ownerId,
+    student_user_id: participants.studentId,
+    archived_at: null as string | null,
+};
 
-function setup(self = student) {
+function setup(self = student, rosterId = activeRow.id) {
     let latest: FakeChannel;
+    const maybeSingle = vi.fn().mockResolvedValue({ data: activeRow, error: null });
+    const eq = vi.fn(() => ({ maybeSingle }));
+    const select = vi.fn(() => ({ eq }));
+    const from = vi.fn(() => ({ select }));
+    const rpc = vi.fn().mockResolvedValue({ data: false, error: null });
     const supabase = {
-        rpc: vi.fn().mockResolvedValue(open(0)),
+        from,
+        rpc,
         channel: vi.fn(() => {
             latest = new FakeChannel();
             return latest;
@@ -140,13 +151,13 @@ function setup(self = student) {
     const onMessage = vi.fn();
     const call = new CallChannel({
         supabase: supabase as unknown as TypedSupabaseClient,
-        scoreId: 'score',
+        rosterId,
         ...participants,
         self,
         onPeers,
         onMessage,
     });
-    return { call, supabase, current: () => latest, onPeers, onMessage };
+    return { call, supabase, from, select, eq, maybeSingle, rpc, current: () => latest, onPeers, onMessage };
 }
 
 describe('CallChannel', () => {
@@ -161,30 +172,33 @@ describe('CallChannel', () => {
         vi.restoreAllMocks();
     });
 
-    it('does no RPC or channel work with lessonCall off', async () => {
+    it('does no row read, RPC, or channel work with lessonCall off', async () => {
         flags.lessonCall = false;
         const { call, supabase } = setup();
         await call.start();
+        expect(supabase.from).not.toHaveBeenCalled();
         expect(supabase.rpc).not.toHaveBeenCalled();
         expect(supabase.channel).not.toHaveBeenCalled();
     });
 
-    it('opens only for the owner as teacher or the named student as student', async () => {
-        for (const self of [
-            { ...teacher, userId: 'other' },
-            { ...teacher, userId: 'student' },
-        ]) {
-            const { call, supabase } = setup(self);
+    it('opens only for the owner as teacher or the named student as student with a roster id', async () => {
+        for (const [self, rosterId] of [
+            [{ ...teacher, userId: 'other' }, activeRow.id],
+            [{ ...teacher, userId: 'student' }, activeRow.id],
+            [student, ''],
+        ] as const) {
+            const { call, supabase } = setup(self, rosterId);
             await call.start();
             expect(supabase.channel).not.toHaveBeenCalled();
         }
     });
 
-    it('tracks local presence privately and reports only parsed owner and student entries with matching roles', async () => {
+    it('tracks local presence privately on lesson:{rosterId} and reports only parsed owner and student entries with matching roles', async () => {
         const { call, supabase, current, onPeers } = setup();
         await call.start();
-        expect(supabase.rpc).toHaveBeenCalledWith('realtime_topic_access', { p_document: 'score' });
-        expect(supabase.channel).toHaveBeenCalledWith('call:score:0:student', {
+        expect(supabase.from).not.toHaveBeenCalled();
+        expect(supabase.rpc).not.toHaveBeenCalled();
+        expect(supabase.channel).toHaveBeenCalledWith('lesson:roster-1', {
             config: expect.objectContaining({ private: true, presence: { key: 'student' } }),
         });
         const channel = current();
@@ -209,16 +223,15 @@ describe('CallChannel', () => {
     });
 
     it.each(['CLOSED', 'CHANNEL_ERROR', 'TIMED_OUT'])(
-        'reads the new generation and rejoins after %s',
+        're-reads the roster row and rejoins lesson:{rosterId} after %s',
         async (status) => {
-            const { call, supabase, current, onPeers } = setup(teacher);
+            const { call, supabase, from, eq, rpc, current, onPeers } = setup(teacher);
             await call.start();
             const first = current();
             first.status('SUBSCRIBED');
             first.presenceState.mockReturnValue({ student: [student] });
             first.emit('sync');
             expect(onPeers).toHaveBeenCalledWith([student]);
-            supabase.rpc.mockResolvedValue(open(7));
             first.status(status);
             expect(supabase.removeChannel).toHaveBeenCalledWith(first);
             first.emit('sync');
@@ -226,13 +239,14 @@ describe('CallChannel', () => {
             expect(onPeers).toHaveBeenLastCalledWith([]);
             call.setPresence({ inCall: true, muted: true, cameraOff: false });
             await vi.advanceTimersByTimeAsync(rejoinDelayMs(0, false) - 1);
-            expect(supabase.rpc).toHaveBeenCalledTimes(1);
-            await vi.advanceTimersByTimeAsync(1);
-            expect(supabase.rpc).toHaveBeenCalledTimes(2);
+            expect(from).not.toHaveBeenCalled();
             expect(supabase.channel).toHaveBeenCalledTimes(1);
-            await vi.advanceTimersByTimeAsync(rotationJitterMs());
+            await vi.advanceTimersByTimeAsync(1);
+            expect(from).toHaveBeenCalledExactlyOnceWith('managed_students');
+            expect(eq).toHaveBeenCalledExactlyOnceWith('id', activeRow.id);
+            expect(rpc).not.toHaveBeenCalled();
             expect(supabase.channel).toHaveBeenCalledTimes(2);
-            expect(supabase.channel).toHaveBeenLastCalledWith(callTopic('score', 7, 'student'), {
+            expect(supabase.channel).toHaveBeenLastCalledWith(lessonTopic(activeRow.id), {
                 config: expect.objectContaining({ private: true, presence: { key: 'owner' } }),
             });
             current().status('SUBSCRIBED');
@@ -241,7 +255,7 @@ describe('CallChannel', () => {
     );
 
     it.each(['system', 'subscribe'])('backs off on a %s rate limit and retries the same topic once', async (source) => {
-        const { call, supabase, current } = setup();
+        const { call, supabase, from, rpc, current } = setup();
         await call.start();
         const first = current();
         if (source === 'system') {
@@ -251,39 +265,99 @@ describe('CallChannel', () => {
             first.status('CHANNEL_ERROR', new Error('RateLimitReached'));
         }
         await vi.advanceTimersByTimeAsync(rejoinDelayMs(0, true) - 1);
-        expect(supabase.rpc).toHaveBeenCalledTimes(1);
+        expect(from).not.toHaveBeenCalled();
+        expect(rpc).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        expect(supabase.rpc).toHaveBeenCalledTimes(2);
+        expect(from).toHaveBeenCalledTimes(1);
+        expect(rpc).toHaveBeenCalledExactlyOnceWith('student_access_revoked');
         expect(supabase.channel).toHaveBeenCalledTimes(2);
+        expect(supabase.channel).toHaveBeenLastCalledWith(lessonTopic(activeRow.id), {
+            config: expect.objectContaining({ private: true, presence: { key: 'student' } }),
+        });
         expect(current()).not.toBe(first);
     });
 
-    it.each([null, { status: 'archived' }])('retries a failed read but stops on %j', async (data) => {
-        const { call, supabase } = setup();
-        supabase.rpc.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ data, error: null });
+    it.each([
+        ['missing', null],
+        ['archived', { ...activeRow, archived_at: '2026-12-01T00:00:00Z' }],
+        ['wrong teacher', { ...activeRow, teacher_id: 'other' }],
+        ['wrong student', { ...activeRow, student_user_id: 'other' }],
+    ])('stops rejoining when the row is %s', async (_label, data) => {
+        const { call, supabase, maybeSingle, rpc, current } = setup();
         await call.start();
-        await vi.runAllTimersAsync();
-        expect(supabase.rpc).toHaveBeenCalledTimes(2);
-        expect(supabase.channel).not.toHaveBeenCalled();
-    });
-
-    it('does not join after stop during an epoch read', async () => {
-        const { call, supabase } = setup();
-        const starting = call.start();
-        call.stop();
-        await starting;
-        expect(supabase.channel).not.toHaveBeenCalled();
-    });
-
-    it.each(['backoff', 'rotation jitter'])('cancels a pending rejoin during %s', async (phase) => {
-        const { call, supabase, current } = setup();
-        await call.start();
-        supabase.rpc.mockResolvedValue(open(1));
+        maybeSingle.mockResolvedValueOnce({ data, error: null });
         current().status('CLOSED');
-        await vi.advanceTimersByTimeAsync(phase === 'backoff' ? 0 : rejoinDelayMs(0, false));
+        await vi.runAllTimersAsync();
+        expect(maybeSingle).toHaveBeenCalledTimes(1);
+        expect(rpc).not.toHaveBeenCalled();
+        expect(supabase.channel).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops a student rejoin when sign-in access is revoked', async () => {
+        const { call, supabase, maybeSingle, rpc, current } = setup(student);
+        await call.start();
+        rpc.mockResolvedValueOnce({ data: true, error: null });
+        current().status('CLOSED');
+        await vi.runAllTimersAsync();
+        expect(maybeSingle).toHaveBeenCalledTimes(1);
+        expect(rpc).toHaveBeenCalledExactlyOnceWith('student_access_revoked');
+        expect(supabase.channel).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries after failed row or revocation reads and rejoins once reads recover', async () => {
+        const { call, supabase, maybeSingle, rpc, current } = setup(student);
+        await call.start();
+        maybeSingle
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValueOnce({ data: null, error: { message: 'timeout' } });
+        rpc.mockResolvedValueOnce({ data: null, error: { message: 'timeout' } }).mockResolvedValueOnce({
+            data: 'unexpected',
+            error: null,
+        });
+        current().status('CLOSED');
+
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(0, false));
+        expect(maybeSingle).toHaveBeenCalledTimes(1);
+        expect(supabase.channel).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(1, false));
+        expect(maybeSingle).toHaveBeenCalledTimes(2);
+        expect(supabase.channel).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(2, false));
+        expect(rpc).toHaveBeenCalledTimes(1);
+        expect(supabase.channel).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(3, false));
+        expect(rpc).toHaveBeenCalledTimes(2);
+        expect(supabase.channel).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(4, false));
+        expect(rpc).toHaveBeenCalledTimes(3);
+        expect(supabase.channel).toHaveBeenCalledTimes(2);
+        expect(supabase.channel).toHaveBeenLastCalledWith(lessonTopic(activeRow.id), expect.anything());
+    });
+
+    it('does not rejoin after stop during an access check', async () => {
+        const { call, supabase, maybeSingle, current } = setup();
+        await call.start();
+        const check = Promise.withResolvers<{ data: typeof activeRow; error: null }>();
+        maybeSingle.mockReturnValueOnce(check.promise);
+        current().status('CLOSED');
+        await vi.advanceTimersByTimeAsync(rejoinDelayMs(0, false));
+        call.stop();
+        check.resolve({ data: activeRow, error: null });
+        await vi.runAllTimersAsync();
+        expect(supabase.channel).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels a pending rejoin during backoff', async () => {
+        const { call, supabase, from, current } = setup();
+        await call.start();
+        current().status('CLOSED');
         call.stop();
         await vi.runAllTimersAsync();
-        expect(supabase.rpc).toHaveBeenCalledTimes(phase === 'backoff' ? 1 : 2);
+        expect(from).not.toHaveBeenCalled();
         expect(supabase.channel).toHaveBeenCalledTimes(1);
     });
 

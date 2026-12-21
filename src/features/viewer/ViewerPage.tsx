@@ -1107,7 +1107,6 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     }, [searchParams, setSearchParams]);
 
     const lessonCall = useLessonCallEntry({
-        scoreId: docId,
         userId: confirmed && state.role ? (userId ?? null) : null,
         registered: isRegisteredSession(session),
         owner: teachesCopies,

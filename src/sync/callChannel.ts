@@ -2,21 +2,14 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 
 import { features } from '@/lib/features';
 import type { TypedSupabaseClient } from '@/lib/supabase';
-import { fetchRealtimeTopicEpoch, isRateLimitText, rejoinDelayMs, rotationJitterMs } from '@/sync/realtimeChannel';
+import { isRateLimitText, rejoinDelayMs } from '@/sync/realtimeChannel';
 import { callPresenceSchema, parseCallMessage, type CallMessage, type CallPresencePeer } from '@/sync/wire';
 
-const MAX_EPOCH = 999_999_999;
-
-export const callTopic = (scoreId: string, epoch: number, studentId: string): string => {
-    if (!Number.isInteger(epoch) || epoch < 0 || epoch > MAX_EPOCH) {
-        throw new RangeError('Call topic generation must be an integer from 0 to 999999999');
-    }
-    return `call:${scoreId}:${epoch}:${studentId}`;
-};
+export const lessonTopic = (rosterId: string): string => `lesson:${rosterId}`;
 
 export interface CallChannelOptions {
     supabase: TypedSupabaseClient;
-    scoreId: string;
+    rosterId: string;
     ownerId: string;
     studentId: string;
     self: CallPresencePeer;
@@ -24,11 +17,12 @@ export interface CallChannelOptions {
     onMessage?: (message: CallMessage) => void;
 }
 
+type AccessRead = 'allowed' | 'denied' | 'failed' | 'rate-limited';
+
 export class CallChannel {
     private channel: RealtimeChannel | null = null;
     private state: 'idle' | 'connecting' | 'joined' | 'stopped' = 'idle';
     private timer?: ReturnType<typeof setTimeout>;
-    private epoch?: number;
     private attempt = 0;
     private self: CallPresencePeer;
 
@@ -41,12 +35,18 @@ export class CallChannel {
     }
 
     async start(): Promise<void> {
-        const { ownerId, studentId } = this.options;
-        if (!features.lessonCall || this.state !== 'idle' || ownerId === studentId || !this.matchesRole(this.self)) {
+        const { rosterId, ownerId, studentId } = this.options;
+        if (
+            !features.lessonCall ||
+            this.state !== 'idle' ||
+            !rosterId ||
+            ownerId === studentId ||
+            !this.matchesRole(this.self)
+        ) {
             return;
         }
         this.state = 'connecting';
-        await this.connect();
+        this.open();
     }
 
     stop(): void {
@@ -95,34 +95,70 @@ export class CallChannel {
     private async retry(rateLimited: boolean): Promise<void> {
         await this.detach('connecting');
         if (this.state !== 'stopped') {
-            this.timer = setTimeout(() => void this.connect(), rejoinDelayMs(this.attempt++, rateLimited));
+            clearTimeout(this.timer);
+            this.timer = setTimeout(() => void this.rejoin(), rejoinDelayMs(this.attempt++, rateLimited));
         }
     }
 
-    private async connect(): Promise<void> {
-        const { supabase, scoreId } = this.options;
-        const read = await fetchRealtimeTopicEpoch(supabase, scoreId);
+    private async checkAccess(): Promise<AccessRead> {
+        const { supabase, rosterId, ownerId, studentId } = this.options;
+        try {
+            const { data, error } = await supabase
+                .from('managed_students')
+                .select('id, teacher_id, student_user_id, archived_at')
+                .eq('id', rosterId)
+                .maybeSingle();
+            if (error) {
+                return isRateLimitText(error.message) ? 'rate-limited' : 'failed';
+            }
+            if (
+                !data ||
+                data.id !== rosterId ||
+                data.archived_at !== null ||
+                data.teacher_id !== ownerId ||
+                data.student_user_id !== studentId
+            ) {
+                return 'denied';
+            }
+            if (this.state === 'stopped') {
+                return 'denied';
+            }
+            if (this.self.role === 'student') {
+                const { data: revoked, error: rpcError } = await supabase.rpc('student_access_revoked');
+                if (rpcError) {
+                    return isRateLimitText(rpcError.message) ? 'rate-limited' : 'failed';
+                }
+                if (typeof revoked !== 'boolean') {
+                    return 'failed';
+                }
+                if (revoked) {
+                    return 'denied';
+                }
+            }
+            return 'allowed';
+        } catch (error) {
+            return error instanceof Error && isRateLimitText(error.message) ? 'rate-limited' : 'failed';
+        }
+    }
+
+    private async rejoin(): Promise<void> {
+        const access = await this.checkAccess();
         if (this.state === 'stopped') {
             return;
         }
-        if (read.status === 'failed') {
-            return this.retry(false);
+        if (access === 'failed' || access === 'rate-limited') {
+            return this.retry(access === 'rate-limited');
         }
-        if (read.status !== 'epoch' || read.epoch > MAX_EPOCH) {
+        if (access === 'denied') {
             this.stop();
             return;
         }
-        if (this.epoch !== undefined && this.epoch !== read.epoch) {
-            this.timer = setTimeout(() => this.open(read.epoch), rotationJitterMs());
-        } else {
-            this.open(read.epoch);
-        }
+        this.open();
     }
 
-    private open(epoch: number): void {
-        const { supabase, scoreId, studentId, onPeers, onMessage } = this.options;
-        this.epoch = epoch;
-        const channel = supabase.channel(callTopic(scoreId, epoch, studentId), {
+    private open(): void {
+        const { supabase, rosterId, onPeers, onMessage } = this.options;
+        const channel = supabase.channel(lessonTopic(rosterId), {
             config: { private: true, presence: { key: this.self.userId } },
         });
         this.channel = channel;

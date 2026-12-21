@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { callTopic } from '@/sync/callChannel';
+import { lessonTopic } from '@/sync/callChannel';
 import { docDbTopic, docTopic } from '@/sync/realtimeChannel';
 
 /**
@@ -79,14 +79,8 @@ describe('call topics', () => {
         expect(parser).toMatch(/public\.document_realtime_epoch \(v_score\)/);
     });
 
-    it.each([0, 12, 999_999_999])('builds a topic accepted by the policy at generation %i', (epoch) => {
-        const topic = callTopic(uuid, epoch, student);
-        expect(topic).toBe(`call:${uuid}:${epoch}:${student}`);
-        expect(new RegExp(pattern!).test(topic)).toBe(true);
-    });
-
-    it.each([-1, 1.5, NaN, Infinity, 1_000_000_000])('rejects invalid generation %s', (epoch) => {
-        expect(() => callTopic(uuid, epoch, student)).toThrow(RangeError);
+    it.each([0, 12, 999_999_999])('accepts a topic at generation %i', (epoch) => {
+        expect(new RegExp(pattern!).test(`call:${uuid}:${epoch}:${student}`)).toBe(true);
     });
 
     it.each([
@@ -137,6 +131,12 @@ describe('lesson topics', () => {
         })
         .filter((sql) => /lesson:|lesson_topic/i.test(sql))
         .map((sql) => sql.replace(/\s+/g, ' '));
+
+    it('builds a topic accepted by the policy', () => {
+        const topic = lessonTopic(uuid);
+        expect(topic).toBe(`lesson:${uuid}`);
+        expect(new RegExp(pattern!).test(topic)).toBe(true);
+    });
 
     it('parses only the roster UUID and returns null on a failed cast', () => {
         expect(pattern).toBe('^lesson:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$');
