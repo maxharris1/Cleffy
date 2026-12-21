@@ -148,6 +148,10 @@ install_cli() {
         return 1
     fi
     if ! npm i -g "$name@$version"; then
+        if [ -z "${HOME:-}" ]; then
+            echo "[cloud-setup] FAILED $name: HOME is unset" >&2
+            return 1
+        fi
         npm i -g --prefix "$HOME/.local" "$name@$version" || return 1
         scope="installed locally"
     fi
@@ -193,7 +197,14 @@ install_stripe() {
     fi
     asset="$(stripe_asset)" || return 1
     read -r arch sha <<<"$asset"
-    if [ "$(id -u)" = 0 ]; then bindir=/usr/local/bin; else bindir="$HOME/.local/bin"; fi
+    if [ "$(id -u)" = 0 ]; then
+        bindir=/usr/local/bin
+    elif [ -n "${HOME:-}" ]; then
+        bindir="$HOME/.local/bin"
+    else
+        echo "[cloud-setup] FAILED stripe: HOME is unset" >&2
+        return 1
+    fi
     if ! dir="$(make_temp_dir)" || [ -z "$dir" ] || [ ! -d "$dir" ]; then
         echo "[cloud-setup] FAILED stripe: could not create temporary directory" >&2
         return 1
@@ -213,6 +224,14 @@ install_stripe() {
     fi
 }
 
+install_tools() {
+    install_cli supabase "$SUPABASE_VERSION"
+    install_cli deno "$DENO_VERSION"
+
+    echo "[cloud-setup] stripe cli"
+    install_stripe
+}
+
 main() {
     cd "$REPO_ROOT"
 
@@ -222,11 +241,7 @@ main() {
     echo "[cloud-setup] playwright chromium"
     if [ "$(id -u)" = 0 ]; then npx playwright install --with-deps chromium; else npx playwright install chromium; fi
 
-    install_cli supabase "$SUPABASE_VERSION"
-    install_cli deno "$DENO_VERSION"
-
-    echo "[cloud-setup] stripe cli"
-    install_stripe
+    install_tools
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
