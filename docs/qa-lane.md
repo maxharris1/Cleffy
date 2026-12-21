@@ -15,8 +15,33 @@ process: no Docker. Supabase runs on the CLI's native runtime.
 
 The lane's state lives outside the worktree in `${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}`:
 the Supabase config copy, `start.json` (the start output), `functions.url`,
-`functions.pid`, `vite.pid`, `stripe-listen.pid`, `logs/stripe-listen.log` and one
-log per step under `logs/`. [Test mode](#test-mode) covers the Stripe listener.
+`functions.pid`, `vite.pid`, `vite.config.mjs`, Vite's cache in `vite-cache/`,
+`stripe-listen.pid`, `logs/stripe-listen.log` and one log per step under `logs/`.
+[Test mode](#test-mode) covers the Stripe listener.
+
+## Worktree dependencies
+
+`boot-lane.sh` runs the Vite installed in the worktree it boots,
+`node_modules/.bin/vite`, and never `npx` or a `vite` on `PATH`. `cloud-setup.sh`
+installs packages only in the image's checkout, so prepare any other worktree,
+such as a detached `git worktree` at another commit, from its own lockfile first:
+
+```sh
+cd <worktree> && npm ci --no-audit --no-fund
+```
+
+Before it starts anything, the boot checks that `node_modules/.bin/vite` and
+Vite's entry point are files inside that worktree's own `node_modules`, not
+links into another checkout. Otherwise it prints
+`FAILED worktree-deps: ... run npm ci --no-audit --no-fund in <worktree>` and
+exits 1.
+
+Vite loads the worktree's `vite.config.ts` through the lane's
+`vite.config.mjs`, which keeps Vite's cache in the lane directory, so the boot
+writes nothing into the worktree and works on a read-only one. The app listens
+on `127.0.0.1:5173`. Tests that boot a second lane beside a running one set
+`CLEFFY_QA_APP_PORT`; `doctor.sh` checks the app on that port, so a boot
+reuses a lane only when the selected port answers.
 
 ## Seeded states
 
