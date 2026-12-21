@@ -56,12 +56,15 @@ const renderCall = async () => {
         state: { status: 'connected' },
         remoteStream: null,
         teacherInCall: true,
+        remoteMuted: null,
+        remoteCameraOff: null,
         relay: false,
         start: vi.fn(),
         join: vi.fn(),
         end: vi.fn(),
         leave: vi.fn(),
         setLocalStream: vi.fn(),
+        setMediaState: vi.fn(),
     };
     const ready = vi.fn();
     render(

@@ -738,6 +738,47 @@ describe('CallPeerEngine', () => {
         },
     );
 
+    it('publishes media presence on join and changes, then resets both flags on leave', async () => {
+        const { engine, presences } = createEngine('student', async () => ({ ok: true, ...turnAnswer }));
+        engine.setMediaState({ muted: false, cameraOff: true });
+        expect(presences).toEqual([]);
+
+        await engine.join();
+        engine.setMediaState({ muted: false, cameraOff: false });
+        engine.setMediaState({ muted: false, cameraOff: false });
+        engine.leave();
+        await engine.join();
+        expect(presences).toEqual([
+            { inCall: true, muted: false, cameraOff: true },
+            { inCall: true, muted: false, cameraOff: false },
+            { inCall: false, muted: true, cameraOff: true },
+            { inCall: true, muted: true, cameraOff: true },
+        ]);
+        engine.leave();
+    });
+
+    it('keeps teacher media presence live after rearm between offers', async () => {
+        const { engine, presences } = createEngine('teacher', async () => ({ ok: true, ...turnAnswer }));
+        engine.setMediaState({ muted: false, cameraOff: false });
+        await engine.start();
+        await engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-1', sdp: 'v=0\r\noffer' },
+        });
+        await engine.handleMessage({
+            event: 'call:hangup',
+            payload: { from: 'student-1', callId: 'call-1', reason: 'left' },
+        });
+
+        expect(engine.getSnapshot().state.status).toBe('ringing');
+        engine.setMediaState({ muted: true, cameraOff: false });
+        expect(presences).toEqual([
+            { inCall: true, muted: false, cameraOff: false },
+            { inCall: true, muted: true, cameraOff: false },
+        ]);
+        engine.end();
+    });
+
     it('treats wrong-role start() and join() calls as no-ops', async () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
         const teacher = createEngine('teacher');

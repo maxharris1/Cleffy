@@ -10,6 +10,8 @@ const entry: LessonCallEntry = {
     call: {
         state: { status: 'idle' },
         teacherInCall: true,
+        remoteMuted: null,
+        remoteCameraOff: null,
         remoteStream: null,
         relay: false,
         start: vi.fn(),
@@ -17,6 +19,7 @@ const entry: LessonCallEntry = {
         leave: vi.fn(),
         end: vi.fn(),
         setLocalStream: vi.fn(),
+        setMediaState: vi.fn(),
     },
 };
 
