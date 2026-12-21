@@ -377,6 +377,26 @@ describe('CallWindow', () => {
         expect(screen.getByRole('img', { name: 'Ana Lopez is muted' })).toBeInTheDocument();
     });
 
+    it('renders the follow strip with Go there and omits it without follow', () => {
+        const onGo = vi.fn();
+        const call = makeCall({ status: 'connected' });
+        const { rerender } = render(
+            <CallWindow
+                role="student"
+                remoteName="Ms. Clara"
+                call={call}
+                follow={{ teacherName: 'Ms. Clara', title: 'Clair de lune', onGo }}
+            />,
+        );
+        expect(screen.getByText(/Ms\. Clara is on/)).toHaveTextContent('Ms. Clara is on Clair de lune');
+        fireEvent.click(screen.getByRole('button', { name: 'Go there' }));
+        expect(onGo).toHaveBeenCalledTimes(1);
+
+        rerender(<CallWindow role="student" remoteName="Ms. Clara" call={call} />);
+        expect(screen.queryByText(/is on/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Go there' })).not.toBeInTheDocument();
+    });
+
     it('follows remote microphone mute changes without a prop override', () => {
         const remoteMic = fakeTrack('audio');
         render(

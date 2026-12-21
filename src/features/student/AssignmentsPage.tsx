@@ -7,6 +7,7 @@ import { RequireStudent } from '@/features/auth/AuthGates';
 import { displayNameOf, signOut } from '@/features/auth/session';
 import { useGuardedSignOut } from '@/features/auth/useGuardedSignOut';
 import { CallStartedNotice } from '@/features/call/CallStartedNotice';
+import { FollowNotice } from '@/features/call/FollowNotice';
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import { formatUpdated } from '@/features/library/libraryFormat';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
@@ -254,6 +255,7 @@ const AssignmentsView = ({ session }: { session: Session }) => {
 
             <div className="mx-auto w-full max-w-[880px] pt-[22px] pr-[max(18px,var(--safe-right))] pb-14 pl-[max(18px,var(--safe-left))] sm:pt-9 sm:pr-[max(2.5rem,var(--safe-right))] sm:pl-[max(2.5rem,var(--safe-left))] lg:pt-11 [&>.page-head]:mb-0">
                 <CallStartedNotice className="mb-5" />
+                <FollowNotice className="mb-5" />
                 <PageHead
                     width="home"
                     title={

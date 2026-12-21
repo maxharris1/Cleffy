@@ -50,6 +50,8 @@ export interface CallWindowProps {
     remoteMuted?: boolean;
     remoteCameraOff?: boolean;
     initialStream?: MediaStream | null;
+    /** Student: where the teacher is while their scores differ. */
+    follow?: { teacherName: string; title: string; onGo: () => void } | undefined;
 }
 
 export const CallWindow = (props: CallWindowProps) =>
@@ -355,6 +357,7 @@ const OpenCallWindow = ({
     remoteMuted,
     remoteCameraOff,
     initialStream = null,
+    follow,
     status,
 }: CallWindowProps & { status: OpenStatus }) => {
     const wide = useMediaQuery('(min-width: 1024px)');
@@ -472,88 +475,108 @@ const OpenCallWindow = ({
                 </div>
                 <CollapseButton onClick={() => setCollapsed(true)} />
             </div>
-            <div className={phone ? 'relative aspect-[4/3]' : 'relative aspect-video'}>
-                {waiting ? (
-                    <VideoTile
-                        stream={localStream}
-                        name="You"
-                        mirrored
-                        muteAudio
-                        cameraOff={cameraOff}
-                        className="h-full w-full"
-                    />
-                ) : (
-                    <>
+            <div className="relative">
+                <div className={phone ? 'relative aspect-[4/3]' : 'relative aspect-video'}>
+                    {waiting ? (
                         <VideoTile
-                            stream={call.remoteStream}
-                            name={remoteName}
-                            label={remoteName}
-                            muted={remotePresenceMuted ?? remoteMicMuted}
-                            micUnavailable={remotePresenceMuted === false && status === 'connected' && remoteMicMuted}
-                            cameraOff={remoteCameraHidden}
+                            stream={localStream}
+                            name="You"
+                            mirrored
+                            muteAudio
+                            cameraOff={cameraOff}
                             className="h-full w-full"
                         />
-                        <div
-                            className={phone ? 'absolute right-1 bottom-1 h-7 w-9' : 'absolute top-2 right-2 h-12 w-16'}
-                        >
+                    ) : (
+                        <>
                             <VideoTile
-                                stream={localStream}
-                                name="You"
-                                mirrored
-                                muteAudio
-                                cameraOff={cameraOff}
-                                size="pip"
-                                className="h-full w-full rounded-md ring-2 ring-white/85"
+                                stream={call.remoteStream}
+                                name={remoteName}
+                                label={remoteName}
+                                muted={remotePresenceMuted ?? remoteMicMuted}
+                                micUnavailable={
+                                    remotePresenceMuted === false && status === 'connected' && remoteMicMuted
+                                }
+                                cameraOff={remoteCameraHidden}
+                                className="h-full w-full"
                             />
+                            <div
+                                className={
+                                    phone ? 'absolute right-1 bottom-1 h-7 w-9' : 'absolute top-2 right-2 h-12 w-16'
+                                }
+                            >
+                                <VideoTile
+                                    stream={localStream}
+                                    name="You"
+                                    mirrored
+                                    muteAudio
+                                    cameraOff={cameraOff}
+                                    size="pip"
+                                    className="h-full w-full rounded-md ring-2 ring-white/85"
+                                />
+                            </div>
+                        </>
+                    )}
+                    {overlay ? (
+                        <div
+                            role="status"
+                            className="absolute inset-x-0 top-1/2 -translate-y-1/2 px-4 text-center text-sm font-medium text-white [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]"
+                        >
+                            {overlay}
                         </div>
-                    </>
-                )}
-                {overlay ? (
-                    <div
-                        role="status"
-                        className="absolute inset-x-0 top-1/2 -translate-y-1/2 px-4 text-center text-sm font-medium text-white [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]"
+                    ) : null}
+                </div>
+                <div
+                    className={
+                        phone
+                            ? 'flex items-center justify-center gap-1 py-1'
+                            : 'absolute inset-x-0 bottom-0 flex h-[52px] items-center justify-center gap-2 bg-gradient-to-b from-transparent to-black/55'
+                    }
+                >
+                    <ControlButton
+                        label={micLabel}
+                        tone={micPaused ? 'warning' : muted ? 'active' : 'default'}
+                        onClick={handleMicClick}
                     >
-                        {overlay}
-                    </div>
-                ) : null}
+                        {micPaused || muted ? <MicOffIcon size={18} /> : <MicIcon size={18} />}
+                    </ControlButton>
+                    <ControlButton
+                        label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
+                        tone={cameraOff ? 'active' : 'default'}
+                        onClick={() => toggle('video')}
+                    >
+                        {cameraOff ? <VideoOffIcon size={18} /> : <VideoIcon size={18} />}
+                    </ControlButton>
+                    <ControlButton label="Call settings">
+                        <SettingsIcon size={18} />
+                    </ControlButton>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            endSession();
+                            if (role === 'teacher') call.end();
+                            else call.leave();
+                        }}
+                        className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-red-700 text-[13px] font-semibold text-white hover:bg-red-800 ${phone ? 'w-9' : 'px-3'}`}
+                    >
+                        <PhoneOffIcon size={16} />
+                        <span className={phone ? 'sr-only' : undefined}>Leave</span>
+                    </button>
+                </div>
             </div>
-            <div
-                className={
-                    phone
-                        ? 'flex items-center justify-center gap-1 py-1'
-                        : 'absolute inset-x-0 bottom-0 flex h-[52px] items-center justify-center gap-2 bg-gradient-to-b from-transparent to-black/55'
-                }
-            >
-                <ControlButton
-                    label={micLabel}
-                    tone={micPaused ? 'warning' : muted ? 'active' : 'default'}
-                    onClick={handleMicClick}
-                >
-                    {micPaused || muted ? <MicOffIcon size={18} /> : <MicIcon size={18} />}
-                </ControlButton>
-                <ControlButton
-                    label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
-                    tone={cameraOff ? 'active' : 'default'}
-                    onClick={() => toggle('video')}
-                >
-                    {cameraOff ? <VideoOffIcon size={18} /> : <VideoIcon size={18} />}
-                </ControlButton>
-                <ControlButton label="Call settings">
-                    <SettingsIcon size={18} />
-                </ControlButton>
-                <button
-                    type="button"
-                    onClick={() => {
-                        endSession();
-                        if (role === 'teacher') call.end();
-                        else call.leave();
-                    }}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-red-700 text-[13px] font-semibold text-white hover:bg-red-800 ${phone ? 'w-9' : 'px-3'}`}
-                >
-                    <PhoneOffIcon size={16} />
-                    <span className={phone ? 'sr-only' : undefined}>Leave</span>
-                </button>
-            </div>
+            {follow ? (
+                <div className="flex items-center gap-2 border-t border-white/10 px-3 py-2 text-[13px] text-white">
+                    <p className="min-w-0 flex-1 truncate">
+                        {follow.teacherName} is on <span className="font-semibold">{follow.title}</span>
+                    </p>
+                    <button
+                        type="button"
+                        onClick={follow.onGo}
+                        className="shrink-0 rounded-full bg-white px-3 py-1 text-[13px] font-semibold text-stone-900 hover:bg-white/90"
+                    >
+                        Go there
+                    </button>
+                </div>
+            ) : null}
             {surface && !phone && (
                 <div
                     aria-hidden="true"
