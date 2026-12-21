@@ -443,9 +443,21 @@ it('tells a student on /assignments that their teacher is calling', async () => 
     expect(screen.getByTestId('status')).toHaveTextContent('quiet');
 });
 
-it('opens the pre-join check from the join link once the teacher is in the call', async () => {
-    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
-    const { channel, channels } = setupSupabase(studentSession('student-roster-1'));
+const teacherPresence = (inCall: boolean) => ({
+    owner: [{ userId: 'owner', role: 'teacher', inCall, muted: !inCall, cameraOff: !inCall, name: 'Ms. Clara' }],
+});
+
+const stubGrantedPreview = () => {
+    const { stream, states } = preJoinStream();
+    const getUserMedia = vi.fn(async () => stream);
+    vi.stubGlobal('navigator', {
+        mediaDevices: { getUserMedia, enumerateDevices: async () => [] },
+        permissions: { query: vi.fn().mockResolvedValue({ state: 'granted' }) },
+    });
+    return { getUserMedia, states };
+};
+
+const renderJoinLink = (path = '/assignments?call=join') => {
     const Assignments = () => {
         const location = useLocation();
         return (
@@ -455,30 +467,107 @@ it('opens the pre-join check from the join link once the teacher is in the call'
             </>
         );
     };
-
-    render(
-        <MemoryRouter initialEntries={['/assignments?call=join']}>
+    const tree = () => (
+        <MemoryRouter initialEntries={[path]}>
             <LessonCallProvider>
                 <Routes>
                     <Route path="/assignments" element={<Assignments />} />
                 </Routes>
             </LessonCallProvider>
-        </MemoryRouter>,
+        </MemoryRouter>
     );
+    const view = render(tree());
+    return { rerender: () => view.rerender(tree()) };
+};
+
+it('opens the pre-join check from the join link once the teacher is in the call', async () => {
+    const { getUserMedia } = stubGrantedPreview();
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channel, channels } = setupSupabase(studentSession('student-roster-1'));
+    renderJoinLink();
 
     await waitFor(() => expect(channel).toHaveBeenCalledWith('lesson:roster-1', expect.anything()));
-    expect(screen.getByText('No call right now')).toBeInTheDocument();
+    expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('url')).toHaveTextContent('/assignments?call=join');
 
-    const activeChannel = channels[0]!;
-    activeChannel.status?.('SUBSCRIBED');
-    activeChannel.publishPresence({
-        owner: [{ userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false, name: 'Ms. Clara' }],
-    });
+    channels[0]!.status?.('SUBSCRIBED');
+    channels[0]!.publishPresence(teacherPresence(true));
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
     expect(screen.getByTestId('url')).toHaveTextContent(/^\/assignments$/);
+    await screen.findByText('You · mirrored');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+});
+
+it('says No call right now once presence shows no call, then offers Join call and Later for a later call', async () => {
+    const { getUserMedia } = stubGrantedPreview();
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels } = setupSupabase(studentSession('student-roster-1'));
+    renderJoinLink();
+
+    await waitFor(() => expect(channels).toHaveLength(1));
+    channels[0]!.status?.('SUBSCRIBED');
+    channels[0]!.publishPresence(teacherPresence(false));
+
+    expect(await screen.findByText('No call right now')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent(/^\/assignments$/));
+
+    channels[0]!.publishPresence(teacherPresence(true));
+
+    expect(await screen.findByText('Ms. started a lesson call')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Join call' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Later' })).toBeInTheDocument();
+    expect(screen.queryByText('No call right now')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(getUserMedia).not.toHaveBeenCalled();
+});
+
+it('closes the join-link pre-join check and stops its preview when the teacher leaves the call', async () => {
+    const { getUserMedia, states } = stubGrantedPreview();
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels } = setupSupabase(studentSession('student-roster-1'));
+    renderJoinLink();
+
+    await waitFor(() => expect(channels).toHaveLength(1));
+    channels[0]!.status?.('SUBSCRIBED');
+    channels[0]!.publishPresence(teacherPresence(true));
+    await screen.findByText('You · mirrored');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    channels[0]!.publishPresence(teacherPresence(false));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(states()).toEqual(['ended', 'ended']);
+});
+
+it('closes the join-link pre-join check on sign-out and does not reopen it for the next student', async () => {
+    const { getUserMedia, states } = stubGrantedPreview();
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels, setSession } = setupSupabase(studentSession('student-roster-1'));
+    const { rerender } = renderJoinLink();
+
+    await waitFor(() => expect(channels).toHaveLength(1));
+    channels[0]!.status?.('SUBSCRIBED');
+    channels[0]!.publishPresence(teacherPresence(true));
+    await screen.findByText('You · mirrored');
+
+    await setSession(null);
+    rerender();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(states()).toEqual(['ended', 'ended']);
+    expect(screen.getByTestId('url')).toHaveTextContent(/^\/assignments$/);
+
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-2', 'Leo Park'));
+    await setSession(studentSession('student-roster-2'));
+    rerender();
+    await waitFor(() => expect(channels).toHaveLength(2));
+    channels[1]!.status?.('SUBSCRIBED');
+    channels[1]!.publishPresence({});
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
 });
 
 it('shows no join-link notice to a student who opened /assignments without the link', async () => {

@@ -42,6 +42,7 @@ export interface LessonCallSession {
     call: UseLessonCallResult;
     rosterId: string | null;
     remoteName: string | null;
+    presenceKnown: boolean;
     isRunning(): boolean;
     hasPendingStart(): boolean;
     requestStart(rosterId: string): Promise<void>;
@@ -63,6 +64,7 @@ interface Session {
     key: string;
     engine: CallEngineSnapshot;
     teacherInCall: boolean;
+    presenceKnown: boolean;
     remotePeer?: CallPresencePeer;
     rosterId: string | null;
     studentName: string | null;
@@ -208,6 +210,7 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                               key: sessionKey,
                               engine: IDLE_ENGINE,
                               teacherInCall: false,
+                              presenceKnown: false,
                               rosterId: null,
                               studentName: null,
                           };
@@ -266,7 +269,7 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                     const teacherInCall = peers.some((peer) => peer.role === 'teacher' && peer.inCall);
                     const remotePeer = peers.find((peer) => peer.role !== role && peer.inCall);
                     if (active) active.teacherInCall = teacherInCall;
-                    update({ teacherInCall, remotePeer });
+                    update({ teacherInCall, presenceKnown: true, remotePeer });
                 },
                 onMessage: (message) => {
                     void active?.engine.handleMessage(message);
@@ -389,6 +392,7 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
         call,
         rosterId: current?.rosterId ?? null,
         remoteName: role === 'teacher' ? (current?.studentName ?? null) : chosenPresenceName(current?.remotePeer?.name),
+        presenceKnown: current?.presenceKnown ?? false,
         isRunning,
         hasPendingStart,
         requestStart,

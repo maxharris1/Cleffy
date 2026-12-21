@@ -51,10 +51,11 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
         setTeacherTarget((prev) => (prev?.rosterId === refusedRosterId ? null : prev));
     }, []);
 
-    const { call, rosterId, remoteName, isRunning, hasPendingStart, requestStart } = useLessonCallSession({
-        seat,
-        onRowRefused: handleRowRefused,
-    });
+    const { call, rosterId, remoteName, presenceKnown, isRunning, hasPendingStart, requestStart } =
+        useLessonCallSession({
+            seat,
+            onRowRefused: handleRowRefused,
+        });
 
     const [handoff, setHandoff] = useState<MediaStream | null>(null);
     const handoffRef = useRef<MediaStream | null>(null);
@@ -146,15 +147,27 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
     const dismissNotice = useCallback(() => setNoticeDismissed(true), []);
     const role = seat?.role ?? null;
 
+    const studentId = isStudent ? userId : null;
+    const [joinSheetFor, setJoinSheetFor] = useState<string | null>(null);
+    const [noCallNoticeFor, setNoCallNoticeFor] = useState<string | null>(null);
+    if (joinSheetFor && (joinSheetFor !== studentId || !call.teacherInCall)) {
+        setJoinSheetFor(null);
+    }
+    if (noCallNoticeFor && (noCallNoticeFor !== studentId || call.teacherInCall)) {
+        setNoCallNoticeFor(null);
+    }
+
     const [searchParams, setSearchParams] = useSearchParams();
-    const joinLinkOpened = isStudent && isCallJoinSearch(searchParams.toString());
-    const joinLinkReady = joinLinkOpened && call.teacherInCall && !running;
-    const [joinSheetOpen, setJoinSheetOpen] = useState(false);
-    if (joinLinkReady && !joinSheetOpen) {
-        setJoinSheetOpen(true);
+    const joinLinkResolved = !!studentId && presenceKnown && isCallJoinSearch(searchParams.toString());
+    if (joinLinkResolved) {
+        if (!call.teacherInCall) {
+            if (noCallNoticeFor !== studentId) setNoCallNoticeFor(studentId);
+        } else if (!running && joinSheetFor !== studentId) {
+            setJoinSheetFor(studentId);
+        }
     }
     useEffect(() => {
-        if (!joinLinkReady) return;
+        if (!joinLinkResolved) return;
         setSearchParams(
             (params) => {
                 params.delete('call');
@@ -162,8 +175,9 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             },
             { replace: true },
         );
-    }, [joinLinkReady, setSearchParams]);
-    const awaitingCall = joinLinkOpened && !call.teacherInCall && !running;
+    }, [joinLinkResolved, setSearchParams]);
+    const joinSheetOpen = !!studentId && joinSheetFor === studentId && call.teacherInCall;
+    const awaitingCall = !!studentId && noCallNoticeFor === studentId && !call.teacherInCall;
 
     const value = useMemo<LessonCallContextValue>(
         () => ({
@@ -191,9 +205,9 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
                     <LazyCallWindow call={call} role={role} remoteName={remoteName} initialStream={handoff} />
                 </Suspense>
             ) : null}
-            {joinSheetOpen && isStudent ? (
+            {joinSheetOpen ? (
                 <Suspense fallback={null}>
-                    <LazyStartCallSheet teacherName={remoteName} onClose={() => setJoinSheetOpen(false)} />
+                    <LazyStartCallSheet teacherName={remoteName} onClose={() => setJoinSheetFor(null)} />
                 </Suspense>
             ) : null}
         </LessonCallContext.Provider>
