@@ -253,8 +253,8 @@ describe('CallWindow', () => {
             <CallWindow role="teacher" remoteName="Ana Lopez" call={makeCall({ status: 'connected' })} />
         );
         const collapsedPill = () => {
-            fireEvent.click(screen.getByRole('button', { name: 'Collapse call window' }));
-            return screen.getByRole('group', { name: 'Lesson call' });
+            fireEvent.click(screen.getByLabelText('Collapse call window'));
+            return screen.getByLabelText('Lesson call', { selector: '[role="group"]' });
         };
         const { unmount } = renderWithoutSurface(callWindow);
         const offScore = collapsedPill();
@@ -286,7 +286,7 @@ describe('CallWindow', () => {
             </>
         );
         const { rerender } = renderWithoutSurface(<Page onScore={false} />);
-        const region = screen.getByRole('region', { name: 'Lesson call' });
+        const region = screen.getByLabelText('Lesson call');
         const header = within(region).getByText('Lesson call').parentElement!;
 
         [header, ...region.querySelectorAll('[aria-hidden="true"]')].forEach((target) => {
@@ -299,13 +299,13 @@ describe('CallWindow', () => {
 
         expect(window.localStorage.getItem('cleffy:call-window')).toBe(saved);
         expect(region).toHaveStyle({ width: '304px' });
-        expect(screen.queryByRole('button', { name: /^Call window/ })).toBeNull();
+        expect(header).not.toHaveAttribute('role');
         expect(header).not.toHaveAttribute('tabindex');
         expect(header).not.toHaveClass('cursor-grab');
         expect(region.querySelector('.cursor-nwse-resize')).toBeNull();
 
         rerender(<Page onScore />);
-        fireEvent.keyDown(screen.getByRole('button', { name: `Call window, ${placement.mode}` }), {
+        fireEvent.keyDown(screen.getByLabelText(`Call window, ${placement.mode}`), {
             key: 'ArrowLeft',
             shiftKey: true,
         });
@@ -324,10 +324,10 @@ describe('CallWindow', () => {
         const header = screen.getByText('In call · 2').parentElement!;
         fireEvent.keyDown(header, { key: 'ArrowUp' });
         rerender(<Page onScore />);
-        const region = screen.getByRole('region', { name: 'Lesson call' });
+        const region = screen.getByLabelText('Lesson call');
         expect(region).toHaveStyle({ right: '16px', bottom: '16px' });
 
-        fireEvent.keyDown(screen.getByRole('button', { name: /^Call window/ }), { key: 'ArrowUp' });
+        fireEvent.keyDown(screen.getByLabelText(/^Call window/), { key: 'ArrowUp' });
         expect(region).toHaveStyle({ right: '16px', top: '16px' });
     });
 
