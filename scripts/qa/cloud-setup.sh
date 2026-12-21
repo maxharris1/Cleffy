@@ -152,7 +152,10 @@ install_cli() {
             echo "[cloud-setup] FAILED $name: HOME is unset" >&2
             return 1
         fi
-        npm i -g --prefix "$HOME/.local" "$name@$version" || return 1
+        if ! npm i -g --prefix "$HOME/.local" "$name@$version"; then
+            echo "[cloud-setup] FAILED $name: install failed" >&2
+            return 1
+        fi
         scope="installed locally"
     fi
     verify_tool "$name" "$version" || return 1
@@ -180,7 +183,10 @@ install_stripe_tarball() {
         echo "[cloud-setup] FAILED stripe: could not create temporary directory" >&2
         return 1
     fi
-    { tar -xzf "$tarball" -C "$dir" stripe && mkdir -p "$bindir" && install -m 0755 "$dir/stripe" "$bindir/stripe"; } || status=$?
+    if ! { tar -xzf "$tarball" -C "$dir" stripe && mkdir -p "$bindir" && install -m 0755 "$dir/stripe" "$bindir/stripe"; }; then
+        echo "[cloud-setup] FAILED stripe: install failed" >&2
+        status=1
+    fi
     rm -rf "$dir" 2>/dev/null || true
     return "$status"
 }
@@ -209,11 +215,13 @@ install_stripe() {
         echo "[cloud-setup] FAILED stripe: could not create temporary directory" >&2
         return 1
     fi
-    {
-        curl -fsSL --retry 3 -o "$dir/stripe.tar.gz" \
-            "https://github.com/stripe/stripe-cli/releases/download/v$STRIPE_VERSION/stripe_${STRIPE_VERSION}_linux_$arch.tar.gz" &&
-            install_stripe_tarball "$dir/stripe.tar.gz" "$sha" "$bindir"
-    } || status=$?
+    if ! curl -fsSL --retry 3 -o "$dir/stripe.tar.gz" \
+        "https://github.com/stripe/stripe-cli/releases/download/v$STRIPE_VERSION/stripe_${STRIPE_VERSION}_linux_$arch.tar.gz"; then
+        echo "[cloud-setup] FAILED stripe: download failed" >&2
+        status=1
+    else
+        install_stripe_tarball "$dir/stripe.tar.gz" "$sha" "$bindir" || status=$?
+    fi
     rm -rf "$dir" 2>/dev/null || true
     [ "$status" = 0 ] || return "$status"
     verify_tool stripe "$STRIPE_VERSION" || return 1
