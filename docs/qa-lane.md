@@ -83,8 +83,12 @@ folder such as `/usr/local/bin`, or into the global npm prefix, then check it
 as the lane user:
 
 ```sh
-runuser -u cleffy-qa -- env "PATH=$PATH" bash -c 'type -P node curl supabase deno stripe'
+runuser -u cleffy-qa -- env "PATH=$PATH" bash -c 'rc=0; for t in node curl supabase deno stripe; do p="$(type -P "$t")"; [ -x "$p" ] || { echo "cannot run $t"; rc=1; }; done; exit $rc'
 ```
+
+This matches the boot's check: it prints each command the lane user cannot
+run and exits 1 if there is any. A bare `type -P` is not enough, because it also
+finds files the user cannot execute.
 
 The boot checks in this order and stops at the first failure:
 
@@ -99,8 +103,15 @@ The boot checks in this order and stops at the first failure:
 
 ## Names-only diagnostics
 
-Boot and doctor output names settings and commands. It never prints a setting's
-value or `PATH`. The boot stops with one of these prefixes:
+The setup checks name settings and commands. They never print a setting's
+value or `PATH`. These are the `stripe-key`, `settings`, `lane-access`,
+`lane-tools` and `worktree-deps` lines, and the doctor's `setting` and Stripe
+key lines. Other output is not redacted. A failed service step prints the last
+30 lines of its log, and a failed doctor check can include the service's error
+response. Either can contain whatever the service printed, including a setting
+value. Read that output before you share it.
+
+The boot stops with one of these prefixes:
 
 | Prefix                  | Meaning                                                                    |
 | ----------------------- | -------------------------------------------------------------------------- |
