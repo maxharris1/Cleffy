@@ -102,6 +102,7 @@ export const DialogPanel = ({
     label,
     onClose,
     children,
+    initialFocus,
     withHeader = true,
     sheet = false,
     alert = false,
@@ -166,7 +167,7 @@ export const DialogPanel = ({
                         // to assistive tech that reads the attribute.
                         aria-modal="true"
                         aria-label={label}
-                        initialFocus={popupRef}
+                        initialFocus={initialFocus ?? popupRef}
                         className={
                             size === 'full'
                                 ? 'size-full overflow-y-auto overscroll-contain bg-paper outline-none'

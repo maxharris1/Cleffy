@@ -499,18 +499,19 @@ import worker from 'pdfjs-dist/build/pdf.worker.mjs?url';
 import { LessonCallButton } from '@/features/call/LessonCallButton';
 import { CallStartedNotice } from '@/features/call/CallStartedNotice';
 import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
-import { score, userId, plan, leak } from './backend';
+import { score, userId, plan, fault } from './backend';
 
 function Score() {
     const owner = userId === score.owner;
     const entry = useLessonCallEntry({ userId, owner, rosterId: null });
+    const missingButton = fault === 'missing-button' && entry.seat === 'teacher';
     return <>
         <header>
             <span id="plan">{plan}</span>
             <h1>{score.title}</h1>
             {owner ? <a href={'/join/' + score.id}>Share</a> : score.members.includes(userId) && <span>Sharing</span>}
-            <LessonCallButton entry={entry} studentName={null} />
-            {leak && !owner && <button>Join call</button>}
+            {!missingButton && <LessonCallButton entry={entry} studentName={null} />}
+            {fault === 'leak' && !owner && <button>Join call</button>}
         </header>
         <CallStartedNotice entry={entry} teacherName={null} />
     </>;
@@ -527,7 +528,7 @@ createRoot(document.getElementById('root')).render(<Score />);
 `;
 
 const fixtureBackend = `
-export const { score, userId, plan, leak } = await (await fetch('/api' + location.pathname)).json();
+export const { score, userId, plan, fault } = await (await fetch('/api' + location.pathname)).json();
 export const useEntitlements = id => ({
     entitlements: id && plan ? { user_id: userId, tier: plan.toLowerCase() } : null,
 });
@@ -638,12 +639,6 @@ describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { 
             await page.route('**/*', async (route) => {
                 const { origin, pathname } = new URL(route.request().url());
                 if (origin !== lane.origin) return route.abort();
-                if (pathname.endsWith('/LessonCallButton.tsx') && fault === 'missing-button') {
-                    return route.fulfill({
-                        contentType: 'text/javascript',
-                        body: 'export const LessonCallButton = () => null;',
-                    });
-                }
                 const score = [sharedScore, freeScore].find(({ id }) => pathname.endsWith('/' + id));
                 if (score && pathname.startsWith('/join/')) {
                     score.members.add(userId);
@@ -652,7 +647,7 @@ describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { 
                 if (score && pathname.startsWith('/api/doc/')) {
                     const plan = userId === 'free' ? 'Free' : fault === 'no-plan' ? null : 'Teacher';
                     const doc = { ...score, members: [...score.members] };
-                    return route.fulfill({ json: { score: doc, userId, plan, leak: fault === 'leak' } });
+                    return route.fulfill({ json: { score: doc, userId, plan, fault } });
                 }
                 return route.continue();
             });
@@ -798,6 +793,8 @@ describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { 
         expect(blocked.entry).toEqual({ status: 'BLOCKED', reason: 'missing-teacher-prerequisite' });
         expectBlockedAbsences(blocked);
         const regression = await observeRoles(lane, 'missing-button');
+        expect(regression.productFailures).toEqual([]);
+        expect(regression.member.membershipConfirmed).toBe(true);
         expect(new Set(regression.teacher.attempts.map(({ contextId }) => contextId)).size).toBe(2);
         for (const attempt of regression.teacher.attempts) {
             expect(attempt).toMatchObject({ plan: 'Teacher', scoreLoaded: true, owner: true, buttonVisible: false });

@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { LessonCallButton } from '@/features/call/LessonCallButton';
 import { IDLE_LESSON_CALL_CONTEXT, LessonCallContext } from '@/features/call/lessonCallContext';
 import { loadMediaPreferences } from '@/features/call/localMedia';
 import { StartCallSheet } from '@/features/call/StartCallSheet';
@@ -20,7 +22,7 @@ class PreviewStream {
     getVideoTracks = () => this.tracks.filter((item) => item.kind === 'video');
 }
 
-function openSheet(studentName = 'Ana Lopez', permissions?: Pick<Permissions, 'query'>) {
+function stubPreview(permissions?: Pick<Permissions, 'query'>) {
     const stream = new PreviewStream();
     const getUserMedia = vi.fn(async () => stream);
     const enumerateDevices = async () => [
@@ -32,6 +34,11 @@ function openSheet(studentName = 'Ana Lopez', permissions?: Pick<Permissions, 'q
     ];
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices }, permissions });
     vi.stubGlobal('MediaStream', PreviewStream);
+    return { stream, getUserMedia };
+}
+
+function openSheet(studentName = 'Ana Lopez', permissions?: Pick<Permissions, 'query'>) {
+    const { stream, getUserMedia } = stubPreview(permissions);
     const start = vi.fn(IDLE_LESSON_CALL_CONTEXT.start);
     const end = vi.fn();
     const onClose = vi.fn((): void => view.unmount());
@@ -159,6 +166,87 @@ describe('StartCallSheet for a teacher', () => {
         expect(end).toHaveBeenCalledOnce();
         await act(async () => pending.resolve());
         expect(onClose).toHaveBeenCalledOnce();
+    });
+});
+
+describe('StartCallSheet for a student', () => {
+    function renderInvitation(teacherName: string | null, permissions?: Pick<Permissions, 'query'>) {
+        const user = userEvent.setup();
+        const { stream, getUserMedia } = stubPreview(permissions);
+        const join = vi.fn(IDLE_LESSON_CALL_CONTEXT.join);
+        const leave = vi.fn();
+        const call = { ...IDLE_LESSON_CALL_CONTEXT.call, join, leave, teacherInCall: true };
+        render(
+            <LessonCallContext.Provider value={{ ...IDLE_LESSON_CALL_CONTEXT, call, join, leave }}>
+                <LessonCallButton
+                    entry={{ seat: 'student', running: false, remoteName: teacherName, call }}
+                    studentName={null}
+                />
+            </LessonCallContext.Provider>,
+        );
+        const opener = screen.getByRole('button', { name: 'Join call' });
+        return { user, opener, join, leave, stream, getUserMedia };
+    }
+
+    it("shows Join Ana's call, focuses Join call and returns focus to the opener on Escape", async () => {
+        const { user, opener, stream, join } = renderInvitation('  Ana Silva ', {
+            query: vi.fn().mockResolvedValue({ state: 'granted' }),
+        });
+        await user.click(opener);
+        const dialog = await screen.findByRole('dialog', { name: "Join Ana's call" });
+        expect(within(dialog).getByRole('heading', { name: "Join Ana's call" })).toBeVisible();
+        expect(dialog.querySelector('fieldset')).toBeNull();
+        expect(within(dialog).queryByText(/Only .* sees Join call/)).not.toBeInTheDocument();
+        const primary = within(dialog).getByRole('button', { name: 'Join call' });
+        await waitFor(() => expect(primary).toHaveFocus());
+        await user.keyboard('{Escape}');
+        expect(dialog).not.toBeInTheDocument();
+        await waitFor(() => expect(opener).toHaveFocus());
+        expect(join).not.toHaveBeenCalled();
+        for (const item of stream.getTracks()) expect(item.stop).toHaveBeenCalledOnce();
+    });
+
+    it('keeps focus on Cancel if the student moves there while the preview loads', async () => {
+        const { user, opener, getUserMedia, stream } = renderInvitation('Ana');
+        const pending = Promise.withResolvers<PreviewStream>();
+        getUserMedia.mockReturnValueOnce(pending.promise);
+        await user.click(opener);
+        await user.click(await screen.findByRole('button', { name: 'Allow camera and microphone' }));
+        const cancel = screen.getByRole('button', { name: 'Cancel' });
+        cancel.focus();
+        await act(async () => pending.resolve(stream));
+        expect(cancel).toHaveFocus();
+    });
+
+    it('leaves a pending join on Escape', async () => {
+        const { user, opener, join, leave } = renderInvitation('Ana');
+        const pending = Promise.withResolvers<void>();
+        join.mockReturnValueOnce(pending.promise);
+        await user.click(opener);
+        await user.click(await screen.findByRole('button', { name: 'Allow camera and microphone' }));
+        await user.keyboard('{Enter}');
+        expect(screen.getByRole('button', { name: 'Joining…' })).toBeDisabled();
+        await user.keyboard('{Escape}');
+        expect(leave).toHaveBeenCalledOnce();
+        await act(async () => pending.resolve());
+        expect(opener).toHaveFocus();
+    });
+
+    it('waits for confirmation and hands the live preview to join once', async () => {
+        const { user, opener, stream, join, getUserMedia } = renderInvitation(null);
+        await user.click(opener);
+        const dialog = await screen.findByRole('dialog', { name: "Join your teacher's call" });
+        const primary = within(dialog).getByRole('button', { name: 'Join call' });
+        expect(primary).toBeDisabled();
+        await user.click(await screen.findByRole('button', { name: 'Allow camera and microphone' }));
+        await waitFor(() => expect(primary).toHaveFocus());
+        expect(join).not.toHaveBeenCalled();
+        await user.keyboard('{Enter}');
+        expect(join).toHaveBeenCalledExactlyOnceWith(stream);
+        expect(join.mock.calls[0]?.[0]).toBe(stream);
+        expect(getUserMedia).toHaveBeenCalledOnce();
+        expect(dialog).not.toBeInTheDocument();
+        for (const item of stream.getTracks()) expect(item.stop).not.toHaveBeenCalled();
     });
 });
 

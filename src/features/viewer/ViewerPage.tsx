@@ -1269,6 +1269,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             >
                 <LessonCallButton
                     entry={lessonCall}
+                    teacherName={teacherName}
                     studentName={copyStudent ? (callStudentName ?? 'your student') : null}
                 />
                 <StandModeButton />

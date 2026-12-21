@@ -27,6 +27,7 @@ export interface LessonCallEntryOptions {
 export interface LessonCallEntry {
     seat: 'teacher' | 'student' | null;
     running: boolean;
+    rosterId?: string | null;
     remoteName?: string | null;
     call: UseLessonCallResult;
 }
@@ -55,5 +56,5 @@ export const useLessonCallEntry = ({
     const running = Boolean(participantId) && RUNNING.has(ctx.state.status);
     const invited = participantId && !owner && call.teacherInCall && !running;
     const seat = entitled ? 'teacher' : invited ? 'student' : null;
-    return { seat, running, call, remoteName: ctx.remoteName };
+    return { seat, running, call, rosterId, remoteName: ctx.remoteName };
 };
