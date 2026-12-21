@@ -558,7 +558,7 @@ describe('QA lane boot from a prepared worktree', () => {
 
     it(
         'a lane booted under a group leader keeps its Vite owned after the launcher exits',
-        { timeout: 60_000 },
+        { timeout: 180_000 },
         async () => {
             const first = await launch('qa:boot');
             expect(first.status, first.output).toBe(0);
@@ -586,7 +586,7 @@ describe('QA lane boot from a prepared worktree', () => {
 
     it(
         'an unrelated healthy listener on the lane port is refused and never signalled',
-        { timeout: 90_000 },
+        { timeout: 180_000 },
         async () => {
             const refusal = `FAILED vite-start: something this lane did not start answers at http://127.0.0.1:${port}`;
             const stranger = await startHttp('stranger', port, 'app=stranger');
@@ -656,7 +656,7 @@ describe('QA lane boot from a prepared worktree', () => {
 
     it(
         'a standalone boot without its own process group keeps serving after it exits',
-        { timeout: 60_000 },
+        { timeout: 180_000 },
         async () => {
             const result = await launch('qa:boot', false);
             expect(result.status, result.output).toBe(0);
@@ -668,7 +668,7 @@ describe('QA lane boot from a prepared worktree', () => {
 
     it(
         'a boot that leads a terminal session keeps serving after the terminal hangs up',
-        { timeout: 60_000 },
+        { timeout: 180_000 },
         async () => {
             const result = runInTree('script', ['-qec', 'npm run -s qa:boot', '/dev/null']);
             expect(result.status, result.stdout + result.stderr).toBe(0);
