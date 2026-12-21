@@ -19,6 +19,22 @@ the Supabase config copy, `start.json` (the start output), `functions.url`,
 `stripe-listen.pid`, `logs/stripe-listen.log` and one log per step under `logs/`.
 [Test mode](#test-mode) covers the Stripe listener.
 
+## Image installation
+
+`scripts/qa/cloud-setup.sh` runs once, when the lane image is built, in the
+image's own checkout. It installs:
+
+- that checkout's `node_modules`, with `npm ci --no-audit --no-fund`;
+- Playwright's Chromium;
+- Supabase CLI and Deno with `npm i -g`, into the global npm prefix. If that
+  install fails, it uses `$HOME/.local/bin` instead and prints
+  `put it on PATH`;
+- Stripe CLI into `/usr/local/bin` when it runs as root, or into
+  `$HOME/.local/bin` otherwise.
+
+It does not install packages in any other worktree, and it does not change
+`PATH`.
+
 ## Worktree dependencies
 
 `boot-lane.sh` runs the Vite installed in the worktree it boots,
@@ -42,6 +58,64 @@ writes nothing into the worktree and works on a read-only one. The app listens
 on `127.0.0.1:5173`. Tests that boot a second lane beside a running one set
 `CLEFFY_QA_APP_PORT`; `doctor.sh` checks the app on that port, so a boot
 reuses a lane only when the selected port answers.
+
+## Lane tools
+
+The boot needs five commands on `PATH`: `node`, `curl`, `supabase`, `deno` and
+`stripe`. It checks them as the user that runs the lane, after any
+[root re-exec](#running-as-root) and before it starts anything. A command
+counts as missing when it is not on `PATH` or that user cannot execute it. If
+any are missing, the boot prints one line and exits 1:
+
+```text
+FAILED lane-tools: cleffy-qa cannot run supabase stripe from PATH; install them as described in docs/qa-lane.md#lane-tools
+```
+
+The line names the user and the missing commands, in the order above. It never
+prints `PATH`, a folder or a setting value.
+
+When the boot starts as root, it passes the caller's `PATH` unchanged to
+`cleffy-qa`. Each of the five commands must be in a folder on that `PATH` that
+`cleffy-qa` can enter and execute from. A CLI that `cloud-setup.sh` put in
+`/root/.local/bin` does not work, because `cleffy-qa` cannot enter `/root`. The
+boot never widens permissions on `PATH` folders. Install the CLI into a shared
+folder such as `/usr/local/bin`, or into the global npm prefix, then check it
+as the lane user:
+
+```sh
+runuser -u cleffy-qa -- env "PATH=$PATH" bash -c 'type -P node curl supabase deno stripe'
+```
+
+The boot checks in this order and stops at the first failure:
+
+1. `stripe-key`, then `settings` (a line break in a setting, or a bad
+   `CLEFFY_QA_APP_PORT`).
+2. As root only: `lane-access`, then the re-exec as `cleffy-qa`.
+3. `lane-tools`.
+4. `worktree-deps`.
+5. The services: the config copy, Supabase, the functions `.env`, the webhook
+   secret, the functions server, the Stripe listener and Vite. A boot whose
+   doctor passes reuses the running lane instead.
+
+## Names-only diagnostics
+
+Boot and doctor output names settings and commands. It never prints a setting's
+value or `PATH`. The boot stops with one of these prefixes:
+
+| Prefix                  | Meaning                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `FAILED stripe-key:`    | `STRIPE_SECRET_KEY_TEST` is unset, not `sk_test_`, or has a line break.    |
+| `FAILED settings:`      | A setting has a line break, or `CLEFFY_QA_APP_PORT` is not a port number.  |
+| `FAILED lane-access:`   | As root: `cleffy-qa` cannot read `scripts/qa/boot-lane.sh`.                |
+| `FAILED lane-tools:`    | The lane user cannot run one of the [lane tools](#lane-tools) from `PATH`. |
+| `FAILED worktree-deps:` | The worktree has no Vite of its own. Run `npm ci` in it.                   |
+| `FAILED stripe-secret:` | `stripe listen --print-secret` did not print a `whsec_` secret.            |
+| `FAILED stripe-listen:` | The forwarding listener did not print `Ready!`, or exited after it.        |
+| `FAILED <step>`         | A service step failed. The line names the step's log under `logs/`.        |
+
+The doctor prints `OK <check>` or `FAIL <check>: <reason>`, and names a setting
+as `setting <NAME>`. [Test mode](#test-mode) lists the setting and Stripe key
+lines.
 
 ## Seeded states
 
@@ -311,8 +385,10 @@ all of them.
 
 The native runtime refuses root. When `boot-lane.sh` starts as root it creates a
 `cleffy-qa` user, gives it the lane dir (the worktree keeps its owner and
-modes), and re-runs itself as that user with only `PATH`, `HOME`, the settings
-above and the proxy variables. The worktree's parent folders stay as they are,
+modes), and re-runs itself as that user with only the caller's `PATH`, `HOME`,
+the settings above and the proxy variables. The [lane tools](#lane-tools) check
+runs in that re-run, as `cleffy-qa`, so a CLI only root can reach fails there
+with `FAILED lane-tools` before any service starts. The worktree's parent folders stay as they are,
 so a folder that other users cannot enter, such as `/root` or a `0750` home,
 would block that user. The boot adds the others-execute bit to each unique
 blocked parent folder and prints `[boot-lane] let cleffy-qa enter <folder>`.
@@ -364,6 +440,8 @@ around both and does not wait on a fix.
 
 ```bash
 bash scripts/qa/cloud-setup.sh
+# Only for a worktree other than the image's checkout:
+cd <worktree> && npm ci --no-audit --no-fund
 export ANTHROPIC_API_KEY=...
 export STRIPE_SECRET_KEY_TEST=sk_test_...
 export RESEND_API_KEY=...
