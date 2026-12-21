@@ -1,22 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import {
-    CallPeerEngine,
-    type CallEngineSnapshot,
-    type CallMediaState,
-    type CallRole,
-} from '@/features/call/peerConnection';
-import { fetchDocument } from '@/features/library/documentsService';
+import { CallPeerEngine, type CallEngineSnapshot, type CallMediaState } from '@/features/call/peerConnection';
+import { findRosterStudent } from '@/features/roster/rosterService';
+import { fetchMyRosterProfile } from '@/features/student/studentApi';
 import { features } from '@/lib/features';
 import { getSupabase } from '@/lib/supabase';
 import { isTransportFailure } from '@/lib/useOnline';
 import { CallChannel } from '@/sync/callChannel';
 import { isRateLimitText, rejoinDelayMs } from '@/sync/realtimeChannel';
 
+export type LessonCallSeat = { role: 'teacher'; rosterId: string } | { role: 'student' };
+
 export interface UseLessonCallOptions {
     scoreId: string;
-    studentId: string | null;
-    role: CallRole;
+    seat: LessonCallSeat | null;
 }
 
 export interface UseLessonCallResult extends CallEngineSnapshot {
@@ -49,14 +46,16 @@ const IDLE_ENGINE: CallEngineSnapshot = {
     relay: false,
 };
 
-export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions): UseLessonCallResult => {
+export const useLessonCall = ({ scoreId, seat }: UseLessonCallOptions): UseLessonCallResult => {
+    const role = seat?.role ?? null;
+    const rosterId = seat?.role === 'teacher' ? seat.rosterId : null;
     const [userId, setUserId] = useState<string | null>(null);
     const [session, setSession] = useState<Session | null>(null);
     const activeRef = useRef<ActiveCall | null>(null);
     const pendingStream = useRef<MediaStream | null>(null);
     const pendingMedia = useRef<CallMediaState | null>(null);
-    const enabled = features.lessonCall && !!scoreId && !!studentId;
-    const sessionKey = enabled && userId ? JSON.stringify([scoreId, studentId, role, userId]) : null;
+    const enabled = features.lessonCall && !!scoreId && (role === 'student' || !!rosterId);
+    const sessionKey = enabled && userId ? JSON.stringify([scoreId, rosterId, role, userId]) : null;
 
     const replacePendingStream = useCallback((stream: MediaStream | null) => {
         const previous = pendingStream.current;
@@ -97,7 +96,7 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
     const end = useCallback(() => {
         const active = activeRef.current;
         if (active) active.engine.end();
-        else if (role === 'teacher') clearPendingMedia();
+        else if (role !== 'student') clearPendingMedia();
     }, [role, clearPendingMedia]);
 
     useEffect(() => {
@@ -106,7 +105,7 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
             window.removeEventListener('pagehide', leave);
             clearPendingMedia();
         };
-    }, [scoreId, studentId, role, enabled, leave, clearPendingMedia]);
+    }, [scoreId, rosterId, role, enabled, leave, clearPendingMedia]);
 
     useEffect(() => {
         if (!enabled) return;
@@ -120,7 +119,7 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
     }, [enabled]);
 
     useEffect(() => {
-        if (!sessionKey || !studentId || !userId) return;
+        if (!sessionKey || !role || !userId) return;
 
         let cancelled = false;
         let call: CallChannel | undefined;
@@ -138,20 +137,22 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
         };
 
         const connect = async () => {
-            const score = await fetchDocument(scoreId).catch((error: unknown) => {
+            const lookup = rosterId ? findRosterStudent(rosterId) : fetchMyRosterProfile();
+            const row = await lookup.catch((error: unknown) => {
                 const limited = error instanceof Error && isRateLimitText(error.message);
                 if (!cancelled && (limited || isTransportFailure(error))) {
                     retry = setTimeout(() => void connect(), rejoinDelayMs(attempt++, limited));
                 }
                 return null;
             });
-            if (cancelled || !score || score.owner_id === studentId) return;
-            if (userId !== (role === 'teacher' ? score.owner_id : studentId)) return;
+            if (cancelled || !row || row.archived_at) return;
+            const { teacher_id: ownerId, student_user_id: studentId } = row;
+            if (ownerId === studentId || userId !== (role === 'teacher' ? ownerId : studentId)) return;
 
             const activeCall = new CallChannel({
                 supabase: getSupabase(),
                 scoreId,
-                ownerId: score.owner_id,
+                ownerId,
                 studentId,
                 self: {
                     userId,
@@ -203,7 +204,7 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
             call?.stop();
             setSession((prev) => (prev?.key === sessionKey ? null : prev));
         };
-    }, [scoreId, studentId, role, userId, sessionKey, leave]);
+    }, [scoreId, rosterId, role, userId, sessionKey, leave]);
 
     const start = useCallback(async () => {
         await activeRef.current?.engine.start();

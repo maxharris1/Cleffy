@@ -1,6 +1,6 @@
 import { useEntitlements } from '@/features/billing/useEntitlements';
 import type { CallState } from '@/features/call/peerConnection';
-import { useLessonCall, type UseLessonCallResult } from '@/features/call/useLessonCall';
+import { useLessonCall, type LessonCallSeat, type UseLessonCallResult } from '@/features/call/useLessonCall';
 import { features } from '@/lib/features';
 import type { EffectiveTier } from '@/types/database';
 
@@ -19,7 +19,7 @@ export interface LessonCallEntryOptions {
     userId: string | null;
     registered?: boolean;
     owner: boolean;
-    studentId: string | null;
+    rosterId: string | null;
 }
 
 export interface LessonCallEntry {
@@ -33,17 +33,15 @@ export const useLessonCallEntry = ({
     userId,
     registered = true,
     owner,
-    studentId,
+    rosterId,
 }: LessonCallEntryOptions): LessonCallEntry => {
     const participantId = features.lessonCall && registered ? userId : null;
     const { entitlements } = useEntitlements(owner ? participantId : null);
     const entitled =
         owner && !!participantId && entitlements?.user_id === participantId && CALL_TIERS.has(entitlements.tier);
-    const call = useLessonCall({
-        scoreId,
-        studentId: owner ? (entitled ? studentId : null) : participantId,
-        role: owner ? 'teacher' : 'student',
-    });
+    const studentSeat: LessonCallSeat | null = participantId ? { role: 'student' } : null;
+    const teacherSeat: LessonCallSeat | null = entitled && rosterId ? { role: 'teacher', rosterId } : null;
+    const call = useLessonCall({ scoreId, seat: owner ? teacherSeat : studentSeat });
     const running = RUNNING.has(call.state.status);
     const invited = participantId && !owner && call.teacherInCall && !running;
     const seat = entitled ? 'teacher' : invited ? 'student' : null;

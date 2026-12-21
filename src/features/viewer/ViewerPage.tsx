@@ -1110,7 +1110,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         userId: confirmed && state.role ? (userId ?? null) : null,
         registered: isRegisteredSession(session),
         owner: teachesCopies,
-        studentId: copyStudent?.studentUserId ?? null,
+        rosterId: copyStudent?.rosterId ?? null,
     });
 
     if (endedInk.prompt) {
