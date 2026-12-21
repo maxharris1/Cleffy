@@ -372,6 +372,8 @@ server.listen(Number(port), '127.0.0.1', () => {
 });
 `;
 
+type StartedVite = { pid: number; child: number };
+
 const VITE_STUB = `#!/usr/bin/env node
 const fs = require('node:fs');
 const child = require('node:child_process').spawn('sleep', ['300'], { stdio: 'ignore' });
@@ -445,12 +447,12 @@ describe('QA lane boot from a prepared worktree', () => {
 
     const stubNonRootId = (bin: string) => writeExecutable(join(bin, 'id'), '#!/bin/sh\necho 1000\n');
 
-    const startedVites = (): { pid: number; child: number }[] =>
+    const startedVites = (): StartedVite[] =>
         existsSync(vites)
             ? readFileSync(vites, 'utf8')
                   .trim()
                   .split('\n')
-                  .map((line) => JSON.parse(line) as { pid: number; child: number })
+                  .map((line) => JSON.parse(line) as StartedVite)
             : [];
 
     const lanePid = (name: string) => Number(readFileSync(join(lane, `${name}.pid`), 'utf8').trim());
@@ -631,7 +633,7 @@ describe('QA lane boot from a prepared worktree', () => {
         expect(recovered.status, recovered.output).toBe(0);
         expect(Date.now() - recoverStartedAt).toBeLessThan(13_000);
         expect(startedVites()).toHaveLength(2);
-        const [firstVite, secondVite] = startedVites();
+        const [firstVite, secondVite] = startedVites() as [StartedVite, StartedVite];
         expect([firstVite.pid, firstVite.child].filter(isLive)).toEqual([]);
         expect(listenerPids(port)).toEqual([secondVite.pid]);
         expect(factoryOwns(recovered.leader, port)).toBe(true);
