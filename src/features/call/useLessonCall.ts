@@ -47,7 +47,7 @@ export interface LessonCallSession {
     /** The call's student account, known once the roster row is read. */
     studentUserId: string | null;
     remoteInCall: boolean;
-    /** For a student: what the teacher last said they have open. */
+    /** For a student: what the teacher last said they have open, unknown again after a rejoin or a channel drop. */
     teacherViewing: Viewing | null;
     sendViewing(viewing: Viewing): void;
     presenceKnown: boolean;
@@ -282,7 +282,12 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                     const teacherInCall = peers.some((peer) => peer.role === 'teacher' && peer.inCall);
                     const remotePeer = peers.find((peer) => peer.role !== role && peer.inCall);
                     if (active) active.teacherInCall = teacherInCall;
-                    update({ teacherInCall, presenceKnown: synced, remotePeer });
+                    update({
+                        teacherInCall,
+                        presenceKnown: synced,
+                        remotePeer,
+                        ...(synced ? {} : { teacherViewing: null }),
+                    });
                 },
                 onMessage: (message) => {
                     void active?.engine.handleMessage(message);
@@ -303,7 +308,10 @@ export const useLessonCallSession = ({ seat, onRowRefused }: UseLessonCallSessio
                 studentId,
                 channel: activeCall,
                 onChange: (snapshot) => {
-                    update({ engine: snapshot });
+                    update({
+                        engine: snapshot,
+                        ...(snapshot.state.status === 'starting' ? { teacherViewing: null } : {}),
+                    });
                 },
             });
             active = { rosterId: row.id, engine, teacherInCall: false };

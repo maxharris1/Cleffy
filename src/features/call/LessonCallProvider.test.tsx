@@ -967,7 +967,7 @@ it('teacher announces the open score, re-sends when the student joins, and sends
     expect(viewingSends(channel)).toHaveLength(5);
 });
 
-it("prompts a student in the call to open their copy of the teacher's score and shows where the teacher is", async () => {
+const renderStudentInCall = async () => {
     stubCallWindowEnvironment();
     fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
     listAssignmentsForStudent.mockResolvedValue([
@@ -975,6 +975,11 @@ it("prompts a student in the call to open their copy of the teacher's score and 
             assignment: { id: 'a-1', document_id: 'copy-1', student_user_id: 'student-roster-1' },
             documentTitle: 'Clair de lune',
             copyOf: 'original-1',
+        },
+        {
+            assignment: { id: 'a-2', document_id: 'copy-2', student_user_id: 'student-roster-1' },
+            documentTitle: 'Arabesque',
+            copyOf: 'original-2',
         },
     ]);
     const { channels } = setupSupabase(studentSession('student-roster-1'));
@@ -1006,6 +1011,21 @@ it("prompts a student in the call to open their copy of the teacher's score and 
         await ref.current.join(preJoinStream().stream);
     });
     await screen.findByLabelText('Lesson call');
+    return { channel, ref };
+};
+
+const announce = (channel: FakeChannel, documentId: string, title: string) =>
+    act(async () => {
+        channel.broadcast?.({ event: 'call:viewing', payload: { from: 'owner', documentId, title } });
+    });
+
+const expectNoFollow = () => {
+    expect(screen.queryByText(/is on$/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/opened$/)).not.toBeInTheDocument();
+};
+
+it("prompts a student in the call to open their copy of the teacher's score and shows where the teacher is", async () => {
+    const { channel, ref } = await renderStudentInCall();
 
     await act(async () => {
         channel.broadcast?.({
@@ -1033,4 +1053,39 @@ it("prompts a student in the call to open their copy of the teacher's score and 
     });
     expect(screen.queryByText(/opened|is on/)).not.toBeInTheDocument();
     expect(screen.getByTestId('url')).toHaveTextContent('/doc/copy-1');
+});
+
+it('forgets where the teacher was when the student leaves and rejoins the call', async () => {
+    const { channel, ref } = await renderStudentInCall();
+    act(() => ref.current.reportViewing({ documentId: 'copy-2', title: 'Arabesque' }));
+    await announce(channel, 'original-1', 'Clair de lune');
+    expect(await screen.findByText(/Ms\. Clara is on/)).toHaveTextContent('Ms. Clara is on Clair de lune');
+
+    act(() => ref.current.leave());
+    await act(async () => {
+        await ref.current.join(preJoinStream().stream);
+    });
+    await screen.findByLabelText('Lesson call');
+    expectNoFollow();
+
+    await announce(channel, 'copy-2', 'Arabesque');
+    expectNoFollow();
+
+    await announce(channel, 'original-1', 'Clair de lune');
+    expect(await screen.findByText(/Ms\. Clara is on/)).toHaveTextContent('Ms. Clara is on Clair de lune');
+    fireEvent.click(screen.getByRole('button', { name: 'Go there' }));
+    expect(screen.getByTestId('url')).toHaveTextContent('/doc/copy-1');
+});
+
+it('forgets where the teacher was when the lesson channel drops, but not on a presence sync', async () => {
+    const { channel } = await renderStudentInCall();
+    await announce(channel, 'original-1', 'Clair de lune');
+    expect(await screen.findByText(/Ms\. Clara is on/)).toBeInTheDocument();
+
+    channel.publishPresence({ ...teacherPresence(true), ...studentPresence(true) });
+    expect(screen.getByText(/Ms\. Clara is on/)).toHaveTextContent('Ms. Clara is on Clair de lune');
+
+    await act(async () => channel.status?.('CHANNEL_ERROR'));
+    expect(screen.getByLabelText('Lesson call')).toBeInTheDocument();
+    expectNoFollow();
 });
