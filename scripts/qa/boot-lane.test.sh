@@ -108,6 +108,84 @@ chmod 755 "$tmp/open/shut"
 grep -qx "$tmp/open/shut" <<<"$blocked" || fail "blocked_parents missed $tmp/open/shut (mode 700): $blocked"
 grep -qx "$tmp/open" <<<"$blocked" && fail "blocked_parents listed $tmp/open (mode 711)"
 
+(
+    reexec_tmp="$tmp/reexec"
+    reexec_bin="$reexec_tmp/bin"
+    REPO_ROOT="$tmp/shared/shut/repo"
+    LANE_DIR="$tmp/shared/shut/lane"
+    LANE_USER="fixture-qa"
+    CLEFFY_QA_APP_PORT="5199"
+    mkdir -p "$reexec_bin" "$REPO_ROOT/scripts/qa" "$tmp/shared/shut"
+    : >"$REPO_ROOT/scripts/qa/boot-lane.sh"
+    chmod 711 "$tmp/shared"
+    chmod 700 "$tmp/shared/shut"
+    chmod 750 "$REPO_ROOT"
+    chmod 640 "$REPO_ROOT/scripts/qa/boot-lane.sh"
+
+    cat >"$reexec_bin/id" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+    cat >"$reexec_bin/useradd" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_USERADD_LOG"
+EOF
+    cat >"$reexec_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+echo "fixture-qa:x:1234:1234::/home/fixture-qa:/bin/bash"
+EOF
+    cat >"$reexec_bin/chown" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_CHOWN_LOG"
+EOF
+    cat >"$reexec_bin/chmod" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_CHMOD_LOG"
+EOF
+    cat >"$reexec_bin/runuser" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_RUNUSER_LOG"
+if [ "${1:-}" = -u ] && [ "${3:-}" = -- ] && [ "${4:-}" = test ] && [ "${5:-}" = -r ]; then
+    exit "${FAKE_LANE_READ:-0}"
+fi
+exit 0
+EOF
+    chmod +x "$reexec_bin"/*
+    export PATH="$reexec_bin:$PATH" \
+        FAKE_USERADD_LOG="$reexec_tmp/useradd.log" \
+        FAKE_CHOWN_LOG="$reexec_tmp/chown.log" \
+        FAKE_CHMOD_LOG="$reexec_tmp/chmod.log" \
+        FAKE_RUNUSER_LOG="$reexec_tmp/runuser.log" \
+        CLEFFY_QA_APP_PORT
+
+    before_snap="$(stat -c '%u %a %n' "$REPO_ROOT" "$REPO_ROOT/scripts/qa/boot-lane.sh")"
+
+    status=0
+    (FAKE_LANE_READ=0 reexec_as_lane_user) >"$reexec_tmp/ok.out" 2>"$reexec_tmp/ok.err" || status=$?
+    [ "$status" -eq 0 ] || fail "reexec_as_lane_user failed when readable (status=$status): $(cat "$reexec_tmp/ok.out" "$reexec_tmp/ok.err")"
+    grep -Fqx -- "-R fixture-qa $LANE_DIR" "$FAKE_CHOWN_LOG" || fail "reexec_as_lane_user did not chown only LANE_DIR: $(cat "$FAKE_CHOWN_LOG" 2>/dev/null)"
+    grep -Fq "$REPO_ROOT" "$FAKE_CHOWN_LOG" && fail "reexec_as_lane_user chowned under REPO_ROOT: $(cat "$FAKE_CHOWN_LOG")"
+    [ "$(grep -Fxc -- "o+x $tmp/shared/shut" "$FAKE_CHMOD_LOG")" -eq 1 ] || fail "reexec_as_lane_user did not chmod $tmp/shared/shut exactly once: $(cat "$FAKE_CHMOD_LOG" 2>/dev/null)"
+    [ "$(sort "$FAKE_CHMOD_LOG" | uniq -d | wc -l)" -eq 0 ] || fail "reexec_as_lane_user duplicated chmod calls: $(cat "$FAKE_CHMOD_LOG")"
+    grep -Fq "$REPO_ROOT" "$FAKE_CHMOD_LOG" && fail "reexec_as_lane_user chmodded under REPO_ROOT: $(cat "$FAKE_CHMOD_LOG")"
+    [ "$(grep -Fxc "[boot-lane] let fixture-qa enter $tmp/shared/shut" "$reexec_tmp/ok.out")" -eq 1 ] || fail "reexec_as_lane_user did not log enter once for $tmp/shared/shut: $(cat "$reexec_tmp/ok.out")"
+    [ "$(stat -c '%u %a %n' "$REPO_ROOT" "$REPO_ROOT/scripts/qa/boot-lane.sh")" = "$before_snap" ] || fail "reexec_as_lane_user changed repo fixture ownership or modes"
+    reexec_line="$(grep -F -- " -- env -i " "$FAKE_RUNUSER_LOG" || true)"
+    [ -n "$reexec_line" ] || fail "reexec_as_lane_user did not re-exec with env -i: $(cat "$FAKE_RUNUSER_LOG" 2>/dev/null)"
+    grep -Fq " CLEFFY_QA_APP_PORT=5199 " <<<"$reexec_line" || fail "reexec_as_lane_user did not forward CLEFFY_QA_APP_PORT=5199: $reexec_line"
+
+    rm -f "$FAKE_CHOWN_LOG" "$FAKE_CHMOD_LOG" "$FAKE_RUNUSER_LOG"
+    status=0
+    (FAKE_LANE_READ=1 reexec_as_lane_user) >"$reexec_tmp/deny.out" 2>"$reexec_tmp/deny.err" || status=$?
+    [ "$status" -ne 0 ] || fail "reexec_as_lane_user succeeded when boot-lane.sh was unreadable"
+    grep -Fq "FAILED lane-access:" "$reexec_tmp/deny.err" || fail "reexec_as_lane_user missing FAILED lane-access on stderr: $(cat "$reexec_tmp/deny.err")"
+    grep -Fq -- "env -i" "$FAKE_RUNUSER_LOG" && fail "reexec_as_lane_user re-execed despite unreadable boot-lane.sh: $(cat "$FAKE_RUNUSER_LOG")"
+    grep -Fq "$REPO_ROOT" "$FAKE_CHOWN_LOG" && fail "reexec_as_lane_user chowned REPO_ROOT on unreadable failure: $(cat "$FAKE_CHOWN_LOG")"
+    grep -Fq "$REPO_ROOT" "$FAKE_CHMOD_LOG" && fail "reexec_as_lane_user chmodded REPO_ROOT on unreadable failure: $(cat "$FAKE_CHMOD_LOG")"
+    [ "$(stat -c '%u %a %n' "$REPO_ROOT" "$REPO_ROOT/scripts/qa/boot-lane.sh")" = "$before_snap" ] || fail "reexec_as_lane_user changed repo fixture modes on unreadable failure"
+    chmod 755 "$tmp/shared/shut"
+)
+
 broken="$(serve 500 '{"code":"BOOT_ERROR","message":"Error: fixture import failure"}')"
 SECONDS=0
 status=0
