@@ -2424,6 +2424,8 @@ describe('CloudViewer call window', () => {
         expect(camera.enabled).toBe(true);
 
         await userEvent.click(within(callRegion).getByRole('button', { name: 'Leave' }));
+        expect(callRegion).toBeVisible();
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Leave call' }));
         expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
         expect(publishedDock()).toBe('');
         expect(mic.stop).toHaveBeenCalled();
@@ -2486,6 +2488,13 @@ describe('CloudViewer call window', () => {
         expect(screen.getByTestId('pathname')).toHaveTextContent(`/doc/${DOC_ID}`);
         expectDocked();
         await userEvent.click(screen.getByRole('button', { name: 'Leave' }));
+        expectDocked();
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'End call for both' }));
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
+        expect(callChannels.send).toHaveBeenCalledWith({
+            event: 'call:hangup',
+            payload: expect.objectContaining({ callId: 'lesson-1', reason: 'ended' }),
+        });
         expect(mic.stop).toHaveBeenCalled();
         expect(camera.stop).toHaveBeenCalled();
     });

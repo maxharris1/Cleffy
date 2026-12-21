@@ -69,6 +69,7 @@ const useSheetDrag = (popupRef: RefObject<HTMLDivElement | null>, onClose: () =>
 };
 
 const MAX_WIDTH_CLASS: Record<DialogMaxWidth, string> = {
+    440: 'max-w-[440px]',
     448: 'max-w-md',
     460: 'max-w-[460px]',
     480: 'max-w-[480px]',

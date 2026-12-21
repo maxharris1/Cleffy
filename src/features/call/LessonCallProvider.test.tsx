@@ -871,8 +871,52 @@ it("hands the student's pre-join stream to the engine and call window on join", 
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(states()).toEqual(['live', 'live']);
 
-    act(() => latest.current.leave());
+    fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(states()).toEqual(['ended', 'ended']);
+});
+
+it('closes the student window and names the teacher even if presence clears before the hangup', async () => {
+    stubCallWindowEnvironment();
+    fetchMyRosterProfile.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels } = setupSupabase(studentSession());
+    const latest = renderReader();
+    await waitFor(() => expect(channels).toHaveLength(1));
+    const channel = channels[0]!;
+    channel.status?.('SUBSCRIBED');
+    channel.publishPresence(teacherPresence(true));
+    const { stream, states } = preJoinStream();
+    const callId = '75a91348-648f-4d3f-b8e8-d564922da92c';
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(callId);
+    await act(() => latest.current.join(stream));
+    expect(await screen.findByRole('region', { name: 'Lesson call' })).toBeVisible();
+    channel.publishPresence(teacherPresence(false));
+    await act(async () =>
+        channel.broadcast?.({
+            event: 'call:hangup',
+            payload: { from: 'owner', callId, reason: 'ended' },
+        }),
+    );
+    expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
+    expect(states()).toEqual(['ended', 'ended']);
+    expect(screen.getByRole('alert')).toHaveTextContent('Ms. Clara ended the call.');
+});
+
+it('shows the plan refusal after releasing the pre-join stream', async () => {
+    stubCallWindowEnvironment();
+    findRosterStudent.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    fetchCallIce.mockResolvedValue({ ok: false, reason: 'plan' });
+    setupSupabase(teacherSession('Ms. Clara'));
+    const latest = renderReader();
+    const { stream, states } = preJoinStream();
+    let started!: Promise<void>;
+    act(() => {
+        started = latest.current.start('roster-1', stream);
+    });
+    await waitFor(() => expect(findRosterStudent).toHaveBeenCalled());
+    await act(() => started);
+    expect(states()).toEqual(['ended', 'ended']);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Lesson calls come with the Teacher plan.');
 });
 
 it.each(['refused-row', 'leave-before-ready', 'join-without-teacher'] as const)(
