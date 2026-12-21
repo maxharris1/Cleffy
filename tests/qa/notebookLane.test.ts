@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import {
     chmodSync,
     closeSync,
@@ -10,8 +10,10 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    renameSync,
     rmSync,
     symlinkSync,
+    unlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
@@ -85,9 +87,10 @@ function runCommand(
     file: string,
     args: string[],
     env: Record<string, string>,
+    cwd = ROOT,
 ): Promise<{ status: number; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-        execFile(file, args, { cwd: ROOT, env, timeout: 30_000 }, (error, stdout, stderr) => {
+        execFile(file, args, { cwd, env, timeout: 30_000 }, (error, stdout, stderr) => {
             if (error && typeof error.code !== 'number') return reject(error);
             resolve({ status: error ? Number(error.code) : 0, stdout, stderr });
         });
@@ -605,7 +608,7 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
             );
         };
 
-        const runTreeDoctor = () => runCommand('bash', [join(tree, 'scripts/qa/doctor.sh')], env);
+        const runTreeDoctor = () => runCommand('bash', ['scripts/qa/doctor.sh'], env, tree);
 
         const readyLine = () => `READY http://127.0.0.1:${port} ${apiUrl}\n`;
 
@@ -684,7 +687,13 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
                 'supabase',
                 `[ "\${FIXTURE_FAIL:-}" = supabase ] && exit 1\n[ "$1" = start ] && echo '${JSON.stringify({ env: { API_URL: apiUrl, ANON_KEY } })}'\nexit 0`,
             );
-            stub('deno', `compgen -e >"$FIXTURE_DENO_ENV"\necho "$FIXTURE_FUNCTIONS" >"\${@: -1}"\nexec sleep 300`);
+            stub(
+                'deno',
+                `[ "$FIXTURE_FAIL" = deno ] && exit 1
+compgen -e >"$FIXTURE_DENO_ENV"
+echo "$FIXTURE_FUNCTIONS" >"\${@: -1}"
+exec sleep 300`,
+            );
             writeExecutable(join(bin, 'id'), '#!/bin/sh\necho 1000\n');
 
             const pathEnv = `${bin}:/usr/bin:/bin`;
@@ -704,7 +713,7 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
         });
 
         afterEach(() => {
-            for (const name of ['functions', 'vite']) {
+            for (const name of ['functions', 'vite', 'stripe-listen']) {
                 if (existsSync(join(laneDir, `${name}.pid`))) kill(lanePid(name));
             }
         });
@@ -822,36 +831,253 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
             }
         });
 
-        it('notebook recovery returns READY in the same mode', { timeout: 180_000 }, async () => {
-            const boot = await launch('qa:boot');
-            expect(boot.status, boot.output).toBe(0);
-            const oldVite = lanePid('vite');
-            const oldFunctions = lanePid('functions');
-            writeFileSync(calls, '');
+        describe('restart matrix', { timeout: 120_000 }, () => {
+            const git = (...args: string[]) => execFileSync('git', args, { cwd: tree, env, encoding: 'utf8' });
+            const treeStatus = () => git('status', '--porcelain', '--untracked-files=all');
+            const settings = Object.fromEntries(REQUIRED_SETTINGS.map((name) => [name, 'qa-placeholder']));
+            const servedPage = async () => (await fetch(`http://127.0.0.1:${port}/`)).text();
 
-            const recover = await launch('qa:recover');
+            const standardEnv = () => {
+                const standardBin = join(dir, 'standard-bin');
+                mkdirSync(standardBin);
+                writeExecutable(
+                    join(standardBin, 'stripe'),
+                    `#!/bin/sh
+echo "stripe $1" >>"$FIXTURE_CALLS"
+if [ "$2" = --print-secret ]; then
+    echo whsec_fixture
+    exit 0
+fi
+echo 'Ready!'
+exec sleep 300
+`,
+                );
+                return {
+                    ...settings,
+                    CLEFFY_QA_MODE: 'standard',
+                    PATH: `${standardBin}:${env.PATH}`,
+                    STRIPE_SECRET_KEY_TEST: 'sk_test_fixture',
+                    TURNSTILE_SECRET_KEY: TURNSTILE_SECRET,
+                    VITE_TURNSTILE_SITE_KEY: TURNSTILE_SITE,
+                };
+            };
 
-            expect(recover.status, recover.output).toBe(0);
-            expect(recover.output).toContain('[boot-lane] seeded-score\n');
-            expect(recover.output.endsWith(readyLine())).toBe(true);
-            expect(isLive(oldVite)).toBe(false);
-            expect(isLive(oldFunctions)).toBe(false);
-            expect(lanePid('vite')).not.toBe(oldVite);
-            expect(lanePid('functions')).not.toBe(oldFunctions);
-            expect(readFileSync(calls, 'utf8')).toMatch(/^supabase stop\nsupabase start\n/);
-            await expectNotebookLane();
-        });
+            beforeEach(() => {
+                git('init', '-q');
+                git('add', '-f', '.');
+                git('-c', 'user.name=QA', '-c', 'user.email=qa@cleffy.test', 'commit', '-qm', 'Fixture');
+            });
 
-        it('a failed cold boot leaves no lane.mode', { timeout: 60_000 }, async () => {
-            mkdirSync(laneDir, { recursive: true });
-            writeFileSync(join(laneDir, 'lane.mode'), 'mode=notebook\nroot=/elsewhere\n');
+            afterEach(() => {
+                expect(treeStatus()).toBe('');
+            });
 
-            const boot = await launch('qa:boot', { FIXTURE_FAIL: 'supabase' });
+            const coldBoot = async (mode: 'notebook' | 'standard' = 'notebook') => {
+                writeFileSync(calls, '');
+                const boot = await launch('qa:boot', mode === 'standard' ? standardEnv() : {});
+                expect(boot.status, boot.output).toBe(0);
+                expect(boot.output.match(/^READY .*$/gm)).toEqual([readyLine().trim()]);
+                expect(treeStatus()).toBe('');
+                const log = linesOf(readFileSync(calls, 'utf8'));
+                expect(log).toContain('supabase start');
+                expect(readFileSync(join(laneDir, 'lane.mode'), 'utf8')).toBe(
+                    `mode=${mode}\nroot=${realpathSync(tree)}\n`,
+                );
+                if (mode === 'standard') {
+                    expect(log).toContain('stripe listen');
+                    expect(isLive(lanePid('stripe-listen'))).toBe(true);
+                } else {
+                    expect(log.some((line) => line.startsWith('stripe'))).toBe(false);
+                }
+                const vite = lanePid('vite');
+                const functions = lanePid('functions');
+                expect(isLive(vite)).toBe(true);
+                expect(isLive(functions)).toBe(true);
+                return { vite, functions };
+            };
 
-            expect(boot.status).toBe(1);
-            expect(boot.output).toContain('FAILED supabase');
-            expect(boot.output).not.toContain('READY');
-            expect(existsSync(join(laneDir, 'lane.mode'))).toBe(false);
+            it('reuses a healthy notebook without restarting Vite or functions', async () => {
+                const { vite, functions } = await coldBoot();
+                writeFileSync(calls, '');
+
+                const reuse = await launch('qa:boot');
+
+                expect(reuse.status, reuse.output).toBe(0);
+                expect(reuse.output).toBe(readyLine());
+                expect(readFileSync(calls, 'utf8')).toBe('');
+                expect(lanePid('vite')).toBe(vite);
+                expect(lanePid('functions')).toBe(functions);
+                expect(isLive(vite)).toBe(true);
+                expect(isLive(functions)).toBe(true);
+                expect(await servedPage()).toBe('ok');
+            });
+
+            it('recovers in notebook mode within 30 seconds and stops both owned processes', async () => {
+                const { vite, functions } = await coldBoot();
+                writeFileSync(calls, '');
+
+                const start = performance.now();
+                const recover = await launch('qa:recover');
+                expect(performance.now() - start).toBeLessThan(30_000);
+
+                expect(recover.status, recover.output).toBe(0);
+                expect(recover.output).toContain('[boot-lane] seeded-score\n');
+                expect(recover.output.endsWith(readyLine())).toBe(true);
+                expect(isLive(vite)).toBe(false);
+                expect(isLive(functions)).toBe(false);
+                expect(lanePid('vite')).not.toBe(vite);
+                expect(lanePid('functions')).not.toBe(functions);
+                expect(isLive(lanePid('vite'))).toBe(true);
+                expect(isLive(lanePid('functions'))).toBe(true);
+                expect(readFileSync(calls, 'utf8')).toMatch(/^supabase stop\nsupabase start\n/);
+                await expectNotebookLane();
+            });
+
+            it('cold starts from standard to notebook and stops the owned Stripe listener', async () => {
+                const { vite } = await coldBoot('standard');
+                const stripe = lanePid('stripe-listen');
+
+                const next = await coldBoot();
+
+                expect(next.vite).not.toBe(vite);
+                expect(isLive(vite)).toBe(false);
+                expect(isLive(stripe)).toBe(false);
+                expect(existsSync(join(laneDir, 'stripe-listen.pid'))).toBe(false);
+                await expectNotebookLane();
+            });
+
+            it('cold starts from notebook to standard with a Stripe listener', async () => {
+                const { vite } = await coldBoot();
+
+                const next = await coldBoot('standard');
+
+                expect(next.vite).not.toBe(vite);
+                expect(isLive(vite)).toBe(false);
+            });
+
+            it.each(['another root', 'a stale start.json'])('cold starts with %s', async (state) => {
+                const { vite } = await coldBoot();
+                if (state === 'another root') {
+                    writeFileSync(join(laneDir, 'lane.mode'), 'mode=notebook\nroot=/elsewhere\n');
+                } else {
+                    const API_URL = `http://127.0.0.1:${await getClosedPort()}`;
+                    writeFileSync(join(laneDir, 'start.json'), JSON.stringify({ env: { API_URL, ANON_KEY } }));
+                }
+
+                await coldBoot();
+
+                expect(isLive(vite)).toBe(false);
+                await expectNotebookLane();
+            });
+
+            it.each([
+                ['supabase', 'supabase'],
+                ['deno', 'functions-start'],
+            ])('a failed cold boot at %s leaves no lane.mode', async (tool, step) => {
+                mkdirSync(laneDir, { recursive: true });
+                writeFileSync(join(laneDir, 'lane.mode'), 'mode=notebook\nroot=/elsewhere\n');
+                if (tool === 'deno') writeExecutable(join(dir, 'bin/sleep'), '#!/bin/sh\nexec /bin/sleep 0.05\n');
+
+                const boot = await launch('qa:boot', { FIXTURE_FAIL: tool });
+
+                expect(boot.status, boot.output).toBe(1);
+                expect(boot.output).toContain(`FAILED ${step}`);
+                expect(readFileSync(calls, 'utf8')).toContain(`${tool} `);
+                expect(boot.output).not.toContain('READY');
+                expect(existsSync(join(laneDir, 'lane.mode'))).toBe(false);
+            });
+
+            it('refuses a foreign listener on boot and recover without signalling it', async () => {
+                const { vite } = await coldBoot();
+                kill(vite);
+                await expect.poll(() => isLive(vite), { timeout: 4_000 }).toBe(false);
+                const signals = join(dir, 'signals.log');
+                const server = `
+const fs = require('node:fs');
+for (const signal of ['SIGTERM', 'SIGHUP']) {
+    process.on(signal, () => fs.appendFileSync(process.argv[1], signal));
+}
+require('node:http').createServer((_req, res) => res.end('stranger'))
+    .listen(Number(process.argv[2]), '127.0.0.1');
+`;
+                const stranger = spawn(process.execPath, ['-e', server, signals, String(port)], {
+                    detached: true,
+                    stdio: 'ignore',
+                    env,
+                });
+                if (!stranger.pid) throw new Error('Failed to start foreign listener');
+                try {
+                    await expect.poll(servedPage, { timeout: 4_000 }).toBe('stranger');
+                    for (const script of ['qa:boot', 'qa:recover'] as const) {
+                        writeFileSync(join(laneDir, 'vite.pid'), `${stranger.pid}\n`);
+                        const result = await launch(script);
+
+                        expect(result.status, result.output).toBe(1);
+                        expect(result.output).toContain(
+                            `FAILED vite-start: something this lane did not start answers at http://127.0.0.1:${port}`,
+                        );
+                        expect(result.output).not.toContain('READY');
+                        expect(existsSync(join(laneDir, 'lane.mode'))).toBe(false);
+                        expect(isLive(stranger.pid)).toBe(true);
+                        expect(await servedPage()).toBe('stranger');
+                        expect(existsSync(signals)).toBe(false);
+                    }
+                } finally {
+                    kill(stranger.pid);
+                }
+            });
+
+            it('qa:boot refuses symlinked node_modules before starting services', async () => {
+                const modules = join(tree, 'node_modules');
+                const outside = join(dir, 'modules');
+                renameSync(modules, outside);
+                symlinkSync(outside, modules);
+                const before = treeStatus();
+
+                const boot = await launch('qa:boot');
+
+                expect(boot.status, boot.output).toBe(1);
+                expect(boot.output).toContain(
+                    'FAILED worktree-prepare: node_modules is a symlink; refusing to use or replace it',
+                );
+                expect(existsSync(calls)).toBe(false);
+                expect(treeStatus()).toBe(before);
+                expect(realpathSync(modules)).toBe(realpathSync(outside));
+                unlinkSync(modules);
+                renameSync(outside, modules);
+            });
+
+            it('forwards notebook mode and no provider settings through root re-exec', async () => {
+                const stub = (name: string, body: string) =>
+                    writeExecutable(join(dir, 'bin', name), `#!/bin/sh\n${body}\n`);
+                stub('id', 'case "$HOME" in */lane-home) echo 1000 ;; *) echo 0 ;; esac');
+                stub('getent', 'echo "$2:x:1000:1000::$HOME/lane-home:/bin/sh"');
+                stub('useradd', 'echo useradd >>"$FIXTURE_CALLS"');
+                stub('chown', 'echo chown >>"$FIXTURE_CALLS"');
+                stub('chmod', '[ "$1" = o+x ] || exec /bin/chmod "$@"');
+                stub(
+                    'runuser',
+                    `
+echo "runuser $*" >>"$FIXTURE_CALLS"
+shift 3
+if [ "$1" = test ]; then exec "$@"; fi
+[ "$1" = env ] && [ "$2" = -i ] || exit 1
+shift 2
+exec env -i FIXTURE_CALLS="$FIXTURE_CALLS" FIXTURE_FUNCTIONS="$FIXTURE_FUNCTIONS" \\
+    FIXTURE_DENO_ENV="$FIXTURE_DENO_ENV" FIXTURE_VITE_ENV="$FIXTURE_VITE_ENV" "$@"
+`,
+                );
+
+                const boot = await runCommand('bash', ['scripts/qa/boot-lane.sh'], { ...env, ...settings }, tree);
+
+                expect(boot.status, boot.stderr).toBe(0);
+                expect(boot.stdout.endsWith(readyLine())).toBe(true);
+                const execs = linesOf(readFileSync(calls, 'utf8')).filter((line) => line.includes(' -- env -i '));
+                expect(execs).toHaveLength(1);
+                expect(execs[0]).toContain('CLEFFY_QA_MODE=notebook');
+                for (const name of REQUIRED_SETTINGS) expect(execs[0]).not.toContain(`${name}=`);
+                await expectNotebookLane();
+            });
         });
 
         it('unknown CLEFFY_QA_MODE fails boot and recover before any lane step', { timeout: 180_000 }, async () => {
