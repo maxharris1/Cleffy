@@ -127,7 +127,7 @@ fi
 if [ "$mode" = notebook ]; then
     missing_tools=""
     for tool in node curl supabase deno; do
-        command -v "$tool" >/dev/null 2>&1 || missing_tools="${missing_tools:+$missing_tools }$tool"
+        [ -x "$(type -P "$tool")" ] || missing_tools="${missing_tools:+$missing_tools }$tool"
     done
     if [ -z "$missing_tools" ]; then
         report tools ok

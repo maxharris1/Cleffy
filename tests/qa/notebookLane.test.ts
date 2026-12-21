@@ -369,6 +369,29 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
         },
     );
 
+    it.each(['deno', 'supabase'])(
+        'fails tools when %s is not executable while app is OK',
+        { timeout: 30_000 },
+        async (unexecutableTool) => {
+            stubLane({ mode: 'notebook' });
+            const include = ['supabase', 'deno'].filter((tool) => tool !== unexecutableTool);
+            const pathEnv = buildPath({ include });
+            await assertAbsentOnPath(unexecutableTool, pathEnv);
+            const [binDir] = pathEnv.split(':');
+            if (!binDir) throw new Error(`Missing bin directory in PATH ${pathEnv}`);
+            const stub = join(binDir, unexecutableTool);
+            writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+            chmodSync(stub, 0o644);
+
+            const result = await runDoctor({ CLEFFY_QA_MODE: 'notebook' }, pathEnv);
+            const lines = linesOf(result.stdout);
+
+            expect(result.status).toBe(1);
+            expect(lines).toContain(`FAIL tools: missing ${unexecutableTool}`);
+            expect(lines).toContain('OK app');
+        },
+    );
+
     it('fails function when the functions URL is dead while app is OK', { timeout: 30_000 }, async () => {
         const closedPort = await getClosedPort();
         stubLane({ mode: 'notebook', functionsUrl: `http://127.0.0.1:${closedPort}` });
