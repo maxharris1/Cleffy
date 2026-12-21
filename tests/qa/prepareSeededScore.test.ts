@@ -110,7 +110,8 @@ describe(SCRIPT, () => {
     it('reports a fixture with a damaged content stream as corrupt', { timeout: 30_000 }, async () => {
         await runScript();
         const bytes = Buffer.from(stub.object as Buffer);
-        bytes[bytes.indexOf('stream\n') + 7] ^= 0xff;
+        const at = bytes.indexOf('stream\n') + 7;
+        bytes.writeUInt8(bytes.readUInt8(at) ^ 0xff, at);
         stub.object = bytes;
 
         const verify = await runScript('--verify');
