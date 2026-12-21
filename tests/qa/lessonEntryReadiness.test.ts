@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
     existsSync,
     mkdirSync,
@@ -8,16 +9,19 @@ import {
     readFileSync,
     realpathSync,
     rmSync,
+    symlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { chromium, type Browser, type Page } from 'playwright';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { readRepoFile, SKILL_DIR } from './featureMapRows';
 
@@ -342,6 +346,19 @@ describe('lessonVerdict separates a broken product from an unproven run', () => 
     });
 });
 
+const probeBuild = async (cwd: string, lane: string, port: string): Promise<BuildProbe> => {
+    const { stdout } = await promisify(execFile)('bash', ['-c', guideBlock('bash', 'vite.pid')], {
+        cwd,
+        env: {
+            ...process.env,
+            CLEFFY_QA_LANE_DIR: lane,
+            CLEFFY_QA_APP_PORT: port,
+        },
+    });
+    expect(stdout).not.toContain('anon-key-value');
+    return JSON.parse(stdout);
+};
+
 describe('the lesson-calls procedure leaves nothing behind', { timeout: 60_000 }, () => {
     const ENV_FILE = '.env.development.local';
     let dir: string;
@@ -419,18 +436,7 @@ describe('the lesson-calls procedure leaves nothing behind', { timeout: 60_000 }
             response.end(request.url === '/src/lib/features.ts' ? `import.meta.env = ${JSON.stringify(served)};` : '');
         });
         await new Promise<void>((ready) => app.listen(0, '127.0.0.1', ready));
-        const probe = async (cwd: string): Promise<unknown> => {
-            const { stdout } = await promisify(execFile)('bash', ['-c', guideBlock('bash', 'vite.pid')], {
-                cwd,
-                env: {
-                    ...process.env,
-                    CLEFFY_QA_LANE_DIR: lane,
-                    CLEFFY_QA_APP_PORT: String((app.address() as AddressInfo).port),
-                },
-            });
-            expect(stdout).not.toContain('anon-key-value');
-            return JSON.parse(stdout);
-        };
+        const probe = (cwd: string) => probeBuild(cwd, lane, String((app.address() as AddressInfo).port));
         try {
             writeFileSync(join(lane, 'vite.pid'), `${vite.pid}\n`);
             expect(await probe(repo)).toEqual({ pid: String(vite.pid), flag: '1', sameCheckout: true });
@@ -483,5 +489,333 @@ describe('the lesson-calls guide keeps its boundary', () => {
         ];
         expect(checks).toHaveLength(expected.length);
         expected.forEach((text, index) => expect(checks[index]).toContain(text));
+    });
+});
+
+const fixturePage = `
+import { createRoot } from 'react-dom/client';
+import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
+import worker from 'pdfjs-dist/build/pdf.worker.mjs?url';
+import { LessonCallButton } from '@/features/call/LessonCallButton';
+import { CallStartedNotice } from '@/features/call/CallStartedNotice';
+import { useLessonCallEntry } from '@/features/call/useLessonCallEntry';
+import { score, userId, plan, leak } from './backend';
+
+function Score() {
+    const owner = userId === score.owner;
+    const entry = useLessonCallEntry({ scoreId: score.id, userId, owner, studentId: null });
+    return <>
+        <header>
+            <span id="plan">{plan}</span>
+            <h1>{score.title}</h1>
+            {owner ? <a href={'/join/' + score.id}>Share</a> : score.members.includes(userId) && <span>Sharing</span>}
+            <LessonCallButton entry={entry} studentName={null} />
+            {leak && !owner && <button>Join call</button>}
+        </header>
+        <CallStartedNotice entry={entry} teacherName={null} />
+    </>;
+}
+GlobalWorkerOptions.workerSrc = worker;
+const pdf = await getDocument({ url: '/test-score.pdf' }).promise;
+const page = await pdf.getPage(1);
+const canvas = document.querySelector('canvas');
+const viewport = page.getViewport({ scale: 0.5 });
+canvas.width = viewport.width;
+canvas.height = viewport.height;
+await page.render({ canvas, viewport }).promise;
+createRoot(document.getElementById('root')).render(<Score />);
+`;
+
+const fixtureBackend = `
+export const { score, userId, plan, leak } = await (await fetch('/api' + location.pathname)).json();
+export const useEntitlements = id => ({
+    entitlements: id && plan ? { user_id: userId, tier: plan.toLowerCase() } : null,
+});
+export const useLessonCall = () => ({ state: { status: 'idle' }, teacherInCall: false });
+`;
+
+const startVite = async (dir: string) => {
+    const config = join(dir, 'vite.config.mjs');
+    const vite = spawn(process.execPath, [join(process.cwd(), 'node_modules/vite/bin/vite.js'), '--config', config], {
+        cwd: dir,
+        env: { PATH: process.env.PATH },
+        stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    onTestFinished(async () => {
+        if (vite.exitCode === null && vite.signalCode === null) {
+            vite.kill();
+            await once(vite, 'exit');
+        }
+    });
+    writeFileSync(join(dir, 'vite.pid'), String(vite.pid));
+    for await (const line of createInterface({ input: vite.stdout })) {
+        const url = line.match(/http:\/\/127\.0\.0\.1:\d+/);
+        if (url) {
+            const { origin, port } = new URL(url[0]);
+            return { dir, vite, origin, probe: () => probeBuild(process.cwd(), dir, port) };
+        }
+    }
+    throw new Error('Vite exited before serving the fixture');
+};
+
+type Lane = Awaited<ReturnType<typeof startVite>>;
+
+const startLane = (flag: '0' | '1') => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lesson-browser-')));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const root = process.cwd();
+    symlinkSync(join(root, 'e2e-fixtures/test-score.pdf'), join(dir, 'test-score.pdf'));
+    symlinkSync(join(root, 'src'), join(dir, 'src'), 'dir');
+    symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'), 'dir');
+    const config = {
+        cacheDir: join(dir, 'cache'),
+        server: { host: '127.0.0.1', hmr: false, watch: null, fs: { allow: [dir, root] } },
+        resolve: {
+            alias: {
+                '@/features/billing/useEntitlements': join(dir, 'backend.js'),
+                '@/features/call/useLessonCall': join(dir, 'backend.js'),
+                '@': join(root, 'src'),
+            },
+        },
+    };
+    writeFileSync(join(dir, 'vite.config.mjs'), 'export default ' + JSON.stringify(config));
+    writeFileSync(join(dir, '.env.development.local'), 'VITE_FEATURE_LESSON_CALL=' + flag + '\n');
+    writeFileSync(
+        join(dir, 'index.html'),
+        '<div id="root"></div><canvas></canvas><script type="module" src="/score.jsx"></script>',
+    );
+    writeFileSync(join(dir, 'score.jsx'), fixturePage);
+    writeFileSync(join(dir, 'backend.js'), fixtureBackend);
+    return startVite(dir);
+};
+
+const restartLane = async (lane: Lane) => {
+    lane.vite.kill();
+    await once(lane.vite, 'exit');
+    return startVite(lane.dir);
+};
+
+const chrome =
+    process.env.CLEFFY_UI_CHROMIUM ||
+    ['/usr/bin/google-chrome', '/usr/bin/chromium', chromium.executablePath()].find(existsSync);
+
+describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { timeout: 60_000 }, () => {
+    let browser: Browser;
+    beforeAll(async () => {
+        browser = await chromium.launch({ executablePath: chrome });
+    }, 60_000);
+    afterAll(async () => browser?.close());
+
+    const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+    const share = (page: Page) => page.getByRole('link', { name: 'Share' });
+    const shareLink = (page: Page) => share(page).evaluate((link: HTMLAnchorElement) => link.href);
+    const evidence = async (page: Page, title: string) => {
+        await page.getByRole('heading', { name: title, exact: true }).waitFor();
+        return {
+            contextId: String(browser.contexts().indexOf(page.context())),
+            docUrl: page.url(),
+            scoreLoaded: await page.locator('canvas').isVisible(),
+            owner: await share(page).isVisible(),
+            plan: await page.locator('#plan').innerText(),
+        };
+    };
+    const counts = async (page: Page) => ({
+        lessonCallCount: await button(page, 'Lesson call').count(),
+        joinCallCount: await button(page, 'Join call').count(),
+        callStartedNoticeCount: await page.getByText(/started a lesson call/).count(),
+    });
+
+    type Fault = 'no-plan' | 'missing-button' | 'leak';
+
+    const scoreFixture = (lane: Lane, fault?: Fault) => {
+        const sharedScore = { id: 'duet', owner: 'teacher', title: 'Duet', members: new Set<string>() };
+        const freeScore = { id: 'solo', owner: 'free', title: 'Solo', members: new Set<string>() };
+        const productFailures: string[] = [];
+        const open = async (ownScore: typeof sharedScore) => {
+            const userId = ownScore.owner;
+            const page = await browser.newPage({ baseURL: lane.origin });
+            onTestFinished(() => page.close());
+            page.setDefaultTimeout(10_000);
+            page.on('pageerror', (error) => productFailures.push(error.message));
+            await page.route('**/*', async (route) => {
+                const { origin, pathname } = new URL(route.request().url());
+                if (origin !== lane.origin) return route.abort();
+                if (pathname.endsWith('/LessonCallButton.tsx') && fault === 'missing-button') {
+                    return route.fulfill({
+                        contentType: 'text/javascript',
+                        body: 'export const LessonCallButton = () => null;',
+                    });
+                }
+                const score = [sharedScore, freeScore].find(({ id }) => pathname.endsWith('/' + id));
+                if (score && pathname.startsWith('/join/')) {
+                    score.members.add(userId);
+                    return route.fulfill({ status: 302, headers: { location: '/doc/' + score.id } });
+                }
+                if (score && pathname.startsWith('/api/doc/')) {
+                    const plan = userId === 'free' ? 'Free' : fault === 'no-plan' ? null : 'Teacher';
+                    const doc = { ...score, members: [...score.members] };
+                    return route.fulfill({ json: { score: doc, userId, plan, leak: fault === 'leak' } });
+                }
+                return route.continue();
+            });
+            await page.goto('/doc/' + ownScore.id);
+            return page;
+        };
+        return { sharedScore, freeScore, productFailures, open };
+    };
+
+    const observeRoles = async (lane: Lane, fault?: Fault): Promise<LessonTrace> => {
+        const start = await lane.probe();
+        const doctor = (await fetch(lane.origin)).ok;
+        const { sharedScore, freeScore, productFailures, open } = scoreFixture(lane, fault);
+        const attempts: TeacherAttempt[] = [];
+        const tryOwner = async () => {
+            const page = await open(sharedScore);
+            const facts = await evidence(page, sharedScore.title);
+            const lesson = button(page, 'Lesson call');
+            const buttonVisible = await lesson.isVisible();
+            const dialog = page.getByRole('dialog', { name: 'Lesson call' });
+            if (buttonVisible) {
+                await lesson.click();
+                await dialog.getByText('Open a student’s copy of this score to call them.').waitFor();
+            }
+            attempts.push({ ...facts, buttonVisible, dialogOpened: await dialog.isVisible() });
+            if (buttonVisible) {
+                await page.keyboard.press('Escape');
+                await dialog.waitFor({ state: 'hidden' });
+            }
+            return page;
+        };
+        let teacher = await tryOwner();
+        if (start.flag === '1' && attempts[0]?.plan === 'Teacher' && !attempts[0].dialogOpened) {
+            teacher = await tryOwner();
+        }
+        const free = await open(freeScore);
+        const freeOwner = { ...(await evidence(free, freeScore.title)), ...(await counts(free)) };
+        const shared = await shareLink(teacher);
+        await teacher.goto(await shareLink(free));
+        await evidence(teacher, freeScore.title);
+        for (const name of ['Lesson call', 'Join call']) {
+            if (await button(teacher, name).isVisible()) productFailures.push(name + ' visible to Teacher as member');
+        }
+        await free.goto(shared);
+        const member = {
+            ...(await evidence(free, sharedScore.title)),
+            ...(await counts(free)),
+            membershipConfirmed:
+                sharedScore.members.has(freeScore.owner) &&
+                (await free.getByText('Sharing', { exact: true }).isVisible()),
+        };
+        const end = await lane.probe();
+        return { build: { start, end }, doctor, teacher: { attempts }, member, freeOwner, productFailures };
+    };
+
+    const expectBlockedAbsences = (verdict: LessonVerdict, overall: 'BLOCKED' | 'FAIL' = 'BLOCKED') => {
+        expect(verdict.overall).toBe(overall);
+        expect([verdict.freeOwner.status, verdict.member.status]).toEqual(['BLOCKED', 'BLOCKED']);
+    };
+
+    it('role-pair: credits both absences only alongside a Teacher dialog on the shared score', async () => {
+        const lane = await startLane('1');
+        const trace = await observeRoles(lane);
+        const verdict = lessonVerdict(trace);
+        console.log(JSON.stringify({ trace, verdict }));
+        expect(trace.build.end).toEqual(trace.build.start);
+        expect(trace.build.start).toEqual({ pid: String(lane.vite.pid), flag: '1', sameCheckout: true });
+        const [owner] = trace.teacher.attempts;
+        expect(owner).toMatchObject({
+            plan: 'Teacher',
+            owner: true,
+            scoreLoaded: true,
+            buttonVisible: true,
+            dialogOpened: true,
+        });
+        expect(trace.member).toMatchObject({
+            docUrl: owner?.docUrl,
+            owner: false,
+            scoreLoaded: true,
+            membershipConfirmed: true,
+        });
+        expect(trace.member.contextId).not.toBe(owner?.contextId);
+        expect(trace.freeOwner).toMatchObject({ plan: 'Free', owner: true, scoreLoaded: true });
+        expect(trace.freeOwner.docUrl).not.toBe(owner?.docUrl);
+        expect(trace.freeOwner.contextId).toBe(trace.member.contextId);
+        expect(verdict).toMatchObject({
+            overall: 'PASS',
+            entry: { status: 'PASS' },
+            member: { status: 'PASS' },
+            freeOwner: { status: 'PASS' },
+            callOnly: 'needs-human-check',
+        });
+        for (const change of [
+            teacher({ dialogOpened: false }),
+            teacher({ scoreLoaded: false }),
+            (t: LessonTrace) => void (t.build.end.pid = null),
+        ]) {
+            const incomplete = structuredClone(trace);
+            change(incomplete);
+            expectBlockedAbsences(lessonVerdict(incomplete));
+        }
+        for (const change of [
+            { membershipConfirmed: false },
+            { docUrl: trace.freeOwner.docUrl },
+            { contextId: owner?.contextId },
+        ]) {
+            const unpaired = lessonVerdict({ ...trace, member: { ...trace.member, ...change } });
+            expect(unpaired.member.status).toBe('BLOCKED');
+            expect(unpaired.freeOwner.status).toBe('PASS');
+        }
+    });
+
+    it('flag-matrix: blocks off and stale builds until Vite restarts with the flag on', async () => {
+        const off = await startLane('0');
+        const first = await observeRoles(off);
+        writeFileSync(join(off.dir, '.env.development.local'), 'VITE_FEATURE_LESSON_CALL=1\n');
+        const stale = await observeRoles(off);
+        for (const trace of [first, stale]) {
+            expect(trace.build.start).toEqual({ pid: String(off.vite.pid), flag: '0', sameCheckout: true });
+            expect(trace.build.end).toEqual(trace.build.start);
+            expect(trace.teacher.attempts[0]?.buttonVisible).toBe(false);
+            expect(trace.member.joinCallCount).toBe(0);
+            expect(trace.freeOwner.lessonCallCount).toBe(0);
+            const verdict = lessonVerdict(trace);
+            expect(verdict.entry).toEqual({ status: 'BLOCKED', reason: 'unverified-build-or-flag' });
+            expectBlockedAbsences(verdict);
+        }
+        const on = await restartLane(off);
+        const enabled = await observeRoles(on);
+        expect(enabled.build.start.pid).not.toBe(stale.build.end.pid);
+        expect(enabled.build.start.flag).toBe('1');
+        expect(lessonVerdict(enabled).overall).toBe('PASS');
+        for (const start of [stale.build.start, { ...enabled.build.start, flag: null }]) {
+            expectBlockedAbsences(lessonVerdict({ ...enabled, build: { start, end: enabled.build.end } }));
+        }
+    });
+
+    it('flag-matrix: separates an unavailable plan from a repeated owner regression', async () => {
+        const lane = await startLane('1');
+        const unavailable = await observeRoles(lane, 'no-plan');
+        expect(unavailable.teacher.attempts[0]?.plan).toBe('');
+        const blocked = lessonVerdict(unavailable);
+        expect(blocked.entry).toEqual({ status: 'BLOCKED', reason: 'missing-teacher-prerequisite' });
+        expectBlockedAbsences(blocked);
+        const regression = await observeRoles(lane, 'missing-button');
+        expect(new Set(regression.teacher.attempts.map(({ contextId }) => contextId)).size).toBe(2);
+        for (const attempt of regression.teacher.attempts) {
+            expect(attempt).toMatchObject({ plan: 'Teacher', scoreLoaded: true, owner: true, buttonVisible: false });
+        }
+        const failed = lessonVerdict(regression);
+        expect(failed.entry).toEqual({ status: 'FAIL', reason: 'repeated-owner-miss' });
+        expectBlockedAbsences(failed, 'FAIL');
+    });
+
+    it('flag-matrix: preserves forbidden member controls and product failures even with the flag off', async () => {
+        const trace = await observeRoles(await startLane('0'), 'leak');
+        expect(lessonVerdict(trace)).toMatchObject({
+            overall: 'FAIL',
+            entry: { status: 'BLOCKED' },
+            member: { status: 'FAIL', reason: 'forbidden-control-visible' },
+            productFailures: ['Join call visible to Teacher as member'],
+        });
     });
 });
