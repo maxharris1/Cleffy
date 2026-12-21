@@ -1,16 +1,21 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
     accessSync,
     chmodSync,
     constants,
     copyFileSync,
     existsSync,
+    lstatSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
+    readlinkSync,
     realpathSync,
     renameSync,
     rmSync,
+    symlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,7 +40,7 @@ const OBSERVER_POLL_MS = 50;
 const OBSERVER_TAIL_MS = 1_000;
 const CASE_TIMEOUT_MS = 30_000;
 
-type InstallerVariant = 'responsive' | 'resistant' | 'responsive-parent' | 'escaped';
+type InstallerVariant = 'responsive' | 'resistant' | 'responsive-parent' | 'escaped' | 'partial-vite';
 type StopMode = 'term-kill' | 'forced';
 
 interface ProcStat {
@@ -57,6 +62,7 @@ interface ObserverConfig {
     tree2Modules: string;
     lateMarkers: string[];
     recorded: ProcessRecord[];
+    ignoredProcesses?: Pick<ProcessRecord, 'pid' | 'starttime'>[];
     preReadyPath: string;
     stopSignalPath: string;
     reportPath: string;
@@ -222,6 +228,7 @@ const scanFixtureProcesses = () => {
         if (pid === process.pid) continue;
         const st = readStat(pid);
         if (!st || /^[ZX]/.test(st.state)) continue;
+        if (cfg.ignoredProcesses?.some(p => p.pid === pid && p.starttime === st.starttime)) continue;
         let cmdline = '';
         try {
             cmdline = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').replace(/\\0+/g, ' ').trim();
@@ -334,8 +341,13 @@ writeAtomic(cfg.reportPath, {
 });
 `;
 
+const partialVite = `mkdir -p node_modules/partial node_modules/.bin
+echo unfinished > node_modules/partial/marker.txt
+printf '#!/bin/bash\\ntouch ../service-calls\\n' > node_modules/.bin/vite
+chmod +x node_modules/.bin/vite`;
+
 const buildStubInstaller = (fixture: Fixture, variant: InstallerVariant): string => {
-    const installerIgnoresTerm = variant === 'resistant' || variant === 'escaped';
+    const installerIgnoresTerm = variant === 'resistant' || variant === 'escaped' || variant === 'partial-vite';
     const descendantIgnoresTerm = variant !== 'responsive';
     const descendantEscapes = variant === 'escaped';
     const delaySec = (DELAYED_WRITE_MS / 1000).toFixed(2);
@@ -382,7 +394,7 @@ const buildStubInstaller = (fixture: Fixture, variant: InstallerVariant): string
         '[ "${1:-}" = "ci" ] || exit 99',
         installerIgnoresTerm ? "trap '' TERM" : '',
         recordFn,
-        'mkdir -p node_modules/partial',
+        variant === 'partial-vite' ? partialVite : 'mkdir -p node_modules/partial',
         spawnDescendant,
         'record_pid installer "$$"',
         `sleep ${delaySec}`,
@@ -526,6 +538,7 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
             scripts: Record<string, string>;
         };
         expect(fixturePkg.scripts['qa:boot']).toBe(repoQaBoot);
+        expect(repoQaBoot.startsWith('bash scripts/qa/prepare-worktree.sh && ')).toBe(true);
         expect(readFileSync(join(fixture.tree2, 'scripts/qa/prepare-worktree.sh'), 'utf8')).toContain(
             'PREPARE_TIMEOUT="${CLEFFY_QA_PREPARE_TIMEOUT:-600}"',
         );
@@ -564,6 +577,7 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
                 tree2Modules: join(fixture.tree2, 'node_modules'),
                 lateMarkers: [fixture.insideLateMarker, fixture.outsideLateMarker],
                 recorded: [strayRecord],
+                ignoredProcesses: [{ pid: strayPid, starttime: '0' }],
                 preReadyPath,
                 stopSignalPath,
                 reportPath,
@@ -596,25 +610,182 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
         ['escaped', 'forced'],
     ];
 
-    it.each(matrix)(
-        'leaves no surviving install, late marker, or partial tree (%s, %s)',
-        { timeout: CASE_TIMEOUT_MS },
-        async (variant, stopMode) => {
+    const fixtureEnv = (...dirs: (string | undefined)[]): NodeJS.ProcessEnv => ({
+        PATH: [...dirs, process.env.PATH ?? '/usr/bin:/bin'].filter(Boolean).join(delimiter),
+        HOME: fixture.homeDir,
+        CLEFFY_QA_LANE_DIR: fixture.laneDir,
+        npm_config_cache: process.env.npm_config_cache,
+        TMPDIR: process.env.TMPDIR,
+        npm_config_offline: 'true',
+    });
+
+    const snapshotTree = (target: string): string[] => {
+        const rows: string[] = [];
+        const visit = (rel: string) => {
+            const path = join(target, rel);
+            const st = lstatSync(path, { bigint: true });
+            const content = st.isSymbolicLink() ? readlinkSync(path) : st.isFile() ? readFileSync(path, 'base64') : '';
+            rows.push([rel, st.mode, st.size, st.mtimeNs, st.ino, content].join('|'));
+            if (st.isDirectory()) {
+                for (const name of readdirSync(path).sort()) visit(join(rel, name));
+            }
+        };
+        visit('');
+        return rows;
+    };
+
+    const writeOfflineTree = (dir: string, version: string) => {
+        const { root } = fixture;
+        const src = join(root, version, 'package');
+        mkdirSync(join(src, 'bin'), { recursive: true });
+        mkdirSync(join(src, 'dist/node'), { recursive: true });
+        const canary = `touch ${shellQuote(join(root, 'lifecycle-ran'))}`;
+        const scripts = { preinstall: canary, install: canary, postinstall: canary, prepare: canary };
+        const bin = { vite: 'bin/vite.js' };
+        writeJsonAtomic(join(src, 'package.json'), { name: 'vite', version, bin, scripts });
+        writeFileSync(join(src, 'bin/vite.js'), '#!/bin/bash\ntouch ../service-calls\n', { mode: 0o755 });
+        writeFileSync(join(src, 'dist/node/index.js'), 'export {};\n');
+        const archive = `vite-${version}.tgz`;
+        const tarball = join(root, archive);
+        execFileSync('tar', ['-czf', tarball, '-C', join(root, version), 'package']);
+        const integrity = 'sha512-' + createHash('sha512').update(readFileSync(tarball)).digest('base64');
+
+        mkdirSync(dir, { recursive: true });
+        const resolved = `file:../${archive}`;
+        const pkg = { name: 'fixture', version: '0.0.0', devDependencies: { vite: resolved } };
+        writeJsonAtomic(join(dir, 'package.json'), { ...pkg, scripts: { ...scripts, 'qa:boot': repoQaBoot } });
+        writeJsonAtomic(join(dir, 'package-lock.json'), {
+            name: pkg.name,
+            version: pkg.version,
+            lockfileVersion: 3,
+            packages: {
+                '': { ...pkg, hasInstallScript: true },
+                'node_modules/vite': { version, resolved, integrity, dev: true, hasInstallScript: true, bin },
+            },
+        });
+        writeFileSync(join(dir, '.gitignore'), 'node_modules/\n');
+    };
+
+    const startSiblingLane = async (tree1: string) => {
+        const lane = join(fixture.root, 'laneB');
+        mkdirSync(lane);
+        const ready = join(lane, 'start.json');
+        const signalMarker = join(fixture.root, 'sibling-signal');
+        const script = `
+            const fs = require('node:fs');
+            for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT']) {
+                process.on(signal, () => fs.writeFileSync(process.argv[2], signal));
+            }
+            fs.writeFileSync(process.argv[1], JSON.stringify({ pid: process.pid }));
+            setInterval(() => {}, 1000);
+        `;
+        const child = spawn(process.execPath, ['-e', script, ready, signalMarker], {
+            cwd: tree1,
+            env: fixtureEnv(),
+            detached: true,
+            stdio: 'ignore',
+        });
+        child.unref();
+        registerForCleanup(child.pid, true);
+        const { pid } = await waitForJsonFile<{ pid: number }>(ready, 5_000);
+        expect(pid).toBe(child.pid);
+        const { pgid, starttime } = readProcStat(pid)!;
+        const record = { role: 'sibling', pid, pgid, starttime };
+        for (const file of ['vite.pid', 'functions.pid']) writeFileSync(join(lane, file), String(pid));
+        const before = snapshotTree(lane);
+        const assertIntact = () => {
+            expect(readProcStat(pid)).toMatchObject({ pgid, starttime, state: expect.stringMatching(/^[^ZX]/) });
+            expect(existsSync(signalMarker)).toBe(false);
+            expect(snapshotTree(lane)).toEqual(before);
+        };
+        return { record, assertIntact };
+    };
+
+    const setupOfflineFixture = async () => {
+        const { root, tree2, laneDir } = fixture;
+        const tree1 = join(root, 'tree1');
+        const siblingModules = join(tree1, 'node_modules');
+        const modules = join(tree2, 'node_modules');
+        writeOfflineTree(tree1, '0.0.1-fixture');
+        writeOfflineTree(tree2, '0.0.2-fixture');
+        execFileSync(npmAbs, ['ci', '--offline', '--no-audit', '--no-fund', '--ignore-scripts'], {
+            cwd: tree1,
+            env: fixtureEnv(),
+        });
+        accessSync(join(siblingModules, '.bin/vite'), constants.X_OK);
+        accessSync(join(siblingModules, 'vite/dist/node/index.js'), constants.R_OK);
+        const before = snapshotTree(siblingModules);
+        const git = (...args: string[]) => execFileSync('git', args, { cwd: tree2, env: fixtureEnv() });
+        git('init', '-q');
+        git('add', '.');
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+
+        const serviceDir = join(root, 'services');
+        mkdirSync(serviceDir);
+        const calls = join(root, 'service-calls');
+        for (const tool of ['supabase', 'stripe', 'deno', 'npx', 'curl']) {
+            writeFileSync(join(serviceDir, tool), `#!/bin/bash\necho "$0" >> ${shellQuote(calls)}\nexit 1\n`, {
+                mode: 0o755,
+            });
+        }
+        const npmLog = join(root, 'npm-calls');
+        const recorder = `#!/usr/bin/env node
+const argv = process.argv.slice(2);
+const call = { argv, ignoreScripts: process.env.npm_config_ignore_scripts };
+require('node:fs').appendFileSync(${JSON.stringify(npmLog)}, JSON.stringify(call) + '\\n');
+process.env.npm_config_offline = 'true';
+process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, argv, { stdio: 'inherit' }).status ?? 1);
+`;
+        writeFileSync(join(serviceDir, 'npm'), recorder, { mode: 0o755 });
+        const npmCalls = () =>
+            existsSync(npmLog)
+                ? readFileSync(npmLog, 'utf8')
+                      .trim()
+                      .split('\n')
+                      .map((line) => JSON.parse(line))
+                : [];
+        const laneB = await startSiblingLane(tree1);
+        const assertIntact = () => {
+            expect(existsSync(calls)).toBe(false);
+            expect(existsSync(join(root, 'lifecycle-ran'))).toBe(false);
+            for (const file of ['start.json', 'vite.pid', 'functions.pid', 'stripe-listen.pid', 'functions.url']) {
+                expect(existsSync(join(laneDir, file)), file).toBe(false);
+            }
+            expect(snapshotTree(siblingModules)).toEqual(before);
+            laneB.assertIntact();
+        };
+        return {
+            modules,
+            siblingModules,
+            sibling: laneB.record,
+            serviceDir,
+            env: fixtureEnv(serviceDir),
+            npmCalls,
+            assertIntact,
+        };
+    };
+
+    const checkDeps = 'source scripts/qa/boot-lane.sh && check_worktree_deps';
+    const invalidExisting = 'existing node_modules has no worktree-local vite; refusing to replace it';
+    const timeoutArgs = ['-k', `${OUTER_GRACE_MS / 1000}s`, '15s'];
+    const expectBootRefusal = (env: NodeJS.ProcessEnv, reason: string) => {
+        const result = spawnSync('timeout', [...timeoutArgs, npmAbs, 'run', 'qa:boot'], {
+            cwd: fixture.tree2,
+            env,
+            encoding: 'utf8',
+        });
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stderr.split('\n')).toContain(`FAILED worktree-prepare: ${reason}`);
+    };
+
+    const interruptedBootCase =
+        (offline?: { serviceDir: string; sibling: ProcessRecord }) =>
+        async (variant: InstallerVariant, stopMode: StopMode) => {
             const stubPath = join(fixture.stubDir, 'npm');
             writeFileSync(stubPath, buildStubInstaller(fixture, variant));
             chmodSync(stubPath, 0o755);
 
-            const spawnEnv: Record<string, string> = {
-                PATH: `${fixture.stubDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
-                HOME: fixture.homeDir,
-                CLEFFY_QA_LANE_DIR: fixture.laneDir,
-            };
-            if (process.env.npm_config_cache) {
-                spawnEnv.npm_config_cache = process.env.npm_config_cache;
-            }
-            if (process.env.TMPDIR) {
-                spawnEnv.TMPDIR = process.env.TMPDIR;
-            }
+            const spawnEnv = fixtureEnv(fixture.stubDir, offline?.serviceDir);
             expect(spawnEnv.CLEFFY_QA_PREPARE_TIMEOUT).toBeUndefined();
 
             const outer: ChildProcess = spawn(npmAbs, ['run', 'qa:boot'], {
@@ -660,6 +831,7 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
                 tree2Modules: join(fixture.tree2, 'node_modules'),
                 lateMarkers: [fixture.insideLateMarker, fixture.outsideLateMarker],
                 recorded: [installer, descendant],
+                ignoredProcesses: offline ? [offline.sibling] : [],
                 preReadyPath,
                 stopSignalPath,
                 reportPath,
@@ -723,6 +895,95 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
                 lateMarkersPresentAtEnd: [],
                 nodeModulesPresentAtEnd: false,
             });
+        };
+
+    it.each(matrix)(
+        'leaves no surviving install, late marker, or partial tree (%s, %s)',
+        { timeout: CASE_TIMEOUT_MS },
+        interruptedBootCase(),
+    );
+
+    const retryCases: Array<[InstallerVariant, StopMode]> = [
+        ['partial-vite', 'term-kill'],
+        ['partial-vite', 'forced'],
+        ['escaped', 'term-kill'],
+        ['escaped', 'forced'],
+    ];
+
+    it.each(retryCases)(
+        "clean retry after interruption installs tree2's own vite and leaves the sibling lane intact (%s, %s)",
+        { timeout: 2 * CASE_TIMEOUT_MS },
+        async (variant, stopMode) => {
+            const offline = await setupOfflineFixture();
+            const interrupt = interruptedBootCase(offline);
+            await interrupt(variant, stopMode);
+            const { modules, env, assertIntact, npmCalls } = offline;
+            expect(lstatSync(modules, { throwIfNoEntry: false })).toBeUndefined();
+            assertIntact();
+
+            const options = { cwd: fixture.tree2, env, encoding: 'utf8' } as const;
+            execFileSync('timeout', [...timeoutArgs, 'bash', 'scripts/qa/prepare-worktree.sh'], options);
+            execFileSync('bash', ['-c', checkDeps], options);
+            expect(lstatSync(modules).isDirectory()).toBe(true);
+            expect(lstatSync(join(modules, 'vite')).isDirectory()).toBe(true);
+            expect(JSON.parse(readFileSync(join(modules, 'vite/package.json'), 'utf8')).version).toBe('0.0.2-fixture');
+            expect(npmCalls()).toEqual([
+                { argv: ['ci', '--no-audit', '--no-fund', '--ignore-scripts'], ignoreScripts: 'true' },
+            ]);
+            expect(execFileSync('git', ['status', '--porcelain'], options)).toBe('');
+            assertIntact();
+        },
+    );
+
+    it('never mistakes a partial install for healthy', { timeout: CASE_TIMEOUT_MS }, async () => {
+        const { modules, env, assertIntact, npmCalls } = await setupOfflineFixture();
+        const options = { cwd: fixture.tree2, env, encoding: 'utf8' } as const;
+        execFileSync('bash', ['-ec', partialVite], options);
+        const before = snapshotTree(modules);
+        const check = spawnSync('bash', ['-c', checkDeps], options);
+        expect(check.status).toBe(1);
+        expect(check.stderr).toContain('FAILED worktree-deps:');
+        expectBootRefusal(env, invalidExisting);
+        expect(npmCalls()).toEqual([]);
+        expect(snapshotTree(modules)).toEqual(before);
+        assertIntact();
+
+        rmSync(modules, { recursive: true });
+        writeFileSync(join(fixture.stubDir, 'npm'), `#!/bin/bash\nset -e\n[ "$1" = ci ]\n${partialVite}\n`, {
+            mode: 0o755,
+        });
+        expectBootRefusal(
+            { ...env, PATH: `${fixture.stubDir}:${env.PATH}` },
+            'installed node_modules has no worktree-local vite',
+        );
+        expect(lstatSync(modules, { throwIfNoEntry: false })).toBeUndefined();
+        assertIntact();
+    });
+
+    it.each(['existing', 'foreign', 'linked'])(
+        'preserves %s dependencies and a sibling lane',
+        { timeout: CASE_TIMEOUT_MS },
+        async (kind) => {
+            const { modules, siblingModules, env, assertIntact, npmCalls } = await setupOfflineFixture();
+            if (kind === 'linked') {
+                symlinkSync(siblingModules, modules);
+            } else if (kind === 'foreign') {
+                mkdirSync(join(modules, '.bin'), { recursive: true });
+                mkdirSync(join(modules, 'vite'));
+                symlinkSync(join(siblingModules, '.bin/vite'), join(modules, '.bin/vite'));
+                symlinkSync(join(siblingModules, 'vite/dist'), join(modules, 'vite/dist'));
+            } else {
+                mkdirSync(modules);
+                writeFileSync(join(modules, 'dev-marker.txt'), 'developer dependencies');
+            }
+            const before = snapshotTree(modules);
+            expectBootRefusal(
+                env,
+                kind === 'linked' ? 'node_modules is a symlink; refusing to use or replace it' : invalidExisting,
+            );
+            expect(npmCalls()).toEqual([]);
+            expect(snapshotTree(modules)).toEqual(before);
+            assertIntact();
         },
     );
 });
