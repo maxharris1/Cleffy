@@ -335,6 +335,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20270104120000_entitlements_quote.sql
 \ir ../../supabase/migrations/20270105120000_entitlement_quote_reasons.sql
 \ir ../../supabase/migrations/20270106120000_realtime_lesson_topics.sql
+\ir ../../supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql
 
 reset client_min_messages;
 
