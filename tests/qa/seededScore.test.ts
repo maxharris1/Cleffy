@@ -2,8 +2,12 @@ import { execFile } from 'node:child_process';
 import { createServer, type ServerResponse } from 'node:http';
 import { buffer } from 'node:stream/consumers';
 
+import { createClient } from '@supabase/supabase-js';
 import { PDFDocument } from 'pdf-lib';
+import { chromium, type BrowserContext, type Page } from 'playwright';
 import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createTrialSession, LOCAL_PASSWORD, resolveTrialStack, signIn, type TrialStack } from './trialBrowser/harness';
 
 const SCRIPT = 'scripts/qa/prepare-seeded-score.mjs';
 const OWNER = 'a0000000-0000-4000-8000-000000000012';
@@ -216,3 +220,107 @@ describe(SCRIPT, () => {
         },
     );
 });
+
+async function openSeed(page: Page, stack: TrialStack) {
+    await signIn(page, stack, USER.email);
+    await page.getByText('1 score', { exact: true }).waitFor();
+    await page.getByRole('link', { name: DOCUMENT.title, exact: true }).click();
+    await page.waitForURL(new URL(`/doc/${ID}`, stack.base).href);
+    return page.getByRole('button', { name: 'Notes', exact: true });
+}
+
+function hasPaintedStaff(canvas: HTMLCanvasElement) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx || !canvas.width || !canvas.height) return false;
+    const column = ctx.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height).data;
+    const reds = column.filter((_, i) => i % 4 === 0 && column[i + 3] === 255);
+    return reds.some((value) => value < 200) && reds.some((value) => value > 245);
+}
+
+async function readPageThree(page: Page) {
+    for (const number of [2, 3]) {
+        await page.getByRole('button', { name: 'Next page' }).click();
+        await page.getByText(`p. ${number} / 3`, { exact: true }).waitFor();
+    }
+    const canvas = page.locator('canvas[data-page-index="2"]');
+    await canvas.waitFor();
+    await expect
+        .poll(() => canvas.evaluate(hasPaintedStaff), {
+            timeout: 15_000,
+            message: 'page three must show painted staves on paper',
+        })
+        .toBe(true);
+}
+
+const key = process.env.CLEFFY_LOCAL_ANON_KEY;
+const configured = key && process.env.CLEFFY_LOCAL_SUPABASE_URL && process.env.CLEFFY_E2E_BASE;
+
+it.skipIf(!configured && process.env.CLEFFY_REQUIRE_LOCAL_DB !== '1')(
+    'disposable local seed: missing PDF blocks Notes, one upload preserves the sole score and renders page three and Practice notes',
+    { timeout: 120_000 },
+    async ({ task, onTestFinished }) => {
+        const stack = resolveTrialStack(process.env);
+        assert.isNotNull(stack);
+        assert.isOk(key, 'CLEFFY_LOCAL_ANON_KEY is required');
+        const origin = stack.supabaseUrl.origin;
+        expect(await run(origin, { key, verify: true })).toMatchObject({
+            exit: 1,
+            result: { mode: 'verify', status: 'setup_failure', code: 'missing', writes: 0 },
+        });
+
+        const session = createTrialSession<Page, BrowserContext>({
+            stack,
+            launch: () => chromium.launch({ executablePath: process.env.CLEFFY_UI_CHROMIUM }),
+        });
+        onTestFinished(() => session.close());
+        await session.run({ file: task.file.name, name: 'unprepared' }, async ({ page }) => {
+            const notes = await openSeed(page, stack);
+            await page.getByText('Couldn’t open this score. Try again in a moment.').waitFor();
+            expect(await notes.count()).toBe(0);
+        });
+
+        const reader = createClient(origin, key, {
+            auth: { persistSession: false, autoRefreshToken: false },
+            global: { fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }) },
+        });
+        const { data, error } = await reader.auth.signInWithPassword({ email: USER.email, password: LOCAL_PASSWORD });
+        expect(error).toBeNull();
+        expect(data.user?.id).toBe(OWNER);
+        const snapshot = async () => {
+            const documents = await reader.from('documents').select().eq('owner_id', OWNER).throwOnError();
+            const members = await reader.from('document_members').select().eq('document_id', ID).throwOnError();
+            return { documents: documents.data, members: members.data };
+        };
+        const before = await snapshot();
+        expect(before).toMatchObject({
+            documents: [{ ...DOCUMENT, content_rev: 0 }],
+            members: [{ user_id: OWNER, role: 'owner' }],
+        });
+        expect(await run(origin, { key })).toMatchObject({ exit: 0, result: { status: 'provisioned', writes: 1 } });
+        expect(await snapshot()).toEqual(before);
+        expect(await run(origin, { key })).toMatchObject({
+            exit: 0,
+            result: { status: 'already_prepared', writes: 0 },
+        });
+        expect(await snapshot()).toEqual(before);
+        expect(await run(origin, { key, verify: true })).toEqual({
+            exit: 0,
+            result: { mode: 'verify', status: 'verified', writes: 0 },
+        });
+
+        const stored = await reader.storage.from('scores').download(DOCUMENT.storage_path);
+        expect(stored.error).toBeNull();
+        assert.isNotNull(stored.data);
+        const pdf = await PDFDocument.load(await stored.data.arrayBuffer());
+        expect(pdf.getPageCount()).toBe(DOCUMENT.page_count);
+        expect(pdf.getSubject()).toBe('LOCAL QA FIXTURE - NOT AN ENGRAVING OF SATIE');
+
+        await session.run({ file: task.file.name, name: 'prepared' }, async ({ page }) => {
+            const notes = await openSeed(page, stack);
+            await readPageThree(page);
+            await notes.click();
+            const panel = page.getByRole('complementary', { name: 'Practice notes' });
+            await panel.getByText('Only you can see these. They stay with this score.').waitFor();
+        });
+    },
+);
