@@ -744,8 +744,8 @@ describe.skipIf(process.platform !== 'linux')('scripts/qa/prepare-worktree.sh ou
 const argv = process.argv.slice(2);
 const call = { argv, ignoreScripts: process.env.npm_config_ignore_scripts };
 require('node:fs').appendFileSync(${JSON.stringify(npmLog)}, JSON.stringify(call) + '\\n');
-process.env.npm_config_offline = 'true';
-process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, argv, { stdio: 'inherit' }).status ?? 1);
+const env = { ...process.env, npm_config_offline: 'true' };
+process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, argv, { env, stdio: 'inherit' }).status ?? 1);
 `;
         writeFileSync(join(serviceDir, 'npm'), recorder, { mode: 0o755 });
         const npmCalls = () =>
