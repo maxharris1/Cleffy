@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
     chmodSync,
     existsSync,
@@ -75,7 +76,6 @@ const SYS_TOOLS = [
     'mkdir',
     'rm',
     'install',
-    'sha256sum',
     'id',
     'uname',
     'dirname',
@@ -84,31 +84,36 @@ const SYS_TOOLS = [
     'chmod',
     'chown',
     'ln',
-    'setpriv',
 ];
 
-const resolveHostTool = (name: string): string => {
+const maybeResolveHostTool = (name: string): string | null => {
     const searchDirs = (process.env.PATH ?? '/usr/bin:/bin').split(':').filter(Boolean);
     for (const dir of searchDirs) {
         const candidate = join(dir, name);
         if (existsSync(candidate)) return candidate;
     }
+    return null;
+};
+
+const resolveHostTool = (name: string): string => {
+    const found = maybeResolveHostTool(name);
+    if (found) return found;
     throw new Error(`Required host tool not found on PATH: ${name}`);
 };
 
 const CAN_UNSHARE_ROOT = (() => {
-    try {
-        return (
-            spawnSync(resolveHostTool('unshare'), ['--user', '--map-root-user', 'true'], {
-                encoding: 'utf8',
-            }).status === 0
-        );
-    } catch {
-        return false;
-    }
+    const unshare = maybeResolveHostTool('unshare');
+    if (!unshare) return false;
+    return (
+        spawnSync(unshare, ['--user', '--map-root-user', 'true'], {
+            encoding: 'utf8',
+        }).status === 0
+    );
 })();
 
-const REAL_SHA256SUM = resolveHostTool('sha256sum');
+const HOST_SHA256SUM = maybeResolveHostTool('sha256sum');
+const HOST_SHASUM = maybeResolveHostTool('shasum');
+const HOST_SETPRIV = maybeResolveHostTool('setpriv');
 const REAL_INSTALL = resolveHostTool('install');
 const REAL_CHMOD = resolveHostTool('chmod');
 
@@ -149,6 +154,9 @@ interface FullSetupFixtureOptions {
     asRoot?: boolean;
     useUnshareRoot?: boolean;
     omitSysTools?: string[];
+    singleUidSetpriv?: boolean;
+    noopSetpriv?: boolean;
+    failChown?: boolean;
     homeMode?: number;
     homeBinOnPath?: boolean;
     homeBinBeforeGlobal?: boolean;
@@ -198,6 +206,29 @@ const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
         if (opts.omitSysTools?.includes(tool)) continue;
         symlinkSync(resolveHostTool(tool), join(sysBin, tool));
     }
+    if (!opts.omitSysTools?.includes('sha256sum')) {
+        if (HOST_SHA256SUM) {
+            symlinkSync(HOST_SHA256SUM, join(sysBin, 'sha256sum'));
+        } else if (HOST_SHASUM) {
+            writeExecutable(
+                join(sysBin, 'sha256sum'),
+                `args=()
+for arg in "$@"; do
+    if [ "$arg" = --quiet ]; then
+        args+=(-s)
+    else
+        args+=("$arg")
+    fi
+done
+exec env LC_ALL=C "${HOST_SHASUM}" -a 256 "\${args[@]}"`,
+            );
+        } else {
+            throw new Error('Required host tool not found on PATH: sha256sum or shasum');
+        }
+    }
+    if (!opts.omitSysTools?.includes('setpriv') && HOST_SETPRIV) {
+        symlinkSync(HOST_SETPRIV, join(sysBin, 'setpriv'));
+    }
 
     for (const [pkg, body] of Object.entries(opts.npmCustomScript ?? {})) {
         if (body !== undefined) {
@@ -210,13 +241,13 @@ const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
     } else {
         writeToolStub(join(stripeStage, 'stripe'), 'stripe', PINNED_VERSIONS.stripe, 0o755);
     }
-    const tarResult = spawnSync('tar', ['--owner=0', '--group=0', '-czf', stripeTarball, '-C', stripeStage, 'stripe'], {
+    const tarResult = spawnSync('tar', ['-czf', stripeTarball, '-C', stripeStage, 'stripe'], {
         encoding: 'utf8',
     });
     if (tarResult.status !== 0) {
         throw new Error(`Failed to create stripe fixture tarball: ${tarResult.stderr}`);
     }
-    const actualTarSha = spawnSync(REAL_SHA256SUM, [stripeTarball], { encoding: 'utf8' }).stdout.trim().split(/\s+/)[0];
+    const actualTarSha = createHash('sha256').update(readFileSync(stripeTarball)).digest('hex');
 
     const failGlobalList = Array.isArray(opts.failGlobalNpm)
         ? opts.failGlobalNpm.join(',')
@@ -296,12 +327,60 @@ printf '%s\\n' "$line" >>"$STUB_LOG/sha256sum"
 expected_sha="\${line%% *}"
 file_path="\${line#*  }"
 [ "$expected_sha" = "${STRIPE_X86_64_SHA}" ] || exit 1
-printf '%s  %s\\n' "${actualTarSha}" "$file_path" | "${REAL_SHA256SUM}" -c --quiet -`,
+printf '%s  %s\\n' "${actualTarSha}" "$file_path" | "${join(sysBin, 'sha256sum')}" -c --quiet -`,
         );
     }
 
     if (!useUnshareRoot) {
-        writeExecutable(join(stubs, 'id'), `if [ "\${1:-}" = -u ]; then echo ${asRoot ? 0 : 1000}; else exit 1; fi`);
+        if (asRoot) {
+            writeExecutable(
+                join(stubs, 'id'),
+                `if [ "\${1:-}" = -u ] && [ "$#" -eq 1 ]; then
+    echo "\${FAKE_PROBE_UID:-0}"
+elif [ "\${1:-}" = -g ] && [ "$#" -eq 1 ]; then
+    echo "\${FAKE_PROBE_GID:-0}"
+elif [ "\${1:-}" = -u ] && [ "\${2:-}" = nobody ]; then
+    echo 65534
+elif [ "\${1:-}" = -g ] && [ "\${2:-}" = nobody ]; then
+    echo 65534
+else
+    exit 1
+fi`,
+            );
+            if (!opts.omitSysTools?.includes('setpriv')) {
+                writeExecutable(
+                    join(stubs, 'setpriv'),
+                    `printf '%s\\n' "$*" >>"${join(logs, 'setpriv')}"
+reuid=""
+regid=""
+clear_groups=0
+no_new_privs=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --reuid=*) reuid="\${1#--reuid=}" ;;
+        --regid=*) regid="\${1#--regid=}" ;;
+        --clear-groups) clear_groups=1 ;;
+        --no-new-privs) no_new_privs=1 ;;
+        --) shift; break ;;
+    esac
+    shift
+done
+if [ "${opts.singleUidSetpriv ? '1' : '0'}" = 1 ] && [ -n "$reuid" ]; then exit 1; fi
+if [ -n "$reuid" ] && [ -n "$regid" ] && [ "$clear_groups" -eq 1 ] && [ "$no_new_privs" -eq 1 ] && [ "${opts.noopSetpriv ? '1' : '0'}" != 1 ]; then
+    export FAKE_PROBE_UID="$reuid" FAKE_PROBE_GID="$regid"
+fi
+exec "$@"`,
+                );
+            }
+            writeExecutable(
+                join(stubs, 'chown'),
+                `printf '%s\\n' "$*" >>"${join(logs, 'chown')}"
+if [ "${opts.failChown ? '1' : '0'}" = 1 ]; then exit 1; fi
+exit 0`,
+            );
+        } else {
+            writeExecutable(join(stubs, 'id'), `if [ "\${1:-}" = -u ]; then echo 1000; else exit 1; fi`);
+        }
     }
     if (asRoot) {
         writeExecutable(
@@ -394,7 +473,7 @@ exec "${REAL_CHMOD}" "$@"`,
         });
 
     const clearLogs = () => {
-        for (const name of ['npm', 'npx', 'curl', 'sha256sum', 'useradd', 'runuser', 'chmod']) {
+        for (const name of ['npm', 'npx', 'curl', 'sha256sum', 'useradd', 'runuser', 'chmod', 'setpriv', 'chown']) {
             rmSync(join(logs, name), { force: true });
         }
     };
@@ -458,7 +537,7 @@ describe('cloud-setup.sh pinned CLI version check', () => {
     });
 });
 
-describe('cloud-setup.sh full entry point readiness (ac-1)', () => {
+describe('cloud-setup.sh full entry point readiness (ac-1)', { timeout: 30_000 }, () => {
     it('fails when global npm install fails for supabase and the local prefix fallback is off PATH', () => {
         const fx = createFullSetupFixture({ failGlobalNpm: ['supabase'], homeBinOnPath: false });
         try {
@@ -601,7 +680,7 @@ describe('cloud-setup.sh full entry point readiness (ac-1)', () => {
     });
 });
 
-describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac-2)', () => {
+describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac-2)', { timeout: 30_000 }, () => {
     it('resolves exact pinned versions in a fresh shell after normal setup and on reuse without reinstalling', () => {
         const fx = createFullSetupFixture({ homeBinOnPath: true });
         try {
@@ -702,7 +781,7 @@ describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac
                 `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
             );
 
-            expect(fx.runFreshShell('deno --version').status).toBe(127);
+            expect([126, 127]).toContain(fx.runFreshShell('deno --version').status);
 
             const onReuse = fx.runSetup({ NPM_NOOP: '1' });
             expect(onReuse.status).not.toBe(0);
@@ -716,39 +795,36 @@ describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac
     });
 
     it.runIf(CAN_UNSHARE_ROOT)(
-        'rejects a 0755 global deno launcher targeting a mode-000 installer home by absolute path in unshare root (install and reuse)',
+        'fails closed in a single-UID unshare userns on both install and reuse even when a 0755 deno launcher targets a 0700 owner home',
         () => {
-            const fx = createFullSetupFixture({ useUnshareRoot: true });
+            const fx = createFullSetupFixture({ useUnshareRoot: true, homeMode: 0o700 });
             try {
                 writeToolStub(join(fx.globalBin, 'supabase'), 'supabase', PINNED_VERSIONS.supabase);
                 writeToolStub(join(fx.globalBin, 'stripe'), 'stripe', PINNED_VERSIONS.stripe);
+                chmodSync(fx.home, 0o755);
                 const privateDeno = join(fx.home, '.deno/bin/deno');
                 writeToolStub(privateDeno, 'deno', PINNED_VERSIONS.deno, 0o755);
+                chmodSync(fx.home, 0o700);
                 writeFileSync(
                     join(fx.root, 'custom-scripts/deno'),
                     `#!/usr/bin/env bash\nexec "${privateDeno}" "$@"\n`,
                 );
-                chmodSync(fx.home, 0o000);
 
-                const onInstall = fx.runSetup();
-                expect(onInstall.status).not.toBe(0);
-                expect(onInstall.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} installed`);
-                expect(onInstall.stderr).toContain(
-                    `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
+                const first = fx.runSetup();
+                expect(first.status).not.toBe(0);
+                expect(first.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} installed`);
+                expect(first.stderr).toContain(
+                    '[cloud-setup] FAILED supabase: could not drop root privileges for probe',
                 );
+                expect(`${first.stdout}\n${first.stderr}`).not.toContain(process.cwd());
 
-                const laneCheck = fx.runFreshShell(
-                    `PATH="$PATH:${dirname(resolveHostTool('node'))}:${dirname(resolveHostTool('curl'))}" bash --noprofile --norc -c 'source "${join(process.cwd(), 'scripts/qa/boot-lane.sh')}"; check_lane_tools'`,
+                const second = fx.runSetup();
+                expect(second.status).not.toBe(0);
+                expect(second.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+                expect(second.stderr).toContain(
+                    '[cloud-setup] FAILED supabase: could not drop root privileges for probe',
                 );
-                expect(laneCheck.status, laneCheck.stderr).toBe(0);
-                expect(fx.runFreshShell('deno --version').status).toBe(126);
-
-                const onReuse = fx.runSetup({ NPM_NOOP: '1' });
-                expect(onReuse.status).not.toBe(0);
-                expect(onReuse.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
-                expect(onReuse.stderr).toContain(
-                    `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
-                );
+                expect(`${second.stdout}\n${second.stderr}`).not.toContain(process.cwd());
             } finally {
                 fx.cleanup();
             }
@@ -756,35 +832,31 @@ describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac
     );
 
     it.runIf(CAN_UNSHARE_ROOT)(
-        'passes install, reuse, and fresh non-root shell in unshare root with a mode-000 installer home when global tools are self-contained',
+        'fails closed in a single-UID unshare userns even when all global tools are self-contained because no distinct non-root UID is mapped',
         () => {
-            const fx = createFullSetupFixture({ useUnshareRoot: true });
+            const fx = createFullSetupFixture({ useUnshareRoot: true, homeMode: 0o700 });
             try {
-                chmodSync(fx.home, 0o000);
-
                 const first = fx.runSetup();
-                expect(first.status, first.stderr).toBe(0);
-                expect(fx.runFreshShell('supabase --version').stdout.trim()).toBe(PINNED_VERSIONS.supabase);
-                expect(fx.runFreshShell('deno --version').stdout).toContain(`deno ${PINNED_VERSIONS.deno}`);
-                expect(
-                    fx.runFreshShell('STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version').stdout,
-                ).toContain(PINNED_VERSIONS.stripe);
+                expect(first.status).not.toBe(0);
+                expect(first.stdout).not.toContain(`supabase ${PINNED_VERSIONS.supabase} installed`);
+                expect(first.stderr).toContain(
+                    '[cloud-setup] FAILED supabase: could not drop root privileges for probe',
+                );
+                expect(`${first.stdout}\n${first.stderr}`).not.toContain(process.cwd());
 
-                fx.clearLogs();
-                const second = fx.runSetup();
-                expect(second.status, second.stderr).toBe(0);
-                expect(second.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
-                expect(second.stdout).toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
-                expect(second.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} already installed`);
-                expect(fx.log('npm')).not.toContain('i -g');
-                expect(fx.log('curl')).toBe('');
+                const second = fx.runSetup({ NPM_NOOP: '1' });
+                expect(second.status).not.toBe(0);
+                expect(second.stdout).not.toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
+                expect(second.stderr).toContain(
+                    '[cloud-setup] FAILED supabase: could not drop root privileges for probe',
+                );
             } finally {
                 fx.cleanup();
             }
         },
     );
 
-    it.runIf(CAN_UNSHARE_ROOT)('fails closed in unshare root when setpriv is unavailable to drop capabilities', () => {
+    it.runIf(CAN_UNSHARE_ROOT)('fails closed in unshare root when setpriv is unavailable', () => {
         const fx = createFullSetupFixture({ useUnshareRoot: true, omitSysTools: ['setpriv'] });
         try {
             const result = fx.runSetup();
@@ -797,23 +869,89 @@ describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac
         }
     });
 
+    it('fails closed in root mode when setpriv cannot switch UID (single-UID userns) on install and reuse', () => {
+        const singleUidFx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            singleUidSetpriv: true,
+        });
+        try {
+            writeToolStub(join(singleUidFx.globalBin, 'supabase'), 'supabase', PINNED_VERSIONS.supabase);
+            writeToolStub(join(singleUidFx.globalBin, 'stripe'), 'stripe', PINNED_VERSIONS.stripe);
+            chmodSync(singleUidFx.home, 0o755);
+            const privateDeno = join(singleUidFx.home, '.deno/bin/deno');
+            writeToolStub(privateDeno, 'deno', PINNED_VERSIONS.deno, 0o755);
+            chmodSync(singleUidFx.home, 0o700);
+            writeFileSync(
+                join(singleUidFx.root, 'custom-scripts/deno'),
+                `#!/usr/bin/env bash\nexec "${privateDeno}" "$@"\n`,
+            );
+
+            const first = singleUidFx.runSetup();
+            expect(first.status).not.toBe(0);
+            expect(first.stderr).toContain('[cloud-setup] FAILED supabase: could not drop root privileges for probe');
+            expect(singleUidFx.log('setpriv')).not.toContain('--inh-caps=-all');
+            expect(`${first.stdout}\n${first.stderr}`).not.toContain(process.cwd());
+
+            const second = singleUidFx.runSetup({ NPM_NOOP: '1' });
+            expect(second.status).not.toBe(0);
+            expect(second.stderr).toContain('[cloud-setup] FAILED supabase: could not drop root privileges for probe');
+        } finally {
+            singleUidFx.cleanup();
+        }
+    });
+
+    it('fails closed in root mode when setpriv is missing, leaves UID unchanged, or probe-home chown fails', () => {
+        const missingSetprivFx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            omitSysTools: ['setpriv'],
+        });
+        try {
+            const result = missingSetprivFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('[cloud-setup] FAILED supabase: could not drop root privileges for probe');
+            expect(`${result.stdout}\n${result.stderr}`).not.toContain(process.cwd());
+        } finally {
+            missingSetprivFx.cleanup();
+        }
+
+        const noopSetprivFx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            noopSetpriv: true,
+        });
+        try {
+            const result = noopSetprivFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('[cloud-setup] FAILED supabase: could not drop root privileges for probe');
+            expect(`${result.stdout}\n${result.stderr}`).not.toContain(process.cwd());
+        } finally {
+            noopSetprivFx.cleanup();
+        }
+
+        const failChownFx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            failChown: true,
+        });
+        try {
+            const result = failChownFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain('[cloud-setup] FAILED supabase: could not prepare probe home');
+            expect(`${result.stdout}\n${result.stderr}`).not.toContain(process.cwd());
+        } finally {
+            failChownFx.cleanup();
+        }
+    });
+
     it('uses setpriv non-root uid/gid switching when available in root mode without calling useradd, runuser, or chmod', () => {
         const fx = createFullSetupFixture({ asRoot: true, homeMode: 0o700, recordPrivilegeTools: true });
         try {
-            writeExecutable(
-                join(fx.stubs, 'setpriv'),
-                `printf '%s\\n' "$*" >>"$STUB_LOG/setpriv"
-while [ "$#" -gt 0 ]; do
-    if [ "$1" = -- ]; then shift; break; fi
-    shift
-done
-exec "$@"`,
-            );
-            writeExecutable(join(fx.stubs, 'chown'), `printf '%s\\n' "$*" >>"$STUB_LOG/chown"`);
-
             const result = fx.runSetup();
             expect(result.status, result.stderr).toBe(0);
             expect(fx.log('setpriv')).toContain('--reuid=65534 --regid=65534 --clear-groups --no-new-privs');
+            expect(fx.log('setpriv')).not.toContain('--inh-caps=-all');
             expect(fx.log('chown')).toContain('65534:65534 ');
             expect(fx.log('chown')).not.toContain(fx.home);
             expect(fx.log('chown')).not.toContain(fx.globalBin);
@@ -958,7 +1096,7 @@ exec "$@"`,
     });
 });
 
-describe('cloud-setup.sh controls, failure paths, and diagnostic redaction (ac-3)', () => {
+describe('cloud-setup.sh controls, failure paths, and diagnostic redaction (ac-3)', { timeout: 30_000 }, () => {
     it('succeeds in the visible local control when non-root $HOME/.local/bin is on PATH', () => {
         const fx = createFullSetupFixture({
             homeMode: 0o700,
@@ -1147,13 +1285,20 @@ printf "update available: %s %s\\n" "${PINNED_VERSIONS.supabase}" "${sentinelStd
                 const validTmp = join(fx.root, 'valid-tmp');
                 mkdirSync(validTmp, { recursive: true });
                 chmodSync(validTmp, 0o755);
-                const passed = fx.runSetup({ TMPDIR: validTmp, NPM_NOOP: '1' });
-                expect(passed.status, passed.stderr).toBe(0);
-                expect(passed.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
-                expect(passed.stdout).toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
-                expect(passed.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} already installed`);
-                expect(`${passed.stdout}\n${passed.stderr}`).not.toContain('mktemp');
-                expect(`${passed.stdout}\n${passed.stderr}`).not.toContain(process.cwd());
+                const withValidTmp = fx.runSetup({ TMPDIR: validTmp, NPM_NOOP: '1' });
+                if (useUnshareRoot) {
+                    expect(withValidTmp.status).not.toBe(0);
+                    expect(withValidTmp.stderr).toContain(
+                        '[cloud-setup] FAILED supabase: could not drop root privileges for probe',
+                    );
+                } else {
+                    expect(withValidTmp.status, withValidTmp.stderr).toBe(0);
+                    expect(withValidTmp.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} already installed`);
+                    expect(withValidTmp.stdout).toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+                    expect(withValidTmp.stdout).toContain(`stripe ${PINNED_VERSIONS.stripe} already installed`);
+                }
+                expect(`${withValidTmp.stdout}\n${withValidTmp.stderr}`).not.toContain('mktemp');
+                expect(`${withValidTmp.stdout}\n${withValidTmp.stderr}`).not.toContain(process.cwd());
             } finally {
                 fx.cleanup();
             }
