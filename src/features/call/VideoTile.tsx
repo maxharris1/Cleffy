@@ -11,6 +11,8 @@ export interface VideoTileProps {
     muted?: boolean;
     micUnavailable?: boolean;
     muteAudio?: boolean;
+    speakerId?: string | null;
+    onSpeakerError?: (current: string | null) => void;
     label?: string | null;
     size?: 'main' | 'pip';
     className?: string;
@@ -44,6 +46,8 @@ export const VideoTile = ({
     muted = false,
     micUnavailable = false,
     muteAudio = false,
+    speakerId,
+    onSpeakerError,
     label = null,
     size = 'main',
     className = '',
@@ -70,6 +74,18 @@ export const VideoTile = ({
             element.srcObject = null;
         };
     }, [stream, mountVideo]);
+
+    useEffect(() => {
+        const element = videoRef.current;
+        if (!element?.setSinkId || speakerId === undefined || (element.sinkId || null) === speakerId) return;
+        let active = true;
+        void element.setSinkId(speakerId ?? '').catch(() => {
+            if (active) onSpeakerError?.(element.sinkId || null);
+        });
+        return () => {
+            active = false;
+        };
+    }, [speakerId, onSpeakerError, mountVideo]);
 
     const trimmedLabel = label?.trim() ?? '';
     const trimmedName = name?.trim() ?? '';

@@ -11,36 +11,32 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { CallMenu } from '@/features/call/CallMenu';
 import { CallPill } from '@/features/call/CallPill';
+import { CallSettingsSheet } from '@/features/call/CallSettingsSheet';
 import { useCallSurface } from '@/features/call/callSurface';
 import type { CallRole, CallState } from '@/features/call/peerConnection';
-import { loadMediaPreferences } from '@/features/call/localMedia';
 import { useRightDock } from '@/features/call/rightDock';
+import { isTrackPaused, useCallMedia } from '@/features/call/useCallMedia';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { useTrackSnapshot } from '@/features/call/useTrackSnapshot';
 import { useWindowPlacement } from '@/features/call/useWindowPlacement';
 import { VideoTile } from '@/features/call/VideoTile';
 import { useBottomDockHeight } from '@/features/viewer/bottomDock';
 import { useStandSurface } from '@/features/viewer/stand/standMode';
+import { ViewerNotice } from '@/features/viewer/ViewerNotice';
 import { useMediaQuery } from '@/lib/useMediaQuery';
-import { ChevronDownIcon, MicIcon, MicOffIcon, PhoneOffIcon, SettingsIcon, VideoIcon, VideoOffIcon } from '@/ui/icons';
+import { Button } from '@/ui/Button';
+import { ChevronDownIcon, MicIcon, MicOffIcon, SettingsIcon, VideoIcon, VideoOffIcon } from '@/ui/icons';
 
-type OpenStatus = 'starting' | 'ringing' | 'connecting' | 'connected' | 'reconnecting';
-
-const OPEN: ReadonlySet<CallState['status']> = new Set<OpenStatus>([
-    'starting',
-    'ringing',
-    'connecting',
-    'connected',
-    'reconnecting',
-]);
+type OpenStatus = Exclude<CallState['status'], 'idle' | 'failed' | 'ended'>;
 
 const CONNECTION: Record<OpenStatus, { dot: string; label: string }> = {
     starting: { dot: 'bg-amber-400', label: 'Connecting' },
     ringing: { dot: 'bg-amber-400', label: 'Ringing' },
     connecting: { dot: 'bg-amber-400', label: 'Connecting' },
     connected: { dot: 'bg-green-400', label: 'Good' },
-    reconnecting: { dot: 'bg-red-400', label: 'Reconnecting' },
+    reconnecting: { dot: 'bg-amber-400', label: 'Reconnecting' },
 };
 
 export interface CallWindowProps {
@@ -52,193 +48,57 @@ export interface CallWindowProps {
     initialStream?: MediaStream | null;
 }
 
-export const CallWindow = (props: CallWindowProps) =>
-    OPEN.has(props.call.state.status) ? (
-        <OpenCallWindow {...props} status={props.call.state.status as OpenStatus} />
-    ) : null;
-
-type TrackKind = 'audio' | 'video';
-
-const setKindEnabled = (stream: MediaStream | null, kind: TrackKind, enabled: boolean) => {
-    stream?.getTracks().forEach((track) => {
-        if (track.kind === kind) {
-            track.enabled = enabled;
-        }
-    });
+const CallNotice = ({ call, role, remoteName }: CallWindowProps) => {
+    const [dismissed, setDismissed] = useState(false);
+    const { state } = call;
+    if (dismissed) return null;
+    const failed = state.status === 'failed';
+    const plan = failed && state.reason === 'plan' && role === 'teacher';
+    const retry = failed && state.reason === 'connection' && (role === 'teacher' || call.teacherInCall);
+    const message = plan
+        ? 'Lesson calls come with the Teacher plan.'
+        : retry
+          ? 'The call dropped. Check your connection and try again.'
+          : failed
+            ? 'This call is no longer available.'
+            : `${remoteName ?? 'Your teacher'} ended the call.`;
+    return createPortal(
+        <div className="fixed right-6 bottom-6 z-30 w-80 max-w-[calc(100%-3rem)]">
+            <ViewerNotice role="alert" overlay>
+                {failed && (
+                    <span
+                        title="Failed"
+                        role="img"
+                        aria-label="Failed"
+                        className="size-2 shrink-0 rounded-full bg-red-400"
+                    />
+                )}
+                <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">{message}</p>
+                {plan ? (
+                    <a href="/pricing" className="font-semibold text-accent underline">
+                        View plans
+                    </a>
+                ) : retry ? (
+                    <Button size="sm" onClick={() => void (role === 'teacher' ? call.start() : call.join())}>
+                        Try again
+                    </Button>
+                ) : (
+                    <Button size="sm" variant="ghost" onClick={() => setDismissed(true)}>
+                        Dismiss
+                    </Button>
+                )}
+            </ViewerNotice>
+        </div>,
+        document.body,
+    );
 };
 
-const isTrackPaused = (tracks: MediaStreamTrack[]) =>
-    tracks.length > 0 && tracks.every((track) => track.muted || track.readyState === 'ended');
-
-const mediaErrorName = (error: unknown): string =>
-    typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
-
-const requestAudioTrack = async (
-    media: Pick<MediaDevices, 'getUserMedia'>,
-    isActive: () => boolean,
-): Promise<MediaStream | null> => {
-    const { microphoneId } = loadMediaPreferences();
-    if (!microphoneId) {
-        return media.getUserMedia({ audio: true, video: false });
-    }
-    try {
-        return await media.getUserMedia({ audio: { deviceId: { exact: microphoneId } }, video: false });
-    } catch (error) {
-        if (!isActive()) {
-            return null;
-        }
-        const name = mediaErrorName(error);
-        if (name !== 'OverconstrainedError' && name !== 'NotFoundError') {
-            throw error;
-        }
-        return media.getUserMedia({ audio: true, video: false });
-    }
-};
-
-const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream'], initialStream: MediaStream | null) => {
-    const [stream, setStream] = useState<MediaStream | null>(initialStream);
-    const [off, setOff] = useState<Record<TrackKind, boolean>>({ audio: false, video: false });
-    const choices = useRef(off);
-    const acquired = useRef<MediaStream | null>(null);
-    const pendingAudio = useRef<MediaStreamTrack | null>(null);
-    const sessionRef = useRef(0);
-    const activeSession = useRef<number | null>(null);
-    const restartingSession = useRef<number | null>(null);
-
-    useEffect(() => {
-        const session = sessionRef.current + 1;
-        sessionRef.current = session;
-        activeSession.current = session;
-        const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
-        if (initialStream) {
-            acquired.current = initialStream;
-            setKindEnabled(initialStream, 'audio', !choices.current.audio);
-            setKindEnabled(initialStream, 'video', !choices.current.video);
-            void setLocalStream(initialStream);
-        } else if (media?.getUserMedia) {
-            const { cameraId, microphoneId } = loadMediaPreferences();
-            media
-                .getUserMedia({
-                    audio: microphoneId ? { deviceId: { exact: microphoneId } } : true,
-                    video: cameraId ? { deviceId: { exact: cameraId } } : true,
-                })
-                .then((granted) => {
-                    if (activeSession.current !== session) {
-                        granted.getTracks().forEach((track) => track.stop());
-                        return;
-                    }
-                    acquired.current = granted;
-                    setKindEnabled(granted, 'audio', !choices.current.audio);
-                    setKindEnabled(granted, 'video', !choices.current.video);
-                    setStream(granted);
-                    void setLocalStream(granted);
-                })
-                .catch(() => undefined);
-        }
-        return () => {
-            activeSession.current = null;
-            pendingAudio.current = null;
-            const handedOff = new Set(initialStream?.getTracks());
-            acquired.current?.getTracks().forEach((track) => {
-                if (!handedOff.has(track)) track.stop();
-            });
-            acquired.current = null;
-        };
-    }, [setLocalStream, initialStream]);
-
-    const endSession = useCallback(() => {
-        activeSession.current = null;
-        pendingAudio.current = null;
-    }, []);
-
-    const restartAudio = useCallback(async () => {
-        const session = activeSession.current;
-        if (session === null || restartingSession.current === session) {
-            return;
-        }
-        const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
-        if (!media?.getUserMedia) {
-            return;
-        }
-        const isActive = () => activeSession.current === session;
-        restartingSession.current = session;
-        let newAudio: MediaStreamTrack | undefined;
-        let pending: MediaStreamTrack | undefined;
-        try {
-            const captured = await requestAudioTrack(media, isActive);
-            if (!captured) {
-                return;
-            }
-            const capturedTracks = captured.getTracks();
-            if (!isActive()) {
-                capturedTracks.forEach((track) => track.stop());
-                return;
-            }
-            newAudio = captured.getAudioTracks?.()[0] ?? capturedTracks.find((track) => track.kind === 'audio');
-            capturedTracks.forEach((track) => {
-                if (track !== newAudio) {
-                    track.stop();
-                }
-            });
-            if (!newAudio) {
-                return;
-            }
-            newAudio.enabled = !choices.current.audio;
-            pending = newAudio;
-            pendingAudio.current = pending;
-            const previous = acquired.current;
-            const oldAudio = previous?.getAudioTracks?.() ?? [];
-            const keptVideo = (previous?.getVideoTracks?.() ?? []).filter((track) => track.readyState !== 'ended');
-            const nextStream = new MediaStream([newAudio, ...keptVideo]);
-            await setLocalStream(nextStream);
-            if (!isActive()) {
-                newAudio.stop();
-                return;
-            }
-            newAudio = undefined;
-            acquired.current = nextStream;
-            setStream(nextStream);
-            oldAudio.forEach((track) => track.stop());
-        } catch {
-            newAudio?.stop();
-        } finally {
-            if (pending && pendingAudio.current === pending) {
-                pendingAudio.current = null;
-            }
-            if (restartingSession.current === session) {
-                restartingSession.current = null;
-            }
-        }
-    }, [setLocalStream]);
-
-    useEffect(() => {
-        if (typeof document === 'undefined') {
-            return;
-        }
-        const onVisibilityChange = () => {
-            if (
-                document.visibilityState === 'visible' &&
-                !choices.current.audio &&
-                isTrackPaused(acquired.current?.getAudioTracks?.() ?? [])
-            ) {
-                void restartAudio();
-            }
-        };
-        document.addEventListener('visibilitychange', onVisibilityChange);
-        return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-    }, [restartAudio]);
-
-    const toggle = (kind: TrackKind) => {
-        const next = { ...choices.current, [kind]: !choices.current[kind] };
-        choices.current = next;
-        setKindEnabled(acquired.current, kind, !next[kind]);
-        if (kind === 'audio' && pendingAudio.current) {
-            pendingAudio.current.enabled = !next.audio;
-        }
-        setOff(next);
-    };
-
-    return { stream, muted: off.audio, cameraOff: off.video, toggle, restartAudio, endSession };
+export const CallWindow = (props: CallWindowProps) => {
+    const { status } = props.call.state;
+    if (status === 'idle') return null;
+    if (status === 'ended' && props.role === 'teacher') return null;
+    if (status === 'failed' || status === 'ended') return <CallNotice {...props} />;
+    return <OpenCallWindow {...props} status={status} />;
 };
 
 const allMuted = (tracks: MediaStreamTrack[]) =>
@@ -362,6 +222,8 @@ const OpenCallWindow = ({
     const tile = usePhoneTile();
     const surface = useCallSurface();
     const standSurface = useStandSurface();
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [mirrored, setMirrored] = useState(true);
     const [collapsed, setCollapsed] = useState(false);
     const [connectedAt, setConnectedAt] = useState<number | null>(null);
     if (status === 'connected' && connectedAt === null) {
@@ -389,7 +251,14 @@ const OpenCallWindow = ({
         toggle,
         restartAudio,
         endSession,
-    } = useLocalMedia(call.setLocalStream, initialStream);
+        preferences,
+        speakerFailed,
+        change,
+        lowData,
+        changeQuality,
+        busy,
+        issue,
+    } = useCallMedia(call.setLocalStream, initialStream);
     const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
     const localAudioPaused = useTrackSnapshot(localStream, 'audio', isTrackPaused);
     const localVideoPaused = useTrackSnapshot(localStream, 'video', isTrackPaused);
@@ -403,7 +272,15 @@ const OpenCallWindow = ({
         setMediaState({ muted: reportedMuted, cameraOff: reportedCameraOff });
     }, [setMediaState, reportedMuted, reportedCameraOff]);
     const waiting = role === 'teacher' && (status === 'starting' || status === 'ringing');
-    const connection = CONNECTION[status];
+    const connection = {
+        ...CONNECTION[status],
+        title:
+            status === 'connected'
+                ? call.relay
+                    ? 'Connected through a relay'
+                    : 'Connected directly'
+                : CONNECTION[status].label,
+    };
     const overlay = waiting
         ? `Waiting for ${remoteName ?? 'your student'} to join`
         : status === 'reconnecting'
@@ -413,7 +290,11 @@ const OpenCallWindow = ({
             : 'Connecting…';
 
     const micLabel = micPaused ? 'Mic paused, tap to restart' : muted ? 'Unmute' : 'Mute';
-    const handleMicClick = micPaused ? () => void restartAudio() : () => toggle('audio');
+    const handleMicClick = micPaused ? restartAudio : () => toggle('audio');
+    const hangUp = (action: () => void) => () => {
+        endSession();
+        action();
+    };
 
     const pillProps = {
         stream: call.remoteStream,
@@ -425,6 +306,15 @@ const OpenCallWindow = ({
         micPaused,
         onMute: handleMicClick,
     };
+
+    const error = issue && (
+        <ViewerNotice role="alert" overlay>
+            <p className="flex-1">{issue.message}</p>
+            <Button size="sm" disabled={busy} onClick={issue.retry}>
+                Try again
+            </Button>
+        </ViewerNotice>
+    );
 
     const callWindow = (
         <section
@@ -466,18 +356,24 @@ const OpenCallWindow = ({
                         {phone && status === 'connected' ? 'In call · 2' : 'Lesson call'}
                     </span>
                     <span className="ml-1 inline-flex items-center gap-1">
-                        <span aria-hidden="true" className={`h-[7px] w-[7px] rounded-full ${connection.dot}`} />
+                        <span
+                            role="img"
+                            title={connection.title}
+                            aria-label={connection.title}
+                            className={`size-[7px] shrink-0 rounded-full ${connection.dot}`}
+                        />
                         {!phone && connection.label}
                     </span>
                 </div>
                 <CollapseButton onClick={() => setCollapsed(true)} />
             </div>
+            {!settingsOpen && error}
             <div className={phone ? 'relative aspect-[4/3]' : 'relative aspect-video'}>
                 {waiting ? (
                     <VideoTile
                         stream={localStream}
                         name="You"
-                        mirrored
+                        mirrored={mirrored}
                         muteAudio
                         cameraOff={cameraOff}
                         className="h-full w-full"
@@ -486,6 +382,8 @@ const OpenCallWindow = ({
                     <>
                         <VideoTile
                             stream={call.remoteStream}
+                            speakerId={preferences.speakerId}
+                            onSpeakerError={speakerFailed}
                             name={remoteName}
                             label={remoteName}
                             muted={remotePresenceMuted ?? remoteMicMuted}
@@ -499,7 +397,7 @@ const OpenCallWindow = ({
                             <VideoTile
                                 stream={localStream}
                                 name="You"
-                                mirrored
+                                mirrored={mirrored}
                                 muteAudio
                                 cameraOff={cameraOff}
                                 size="pip"
@@ -538,21 +436,14 @@ const OpenCallWindow = ({
                 >
                     {cameraOff ? <VideoOffIcon size={18} /> : <VideoIcon size={18} />}
                 </ControlButton>
-                <ControlButton label="Call settings">
+                <ControlButton label="Call settings" onClick={() => setSettingsOpen(true)}>
                     <SettingsIcon size={18} />
                 </ControlButton>
-                <button
-                    type="button"
-                    onClick={() => {
-                        endSession();
-                        if (role === 'teacher') call.end();
-                        else call.leave();
-                    }}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-red-700 text-[13px] font-semibold text-white hover:bg-red-800 ${phone ? 'w-9' : 'px-3'}`}
-                >
-                    <PhoneOffIcon size={16} />
-                    <span className={phone ? 'sr-only' : undefined}>Leave</span>
-                </button>
+                <CallMenu
+                    phone={phone}
+                    onLeave={hangUp(call.leave)}
+                    onEnd={role === 'teacher' ? hangUp(call.end) : undefined}
+                />
             </div>
             {surface && !phone && (
                 <div
@@ -579,6 +470,22 @@ const OpenCallWindow = ({
                 </>,
                 surface ?? document.body,
             )}
+            {settingsOpen && (
+                <CallSettingsSheet
+                    name={remoteName ?? (role === 'teacher' ? 'your student' : 'your teacher')}
+                    stream={localStream}
+                    preferences={preferences}
+                    onChange={change}
+                    mirrored={mirrored}
+                    onMirror={setMirrored}
+                    lowData={lowData}
+                    onLowData={changeQuality}
+                    busy={busy || !localStream}
+                    onClose={() => setSettingsOpen(false)}
+                >
+                    {error}
+                </CallSettingsSheet>
+            )}
             {standSurface ? createPortal(<StandCall {...pillProps} />, standSurface) : null}
         </>
     );
@@ -598,7 +505,7 @@ const ControlButton = ({
 }: {
     label: string;
     tone?: keyof typeof CONTROL_TONES;
-    onClick?: () => void;
+    onClick: () => void;
     children: ReactNode;
 }) => (
     <button

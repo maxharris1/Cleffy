@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { DevicePicker, MicrophoneLevel } from '@/features/call/CallMediaControls';
 import { useLessonCallContext } from '@/features/call/lessonCallContext';
-import type { CallDevice, MediaFailureState } from '@/features/call/localMedia';
+import { FAILURE_MESSAGES } from '@/features/call/localMedia';
 import { useLocalMedia } from '@/features/call/useLocalMedia';
 import { VideoTile } from '@/features/call/VideoTile';
 import { Button } from '@/ui/Button';
 import { CheckboxRow } from '@/ui/CheckboxRow';
-import { fieldClassName } from '@/ui/classNames';
 import { Dialog } from '@/ui/Dialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { Spinner } from '@/ui/Loading';
@@ -28,59 +28,6 @@ async function hasMediaPermission() {
         return false;
     }
 }
-
-interface DevicePickerProps {
-    label: string;
-    devices: CallDevice[];
-    value: string | null;
-    disabled: boolean;
-    onChange: (deviceId: string | null) => void;
-}
-
-const DevicePicker = ({ label, devices, value, disabled, onChange }: DevicePickerProps) => (
-    <label className="flex min-w-0 flex-col gap-1.5 text-[13px] font-semibold text-ink">
-        {label}
-        <select
-            className={fieldClassName('sm', 'min-h-10 truncate font-normal disabled:opacity-60')}
-            value={value ?? ''}
-            disabled={disabled || !devices.length}
-            onChange={(event) => onChange(event.target.value || null)}
-        >
-            <option value="">Default</option>
-            {devices.map(({ deviceId, label }) => (
-                <option key={deviceId} value={deviceId}>
-                    {label}
-                </option>
-            ))}
-        </select>
-    </label>
-);
-
-const FAILURE_MESSAGES: Record<MediaFailureState, string> = {
-    denied: 'Your browser is blocking the camera. Allow it in the site settings, then try again.',
-    'no-device': 'No camera or microphone found. Connect one, then try again.',
-    'in-use': 'Another app is using your camera or microphone. Close it, then try again.',
-};
-
-const BARS = 16;
-
-const MicrophoneLevel = ({ level }: { level: number }) => (
-    <div
-        role="meter"
-        aria-label="Microphone level"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(level * 100)}
-        className="flex gap-[3px]"
-    >
-        {Array.from({ length: BARS }, (_, index) => (
-            <span
-                key={index}
-                className={`h-2 flex-1 rounded-sm ${index < level * BARS ? 'bg-green-700' : 'bg-stone-300'}`}
-            />
-        ))}
-    </div>
-);
 
 export const StartCallSheet = (props: StartCallSheetProps) => {
     const { onClose } = props;

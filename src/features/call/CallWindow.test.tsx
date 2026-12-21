@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render as renderWithoutSurface, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +13,8 @@ import {
 } from '@/features/call/peerConnection';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { useBottomDock } from '@/features/viewer/bottomDock';
+
+const musicAudio = { echoCancellation: true, noiseSuppression: false, autoGainControl: false };
 
 const published = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
 
@@ -504,7 +507,7 @@ describe('CallWindow', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
 
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
-        expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: true, video: false });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: musicAudio, video: false });
         const swapped = vi.mocked(call.setLocalStream).mock.calls[1]?.[0];
         expect(swapped?.getAudioTracks()).toEqual([newMic]);
         expect(swapped?.getVideoTracks()).toEqual([camera]);
@@ -535,10 +538,10 @@ describe('CallWindow', () => {
 
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
         expect(getUserMedia).toHaveBeenNthCalledWith(2, {
-            audio: { deviceId: { exact: 'saved-mic' } },
+            audio: { ...musicAudio, deviceId: { exact: 'saved-mic' } },
             video: false,
         });
-        expect(getUserMedia).toHaveBeenNthCalledWith(3, { audio: true, video: false });
+        expect(getUserMedia).toHaveBeenNthCalledWith(3, { audio: musicAudio, video: false });
         expect(oldMic.stop).toHaveBeenCalledTimes(1);
     });
 
@@ -622,7 +625,7 @@ describe('CallWindow', () => {
         setVisibilityState('visible');
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
         expect(getUserMedia).toHaveBeenCalledTimes(2);
-        expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: true, video: false });
+        expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: musicAudio, video: false });
         expect(oldMic.stop).toHaveBeenCalledTimes(1);
         expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
     });
@@ -835,13 +838,196 @@ describe('CallWindow', () => {
         }
     });
 
-    it('toggles the local microphone and camera and leaves by role', async () => {
+    it.each([
+        ['Leave call', 'leave'],
+        ['End call for both', 'end'],
+    ] as const)('lets the teacher choose %s from the Leave menu', async (label, action) => {
+        const call = makeCall({ status: 'connected' });
+        render(<CallWindow role="teacher" remoteName="Ana" call={call} />);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Leave' }));
+        expect(call.end).not.toHaveBeenCalled();
+        expect(call.leave).not.toHaveBeenCalled();
+        const menu = within(await screen.findByRole('menu'));
+        expect(menu.getByRole('menuitem', { name: 'Leave call' })).toBeVisible();
+        expect(menu.getByRole('menuitem', { name: 'End call for both' })).toBeVisible();
+        await userEvent.click(menu.getByRole('menuitem', { name: label }));
+        expect(call[action]).toHaveBeenCalledOnce();
+        expect(call[action === 'leave' ? 'end' : 'leave']).not.toHaveBeenCalled();
+    });
+
+    it('uses the live tracks in settings, updates the sound and preserves mute on device changes', async () => {
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        const mic = Object.assign(fakeTrack('audio'), {
+            getSettings: () => ({ echoCancellation: true, noiseSuppression: false, autoGainControl: true }),
+        });
+        const secondMic = Object.assign(fakeTrack('audio'), {
+            getSettings: () => ({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }),
+        });
+        const camera = Object.assign(fakeTrack('video'), { applyConstraints: vi.fn().mockResolvedValue(undefined) });
+        const secondCamera = Object.assign(fakeTrack('video'), {
+            applyConstraints: vi.fn().mockResolvedValue(undefined),
+        });
+        const getUserMedia = vi
+            .fn()
+            .mockResolvedValueOnce(fakeStream([secondMic]))
+            .mockResolvedValueOnce(fakeStream([secondCamera]));
+        vi.stubGlobal('navigator', {
+            mediaDevices: {
+                getUserMedia,
+                enumerateDevices: async () => [
+                    { kind: 'videoinput', deviceId: 'camera-2', label: 'Piano camera' },
+                    { kind: 'audioinput', deviceId: 'mic-2', label: 'Piano mic' },
+                ],
+            },
+        });
+        const call = makeCall({ status: 'connected' });
+        const { container } = render(
+            <CallWindow role="teacher" remoteName="Ana" initialStream={fakeStream([mic, camera])} call={call} />,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Call settings' }));
+        const sheet = within(await screen.findByRole('dialog', { name: 'Call settings' }));
+        expect(getUserMedia).not.toHaveBeenCalled();
+        expect(sheet.getByRole('combobox', { name: 'Microphone' })).toBeVisible();
+        expect(sheet.queryByRole('combobox', { name: 'Speakers' })).toBeNull();
+        expect(
+            sheet.getByText("Video and sound go straight between you and Ana. Cleffy doesn't record calls."),
+        ).toBeVisible();
+        expect(
+            sheet.getByText('Your browser applied: echo control on, noise trimming off, volume levelling on.'),
+        ).toBeVisible();
+        expect(sheet.getByRole('switch', { name: 'Music sound' })).toBeChecked();
+        fireEvent.click(sheet.getByRole('switch', { name: "I'm wearing headphones" }));
+        await sheet.findByText('Your browser applied: echo control off, noise trimming off, volume levelling off.');
+        expect(getUserMedia).toHaveBeenCalledWith({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            video: false,
+        });
+        expect(secondMic.enabled).toBe(false);
+        fireEvent.click(sheet.getByRole('switch', { name: 'Mirror my video' }));
+        expect(container.querySelector('video')).not.toHaveClass('-scale-x-100');
+        fireEvent.click(sheet.getByRole('button', { name: 'Low data' }));
+        await sheet.findByRole('button', { name: 'Low data', pressed: true });
+        expect(camera.applyConstraints).toHaveBeenCalledWith(expect.objectContaining({ width: { max: 640 } }));
+        fireEvent.change(sheet.getByRole('combobox', { name: 'Camera' }), { target: { value: 'camera-2' } });
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(3));
+        expect(secondCamera.applyConstraints).toHaveBeenCalledWith(expect.objectContaining({ width: { max: 640 } }));
+        expect(getUserMedia).toHaveBeenLastCalledWith({ audio: false, video: { deviceId: { exact: 'camera-2' } } });
+        expect(camera.stop).toHaveBeenCalled();
+        expect(secondMic.stop).not.toHaveBeenCalled();
+    });
+
+    it('routes the remote participant to the selected speaker when supported', async () => {
+        const setSinkId = vi
+            .fn()
+            .mockRejectedValueOnce(new DOMException('Missing speaker', 'NotFoundError'))
+            .mockResolvedValue(undefined);
+        Object.defineProperty(HTMLMediaElement.prototype, 'setSinkId', { value: setSinkId, configurable: true });
+        try {
+            vi.stubGlobal('navigator', {
+                mediaDevices: {
+                    enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'usb', label: 'USB speaker' }],
+                },
+            });
+            const call = makeCall({ status: 'connected' }, fakeStream([fakeTrack('audio')]));
+            const { container } = render(
+                <CallWindow
+                    role="student"
+                    remoteName="Clara"
+                    initialStream={fakeStream([fakeTrack('video')])}
+                    call={call}
+                />,
+            );
+            fireEvent.click(screen.getByRole('button', { name: 'Call settings' }));
+            await screen.findByRole('option', { name: 'USB speaker' });
+            fireEvent.change(screen.getByRole('combobox', { name: 'Speakers' }), { target: { value: 'usb' } });
+            expect(await screen.findByRole('alert')).toHaveTextContent('Those speakers are unavailable.');
+            expect(screen.getByRole('combobox', { name: 'Speakers' })).toHaveValue('');
+            fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+            await vi.waitFor(() => expect(setSinkId).toHaveBeenCalledTimes(2));
+            expect(setSinkId).toHaveBeenLastCalledWith('usb');
+            expect(setSinkId.mock.contexts.at(-1)).toBe(
+                [...container.querySelectorAll('video')].find((video) => !video.muted),
+            );
+            expect(screen.queryByRole('alert')).toBeNull();
+        } finally {
+            Reflect.deleteProperty(HTMLMediaElement.prototype, 'setSinkId');
+        }
+    });
+
+    it.each([
+        ['NotAllowedError', 'Your browser is blocking the camera.'],
+        ['NotFoundError', 'No camera or microphone found.'],
+        ['NotReadableError', 'Another app is using your camera or microphone.'],
+    ])('explains %s with a working retry', async (name, message) => {
+        const media = fakeStream([fakeTrack('video'), fakeTrack('audio')]);
+        const getUserMedia = vi
+            .fn()
+            .mockRejectedValueOnce(new DOMException('Denied', name))
+            .mockResolvedValueOnce(media);
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        const call = makeCall({ status: 'ringing' });
+        render(<CallWindow role="teacher" remoteName="Ana" call={call} />);
+        expect(await screen.findByRole('alert')).toHaveTextContent(message);
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledWith(media));
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('can retry attaching the pre-join stream without recapturing it', async () => {
+        const local = fakeStream([fakeTrack('audio'), fakeTrack('video')]);
+        const call = makeCall({ status: 'ringing' });
+        vi.mocked(call.setLocalStream).mockRejectedValueOnce(new Error('replaceTrack failed'));
+        render(<CallWindow role="teacher" remoteName="Ana" initialStream={local} call={call} />);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t send your sound and video.');
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
+        expect(call.setLocalStream).toHaveBeenLastCalledWith(local);
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('shows a failed dot and retries a dropped call without capturing while failed', () => {
+        const getUserMedia = stubGetUserMedia(fakeStream([]));
+        const call = makeCall({ status: 'failed', reason: 'connection' });
+        render(<CallWindow role="teacher" remoteName="Ana" call={call} />);
+        expect(screen.getByTitle('Failed')).toHaveClass('bg-red-400');
+        expect(screen.getByRole('alert')).toHaveTextContent('The call dropped. Check your connection and try again.');
+        expect(getUserMedia).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(call.start).toHaveBeenCalledOnce();
+    });
+
+    it('links teachers to plans but shows an unavailable call to students', () => {
+        const call = makeCall({ status: 'failed', reason: 'plan' });
+        const { rerender } = render(<CallWindow role="teacher" remoteName="Ana" call={call} />);
+        expect(screen.getByRole('alert')).toHaveTextContent('Lesson calls come with the Teacher plan.');
+        expect(screen.getByRole('link', { name: 'View plans' })).toHaveAttribute('href', '/pricing');
+        rerender(<CallWindow role="student" remoteName="Clara" call={call} />);
+        expect(screen.getByRole('alert')).toHaveTextContent('This call is no longer available.');
+        expect(screen.queryByRole('link')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('shows the connection route in the green dot tooltip and reconnects in amber', () => {
+        const props = { role: 'student', remoteName: 'Clara' } as const;
+        const call = makeCall({ status: 'connected' });
+        const { rerender } = render(<CallWindow {...props} call={call} />);
+        expect(screen.getByTitle('Connected directly')).toHaveClass('bg-green-400');
+        rerender(<CallWindow {...props} call={{ ...call, relay: true }} />);
+        expect(screen.getByTitle('Connected through a relay')).toHaveClass('bg-green-400');
+        rerender(<CallWindow {...props} call={makeCall({ status: 'reconnecting' })} />);
+        expect(screen.getByTitle('Reconnecting')).toHaveClass('bg-amber-400');
+    });
+
+    it('toggles the local microphone and camera and lets the student leave without a menu', async () => {
         const mic = fakeTrack('audio');
         const camera = fakeTrack('video');
         const local = fakeStream([mic, camera]);
         stubGetUserMedia(local);
         const call = makeCall({ status: 'connected' });
-        const { rerender } = render(<CallWindow role="student" remoteName="Clara" call={call} />);
+        render(<CallWindow role="student" remoteName="Clara" call={call} />);
 
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledWith(local));
         fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
@@ -852,12 +1038,9 @@ describe('CallWindow', () => {
         expect(mic.enabled).toBe(true);
 
         fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
-        expect(call.leave).toHaveBeenCalled();
+        expect(screen.queryByRole('menu')).toBeNull();
+        expect(call.leave).toHaveBeenCalledOnce();
         expect(call.end).not.toHaveBeenCalled();
-
-        rerender(<CallWindow role="teacher" remoteName="Clara" call={call} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
-        expect(call.end).toHaveBeenCalled();
 
         cleanup();
         expect(mic.stop).toHaveBeenCalled();
