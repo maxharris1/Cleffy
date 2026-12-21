@@ -60,6 +60,7 @@ const run = (command: string, env: Record<string, string>) => {
 };
 
 const SYS_TOOLS = [
+    'awk',
     'bash',
     'sh',
     'env',
@@ -82,7 +83,6 @@ const SYS_TOOLS = [
     'cp',
     'chmod',
     'ln',
-    'stat',
 ];
 
 const resolveHostTool = (name: string): string => {
@@ -143,8 +143,9 @@ interface FullSetupFixtureOptions {
     npmInstallMode?: string;
     npmSymlinkIntoHome?: boolean;
     npmNoop?: boolean;
+    npmCustomScript?: Partial<Record<'supabase' | 'deno', string>>;
     curlFail?: boolean;
-    stripeArchiveVersion?: string;
+    stripeArchiveBody?: string;
     stripeInstallMode?: string;
     recordPrivilegeTools?: boolean;
     extraEnv?: Record<string, string>;
@@ -158,11 +159,13 @@ const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
     const globalBin = join(root, 'global-bin');
     const shadowBin = join(root, 'shadow-bin');
     const home = join(root, 'home');
+    const laneHome = join(root, 'lane-home');
+    const customScriptsDir = join(root, 'custom-scripts');
     const logs = join(root, 'logs');
     const stripeStage = join(root, 'stripe-stage');
     const stripeTarball = join(root, 'stripe.tar.gz');
 
-    for (const dir of [sysBin, stubs, globalBin, home, logs, stripeStage]) {
+    for (const dir of [sysBin, stubs, globalBin, home, laneHome, customScriptsDir, logs, stripeStage]) {
         mkdirSync(dir, { recursive: true });
         if (asRoot) chmodSync(dir, 0o755);
     }
@@ -178,7 +181,17 @@ const createFullSetupFixture = (opts: FullSetupFixtureOptions = {}) => {
         symlinkSync(resolveHostTool(tool), join(sysBin, tool));
     }
 
-    writeToolStub(join(stripeStage, 'stripe'), 'stripe', opts.stripeArchiveVersion ?? PINNED_VERSIONS.stripe, 0o755);
+    for (const [pkg, body] of Object.entries(opts.npmCustomScript ?? {})) {
+        if (body !== undefined) {
+            writeFileSync(join(customScriptsDir, pkg), `#!/usr/bin/env bash\n${body}\n`);
+        }
+    }
+
+    if (opts.stripeArchiveBody !== undefined) {
+        writeExecutable(join(stripeStage, 'stripe'), opts.stripeArchiveBody, 0o755);
+    } else {
+        writeToolStub(join(stripeStage, 'stripe'), 'stripe', PINNED_VERSIONS.stripe, 0o755);
+    }
     const tarResult = spawnSync('tar', ['-czf', stripeTarball, '-C', stripeStage, 'stripe'], { encoding: 'utf8' });
     if (tarResult.status !== 0) {
         throw new Error(`Failed to create stripe fixture tarball: ${tarResult.stderr}`);
@@ -227,7 +240,9 @@ if [ "\${1:-}" = i ] && [ "\${2:-}" = -g ]; then
         mkdir -p "$prefix/bin"
         dest="$prefix/bin/$pkg"
     fi
-    if [ "$pkg" = deno ]; then
+    if [ -f "$CUSTOM_SCRIPTS_DIR/$pkg" ]; then
+        cp "$CUSTOM_SCRIPTS_DIR/$pkg" "$dest"
+    elif [ "$pkg" = deno ]; then
         printf '#!/usr/bin/env bash\\nprintf "deno %s (stable, release, x86_64-unknown-linux-gnu)\\\\n"\\n' "$ver" >"$dest"
     else
         printf '#!/usr/bin/env bash\\nprintf "%s\\\\n"\\n' "$ver" >"$dest"
@@ -312,6 +327,7 @@ exec "${REAL_CHMOD}" "$@"`,
         HOME: home,
         STUB_LOG: logs,
         GLOBAL_BIN: globalBin,
+        CUSTOM_SCRIPTS_DIR: customScriptsDir,
         STRIPE_TARBALL: stripeTarball,
         NPM_FAIL_GLOBAL: failGlobalList,
         NPM_FAIL_LOCAL: opts.failLocalNpm ? '1' : '0',
@@ -340,7 +356,7 @@ exec "${REAL_CHMOD}" "$@"`,
     const runFreshShell = (cmd: string) =>
         spawnSync(resolveHostTool('bash'), ['--noprofile', '--norc', '-c', cmd], {
             encoding: 'utf8',
-            env: { PATH: lanePath, HOME: home },
+            env: { PATH: lanePath, HOME: asRoot ? laneHome : home },
         });
 
     const clearLogs = () => {
@@ -470,6 +486,84 @@ describe('cloud-setup.sh full entry point readiness (ac-1)', () => {
             }
         },
     );
+
+    it('rejects a drifted supabase CLI whose update notice mentions the pinned version on stdout', () => {
+        const fx = createFullSetupFixture({
+            homeBinOnPath: true,
+            npmCustomScript: { supabase: "printf '3.1.0\\nupdate available: 3.2.0\\n'" },
+        });
+        try {
+            const result = fx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain(`supabase ${PINNED_VERSIONS.supabase} installed`);
+            expect(result.stderr).toContain(
+                `[cloud-setup] FAILED supabase: pinned version ${PINNED_VERSIONS.supabase} not resolved on PATH`,
+            );
+            expect(fx.runFreshShell('supabase --version').stdout.split('\n')[0]).toBe('3.1.0');
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('accepts a pinned supabase CLI followed by an unrelated update notice line', () => {
+        const fx = createFullSetupFixture({
+            homeBinOnPath: true,
+            npmCustomScript: { supabase: "printf '3.2.0\\nA new version of Supabase CLI is available: v3.3.0\\n'" },
+        });
+        try {
+            const result = fx.runSetup();
+            expect(result.status, result.stderr).toBe(0);
+            expect(result.stdout).toContain(`supabase ${PINNED_VERSIONS.supabase} installed`);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('rejects drifted deno and stripe CLIs whose extra text mentions the pinned version, and nonzero version exits', () => {
+        const denoFx = createFullSetupFixture({
+            homeBinOnPath: true,
+            npmCustomScript: { deno: "printf 'deno 2.7.13 (update available: 2.7.14)\\nv8 2.7.14\\n'" },
+        });
+        try {
+            const result = denoFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} installed`);
+            expect(result.stderr).toContain(
+                `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
+            );
+        } finally {
+            denoFx.cleanup();
+        }
+
+        const stripeFx = createFullSetupFixture({
+            homeBinOnPath: true,
+            stripeArchiveBody: "printf 'stripe version 1.55.0\\nupdate available: 1.56.0\\n'",
+        });
+        try {
+            const result = stripeFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stdout).not.toContain(`stripe ${PINNED_VERSIONS.stripe} installed`);
+            expect(result.stderr).toContain(
+                `[cloud-setup] FAILED stripe: pinned version ${PINNED_VERSIONS.stripe} not resolved on PATH`,
+            );
+        } finally {
+            stripeFx.cleanup();
+        }
+
+        const nonzeroExitFx = createFullSetupFixture({
+            homeBinOnPath: true,
+            npmCustomScript: { supabase: "printf '3.2.0\\n'; exit 1" },
+        });
+        try {
+            const result = nonzeroExitFx.runSetup();
+            expect(result.status).not.toBe(0);
+            expect(result.stderr).toContain(
+                `[cloud-setup] FAILED supabase: pinned version ${PINNED_VERSIONS.supabase} not resolved on PATH`,
+            );
+        } finally {
+            nonzeroExitFx.cleanup();
+        }
+    });
 });
 
 describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac-2)', () => {
@@ -544,6 +638,43 @@ describe('cloud-setup.sh fresh-shell visibility and root-mode lane isolation (ac
             expect(fx.log('useradd')).toBe('');
             expect(fx.log('runuser')).toBe('');
             expect(fx.log('chmod')).toBe('');
+
+            expect(fx.runFreshShell('supabase --version').stdout.trim()).toBe(PINNED_VERSIONS.supabase);
+            expect(fx.runFreshShell('deno --version').stdout).toContain(`deno ${PINNED_VERSIONS.deno}`);
+            expect(
+                fx.runFreshShell('STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 stripe --version').stdout,
+            ).toContain(PINNED_VERSIONS.stripe);
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it('rejects a 0755 global deno launcher that depends on the private installer HOME when running as root (install and reuse)', () => {
+        const fx = createFullSetupFixture({
+            asRoot: true,
+            homeMode: 0o700,
+            npmCustomScript: { deno: 'exec "$HOME/.deno/bin/deno" "$@"' },
+        });
+        try {
+            chmodSync(fx.home, 0o755);
+            writeToolStub(join(fx.home, '.deno/bin/deno'), 'deno', PINNED_VERSIONS.deno, 0o755);
+            chmodSync(fx.home, 0o700);
+
+            const onInstall = fx.runSetup();
+            expect(onInstall.status).not.toBe(0);
+            expect(onInstall.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} installed`);
+            expect(onInstall.stderr).toContain(
+                `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
+            );
+
+            expect(fx.runFreshShell('deno --version').status).toBe(127);
+
+            const onReuse = fx.runSetup({ NPM_NOOP: '1' });
+            expect(onReuse.status).not.toBe(0);
+            expect(onReuse.stdout).not.toContain(`deno ${PINNED_VERSIONS.deno} already installed`);
+            expect(onReuse.stderr).toContain(
+                `[cloud-setup] FAILED deno: pinned version ${PINNED_VERSIONS.deno} not resolved on PATH`,
+            );
         } finally {
             fx.cleanup();
         }
@@ -826,6 +957,27 @@ printf "update available: %s %s\\n" "${PINNED_VERSIONS.supabase}" "${sentinelStd
             assertRedacted(`${result.stdout}\n${result.stderr}`, noisyDriftFx.root);
         } finally {
             noisyDriftFx.cleanup();
+        }
+
+        for (const nulPayload of ["printf '3.1.0\\000\\n'", "printf '3.2.0\\000\\n'"]) {
+            const nulFx = createFullSetupFixture({
+                homeBinOnPath: true,
+                npmCustomScript: { supabase: nulPayload },
+                extraEnv: { STRIPE_SECRET_KEY_TEST: sentinelSecret },
+            });
+            try {
+                const result = nulFx.runSetup();
+                expect(result.status).not.toBe(0);
+                expect(result.stderr).toContain(
+                    `[cloud-setup] FAILED supabase: pinned version ${PINNED_VERSIONS.supabase} not resolved on PATH`,
+                );
+                const combined = `${result.stdout}\n${result.stderr}`;
+                expect(combined).not.toContain('warning:');
+                expect(combined).not.toContain('ignored null byte');
+                assertRedacted(combined, nulFx.root);
+            } finally {
+                nulFx.cleanup();
+            }
         }
     });
 });

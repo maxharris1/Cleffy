@@ -6,7 +6,19 @@ SUPABASE_VERSION=3.2.0
 DENO_VERSION=2.7.14
 STRIPE_VERSION=1.56.0
 
-has_version_token() { tr -s '[:space:]' '\n' | grep -Fx -- "$1" >/dev/null; }
+version_matches() {
+    LC_ALL=C tr '\0' '\1' | LC_ALL=C TOOL_NAME="$1" PIN_VERSION="$2" awk '
+        NR == 1 {
+            sub(/\r$/, "")
+            name = ENVIRON["TOOL_NAME"]
+            ver = ENVIRON["PIN_VERSION"]
+            if (name == "supabase") ok = (NF == 1 && $1 == ver)
+            else if (name == "deno") ok = (NF >= 2 && $1 == "deno" && $2 == ver)
+            else if (name == "stripe") ok = (NF == 3 && $1 == "stripe" && $2 == "version" && $3 == ver)
+        }
+        END { exit(ok ? 0 : 1) }
+    '
+}
 
 has_perm() {
     [ -n "$(find "$1" -maxdepth 0 -perm "$2" 2>/dev/null || true)" ]
@@ -33,7 +45,7 @@ path_accessible_by_other() {
         if [ -L "$next" ]; then
             hops=$((hops + 1))
             [ "$hops" -le 40 ] || return 1
-            target="$(readlink -- "$next")" || return 1
+            target="$(readlink -- "$next" 2>/dev/null)" || return 1
             [ -n "$target" ] || return 1
             if [[ "$target" == */ && "${#rem[@]}" -eq 0 ]]; then
                 return 1
@@ -60,22 +72,41 @@ path_accessible_by_other() {
 }
 
 verify_tool() {
-    local name="$1" version="$2" quiet="${3:-}" tool_path out status=0
-    tool_path="$(BASH_ENV= bash --noprofile --norc -c 'type -P -- "$1"' _ "$name" 2>/dev/null || true)"
+    local name="$1" version="$2" quiet="${3:-}" is_root=0 tool_path probe_home="" status=0
+    local -a stripe_env=()
+    [ "$(id -u)" = 0 ] && is_root=1
+    if [ "$is_root" -eq 1 ]; then
+        tool_path="$(env -i PATH="$PATH" bash --noprofile --norc -c 'type -P -- "$1"' _ "$name" 2>/dev/null || true)"
+    else
+        tool_path="$(BASH_ENV= bash --noprofile --norc -c 'type -P -- "$1"' _ "$name" 2>/dev/null || true)"
+    fi
     if [[ -z "$tool_path" || "$tool_path" != /* ]]; then
         [ "$quiet" = quiet ] || echo "[cloud-setup] FAILED $name: not found on PATH" >&2
         return 1
     fi
-    if [ "$(id -u)" = 0 ] && ! path_accessible_by_other "$tool_path"; then
+    if [ "$is_root" -eq 1 ] && ! path_accessible_by_other "$tool_path"; then
         [ "$quiet" = quiet ] || echo "[cloud-setup] FAILED $name: not accessible to a non-root lane user" >&2
         return 1
     fi
-    if [ "$name" = stripe ]; then
-        out="$(STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1 BASH_ENV= bash --noprofile --norc -c '"$1" --version' _ "$tool_path" 2>/dev/null)" || status=$?
+    [ "$name" = stripe ] && stripe_env=(STRIPE_NO_AUTO_UPDATE=1 STRIPE_CLI_TELEMETRY_OPTOUT=1)
+    if [ "$is_root" -eq 1 ]; then
+        probe_home="$(mktemp -d)"
+        (
+            set -o pipefail
+            env -i PATH="$PATH" HOME="$probe_home" ${stripe_env[@]+"${stripe_env[@]}"} \
+                bash --noprofile --norc -c '"$1" --version' _ "$tool_path" 2>/dev/null |
+                version_matches "$name" "$version"
+        ) || status=$?
+        rm -rf "$probe_home"
     else
-        out="$(BASH_ENV= bash --noprofile --norc -c '"$1" --version' _ "$tool_path" 2>/dev/null)" || status=$?
+        (
+            set -o pipefail
+            env ${stripe_env[@]+"${stripe_env[@]}"} BASH_ENV= \
+                bash --noprofile --norc -c '"$1" --version' _ "$tool_path" 2>/dev/null |
+                version_matches "$name" "$version"
+        ) || status=$?
     fi
-    if [ "$status" -ne 0 ] || ! has_version_token "$version" <<<"$out"; then
+    if [ "$status" -ne 0 ]; then
         [ "$quiet" = quiet ] || echo "[cloud-setup] FAILED $name: pinned version $version not resolved on PATH" >&2
         return 1
     fi
