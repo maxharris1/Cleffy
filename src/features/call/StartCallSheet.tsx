@@ -12,11 +12,9 @@ import { ErrorText } from '@/ui/ErrorText';
 import { Spinner } from '@/ui/Loading';
 import { SkeletonBlock } from '@/ui/Skeleton';
 
-interface StartCallSheetProps {
-    rosterId: string;
-    studentName: string | null;
+type StartCallSheetProps = ({ rosterId: string; studentName: string | null } | { teacherName: string | null }) & {
     onClose: () => void;
-}
+};
 
 async function hasMediaPermission() {
     if (!navigator.permissions?.query) return false;
@@ -84,11 +82,14 @@ const MicrophoneLevel = ({ level }: { level: number }) => (
     </div>
 );
 
-export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallSheetProps) => {
-    const name = studentName?.trim();
-    const firstName = !name || name === 'your student' ? 'your student' : name.split(/\s+/)[0];
-    const title = `Call ${firstName}`;
-    const { start, end } = useLessonCallContext();
+export const StartCallSheet = (props: StartCallSheetProps) => {
+    const { onClose } = props;
+    const joining = 'teacherName' in props;
+    const name = (joining ? props.teacherName : props.studentName)?.trim();
+    const fallback = joining ? 'your teacher' : 'your student';
+    const firstName = !name || name === fallback ? fallback : name.split(/\s+/)[0];
+    const title = joining ? `Join ${firstName}'s call` : `Call ${firstName}`;
+    const { start, end, join, leave } = useLessonCallContext();
     const media = useLocalMedia();
     const { start: startPreview } = media;
     const [loading, setLoading] = useState(true);
@@ -117,7 +118,8 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
 
     const cancel = () => {
         cancelled.current = true;
-        if (startingStream) end();
+        const cancelPending = joining ? leave : end;
+        if (startingStream) cancelPending();
         onClose();
     };
 
@@ -126,7 +128,8 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
         if (!stream) return;
         setStartingStream(stream);
         try {
-            await start(rosterId, stream);
+            if (joining) await join(stream);
+            else await start(props.rosterId, stream);
         } catch {
             setStartingStream(null);
             setStartFailed(true);
@@ -137,15 +140,27 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
 
     const preview = media.permissionState === 'granted' ? (startingStream ?? media.stream) : null;
     const ready = !loading && !startingStream && !!preview;
+    const primaryRef = useRef<HTMLButtonElement>(null);
+    const initialFocusHandled = useRef(false);
+    useEffect(() => {
+        const primary = primaryRef.current;
+        if (!ready || !primary || initialFocusHandled.current) return;
+        initialFocusHandled.current = true;
+        const dialog = primary.closest('[role="dialog"]');
+        if (!dialog?.querySelector(':focus')) primary.focus();
+    }, [ready]);
+
     const failure =
         media.permissionState === 'granted' || media.permissionState === 'prompt' ? null : media.permissionState;
 
     return (
-        <Dialog label={title} onClose={cancel} sheet maxWidth={520}>
+        <Dialog label={title} onClose={cancel} initialFocus={ready ? primaryRef : undefined} sheet maxWidth={520}>
             <div className="flex flex-col gap-4">
-                <p className="-mt-2 text-sm text-ink-muted [overflow-wrap:anywhere]">
-                    Only {firstName} sees Join call.
-                </p>
+                {!joining && (
+                    <p className="-mt-2 text-sm text-ink-muted [overflow-wrap:anywhere]">
+                        Only {firstName} sees Join call.
+                    </p>
+                )}
                 <div className="relative aspect-[472/222] min-h-40 w-full overflow-hidden rounded-xl bg-paper-deep">
                     {loading ? (
                         <div role="status" className="h-full">
@@ -167,7 +182,7 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
                                     {media.deniedHelp && <p className="text-ink-muted">{media.deniedHelp}</p>}
                                 </div>
                             ) : (
-                                <p>Allow your camera and microphone to start the call.</p>
+                                <p>Allow your camera and microphone to {joining ? 'join' : 'start'} the call.</p>
                             )}
                             <Button
                                 variant="secondary"
@@ -212,13 +227,14 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
                 >
                     I'm wearing headphones
                 </CheckboxRow>
-                {startFailed && <ErrorText>Couldn’t start the call. Try again.</ErrorText>}
+                {startFailed && <ErrorText>Couldn’t {joining ? 'join' : 'start'} the call. Try again.</ErrorText>}
                 <div className="flex flex-wrap justify-end gap-2">
                     <Button variant="secondary" onClick={cancel}>
                         Cancel
                     </Button>
                     <Button
                         disabled={!ready}
+                        ref={primaryRef}
                         aria-busy={!!startingStream}
                         onClick={() => void confirm()}
                         className="max-w-full"
@@ -226,10 +242,10 @@ export const StartCallSheet = ({ rosterId, studentName, onClose }: StartCallShee
                         {startingStream ? (
                             <>
                                 <Spinner />
-                                Starting…
+                                {joining ? 'Joining…' : 'Starting…'}
                             </>
                         ) : (
-                            <span className="truncate">{title}</span>
+                            <span className="truncate">{joining ? 'Join call' : title}</span>
                         )}
                     </Button>
                 </div>

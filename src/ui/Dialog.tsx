@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 
 import { dialogStack } from '@/ui/dialogStack';
 import { dialogPanelModule as dialogPanel } from '@/ui/lazyPrimitives';
@@ -11,6 +11,7 @@ export interface DialogProps {
     label: string;
     onClose: () => void;
     children: ReactNode;
+    initialFocus?: RefObject<HTMLElement | null>;
     /** Renders a title row with a close button. */
     withHeader?: boolean;
     /** Bottom sheet on phones, centered on sm+. */

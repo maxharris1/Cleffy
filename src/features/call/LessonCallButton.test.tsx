@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { IDLE_LESSON_CALL_CONTEXT, LessonCallContext } from '@/features/call/lessonCallContext';
@@ -65,7 +66,10 @@ beforeEach(() => {
     vi.clearAllMocks();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+});
 
 describe('LessonCallButton for the score owner', () => {
     it.each<EffectiveTier>(['free', 'personal'])('shows no Lesson call on the %s plan and opens no call', (tier) => {
@@ -77,14 +81,19 @@ describe('LessonCallButton for the score owner', () => {
     });
 
     it('shows Lesson call on an Academy seat and calls the student from the sheet', async () => {
+        const stream = { getTracks: () => [], getVideoTracks: () => [], getAudioTracks: () => [] };
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => stream } });
         onPlan('academy', 'studio_member');
         render(<Header {...OWNER} />);
 
         fireEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Call Ana Lopez' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Allow camera and microphone' }));
+        const primary = screen.getByRole('button', { name: 'Call Ana' });
+        await waitFor(() => expect(primary).toHaveFocus());
+        expect(call.start).not.toHaveBeenCalled();
+        await userEvent.click(primary);
 
-        expect(call.start).toHaveBeenCalledTimes(1);
-        expect(call.start).toHaveBeenCalledWith('roster-1', undefined);
+        expect(call.start).toHaveBeenCalledExactlyOnceWith('roster-1', stream);
     });
 
     it('lets a Teacher end a connected call even on a score without a student copy', async () => {
@@ -133,7 +142,7 @@ describe('LessonCallButton for the student', () => {
         expect(call.join).not.toHaveBeenCalled();
     });
 
-    it('shows Join call and the notice from the start to the end of the teacher’s call', () => {
+    it('shows Join call and the notice from the start to the end of the teacher’s call', async () => {
         const { container, rerender } = render(<Header {...STUDENT} />);
         expect(container).toBeEmptyDOMElement();
 
@@ -143,10 +152,12 @@ describe('LessonCallButton for the student', () => {
         const joins = screen.getAllByRole('button', { name: 'Join call' });
         expect(joins).toHaveLength(2);
         fireEvent.click(joins[0]!);
-        expect(call.join).toHaveBeenCalledTimes(1);
+        const sheet = await screen.findByRole('dialog', { name: "Join your teacher's call" });
+        expect(call.join).not.toHaveBeenCalled();
 
         call.teacherInCall = false;
         rerender(<Header {...STUDENT} />);
+        expect(sheet).not.toBeInTheDocument();
         expect(container).toBeEmptyDOMElement();
     });
 

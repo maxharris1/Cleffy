@@ -2308,7 +2308,7 @@ describe('CloudViewer lesson call button', () => {
         await openLeosCopy();
 
         await userEvent.click(await screen.findByRole('button', { name: 'Lesson call' }));
-        expect(await screen.findByRole('button', { name: 'Call Leo Park' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Call Leo' })).toBeDisabled();
         expect(callChannels.opened).toHaveLength(0);
     });
 });
@@ -2331,6 +2331,13 @@ describe('CloudViewer call window', () => {
             getAudioTracks: () => tracks.filter((track) => track.kind === 'audio'),
             getVideoTracks: () => tracks.filter((track) => track.kind === 'video'),
         }) as unknown as MediaStream;
+
+    const confirmPreview = async (action: string) => {
+        const sheet = within(await screen.findByRole('dialog'));
+        await userEvent.click(await sheet.findByRole('button', { name: 'Allow camera and microphone' }));
+        await sheet.findByText('You · mirrored');
+        await userEvent.click(sheet.getByRole('button', { name: action }));
+    };
 
     const studentCopyIndex = (studentName = 'Leo Park') =>
         buildCopyIndex(
@@ -2396,7 +2403,7 @@ describe('CloudViewer call window', () => {
         expect(publishedDock()).toBe('');
 
         await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
-        await userEvent.click(await screen.findByRole('button', { name: 'Call Leo Park' }));
+        await confirmPreview('Call Leo');
 
         const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
         expect(callChannels.opened).toMatchObject([{ rosterId: 'r-leo', studentId: 'u-leo' }]);
@@ -2437,7 +2444,7 @@ describe('CloudViewer call window', () => {
         renderViewer();
         await screen.findByRole('link', { name: 'Back to Leo Park' });
         await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
-        await userEvent.click(await screen.findByRole('button', { name: 'Call Leo Park' }));
+        await confirmPreview('Call Leo');
         await screen.findByRole('region', { name: 'Lesson call' });
         await waitFor(() => expect(peers[0]!.replaceTrack).toHaveBeenCalledWith(camera));
 
@@ -2489,6 +2496,8 @@ describe('CloudViewer call window', () => {
     it('mounts CallWindow for an invited student on Join call and clears on Leave', async () => {
         flags.lessonCall = true;
         sessionKind.userType = 'student';
+        const getUserMedia = vi.fn(async () => fakeStream([fakeTrack('audio'), fakeTrack('video')]));
+        stubMediaDevices(getUserMedia);
         fetchDocument.mockResolvedValue(serverDoc({ owner_id: 'owner' }));
         fetchMyRole.mockResolvedValue('editor');
 
@@ -2511,8 +2520,11 @@ describe('CloudViewer call window', () => {
         await userEvent.click(
             within(screen.getByRole('navigation', { name: 'Score' })).getByRole('button', { name: 'Join call' }),
         );
+        expect(await screen.findByRole('dialog', { name: "Join Ana's call" })).toBeVisible();
+        await confirmPreview('Join call');
 
         const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
+        expect(getUserMedia).toHaveBeenCalledOnce();
         expect(within(callRegion).getByRole('status')).toHaveTextContent('Connecting…');
         expect(publishedDock()).toBe('336px');
         expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
@@ -2536,6 +2548,7 @@ describe('CloudViewer call window', () => {
 
     it('falls back to "your student" when a student copy name is blank', async () => {
         flags.lessonCall = true;
+        stubMediaDevices(async () => fakeStream([fakeTrack('audio'), fakeTrack('video')]));
         fetchCopyIndex.mockResolvedValue(studentCopyIndex('   '));
         fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
 
@@ -2548,7 +2561,7 @@ describe('CloudViewer call window', () => {
         });
         renderViewer();
         await userEvent.click(await screen.findByRole('button', { name: 'Lesson call' }));
-        await userEvent.click(await screen.findByRole('button', { name: 'Call your student' }));
+        await confirmPreview('Call your student');
 
         const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
         expect(within(callRegion).getByRole('status')).toHaveTextContent('Waiting for your student to join');

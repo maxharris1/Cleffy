@@ -26,14 +26,16 @@ const entry: LessonCallEntry = {
 afterEach(cleanup);
 
 describe('CallStartedNotice', () => {
-    it('names the teacher, joins from the notice and disappears when the invitation ends', () => {
+    it('opens the teacher’s pre-join sheet and disappears when the invitation ends', async () => {
         const { rerender, container } = render(<CallStartedNotice entry={entry} teacherName=" Ana Silva " />);
 
         expect(screen.getByRole('status')).toHaveTextContent('Ana started a lesson call');
         fireEvent.click(screen.getByRole('button', { name: 'Join call' }));
-        expect(entry.call.join).toHaveBeenCalledTimes(1);
+        const sheet = await screen.findByRole('dialog', { name: "Join Ana's call" });
+        expect(entry.call.join).not.toHaveBeenCalled();
 
         rerender(<CallStartedNotice entry={{ ...entry, seat: null }} teacherName="Ana Silva" />);
+        expect(sheet).not.toBeInTheDocument();
         expect(container).toBeEmptyDOMElement();
     });
 
