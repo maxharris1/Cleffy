@@ -13,11 +13,14 @@ const makeCall = (state: CallState, remoteStream: MediaStream | null = null): Us
     remoteStream,
     relay: false,
     teacherInCall: true,
+    remoteMuted: null,
+    remoteCameraOff: null,
     start: vi.fn(async () => undefined),
     join: vi.fn(async () => undefined),
     leave: vi.fn(),
     end: vi.fn(),
     setLocalStream: vi.fn(async () => undefined),
+    setMediaState: vi.fn(),
 });
 
 const fakeTrack = (kind: 'audio' | 'video') =>

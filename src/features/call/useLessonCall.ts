@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { CallPeerEngine, type CallEngineSnapshot, type CallRole } from '@/features/call/peerConnection';
+import {
+    CallPeerEngine,
+    type CallEngineSnapshot,
+    type CallMediaState,
+    type CallRole,
+} from '@/features/call/peerConnection';
 import { fetchDocument } from '@/features/library/documentsService';
 import { features } from '@/lib/features';
 import { getSupabase } from '@/lib/supabase';
@@ -16,11 +21,14 @@ export interface UseLessonCallOptions {
 
 export interface UseLessonCallResult extends CallEngineSnapshot {
     teacherInCall: boolean;
+    remoteMuted: boolean | null;
+    remoteCameraOff: boolean | null;
     start(): Promise<void>;
     join(): Promise<void>;
     leave(): void;
     end(): void;
     setLocalStream(stream: MediaStream | null): Promise<void>;
+    setMediaState(media: CallMediaState): void;
 }
 
 interface ActiveCall {
@@ -32,6 +40,7 @@ interface Session {
     key: string;
     engine: CallEngineSnapshot;
     teacherInCall: boolean;
+    remotePeer?: CallMediaState;
 }
 
 const IDLE_ENGINE: CallEngineSnapshot = {
@@ -45,6 +54,7 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
     const [session, setSession] = useState<Session | null>(null);
     const activeRef = useRef<ActiveCall | null>(null);
     const pendingStream = useRef<MediaStream | null>(null);
+    const pendingMedia = useRef<CallMediaState | null>(null);
     const enabled = features.lessonCall && !!scoreId && !!studentId;
     const sessionKey = enabled && userId ? JSON.stringify([scoreId, studentId, role, userId]) : null;
 
@@ -67,25 +77,36 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
         [replacePendingStream],
     );
 
+    const setMediaState = useCallback((media: CallMediaState) => {
+        const active = activeRef.current;
+        if (active) active.engine.setMediaState(media);
+        else pendingMedia.current = media;
+    }, []);
+
+    const clearPendingMedia = useCallback(() => {
+        pendingMedia.current = null;
+        replacePendingStream(null);
+    }, [replacePendingStream]);
+
     const leave = useCallback(() => {
         const active = activeRef.current;
         if (active) active.engine.leave();
-        else replacePendingStream(null);
-    }, [replacePendingStream]);
+        else clearPendingMedia();
+    }, [clearPendingMedia]);
 
     const end = useCallback(() => {
         const active = activeRef.current;
         if (active) active.engine.end();
-        else if (role === 'teacher') replacePendingStream(null);
-    }, [role, replacePendingStream]);
+        else if (role === 'teacher') clearPendingMedia();
+    }, [role, clearPendingMedia]);
 
     useEffect(() => {
         window.addEventListener('pagehide', leave);
         return () => {
             window.removeEventListener('pagehide', leave);
-            replacePendingStream(null);
+            clearPendingMedia();
         };
-    }, [scoreId, studentId, role, enabled, leave, replacePendingStream]);
+    }, [scoreId, studentId, role, enabled, leave, clearPendingMedia]);
 
     useEffect(() => {
         if (!enabled) return;
@@ -107,7 +128,7 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
         let retry: ReturnType<typeof setTimeout> | undefined;
         let attempt = 0;
 
-        const update = (patch: Partial<Pick<Session, 'engine' | 'teacherInCall'>>) => {
+        const update = (patch: Partial<Omit<Session, 'key'>>) => {
             if (cancelled) return;
             setSession((prev) => {
                 const base =
@@ -141,8 +162,9 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
                 },
                 onPeers: (peers) => {
                     const teacherInCall = peers.some((peer) => peer.role === 'teacher' && peer.inCall);
+                    const remotePeer = peers.find((peer) => peer.role !== role && peer.inCall);
                     if (active) active.teacherInCall = teacherInCall;
-                    update({ teacherInCall });
+                    update({ teacherInCall, remotePeer });
                 },
                 onMessage: (message) => {
                     void active?.engine.handleMessage(message);
@@ -161,6 +183,10 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
             });
             active = { engine, teacherInCall: false };
             activeRef.current = active;
+            if (pendingMedia.current) {
+                engine.setMediaState(pendingMedia.current);
+                pendingMedia.current = null;
+            }
             if (pendingStream.current) {
                 void engine.setLocalStream(pendingStream.current);
                 pendingStream.current = null;
@@ -192,10 +218,13 @@ export const useLessonCall = ({ scoreId, studentId, role }: UseLessonCallOptions
     return {
         ...(current?.engine ?? IDLE_ENGINE),
         teacherInCall: current?.teacherInCall ?? false,
+        remoteMuted: current?.remotePeer?.muted ?? null,
+        remoteCameraOff: current?.remotePeer?.cameraOff ?? null,
         start,
         join,
         leave,
         end,
         setLocalStream,
+        setMediaState,
     };
 };

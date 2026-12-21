@@ -67,11 +67,14 @@ const IDLE = {
     remoteStream: null,
     relay: false,
     teacherInCall: false,
+    remoteMuted: null,
+    remoteCameraOff: null,
     start: expect.any(Function),
     join: expect.any(Function),
     leave: expect.any(Function),
     end: expect.any(Function),
     setLocalStream: expect.any(Function),
+    setMediaState: expect.any(Function),
 } as const;
 
 const localStream = () => {
@@ -795,6 +798,45 @@ async function connectedCall() {
     expect(call.student.result.current.state).toEqual(CONNECTED);
     return call;
 }
+
+it.each(['start', 'leave', 'end'] as const)('handles pending media presence before teacher %s', async (action) => {
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+    fetchCallIce.mockResolvedValue({ ok: true, iceServers: [], ttlSeconds: 600, relay: false } satisfies CallIceResult);
+    const { result, identify, channels, unmount } = setup();
+    result.current.setMediaState({ muted: false, cameraOff: false });
+    if (action !== 'start') result.current[action]();
+    await identify('owner');
+    const channel = channels[0]!;
+    channel.status?.('SUBSCRIBED');
+    await act(() => result.current.start());
+
+    expect(channel.track).toHaveBeenLastCalledWith({
+        ...teacherPresence,
+        muted: action !== 'start',
+        cameraOff: action !== 'start',
+    });
+    unmount();
+});
+
+it('shares media presence in both directions and clears remote flags when the peer leaves', async () => {
+    const { teacher, student, run, settle, teardown } = await setupLinkedCall();
+    teacher.result.current.setMediaState({ muted: false, cameraOff: true });
+    await run(() => teacher.result.current.start());
+    expect(teacher.result.current).toMatchObject({ remoteMuted: null, remoteCameraOff: null });
+    expect(student.result.current).toMatchObject({ remoteMuted: false, remoteCameraOff: true });
+
+    student.result.current.setMediaState({ muted: true, cameraOff: false });
+    await run(() => student.result.current.join());
+    expect(teacher.result.current).toMatchObject({ remoteMuted: true, remoteCameraOff: false });
+
+    student.result.current.setMediaState({ muted: false, cameraOff: false });
+    await settle();
+    expect(teacher.result.current).toMatchObject({ remoteMuted: false, remoteCameraOff: false });
+    act(() => student.result.current.leave());
+    await settle();
+    expect(teacher.result.current).toMatchObject({ remoteMuted: null, remoteCameraOff: null });
+    await teardown();
+});
 
 it('teacher end() moves both sides to ended and clears teacher presence', async () => {
     const { bus, teacher, student, settle, teardown } = await connectedCall();

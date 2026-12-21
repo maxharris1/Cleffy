@@ -19,11 +19,14 @@ const connectedCall = (): UseLessonCallResult => ({
     }) as unknown as MediaStream,
     relay: false,
     teacherInCall: true,
+    remoteMuted: null,
+    remoteCameraOff: null,
     start: vi.fn(),
     join: vi.fn(),
     leave: vi.fn(),
     end: vi.fn(),
     setLocalStream: vi.fn(),
+    setMediaState: vi.fn(),
 });
 
 beforeEach(() => {
