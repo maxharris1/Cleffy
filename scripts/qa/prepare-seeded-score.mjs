@@ -5,7 +5,9 @@
 //     CLEFFY_LOCAL_SUPABASE_URL="$API_URL" CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
 //         node scripts/qa/prepare-seeded-score.mjs [--verify]
 
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { constants, inflateSync } from 'node:zlib';
+
+import { PDFDocument, PDFName, PDFRawStream, StandardFonts, rgb } from 'pdf-lib';
 
 const FIXTURE = Object.freeze({
     email: 'qa-one-score@cleffy.test',
@@ -63,6 +65,21 @@ const buildFixturePdf = async () => {
     return Buffer.from(await pdf.save());
 };
 
+// PDFDocument.load leaves content streams compressed, so a damaged page only shows when it is inflated.
+const damagedStream = (pdf) => {
+    for (const [ref, object] of pdf.context.enumerateIndirectObjects()) {
+        if (!(object instanceof PDFRawStream) || object.dict.get(PDFName.of('Filter')) !== PDFName.of('FlateDecode')) {
+            continue;
+        }
+        try {
+            inflateSync(object.contents, { finishFlush: constants.Z_SYNC_FLUSH });
+        } catch (error) {
+            return `object ${ref.toString()} does not inflate: ${error.message}`;
+        }
+    }
+    return undefined;
+};
+
 const localOrigin = (raw) => {
     let url;
     try {
@@ -116,18 +133,17 @@ const run = async (mode, env) => {
             : (detail) => refuse('wrong_identity', detail);
 
     const request = async (path, { method = 'GET', token, headers = {}, body } = {}) => {
-        let response;
         try {
-            response = await fetch(`${origin}${path}`, {
+            const response = await fetch(`${origin}${path}`, {
                 method,
                 body,
                 redirect: 'error',
                 headers: { apikey: key, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
             });
+            return { status: response.status, ok: response.ok, bytes: Buffer.from(await response.arrayBuffer()) };
         } catch (error) {
             setupFailure('inaccessible', `${method} ${path}: ${error.cause?.message ?? error.message}`);
         }
-        return { status: response.status, ok: response.ok, bytes: Buffer.from(await response.arrayBuffer()) };
     };
     const json = (response) => JSON.parse(response.bytes.toString('utf8'));
 
@@ -140,6 +156,9 @@ const run = async (mode, env) => {
     const session = json(signIn);
     if (session.user?.id !== FIXTURE.ownerId) {
         refuse('wrong_identity', `${FIXTURE.email} signed in as ${session.user?.id}, not ${FIXTURE.ownerId}`);
+    }
+    if (session.user.email !== FIXTURE.email) {
+        refuse('wrong_identity', `the session belongs to ${session.user.email}, not ${FIXTURE.email}`);
     }
     const token = session.access_token;
 
@@ -201,12 +220,15 @@ const run = async (mode, env) => {
 
     if (mode === 'verify') {
         if (!existing) setupFailure('missing', `${objectPath} does not exist`);
-        let pageCount;
+        let pdf;
         try {
-            pageCount = (await PDFDocument.load(existing, { updateMetadata: false })).getPageCount();
+            pdf = await PDFDocument.load(existing, { updateMetadata: false });
         } catch (error) {
             setupFailure('corrupt', `${objectPath} is not a readable PDF: ${error.message}`);
         }
+        const damage = damagedStream(pdf);
+        if (damage) setupFailure('corrupt', `${objectPath} has a damaged stream: ${damage}`);
+        const pageCount = pdf.getPageCount();
         if (pageCount !== FIXTURE.pageCount) {
             setupFailure('wrong_page_count', `${objectPath} has ${pageCount} pages, not ${FIXTURE.pageCount}`);
         }
