@@ -2260,7 +2260,7 @@ describe('CloudViewer lesson call button', () => {
         flags.lessonCall = true;
         await openSharedScore();
         await waitFor(() =>
-            expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: SESSION.user.id }]),
+            expect(callChannels.opened).toMatchObject([{ rosterId: 'r-self', studentId: SESSION.user.id }]),
         );
         const { onPeers } = callChannels.opened[0]!;
         act(() =>
@@ -2284,7 +2284,7 @@ describe('CloudViewer lesson call button', () => {
         await openLeosCopy();
 
         expect(await screen.findByRole('button', { name: 'Lesson call' })).toBeInTheDocument();
-        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        await waitFor(() => expect(callChannels.opened).toMatchObject([{ rosterId: 'r-leo', studentId: 'u-leo' }]));
     });
 });
 
@@ -2382,7 +2382,7 @@ describe('CloudViewer call window', () => {
         fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
 
         renderViewer();
-        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        await waitFor(() => expect(callChannels.opened).toMatchObject([{ rosterId: 'r-leo', studentId: 'u-leo' }]));
         expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
         expect(publishedDock()).toBe('');
 
@@ -2423,7 +2423,7 @@ describe('CloudViewer call window', () => {
 
         renderViewer();
         await waitFor(() =>
-            expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: SESSION.user.id }]),
+            expect(callChannels.opened).toMatchObject([{ rosterId: 'r-self', studentId: SESSION.user.id }]),
         );
         act(() => {
             viewportSync.current?.onPeers?.([
@@ -2468,7 +2468,7 @@ describe('CloudViewer call window', () => {
         fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
 
         renderViewer();
-        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        await waitFor(() => expect(callChannels.opened).toMatchObject([{ rosterId: 'r-leo', studentId: 'u-leo' }]));
         await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
         await userEvent.click(await screen.findByRole('button', { name: 'Call your student' }));
 

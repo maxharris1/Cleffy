@@ -44,8 +44,8 @@ const onPlan = (tier: EffectiveTier, source: Entitlements['source'] = 'subscript
     plan.entitlements = { user_id: 'teacher-1', tier, source } as Entitlements;
 };
 
-const OWNER: LessonCallEntryOptions = { scoreId: 'score-1', userId: 'teacher-1', owner: true, rosterId: 'roster-1' };
-const STUDENT: LessonCallEntryOptions = { scoreId: 'score-1', userId: 'student-1', owner: false, rosterId: null };
+const OWNER: LessonCallEntryOptions = { userId: 'teacher-1', owner: true, rosterId: 'roster-1' };
+const STUDENT: LessonCallEntryOptions = { userId: 'student-1', owner: false, rosterId: null };
 
 const Header = (props: LessonCallEntryOptions) => {
     const entry = useLessonCallEntry(props);
@@ -87,7 +87,6 @@ describe('LessonCallButton for the score owner', () => {
 
         expect(call.start).toHaveBeenCalledTimes(1);
         expect(call.options.at(-1)).toEqual({
-            scoreId: 'score-1',
             seat: { role: 'teacher', rosterId: 'roster-1' },
         });
     });
@@ -129,7 +128,7 @@ describe('LessonCallButton for the student', () => {
         const { container } = render(<Header {...STUDENT} userId="other-member" />);
 
         expect(container).toBeEmptyDOMElement();
-        expect(call.options.at(-1)).toEqual({ scoreId: 'score-1', seat: { role: 'student' } });
+        expect(call.options.at(-1)).toEqual({ seat: { role: 'student' } });
     });
 
     it('shows Join call and the notice from the start to the end of the teacher’s call', () => {

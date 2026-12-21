@@ -503,7 +503,7 @@ import { score, userId, plan, leak } from './backend';
 
 function Score() {
     const owner = userId === score.owner;
-    const entry = useLessonCallEntry({ scoreId: score.id, userId, owner, rosterId: null });
+    const entry = useLessonCallEntry({ userId, owner, rosterId: null });
     return <>
         <header>
             <span id="plan">{plan}</span>

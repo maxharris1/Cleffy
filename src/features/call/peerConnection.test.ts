@@ -556,8 +556,21 @@ const createFakeCallChannelHarness = () => {
     };
 
     const channels: FakeRealtimeChannel[] = [];
+    const activeRow = {
+        id: request.rosterId,
+        teacher_id: 'teacher-1',
+        student_user_id: 'student-1',
+        archived_at: null,
+    };
     const supabase = {
-        rpc: vi.fn().mockResolvedValue({ data: { status: 'open', epoch: 0 }, error: null }),
+        from: vi.fn(() => ({
+            select: vi.fn(() => ({
+                eq: vi.fn(() => ({
+                    maybeSingle: vi.fn().mockResolvedValue({ data: activeRow, error: null }),
+                })),
+            })),
+        })),
+        rpc: vi.fn().mockResolvedValue({ data: false, error: null }),
         channel: vi.fn(() => {
             const ch: FakeRealtimeChannel = {
                 status: () => undefined,
@@ -586,7 +599,7 @@ const createFakeCallChannelHarness = () => {
     };
     const callChannel = new CallChannel({
         supabase: supabase as unknown as TypedSupabaseClient,
-        scoreId: 'score-1',
+        rosterId: request.rosterId,
         ownerId: 'teacher-1',
         studentId: 'student-1',
         self: selfPresence,
