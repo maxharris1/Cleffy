@@ -336,6 +336,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20270105120000_entitlement_quote_reasons.sql
 \ir ../../supabase/migrations/20270106120000_realtime_lesson_topics.sql
 \ir ../../supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql
+\ir ../../supabase/migrations/20270108120000_drop_score_call_topics.sql
 
 reset client_min_messages;
 
@@ -435,6 +436,17 @@ select pg_temp.chk ('17 after the replay, get_entitlements references entitlemen
     select pg_get_functiondef('public.get_entitlements(uuid)'::regprocedure) like '%entitlement_quote%'
        and to_regprocedure('public.entitlement_quote(jsonb)') is not null
        and pg_get_functiondef('public.entitlement_quote(jsonb)'::regprocedure) like '%not_renewing%'$q$);
+
+select pg_temp.chk ('18 after the replay, score-shaped call topics are dropped and lesson topics remain', $q$
+    select to_regprocedure('public.call_topic_allowed(text)') is null
+       and to_regprocedure('public.realtime_call_topic(text)') is null
+       and not exists (select 1 from pg_policies
+                       where schemaname = 'realtime' and tablename = 'messages' and policyname like 'call_topic_%')
+       and (select array_agg(policyname order by policyname) from pg_policies
+            where schemaname = 'realtime' and tablename = 'messages' and policyname like 'lesson_topic_%')
+           = array['lesson_topic_receive', 'lesson_topic_send']
+       and to_regprocedure('public.lesson_topic_allowed(text)') is not null
+       and to_regprocedure('public.realtime_lesson_topic(text)') is not null$q$);
 
 -- ---------------------------------------------------------------------------
 -- Report: every check, then `failures | total`

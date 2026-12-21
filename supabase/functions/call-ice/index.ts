@@ -16,26 +16,6 @@ Deno.serve((req) =>
         readJson: readCappedJson,
         authenticate: requireUser,
         checkRateLimit,
-        scoreAccess: async ({ userClient }, scoreId) => {
-            const { data: role, error } = await userClient.rpc('document_role', { doc: scoreId });
-            if (error) {
-                logError('call-ice', error, { code: 'call_ice_role_read' });
-                return null;
-            }
-            if (typeof role !== 'string') {
-                return { role: null, ownerId: null };
-            }
-            const { data: doc, error: docError } = await userClient
-                .from('documents')
-                .select('owner_id')
-                .eq('id', scoreId)
-                .maybeSingle();
-            if (docError) {
-                logError('call-ice', docError, { code: 'call_ice_owner_read' });
-                return null;
-            }
-            return { role, ownerId: (doc?.owner_id as string | undefined) ?? null };
-        },
         rosterAccess: async ({ userClient, userId }, rosterId) => {
             const admin = serviceClient();
             if (!admin) {

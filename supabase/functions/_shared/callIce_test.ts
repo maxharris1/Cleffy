@@ -25,6 +25,7 @@ void wire;
 
 const SCORE = '5c0e0000-0000-4000-8000-000000000001';
 const STUDENT = '57d00000-0000-4000-8000-000000000001';
+const ROSTER = 'ca11e000-0000-4000-8000-000000000200';
 const ANSWER: IceAnswer = {
     iceServers: [{ urls: 'stun:stun.example.test:3478' }],
     ttlSeconds: CALL_ICE_TTL_SEC,
@@ -53,7 +54,6 @@ const TEACHER_ENT = entitlementsOf('owner', [live('owner', 'teacher')]);
 type Spies = {
     authenticate: number;
     checkRateLimit: number;
-    scoreAccess: number;
     rosterAccess: number;
     ownerEntitlements: number;
     iceServers: number;
@@ -63,7 +63,6 @@ const harness = (userId: string, overrides: Partial<CallIceDeps> = {}) => {
     const calls: Spies = {
         authenticate: 0,
         checkRateLimit: 0,
-        scoreAccess: 0,
         rosterAccess: 0,
         ownerEntitlements: 0,
         iceServers: 0,
@@ -80,10 +79,6 @@ const harness = (userId: string, overrides: Partial<CallIceDeps> = {}) => {
         checkRateLimit: (key, limit, windowMs) => {
             calls.checkRateLimit += 1;
             return checkRateLimit(key, limit, windowMs);
-        },
-        scoreAccess: () => {
-            calls.scoreAccess += 1;
-            return Promise.resolve({ role: 'owner', ownerId: userId });
         },
         rosterAccess: () => {
             calls.rosterAccess += 1;
@@ -105,7 +100,7 @@ const harness = (userId: string, overrides: Partial<CallIceDeps> = {}) => {
     return { deps, calls };
 };
 
-const post = (body: unknown = { scoreId: SCORE, studentId: STUDENT }, method = 'POST'): Request =>
+const post = (body: unknown = { rosterId: ROSTER }, method = 'POST'): Request =>
     new Request('http://localhost/call-ice', {
         method,
         headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
@@ -193,7 +188,7 @@ Deno.test('a failed authenticate returns its response and leaves the bucket unto
 
 Deno.test('an oversized body returns 413 and a bad body returns 400 without minting', async () => {
     const big = harness('gate-body-big');
-    const tooLarge = await handleCallIce(post({ scoreId: SCORE, studentId: STUDENT, pad: 'x'.repeat(2048) }), big.deps);
+    const tooLarge = await handleCallIce(post({ rosterId: ROSTER, pad: 'x'.repeat(2048) }), big.deps);
     assert(tooLarge.status === 413, `got ${tooLarge.status}`);
     assert((await tooLarge.json()).code === 'payload_too_large');
 
@@ -202,16 +197,23 @@ Deno.test('an oversized body returns 413 and a bad body returns 400 without mint
         'not json',
         [],
         {},
+        { scoreId: SCORE, studentId: STUDENT },
         { scoreId: SCORE },
         { studentId: STUDENT },
-        { scoreId: 'nope', studentId: STUDENT },
-        { scoreId: SCORE, studentId: 42 },
+        { rosterId: 'nope' },
+        { rosterId: 42 },
+        { rosterId: ROSTER, extra: 1 },
     ]) {
         const res = await handleCallIce(post(body), bad.deps);
         assert(res.status === 400, `${JSON.stringify(body)}: got ${res.status}`);
         assert((await res.json()).error === 'bad_request');
     }
-    assert(big.calls.iceServers === 0 && bad.calls.iceServers === 0);
+    assert(
+        big.calls.iceServers === 0 &&
+            bad.calls.rosterAccess === 0 &&
+            bad.calls.ownerEntitlements === 0 &&
+            bad.calls.iceServers === 0,
+    );
 });
 
 const TOKEN = `cf-token-SENTINEL-${crypto.randomUUID()}`;
@@ -377,7 +379,6 @@ const STUDIO_OWNER = id(3);
 const FREE_OWNER = id(4);
 const PERSONAL_OWNER = id(5);
 const PUPIL = id(10);
-const OTHER_MEMBER = id(11);
 const REVOKED = id(12);
 const STRANGER = id(13);
 
@@ -388,119 +389,8 @@ const OWNER_ENT: Record<string, Entitlements> = {
     [PERSONAL_OWNER]: entitlementsOf(PERSONAL_OWNER, [live(PERSONAL_OWNER, 'personal')]),
 };
 
-const SCORES: Record<string, { owner: string; members: Record<string, string> }> = {
-    [id(100)]: { owner: TEACHER, members: { [PUPIL]: 'viewer', [OTHER_MEMBER]: 'viewer', [REVOKED]: 'viewer' } },
-    [id(101)]: { owner: SEAT_HOLDER, members: { [PUPIL]: 'viewer' } },
-    [id(102)]: { owner: FREE_OWNER, members: { [PUPIL]: 'viewer' } },
-    [id(103)]: { owner: PERSONAL_OWNER, members: { [PUPIL]: 'viewer' } },
-};
-const [TEACHER_SCORE, SEAT_SCORE, FREE_SCORE, PERSONAL_SCORE] = Object.keys(SCORES);
-
-/** Fake of document_role(): a revoked managed student reads null. */
 const REVOKED_STUDENTS = new Set([REVOKED]);
-const documentRole = (userId: string, scoreId: string): string | null => {
-    const score = SCORES[scoreId];
-    if (!score || REVOKED_STUDENTS.has(userId)) return null;
-    return score.owner === userId ? 'owner' : (score.members[userId] ?? null);
-};
-
 const TURN = { urls: ['turn:turn.cloudflare.com:3478?transport=udp'], username: 'cf-user', credential: 'cf-cred' };
-
-const lessonCall = async (callerId: string, scoreId: string, studentId: string) => {
-    const counts = { ownerEntitlements: 0, fetch: 0 };
-    const { deps } = harness(callerId, {
-        scoreAccess: (caller, score) => {
-            const role = documentRole(caller.userId, score);
-            return Promise.resolve({ role, ownerId: role ? SCORES[score].owner : null });
-        },
-        ownerEntitlements: (ownerId) => {
-            counts.ownerEntitlements += 1;
-            return Promise.resolve(OWNER_ENT[ownerId] ?? null);
-        },
-        iceServers: () =>
-            iceServersFor({
-                env: (name) => SECRETS[name],
-                fetch: () => {
-                    counts.fetch += 1;
-                    return Promise.resolve(new Response(JSON.stringify({ iceServers: [TURN] }), { status: 201 }));
-                },
-                log: (err) => {
-                    throw err;
-                },
-            }),
-    });
-    const res = await handleCallIce(post({ scoreId, studentId }), deps);
-    return { status: res.status, body: await res.json(), counts };
-};
-
-Deno.test(
-    'ac-1: owner on Teacher, owner on an Academy seat and the named student of a Teacher owner get relay iceServers',
-    async () => {
-        assert(OWNER_ENT[SEAT_HOLDER].tier === 'academy' && OWNER_ENT[SEAT_HOLDER].source === 'studio_member');
-        assert(OWNER_ENT[TEACHER].tier === 'teacher' && OWNER_ENT[TEACHER].source === 'subscription');
-        const want = JSON.stringify({ iceServers: [TURN], ttlSeconds: CALL_ICE_TTL_SEC, relay: true });
-        for (const [label, caller, score] of [
-            ['owner on Teacher', TEACHER, TEACHER_SCORE],
-            ['owner on an Academy seat', SEAT_HOLDER, SEAT_SCORE],
-            ['named student of a Teacher owner', PUPIL, TEACHER_SCORE],
-        ]) {
-            const run = await lessonCall(caller, score, PUPIL);
-            assert(run.status === 200, `${label}: got ${run.status} ${JSON.stringify(run.body)}`);
-            assert(JSON.stringify(run.body) === want, `${label}: ${JSON.stringify(run.body)}`);
-            assert(run.counts.fetch === 1, `${label}: ${run.counts.fetch} Cloudflare calls`);
-        }
-    },
-);
-
-Deno.test(
-    "ac-2: a non-member, another member and a revoked student get 403; a Free or Personal owner's score gets 402 for owner and student",
-    async () => {
-        for (const [label, caller] of [
-            ['non-member', STRANGER],
-            ['another member who is not the named student', OTHER_MEMBER],
-            ['revoked student', REVOKED],
-        ]) {
-            const studentId = caller === OTHER_MEMBER ? PUPIL : caller;
-            const run = await lessonCall(caller, TEACHER_SCORE, studentId);
-            assert(run.status === 403, `${label}: got ${run.status}`);
-            assert(run.body.error === 'forbidden', `${label}: ${JSON.stringify(run.body)}`);
-            assert(
-                run.counts.ownerEntitlements === 0 && run.counts.fetch === 0,
-                `${label}: ${JSON.stringify(run.counts)}`,
-            );
-        }
-        assert(documentRole(OTHER_MEMBER, TEACHER_SCORE) === 'viewer', 'the other member does hold a role');
-
-        for (const [label, score, owner] of [
-            ['Free', FREE_SCORE, FREE_OWNER],
-            ['Personal', PERSONAL_SCORE, PERSONAL_OWNER],
-        ]) {
-            assert(OWNER_ENT[owner].tier === label.toLowerCase(), `${label}: tier ${OWNER_ENT[owner].tier}`);
-            for (const [who, caller] of [
-                ['owner', owner],
-                ['student', PUPIL],
-            ]) {
-                const run = await lessonCall(caller, score, PUPIL);
-                assert(run.status === 402, `${label} ${who}: got ${run.status}`);
-                assert(run.body.error === 'plan', `${label} ${who}: ${JSON.stringify(run.body)}`);
-                assert(run.counts.fetch === 0, `${label} ${who}: Cloudflare called`);
-            }
-        }
-    },
-);
-
-Deno.test('a failed score access or owner plan read returns 503 without minting', async () => {
-    for (const overrides of [
-        { scoreAccess: () => Promise.resolve(null) },
-        { ownerEntitlements: () => Promise.resolve(null) },
-    ] as Partial<CallIceDeps>[]) {
-        const { deps, calls } = harness('gate-read-failed', overrides);
-        const res = await handleCallIce(post(), deps);
-        assert(res.status === 503, `got ${res.status}`);
-        assert((await res.json()).error === 'unavailable');
-        assert(calls.iceServers === 0);
-    }
-});
 
 Deno.test('callsAllowed admits only the Teacher and Academy tiers', () => {
     const allowed = (['free', 'personal', 'teacher', 'academy', 'student'] as const).filter((tier) =>
@@ -522,13 +412,9 @@ const [TEACHER_ROSTER, SEAT_ROSTER, FREE_ROSTER, PERSONAL_ROSTER, REVOKED_ROSTER
 const MISSING_ROSTER = id(299);
 
 const rosterLessonCall = async (callerId: string, rosterId: string) => {
-    const counts = { scoreAccess: 0, rosterAccess: 0, ownerEntitlements: 0, fetch: 0 };
+    const counts = { rosterAccess: 0, ownerEntitlements: 0, fetch: 0 };
     let iceReq: unknown = null;
     const { deps } = harness(callerId, {
-        scoreAccess: () => {
-            counts.scoreAccess += 1;
-            return Promise.resolve({ role: null, ownerId: null });
-        },
         rosterAccess: (_caller, requestedId) => {
             counts.rosterAccess += 1;
             const row = ROSTERS[requestedId];
@@ -578,10 +464,7 @@ Deno.test(
                 JSON.stringify(run.iceReq) === JSON.stringify({ rosterId: roster }),
                 `${label}: ${JSON.stringify(run.iceReq)}`,
             );
-            assert(
-                run.counts.rosterAccess === 1 && run.counts.scoreAccess === 0 && run.counts.fetch === 1,
-                `${label}: ${JSON.stringify(run.counts)}`,
-            );
+            assert(run.counts.rosterAccess === 1 && run.counts.fetch === 1, `${label}: ${JSON.stringify(run.counts)}`);
         }
     },
 );
@@ -601,7 +484,7 @@ Deno.test(
             assert(run.status === 403, `${label}: got ${run.status}`);
             assert(run.body.error === 'forbidden', `${label}: ${JSON.stringify(run.body)}`);
             assert(
-                run.counts.ownerEntitlements === 0 && run.counts.fetch === 0 && run.counts.scoreAccess === 0,
+                run.counts.ownerEntitlements === 0 && run.counts.fetch === 0,
                 `${label}: ${JSON.stringify(run.counts)}`,
             );
         }
@@ -630,6 +513,7 @@ Deno.test(
         for (const body of [
             {},
             [],
+            { scoreId: SCORE, studentId: STUDENT },
             { rosterId: TEACHER_ROSTER, scoreId: SCORE, studentId: STUDENT },
             { rosterId: TEACHER_ROSTER, scoreId: SCORE },
             { rosterId: TEACHER_ROSTER, studentId: STUDENT },
@@ -644,10 +528,7 @@ Deno.test(
             assert((await res.json()).error === 'bad_request');
         }
         assert(
-            calls.scoreAccess === 0 &&
-                calls.rosterAccess === 0 &&
-                calls.ownerEntitlements === 0 &&
-                calls.iceServers === 0,
+            calls.rosterAccess === 0 && calls.ownerEntitlements === 0 && calls.iceServers === 0,
             JSON.stringify(calls),
         );
     },
