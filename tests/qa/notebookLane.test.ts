@@ -86,7 +86,7 @@ async function getClosedPort(): Promise<number> {
 function runCommand(
     file: string,
     args: string[],
-    env: Record<string, string>,
+    env: Record<string, string | undefined>,
     cwd = ROOT,
 ): Promise<{ status: number; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
@@ -114,6 +114,19 @@ require('node:http')
     .createServer((_req, res) => res.end('ok'))
     .on('error', () => process.exit(1))
     .listen(Number(flag('--port')), flag('--host'));
+`;
+
+const FUNCTIONS_STUB = `
+const fs = require('node:fs');
+const urlFile = process.argv[2];
+const server = require('node:http').createServer((req, res) => {
+    res.writeHead(req.method === 'OPTIONS' && req.url === '/functions/v1/imslp-search' ? 204 : 404);
+    res.end();
+});
+server.listen(0, '127.0.0.1', () => {
+    fs.writeFileSync(urlFile + '.tmp', 'http://127.0.0.1:' + server.address().port + '\\n');
+    fs.renameSync(urlFile + '.tmp', urlFile);
+});
 `;
 
 const PROVIDER_NAME = /^(ANTHROPIC|STRIPE|RESEND)_/;
@@ -594,7 +607,7 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
 
         const lanePid = (name: string) => Number(readFileSync(join(laneDir, `${name}.pid`), 'utf8').trim());
 
-        const launch = (script: 'qa:boot' | 'qa:recover', extraEnv: Record<string, string> = {}) => {
+        const launch = (script: 'qa:boot' | 'qa:recover', extraEnv: Record<string, string | undefined> = {}) => {
             const log = join(dir, 'launch.log');
             const fd = openSync(log, 'w');
             const child = spawn('npm', ['run', '-s', script], {
@@ -608,7 +621,8 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
             );
         };
 
-        const runTreeDoctor = () => runCommand('bash', ['scripts/qa/doctor.sh'], env, tree);
+        const runTreeDoctor = (extraEnv: Record<string, string | undefined> = {}) =>
+            runCommand('bash', ['scripts/qa/doctor.sh'], { ...env, ...extraEnv }, tree);
 
         const readyLine = () => `READY http://127.0.0.1:${port} ${apiUrl}\n`;
 
@@ -687,12 +701,13 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
                 'supabase',
                 `[ "\${FIXTURE_FAIL:-}" = supabase ] && exit 1\n[ "$1" = start ] && echo '${JSON.stringify({ env: { API_URL: apiUrl, ANON_KEY } })}'\nexit 0`,
             );
+            const functionsStub = join(dir, 'functions-stub.cjs');
+            writeFileSync(functionsStub, FUNCTIONS_STUB);
             stub(
                 'deno',
                 `[ "$FIXTURE_FAIL" = deno ] && exit 1
 compgen -e >"$FIXTURE_DENO_ENV"
-echo "$FIXTURE_FUNCTIONS" >"\${@: -1}"
-exec sleep 300`,
+exec node '${functionsStub}' "\${@: -1}"`,
             );
             writeExecutable(join(bin, 'id'), '#!/bin/sh\necho 1000\n');
 
@@ -707,7 +722,6 @@ exec sleep 300`,
                 FIXTURE_CALLS: calls,
                 FIXTURE_DENO_ENV: denoEnv,
                 FIXTURE_VITE_ENV: viteEnv,
-                FIXTURE_FUNCTIONS: functionsOrigin,
             };
             await assertAbsentOnPath('stripe', pathEnv);
         });
@@ -839,7 +853,7 @@ exec sleep 300`,
 
             const standardEnv = () => {
                 const standardBin = join(dir, 'standard-bin');
-                mkdirSync(standardBin);
+                mkdirSync(standardBin, { recursive: true });
                 writeExecutable(
                     join(standardBin, 'stripe'),
                     `#!/bin/sh
@@ -872,9 +886,12 @@ exec sleep 300
                 expect(treeStatus()).toBe('');
             });
 
-            const coldBoot = async (mode: 'notebook' | 'standard' = 'notebook') => {
+            const coldBoot = async (
+                mode: 'notebook' | 'standard' = 'notebook',
+                bootEnv: Record<string, string | undefined> = mode === 'standard' ? standardEnv() : {},
+            ) => {
                 writeFileSync(calls, '');
-                const boot = await launch('qa:boot', mode === 'standard' ? standardEnv() : {});
+                const boot = await launch('qa:boot', bootEnv);
                 expect(boot.status, boot.output).toBe(0);
                 expect(boot.output.match(/^READY .*$/gm)).toEqual([readyLine().trim()]);
                 expect(treeStatus()).toBe('');
@@ -1063,8 +1080,8 @@ shift 3
 if [ "$1" = test ]; then exec "$@"; fi
 [ "$1" = env ] && [ "$2" = -i ] || exit 1
 shift 2
-exec env -i FIXTURE_CALLS="$FIXTURE_CALLS" FIXTURE_FUNCTIONS="$FIXTURE_FUNCTIONS" \\
-    FIXTURE_DENO_ENV="$FIXTURE_DENO_ENV" FIXTURE_VITE_ENV="$FIXTURE_VITE_ENV" "$@"
+exec env -i FIXTURE_CALLS="$FIXTURE_CALLS" FIXTURE_DENO_ENV="$FIXTURE_DENO_ENV" \\
+    FIXTURE_VITE_ENV="$FIXTURE_VITE_ENV" "$@"
 `,
                 );
 
@@ -1077,6 +1094,140 @@ exec env -i FIXTURE_CALLS="$FIXTURE_CALLS" FIXTURE_FUNCTIONS="$FIXTURE_FUNCTIONS
                 expect(execs[0]).toContain('CLEFFY_QA_MODE=notebook');
                 for (const name of REQUIRED_SETTINGS) expect(execs[0]).not.toContain(`${name}=`);
                 await expectNotebookLane();
+            });
+
+            describe('negative controls', () => {
+                const defaultEnv = () => ({ ...standardEnv(), CLEFFY_QA_MODE: undefined });
+
+                const pathWithout = async (tool: string) => {
+                    const bin = join(dir, 'bin');
+                    const filtered = join(dir, `bin-without-${tool}`);
+                    mkdirSync(filtered);
+                    for (const name of readdirSync(bin)) {
+                        if (name !== tool) symlinkSync(join(bin, name), join(filtered, name));
+                    }
+                    const pathEnv = `${filtered}:/usr/bin:/bin`;
+                    await assertAbsentOnPath(tool, pathEnv);
+                    return pathEnv;
+                };
+
+                const expectOnlyDoctorFailure = async (failure: RegExp, extraEnv: Record<string, string> = {}) => {
+                    expect(await servedPage()).toBe('ok');
+                    const doctor = await runTreeDoctor(extraEnv);
+                    const lines = linesOf(doctor.stdout);
+                    expect(doctor.status).toBe(1);
+                    expect(lines).toContain('OK app');
+                    expect(lines.filter((line) => !line.startsWith('OK '))).toEqual([expect.stringMatching(failure)]);
+                };
+
+                it.each(['deno', 'supabase'])(
+                    'fails boot and doctor without %s while the app answers',
+                    async (tool) => {
+                        const { vite, functions } = await coldBoot();
+                        writeFileSync(calls, '');
+                        const PATH = await pathWithout(tool);
+
+                        const boot = await launch('qa:boot', { PATH });
+
+                        expect(boot.status, boot.output).toBe(1);
+                        expect(boot.output).toMatch(new RegExp(`^FAILED lane-tools: .* cannot run ${tool} from PATH`));
+                        expect(boot.output).not.toContain('READY');
+                        expect(readFileSync(calls, 'utf8')).toBe('');
+                        expect([vite, functions].every(isLive)).toBe(true);
+                        await expectOnlyDoctorFailure(new RegExp(`^FAIL tools: missing ${tool}$`), { PATH });
+                    },
+                );
+
+                it('fails doctor after the functions server dies, then boot starts a new one', async () => {
+                    const { functions } = await coldBoot();
+                    kill(functions);
+                    await expect.poll(() => isLive(functions), { timeout: 4_000 }).toBe(false);
+
+                    await expectOnlyDoctorFailure(/^FAIL function: OPTIONS .* returned 000$/);
+
+                    const next = await coldBoot();
+
+                    expect(readFileSync(calls, 'utf8')).toContain('deno run\n');
+                    expect(next.functions).not.toBe(functions);
+                    await expectNotebookLane();
+                });
+
+                it('fails doctor when the score object is removed while the app answers', async () => {
+                    await coldBoot();
+                    storedPdf = null;
+
+                    await expectOnlyDoctorFailure(/^FAIL seeded score: missing:/);
+                });
+
+                it('fails doctor and boot on an unrelated score object without replacing it', async () => {
+                    await coldBoot();
+                    storedPdf = unrelatedPdf;
+
+                    await expectOnlyDoctorFailure(/^FAIL seeded score: unrelated_existing_object:/);
+                    const boot = await launch('qa:boot');
+
+                    expect(boot.status, boot.output).toBe(1);
+                    expect(boot.output).toContain('FAILED seeded-score');
+                    expect(boot.output).not.toContain('READY');
+                    expect(existsSync(join(laneDir, 'lane.mode'))).toBe(false);
+                    expect(storedPdf.equals(unrelatedPdf)).toBe(true);
+                    expect(await servedPage()).toBe('ok');
+                });
+
+                it.each([
+                    [
+                        'the stripe CLI',
+                        () => ({ PATH: env.PATH }),
+                        /^FAILED lane-tools: .* cannot run stripe from PATH/,
+                    ],
+                    [
+                        'STRIPE_SECRET_KEY_TEST',
+                        () => ({ STRIPE_SECRET_KEY_TEST: undefined }),
+                        /^FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset$/m,
+                    ],
+                ])('default boot fails without %s before any lane step', async (_label, without, failure) => {
+                    const boot = await launch('qa:boot', { ...defaultEnv(), ...without() });
+
+                    expect(boot.status, boot.output).toBe(1);
+                    expect(boot.output).toMatch(failure);
+                    expect(boot.output).not.toContain('READY');
+                    expect(existsSync(calls)).toBe(false);
+                    expect(existsSync(laneDir)).toBe(false);
+                });
+
+                it('default doctor fails only on an unset ANTHROPIC_API_KEY after boot and after recovery', async () => {
+                    const withoutAiKey = { ...defaultEnv(), ANTHROPIC_API_KEY: undefined };
+                    const expectOnlyAiKeyFails = async () => {
+                        const doctor = await runTreeDoctor(withoutAiKey);
+                        expect(doctor.status).toBe(1);
+                        expect(linesOf(doctor.stdout)).toEqual([
+                            'OK lane mode',
+                            'OK app',
+                            'OK api',
+                            'OK function',
+                            'OK stripe listener',
+                            'OK webhook secret',
+                            'OK functions env',
+                            ...REQUIRED_SETTINGS.map((name) =>
+                                name === 'ANTHROPIC_API_KEY' ? `FAIL setting ${name}: unset` : `OK setting ${name}`,
+                            ),
+                            'OK stripe key',
+                        ]);
+                    };
+                    const services = ['vite', 'functions', 'stripe-listen'];
+
+                    await coldBoot('standard', withoutAiKey);
+                    await expectOnlyAiKeyFails();
+                    const stopped = services.map(lanePid);
+
+                    const recover = await launch('qa:recover', withoutAiKey);
+
+                    expect(recover.status, recover.output).toBe(0);
+                    expect(recover.output.endsWith(readyLine())).toBe(true);
+                    expect(stopped.some(isLive)).toBe(false);
+                    expect(services.map(lanePid).every(isLive)).toBe(true);
+                    await expectOnlyAiKeyFails();
+                });
             });
         });
 
@@ -1098,6 +1249,7 @@ exec env -i FIXTURE_CALLS="$FIXTURE_CALLS" FIXTURE_FUNCTIONS="$FIXTURE_FUNCTIONS
             expect(readFileSync(calls, 'utf8')).toBe(callsBefore);
             expect(pids.every(isLive)).toBe(true);
             expect(readFileSync(join(laneDir, 'lane.mode'), 'utf8')).toBe(record);
+            await expectNotebookLane();
         });
     });
 });
