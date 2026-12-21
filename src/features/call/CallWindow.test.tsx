@@ -138,7 +138,7 @@ const createEngineCall = async (deferSecond?: 'audio' | 'video') => {
     const engine = new CallPeerEngine({
         role: 'student',
         selfId: 'student-1',
-        scoreId: 'score-1',
+        rosterId: 'roster-1',
         studentId: 'student-1',
         channel: {
             send: vi.fn(async () => true),

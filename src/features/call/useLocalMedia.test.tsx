@@ -183,7 +183,7 @@ async function createStartedEngine(ops: string[]) {
     const engine = new CallPeerEngine({
         role: 'teacher',
         selfId: 'teacher-1',
-        scoreId: 'score-1',
+        rosterId: 'roster-1',
         studentId: 'student-1',
         channel: { send, setPresence: vi.fn() },
         createPeerConnection: () => pc,

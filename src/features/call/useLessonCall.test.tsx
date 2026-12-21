@@ -320,6 +320,7 @@ it("opens only for the row's teacher or student", async () => {
     expect(fetchMyRosterProfile).not.toHaveBeenCalled();
 
     expect(await open(STUDENT, 'student')).toEqual(['call:score:0:student']);
+    expect(engineSpyState.instances[0]?.options.rosterId).toBe(ROW.id);
     expect(fetchMyRosterProfile).toHaveBeenCalledExactlyOnceWith();
     expect(findRosterStudent).not.toHaveBeenCalled();
 
@@ -391,7 +392,7 @@ it('binds one CallPeerEngine and forwards channel messages to it', async () => {
     expect(recorded.options).toMatchObject({
         role: 'teacher',
         selfId: 'owner',
-        scoreId: 'score',
+        rosterId: ROW.id,
         studentId: 'student',
     });
 
