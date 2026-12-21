@@ -202,16 +202,141 @@ detach() {
     if command -v setsid >/dev/null; then exec setsid nohup "$@"; else exec nohup "$@"; fi
 }
 
+_stop_tree() {
+    local root="$1" my_pgid="$2" has_marker="$3" seeds="$4"
+    ps -e -o pid=,ppid=,pgid=,stat= 2>/dev/null | awk \
+        -v root="$root" -v my_pgid="$my_pgid" -v has_marker="$has_marker" -v seeds="$seeds" '
+        BEGIN {
+            n = split(seeds, list, " ")
+            for (i = 1; i <= n; i++) {
+                if (list[i] != "") seed[list[i]] = 1
+            }
+        }
+        {
+            p = $1; pp = $2; pg = $3; st = $4
+            if (st ~ /^[ZX]/) next
+            live[p] = 1
+            pgid[p] = pg
+            cnt = child_count[pp] + 1
+            child_count[pp] = cnt
+            child[pp, cnt] = p
+            if (root != "" && pg == root) group_has_live = 1
+        }
+        END {
+            is_leader = 0
+            if (root != "") {
+                if (root in live) {
+                    if (pgid[root] == root && root != my_pgid) is_leader = 1
+                } else if (!has_marker && root != my_pgid && group_has_live) {
+                    is_leader = 1
+                }
+            }
+            q_head = 1; q_tail = 0
+            for (s in seed) {
+                if (s in live && !(s in seen)) {
+                    seen[s] = 1
+                    q[++q_tail] = s
+                }
+            }
+            while (q_head <= q_tail) {
+                cur = q[q_head++]
+                out = (out == "" ? cur : out " " cur)
+                cnt = child_count[cur] + 0
+                for (i = 1; i <= cnt; i++) {
+                    c = child[cur, i]
+                    if (!(c in seen)) {
+                        seen[c] = 1
+                        q[++q_tail] = c
+                    }
+                }
+            }
+            printf "%d %s\n", is_leader, out
+        }
+    '
+}
+
+_stop_live_targets() {
+    local root="$1" is_leader="$2" targets="$3"
+    ps -e -o pid=,pgid=,stat= 2>/dev/null | awk \
+        -v root="$root" -v is_leader="$is_leader" -v targets="$targets" '
+        BEGIN {
+            n = split(targets, list, " ")
+            for (i = 1; i <= n; i++) {
+                if (list[i] != "") wanted[list[i]] = 1
+            }
+        }
+        {
+            p = $1; pg = $2; st = $3
+            if (st ~ /^[ZX]/) next
+            if (p in wanted) alive = (alive == "" ? p : alive " " p)
+            if (is_leader == 1 && pg == root) group_alive = 1
+        }
+        END {
+            printf "%d %s\n", group_alive + 0, alive
+        }
+    '
+}
+
 stop_pidfile() {
-    local file="$1" pid
-    [ -s "$file" ] || return 0
-    pid="$(cat "$file")"
-    kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 50); do
-        kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null || break
+    local file="$1" marker="${2:-}" pid="" args="" my_pgid="" has_marker=0
+    local is_leader=0 group_alive=0 targets="" target="" start=0 IFS=' '
+    [ -e "$file" ] || return 0
+    pid="$(tr -d '[:space:]' <"$file" 2>/dev/null || true)"
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+        rm -f "$file"
+        return 0
+    fi
+    if [ -n "$marker" ]; then
+        has_marker=1
+        args="$(ps -ww -o args= -p "$pid" 2>/dev/null || true)"
+        case "$args" in
+            *"$marker"*) ;;
+            *)
+                rm -f "$file"
+                return 0
+                ;;
+        esac
+    fi
+    my_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]' || true)"
+    read -r is_leader targets < <(_stop_tree "$pid" "$my_pgid" "$has_marker" "$pid")
+    if [ "$is_leader" -eq 0 ] && [ -z "$targets" ]; then
+        rm -f "$file"
+        return 0
+    fi
+    if [ "$is_leader" -eq 1 ]; then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+    fi
+    for target in $targets; do
+        kill -TERM "$target" 2>/dev/null || true
+    done
+    start="$SECONDS"
+    while :; do
+        read -r group_alive targets < <(_stop_live_targets "$pid" "$is_leader" "$targets")
+        [ "$group_alive" -eq 0 ] && [ -z "$targets" ] && break
+        [ "$((SECONDS - start))" -ge 10 ] && break
         sleep 0.2
     done
+    if [ "$group_alive" -eq 1 ] || [ -n "$targets" ]; then
+        if [ -n "$targets" ]; then
+            read -r _ targets < <(_stop_tree "" "" 1 "$targets")
+        fi
+        if [ "$is_leader" -eq 1 ]; then
+            kill -KILL -- "-$pid" 2>/dev/null || true
+        fi
+        for target in $targets; do
+            kill -KILL "$target" 2>/dev/null || true
+        done
+        for _ in $(seq 1 20); do
+            read -r group_alive targets < <(_stop_live_targets "$pid" "$is_leader" "$targets")
+            [ "$group_alive" -eq 0 ] && [ -z "$targets" ] && break
+            sleep 0.1
+        done
+    fi
     rm -f "$file"
+}
+
+stop_vite() {
+    stop_pidfile "$LANE_DIR/vite.pid" "--config $LANE_DIR/vite.config.mjs"
 }
 
 start_functions() {
@@ -303,7 +428,7 @@ export default async (env) => {
 start_vite() {
     check_worktree_deps || return 1
     write_vite_config
-    stop_pidfile "$LANE_DIR/vite.pid"
+    stop_vite
     (cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
         detach "$REPO_ROOT/node_modules/.bin/vite" --config "$LANE_DIR/vite.config.mjs" --configLoader native \
         --host 127.0.0.1 --port "$APP_PORT" --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
