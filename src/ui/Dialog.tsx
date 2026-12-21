@@ -4,7 +4,7 @@ import type { ReactNode, RefObject } from 'react';
 import { dialogStack } from '@/ui/dialogStack';
 import { dialogPanelModule as dialogPanel } from '@/ui/lazyPrimitives';
 
-export type DialogMaxWidth = 448 | 460 | 480 | 500 | 520 | 540 | 560;
+export type DialogMaxWidth = 440 | 448 | 460 | 480 | 500 | 520 | 540 | 560;
 
 export interface DialogProps {
     /** Accessible name; also the visible title when withHeader is set. */

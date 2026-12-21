@@ -1,7 +1,9 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, render, renderHook, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { CallIceResult } from '@/features/call/callIceApi';
+import { CallWindow } from '@/features/call/CallWindow';
 import type * as PeerConnectionModule from '@/features/call/peerConnection';
 import type {
     CallPeerEngineOptions,
@@ -848,15 +850,28 @@ it('shares media presence in both directions and clears remote flags when the pe
     await teardown();
 });
 
-it('teacher end() moves both sides to ended and clears teacher presence', async () => {
+it('End call for both closes both windows and clears teacher presence', async () => {
     const { bus, teacher, student, settle, teardown } = await connectedCall();
     const teacherStream = localStream();
     const studentStream = localStream();
-    await teacher.result.current.setLocalStream(teacherStream);
-    await student.result.current.setLocalStream(studentStream);
-    expect(student.result.current.teacherInCall).toBe(true);
-    act(() => teacher.result.current.end());
+    const windows = () => (
+        <>
+            <CallWindow role="teacher" call={teacher.result.current} remoteName="Ana" initialStream={teacherStream} />
+            <CallWindow role="student" call={student.result.current} remoteName="Clara" initialStream={studentStream} />
+        </>
+    );
+    const view = render(windows());
     await settle();
+    expect(student.result.current.teacherInCall).toBe(true);
+    const teacherWindow = screen.getByText('Ana').closest('section')!;
+    await userEvent.click(within(teacherWindow).getByRole('button', { name: 'Leave' }));
+    expect(screen.getAllByRole('region', { name: 'Lesson call' })).toHaveLength(2);
+    expect(await screen.findByRole('menuitem', { name: 'Leave call' })).toBeVisible();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'End call for both' }));
+    await settle();
+    view.rerender(windows());
+    expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('Clara ended the call.');
 
     expect(teacher.result.current.state).toEqual({ status: 'ended' });
     expect(student.result.current.state).toEqual({ status: 'ended' });

@@ -7,7 +7,7 @@ interface CallPillProps {
     stream: MediaStream | null;
     remoteName: string | null;
     cameraOff: boolean;
-    connection: { dot: string; label: string };
+    connection: { dot: string; label: string; title: string };
     connectedAt: number | null;
     muted: boolean;
     micPaused?: boolean;
@@ -78,7 +78,8 @@ export const CallPill = ({
                 <span className="truncate font-semibold">{remoteName?.trim().split(/\s+/)[0]}</span>
                 <span
                     role="img"
-                    aria-label={connection.label}
+                    title={connection.title}
+                    aria-label={connection.title}
                     className={`size-[7px] shrink-0 rounded-full ${connection.dot}`}
                 />
                 <span className="max-w-full truncate text-stone-300 tabular-nums">

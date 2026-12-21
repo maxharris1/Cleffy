@@ -118,6 +118,7 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
         [isTeacher, userId, isRunning, hasPendingStart, requestStart, adoptHandoff, releaseUnusedHandoff],
     );
 
+    const [joinedTeacher, setJoinedTeacher] = useState<string | null>(null);
     const join = useCallback(
         async (stream: MediaStream | null = null) => {
             if (isRunning()) {
@@ -125,17 +126,19 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
                 return;
             }
             adoptHandoff(stream);
+            setJoinedTeacher(remoteName ?? 'Your teacher');
             try {
                 await call.join();
             } finally {
                 releaseUnusedHandoff(stream);
             }
         },
-        [call, isRunning, adoptHandoff, releaseUnusedHandoff],
+        [call, isRunning, adoptHandoff, releaseUnusedHandoff, remoteName],
     );
 
     const leave = useCallback(() => {
         const hadPending = hasPendingStart();
+        setJoinedTeacher(null);
         call.leave();
         releaseUnusedHandoff(handoffRef.current);
         if (hadPending) {
@@ -208,6 +211,8 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
     const joinSheetOpen = !!studentId && joinSheetFor === studentId && call.teacherInCall;
     const awaitingCall = !!studentId && noCallNoticeFor === studentId && !call.teacherInCall;
 
+    const teacherEnded = role === 'student' && call.state.status === 'ended' && joinedTeacher !== null;
+    const showWindow = running || call.state.status === 'failed' || teacherEnded;
     const value = useMemo<LessonCallContextValue>(
         () => ({
             state: call.state,
@@ -246,12 +251,12 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
     return (
         <LessonCallContext.Provider value={value}>
             {children}
-            {running && role ? (
+            {showWindow && role ? (
                 <Suspense fallback={null}>
                     <LazyCallWindow
-                        call={call}
+                        call={{ ...call, leave, join, start: () => start(rosterId ?? '') }}
                         role={role}
-                        remoteName={remoteName}
+                        remoteName={teacherEnded ? joinedTeacher : remoteName}
                         initialStream={handoff}
                         follow={
                             follow.strip

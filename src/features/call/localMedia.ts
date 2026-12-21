@@ -8,6 +8,12 @@ import {
 export type MediaPermissionState = 'prompt' | 'granted' | 'denied' | 'no-device' | 'in-use';
 export type MediaFailureState = Extract<MediaPermissionState, 'denied' | 'no-device' | 'in-use'>;
 
+export const FAILURE_MESSAGES: Record<MediaFailureState, string> = {
+    denied: 'Your browser is blocking the camera. Allow it in the site settings, then try again.',
+    'no-device': 'No camera or microphone found. Connect one, then try again.',
+    'in-use': 'Another app is using your camera or microphone. Close it, then try again.',
+};
+
 const FAILURE_BY_ERROR_NAME: Record<string, MediaFailureState> = {
     NotAllowedError: 'denied',
     SecurityError: 'denied',
@@ -242,7 +248,7 @@ const stopTracks = (tracks: readonly MediaStreamTrack[]): void => {
     }
 };
 
-function buildAudioTrackConstraints(
+export function buildAudioTrackConstraints(
     settings: MusicAudioSettings,
     microphoneId: string | null,
 ): MediaTrackConstraints | true {
@@ -253,7 +259,7 @@ function buildAudioTrackConstraints(
     return Object.keys(constraints).length > 0 ? constraints : true;
 }
 
-function buildVideoTrackConstraints(cameraId: string | null): MediaTrackConstraints | true {
+export function buildVideoTrackConstraints(cameraId: string | null): MediaTrackConstraints | true {
     return cameraId ? { deviceId: { exact: cameraId } } : true;
 }
 
