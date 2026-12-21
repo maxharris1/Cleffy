@@ -175,7 +175,7 @@ export const useLessonCall = ({ scoreId, seat }: UseLessonCallOptions): UseLesso
             const engine = new CallPeerEngine({
                 role,
                 selfId: userId,
-                scoreId,
+                rosterId: row.id,
                 studentId,
                 channel: activeCall,
                 onChange: (snapshot) => {

@@ -1,6 +1,6 @@
 import { getSupabase, requireSupabaseConfig } from '@/lib/supabase';
 
-export type CallIceRequest = { scoreId: string; studentId: string };
+export type CallIceRequest = { rosterId: string };
 export type CallIceFailureReason = 'plan' | 'access' | 'disabled';
 export type CallIceAnswer = { iceServers: RTCIceServer[]; ttlSeconds: number; relay: boolean };
 export type CallIceResult = ({ ok: true } & CallIceAnswer) | { ok: false; reason: CallIceFailureReason };
@@ -80,7 +80,7 @@ export const fetchCallIce = async (
                 apikey: anonKey,
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ scoreId: request.scoreId, studentId: request.studentId }),
+            body: JSON.stringify({ rosterId: request.rosterId }),
             signal: controller.signal,
         });
         const reason = FAILURE_BY_STATUS[res.status];

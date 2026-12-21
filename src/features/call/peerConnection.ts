@@ -76,7 +76,7 @@ export interface CallStartOptions {
 export interface CallPeerEngineOptions {
     role: CallRole;
     selfId: string;
-    scoreId: string;
+    rosterId: string;
     studentId: string;
     channel: CallSignalingChannel;
     createPeerConnection?: (configuration: RTCConfiguration) => PeerConnectionLike;
@@ -709,6 +709,11 @@ export class CallPeerEngine {
         this.scheduleDescriptionRetry(pc, callId, event, token, attempt + 1);
     }
 
+    private fetchIce(signal: AbortSignal): Promise<CallIceResult> {
+        const fetchIce = this.options.fetchIce ?? fetchCallIce;
+        return fetchIce({ rosterId: this.options.rosterId }, { signal });
+    }
+
     private scheduleIceRefresh(delayMs: number): void {
         this.iceRefreshTimer = setTimeout(() => {
             this.iceRefreshTimer = null;
@@ -719,13 +724,9 @@ export class CallPeerEngine {
     private async refreshIce(): Promise<void> {
         const controller = new AbortController();
         this.iceRefreshAbort = controller;
-        const fetchIce = this.options.fetchIce ?? fetchCallIce;
         let ice: CallIceResult | null;
         try {
-            ice = await fetchIce(
-                { scoreId: this.options.scoreId, studentId: this.options.studentId },
-                { signal: controller.signal },
-            );
+            ice = await this.fetchIce(controller.signal);
         } catch {
             ice = null;
         }
@@ -964,13 +965,9 @@ export class CallPeerEngine {
         const onExternalAbort = () => controller.abort(externalSignal?.reason);
         externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
-        const fetchIce = this.options.fetchIce ?? fetchCallIce;
         let ice: CallIceResult;
         try {
-            ice = await fetchIce(
-                { scoreId: this.options.scoreId, studentId: this.options.studentId },
-                { signal: controller.signal },
-            );
+            ice = await this.fetchIce(controller.signal);
             if (controller.signal.aborted || this.startAbort !== controller) {
                 return;
             }
