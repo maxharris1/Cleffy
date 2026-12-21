@@ -9,7 +9,35 @@ INSTALL_ENV=(PATH HOME USER TMPDIR LANG LC_ALL npm_config_cache NODE_EXTRA_CA_CE
 INSTALL_ARGS=(npm ci --no-audit --no-fund --ignore-scripts)
 PREPARE_LOG=""
 INSTALL_PID=""
-trap '[ -z "$PREPARE_LOG" ] || rm -f "$PREPARE_LOG"' EXIT
+LOCK_FD=""
+GUARD_FD=""
+
+release_worktree_lock() {
+    if [ -n "$LOCK_FD" ]; then
+        eval "exec ${LOCK_FD}<&-" 2>/dev/null || true
+        LOCK_FD=""
+    fi
+}
+
+acquire_worktree_lock() {
+    local flock_bin=""
+    release_worktree_lock
+    flock_bin="$(type -P flock || true)"
+    [ -n "$flock_bin" ] || [ ! -x /usr/bin/flock ] || flock_bin=/usr/bin/flock
+    [ -n "$flock_bin" ] || return 0
+    exec {LOCK_FD}<"$REPO_ROOT"
+    "$flock_bin" "$LOCK_FD"
+}
+
+cleanup_prepare() {
+    if [ -n "$GUARD_FD" ]; then
+        eval "exec ${GUARD_FD}>&-" 2>/dev/null || true
+        GUARD_FD=""
+    fi
+    release_worktree_lock
+    [ -z "$PREPARE_LOG" ] || rm -f "$PREPARE_LOG"
+}
+trap cleanup_prepare EXIT
 
 prepare_fail() {
     echo "FAILED worktree-prepare: $1" >&2
@@ -57,17 +85,22 @@ worktree_owner_uid() {
 }
 
 run_bounded() {
-    local supervisor runner
+    local bash_pid="$1" has_lock_fd="$2" supervisor runner
+    shift 2
+    release_worktree_lock
     read -r -d '' supervisor <<'EOF' || true
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const signals = require("os").constants.signals;
 
-const [parentPidRaw, cwd, log, cmd, ...args] = process.argv.slice(1);
+const [subreaperRaw, parentPidRaw, hasLockFdRaw, cwd, log, cmd, ...args] = process.argv.slice(1);
+const subreaperActive = subreaperRaw === "1";
 const parentPid = Number(parentPidRaw);
+const hasLockFd = hasLockFdRaw === "1";
 const selfPid = process.pid;
 const modules = path.join(cwd, "node_modules");
+const ESCALATE_MS = 150;
 
 const isAlive = (target) => {
     if (!target || Math.abs(target) <= 1) return false;
@@ -112,7 +145,7 @@ const readProcFsTable = () => {
 
 const readProcTable = () => {
     const procTable = readProcFsTable();
-    if (procTable) return procTable;
+    if (procTable) return { map: procTable, fromProcFs: true };
     const res = spawnSync("ps", ["-e", "-o", "pid=,ppid=,pgid=,stat="], { encoding: "utf8" });
     if (res.status !== 0 || !res.stdout) return null;
     const table = new Map();
@@ -125,7 +158,20 @@ const readProcTable = () => {
         if (!Number.isFinite(pid) || !Number.isFinite(ppid) || !Number.isFinite(pgid)) continue;
         table.set(pid, { pid, ppid, pgid, stat: parts[3], start: null });
     }
-    return table;
+    return { map: table, fromProcFs: false };
+};
+
+const hasOpenFile = (pid, dev, ino) => {
+    try {
+        const fds = fs.readdirSync(`/proc/${pid}/fd`);
+        for (const fd of fds) {
+            try {
+                const st = fs.statSync(`/proc/${pid}/fd/${fd}`);
+                if (st.dev === dev && st.ino === ino) return true;
+            } catch {}
+        }
+    } catch {}
+    return false;
 };
 
 const parentStat = readProcStat(parentPid);
@@ -147,6 +193,7 @@ const trackedPgids = new Set();
 let child = null;
 let childPid = 0;
 let childStart = null;
+let logStat = null;
 let childExited = false;
 let stopping = false;
 let escalating = false;
@@ -171,7 +218,7 @@ const isParentGone = () => {
     return st !== null && /^[ZX]/.test(st.stat);
 };
 
-const collectOwned = (table) => {
+const collectOwned = (table, fromProcFs) => {
     for (const [pid, start] of tracked) {
         const p = table.get(pid);
         if (!p || (start !== null && p.start !== null && p.start !== start)) {
@@ -193,8 +240,24 @@ const collectOwned = (table) => {
             childPid > 1 &&
             p.pid === childPid &&
             (childStart !== null ? p.start === childStart : !childExited);
-        if (isChild || (childPid > 1 && p.pgid === childPid) || tracked.has(p.pid) || trackedPgids.has(p.pgid)) {
+        const isDirectOrReparented = fromProcFs && p.ppid === selfPid;
+        if (
+            isChild ||
+            isDirectOrReparented ||
+            (childPid > 1 && p.pgid === childPid) ||
+            tracked.has(p.pid) ||
+            trackedPgids.has(p.pgid)
+        ) {
             owned.add(p.pid);
+        }
+    }
+
+    if (fromProcFs && !subreaperActive && logStat) {
+        for (const p of table.values()) {
+            if (owned.has(p.pid) || isExcluded(p.pid, p.pgid) || /^[ZX]/.test(p.stat)) continue;
+            if (hasOpenFile(p.pid, logStat.dev, logStat.ino)) {
+                owned.add(p.pid);
+            }
         }
     }
 
@@ -228,13 +291,17 @@ const collectOwned = (table) => {
     return live;
 };
 
-const signalTargets = (signal, live) => {
+const signalGroups = (signal) => {
     if (childPid > 1) {
         try { process.kill(-childPid, signal); } catch {}
     }
     for (const pgid of trackedPgids) {
         try { process.kill(-pgid, signal); } catch {}
     }
+};
+
+const signalTargets = (signal, live) => {
+    signalGroups(signal);
     if (!live) return;
     for (const p of live) {
         try { process.kill(p.pid, signal); } catch {}
@@ -275,23 +342,35 @@ const escalate = () => {
     }
     if (escalating || finishing) return;
     escalating = true;
+    signalGroups("SIGKILL");
     const deadline = Date.now() + 2000;
+    let cleanScans = 0;
     const poll = () => {
         if (finishing) return;
         const table = readProcTable();
         if (!table) {
             if (childExited && !isAlive(-childPid)) {
-                void finish(true);
-                return;
+                cleanScans += 1;
+                if (cleanScans >= 2) {
+                    void finish(true);
+                    return;
+                }
+            } else {
+                cleanScans = 0;
+                signalGroups("SIGKILL");
             }
-            signalTargets("SIGKILL", null);
         } else {
-            const live = collectOwned(table);
+            const live = collectOwned(table.map, table.fromProcFs);
             if (childExited && live.length === 0) {
-                void finish(true);
-                return;
+                cleanScans += 1;
+                if (cleanScans >= 2) {
+                    void finish(true);
+                    return;
+                }
+            } else {
+                cleanScans = 0;
+                signalTargets("SIGKILL", live);
             }
-            signalTargets("SIGKILL", live);
         }
         if (Date.now() >= deadline) {
             void finish(false);
@@ -318,9 +397,9 @@ const abort = (status, immediate) => {
     }
     if (escalating || killTimer) return;
     const table = readProcTable();
-    const live = table ? collectOwned(table) : null;
+    const live = table ? collectOwned(table.map, table.fromProcFs) : null;
     signalTargets("SIGTERM", live);
-    killTimer = setTimeout(escalate, 200);
+    killTimer = setTimeout(escalate, ESCALATE_MS);
 };
 
 const onParentGone = () => {
@@ -346,7 +425,12 @@ if (isParentGone()) {
 let out;
 try {
     out = fs.openSync(log, "a");
-    child = spawn(cmd, args, { cwd, detached: true, stdio: ["ignore", out, out] });
+    try {
+        const st = fs.fstatSync(out);
+        logStat = { dev: st.dev, ino: st.ino };
+    } catch {}
+    const childStdio = hasLockFd ? ["ignore", out, out, "ignore"] : ["ignore", out, out];
+    child = spawn(cmd, args, { cwd, detached: true, stdio: childStdio });
 } catch {
     childExited = true;
     exitCode = 127;
@@ -370,7 +454,7 @@ if (child) {
                     return;
                 }
                 const table = readProcFsTable();
-                if (table) collectOwned(table);
+                if (table) collectOwned(table, true);
             }, 50);
             trackTimer.unref();
         }
@@ -397,12 +481,31 @@ EOF
 
     read -r -d '' runner <<'EOF' || true
 const { spawn } = require("child_process");
+const fs = require("fs");
+const path = require("path");
 const signals = require("os").constants.signals;
 
-const [supervisorCode, seconds, cwd, log, cmd, ...args] = process.argv.slice(1);
+const [supervisorCode, bashPidRaw, hasLockFdRaw, seconds, cwd, log, cmd, ...args] = process.argv.slice(1);
+const bashPid = Number(bashPidRaw);
+const hasLockFd = hasLockFdRaw === "1";
 let sup = null;
 let stopped = null;
 let signaled = false;
+
+const isAlive = (pid) => {
+    if (!pid || pid <= 1) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err) {
+        return err && err.code === "EPERM";
+    }
+};
+
+const isBashGone = () =>
+    process.stdin.destroyed ||
+    process.stdin.readableEnded ||
+    (bashPid > 1 && (process.ppid !== bashPid || !isAlive(bashPid)));
 
 const stop = (status) => {
     if (stopped === null) stopped = status;
@@ -415,16 +518,67 @@ const stop = (status) => {
     }
 };
 
+const onBashGone = () => {
+    clearTimeout(timer);
+    if (sup && sup.stdin) {
+        try { sup.stdin.destroy(); } catch {}
+    }
+    process.exit(stopped ?? 143);
+};
+
 for (const name of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     process.on(name, () => stop(128 + signals[name]));
 }
 const timer = setTimeout(() => stop(124), Number(seconds) * 1000);
 
-sup = spawn(
-    process.execPath,
-    ["-e", supervisorCode, String(process.pid), cwd, log, cmd, ...args],
-    { detached: true, stdio: ["pipe", "ignore", "ignore"] },
-);
+process.stdin.on("end", onBashGone);
+process.stdin.on("close", onBashGone);
+process.stdin.on("error", onBashGone);
+process.stdin.resume();
+
+if (isBashGone()) {
+    clearTimeout(timer);
+    process.exit(143);
+}
+
+const findPython3 = () => {
+    if (process.platform !== "linux") return null;
+    const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+    const candidates = [...dirs.map((dir) => path.join(dir, "python3")), "/usr/bin/python3"];
+    for (const candidate of candidates) {
+        try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return candidate;
+        } catch {}
+    }
+    return null;
+};
+
+const subreaperPy = [
+    "import ctypes, os, sys",
+    'ok = "0"',
+    "try:",
+    "    libc = ctypes.CDLL(None)",
+    "    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]",
+    "    libc.prctl.restype = ctypes.c_int",
+    "    if libc.prctl(36, 1, 0, 0, 0) == 0:",
+    "        val = ctypes.c_int(0)",
+    "        if libc.prctl(37, ctypes.addressof(val), 0, 0, 0) == 0 and val.value == 1:",
+    '            ok = "1"',
+    "except Exception:",
+    "    pass",
+    'os.execv(sys.argv[1], [sys.argv[1], "-e", sys.argv[2], ok, *sys.argv[3:]])',
+].join("\n");
+
+const python3 = findPython3();
+const supCmd = python3 || process.execPath;
+const supTail = [String(process.pid), hasLockFd ? "1" : "0", cwd, log, cmd, ...args];
+const supArgs = python3
+    ? ["-c", subreaperPy, process.execPath, supervisorCode, ...supTail]
+    : ["-e", supervisorCode, "0", ...supTail];
+const supStdio = hasLockFd ? ["pipe", "ignore", "ignore", 3] : ["pipe", "ignore", "ignore"];
+
+sup = spawn(supCmd, supArgs, { detached: true, stdio: supStdio });
 sup.stdin.on("error", () => {});
 sup.on("error", () => {
     clearTimeout(timer);
@@ -437,13 +591,20 @@ sup.on("exit", (code, signal) => {
 });
 EOF
 
-    exec node -e "$runner" "$supervisor" "$PREPARE_TIMEOUT" "$REPO_ROOT" "$@"
+    exec node -e "$runner" "$supervisor" "$bash_pid" "$has_lock_fd" "$PREPARE_TIMEOUT" "$REPO_ROOT" "$@"
 }
 
 interrupt_install() {
     trap '' HUP INT TERM
-    [ -z "$INSTALL_PID" ] || { kill -TERM "$INSTALL_PID" 2>/dev/null || true; wait "$INSTALL_PID" || true; INSTALL_PID=""; }
-    remove_new_modules
+    if [ -n "$INSTALL_PID" ]; then
+        kill -TERM "$INSTALL_PID" 2>/dev/null || true
+        wait "$INSTALL_PID" || true
+        INSTALL_PID=""
+    fi
+    if [ -n "$GUARD_FD" ]; then
+        eval "exec ${GUARD_FD}>&-" 2>/dev/null || true
+        GUARD_FD=""
+    fi
     echo "FAILED worktree-prepare: npm ci was interrupted" >&2
     exit "$1"
 }
@@ -457,6 +618,7 @@ remove_new_modules() {
 
 install_deps() {
     local name value uid entry owner="" owner_home="" status=0 drop=() env_args=()
+    local bash_pid="$BASHPID" has_lock_fd=0
     if [ "$(id -u)" = 0 ]; then
         umask 022
         uid="$(worktree_owner_uid)"
@@ -486,16 +648,23 @@ install_deps() {
     trap 'interrupt_install 129' HUP
     trap 'interrupt_install 130' INT
     trap 'interrupt_install 143' TERM
-    run_bounded "$PREPARE_LOG" ${drop[@]+"${drop[@]}"} env -i "${env_args[@]}" "${INSTALL_ARGS[@]}" &
+    if [ -n "$LOCK_FD" ]; then
+        has_lock_fd=1
+        exec {GUARD_FD}> >(run_bounded "$bash_pid" "$has_lock_fd" "$PREPARE_LOG" ${drop[@]+"${drop[@]}"} env -i "${env_args[@]}" "${INSTALL_ARGS[@]}" 3<&"$LOCK_FD")
+    else
+        exec {GUARD_FD}> >(run_bounded "$bash_pid" "$has_lock_fd" "$PREPARE_LOG" ${drop[@]+"${drop[@]}"} env -i "${env_args[@]}" "${INSTALL_ARGS[@]}")
+    fi
     INSTALL_PID=$!
     wait "$INSTALL_PID" || status=$?
     INSTALL_PID=""
+    if [ -n "$GUARD_FD" ]; then
+        eval "exec ${GUARD_FD}>&-" 2>/dev/null || true
+        GUARD_FD=""
+    fi
     trap - HUP INT TERM
     if [ "$status" -eq 124 ]; then
-        remove_new_modules
         prepare_fail "npm ci timed out after ${PREPARE_TIMEOUT}s" "$PREPARE_LOG"
     elif [ "$status" -ne 0 ]; then
-        remove_new_modules
         prepare_fail "npm ci failed (exit $status)" "$PREPARE_LOG"
     elif ! check_worktree_deps 2>/dev/null; then
         remove_new_modules
@@ -506,14 +675,19 @@ install_deps() {
 main() {
     local modules="$REPO_ROOT/node_modules"
     check_inputs
+    acquire_worktree_lock
     if [ -L "$modules" ]; then
+        release_worktree_lock
         prepare_fail "node_modules is a symlink; refusing to use or replace it"
     elif [ -e "$modules" ]; then
-        check_worktree_deps 2>/dev/null ||
+        if ! check_worktree_deps 2>/dev/null; then
+            release_worktree_lock
             prepare_fail "existing node_modules has no worktree-local vite; refusing to replace it"
+        fi
     else
         install_deps
     fi
+    release_worktree_lock
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

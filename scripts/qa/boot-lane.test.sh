@@ -538,6 +538,136 @@ EOF
         [ ! -e "$tree2/node_modules" ] || fail "prepare-worktree.sh left a partial node_modules after SIGTERM to the $target"
     done
 
+    sleep 300 &
+    unrelated_pid=$!
+    echo "$unrelated_pid" >>"$tmp/children"
+    mkdir -p "$fix/npm-orphan" "$fix/npm-f2" "$fix/npm-f3"
+    cat >"$fix/npm-orphan/npm" <<EOF
+#!/usr/bin/env bash
+trap '' TERM
+mkdir -p node_modules/partial
+setsid -f sh -c 'echo \$\$ >"$fix/orphan-pid"; sleep 1.15; mkdir -p node_modules; touch node_modules/late "$fix/orphan-late"; exec sleep 3'
+exec sleep 5
+EOF
+    chmod +x "$fix/npm-orphan/npm"
+    for mode in term-kill immediate-kill; do
+        rm -f "$fix/orphan-pid" "$fix/orphan-late" "$fix/chain-started"
+        rm -rf "$tree2/node_modules"
+        setsid env -i PATH="$fix/npm-orphan:$PATH" HOME="$fix" CLEFFY_QA_LANE_DIR="$lane" "${lane_settings[@]}" \
+            "$BASH" -c '"$1" "$2" && touch "$3"' _ "$BASH" "$tree2/scripts/qa/prepare-worktree.sh" "$fix/chain-started" >"$fix/orphan-out" 2>&1 &
+        outer_pid=$!
+        await_lines "$fix/orphan-pid" 1 || fail "orphan worker never started in $mode"
+        orphan_pid="$(cat "$fix/orphan-pid")"
+        echo "$orphan_pid" >>"$tmp/listener-pids"
+        sleep 0.25
+        if [ "$mode" = term-kill ]; then
+            kill -TERM -- "-$outer_pid" 2>/dev/null || true
+            sleep 0.8
+            kill -KILL -- "-$outer_pid" 2>/dev/null || true
+        else
+            kill -KILL -- "-$outer_pid" 2>/dev/null || true
+        fi
+        wait "$outer_pid" 2>/dev/null || true
+        sleep 1.4
+        kill -0 "$unrelated_pid" 2>/dev/null || fail "prepare-worktree.sh killed an unrelated process in $mode"
+        [ ! -e "$fix/chain-started" ] || fail "chained startup ran after interrupted prepare-worktree.sh in $mode"
+        kill -0 "$orphan_pid" 2>/dev/null && fail "escaped setsid -f worker ($orphan_pid) survived $mode"
+        [ ! -e "$fix/orphan-late" ] && [ ! -e "$tree2/node_modules" ] ||
+            fail "escaped setsid -f worker recreated files after cleanup in $mode"
+    done
+    kill "$unrelated_pid" 2>/dev/null || true
+
+    for partial_mode in empty partial; do
+        rm -f "$fix/f2-count" "$fix/f2-marker"
+        rm -rf "$tree2/node_modules"
+        cat >"$fix/npm-f2/npm" <<EOF
+#!/usr/bin/env bash
+c=0
+[ -f "$fix/f2-count" ] && c="\$(cat "$fix/f2-count")"
+c=\$((c + 1))
+echo "\$c" >"$fix/f2-count"
+if [ "\$c" -eq 1 ]; then
+    [ "$partial_mode" = partial ] && mkdir -p node_modules/partial
+    echo started >"$fix/f2-marker"
+    sleep 2
+    exit 42
+fi
+mkdir -p node_modules/.bin node_modules/vite/dist/node
+printf '#!/bin/sh\nexit 0\n' >node_modules/.bin/vite
+chmod +x node_modules/.bin/vite
+printf 'export {};\n' >node_modules/vite/dist/node/index.js
+exit 0
+EOF
+        chmod +x "$fix/npm-f2/npm"
+        env -i PATH="$fix/npm-f2:$PATH" HOME="$fix" CLEFFY_QA_LANE_DIR="$lane" "${lane_settings[@]}" \
+            "$BASH" "$tree2/scripts/qa/prepare-worktree.sh" >"$fix/f2-out1" 2>&1 &
+        first_prepare_pid=$!
+        await_lines "$fix/f2-marker" 1 || fail "f-2 first attempt never started ($partial_mode)"
+        kill -KILL "$first_prepare_pid" 2>/dev/null || true
+        wait "$first_prepare_pid" 2>/dev/null || true
+        status=0
+        out="$(PREPARE_PATH="$fix/npm-f2:$PATH" prepare)" || status=$?
+        [ "$status" -eq 0 ] || fail "f-2 retry failed ($partial_mode, status=$status): $out"
+        [ -x "$tree2/node_modules/.bin/vite" ] && [ -r "$tree2/node_modules/vite/dist/node/index.js" ] ||
+            fail "f-2 retry did not leave worktree-local vite ($partial_mode)"
+        sleep 2.5
+        [ -x "$tree2/node_modules/.bin/vite" ] && [ -r "$tree2/node_modules/vite/dist/node/index.js" ] ||
+            fail "f-2 stale first attempt deleted the retry's node_modules ($partial_mode)"
+        rm -rf "$tree2/node_modules"
+    done
+
+    cat >"$fix/npm-f3/npm" <<EOF
+#!/usr/bin/env bash
+trap '' TERM
+mkdir -p node_modules/partial
+echo \$\$ >"$fix/f3-pid"
+exec sleep 5
+EOF
+    chmod +x "$fix/npm-f3/npm"
+    cat >"$fix/f3-preload.cjs" <<'EOF'
+const fs = require("fs");
+const logPath = process.env.CLEFFY_F3_KILL_LOG;
+const orig = process.kill;
+process.kill = function (pid, sig) {
+    if (logPath && pid < -1 && (sig === "SIGTERM" || sig === "SIGKILL")) {
+        const before = process.hrtime.bigint();
+        try {
+            return orig.call(this, pid, sig);
+        } finally {
+            const after = process.hrtime.bigint();
+            fs.appendFileSync(logPath, `${sig} ${before} ${after}\n`);
+        }
+    }
+    return orig.call(this, pid, sig);
+};
+EOF
+    for run in 1 2 3 4 5; do
+        rm -f "$fix/f3-pid" "$fix/f3-kill.log"
+        rm -rf "$tree2/node_modules"
+        setsid env -i PATH="$fix/npm-f3:$PATH" HOME="$fix" CLEFFY_QA_LANE_DIR="$lane" \
+            NODE_OPTIONS="--require=$fix/f3-preload.cjs" CLEFFY_F3_KILL_LOG="$fix/f3-kill.log" \
+            "${lane_settings[@]}" "$BASH" "$tree2/scripts/qa/prepare-worktree.sh" >"$fix/f3-out" 2>&1 &
+        f3_pid=$!
+        await_lines "$fix/f3-pid" 1 || fail "f-3 worker never started on run $run"
+        sleep 0.1
+        kill -TERM -- "-$f3_pid" 2>/dev/null || true
+        status=0
+        wait "$f3_pid" || status=$?
+        [ "$status" -eq 143 ] || fail "f-3 run $run exited $status: $(cat "$fix/f3-out")"
+        node -e '
+            const lines = require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").filter(Boolean);
+            const term = lines.find((l) => l.startsWith("SIGTERM "));
+            const kill = lines.find((l) => l.startsWith("SIGKILL "));
+            if (!term || !kill) { console.error("missing signal", lines); process.exit(1); }
+            const termAfter = BigInt(term.split(" ")[2]);
+            const killBefore = BigInt(kill.split(" ")[1]);
+            const ms = Number(killBefore - termAfter) / 1e6;
+            if (!(ms > 0 && ms <= 200)) { console.error(`escalation took ${ms.toFixed(2)}ms (> 200ms)`); process.exit(1); }
+        ' "$fix/f3-kill.log" || fail "f-3 escalation bound failed on run $run"
+        [ ! -e "$tree2/node_modules" ] || fail "f-3 run $run left partial node_modules"
+    done
+    echo "OK prepare-worktree bounded supervision, orphan cleanup, serialization and 200ms escalation"
+
     rm -f "$npm_calls"
     status=0
     out="$(prepare npm_config_script_shell=/bin/false npm_config_ignore_scripts=false)" || status=$?
