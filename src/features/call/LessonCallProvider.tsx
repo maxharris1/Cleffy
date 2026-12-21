@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router';
 
 import { isRegisteredSession, userTypeOf, useSession } from '@/features/auth/session';
+import { isCallJoinSearch } from '@/features/call/joinLink';
 import { LessonCallContext, type LessonCallContextValue } from '@/features/call/lessonCallContext';
 import { isCallRunning, useLessonCallSession, type LessonCallSeat } from '@/features/call/useLessonCall';
 import { features } from '@/lib/features';
@@ -10,6 +12,10 @@ export type { LessonCallContextValue };
 
 const LazyCallWindow = lazy(() =>
     import('@/features/call/CallWindow').then((module) => ({ default: module.CallWindow })),
+);
+
+const LazyStartCallSheet = lazy(() =>
+    import('@/features/call/StartCallSheet').then((module) => ({ default: module.StartCallSheet })),
 );
 
 const STUDENT_SEAT: LessonCallSeat = { role: 'student' };
@@ -45,10 +51,11 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
         setTeacherTarget((prev) => (prev?.rosterId === refusedRosterId ? null : prev));
     }, []);
 
-    const { call, rosterId, remoteName, isRunning, hasPendingStart, requestStart } = useLessonCallSession({
-        seat,
-        onRowRefused: handleRowRefused,
-    });
+    const { call, rosterId, remoteName, presenceKnown, isRunning, hasPendingStart, requestStart } =
+        useLessonCallSession({
+            seat,
+            onRowRefused: handleRowRefused,
+        });
 
     const [handoff, setHandoff] = useState<MediaStream | null>(null);
     const handoffRef = useRef<MediaStream | null>(null);
@@ -140,6 +147,38 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
     const dismissNotice = useCallback(() => setNoticeDismissed(true), []);
     const role = seat?.role ?? null;
 
+    const studentId = isStudent ? userId : null;
+    const [joinSheetFor, setJoinSheetFor] = useState<string | null>(null);
+    const [noCallNoticeFor, setNoCallNoticeFor] = useState<string | null>(null);
+    if (joinSheetFor && (joinSheetFor !== studentId || !call.teacherInCall)) {
+        setJoinSheetFor(null);
+    }
+    if (noCallNoticeFor && (noCallNoticeFor !== studentId || call.teacherInCall)) {
+        setNoCallNoticeFor(null);
+    }
+
+    const [searchParams, setSearchParams] = useSearchParams();
+    const joinLinkResolved = !!studentId && presenceKnown && isCallJoinSearch(searchParams.toString());
+    if (joinLinkResolved) {
+        if (!call.teacherInCall) {
+            if (noCallNoticeFor !== studentId) setNoCallNoticeFor(studentId);
+        } else if (!running && joinSheetFor !== studentId) {
+            setJoinSheetFor(studentId);
+        }
+    }
+    useEffect(() => {
+        if (!joinLinkResolved) return;
+        setSearchParams(
+            (params) => {
+                params.delete('call');
+                return params;
+            },
+            { replace: true },
+        );
+    }, [joinLinkResolved, setSearchParams]);
+    const joinSheetOpen = !!studentId && joinSheetFor === studentId && call.teacherInCall;
+    const awaitingCall = !!studentId && noCallNoticeFor === studentId && !call.teacherInCall;
+
     const value = useMemo<LessonCallContextValue>(
         () => ({
             state: call.state,
@@ -153,8 +192,9 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             end,
             noticeDismissed,
             dismissNotice,
+            awaitingCall,
         }),
-        [call, role, rosterId, remoteName, start, join, leave, end, noticeDismissed, dismissNotice],
+        [call, role, rosterId, remoteName, start, join, leave, end, noticeDismissed, dismissNotice, awaitingCall],
     );
 
     return (
@@ -163,6 +203,11 @@ const ActiveLessonCallProvider = ({ children }: { children: ReactNode }) => {
             {running && role ? (
                 <Suspense fallback={null}>
                     <LazyCallWindow call={call} role={role} remoteName={remoteName} initialStream={handoff} />
+                </Suspense>
+            ) : null}
+            {joinSheetOpen ? (
+                <Suspense fallback={null}>
+                    <LazyStartCallSheet teacherName={remoteName} onClose={() => setJoinSheetFor(null)} />
                 </Suspense>
             ) : null}
         </LessonCallContext.Provider>

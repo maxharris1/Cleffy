@@ -1,5 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as sessionModule from '@/features/auth/session';
@@ -90,6 +91,7 @@ describe('CallStartedNotice', () => {
             <LessonCallProvider>
                 <Page route="/assignments" />
             </LessonCallProvider>,
+            { wrapper: MemoryRouter },
         );
         expect(screen.queryByRole('status')).not.toBeInTheDocument();
 
@@ -119,6 +121,7 @@ describe('CallStartedNotice', () => {
             <LessonCallProvider>
                 <Page route="/assignments" />
             </LessonCallProvider>,
+            { wrapper: MemoryRouter },
         );
         act(() => fireEvent.click(screen.getByRole('button', { name: 'Later' })));
         expect(screen.queryByText('Ana started a lesson call')).not.toBeInTheDocument();
@@ -157,6 +160,7 @@ describe('CallStartedNotice', () => {
             <LessonCallProvider>
                 <Page route="/assignments" />
             </LessonCallProvider>,
+            { wrapper: MemoryRouter },
         );
 
         expect(screen.queryByText('Ana started a lesson call')).not.toBeInTheDocument();
@@ -169,6 +173,7 @@ describe('CallStartedNotice', () => {
             <LessonCallProvider>
                 <Page route="/doc/duet" />
             </LessonCallProvider>,
+            { wrapper: MemoryRouter },
         );
 
         expect(screen.getByRole('heading', { name: '/doc/duet' })).toBeInTheDocument();
@@ -201,11 +206,13 @@ describe('CallStartedNotice', () => {
             end: vi.fn(),
             noticeDismissed: false,
             dismissNotice: vi.fn(),
+            awaitingCall: false,
         };
         render(
             <LessonCallContext.Provider value={value}>
                 <CallStartedNotice />
             </LessonCallContext.Provider>,
+            { wrapper: MemoryRouter },
         );
 
         expect(screen.getByText('Your teacher started a lesson call')).toBeInTheDocument();

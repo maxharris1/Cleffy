@@ -222,13 +222,13 @@ describe('CallChannel', () => {
             other: [{ ...teacher, userId: 'other' }],
         });
         channel.emit('sync');
-        expect(onPeers).toHaveBeenLastCalledWith([teacher, student]);
+        expect(onPeers).toHaveBeenLastCalledWith([teacher, student], true);
         channel.presenceState.mockReturnValue({
             owner: [{ ...teacher, role: 'student' }],
             student: [{ ...teacher, userId: 'student' }, teacher],
         });
         channel.emit('sync');
-        expect(onPeers).toHaveBeenLastCalledWith([]);
+        expect(onPeers).toHaveBeenLastCalledWith([], true);
     });
 
     it.each(['CLOSED', 'CHANNEL_ERROR', 'TIMED_OUT'])(
@@ -240,12 +240,12 @@ describe('CallChannel', () => {
             first.status('SUBSCRIBED');
             first.presenceState.mockReturnValue({ student: [student] });
             first.emit('sync');
-            expect(onPeers).toHaveBeenCalledWith([student]);
+            expect(onPeers).toHaveBeenCalledWith([student], true);
             first.status(status);
             expect(supabase.removeChannel).toHaveBeenCalledWith(first);
             first.emit('sync');
             first.status('CLOSED');
-            expect(onPeers).toHaveBeenLastCalledWith([]);
+            expect(onPeers).toHaveBeenLastCalledWith([], false);
             call.setPresence({ inCall: true, muted: true, cameraOff: false });
             await vi.advanceTimersByTimeAsync(rejoinDelayMs(0, false) - 1);
             expect(from).not.toHaveBeenCalled();
