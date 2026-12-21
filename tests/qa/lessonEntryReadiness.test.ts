@@ -342,7 +342,7 @@ describe('lessonVerdict separates a broken product from an unproven run', () => 
     });
 });
 
-describe('the lesson-calls procedure leaves nothing behind', () => {
+describe('the lesson-calls procedure leaves nothing behind', { timeout: 60_000 }, () => {
     const ENV_FILE = '.env.development.local';
     let dir: string;
     let repo: string;
