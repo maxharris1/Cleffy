@@ -11,7 +11,7 @@ as_lane_user() {
     fi
 }
 
-stop_pidfile "$LANE_DIR/vite.pid"
+stop_vite
 stop_pidfile "$LANE_DIR/functions.pid"
 stop_pidfile "$LANE_DIR/stripe-listen.pid"
 if [ -d "$LANE_DIR/supabase" ]; then
