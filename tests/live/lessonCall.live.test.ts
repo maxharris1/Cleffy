@@ -99,6 +99,7 @@ describe.skipIf(!LIVE_LOCAL)('lesson calls on local Supabase Realtime', () => {
     }, 60_000);
 
     afterAll(async () => {
+        vi.unstubAllGlobals();
         caller?.channel.stop();
         recipient?.channel.stop();
         const errors = [];
