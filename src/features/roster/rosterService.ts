@@ -1,6 +1,7 @@
 import { callEdgeFunction, limitErrorFrom } from '@/features/billing/billingApi';
 import { TEACHER_ATTESTATION_VERSION, consentAgeFor, teacherAttestationText } from '@/features/legal/consentAge';
 import { compareRosterStudents } from '@/features/roster/rosterOrder';
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
 import type { AssignmentAccess, AssignmentRow, CopyKind, ManagedStudentRow, PracticeNoteRow } from '@/types/database';
 
@@ -318,8 +319,6 @@ export const deleteStudent = async (studentId: string): Promise<void> => {
     }
 };
 
-const POSTGREST_MAX_ROWS = 1000;
-
 /**
  * The teacher's roster: active students first, then archived, each block
  * alphabetical.
@@ -329,22 +328,11 @@ const POSTGREST_MAX_ROWS = 1000;
  * archived_at would sort the archived block by when it was archived.
  */
 export const listRoster = async (): Promise<ManagedStudentRow[]> => {
-    const rows: ManagedStudentRow[] = [];
-    for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
-        const { data, error } = await getSupabase()
-            .from('managed_students')
-            .select(MANAGED_STUDENT_COLUMNS)
-            .order('id')
-            .range(from, from + POSTGREST_MAX_ROWS - 1);
-        if (error) {
-            throw new Error(`Could not load your roster: ${error.message}`);
-        }
-        const page = data ?? [];
-        rows.push(...page);
-        if (page.length < POSTGREST_MAX_ROWS) {
-            return rows.sort(compareRosterStudents);
-        }
-    }
+    const rows = await readAllRows(
+        () => getSupabase().from('managed_students').select(MANAGED_STUDENT_COLUMNS).order('id'),
+        'Could not load your roster',
+    );
+    return rows.sort(compareRosterStudents);
 };
 
 const isUuid = (value: string): boolean =>
@@ -440,27 +428,14 @@ export const listAssignmentsForStudents = async (): Promise<Map<string, RosterAs
 };
 
 /** Every page, not just the first: PostgREST caps each response at max_rows. */
-export const readAssignments = async (studentUserId?: string): Promise<AssignmentRow[]> => {
-    const rows: AssignmentRow[] = [];
-    for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
+export const readAssignments = async (studentUserId?: string): Promise<AssignmentRow[]> =>
+    readAllRows(() => {
         let query = getSupabase().from('assignments').select('*');
         if (studentUserId !== undefined) {
             query = query.eq('student_user_id', studentUserId);
         }
-        const { data, error } = await query
-            .order('created_at', { ascending: false })
-            .order('id')
-            .range(from, from + POSTGREST_MAX_ROWS - 1);
-        if (error) {
-            throw new Error(`Could not load assignments: ${error.message}`);
-        }
-        const page = data ?? [];
-        rows.push(...page);
-        if (page.length < POSTGREST_MAX_ROWS) {
-            return rows;
-        }
-    }
-};
+        return query.order('created_at', { ascending: false }).order('id');
+    }, 'Could not load assignments');
 
 const withTitles = async (rows: AssignmentRow[]): Promise<RosterAssignment[]> => {
     const summaries = await documentSummaries(rows.map((row) => row.document_id));
@@ -578,17 +553,17 @@ export const unassignScore = async (documentId: string, studentUserId: string): 
  * teacher wrote about the same account is invisible here by construction.
  */
 export const fetchStudentTimeline = async (studentUserId: string): Promise<TimelineEntry[]> => {
-    const { data, error } = await getSupabase()
-        .from('practice_notes')
-        .select('*')
-        .eq('student_user_id', studentUserId)
-        .order('noted_on', { ascending: false })
-        .order('created_at', { ascending: false });
-    if (error) {
-        throw new Error(`Could not load practice notes: ${error.message}`);
-    }
-
-    const rows = data ?? [];
+    const rows = await readAllRows(
+        () =>
+            getSupabase()
+                .from('practice_notes')
+                .select('*')
+                .eq('student_user_id', studentUserId)
+                .order('noted_on', { ascending: false })
+                .order('created_at', { ascending: false })
+                .order('id'),
+        'Could not load practice notes',
+    );
     const summaries = await documentSummaries(rows.map((row) => row.document_id));
     return rows.map((note) => ({ note, documentTitle: summaries.get(note.document_id)?.title ?? UNKNOWN_TITLE }));
 };

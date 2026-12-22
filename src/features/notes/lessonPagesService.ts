@@ -1,3 +1,4 @@
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
 import type { LessonPagePaper, LessonPageRow, LessonPageUpdate } from '@/types/database';
 
@@ -117,28 +118,21 @@ export const localIsoDate = (timestamp: string): string => {
 
 /** No column holds who drew on a page or on which days, so both come from its strokes. */
 export const listPageInk = async (documentId: string): Promise<Map<string, PageInk>> => {
+    const rows = await readAllRows(
+        () =>
+            getSupabase()
+                .from('annotations')
+                .select('lesson_page_id, created_by, created_at')
+                .eq('document_id', documentId)
+                .not('lesson_page_id', 'is', null)
+                .is('deleted_at', null)
+                .order('id'),
+        'Could not load page ink',
+    );
     const ink = new Map<string, PageInk>();
-    for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
-        const { data, error } = await getSupabase()
-            .from('annotations')
-            .select('lesson_page_id, created_by, created_at')
-            .eq('document_id', documentId)
-            .not('lesson_page_id', 'is', null)
-            .is('deleted_at', null)
-            .order('id')
-            .range(from, from + POSTGREST_MAX_ROWS - 1);
-        if (error) {
-            throw new Error(`Could not load page ink: ${error.message}`);
-        }
-        addInk(ink, data);
-        if (data.length < POSTGREST_MAX_ROWS) {
-            return ink;
-        }
-    }
+    addInk(ink, rows);
+    return ink;
 };
-
-/** supabase/config.toml max_rows: PostgREST answers with at most this many rows. */
-const POSTGREST_MAX_ROWS = 1000;
 
 const addInk = (
     ink: Map<string, PageInk>,
