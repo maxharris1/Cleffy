@@ -402,6 +402,56 @@ describe('lessonVerdict separates a broken product from an unproven run', () => 
     });
 });
 
+describe('lessonVerdict blocks on a missing observation', () => {
+    const fieldPaths = (value: unknown, path: string[] = []): string[][] =>
+        value !== null && typeof value === 'object'
+            ? Object.entries(value).flatMap(([key, child]) => [[...path, key], ...fieldPaths(child, [...path, key])])
+            : [];
+    const parentOf = (trace: LessonTrace, path: string[]) =>
+        path.slice(0, -1).reduce<object>((node, key) => Reflect.get(node, key) as object, trace);
+    const paths = fieldPaths(recordedTrace()).filter(([section]) => section !== 'productFailures');
+
+    it('never passes or fails a complete trace with one field left out or unread', () => {
+        const misjudged = paths.flatMap((path) => {
+            const field = path.at(-1) ?? '';
+            const leftOut = verdictAfter((t) => void Reflect.deleteProperty(parentOf(t, path), field));
+            const isValue = typeof Reflect.get(parentOf(recordedTrace(), path), field) !== 'object';
+            const unread = isValue ? verdictAfter((t) => void Reflect.set(parentOf(t, path), field, null)) : leftOut;
+            return [leftOut.overall, unread.overall].every((status) => status === 'BLOCKED')
+                ? []
+                : [`${path.join('.')}: ${leftOut.overall} left out, ${unread.overall} unread`];
+        });
+        expect(paths.map((path) => path.join('.'))).toContain('call.follow.originalUrl');
+        expect(misjudged).toEqual([]);
+    });
+
+    it.each(['buttonVisible', 'dialogOpened'] as const)('blocks two contexts that never recorded %s', (field) => {
+        const verdict = verdictAfter((trace) => {
+            const [attempt] = trace.teacher.attempts;
+            Reflect.deleteProperty(attempt ?? {}, field);
+            trace.teacher.attempts.push({ ...attempt!, contextId: 'teacher-2' });
+        });
+        expect(verdict.entry).toEqual({ status: 'BLOCKED', reason: 'missing-teacher-prerequisite' });
+    });
+
+    it('blocks a follow that landed on the original when the original URL was not recorded', () => {
+        const verdict = verdictAfter(({ call }) => {
+            Reflect.deleteProperty(call!.follow, 'originalUrl');
+            Object.assign(call!.follow, { landedUrl: TEACHER_DOC, expectedCopyUrl: TEACHER_DOC });
+            call!.mark.copyUrl = TEACHER_DOC;
+        });
+        expect(verdict.call).toEqual({ status: 'BLOCKED', reason: 'missing-prerequisite' });
+    });
+
+    it.each<[string, object]>([
+        ['a paused video of unread width', { playing: false }],
+        ['a zero-width video of unread playback', { videoWidth: 0 }],
+    ])('still fails %s', (_case, video) => {
+        const verdict = verdictAfter(({ call }) => void Reflect.set(call!.remoteVideo, 'student', video));
+        expect(verdict.call).toEqual({ status: 'FAIL', reason: 'no-remote-video' });
+    });
+});
+
 describe('lessonVerdict judges the two-browser call', () => {
     const callAfter = (change: (call: CallTrace) => void) =>
         verdictAfter((trace) => {

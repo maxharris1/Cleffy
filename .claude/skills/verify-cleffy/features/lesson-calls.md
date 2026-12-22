@@ -136,6 +136,7 @@ Copy this function into the scenario script and save `lessonVerdict(trace)` as `
 function lessonVerdict(trace) {
   const { build, doctor, teacher, freeOwner, member, productFailures = [] } = trace;
   const outcome = (status, reason) => ({ status, reason });
+  const isScoreUrl = (url) => /\/doc\/[^/?#]+$/.test(url);
 
   const buildOk =
     doctor === true &&
@@ -148,10 +149,11 @@ function lessonVerdict(trace) {
       attempt.owner === true &&
       ['Teacher', 'Academy'].includes(attempt.plan) &&
       attempt.contextId &&
-      /\/doc\/[^/?#]+$/.test(attempt.docUrl),
+      isScoreUrl(attempt.docUrl),
   );
   const opened = eligible.find((attempt) => attempt.buttonVisible === true && attempt.dialogOpened === true);
-  const missedContexts = new Set(eligible.map((attempt) => attempt.contextId)).size;
+  const missed = eligible.filter((attempt) => attempt.buttonVisible === false || attempt.dialogOpened === false);
+  const missedContexts = new Set(missed.map((attempt) => attempt.contextId)).size;
 
   const judgeEntry = () => {
     if (!buildOk) return outcome('BLOCKED', 'unverified-build-or-flag');
@@ -192,7 +194,10 @@ function lessonVerdict(trace) {
       outsider.onAssignments === true;
     if (!prerequisitesMet) return outcome('BLOCKED', 'missing-prerequisite');
 
-    const plays = (video) => video && video.playing === true && video.videoWidth > 0;
+    const plays = (video) => {
+      if (video?.playing === false || video?.videoWidth === 0) return false;
+      return (video?.playing === true && video.videoWidth > 0) || undefined;
+    };
     const landed = follow.landedUrl && follow.expectedCopyUrl && follow.landedUrl === follow.expectedCopyUrl;
     const inkRecorded = [mark.inkBefore, mark.inkAfter].every(Number.isFinite);
     const checks = [
@@ -204,7 +209,7 @@ function lessonVerdict(trace) {
       ['no-remote-video', plays(remoteVideo.student)],
       ['missing-prerequisite', outsider.checkedWhileConnected || undefined],
       ['missing-prerequisite', outsiderCounts.every((count) => count === 0) || undefined],
-      ['missing-prerequisite', follow.originalUrl !== follow.expectedCopyUrl || undefined],
+      ['missing-prerequisite', (follow.originalUrl && follow.originalUrl !== follow.expectedCopyUrl) || undefined],
       ['follow-broken', follow.openedNoticeSeen],
       ['follow-broken', landed],
       ['follow-broken', follow.connectedAfter],
@@ -223,7 +228,11 @@ function lessonVerdict(trace) {
   };
   const outcomes = {
     entry,
-    freeOwner: judgeAbsence(freeOwner, freeOwner?.owner === true && freeOwner.plan === 'Free', true),
+    freeOwner: judgeAbsence(
+      freeOwner,
+      freeOwner?.owner === true && freeOwner.plan === 'Free',
+      isScoreUrl(freeOwner?.docUrl),
+    ),
     member: judgeAbsence(
       member,
       member?.owner === false,
