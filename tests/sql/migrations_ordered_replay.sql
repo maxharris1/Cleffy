@@ -442,7 +442,7 @@ select pg_temp.chk ('18 after the replay, score-shaped call topics are dropped a
        and to_regprocedure('public.realtime_call_topic(text)') is null
        and not exists (select 1 from pg_policies
                        where schemaname = 'realtime' and tablename = 'messages' and policyname like 'call_topic_%')
-       and (select array_agg(policyname order by policyname) from pg_policies
+       and (select array_agg(policyname::text order by policyname) from pg_policies
             where schemaname = 'realtime' and tablename = 'messages' and policyname like 'lesson_topic_%')
            = array['lesson_topic_receive', 'lesson_topic_send']
        and to_regprocedure('public.lesson_topic_allowed(text)') is not null
