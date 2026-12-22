@@ -91,7 +91,7 @@ describe.skipIf(!LIVE_LOCAL)('lesson calls on local Supabase Realtime', () => {
                 expect(caller.peers()).toContainEqual(expect.objectContaining({ userId: student.id }));
                 expect(recipient.peers()).toContainEqual(expect.objectContaining({ userId: teacher.id }));
             },
-            { timeout: 15_000 },
+            { timeout: 4_000 },
         );
     }, 60_000);
 
@@ -114,11 +114,11 @@ describe.skipIf(!LIVE_LOCAL)('lesson calls on local Supabase Realtime', () => {
         const hangup: CallMessage = { event: 'call:hangup', payload: { from: student.id, callId, reason: 'left' } };
 
         expect(await caller.channel.send(offer)).toBe(true);
-        await expect.poll(() => recipient.messages, { timeout: 10_000 }).toContainEqual(offer);
+        await expect.poll(() => recipient.messages, { timeout: 4_000 }).toContainEqual(offer);
         expect(await recipient.channel.send(answer)).toBe(true);
-        await expect.poll(() => caller.messages, { timeout: 10_000 }).toContainEqual(answer);
+        await expect.poll(() => caller.messages, { timeout: 4_000 }).toContainEqual(answer);
         expect(await recipient.channel.send(hangup)).toBe(true);
-        await expect.poll(() => caller.messages, { timeout: 10_000 }).toContainEqual(hangup);
+        await expect.poll(() => caller.messages, { timeout: 4_000 }).toContainEqual(hangup);
     }, 40_000);
 
     it('refuses the other roster student the lesson topic', async () => {
@@ -141,7 +141,7 @@ describe.skipIf(!LIVE_LOCAL)('lesson calls on local Supabase Realtime', () => {
             payload: { from: teacher.id, callId: crypto.randomUUID(), sdp: 'offer' },
         };
         expect(await caller.channel.send(offer)).toBe(true);
-        await expect.poll(() => recipient.messages, { timeout: 10_000 }).toContainEqual(offer);
+        await expect.poll(() => recipient.messages, { timeout: 4_000 }).toContainEqual(offer);
         expect(heard).toEqual([]);
     }, 40_000);
 });
