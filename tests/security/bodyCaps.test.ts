@@ -84,6 +84,35 @@ describe('readCappedBytes / readCappedJson', () => {
     });
 });
 
+describe('readCappedJson', () => {
+    it('rejects a body larger than the cap even when Content-Length is missing or understated', async () => {
+        const big = 'x'.repeat(80);
+        const understated = new Request('https://example.test', {
+            method: 'POST',
+            headers: { 'content-length': '4' },
+            body: JSON.stringify({ a: big }),
+        });
+        expect(await readCappedJson(understated, 20)).toEqual({ ok: false, status: 413 });
+
+        const missing = new Request('https://example.test', {
+            method: 'POST',
+            body: JSON.stringify({ a: big }),
+        });
+        expect(await readCappedJson(missing, 20)).toEqual({ ok: false, status: 413 });
+    });
+
+    it('parses a JSON body under the cap', async () => {
+        const req = new Request('https://example.test', {
+            method: 'POST',
+            body: JSON.stringify({ documentId: 'd' }),
+        });
+        expect(await readCappedJson<{ documentId: string }>(req, 1024)).toEqual({
+            ok: true,
+            value: { documentId: 'd' },
+        });
+    });
+});
+
 describe('webhook bodies: the signature is verified over exactly the capped bytes', () => {
     const payload = JSON.stringify({ id: 'evt_1', type: 'invoice.paid', data: { note: 'Ünïcödé — 𝄞' } });
     const streamed = (headers: Record<string, string>): Request => {
@@ -176,7 +205,6 @@ describe('control bodies: every Deno entry point is capped', () => {
         'imslp-work/index.ts',
         'score-analyze/index.ts',
         'student-provision/index.ts',
-        '_shared/analyzeScaffold.ts',
     ])('%s reads through readCappedJson at CONTROL_BODY_MAX_BYTES and answers 413', (path) => {
         const text = source(path);
         expect(text).toContain('readCappedJson(req, CONTROL_BODY_MAX_BYTES)');
@@ -218,7 +246,6 @@ describe('control bodies: every Deno entry point is capped', () => {
     it('no function reads a request body any other way', () => {
         const uncapped = /\b(?:req|request)\.(?:json|text|arrayBuffer|formData|blob)\(\)/;
         const offenders = walk(FUNCTIONS)
-            .filter((path) => !path.endsWith('_shared/ipv4Fetch.ts'))
             .filter((path) => uncapped.test(readFileSync(path, 'utf8')))
             .map((path) => path.slice(FUNCTIONS.length + 1));
         expect(offenders).toEqual([]);

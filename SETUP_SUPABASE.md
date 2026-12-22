@@ -598,12 +598,21 @@ and only become read-only. Restoring a subscription makes them writable again �
 un-archiving is a plain `archived_at = null` update, subject to the same cap.
 Students are never touched by a lapse at all; see the end of §6f.
 
-> **Note:** `score-analyze`, `analyze-annotations` and `analyze-notes` currently
-> run the complete gate (auth → document access → entitlements → atomic quota
-> consume) and then return **501 Not Implemented**, because the analysis
-> features themselves do not exist in this repo yet. The metering is real; the
-> work is the part that is missing. When it lands, wrap it so failures call
-> `refund()` — see `supabase/functions/_shared/analyzeScaffold.ts`.
+> **Note:** The three analysis functions meter against the score owner's plan,
+> whoever makes the request, and consume the unit just before the work starts:
+>
+> - `score-analyze` queues a play-along analysis for an owner or editor
+>   (`omr_runs`). It refunds whenever the run does not queue, for example because
+>   one is already running, the queue is full, or the analysis service cannot be
+>   reached. A run that queues and fails later is not refunded.
+> - `analyze-annotations` asks Claude to classify the handwritten marks on a page
+>   for Smart import, for the owner only (`vision_reads`).
+> - `analyze-notes` asks Claude to read the notes and fingerings in a selected
+>   region, for any member of the score (`vision_reads`).
+>
+> The two Claude functions refund when the model call fails, the model refuses, or
+> it returns no result. An unlimited plan consumes nothing, so it has nothing to
+> refund.
 
 ### 6f. Student accounts
 
