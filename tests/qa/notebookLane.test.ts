@@ -55,6 +55,9 @@ const REQUIRED_SETTINGS = readFileSync(SETTINGS_DOC, 'utf8')
 const NOTEBOOK_DOC = 'docs/qa-notebook-lane.md';
 const SKILL_DIR = '.claude/skills/verify-cleffy';
 
+const STANDARD_BOOT = 'CLEFFY_QA_MODE=standard npm run qa:boot';
+const STANDARD_DOCTOR = 'CLEFFY_QA_MODE=standard npm run qa:doctor';
+const STANDARD_RECOVER = 'CLEFFY_QA_MODE=standard npm run qa:recover';
 const NOTEBOOK_BOOT = 'CLEFFY_QA_MODE=notebook npm run qa:boot';
 const NOTEBOOK_DOCTOR = 'CLEFFY_QA_MODE=notebook npm run qa:doctor';
 const NOTEBOOK_RECOVER = 'CLEFFY_QA_MODE=notebook npm run qa:recover';
@@ -233,16 +236,70 @@ describe('notebook lane doc and verify-cleffy skill', () => {
         }
     });
 
-    it('gives the skill standard commands by default and one notebook mode throughout', () => {
-        expect(skillCommands('Launch')).toEqual({ standard: ['npm run qa:boot'], notebook: [NOTEBOOK_BOOT] });
+    it('gives the skill explicit standard commands by default and one notebook mode throughout', () => {
+        expect(skillCommands('Launch')).toEqual({ standard: [STANDARD_BOOT], notebook: [NOTEBOOK_BOOT] });
         expect(skillCommands('Doctor')).toEqual({
-            standard: ['npm run qa:doctor'],
+            standard: [STANDARD_DOCTOR, STANDARD_RECOVER, STANDARD_DOCTOR],
             notebook: [NOTEBOOK_DOCTOR, NOTEBOOK_RECOVER, NOTEBOOK_DOCTOR],
         });
         expect(fenced(section(section(skill, 'Doctor'), 'Notebook-only mode', 3), '')).toEqual(NOTEBOOK_OK);
         expect(prose(section(skill, 'What cannot be driven'))).toContain(
             'A notebook result proves no AI, payment, email or keyed-function behavior',
         );
+    });
+
+    it('says that preparation checks only for a local Vite', () => {
+        const preparation = prose(section(doc, 'Preparation'));
+        expect(preparation).toContain('refuses one that is a link or has no Vite of its own');
+        expect(preparation).toContain('It checks no other package');
+    });
+
+    it('names the settings that boot drops, the doctor rejects and neither covers', async () => {
+        const row = (label: string) => {
+            const line = section(doc, 'Preparation')
+                .split('\n')
+                .find((text) => text.startsWith(`| ${label}`));
+            return [...(line ?? '').matchAll(/`(\w+)_\*`/g)].map(([, prefix]) => prefix);
+        };
+        const drops = row('Boot');
+        const rejects = row('Doctor');
+        const uncovered = ['GEMINI_API_KEY', 'VITE_STRIPE_PRICE_PERSONAL_MONTHLY'];
+        const names = ['ANTHROPIC_X', 'STRIPE_X', 'RESEND_X', 'OMR_X', ...REQUIRED_SETTINGS, ...uncovered];
+        const marked = Object.fromEntries(names.map((name) => [name, 'marker']));
+        const covered = (prefixes: (string | undefined)[]) =>
+            names.filter(
+                (name) => REQUIRED_SETTINGS.includes(name) || prefixes.some((prefix) => name.startsWith(`${prefix}_`)),
+            );
+
+        const left = await runCommand(
+            'bash',
+            ['-c', 'source scripts/qa/boot-lane.sh; LANE_MODE=notebook; drop_lane_unsafe_settings; compgen -e'],
+            { PATH: process.env.PATH, ...marked },
+        );
+        expect(left.status, left.stderr).toBe(0);
+        const kept = left.stdout.split('\n');
+        expect(names.filter((name) => !kept.includes(name))).toEqual(covered(drops));
+
+        const check = /^notebook_functions_env_problem\(\) \{\n[\s\S]*?^\}$/m.exec(
+            readRepo('scripts/qa/doctor.sh'),
+        )?.[0];
+        const found = await runCommand(
+            'bash',
+            [
+                '-c',
+                `source scripts/qa/lane-lib.sh\n${check}\nfor name in "$@"; do notebook_functions_env_problem <(echo "$name=marker"); done`,
+                '_',
+                ...names,
+            ],
+            { PATH: process.env.PATH, SETTINGS_DOC },
+        );
+        expect(found.status, found.stderr).toBe(0);
+        expect(found.stdout.split('\n').filter(Boolean)).toEqual(covered(rejects).map((name) => `has ${name}`));
+
+        for (const name of uncovered) expect(section(doc, 'Preparation')).toContain(`\`${name}\``);
+        for (const text of [section(doc, 'Preparation'), section(section(skill, 'Launch'), 'Notebook-only mode', 3)]) {
+            expect(prose(text)).toMatch(/start from a shell that sets no provider settings/i);
+        }
     });
 
     it.each([
@@ -834,7 +891,8 @@ exec node '${functionsStub}' "\${@: -1}"`,
         );
 
         it('replays the verify-cleffy notebook commands without credentials', { timeout: 180_000 }, async () => {
-            const replay = (command: string) => runInTree('bash', ['-c', command], { CLEFFY_QA_MODE: undefined });
+            const replay = (command: string, inherited?: string) =>
+                runInTree('bash', ['-c', command], { CLEFFY_QA_MODE: inherited });
             const checks = (output: string) => linesOf(output).filter((line) => /^(OK|FAIL) /.test(line));
             const lane = () => ({
                 record: readFileSync(join(laneDir, 'lane.mode'), 'utf8'),
@@ -863,7 +921,7 @@ exec node '${functionsStub}' "\${@: -1}"`,
                 ...doctorSection.notebook,
             ];
             const [standardBoot = ''] = launchSection.standard;
-            const [standardDoctor = ''] = doctorSection.standard;
+            const [standardDoctor = '', standardRecover = ''] = doctorSection.standard;
             expect(Object.keys(env).filter(isProviderName)).toEqual([]);
 
             expectReady(await replay(boot));
@@ -874,22 +932,45 @@ exec node '${functionsStub}' "\${@: -1}"`,
             expectHealthy(await replay(doctorAgain));
 
             const recovered = lane();
-            const refusedBoot = await replay(standardBoot);
-            expect(refusedBoot.status, refusedBoot.output).toBe(1);
-            expect(refusedBoot.output).toContain('FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset\n');
-            expect(refusedBoot.output).not.toMatch(/READY|\[boot-lane\]/);
-            const failedDoctor = await replay(standardDoctor);
-            expect(failedDoctor.status, failedDoctor.output).toBe(1);
-            expect(checks(failedDoctor.output)).toEqual(
-                expect.arrayContaining([
-                    'FAIL lane mode: lane.mode records mode=notebook, not standard',
-                    'FAIL setting ANTHROPIC_API_KEY: unset',
-                ]),
-            );
+            const expectRefused = ({ status, output }: { status: number | null; output: string }) => {
+                expect(status, output).toBe(1);
+                expect(output).toContain('FAILED stripe-key: STRIPE_SECRET_KEY_TEST unset\n');
+                expect(output).not.toMatch(/READY|\[boot-lane\]/);
+            };
+            for (const inherited of [undefined, 'notebook']) {
+                expectRefused(await replay(standardBoot, inherited));
+                const failedDoctor = await replay(standardDoctor, inherited);
+                expect(failedDoctor.status, failedDoctor.output).toBe(1);
+                expect(checks(failedDoctor.output)).toEqual(
+                    expect.arrayContaining([
+                        'FAIL lane mode: lane.mode records mode=notebook, not standard',
+                        'FAIL setting ANTHROPIC_API_KEY: unset',
+                    ]),
+                );
+            }
             expect(lane()).toEqual(recovered);
             expectHealthy(await replay(doctorAgain));
+            expectRefused(await replay(standardRecover, 'notebook'));
+            expect(existsSync(join(laneDir, 'lane.mode'))).toBe(false);
             expect(readFileSync(calls, 'utf8')).not.toMatch(/^stripe/m);
         });
+
+        it(
+            'prepares an install that has only Vite, then fails the step that needs more',
+            { timeout: 60_000 },
+            async () => {
+                unlinkSync(join(tree, 'node_modules/pdf-lib'));
+                const [prepare = ''] = fenced(section(readRepo(NOTEBOOK_DOC), 'Preparation'), 'bash');
+
+                const prepared = await runInTree('bash', ['-c', prepare], {});
+                expect(prepared.status, prepared.output).toBe(0);
+                const boot = await launch('qa:boot');
+                expect(boot.status, boot.output).toBe(1);
+                expect(boot.output).toContain('FAILED seeded-score');
+                expect(boot.output).toContain("Cannot find package 'pdf-lib'");
+                expect(boot.output).not.toContain('READY');
+            },
+        );
 
         it('notebook cold start with provider settings set passes no provider name', { timeout: 120_000 }, async () => {
             const providerEnv: Record<string, string> = {

@@ -16,8 +16,10 @@ You read this cold. Follow the sections in order: Launch, Doctor, Drive, Evidenc
 From the repo root:
 
 ```bash
-npm run qa:boot
+CLEFFY_QA_MODE=standard npm run qa:boot
 ```
+
+Set the mode on every boot, doctor and recovery command, because a bare command takes whatever `CLEFFY_QA_MODE` the shell exports. Where a journey file or `docs/qa-lane.md` names a bare `npm run qa:boot`, `qa:doctor` or `qa:recover`, run it with `CLEFFY_QA_MODE=standard`, or with `CLEFFY_QA_MODE=notebook` if your assignment names that mode.
 
 It runs `scripts/qa/boot-lane.sh`. That starts Supabase on the CLI's native runtime, then the edge-functions server, then Vite. The tools it needs (Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0, Playwright's Chromium) come from `scripts/qa/cloud-setup.sh`, which the lane image already ran.
 
@@ -37,20 +39,21 @@ READY http://127.0.0.1:5173 http://127.0.0.1:<api port>
 
 ### Notebook-only mode
 
-This mode checks the document workflow on a machine with no payment, email or AI settings. Use it only when the person or brief that assigned your run names `CLEFFY_QA_MODE=notebook`. Neither an absent setting nor an agent instruction may select it, and that includes this skill. Otherwise use the standard command above.
+This mode checks the document workflow on a machine with no payment, email or AI settings. Use it only when the person or brief that assigned your run names `CLEFFY_QA_MODE=notebook`. Neither an absent setting nor an agent instruction may select it, and that includes this skill. A value the shell already exports is not an assignment either. Otherwise use the standard command above.
 
 ```bash
 CLEFFY_QA_MODE=notebook npm run qa:boot
 ```
 
-- It starts no Stripe listener and passes no provider setting to the lane. It uploads the synthetic three-page PDF for the seeded Satie score, then prints the same `READY` line.
-- Keep the same mode throughout: put `CLEFFY_QA_MODE=notebook` on every boot, doctor and recovery command. A bare `npm run qa:recover` stops this lane and then tries a standard boot.
+- Start from a shell that sets no provider settings. The boot drops only the names listed under [Preparation](../../../docs/qa-notebook-lane.md#preparation). Others, such as `GEMINI_API_KEY`, can reach the lane, and the doctor does not report them.
+- It starts no Stripe listener. It uploads the synthetic three-page PDF for the seeded Satie score, then prints the same `READY` line.
+- Keep the same mode throughout: put `CLEFFY_QA_MODE=notebook` on every boot, doctor and recovery command. A recovery in standard mode stops this lane and then tries a standard boot.
 - [`docs/qa-notebook-lane.md`](../../../docs/qa-notebook-lane.md) covers preparation, each step and what a result proves.
 
 ## Doctor
 
 ```bash
-npm run qa:doctor
+CLEFFY_QA_MODE=standard npm run qa:doctor
 ```
 
 It is read-only. It prints one line per check and exits 0 only when every line is `OK`:
@@ -64,9 +67,14 @@ OK setting ANTHROPIC_API_KEY
 
 - Run it before the first drive and again after any failed drive.
 - Never drive a lane that has not passed it. A failed drive on an unhealthy lane proves nothing about the pull request.
-- On a `FAIL` line, run `npm run qa:recover`. It stops the lane's Vite, its functions server and Supabase, then boots again. Then run the doctor again. If it still fails, stop and report the lane as BLOCKED, with the doctor output and the log named in the failing step.
+- On a `FAIL` line, run the recovery below. It stops the lane's Vite, its functions server and Supabase, then boots again. Then run the doctor again. If it still fails, stop and report the lane as BLOCKED, with the doctor output and the log named in the failing step.
 - `FAIL setting <NAME>: unset` means the machine lacks a setting that the lane passes to the edge functions. Your brief supplies it in the environment. Never invent a value, and never print one.
 - Never switch to notebook-only mode to get past a failed standard lane. If a setting or tool is missing and your brief does not supply it, report the lane as BLOCKED.
+
+```bash
+CLEFFY_QA_MODE=standard npm run qa:recover
+CLEFFY_QA_MODE=standard npm run qa:doctor
+```
 
 ### Notebook-only mode
 

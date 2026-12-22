@@ -22,9 +22,11 @@ a missing `ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY_TEST` or `stripe` is a failed
 standard lane, to be reported as one. No script falls back to notebook mode.
 
 Keep the same mode from boot through recovery by setting it on every command.
-The lane records its mode and worktree in `lane.mode`, but only to detect a
-mismatch. A bare `npm run qa:doctor` fails on a notebook lane. A bare
-`npm run qa:recover` stops the notebook lane and then tries a standard boot.
+A bare command takes whatever `CLEFFY_QA_MODE` the shell exports, so a standard
+run sets `CLEFFY_QA_MODE=standard` explicitly. The lane records its mode and
+worktree in `lane.mode`, but only to detect a mismatch. On a notebook lane, a
+doctor in standard mode fails, and a recovery in standard mode stops the lane
+and then tries a standard boot.
 
 ## Preparation
 
@@ -38,14 +40,26 @@ Playwright's Chromium.
 bash scripts/qa/prepare-worktree.sh
 ```
 
-It installs the worktree's own `node_modules` when there is none, and refuses a
-linked or partial one. [Unattended boot](qa-lane.md#unattended-boot) has the
-full rules.
+It installs the worktree's own `node_modules` when there is none, and refuses
+one that is a link or has no Vite of its own. It checks no other package, so a
+partial install that has Vite passes and a later step fails, such as
+`seeded-score` without `pdf-lib`. [Unattended boot](qa-lane.md#unattended-boot)
+has the full rules.
 
-Supply no provider keys, real or substitute. If the shell already has some, the
-lane drops every `ANTHROPIC_*`, `STRIPE_*`, `RESEND_*` and `OMR_*` name, and
-every name in `scripts/qa/required-settings.txt`, before it starts Supabase, the
-functions server or Vite. A boot as root does not forward them to the lane user.
+Start from a shell that sets no provider settings, real or substitute. Leave none
+in an untracked `.env` file in the worktree either, because Vite reads it. The
+lane does not enforce this. It covers only these names, plus every name in
+`scripts/qa/required-settings.txt`:
+
+| Step                   | Names                                             | Where                                                         |
+| ---------------------- | ------------------------------------------------- | ------------------------------------------------------------- |
+| Boot drops             | `ANTHROPIC_*`, `STRIPE_*`, `RESEND_*` and `OMR_*` | The environment of Supabase, the functions server and Vite    |
+| Doctor `functions env` | `ANTHROPIC_*`, `STRIPE_*` and `RESEND_*`          | The functions `.env` file, not the environment of any process |
+
+Any other provider name in the shell, such as `GEMINI_API_KEY` or
+`VITE_STRIPE_PRICE_PERSONAL_MONTHLY`, reaches the functions server and Vite, and
+the doctor still passes. Only a boot as root starts the lane from a short list of
+allowed names, which leaves these out.
 
 ## Boot
 
@@ -100,7 +114,7 @@ There are no Stripe or `setting <NAME>` lines. Any `FAIL` line exits 1:
 | `app`           | Vite does not answer `GET /` with 200.                                       |
 | `api`           | The local Supabase API does not answer with 200.                             |
 | `function`      | `OPTIONS /functions/v1/imslp-search` does not answer with a 2xx.             |
-| `functions env` | The functions `.env` is missing or holds a provider or required setting.     |
+| `functions env` | The functions `.env` is missing or holds a name [it rejects](#preparation).  |
 | `seeded score`  | The score PDF is missing, unreadable or not the fixture, or its row differs. |
 
 ## Recovery
@@ -125,13 +139,18 @@ functions server answers one unkeyed `OPTIONS` request.
 
 A notebook result does not prove:
 
-- **AI.** The lane has no Anthropic key, so no AI feature or function runs.
-- **Payment.** The lane has no Stripe key, prices, webhook secret or listener.
-  Checkout, the customer portal, webhooks and plan changes are untested.
-- **Email.** The lane has no Resend key, so no message is sent.
+- **AI.** Boot drops the Anthropic key, and no check runs an AI feature or
+  function.
+- **Payment.** Boot drops the Stripe key and webhook secret and starts no
+  listener. Checkout, the customer portal, webhooks and plan changes are
+  untested.
+- **Email.** Boot drops the Resend key, and no check sends a message.
 - **Keyed functions.** Any edge function that needs a provider key or a name in
   `scripts/qa/required-settings.txt`, including Turnstile checks, is untested.
   So is score scanning, which needs the OMR service.
+
+Nor does an `OK functions env` line show that no provider setting reached the
+lane. See [Preparation](#preparation).
 
 Report such a criterion as unproven, whatever the doctor says. A standard lane
 that is missing one of these settings is still a failed standard lane.
