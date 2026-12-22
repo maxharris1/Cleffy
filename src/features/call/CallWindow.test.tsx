@@ -529,7 +529,7 @@ describe('CallWindow', () => {
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
 
         setTrackMuted(oldMic, true);
-        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
 
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
         expect(getUserMedia).toHaveBeenNthCalledWith(2, { audio: musicAudio, video: false });
@@ -538,7 +538,7 @@ describe('CallWindow', () => {
         expect(swapped?.getVideoTracks()).toEqual([camera]);
         expect(oldMic.stop).toHaveBeenCalledTimes(1);
         expect(camera.stop).not.toHaveBeenCalled();
-        expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Mute' })).toBeInTheDocument();
         expect(call.setMediaState).toHaveBeenLastCalledWith({ muted: false, cameraOff: false });
     });
 
@@ -559,7 +559,7 @@ describe('CallWindow', () => {
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
 
         setTrackMuted(oldMic, true);
-        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
 
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(2));
         expect(getUserMedia).toHaveBeenNthCalledWith(2, {
@@ -584,7 +584,7 @@ describe('CallWindow', () => {
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
 
         setTrackMuted(oldMic, true);
-        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
 
         await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
         await act(async () => {
@@ -615,7 +615,7 @@ describe('CallWindow', () => {
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
 
         setTrackMuted(oldMic, true);
-        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
 
         await vi.waitFor(() => expect(newMic.stop).toHaveBeenCalledTimes(1));
         expect(oldMic.stop).not.toHaveBeenCalled();
@@ -672,7 +672,7 @@ describe('CallWindow', () => {
             await vi.waitFor(() => expect(senders.audio.calls).toBe(1));
 
             setTrackMuted(oldMic, true);
-            fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+            fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
             await vi.waitFor(() => expect(senders[deferredSender].calls).toBe(2));
 
             setTrackMuted(oldMic, false);
@@ -712,7 +712,7 @@ describe('CallWindow', () => {
         await vi.waitFor(() => expect(senders.audio.calls).toBe(1));
 
         setTrackMuted(oldMic, true);
-        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
         await vi.waitFor(() => expect(senders.video.calls).toBe(2));
 
         setTrackMuted(oldMic, false);
@@ -743,7 +743,7 @@ describe('CallWindow', () => {
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
 
         setTrackMuted(oldMic, true);
-        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
         await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
 
         fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
@@ -774,7 +774,7 @@ describe('CallWindow', () => {
         await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledTimes(1));
 
         setTrackMuted(oldMic, true);
-        fireEvent.click(screen.getByRole('button', { name: 'Mic paused, tap to restart' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Mic paused, tap to restart' }));
         await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
 
         fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
