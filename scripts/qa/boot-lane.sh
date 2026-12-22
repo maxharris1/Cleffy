@@ -122,7 +122,7 @@ reexec_as_lane_user() {
     local -a keep=("PATH=$PATH" "HOME=$home" "USER=$LANE_USER" "CLEFFY_QA_LANE_DIR=$LANE_DIR")
     local name provider_names=""
     [ "$LANE_MODE" = notebook ] || provider_names="$(settings)"
-    for name in $provider_names CLEFFY_QA_MODE CLEFFY_QA_SETTINGS_DOC CLEFFY_QA_APP_PORT NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
+    for name in $provider_names CLEFFY_QA_MODE CLEFFY_QA_SETTINGS_DOC CLEFFY_QA_APP_PORT LESSON_CALL_ENABLED NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
         [ -n "${!name:-}" ] && keep+=("$name=${!name}")
     done
     exec runuser -u "$LANE_USER" -- env -i "${keep[@]}" bash "$REPO_ROOT/scripts/qa/boot-lane.sh"

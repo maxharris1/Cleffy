@@ -190,4 +190,27 @@ describe('scripts/qa/boot-lane.sh', () => {
             expect(result.stdout + result.stderr).not.toContain('sk_live_y');
         },
     );
+
+    it.each([
+        ['passes', { LESSON_CALL_ENABLED: '1' }, 'LESSON_CALL_ENABLED=1'],
+        ['omits', {}, undefined],
+    ])('the root re-exec %s the lesson call switch the caller set', (_case, env, expected) => {
+        const reexec = [
+            'source "$1"',
+            'id() { echo 1000; }',
+            'chown() { :; }',
+            'blocked_parents() { :; }',
+            'getent() { echo "lane:x:1000:1000::/home/lane:/bin/sh"; }',
+            'runuser() { :; }',
+            `exec() { printf '%s\\n' "$@"; }`,
+            'reexec_as_lane_user',
+        ].join('\n');
+
+        const result = bash(['-c', reexec, '_', BOOT], env);
+
+        expect(result.status, result.stderr).toBe(0);
+        const args = result.stdout.split('\n');
+        expect(args).toContain(`CLEFFY_QA_LANE_DIR=${lane}`);
+        expect(args.find((arg) => arg.startsWith('LESSON_CALL_ENABLED='))).toBe(expected);
+    });
 });

@@ -53,12 +53,37 @@ interface AbsenceCheck {
     callStartedNoticeCount: number | null;
 }
 
+interface CallTrace {
+    iceStatus: number;
+    teacher: { contextId: string; plan: string; studentPageUrl: string; startClicked: boolean };
+    student: { contextId: string; onAssignments: boolean; startedNoticeSeen: boolean; joinClicked: boolean };
+    outsider: {
+        contextId: string;
+        onAssignments: boolean;
+        checkedWhileConnected: boolean;
+        joinCallCount: number;
+        callStartedNoticeCount: number;
+    };
+    connected: { teacher: boolean; student: boolean };
+    remoteVideo: Record<'teacher' | 'student', { playing: boolean; videoWidth: number }>;
+    follow: {
+        originalUrl: string;
+        openedNoticeSeen: boolean;
+        landedUrl: string;
+        expectedCopyUrl: string;
+        connectedAfter: boolean;
+    };
+    mark: { copyUrl: string; inkBefore: number; inkAfter: number; connectedDuring: boolean };
+    end: { teacherWindowGone: boolean; studentEndedNotice: boolean; studentWindowGoneAfterClose: boolean };
+}
+
 interface LessonTrace {
     build: { start: BuildProbe; end: BuildProbe };
     doctor: boolean;
     teacher: { attempts: TeacherAttempt[] };
     freeOwner: AbsenceCheck & { plan: string };
     member: AbsenceCheck & { membershipConfirmed: boolean };
+    call?: CallTrace;
     productFailures: string[];
 }
 
@@ -72,7 +97,7 @@ interface LessonVerdict {
     entry: Outcome;
     freeOwner: Outcome;
     member: Outcome;
-    callOnly: string;
+    call: Outcome;
     productFailures: string[];
 }
 
@@ -98,6 +123,36 @@ const lessonVerdict = (trace: unknown): LessonVerdict =>
 
 const TEACHER_DOC = 'http://127.0.0.1:5173/doc/teacher-score';
 const FREE_DOC = 'http://127.0.0.1:5173/doc/free-score';
+const STUDENT_COPY = 'http://127.0.0.1:5173/doc/student-copy';
+
+const recordedCall = (): CallTrace => ({
+    iceStatus: 405,
+    teacher: {
+        contextId: 'teacher-1',
+        plan: 'Teacher',
+        studentPageUrl: 'http://127.0.0.1:5173/students/roster-row',
+        startClicked: true,
+    },
+    student: { contextId: 'student-1', onAssignments: true, startedNoticeSeen: true, joinClicked: true },
+    outsider: {
+        contextId: 'student-2',
+        onAssignments: true,
+        checkedWhileConnected: true,
+        joinCallCount: 0,
+        callStartedNoticeCount: 0,
+    },
+    connected: { teacher: true, student: true },
+    remoteVideo: { teacher: { playing: true, videoWidth: 640 }, student: { playing: true, videoWidth: 640 } },
+    follow: {
+        originalUrl: TEACHER_DOC,
+        openedNoticeSeen: true,
+        landedUrl: STUDENT_COPY,
+        expectedCopyUrl: STUDENT_COPY,
+        connectedAfter: true,
+    },
+    mark: { copyUrl: STUDENT_COPY, inkBefore: 0, inkAfter: 900, connectedDuring: true },
+    end: { teacherWindowGone: true, studentEndedNotice: true, studentWindowGoneAfterClose: true },
+});
 
 const recordedTrace = (): LessonTrace => ({
     build: {
@@ -138,6 +193,7 @@ const recordedTrace = (): LessonTrace => ({
         joinCallCount: 0,
         callStartedNoticeCount: 0,
     },
+    call: recordedCall(),
     productFailures: [],
 });
 
@@ -203,7 +259,7 @@ describe('lessonVerdict credits an absence only beside a working Teacher entry',
             entry: { status: 'PASS', reason: 'teacher-dialog-opened' },
             freeOwner: { status: 'PASS', reason: 'verified-absence' },
             member: { status: 'PASS', reason: 'verified-absence' },
-            callOnly: 'needs-human-check',
+            call: { status: 'PASS', reason: 'lesson-call-completed' },
             productFailures: [],
         });
     });
@@ -342,7 +398,86 @@ describe('lessonVerdict separates a broken product from an unproven run', () => 
     });
 
     it('blocks an empty trace', () => {
-        expect(lessonVerdict({})).toMatchObject({ overall: 'BLOCKED', callOnly: 'needs-human-check' });
+        expect(lessonVerdict({})).toMatchObject({ overall: 'BLOCKED', call: { status: 'BLOCKED' } });
+    });
+});
+
+describe('lessonVerdict judges the two-browser call', () => {
+    const callAfter = (change: (call: CallTrace) => void) =>
+        verdictAfter((trace) => {
+            if (trace.call) change(trace.call);
+        });
+
+    it.each<[string, string, (call: CallTrace) => void]>([
+        ['the student saw no notice', 'student-not-invited', (c) => void (c.student.startedNoticeSeen = false)],
+        ['the teacher never connected', 'not-connected', (c) => void (c.connected.teacher = false)],
+        ['the student never connected', 'not-connected', (c) => void (c.connected.student = false)],
+        ['the teacher sees a paused video', 'no-remote-video', (c) => void (c.remoteVideo.teacher.playing = false)],
+        ['the student sees an empty video', 'no-remote-video', (c) => void (c.remoteVideo.student.videoWidth = 0)],
+        ['no opened notice showed', 'follow-broken', (c) => void (c.follow.openedNoticeSeen = false)],
+        ['the student landed on the original', 'follow-broken', (c) => void (c.follow.landedUrl = TEACHER_DOC)],
+        ['the call dropped on the way', 'follow-broken', (c) => void (c.follow.connectedAfter = false)],
+        ['the call dropped before the mark', 'mark-not-seen', (c) => void (c.mark.connectedDuring = false)],
+        ['the teacher window stayed up', 'window-left-open', (c) => void (c.end.teacherWindowGone = false)],
+        ['the student was not told', 'window-left-open', (c) => void (c.end.studentEndedNotice = false)],
+        ['the student window stayed up', 'window-left-open', (c) => void (c.end.studentWindowGoneAfterClose = false)],
+    ])('fails the call when %s', (_case, reason, change) => {
+        const verdict = callAfter(change);
+        expect(verdict.call).toEqual({ status: 'FAIL', reason });
+        expect(verdict.overall).toBe('FAIL');
+    });
+
+    it('fails the call when the student never saw the teacher’s mark', () => {
+        const verdict = callAfter((call) => void (call.mark.inkAfter = call.mark.inkBefore));
+        expect(verdict.call).toEqual({ status: 'FAIL', reason: 'mark-not-seen' });
+    });
+
+    it.each(['joinCallCount', 'callStartedNoticeCount'] as const)(
+        'fails a visible %s for the other student, even on an unverified build',
+        (control) => {
+            const verdict = verdictAfter(
+                (trace) => void (trace.call = { ...recordedCall(), iceStatus: 404 }),
+                (trace) => void (trace.call!.outsider[control] = 1),
+                bothProbes({ flag: null }),
+            );
+            expect(verdict.call).toEqual({ status: 'FAIL', reason: 'uninvited-student-invited' });
+        },
+    );
+
+    it('blocks a call that was not run', () => {
+        const verdict = verdictAfter((trace) => void Reflect.deleteProperty(trace, 'call'));
+        expect(verdict.call).toEqual({ status: 'BLOCKED', reason: 'call-not-run' });
+        expect([verdict.overall, verdict.entry.status]).toEqual(['BLOCKED', 'PASS']);
+    });
+
+    it.each<[string, (call: CallTrace) => void]>([
+        ['the server switch is off', (c) => void (c.iceStatus = 404)],
+        ['the server switch was not read', (c) => void Reflect.deleteProperty(c, 'iceStatus')],
+    ])('blocks a failed connection when %s', (_case, change) => {
+        const verdict = callAfter((call) => {
+            change(call);
+            call.connected = { teacher: false, student: false };
+        });
+        expect(verdict.call).toEqual({ status: 'BLOCKED', reason: 'call-switch-off' });
+    });
+
+    it.each<[string, (call: CallTrace) => void]>([
+        ['the teacher plan has no calls', (c) => void (c.teacher.plan = 'Personal')],
+        ['the call did not start on a student page', (c) => void (c.teacher.studentPageUrl = TEACHER_DOC)],
+        ['Start call was not clicked', (c) => void (c.teacher.startClicked = false)],
+        ['Join call was not clicked', (c) => void (c.student.joinClicked = false)],
+        ['the student was not on their music list', (c) => void (c.student.onAssignments = false)],
+        ['the other student was not on their music list', (c) => void (c.outsider.onAssignments = false)],
+        ['the other student shared a context', (c) => void (c.outsider.contextId = 'student-1')],
+        ['the other student was counted off a call', (c) => void (c.outsider.checkedWhileConnected = false)],
+        ['the other student was not counted', (c) => void Reflect.deleteProperty(c.outsider, 'joinCallCount')],
+        ['the copy is the original', (c) => void (c.follow.originalUrl = STUDENT_COPY)],
+        ['the mark was drawn on the original', (c) => void (c.mark.copyUrl = TEACHER_DOC)],
+        ['the videos were not read', (c) => void Reflect.deleteProperty(c, 'remoteVideo')],
+        ['the ink was not counted', (c) => void Reflect.deleteProperty(c.mark, 'inkAfter')],
+        ['the end was not recorded', (c) => void Reflect.deleteProperty(c, 'end')],
+    ])('blocks the call when %s', (_case, change) => {
+        expect(callAfter(change).call).toEqual({ status: 'BLOCKED', reason: 'missing-prerequisite' });
     });
 });
 
@@ -458,7 +593,7 @@ describe('the lesson-calls guide keeps its boundary', () => {
         expect(guide).not.toMatch(/run `npm run qa:boot` again/);
     });
 
-    it('keeps the four idle steps', () => {
+    it('keeps the idle steps and the two-browser call in order', () => {
         const steps = guideSection('Playwright steps')
             .split(/^(?=\d+\. )/m)
             .filter((step) => /^\d+\. /.test(step));
@@ -467,29 +602,29 @@ describe('the lesson-calls guide keeps its boundary', () => {
             ['qa-new@cleffy.test', 'no button named `Lesson call`', 'Create link & copy'],
             ['`qa-gift` context', 'none named `Join call`'],
             ['`qa-new` context', 'exact `/doc/<id>` URL', 'started a lesson call'],
+            ['Setup code', '/student/claim', '**Assign a score**'],
+            ['**Start call**'],
+            ['/assignments', 'started a lesson call', '**Join call**', 'call-connected.png'],
+            ['`Join call`', 'zero'],
+            ['**Open it**', 'follow.png'],
+            ['student’s copy', 'inkBefore', 'inkAfter'],
+            ['**End call for both**', '**Close**', 'ended.png'],
+            ['**Archive…**'],
         ];
+        expect(steps).toHaveLength(actions.length);
         actions.forEach((texts, index) => {
             texts.forEach((text) => expect(steps[index]).toContain(text));
         });
     });
 
-    it('lists every invitation and active-call check as a human check', () => {
-        const [, list = ''] = guideSection('Gotchas').split('**Needs an actual invitation or active call.**');
-        expect(list).toContain('needs a human check');
-        expect(list).toContain('An idle screen never counts as proof');
+    it('leaves only the checks the call steps do not cover as human checks', () => {
+        const [, list = ''] = guideSection('Gotchas').split('**Needs a human check.**');
         const checks = list.split('\n').filter((line) => line.startsWith('- '));
-        const expected = [
-            'Call <student>',
-            'Join call',
-            'started a lesson call',
-            'remote video',
-            'In call · 2',
-            'Call settings',
-            'End call',
-            'second, non-invited student',
-        ];
-        expect(checks).toHaveLength(expected.length);
-        expected.forEach((text, index) => expect(checks[index]).toContain(text));
+        expect(checks).toEqual([expect.stringContaining('Call <student>'), expect.stringContaining('Call settings')]);
+    });
+
+    it('says how a lane without Cloudflare still connects', () => {
+        expect(guideSection('Gotchas')).toMatch(/STUN-only/);
     });
 });
 
@@ -735,11 +870,11 @@ describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { 
         expect(trace.freeOwner.docUrl).not.toBe(owner?.docUrl);
         expect(trace.freeOwner.contextId).toBe(trace.member.contextId);
         expect(verdict).toMatchObject({
-            overall: 'PASS',
+            overall: 'BLOCKED',
             entry: { status: 'PASS' },
             member: { status: 'PASS' },
             freeOwner: { status: 'PASS' },
-            callOnly: 'needs-human-check',
+            call: { status: 'BLOCKED', reason: 'call-not-run' },
         });
         for (const change of [
             teacher({ dialogOpened: false }),
@@ -780,7 +915,11 @@ describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { 
         const enabled = await observeRoles(on);
         expect(enabled.build.start.pid).not.toBe(stale.build.end.pid);
         expect(enabled.build.start.flag).toBe('1');
-        expect(lessonVerdict(enabled).overall).toBe('PASS');
+        expect(lessonVerdict(enabled)).toMatchObject({
+            entry: { status: 'PASS' },
+            freeOwner: { status: 'PASS' },
+            member: { status: 'PASS' },
+        });
         for (const start of [stale.build.start, { ...enabled.build.start, flag: null }]) {
             expectBlockedAbsences(lessonVerdict({ ...enabled, build: { start, end: enabled.build.end } }));
         }
