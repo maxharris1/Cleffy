@@ -109,7 +109,9 @@ export const StartCallSheet = (props: StartCallSheetProps) => {
                         Only {firstName} sees Join call.
                     </p>
                 )}
-                <div className="relative aspect-[472/222] min-h-40 w-full overflow-hidden rounded-xl bg-paper-deep">
+                <div
+                    className={`relative w-full rounded-xl bg-paper-deep ${loading || preview ? 'aspect-[472/222] min-h-40 overflow-hidden' : ''}`}
+                >
                     {loading ? (
                         <div role="status" className="h-full">
                             <SkeletonBlock className="h-full" />
@@ -123,7 +125,7 @@ export const StartCallSheet = (props: StartCallSheetProps) => {
                             </span>
                         </>
                     ) : (
-                        <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-sm">
+                        <div className="flex min-h-40 flex-col items-center justify-center gap-3 p-4 text-center text-sm sm:min-h-[218px]">
                             {failure ? (
                                 <div role="alert" className="flex flex-col gap-1">
                                     <p>{FAILURE_MESSAGES[failure]}</p>

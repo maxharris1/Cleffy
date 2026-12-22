@@ -287,4 +287,29 @@ describe('StartCallSheet media errors', () => {
         expect(await screen.findByText('You · mirrored')).toBeVisible();
         await vi.waitFor(() => expect(screen.getByRole('dialog').querySelector('video')?.srcObject).toBe(stream));
     });
+
+    it('never clips the blocked message on open or after Try again and keeps the live preview proportions', async () => {
+        const { getUserMedia } = openSheet('Ana', { query: vi.fn().mockResolvedValue({ state: 'denied' }) });
+        const denied = new DOMException('failed', 'NotAllowedError');
+        getUserMedia.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+
+        const expectBlocked = async () => {
+            const alert = await screen.findByRole('alert');
+            expect(alert).toHaveTextContent('Your browser is blocking the camera.');
+            expect(alert.closest('.overflow-hidden')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Call Ana' })).toBeDisabled();
+            for (const picker of screen.getAllByRole('combobox')) expect(picker).toBeDisabled();
+        };
+
+        await expectBlocked();
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(screen.getByRole('status')).toHaveTextContent('Loading devices…');
+        await expectBlocked();
+        expect(getUserMedia).toHaveBeenCalledTimes(2);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        const preview = (await screen.findByText('You · mirrored')).parentElement;
+        expect(preview).toHaveClass('aspect-[472/222]', 'min-h-40', 'overflow-hidden');
+        expect(screen.getByRole('button', { name: 'Call Ana' })).toBeEnabled();
+    });
 });
