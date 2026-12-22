@@ -29,7 +29,11 @@ export const createLibraryTag = async (userId: string, name: string): Promise<Li
         user_id: userId,
         name: trimmed,
     };
-    const { data, error } = await getSupabase().from('library_tags').insert(row).select('id, user_id, name, created_at').single();
+    const { data, error } = await getSupabase()
+        .from('library_tags')
+        .insert(row)
+        .select('id, user_id, name, created_at')
+        .single();
     if (error) {
         if (error.code === '23505') {
             throw new Error(`A tag named “${trimmed}” already exists.`);
