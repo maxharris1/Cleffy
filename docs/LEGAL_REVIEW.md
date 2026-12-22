@@ -90,9 +90,8 @@ The policy names these processors, because the code sends them personal data:
 - The policy's "International transfers" section is generic. Confirm the
   transfer mechanism (EU SCCs / UK IDTA / EU-US Data Privacy Framework) per
   processor.
-- The Gemini helper (`supabase/functions/_shared/gemini.ts`) is not imported by
-  any deployed function today, so Google's Gemini API is not listed. If it is ever
-  wired in, the policy must be updated.
+- Google's Gemini API is not a listed processor, because no deployed function uses
+  it today. If one ever does, the policy must be updated.
 
 ## 5. Legal basis (GDPR)
 
