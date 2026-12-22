@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -19,7 +20,7 @@ import { PageHead } from '@/ui/PageHead';
  *     CLEFFY_UI_CHROMIUM=/usr/bin/google-chrome npx vitest run tests/ui/libraryStudentCopiesPhone.test.ts
  */
 
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 const ROOT = process.cwd();
 const MIN_TARGET = 44;
 

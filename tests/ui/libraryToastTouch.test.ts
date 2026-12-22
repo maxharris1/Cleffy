@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { resolve } from 'node:path';
 
 import tailwindcss from '@tailwindcss/vite';
@@ -11,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { LibraryShell } from '@/features/library/LibraryShell';
 
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 const ROOT = process.cwd();
 
 vi.mock('@/lib/supabase', () => ({ isSupabaseConfigured: () => true }));

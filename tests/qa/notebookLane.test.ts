@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import {
     chmodSync,
@@ -1586,7 +1587,7 @@ it.skipIf(process.env.CLEFFY_REQUIRE_LOCAL_DB !== '1')(
             };
             const session = createTrialSession<Page, BrowserContext>({
                 stack,
-                launch: () => chromium.launch({ executablePath: process.env.CLEFFY_UI_CHROMIUM }),
+                launch: () => chromium.launch({ executablePath: chromiumPath() }),
             });
             try {
                 await session.run({ file: task.file.name, name }, async ({ page, policy }) => {

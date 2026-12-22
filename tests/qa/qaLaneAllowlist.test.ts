@@ -18,6 +18,7 @@ const hostsIn = (text: string): string[] =>
 const expectedReasons: Record<string, RegExp> = {
     'api.stripe.com': /Stripe API/,
     'stripe-cli.stripe.com': /websocket `stripe listen`/,
+    'stripecli-ws-nw.stripe.com': /regional websocket/,
     'api.resend.com': /mail/,
     'challenges.cloudflare.com': /Turnstile/,
     'api.anthropic.com': /`analyze-notes`/,
