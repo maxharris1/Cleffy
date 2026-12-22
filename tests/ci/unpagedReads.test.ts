@@ -240,15 +240,16 @@ const unpagedReads = (sources: Record<string, string>): string[] => {
 
     const isHeadOnly = (select: MethodCall): boolean => {
         const options = select.arguments[1];
+        if (!options || !ts.isObjectLiteralExpression(options)) return false;
+        // The last property wins, and a spread or computed key may set `head`.
+        const last = options.properties.findLast(
+            ({ name }) => !name || ts.isComputedPropertyName(name) || name.text === 'head',
+        );
         return (
-            !!options &&
-            ts.isObjectLiteralExpression(options) &&
-            options.properties.some(
-                (property) =>
-                    ts.isPropertyAssignment(property) &&
-                    property.name.getText() === 'head' &&
-                    property.initializer.kind === ts.SyntaxKind.TrueKeyword,
-            )
+            !!last &&
+            ts.isPropertyAssignment(last) &&
+            !ts.isComputedPropertyName(last.name) &&
+            last.initializer.kind === ts.SyntaxKind.TrueKeyword
         );
     };
 
@@ -289,6 +290,10 @@ it.each([
     ['a query handed to another function', `await Promise.all([sb.from('t').select('*')]);`],
     ['a query returned in an object', `const q = sb.from('t').select('*'); return { q };`],
     ['a count that also returns rows', `await sb.from('t').select('*', { count: 'exact' });`],
+    ['a head-only default that a spread can override', `await sb.from('t').select('id', { head: true, ...x });`],
+    ['a head-only default that a computed key can override', `await sb.from('t').select('id', { head: true, [x]: false });`],
+    ['a computed key that may not be head', `await sb.from('t').select('id', { [x]: true });`],
+    ['a head-only default overridden by a quoted key', `await sb.from('t').select('id', { head: true, 'head': false });`],
     ['an await inside the helper callback', `await readAllRows(async () => await sb.from('t').select('*'));`],
     [
         'a local function named like the helper',
@@ -310,6 +315,7 @@ it.each([
     ['single', `await sb.from('t').select('*').eq('id', x).single();`],
     ['maybeSingle', `await sb.from('t').select('*').eq('id', x).maybeSingle();`],
     ['a head-only count', `await sb.from('t').select('id', { count: 'exact', head: true }).eq('a', x);`],
+    ['a head-only count set after a spread', `await sb.from('t').select('id', { ...x, head: true, count: 'exact' });`],
     ['the helper', `await readAllRows(() => sb.from('t').select('*').order('id'));`],
     [
         'the helper around a query built in steps',
