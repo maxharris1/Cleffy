@@ -35933,3 +35933,9 @@ $$;
 
 revoke all on function public.imslp_browse_works (jsonb, text, int, int, text[], text[]) from public, anon, authenticated;
 grant execute on function public.imslp_browse_works (jsonb, text, int, int, text[], text[]) to service_role;
+
+-- ===== supabase/migrations/20270108120000_drop_score_call_topics.sql =====
+drop policy if exists call_topic_receive on realtime.messages;
+drop policy if exists call_topic_send on realtime.messages;
+drop function if exists public.call_topic_allowed (text);
+drop function if exists public.realtime_call_topic (text);
