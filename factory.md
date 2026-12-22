@@ -88,10 +88,6 @@ qa:
 
 ## QA
 
-Factory selects `non-ai` only for trusted checks covered entirely by the list above.
-Keep score analysis, mixed scopes that include it, and unknown journeys on the
-standard lane. Audit new journeys for model calls before adding them to the list.
-
 Live App QA runs in `report` mode on the `claude-cloud` and `cursor-cloud` runners (`qa-cleffy` allowlist-only environments) for diffs touching `qa.paths`, using `scripts/qa/` (`npm run qa:boot`, `npm run qa:doctor`, `npm run qa:recover`) and `.claude/skills/verify-cleffy/`. `profile: full-stack` only labels the result comment's `env=` field; `npm run qa:boot` starts local Supabase, the Deno edge functions server, and Vite at `http://127.0.0.1:5173`. `gate: report` posts results and never blocks ship; promotion to `gate: block` requires 1 real-lane proof + 3 consecutive clean runs (`maxharris1/factory#1038`). `visual_hold: true` holds a passing UI-changing PR with screenshots or video in `awaiting-ok` until an approver posts `/ok <sha>`.
 
 ## Context
