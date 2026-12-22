@@ -54,14 +54,36 @@ qa:
     lanes: 1
     setup: bash scripts/qa/cloud-setup.sh
     lane:
-        boot: npm run qa:boot
+        boot: CLEFFY_QA_MODE=standard npm run qa:boot
         doctor:
-            - npm run qa:doctor
-        recover: npm run qa:recover
+            - CLEFFY_QA_MODE=standard npm run qa:doctor
+        recover: CLEFFY_QA_MODE=standard npm run qa:recover
         base_url: http://127.0.0.1:5173
         prerequisites:
             executables: [supabase, deno, stripe]
             boot_files: [scripts/qa/boot-lane.sh]
+    lane_profiles:
+        non-ai:
+            journeys:
+                - app-shell
+                - landing-and-demo
+                - auth-and-account
+                - library-and-imslp
+                - viewer-and-markup
+                - sharing-and-moderation
+                - billing-and-subscriptions
+                - classroom-and-students
+                - free-access
+                - lesson-calls
+            lane:
+                boot: CLEFFY_QA_MODE=non-ai npm run qa:boot
+                doctor:
+                    - CLEFFY_QA_MODE=non-ai npm run qa:doctor
+                recover: CLEFFY_QA_MODE=non-ai npm run qa:recover
+                base_url: http://127.0.0.1:5173
+                prerequisites:
+                    executables: [supabase, deno, stripe]
+                    boot_files: [scripts/qa/boot-lane.sh]
 ---
 
 ## QA

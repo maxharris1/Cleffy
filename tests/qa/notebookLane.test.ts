@@ -174,7 +174,7 @@ server.listen(0, '127.0.0.1', () => {
 
 const PROVIDER_NAME = /^(ANTHROPIC|STRIPE|RESEND)_/;
 const isProviderName = (name: string) => PROVIDER_NAME.test(name) || REQUIRED_SETTINGS.includes(name);
-const BAD_MODE = 'FAILED lane-mode: CLEFFY_QA_MODE must be standard or notebook';
+const BAD_MODE = 'FAILED lane-mode: CLEFFY_QA_MODE must be standard, non-ai or notebook';
 
 function isLive(pid: number): boolean {
     try {
@@ -644,7 +644,7 @@ describe('scripts/qa/doctor.sh notebook mode', () => {
             const result = await runDoctor({ CLEFFY_QA_MODE: badMode });
 
             expect(result.status).toBe(1);
-            expect(result.stdout).toBe('FAIL lane mode: CLEFFY_QA_MODE must be standard or notebook\n');
+            expect(result.stdout).toBe('FAIL lane mode: CLEFFY_QA_MODE must be standard, non-ai or notebook\n');
         },
     );
 
@@ -1118,7 +1118,7 @@ exec sleep 300
             });
 
             const coldBoot = async (
-                mode: 'notebook' | 'standard' = 'notebook',
+                mode: 'notebook' | 'standard' | 'non-ai' = 'notebook',
                 bootEnv: Record<string, string | undefined> = mode === 'standard' ? standardEnv() : {},
             ) => {
                 writeFileSync(calls, '');
@@ -1131,7 +1131,7 @@ exec sleep 300
                 expect(readFileSync(join(laneDir, 'lane.mode'), 'utf8')).toBe(
                     `mode=${mode}\nroot=${realpathSync(tree)}\n`,
                 );
-                if (mode === 'standard') {
+                if (mode !== 'notebook') {
                     expect(log).toContain('stripe listen');
                     expect(isLive(lanePid('stripe-listen'))).toBe(true);
                 } else {
@@ -1424,6 +1424,38 @@ exec env -i FIXTURE_CALLS="$FIXTURE_CALLS" FIXTURE_DENO_ENV="$FIXTURE_DENO_ENV" 
                     expect(boot.output).not.toContain('READY');
                     expect(existsSync(calls)).toBe(false);
                     expect(existsSync(laneDir)).toBe(false);
+                });
+
+                it('non-ai drops only the Anthropic key across boot and recovery', async () => {
+                    const nonAi = { ...standardEnv(), CLEFFY_QA_MODE: 'non-ai', ANTHROPIC_API_KEY: undefined };
+                    const check = async () => {
+                        const doctor = await runTreeDoctor(nonAi);
+                        expect(doctor.status, doctor.stdout).toBe(0);
+                        expect(doctor.stdout).not.toContain('ANTHROPIC_API_KEY');
+                        for (const name of REQUIRED_SETTINGS) {
+                            if (name !== 'ANTHROPIC_API_KEY') expect(doctor.stdout).toContain(`OK setting ${name}`);
+                        }
+                        expect(doctor.stdout).toContain('OK stripe listener');
+                        for (const file of [denoEnv, viteEnv, join(laneDir, 'supabase/functions/.env')]) {
+                            expect(readFileSync(file, 'utf8')).not.toContain('ANTHROPIC_API_KEY=');
+                        }
+                    };
+                    await coldBoot('non-ai', nonAi);
+                    await check();
+                    const recover = await launch('qa:recover', { ...nonAi, ANTHROPIC_API_KEY: 'fixture' });
+                    expect(recover.status, recover.output).toBe(0);
+                    await check();
+
+                    const missing = await runTreeDoctor({ ...nonAi, RESEND_API_KEY: undefined });
+                    expect(missing.status).toBe(1);
+                    expect(missing.stdout).toContain('FAIL setting RESEND_API_KEY: unset');
+                    const mismatch = await runTreeDoctor(standardEnv());
+                    expect(mismatch.status).toBe(1);
+                    expect(mismatch.stdout).toContain('FAIL lane mode: lane.mode records mode=non-ai, not standard');
+                    rmSync(join(laneDir, 'lane.mode'));
+                    const unbound = await runTreeDoctor(nonAi);
+                    expect(unbound.status).toBe(1);
+                    expect(unbound.stdout).toContain('FAIL lane mode: no ');
                 });
 
                 it('default doctor fails only on an unset ANTHROPIC_API_KEY after boot and after recovery', async () => {

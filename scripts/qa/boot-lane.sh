@@ -18,14 +18,18 @@ LANG="$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !fou
 export LANG LC_ALL="$LANG"
 
 read_lane_mode() {
-    [ "${CLEFFY_QA_MODE-unset}" != "" ] && LANE_MODE="$(lane_mode)" && return 0
-    echo "FAILED lane-mode: CLEFFY_QA_MODE must be standard or notebook" >&2
+    if [ "${CLEFFY_QA_MODE-unset}" != "" ] && LANE_MODE="$(lane_mode)"; then
+        # Keep this out of the root re-exec, functions file and all child services.
+        if [ "$LANE_MODE" = non-ai ]; then unset ANTHROPIC_API_KEY; fi
+        return 0
+    fi
+    echo "FAILED lane-mode: CLEFFY_QA_MODE must be standard, non-ai or notebook" >&2
     return 1
 }
 
 check_settings() {
     local problem name
-    if [ "$LANE_MODE" = standard ]; then
+    if [ "$LANE_MODE" != notebook ]; then
         problem="$(stripe_test_key_problem)"
         if [ -n "$problem" ]; then
             echo "FAILED stripe-key: $problem" >&2
@@ -46,7 +50,7 @@ check_settings() {
 
 check_lane_tools() {
     local tool missing=() tools=("${REQUIRED_LANE_TOOLS[@]}")
-    [ "$LANE_MODE" = standard ] || tools=("${NOTEBOOK_LANE_TOOLS[@]}")
+    [ "$LANE_MODE" != notebook ] || tools=("${NOTEBOOK_LANE_TOOLS[@]}")
     for tool in "${tools[@]}"; do
         [ -x "$(type -P "$tool")" ] || missing+=("$tool")
     done
@@ -177,7 +181,7 @@ drop_lane_unsafe_settings() {
                 unset "$name"
                 ;;
             ANTHROPIC_*|STRIPE_*|RESEND_*)
-                [ "$LANE_MODE" = standard ] || unset "$name"
+                [ "$LANE_MODE" != notebook ] || unset "$name"
                 ;;
         esac
     done
@@ -501,7 +505,7 @@ start_vite() {
         echo "FAILED vite-start: something this lane did not start answers at $APP_URL" >&2
         return 1
     fi
-    ([ "$LANE_MODE" = standard ] || drop_lane_unsafe_settings
+    ([ "$LANE_MODE" != notebook ] || drop_lane_unsafe_settings
         cd "$REPO_ROOT" && VITE_SUPABASE_URL="$(cat "$LANE_DIR/functions.url")" VITE_SUPABASE_ANON_KEY="$(start_json ANON_KEY)" \
         keep_in_launcher_group "$REPO_ROOT/node_modules/.bin/vite" --config "$LANE_DIR/vite.config.mjs" --configLoader native \
         --host 127.0.0.1 --port "$APP_PORT" --strictPort >"$LANE_DIR/logs/vite-server.log" 2>&1 </dev/null &
