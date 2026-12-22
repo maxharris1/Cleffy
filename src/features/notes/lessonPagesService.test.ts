@@ -274,7 +274,7 @@ describe('listPageInk', () => {
             ...Array.from({ length: 1000 }, (_, index) =>
                 stroke('p1', AUTHOR, new Date(2026, 7, 19, 9, 0, index).toISOString(), { id: `t${index}` }),
             ),
-            stroke('p1', 'student-1', new Date(2026, 7, 26, 18).toISOString(), { id: 's1' }),
+            stroke('p1', 'student-1', new Date(2026, 7, 26, 18).toISOString(), { id: 'u1' }),
         ];
 
         const ink = await listPageInk(DOC);
