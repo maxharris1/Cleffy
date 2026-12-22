@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -42,6 +43,8 @@ describe.skipIf(!LIVE_LOCAL)('lesson calls on local Supabase Realtime', () => {
     let recipient: ReturnType<typeof participant>;
 
     beforeAll(async () => {
+        // The native Supabase gateway can stall WebSocket upgrades on Node's pooled HTTP connections.
+        vi.stubGlobal('WebSocket', createRequire(import.meta.url)('ws'));
         admin = createClient(LIVE_URL, LIVE_SERVICE, { auth: { persistSession: false, autoRefreshToken: false } });
         const account = async (name: string) => {
             const user = await signIn(admin, `${name}-${rosterId}@lesson-call.test`);
