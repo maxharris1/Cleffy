@@ -161,6 +161,7 @@ Without the build flag no account sees **Lesson call**, so a missing button on s
 - The notice `<Name> started a lesson call` or `Your teacher started a lesson call`.
 - The student joining, with remote video on both sides.
 - The connected call, `In call · 2`.
+- **Call settings** in the connected call's window, in Chromium with `--use-fake-device-for-media-stream` and `--use-fake-ui-for-media-stream`. The **Call settings** dialog shows **Camera**, **Microphone**, a **Music sound** switch that is on, **I'm wearing headphones** and `Cleffy doesn't record calls.` Its last lines include `Your browser applied: echo control on, noise trimming off, volume levelling off.` Turn **Music sound** off and that line changes to `echo control on, noise trimming on, volume levelling on.` Turn it on again and the first line returns.
 - **Leave**, then **End call for both**, closing the teacher's window. The student's `Lesson call` window then reads `<Name> ended the call.` with **Close** as its only button.
 - A second, non-invited student seeing no **Join call** during the call.
 

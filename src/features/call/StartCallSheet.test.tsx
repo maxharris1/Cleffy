@@ -285,6 +285,6 @@ describe('StartCallSheet media errors', () => {
         expect(screen.queryByRole('button', { name: 'Allow camera and microphone' })).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByText('You · mirrored')).toBeVisible();
-        expect(screen.getByRole('dialog').querySelector('video')?.srcObject).toBe(stream);
+        await vi.waitFor(() => expect(screen.getByRole('dialog').querySelector('video')?.srcObject).toBe(stream));
     });
 });

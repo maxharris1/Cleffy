@@ -14,6 +14,8 @@ import {
 import { applyAudioTrackHint } from '@/features/call/musicAudio';
 
 const LOW_DATA = { width: { max: 640 }, height: { max: 360 }, frameRate: { max: 15 } };
+// Chromium keeps the reduced picture when constraints are cleared, so Auto names the getUserMedia default.
+const AUTO_QUALITY = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } };
 
 export const isTrackPaused = (tracks: MediaStreamTrack[]) =>
     tracks.length > 0 && tracks.every((track) => track.muted || track.readyState === 'ended');
@@ -206,6 +208,10 @@ export const useCallMedia = (setLocalStream: LocalMediaStreamSetter, initialStre
             save(prefs);
             return;
         }
+        if (('musicSound' in patch || 'headphones' in patch) && !capturing.current) {
+            // Chromium gives a new capture the processing of a microphone track that is still live.
+            acquired.current?.getAudioTracks().forEach((track) => track.stop());
+        }
         void capture('cameraId' in patch ? 'video' : 'audio', prefs, lowData);
     };
 
@@ -215,7 +221,7 @@ export const useCallMedia = (setLocalStream: LocalMediaStreamSetter, initialStre
         setBusy(true);
         setIssue(null);
         try {
-            await camera.applyConstraints(low ? LOW_DATA : {});
+            await camera.applyConstraints(low ? LOW_DATA : AUTO_QUALITY);
             setLowData(low);
         } catch {
             setIssue({ message: 'Your camera couldn’t change video quality.', retry: () => void changeQuality(low) });

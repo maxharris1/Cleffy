@@ -484,6 +484,7 @@ describe('the lesson-calls guide keeps its boundary', () => {
             'started a lesson call',
             'remote video',
             'In call · 2',
+            'Call settings',
             'End call',
             'second, non-invited student',
         ];
