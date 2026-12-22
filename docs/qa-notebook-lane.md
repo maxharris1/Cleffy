@@ -1,0 +1,137 @@
+# Notebook-only QA lane
+
+An opt-in mode of the [QA lane](qa-lane.md) for checking the document workflow:
+library, viewer, markup and Notes on the seeded score. It starts Supabase, the
+edge-functions server and Vite. It needs no Stripe CLI and no payment, email or
+AI settings. The standard lane stays the default and does not change.
+
+## Mode selection
+
+`CLEFFY_QA_MODE` alone picks the mode:
+
+| Value               | Boot and recovery            | Doctor                        |
+| ------------------- | ---------------------------- | ----------------------------- |
+| Unset or `standard` | Standard lane                | Standard checks               |
+| `notebook`          | Notebook-only lane           | Notebook checks               |
+| Empty               | Refused before any lane step | Standard checks               |
+| Anything else       | Refused before any lane step | Refused before any lane check |
+
+Set `CLEFFY_QA_MODE=notebook` only when the person or brief that assigned the
+run names it. Neither an absent setting nor an agent instruction may select it:
+a missing `ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY_TEST` or `stripe` is a failed
+standard lane, to be reported as one. No script falls back to notebook mode.
+
+Keep the same mode from boot through recovery by setting it on every command.
+The lane records its mode and worktree in `lane.mode`, but only to detect a
+mismatch. A bare `npm run qa:doctor` fails on a notebook lane. A bare
+`npm run qa:recover` stops the notebook lane and then tries a standard boot.
+
+## Preparation
+
+The lane needs `node`, `npm`, `curl`, `supabase` and `deno` on `PATH`, at the
+versions in [Lane tools](qa-lane.md#lane-tools). Driving the UI also needs
+Playwright's Chromium.
+
+`qa:boot` first runs this script, which you can also run on its own:
+
+```bash
+bash scripts/qa/prepare-worktree.sh
+```
+
+It installs the worktree's own `node_modules` when there is none, and refuses a
+linked or partial one. [Unattended boot](qa-lane.md#unattended-boot) has the
+full rules.
+
+Supply no provider keys, real or substitute. If the shell already has some, the
+lane drops every `ANTHROPIC_*`, `STRIPE_*`, `RESEND_*` and `OMR_*` name, and
+every name in `scripts/qa/required-settings.txt`, before it starts Supabase, the
+functions server or Vite. A boot as root does not forward them to the lane user.
+
+## Boot
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:boot
+```
+
+A cold start runs these steps: `config`, `supabase`, `env`, `functions-start`,
+`functions`, `seeded-score`, `vite-start` and `vite`. It differs from a standard
+boot in three ways:
+
+- `env` writes only `APP_URL` to the functions `.env`, plus `DENO_CERT` when the
+  machine sets a CA file.
+- It starts no Stripe listener, and stops one that this lane left running.
+- `seeded-score` uploads the synthetic three-page PDF for
+  `qa-one-score@cleffy.test` and checks it, as
+  [Seeded Satie QA fixture](qa-seeded-score.md) describes. Only this mode does so
+  during boot.
+
+After every step passes, the boot writes `lane.mode` and prints
+`READY http://127.0.0.1:5173 <api url>`. A boot that fails in one of
+those steps leaves no `lane.mode`.
+
+Booting again reuses a running lane only if it passes the notebook doctor, which
+includes a matching mode and worktree. Otherwise it is a cold start. The boot
+refuses to start Vite while a process it does not own answers on the app port.
+
+## Doctor
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:doctor
+```
+
+A healthy lane exits 0 with exactly these checks:
+
+```
+OK lane mode
+OK tools
+OK app
+OK api
+OK function
+OK functions env
+OK seeded score
+```
+
+There are no Stripe or `setting <NAME>` lines. Any `FAIL` line exits 1:
+
+| Check           | Fails when                                                                   |
+| --------------- | ---------------------------------------------------------------------------- |
+| `lane mode`     | `lane.mode` is missing, or records another mode or worktree.                 |
+| `tools`         | `node`, `curl`, `supabase` or `deno` is missing or not executable.           |
+| `app`           | Vite does not answer `GET /` with 200.                                       |
+| `api`           | The local Supabase API does not answer with 200.                             |
+| `function`      | `OPTIONS /functions/v1/imslp-search` does not answer with a 2xx.             |
+| `functions env` | The functions `.env` is missing or holds a provider or required setting.     |
+| `seeded score`  | The score PDF is missing, unreadable or not the fixture, or its row differs. |
+
+## Recovery
+
+On a `FAIL` line, recover in the same mode, then run the doctor again:
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:recover
+CLEFFY_QA_MODE=notebook npm run qa:doctor
+```
+
+Recovery checks the mode before it stops anything. It then stops this lane's
+Vite, functions server, any Stripe listener and Supabase, removes `start.json`
+and `lane.mode`, and boots again in notebook mode. If the doctor still fails,
+report the lane as BLOCKED. Do not switch modes to get a pass.
+
+## Proof boundaries
+
+A notebook result covers the local app, database, Auth and Storage, and the
+document workflow on the seeded score. The only function check is that the
+functions server answers one unkeyed `OPTIONS` request.
+
+A notebook result does not prove:
+
+- **AI.** The lane has no Anthropic key, so no AI feature or function runs.
+- **Payment.** The lane has no Stripe key, prices, webhook secret or listener.
+  Checkout, the customer portal, webhooks and plan changes are untested.
+- **Email.** The lane has no Resend key, so no message is sent.
+- **Keyed functions.** Any edge function that needs a provider key or a name in
+  `scripts/qa/required-settings.txt`, including Turnstile checks, is untested.
+  So is score scanning, which needs the OMR service.
+
+Report such a criterion as unproven, whatever the doctor says. A standard lane
+that is missing one of these settings is still a failed standard lane.

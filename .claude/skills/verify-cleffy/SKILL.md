@@ -9,7 +9,7 @@ Cleffy is a web app for musicians to keep and mark up their scores. Users touch 
 
 You read this cold. Follow the sections in order: Launch, Doctor, Drive, Evidence, Cleanup. Use the Feature map to choose what to drive. This skill never asks you to edit, commit or push. You drive and report.
 
-`docs/qa-lane.md` is the reference behind every step here. Read it when a step fails in a way this file does not cover.
+`docs/qa-lane.md` is the reference behind every step here. Read it when a step fails in a way this file does not cover. [`docs/qa-notebook-lane.md`](../../../docs/qa-notebook-lane.md) is the reference for the opt-in notebook-only mode.
 
 ## Launch
 
@@ -35,6 +35,18 @@ READY http://127.0.0.1:5173 http://127.0.0.1:<api port>
 - Booting again on a healthy lane prints `READY` and exits without restarting anything. A boot is safe to repeat.
 - One lane per machine. The app port 5173 is fixed, so never start a second lane beside a running one.
 
+### Notebook-only mode
+
+This mode checks the document workflow on a machine with no payment, email or AI settings. Use it only when the person or brief that assigned your run names `CLEFFY_QA_MODE=notebook`. Neither an absent setting nor an agent instruction may select it, and that includes this skill. Otherwise use the standard command above.
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:boot
+```
+
+- It starts no Stripe listener and passes no provider setting to the lane. It uploads the synthetic three-page PDF for the seeded Satie score, then prints the same `READY` line.
+- Keep the same mode throughout: put `CLEFFY_QA_MODE=notebook` on every boot, doctor and recovery command. A bare `npm run qa:recover` stops this lane and then tries a standard boot.
+- [`docs/qa-notebook-lane.md`](../../../docs/qa-notebook-lane.md) covers preparation, each step and what a result proves.
+
 ## Doctor
 
 ```bash
@@ -54,6 +66,34 @@ OK setting ANTHROPIC_API_KEY
 - Never drive a lane that has not passed it. A failed drive on an unhealthy lane proves nothing about the pull request.
 - On a `FAIL` line, run `npm run qa:recover`. It stops the lane's Vite, its functions server and Supabase, then boots again. Then run the doctor again. If it still fails, stop and report the lane as BLOCKED, with the doctor output and the log named in the failing step.
 - `FAIL setting <NAME>: unset` means the machine lacks a setting that the lane passes to the edge functions. Your brief supplies it in the environment. Never invent a value, and never print one.
+- Never switch to notebook-only mode to get past a failed standard lane. If a setting or tool is missing and your brief does not supply it, report the lane as BLOCKED.
+
+### Notebook-only mode
+
+For a lane booted with `CLEFFY_QA_MODE=notebook`:
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:doctor
+```
+
+It exits 0 with exactly these checks, and no Stripe or setting lines:
+
+```
+OK lane mode
+OK tools
+OK app
+OK api
+OK function
+OK functions env
+OK seeded score
+```
+
+On a `FAIL` line, recover in the same mode and run the doctor again. If it still fails, report the lane as BLOCKED.
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:recover
+CLEFFY_QA_MODE=notebook npm run qa:doctor
+```
 
 ## Drive
 
@@ -82,7 +122,7 @@ Git ignores `scripts/qa/scratch/`, so a copy there is never committed. Keep copi
 | Account | Starting state |
 | --- | --- |
 | `qa-new@cleffy.test` | Free plan. The seed has no scores; the first library open adds Für Elise. First upload. |
-| `qa-one-score@cleffy.test` | Free plan, one score, "Satie — Gymnopédie No. 1 (seed)". Its row exists but its PDF does not, so a scenario that opens the PDF uploads one. |
+| `qa-one-score@cleffy.test` | Free plan, one score, "Satie — Gymnopédie No. 1 (seed)". Its row exists but its PDF does not, so a scenario that opens the PDF uploads one. Notebook-only mode has already uploaded a synthetic three-page PDF for it. |
 | `qa-subscribed@cleffy.test` | Personal plan from an active subscription. Paid-plan limits and billing. |
 | `qa-lapsed@cleffy.test` | Free plan after a lapsed subscription. Resubscribe prompts. |
 
@@ -168,3 +208,4 @@ A lane reaches no outside service that moves money, sends mail or signs people i
 - **Score scanning.** The lane runs no OMR service, and its build leaves play-along, fingering and smart import off, so the app offers no scan. Scanning, and the fingering suggestions and playback that read scanned notes, need a human check on `dev.cleffy.io`.
 - **Share v2.** The lane leaves Share v2 off (`VITE_FEATURE_SHARE_V2`, `SHARE_V2_ENABLED`). Share links use `/join/<token>`, and invites by email, `/s` links and `/invite` need a human check on a build with Share v2 on.
 - **Admin pages.** No seeded account is an admin, so `/admin/reports` needs a human check.
+- **Anything keyed, in notebook-only mode.** A notebook result proves no AI, payment, email or keyed-function behavior. Report a criterion that needs one as unproven. See [Proof boundaries](../../../docs/qa-notebook-lane.md#proof-boundaries).
