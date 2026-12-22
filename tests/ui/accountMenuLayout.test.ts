@@ -100,19 +100,24 @@ describe.skipIf(!CHROMIUM)('the account menu’s legal links in Chromium', () =>
         }
     };
 
-    it.each([1440, 1024])('sets the four legal links on one line with a mouse at %i px', async (width) => {
-        const { coarse, items, links } = await openMenu(width, false);
+    // The first page also waits for the cold dev server to compile the app.
+    it.each([1440, 1024])(
+        'sets the four legal links on one line with a mouse at %i px',
+        async (width) => {
+            const { coarse, items, links } = await openMenu(width, false);
 
-        expect(coarse).toBe(false);
-        expect(items).toEqual(ITEMS);
-        expect(links.map(({ label, href }) => ({ label, href }))).toEqual(LEGAL);
-        expect(new Set(links.map(({ top }) => top)).size, JSON.stringify(links)).toBe(1);
-        const lefts = links.map(({ left }) => left);
-        expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
-        expect(new Set(links.map(({ fontSize, color }) => `${fontSize} ${color}`))).toEqual(
-            new Set(['12px rgb(107, 99, 93)']),
-        );
-    });
+            expect(coarse).toBe(false);
+            expect(items).toEqual(ITEMS);
+            expect(links.map(({ label, href }) => ({ label, href }))).toEqual(LEGAL);
+            expect(new Set(links.map(({ top }) => top)).size, JSON.stringify(links)).toBe(1);
+            const lefts = links.map(({ left }) => left);
+            expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+            expect(new Set(links.map(({ fontSize, color }) => `${fontSize} ${color}`))).toEqual(
+                new Set(['12px rgb(107, 99, 93)']),
+            );
+        },
+        20_000,
+    );
 
     it.each([390, 320])(
         'gives each legal link a 44 px square and keeps the menu on screen with a coarse pointer at %i px',
@@ -131,5 +136,6 @@ describe.skipIf(!CHROMIUM)('the account menu’s legal links in Chromium', () =>
                 expect(link.right, link.label).toBeLessThanOrEqual(menu.right);
             }
         },
+        20_000,
     );
 });
