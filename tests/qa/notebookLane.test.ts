@@ -23,7 +23,10 @@ import { join, resolve } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 
 import { PDFDocument } from 'pdf-lib';
+import { chromium, type BrowserContext, type Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import { createTrialSession, signIn, type TrialStack } from './trialBrowser/harness';
 
 const ROOT = process.cwd();
 const PHYSICAL_ROOT = realpathSync(ROOT);
@@ -127,9 +130,10 @@ function runCommand(
     args: string[],
     env: Record<string, string | undefined>,
     cwd = ROOT,
+    timeout = 30_000,
 ): Promise<{ status: number; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-        execFile(file, args, { cwd, env, timeout: 30_000 }, (error, stdout, stderr) => {
+        execFile(file, args, { cwd, env, timeout }, (error, stdout, stderr) => {
             if (error && typeof error.code !== 'number') return reject(error);
             resolve({ status: error ? Number(error.code) : 0, stdout, stderr });
         });
@@ -208,6 +212,7 @@ describe('notebook lane doc and verify-cleffy skill', () => {
             'Boot',
             'Doctor',
             'Recovery',
+            'Live proof',
             'Proof boundaries',
         ]);
         expect(fenced(section(doc, 'Preparation'), 'bash')).toEqual(['bash scripts/qa/prepare-worktree.sh']);
@@ -1479,3 +1484,105 @@ exec env -i FIXTURE_CALLS="$FIXTURE_CALLS" FIXTURE_DENO_ENV="$FIXTURE_DENO_ENV" 
         });
     });
 });
+
+const LANE_ENV = [
+    'HOME',
+    'DENO_DIR',
+    'npm_config_cache',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'HTTPS_PROXY',
+    'HTTP_PROXY',
+    'NO_PROXY',
+];
+const STOP_LANE = `source scripts/qa/boot-lane.sh
+stop_vite
+stop_pidfile "$LANE_DIR/functions.pid"
+[ ! -d "$LANE_DIR/supabase" ] || SUPABASE_EXPERIMENTAL_STACK=1 supabase stack destroy --yes --workdir "$LANE_DIR"`;
+
+async function openNotes(page: Page, stack: TrialStack) {
+    await signIn(page, stack, USER.email);
+    await page.getByRole('link', { name: DOCUMENT.title, exact: true }).click();
+    await page.waitForURL(new URL(`/doc/${ID}`, stack.base).href);
+    await page.getByText('p. 1 / 3', { exact: true }).waitFor();
+    await page.locator('canvas[data-page-index="0"]').waitFor();
+    await page.getByRole('button', { name: 'Notes', exact: true }).click();
+    return page.getByRole('complementary', { name: 'Practice notes' }).getByRole('region', { name: 'Today' });
+}
+
+it.skipIf(process.env.CLEFFY_REQUIRE_LOCAL_DB !== '1')(
+    "live notebook lane: a seeded user's note survives a fresh browser load",
+    { timeout: 400_000 },
+    async ({ task, onTestFinished }) => {
+        expect(process.getuid?.(), 'run this test as a normal user').not.toBe(0);
+        const dir = mkdtempSync('/tmp/cleffy-notebook-live-');
+        const laneDir = join(dir, 'lane');
+        const bin = join(dir, 'bin');
+        mkdirSync(bin);
+        for (const tool of ['node', 'npm', 'curl', 'supabase', 'deno']) {
+            symlinkSync(await resolveBinary(tool), join(bin, tool));
+        }
+        const appPort = await getClosedPort();
+        const env: Record<string, string | undefined> = {
+            ...Object.fromEntries(LANE_ENV.map((name) => [name, process.env[name]])),
+            PATH: `${bin}:/usr/bin:/bin`,
+            CLEFFY_QA_LANE_DIR: laneDir,
+            CLEFFY_QA_APP_PORT: String(appPort),
+        };
+        const sh = (command: string) => runCommand('bash', ['-c', command], env, ROOT, 180_000);
+        onTestFinished(async () => {
+            const stopped = await sh(STOP_LANE);
+            expect(stopped.status, stopped.stderr).toBe(0);
+            rmSync(dir, { recursive: true, force: true });
+        }, 200_000);
+
+        expect((await sh('command -v stripe')).status, 'stripe must be absent from PATH').not.toBe(0);
+        expect(readdirSync(ROOT).filter((name) => /^\.env(\.development)?(\.local)?$/.test(name))).toEqual([]);
+
+        const expectHealthyLane = async (command: string) => {
+            const started = await sh(command);
+            expect(started.status, started.stdout + started.stderr).toBe(0);
+            expect(started.stdout).toContain(`READY http://127.0.0.1:${appPort} `);
+            const doctor = await sh(NOTEBOOK_DOCTOR);
+            expect(doctor.status, doctor.stdout).toBe(0);
+            expect(doctor.stdout.split('\n').filter((line) => /^(OK|FAIL) /.test(line))).toEqual(NOTEBOOK_OK);
+        };
+        const inFreshBrowser = async (name: string, body: (page: Page, stack: TrialStack) => Promise<void>) => {
+            const stack = {
+                base: new URL(`http://127.0.0.1:${appPort}`),
+                supabaseUrl: new URL(readFileSync(join(laneDir, 'functions.url'), 'utf8').trim()),
+            };
+            const session = createTrialSession<Page, BrowserContext>({
+                stack,
+                launch: () => chromium.launch({ executablePath: process.env.CLEFFY_UI_CHROMIUM }),
+            });
+            try {
+                await session.run({ file: task.file.name, name }, async ({ page, policy }) => {
+                    await body(page, stack);
+                    expect(policy.blockedNames()).toEqual([]);
+                });
+            } finally {
+                await session.close();
+            }
+        };
+        const note = `Slow left hand ${Date.now()}`;
+
+        await expectHealthyLane(NOTEBOOK_BOOT);
+        await inFreshBrowser('save', async (page, stack) => {
+            const today = await openNotes(page, stack);
+            await today.getByRole('button', { name: 'Type a note' }).click();
+            await today.getByLabel('New note').fill(note);
+            await today.getByRole('button', { name: 'Save' }).click();
+            await today.getByRole('listitem').filter({ hasText: note }).waitFor();
+        });
+        await inFreshBrowser('reload', async (page, stack) => {
+            const today = await openNotes(page, stack);
+            await today.getByRole('listitem').filter({ hasText: note }).waitFor();
+        });
+        await expectHealthyLane(NOTEBOOK_RECOVER);
+        await inFreshBrowser('after recovery', async (page, stack) => {
+            const today = await openNotes(page, stack);
+            await today.getByRole('listitem').filter({ hasText: note }).waitFor();
+        });
+    },
+);
