@@ -146,7 +146,12 @@ EOF
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_RUNUSER_LOG"
 if [ "${1:-}" = -u ] && [ "${3:-}" = -- ] && [ "${4:-}" = test ] && [ "${5:-}" = -r ]; then
+    case "$6" in "${FAKE_ROOT_ONLY:-/nonexistent}"/*) exit 1 ;; esac
     exit "${FAKE_LANE_READ:-0}"
+fi
+if [ "${1:-}" = -u ] && [ "${3:-}" = -- ] && [ "${4:-}" = sh ]; then
+    shift 3
+    exec "$@"
 fi
 exit 0
 EOF
@@ -183,6 +188,40 @@ EOF
     grep -Fq "$REPO_ROOT" "$FAKE_CHOWN_LOG" && fail "reexec_as_lane_user chowned REPO_ROOT on unreadable failure: $(cat "$FAKE_CHOWN_LOG")"
     grep -Fq "$REPO_ROOT" "$FAKE_CHMOD_LOG" && fail "reexec_as_lane_user chmodded REPO_ROOT on unreadable failure: $(cat "$FAKE_CHMOD_LOG")"
     [ "$(stat -c '%u %a %n' "$REPO_ROOT" "$REPO_ROOT/scripts/qa/boot-lane.sh")" = "$before_snap" ] || fail "reexec_as_lane_user changed repo fixture modes on unreadable failure"
+
+    # A CA bundle only root can read: the lane user gets its own copy, and the original stays as it was.
+    export FAKE_ROOT_ONLY="$reexec_tmp/root-only"
+    mkdir -p "$FAKE_ROOT_ONLY"
+    root_ca="$FAKE_ROOT_ONLY/ca.pem"
+    open_ca="$reexec_tmp/open-ca.pem"
+    lane_ca="$LANE_DIR/certs/NODE_EXTRA_CA_CERTS.pem"
+    ca_block="$(printf '%s\n' '-----BEGIN CERTIFICATE-----' 'Zml4dHVyZQ==' '-----END CERTIFICATE-----')"
+    printf '%s\n' '# fixture bundle' "$ca_block" '-----BEGIN PRIVATE KEY-----' 'c2VjcmV0' '-----END PRIVATE KEY-----' "$ca_block" >"$root_ca"
+    printf '%s\n' "$ca_block" >"$open_ca"
+    /bin/chmod 600 "$root_ca"
+    /bin/chmod 700 "$FAKE_ROOT_ONLY"
+    ca_snap="$(stat -c '%u %a %Y %n' "$FAKE_ROOT_ONLY" "$root_ca"; sha256sum "$root_ca")"
+    boot_with_ca() {
+        rm -f "$FAKE_CHOWN_LOG" "$FAKE_CHMOD_LOG" "$FAKE_RUNUSER_LOG"
+        status=0
+        (NODE_EXTRA_CA_CERTS="$1" SSL_CERT_FILE="$2" reexec_as_lane_user) >"$reexec_tmp/ca.out" 2>"$reexec_tmp/ca.err" || status=$?
+        reexec_line="$(grep -F -- " -- env -i " "$FAKE_RUNUSER_LOG" || true)"
+    }
+
+    boot_with_ca "$root_ca" "$open_ca"
+    [ "$status" -eq 0 ] || fail "reexec_as_lane_user failed with a root-only CA bundle: $(cat "$reexec_tmp/ca.err")"
+    grep -Fq " NODE_EXTRA_CA_CERTS=$lane_ca " <<<"$reexec_line" || fail "the lane user did not get its own copy of a root-only CA bundle: $reexec_line"
+    grep -Fq " SSL_CERT_FILE=$open_ca " <<<"$reexec_line" || fail "a CA bundle the lane user can read was not passed as is: $reexec_line"
+    [ "$(cat "$lane_ca")" = "$(printf '%s\n' "$ca_block" "$ca_block")" ] || fail "the CA copy is not exactly the bundle's certificates: $(cat "$lane_ca")"
+    [ "$(stat -c '%u %a %Y %n' "$FAKE_ROOT_ONLY" "$root_ca"; sha256sum "$root_ca")" = "$ca_snap" ] || fail "reexec_as_lane_user changed the original CA bundle"
+    grep -Fq "$FAKE_ROOT_ONLY" "$FAKE_CHMOD_LOG" "$FAKE_CHOWN_LOG" && fail "reexec_as_lane_user changed permissions on the original CA bundle"
+
+    printf 'not a certificate\n' >"$root_ca"
+    boot_with_ca "$root_ca" ""
+    [ "$status" -ne 0 ] || fail "reexec_as_lane_user accepted a root-only CA file without certificates"
+    grep -Fq "FAILED lane-ca: " "$reexec_tmp/ca.err" || fail "reexec_as_lane_user did not name the CA failure: $(cat "$reexec_tmp/ca.err")"
+    [ -z "$reexec_line" ] || fail "reexec_as_lane_user re-execed without a usable CA bundle: $reexec_line"
+
     chmod 755 "$tmp/shared/shut"
 )
 

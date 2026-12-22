@@ -38,6 +38,15 @@ export TURNSTILE_SECRET_KEY="${TURNSTILE_SECRET_KEY:-$TURNSTILE_TEST_SECRET_KEY}
 export VITE_TURNSTILE_SITE_KEY="${VITE_TURNSTILE_SITE_KEY:-$TURNSTILE_TEST_SITE_KEY}"
 for name in $(settings); do export "$name=${!name:-qa-placeholder}"; done
 
+# A bundle only root can read, like the one a cloud sandbox keeps in /root.
+ca_dir="$(mktemp -d /tmp/cleffy-root-ca.XXXXXX)"
+ca_bundle="$ca_dir/ca.pem"
+cat "${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}" >"$ca_bundle"
+chmod 600 "$ca_bundle"
+export NODE_EXTRA_CA_CERTS="$ca_bundle" SSL_CERT_FILE="$ca_bundle"
+ca_snapshot() { stat -c '%u:%g %a %Y %n' "$ca_dir" "$ca_bundle"; sha256sum "$ca_bundle"; }
+baseline_ca="$(ca_snapshot)"
+
 log="$(mktemp)"
 reuse_log="$(mktemp)"
 stub_dir="$(mktemp -d /tmp/cleffy-stripe-stub.XXXXXX)"
@@ -46,7 +55,7 @@ cleanup() {
     stop_pidfile "$LANE_DIR/vite.pid"
     stop_pidfile "$LANE_DIR/functions.pid"
     stop_pidfile "$LANE_DIR/stripe-listen.pid"
-    rm -rf "$log" "$reuse_log" "$stub_dir"
+    rm -rf "$log" "$reuse_log" "$stub_dir" "$ca_dir"
 }
 trap cleanup EXIT
 cat >"$stub_dir/stripe" <<'EOF'
@@ -73,7 +82,7 @@ export PATH="$stub_dir:$PATH"
 check_lane() {
     local label="$1" actual_sha tracked_status safe_dirs="" safe_status=0
     local current_snap lane_owned vite_cache_owner
-    local rows kept foreign vite_pids pid vite_env_names name env_file listen_log
+    local rows kept foreign vite_pids pid vite_env_names name env_file listen_log lane_ca
 
     bash "$REPO_ROOT/scripts/qa/doctor.sh" || fail "$label: doctor.sh exited non-zero"
 
@@ -142,6 +151,12 @@ check_lane() {
     grep -qx 'STRIPE_MODES=test' "$env_file" || fail "$label: $env_file lacks STRIPE_MODES=test"
     grep -qx 'RESEND_ALLOWED_DOMAINS=resend.dev' "$env_file" || fail "$label: $env_file lacks RESEND_ALLOWED_DOMAINS=resend.dev"
     grep -q '^STRIPE_WEBHOOK_SECRET_TEST=whsec_' "$env_file" || fail "$label: $env_file lacks STRIPE_WEBHOOK_SECRET_TEST=whsec_..."
+
+    lane_ca="$(sed -n 's/^DENO_CERT=//p' "$env_file")"
+    [ "$lane_ca" = "$LANE_DIR/certs/NODE_EXTRA_CA_CERTS.pem" ] || fail "$label: DENO_CERT is '$lane_ca', not the lane's copy of the CA bundle"
+    runuser -u "$LANE_USER" -- grep -q 'BEGIN CERTIFICATE' "$lane_ca" || fail "$label: $LANE_USER cannot read certificates in $lane_ca"
+    runuser -u "$LANE_USER" -- test -r "$ca_bundle" && fail "$label: $LANE_USER can read the root-only $ca_bundle"
+    [ "$(ca_snapshot)" = "$baseline_ca" ] || fail "$label: the root-only CA bundle changed"
 
     listen_log="$LANE_DIR/logs/stripe-listen.log"
     grep -Fq 'Ready!' "$listen_log" || fail "$label: $listen_log lacks Ready!"
