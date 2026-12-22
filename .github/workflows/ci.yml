@@ -136,7 +136,8 @@ jobs:
         needs: plan
         name: test (${{ matrix.shard }}/2)
         runs-on: ubuntu-latest
-        timeout-minutes: 6
+        # A shard takes 4 to 5.5 minutes; slow runners have been cut off at 6.
+        timeout-minutes: 10
         strategy:
             fail-fast: false
             matrix:
