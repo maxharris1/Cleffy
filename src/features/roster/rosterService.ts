@@ -553,17 +553,17 @@ export const unassignScore = async (documentId: string, studentUserId: string): 
  * teacher wrote about the same account is invisible here by construction.
  */
 export const fetchStudentTimeline = async (studentUserId: string): Promise<TimelineEntry[]> => {
-    const { data, error } = await getSupabase()
-        .from('practice_notes')
-        .select('*')
-        .eq('student_user_id', studentUserId)
-        .order('noted_on', { ascending: false })
-        .order('created_at', { ascending: false });
-    if (error) {
-        throw new Error(`Could not load practice notes: ${error.message}`);
-    }
-
-    const rows = data ?? [];
+    const rows = await readAllRows(
+        () =>
+            getSupabase()
+                .from('practice_notes')
+                .select('*')
+                .eq('student_user_id', studentUserId)
+                .order('noted_on', { ascending: false })
+                .order('created_at', { ascending: false })
+                .order('id'),
+        'Could not load practice notes',
+    );
     const summaries = await documentSummaries(rows.map((row) => row.document_id));
     return rows.map((note) => ({ note, documentTitle: summaries.get(note.document_id)?.title ?? UNKNOWN_TITLE }));
 };

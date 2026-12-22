@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { firstNameOf } from '@/features/roster/copyIndex';
 import { listRoster } from '@/features/roster/rosterService';
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
 
 /** Mirrors documents_enforce_student_add_cap's limit. */
@@ -9,16 +10,18 @@ export const STUDENT_ADD_LIMIT = 20;
 
 /** Filters on the cap trigger's three conditions, so the map's size is the count the server enforces. */
 export const fetchAddedOriginals = async (studentUserId: string): Promise<Map<string, string>> => {
-    const { data, error } = await getSupabase()
-        .from('documents')
-        .select('id, created_at')
-        .eq('added_by_student', studentUserId)
-        .is('copy_kind', null)
-        .is('archived_at', null);
-    if (error) {
-        throw new Error(`Could not load the scores this student added: ${error.message}`);
-    }
-    return new Map((data ?? []).map((row) => [row.id, row.created_at]));
+    const rows = await readAllRows(
+        () =>
+            getSupabase()
+                .from('documents')
+                .select('id, created_at')
+                .eq('added_by_student', studentUserId)
+                .is('copy_kind', null)
+                .is('archived_at', null)
+                .order('id'),
+        'Could not load the scores this student added',
+    );
+    return new Map(rows.map((row) => [row.id, row.created_at]));
 };
 
 interface AddedByRead {
@@ -29,16 +32,15 @@ interface AddedByRead {
 const addedByReads = new Map<string, AddedByRead>();
 
 const readAddedBy = async (ownerId: string): Promise<Map<string, string>> => {
-    const { data, error } = await getSupabase()
-        .from('documents')
-        .select('id, added_by_student')
-        .eq('owner_id', ownerId)
-        .not('added_by_student', 'is', null)
-        .is('copy_kind', null);
-    if (error) {
-        throw error;
-    }
-    const rows = data ?? [];
+    const rows = await readAllRows(() =>
+        getSupabase()
+            .from('documents')
+            .select('id, added_by_student')
+            .eq('owner_id', ownerId)
+            .not('added_by_student', 'is', null)
+            .is('copy_kind', null)
+            .order('id'),
+    );
     if (rows.length === 0) {
         return new Map();
     }
