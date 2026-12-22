@@ -1942,6 +1942,7 @@ describe('DocRealtimeChannel for a signed-out link viewer (dbTopic doc-view)', (
     };
 
     afterEach(() => {
+        vi.restoreAllMocks();
         vi.useRealTimers();
     });
 
