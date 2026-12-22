@@ -291,9 +291,15 @@ it.each([
     ['a query returned in an object', `const q = sb.from('t').select('*'); return { q };`],
     ['a count that also returns rows', `await sb.from('t').select('*', { count: 'exact' });`],
     ['a head-only default that a spread can override', `await sb.from('t').select('id', { head: true, ...x });`],
-    ['a head-only default that a computed key can override', `await sb.from('t').select('id', { head: true, [x]: false });`],
+    [
+        'a head-only default that a computed key can override',
+        `await sb.from('t').select('id', { head: true, [x]: false });`,
+    ],
     ['a computed key that may not be head', `await sb.from('t').select('id', { [x]: true });`],
-    ['a head-only default overridden by a quoted key', `await sb.from('t').select('id', { head: true, 'head': false });`],
+    [
+        'a head-only default overridden by a quoted key',
+        `await sb.from('t').select('id', { head: true, 'head': false });`,
+    ],
     ['an await inside the helper callback', `await readAllRows(async () => await sb.from('t').select('*'));`],
     [
         'a local function named like the helper',
