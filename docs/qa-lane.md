@@ -560,7 +560,7 @@ all of them.
 The native runtime refuses root. When `boot-lane.sh` starts as root it creates a
 `cleffy-qa` user, gives it the lane dir (the worktree keeps its owner and
 modes), and re-runs itself as that user with only the caller's `PATH`, `HOME`,
-the settings above and the proxy variables. The [lane tools](#lane-tools) check
+the settings above, `LESSON_CALL_ENABLED` and the proxy variables. The [lane tools](#lane-tools) check
 runs in that re-run, as `cleffy-qa`, so a CLI only root can reach fails there
 with `FAILED lane-tools` before any service starts. The worktree's parent folders stay as they are,
 so a folder that other users cannot enter, such as `/root` or a `0750` home,

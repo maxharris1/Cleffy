@@ -1,16 +1,19 @@
 # Lesson calls
 
-Check **Lesson call** on a Teacher-plan owner’s score and its absence for Free owners and members. Check that a member sees no invitation while the teacher is not calling.
+Run a whole lesson call between a teacher and one student in two browsers, while a second student sees no invitation. Before it, check **Lesson call** on a Teacher-plan owner’s score and its absence for Free owners and members.
 
 ## Sub-features
 
 - `LessonCallProvider` in `src/app/App.tsx` owns one call engine and one `CallWindow` across routes. The window docks in the score’s right margin and floats 24 px from the bottom and right edges on other pages.
 - `src/features/viewer` registers the score pane with `callSurface`. Its header button and student notice use `useLessonCallEntry` to read the provider. Teacher and Academy owners can call the student whose copy is open. That student sees **Join call** while the teacher is calling.
-- Everything is behind the `lessonCall` build flag (`VITE_FEATURE_LESSON_CALL`). With it off the header has no call button and no call channel opens.
+- `src/features/roster` shows `StudentCallButton` (**Start call**) on `/students/<id>`. `CallStartedNotice` and `FollowNotice` show the student **Join call** and **Open it** on `/assignments` and on scores.
+- Everything is behind the `lessonCall` build flag (`VITE_FEATURE_LESSON_CALL`). With it off the header has no call button and no call channel opens. The `call-ice` function also needs `LESSON_CALL_ENABLED=1`. Without it no call connects.
 
 ## How to get to it (user POV)
 
 A teacher on the Teacher or Academy plan opens a score they own. **Lesson call**, with a video icon, sits in the score header's action row beside **Full screen**. Pressing it opens the **Lesson call** sheet, which offers **Call <student>** on a student's copy. Only the student being called sees **Join call** in the header and a notice such as **Ana started a lesson call** over the score. Both disappear when the student joins or the teacher ends the call. Free and Personal owners, other members and link guests see no call button.
+
+The same teacher can open **Students**, choose a student who has set up their account, and press **Start call**. The call stays open while either person moves between pages. When the teacher opens a score, the student sees `<Teacher> opened <title>` with **Open it**, which opens their own copy.
 
 ## Driving it with verify-cleffy
 
@@ -39,9 +42,22 @@ The lane builds with lesson calls off, and Vite reads the flag only from its env
 )
 ```
 
-Then run `npm run qa:recover`, which stops and restarts Vite. Do not rely on `npm run qa:boot` here: on a healthy lane it prints `READY` and keeps the old Vite. Wait for `READY` and for all `OK` lines from `npm run qa:doctor`.
+Then restart the lane with the server switch on:
 
-Run this probe from the repo root before step 1 and again after step 4. It prints the live Vite pid, the flag that Vite serves and whether it serves this checkout. Save the two lines as `build.start` and `build.end`. The file on disk is no proof of the running build.
+```bash
+LESSON_CALL_ENABLED=1 CLEFFY_QA_MODE=standard npm run qa:recover
+```
+
+It stops and restarts Vite and the functions server. Do not rely on `npm run qa:boot` here: on a healthy lane it prints `READY` and keeps the old Vite. Wait for `READY` and for all `OK` lines from `npm run qa:doctor`.
+
+Check the server switch and save the printed status as `call.iceStatus`. It is `405` with the switch on and `404` with it off, which makes the call BLOCKED:
+
+```bash
+functions_url=$(cat "${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}/functions.url")
+curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' "$functions_url/functions/v1/call-ice"
+```
+
+Run this probe from the repo root before step 1 and again after the last step. It prints the live Vite pid, the flag that Vite serves and whether it serves this checkout. Save the two lines as `build.start` and `build.end`. The file on disk is no proof of the running build.
 
 ```bash
 node --input-type=module -e '
@@ -68,7 +84,9 @@ console.log(JSON.stringify({ pid, flag, sameCheckout }));
 
 Both lines must read `"flag":"1"` and `"sameCheckout":true` with the same pid. Otherwise the run is BLOCKED.
 
-Use the [skill’s sign-in steps](../SKILL.md#drive) at `http://127.0.0.1:5173` with the seed password from **Seeded states** in `docs/qa-lane.md`, in a fresh desktop Chromium context (1280 × 800) per account. Give each context its own `contextId`, such as `teacher-1`. `qa-gift@cleffy.test` has Teacher access; `qa-new@cleffy.test` is on the Free plan. After each sign-in, open `Account menu (<email>)` on `/library` and record the plan name on its badge.
+Use the [skill’s sign-in steps](../SKILL.md#drive) at `http://127.0.0.1:5173` with the seed password from **Seeded states** in `docs/qa-lane.md`, in a fresh desktop Chromium context (1280 × 800) per account. Give each context its own `contextId`, such as `teacher-1`. `qa-gift@cleffy.test` has Teacher access; `qa-new@cleffy.test` is on the Free plan. After each sign-in, open `Account menu (<email>)` on `/library` and record the plan name on its badge. The badge can read **Free** until the plan loads, so wait for the plan you expect before you record it.
+
+Launch Chromium with `args: ['--use-fake-device-for-media-stream=fps=5', '--use-fake-ui-for-media-stream']`. The first gives each context a moving test picture and a tone, at a frame rate a small machine can encode twice. The second grants the camera and microphone.
 
 ### Playwright steps
 
@@ -79,9 +97,20 @@ Step 1 is the gate. The header looks the same with the flag off, on the Free pla
 3. In the `qa-gift` context, open the link from step 2. A signed-in account joins without a name; wait for `/doc/<id>` and the score title in the header. Check the header has no button named `Lesson call` and none named `Join call`. Add either one that shows to `productFailures`.
 4. In the signed-in `qa-new` context, open the teacher’s link from step 1. Wait for the teacher’s exact `/doc/<id>` URL, the score title and **Sharing** in the header to confirm membership. With no call running, give the header 5 seconds to settle. Check that `page.getByRole('button', { name: 'Join call' })` and `page.getByText(/started a lesson call/)` both have a count of zero. Count `Lesson call` buttons as well.
 
+Steps 5–12 run the call. Three contexts stay open together: A is `qa-gift`, B and C are two new students. Step 5 is the setup. From step 6 until step 11 move A and B only by clicking links in the app, because `page.goto` or a reload drops the call. The call window is `page.getByRole('region', { name: 'Lesson call', exact: true })`. It is connected while it holds an image whose name starts with `Connected`, and its first `<video>` is the other person.
+
+5. In A, open `/students` and add two students with names unique to this run, such as `Ada <run>` and `Ben <run>`. For each, press **Add student**, fill **Student name**, choose **Setup code** and a country, tick the age box and press **Add student**. Read the code from the **Setup card** dialog and press **Done**. In B and in C, open `/student/claim`, enter one code, press **Next**, choose a username and password, and press **Create my account**. Each lands on `/assignments`. In A, open the first student’s page, press **Assign a score**, choose the score from step 1 and press **Assign**. Reload the student’s page. The score’s **Open** link is `expectedCopyUrl`, the student’s own copy. It must differ from step 1’s URL.
+6. In A, on `/students/<id>` for B’s student, press **Start call**, then **Call <first name>** in the sheet once it is enabled.
+7. In B, on `/assignments`, wait for the notice ending `started a lesson call`. Press **Join call**, then **Join call** again in the sheet. Wait until both windows are connected. On each side read the remote video twice, 700 ms apart. It plays when it is not paused, `readyState` is at least 2, `videoWidth` is above 0 and `currentTime` moved. Save `call-connected.png` from A.
+8. In C, still on `/assignments`, wait 5 seconds and count the `Join call` buttons and the `started a lesson call` texts. Both must be zero. Then check that A and B are still connected.
+9. In A, click **Library**, then the score from step 1. In B, wait for the notice `<Teacher> opened <title>` and press **Open it**. Wait for the page to render, record the URL B lands on, and check that both windows are still connected. Save `follow.png` from B.
+10. In B, count the ink as `inkBefore`: the pixels with alpha above 0 on the first `canvas[data-ink-layer=committed]`. In A, press `Whose copy: Original. Switch copy` in the header and choose B’s student. A is now on the student’s copy, the page B has open. Wait for its page to render and drag one pen stroke across it. Poll B’s count for up to 10 seconds and save it as `inkAfter`. Check both windows again. Save `mark.png` from B.
+11. In A, open **Leave** in the call window and choose **End call for both**. A’s window goes at once. B’s window shows a message ending `ended the call.` and no video. Save `ended.png` from B, press **Close**, and check that B’s window has gone.
+12. In A, open each new student’s page, press **Archive…** and confirm with **Archive**.
+
 ### Proof
 
-Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the header before each screenshot: capture `before.png` after step 2's upload (`qa-new`, no button) and `after.png` after step 1 (`qa-gift`, **Lesson call** showing). Record the document URLs and `Lesson call` visibility for steps 1–3 in `result.json` (expected `true`, `false`, `false`). For step 4, save the settled member view as `member.png` and record `memberScoreUrl`, `joinCallCount` and `callStartedNoticeCount`. The URL must match step 1 and both counts must be zero. Save step 1's open dialog as `teacher-dialog.png`.
+Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the header before each screenshot: capture `before.png` after step 2's upload (`qa-new`, no button) and `after.png` after step 1 (`qa-gift`, **Lesson call** showing). Record the document URLs and `Lesson call` visibility for steps 1–3 in `result.json` (expected `true`, `false`, `false`). For step 4, save the settled member view as `member.png` and record `memberScoreUrl`, `joinCallCount` and `callStartedNoticeCount`. The URL must match step 1 and both counts must be zero. Save step 1's open dialog as `teacher-dialog.png`. Steps 7, 9, 10 and 11 add `call-connected.png`, `follow.png`, `mark.png` and `ended.png`. Record video in A and B.
 
 Also record the run in `result.json` as `trace`. Record only what you read off the page, and leave out a count you did not take:
 
@@ -89,14 +118,25 @@ Also record the run in `result.json` as `trace`. Record only what you read off t
 - `teacher.attempts[]`, one per try at step 1: `contextId`, `docUrl`, `plan`, `scoreLoaded`, `owner`, `buttonVisible`, `dialogOpened`.
 - `freeOwner` (step 2): `contextId`, `docUrl`, `plan`, `owner`, `scoreLoaded`, `lessonCallCount`, `joinCallCount`, `callStartedNoticeCount`.
 - `member` (step 4): `contextId`, `docUrl`, `owner`, `membershipConfirmed`, `scoreLoaded` and the same three counts.
+- `call` (steps 5–11):
+  - `iceStatus`: the number the server switch check printed.
+  - `teacher`: `contextId`, `plan`, `studentPageUrl`, `startClicked`.
+  - `student`: `contextId`, `onAssignments`, `startedNoticeSeen`, `joinClicked`.
+  - `outsider`: `contextId`, `onAssignments`, `joinCallCount`, `callStartedNoticeCount`, `checkedWhileConnected`.
+  - `connected`: `teacher`, `student`.
+  - `remoteVideo.teacher` and `remoteVideo.student`: `playing`, `videoWidth`, for the video that person sees.
+  - `follow`: `originalUrl`, `openedNoticeSeen`, `landedUrl`, `expectedCopyUrl`, `connectedAfter`.
+  - `mark`: `copyUrl` (A’s page), `inkBefore`, `inkAfter`, `connectedDuring`.
+  - `end`: `teacherWindowGone`, `studentEndedNotice`, `studentWindowGoneAfterClose`.
 - `productFailures`: a list of any other product errors seen.
 
-Copy this function into the scenario script and save `lessonVerdict(trace)` as `verdict` in `result.json`. Report its statuses as they are:
+Copy this function into the scenario script and save `lessonVerdict(trace)` as `verdict` in `result.json`. Report its statuses as they are. For the call, a check you recorded as false is a FAIL and one you left out is BLOCKED:
 
 ```js
 function lessonVerdict(trace) {
   const { build, doctor, teacher, freeOwner, member, productFailures = [] } = trace;
   const outcome = (status, reason) => ({ status, reason });
+  const isScoreUrl = (url) => /\/doc\/[^/?#]+$/.test(url);
 
   const buildOk =
     doctor === true &&
@@ -109,10 +149,11 @@ function lessonVerdict(trace) {
       attempt.owner === true &&
       ['Teacher', 'Academy'].includes(attempt.plan) &&
       attempt.contextId &&
-      /\/doc\/[^/?#]+$/.test(attempt.docUrl),
+      isScoreUrl(attempt.docUrl),
   );
   const opened = eligible.find((attempt) => attempt.buttonVisible === true && attempt.dialogOpened === true);
-  const missedContexts = new Set(eligible.map((attempt) => attempt.contextId)).size;
+  const missed = eligible.filter((attempt) => attempt.buttonVisible === false || attempt.dialogOpened === false);
+  const missedContexts = new Set(missed.map((attempt) => attempt.contextId)).size;
 
   const judgeEntry = () => {
     if (!buildOk) return outcome('BLOCKED', 'unverified-build-or-flag');
@@ -133,20 +174,77 @@ function lessonVerdict(trace) {
       ? outcome('PASS', 'verified-absence')
       : outcome('BLOCKED', 'missing-prerequisite');
   };
+  const judgeCall = () => {
+    const { iceStatus, teacher = {}, student = {}, outsider = {}, connected = {} } = trace.call ?? {};
+    const { remoteVideo = {}, follow = {}, mark = {}, end = {} } = trace.call ?? {};
+    const outsiderCounts = [outsider.joinCallCount, outsider.callStartedNoticeCount];
+    if (outsiderCounts.some((count) => count > 0)) return outcome('FAIL', 'uninvited-student-invited');
+    if (entry.status !== 'PASS') return outcome('BLOCKED', 'teacher-entry-not-proven');
+    if (!trace.call) return outcome('BLOCKED', 'call-not-run');
+    if (!iceStatus || iceStatus === 404) return outcome('BLOCKED', 'call-switch-off');
+
+    const contexts = [teacher, student, outsider].map(({ contextId }) => contextId);
+    const prerequisitesMet =
+      contexts.every(Boolean) &&
+      new Set(contexts).size === 3 &&
+      ['Teacher', 'Academy'].includes(teacher.plan) &&
+      /\/students\/[^/?#]+$/.test(teacher.studentPageUrl) &&
+      teacher.startClicked === true &&
+      student.onAssignments === true &&
+      outsider.onAssignments === true;
+    if (!prerequisitesMet) return outcome('BLOCKED', 'missing-prerequisite');
+
+    const plays = (video) => {
+      if (video?.playing === false || video?.videoWidth === 0) return false;
+      return (video?.playing === true && video.videoWidth > 0) || undefined;
+    };
+    const landed = follow.landedUrl && follow.expectedCopyUrl && follow.landedUrl === follow.expectedCopyUrl;
+    const inkRecorded = [mark.inkBefore, mark.inkAfter].every(Number.isFinite);
+    const checks = [
+      ['student-not-invited', student.startedNoticeSeen],
+      ['missing-prerequisite', student.joinClicked || undefined],
+      ['not-connected', connected.teacher],
+      ['not-connected', connected.student],
+      ['no-remote-video', plays(remoteVideo.teacher)],
+      ['no-remote-video', plays(remoteVideo.student)],
+      ['missing-prerequisite', outsider.checkedWhileConnected || undefined],
+      ['missing-prerequisite', outsiderCounts.every((count) => count === 0) || undefined],
+      ['missing-prerequisite', (follow.originalUrl && follow.originalUrl !== follow.expectedCopyUrl) || undefined],
+      ['follow-broken', follow.openedNoticeSeen],
+      ['follow-broken', landed],
+      ['follow-broken', follow.connectedAfter],
+      ['missing-prerequisite', mark.copyUrl === follow.expectedCopyUrl || undefined],
+      ['mark-not-seen', mark.connectedDuring],
+      ['mark-not-seen', inkRecorded ? mark.inkAfter > mark.inkBefore : undefined],
+      ['window-left-open', end.teacherWindowGone],
+      ['window-left-open', end.studentEndedNotice],
+      ['window-left-open', end.studentWindowGoneAfterClose],
+    ];
+    const broken = checks.find(([, passed]) => passed === false);
+    if (broken) return outcome('FAIL', broken[0]);
+    return checks.every(([, passed]) => passed === true)
+      ? outcome('PASS', 'lesson-call-completed')
+      : outcome('BLOCKED', 'missing-prerequisite');
+  };
   const outcomes = {
     entry,
-    freeOwner: judgeAbsence(freeOwner, freeOwner?.owner === true && freeOwner.plan === 'Free', true),
+    freeOwner: judgeAbsence(
+      freeOwner,
+      freeOwner?.owner === true && freeOwner.plan === 'Free',
+      isScoreUrl(freeOwner?.docUrl),
+    ),
     member: judgeAbsence(
       member,
       member?.owner === false,
       member?.membershipConfirmed === true && member.docUrl === opened?.docUrl,
     ),
+    call: judgeCall(),
   };
 
   const statuses = Object.values(outcomes).map(({ status }) => status);
   const failed = statuses.includes('FAIL') || productFailures.length > 0;
   const overall = failed ? 'FAIL' : statuses.includes('BLOCKED') ? 'BLOCKED' : 'PASS';
-  return { overall, ...outcomes, callOnly: 'needs-human-check', productFailures };
+  return { overall, ...outcomes, productFailures };
 }
 ```
 
@@ -154,18 +252,20 @@ function lessonVerdict(trace) {
 
 Without the build flag no account sees **Lesson call**, so a missing button on step 1 first means reading the probe's `flag` and rerunning the setup block and `npm run qa:recover`. `qa-new` holds 3 cloud scores at most; if its upload is refused with **You have reached your 3 free cloud scores**, open one of its scores instead.
 
-**Needs an actual invitation or active call.** The seed has no provisioned student, so report each of these as "needs a human check" on a build with lesson calls on and `LESSON_CALL_ENABLED=1` for the Edge Functions. An idle screen never counts as proof of an invitation or a call, and `lessonVerdict` always returns `needs-human-check` for them:
+**No relay on a lane.** The lane has no `CLOUDFLARE_TURN_*` values, so `call-ice` answers with STUN-only servers. Two contexts on one machine connect to each other directly, even when the lane cannot reach Cloudflare. A pass says nothing about calls through a relay.
 
-- **Call <student>** in the sheet on a student's copy.
-- **Join call** showing for the invited student.
-- The notice `<Name> started a lesson call` or `Your teacher started a lesson call`.
-- The student joining, with remote video on both sides.
-- The connected call, `In call · 2`.
-- **Call settings** in the connected call's window, in Chromium with `--use-fake-device-for-media-stream` and `--use-fake-ui-for-media-stream`. The **Call settings** dialog shows **Camera**, **Microphone**, a **Music sound** switch that is on, **I'm wearing headphones** and `Cleffy doesn't record calls.` Its last lines include `Your browser applied: echo control on, noise trimming off, volume levelling off.` Turn **Music sound** off and that line changes to `echo control on, noise trimming on, volume levelling on.` Turn it on again and the first line returns.
-- **Leave**, then **End call for both**, closing the teacher's window. The student's `Lesson call` window then reads `<Name> ended the call.` with **Close** as its only button.
-- A second, non-invited student seeing no **Join call** during the call.
+**First use is slow.** The local stack starts Storage and Realtime when something first asks for them and stops them again when idle. Each start can take 30 seconds. Give the first upload and the first call message 45 seconds before you call them failed.
 
-**Blocked camera.** This also needs a student's copy, so without a linked student it needs a human check, but it needs no running call. Use a full Chromium build (`channel: 'chromium'`) with `--use-fake-device-for-media-stream` and without `--use-fake-ui-for-media-stream`. The headless shell has no permission prompt and reports a different error, and with no camera at all the sheet reads **No camera or microphone found.** Set `camera` and `microphone` to `denied` with CDP `Browser.setPermission`, open the student's copy as `qa-gift` and press **Lesson call**. The **Call <student>** sheet opens reading **Your browser is blocking the camera. Allow it in the site settings, then try again.** with **Try again**. Its **Call <student>** button stays disabled.
+**The student’s window needs Close.** **End call for both** removes the teacher’s window. The student’s stays up with the message and a **Close** button until they press it. That is the design, not a failure.
+
+**Teacher name.** The notices use the teacher’s first name, or `Your teacher` when the account has none, as on `qa-gift`.
+
+**Needs a human check.** The call steps do not cover these:
+
+- **Call <student>** from the **Lesson call** sheet on a student’s copy.
+- **Call settings** in the connected call's window. The dialog shows **Camera**, **Microphone**, a **Music sound** switch that is on, **I'm wearing headphones** and `Cleffy doesn't record calls.` Its last lines include `Your browser applied: echo control on, noise trimming off, volume levelling off.` Turn **Music sound** off and that line changes to `echo control on, noise trimming on, volume levelling on.` Turn it on again and the first line returns.
+
+**Blocked camera.** This needs a student's copy, such as the one from step 5, but no running call. Use a full Chromium build (`channel: 'chromium'`) with `--use-fake-device-for-media-stream` and without `--use-fake-ui-for-media-stream`. The headless shell has no permission prompt and reports a different error, and with no camera at all the sheet reads **No camera or microphone found.** Set `camera` and `microphone` to `denied` with CDP `Browser.setPermission`, open the student's copy as `qa-gift` and press **Lesson call**. The **Call <student>** sheet opens reading **Your browser is blocking the camera. Allow it in the site settings, then try again.** with **Try again**. Its **Call <student>** button stays disabled.
 
 When done, passed or not, restore `.env.development.local` from the same repo root. Do it before you delete the lane folder:
 
@@ -184,4 +284,4 @@ When done, passed or not, restore `.env.development.local` from the same repo ro
 )
 ```
 
-Then follow the skill's [cleanup](../SKILL.md#cleanup). If the lane stays up, run `npm run qa:recover` so Vite drops the flag.
+Then follow the skill's [cleanup](../SKILL.md#cleanup). If the lane stays up, run `CLEFFY_QA_MODE=standard npm run qa:recover` without `LESSON_CALL_ENABLED`, so Vite and the functions server drop both switches.
