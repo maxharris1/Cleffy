@@ -1,3 +1,4 @@
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
 import { noteLibraryMutationCommitted, noteLibraryMutation } from '@/features/library/libraryCache';
 import type { LibraryTagRow } from '@/types/database';
@@ -6,14 +7,15 @@ const normalizeTagName = (name: string): string => name.trim().replace(/\s+/g, '
 
 /** User's library tags, A–Z by name. */
 export const listLibraryTags = async (): Promise<LibraryTagRow[]> => {
-    const { data, error } = await getSupabase()
-        .from('library_tags')
-        .select('id, user_id, name, created_at')
-        .order('name', { ascending: true });
-    if (error) {
-        throw new Error(`Could not load tags: ${error.message}`);
-    }
-    return data;
+    return readAllRows(
+        () =>
+            getSupabase()
+                .from('library_tags')
+                .select('id, user_id, name, created_at')
+                .order('name', { ascending: true })
+                .order('id'),
+        'Could not load tags',
+    );
 };
 
 export const createLibraryTag = async (userId: string, name: string): Promise<LibraryTagRow> => {
@@ -65,12 +67,18 @@ export const deleteLibraryTag = async (tagId: string): Promise<void> => {
 
 /** Map of document id → assigned tag ids for the current user. */
 export const listDocumentTagMap = async (): Promise<Map<string, string[]>> => {
-    const { data, error } = await getSupabase().from('document_tags').select('document_id, tag_id');
-    if (error) {
-        throw new Error(`Could not load document tags: ${error.message}`);
-    }
+    const rows = await readAllRows(
+        () =>
+            getSupabase()
+                .from('document_tags')
+                .select('document_id, tag_id')
+                .order('created_at')
+                .order('document_id')
+                .order('tag_id'),
+        'Could not load document tags',
+    );
     const map = new Map<string, string[]>();
-    for (const row of data) {
+    for (const row of rows) {
         const list = map.get(row.document_id) ?? [];
         list.push(row.tag_id);
         map.set(row.document_id, list);
