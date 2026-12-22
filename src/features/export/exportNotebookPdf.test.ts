@@ -330,6 +330,32 @@ describe('exportNotebookPdf', () => {
         expect(text).not.toContain('Earlier lesson');
     });
 
+    it('draws all 1001 strokes of a page past the 1,000-row response cap', async () => {
+        const rows = Array.from({ length: 1001 }, (_, n) => ({ ...stroke(`a-${n}`, 'p-1'), lesson_page_id: 'p-1' }));
+        const query = {
+            select: () => query,
+            in: () => query,
+            is: () => query,
+            order: () => query,
+            range: async (from: number, to: number) => ({ data: rows.slice(from, to + 1), error: null }),
+        };
+        vi.mocked(getSupabase).mockReturnValue({ from: () => query } as never);
+        const worker = vi
+            .spyOn(exportPdf, 'runExportWorker')
+            .mockClear()
+            .mockImplementation(async ({ bytes }) => new Uint8Array(bytes));
+
+        await exportNotebookPdf({
+            title: 'Minuet',
+            scope: 'day',
+            days: [makeDay('2026-12-15', 'Tue, Dec 15', [], [makePage('p-1', '2026-12-15')])],
+            selectedDate: '2026-12-15',
+            includePrivate: true,
+        });
+
+        expect(worker.mock.calls[0]?.[0].annotations.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+    });
+
     it('rejects exporting when filtering leaves no notes or pages', async () => {
         const days = [
             makeDay('2026-12-15', 'Tue, Dec 15', [makeNote('n-priv', '2026-12-15', 'Only me', { shared: false })], []),
