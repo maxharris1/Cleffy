@@ -92,3 +92,104 @@ describe('CallSettingsSheet speakers', () => {
         expect(setSinkId).toHaveBeenCalledTimes(2);
     });
 });
+
+type Processing = Pick<MediaTrackSettings, 'echoCancellation' | 'noiseSuppression' | 'autoGainControl'>;
+
+const fakeTrack = (kind: 'audio' | 'video', settings: Processing = {}) => {
+    const track = Object.assign(new EventTarget(), {
+        kind,
+        enabled: true,
+        muted: false,
+        readyState: 'live',
+        getSettings: () => settings,
+        applyConstraints: vi.fn(async () => undefined),
+        stop: () => {
+            track.readyState = 'ended';
+        },
+    });
+    return track;
+};
+
+type FakeTrack = ReturnType<typeof fakeTrack>;
+
+class FakeMediaStream extends EventTarget {
+    constructor(private readonly tracks: FakeTrack[]) {
+        super();
+    }
+    getTracks = () => this.tracks;
+    getAudioTracks = () => this.tracks.filter(({ kind }) => kind === 'audio');
+    getVideoTracks = () => this.tracks.filter(({ kind }) => kind === 'video');
+}
+
+const MUSIC = { echoCancellation: true, noiseSuppression: false, autoGainControl: false };
+const BROWSER_DEFAULT = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const MUSIC_LINE = 'Your browser applied: echo control on, noise trimming off, volume levelling off.';
+const DEFAULT_LINE = 'Your browser applied: echo control on, noise trimming on, volume levelling on.';
+
+describe('CallSettingsSheet sound and video', () => {
+    const getUserMedia = vi.fn();
+    let camera: FakeTrack;
+
+    beforeAll(() => dialogPanelModule.load());
+
+    beforeEach(() => {
+        localStorage.clear();
+        let mic = fakeTrack('audio', MUSIC);
+        camera = fakeTrack('video');
+        // Chromium hands a second capture the live mic's processing.
+        getUserMedia.mockReset().mockImplementation(async ({ audio }: MediaStreamConstraints) => {
+            const asked = audio === true ? BROWSER_DEFAULT : (audio as Processing);
+            mic = fakeTrack('audio', mic.readyState === 'live' ? mic.getSettings() : asked);
+            return new FakeMediaStream([mic]);
+        });
+        vi.stubGlobal('MediaStream', FakeMediaStream);
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices: async () => [] } });
+        const stream = new FakeMediaStream([mic, camera]) as unknown as MediaStream;
+        render(<CallWindow role="teacher" remoteName="Ana" initialStream={stream} call={connectedCall()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Call settings' }));
+    });
+
+    afterEach(() => {
+        cleanup();
+        vi.unstubAllGlobals();
+    });
+
+    it('shows what the browser applied after Music sound is turned off and on again', async () => {
+        const music = await screen.findByRole('switch', { name: 'Music sound' });
+        expect(music).toBeChecked();
+        expect(screen.getByText(MUSIC_LINE)).toBeVisible();
+
+        fireEvent.click(music);
+        expect(await screen.findByText(DEFAULT_LINE)).toBeVisible();
+        expect(music).not.toBeChecked();
+
+        fireEvent.click(music);
+        expect(await screen.findByText(MUSIC_LINE)).toBeVisible();
+        expect(music).toBeChecked();
+    });
+
+    it('offers Try again when the microphone does not come back after a sound change', async () => {
+        getUserMedia.mockRejectedValueOnce(new DOMException('Busy', 'NotReadableError'));
+        const music = await screen.findByRole('switch', { name: 'Music sound' });
+
+        fireEvent.click(music);
+        fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+        expect(await screen.findByText(DEFAULT_LINE)).toBeVisible();
+        expect(music).not.toBeChecked();
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('asks for the usual picture size again when Video quality goes back to Auto', async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Low data' }));
+        await screen.findByRole('button', { name: 'Low data', pressed: true });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
+        await screen.findByRole('button', { name: 'Auto', pressed: true });
+        expect(camera.applyConstraints).toHaveBeenLastCalledWith({
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 30 },
+        });
+    });
+});
