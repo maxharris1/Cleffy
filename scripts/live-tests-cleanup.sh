@@ -4,7 +4,7 @@
 # hints the server broadcast for their throwaway scores (realtime.messages
 # rows on doc:{id} / doc-db:{id} topics whose score no longer exists) and
 # GoTrue's audit log of their throwaway accounts (@takedown.test,
-# @district.test). Everything else they create, their own afterAll deletes.
+# @district.test, @lesson-call.test). Their afterAll deletes everything else.
 #
 #   bash scripts/live-tests-cleanup.sh             # the local stack's database
 #   bash scripts/live-tests-cleanup.sh "$DB_URL"   # a local database URL
@@ -40,7 +40,7 @@ with gone as (
 select 'realtime.messages of deleted scores removed: ' || count(*) from gone;
 with gone as (
     delete from auth.audit_log_entries a
-    where a.payload::text ~ '@(takedown|district)\.test"'
+    where a.payload::text ~ '@(takedown|district|lesson-call)\.test"'
     returning 1
 )
 select 'auth.audit_log_entries of live-test accounts removed: ' || count(*) from gone;
