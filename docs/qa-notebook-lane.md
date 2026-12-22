@@ -131,11 +131,52 @@ Vite, functions server, any Stripe listener and Supabase, removes `start.json`
 and `lane.mode`, and boots again in notebook mode. If the doctor still fails,
 report the lane as BLOCKED. Do not switch modes to get a pass.
 
+## Live proof
+
+One opt-in test runs the whole mode on real services:
+
+```bash
+CLEFFY_REQUIRE_LOCAL_DB=1 npx vitest run tests/qa/notebookLane.test.ts -t "live notebook lane"
+```
+
+It boots its own lane in a temporary folder on a free app port, with `stripe`
+absent from `PATH` and a short list of allowed environment names that holds no
+provider setting. Then it:
+
+1. passes the doctor;
+2. signs in as `qa-one-score@cleffy.test`, opens the prepared score and saves a
+   note;
+3. finds that note in a new browser that signs in again;
+4. recovers the lane, passes the doctor again and finds the note once more.
+
+At the end it stops the lane and destroys its Supabase stack. Without
+`CLEFFY_REQUIRE_LOCAL_DB=1` the test is skipped, as it is in CI.
+
+Run it as a normal user, with no other lane running: the Supabase ports are
+fixed, so a machine holds one lane at a time. It refuses to run while the
+worktree has an untracked `.env` file that Vite would read. Set
+`CLEFFY_UI_CHROMIUM` to use a Chromium other than Playwright's own.
+
+The test's browser blocks every request that leaves this machine or calls an
+edge function, and the test fails if the app tries one. The single exception is
+the Vercel Analytics debug script, which is blocked but allowed to fail. The
+browser guard does not see requests made by the lane's own servers. To rule
+those out too, run the test on Linux with no network but loopback, once the
+Supabase and Deno downloads are cached:
+
+```bash
+CLEFFY_REQUIRE_LOCAL_DB=1 unshare --map-current-user --net --mount --keep-caps bash -c '
+    ip link set lo up && mount -t tmpfs tmpfs /tmp &&
+        npx vitest run tests/qa/notebookLane.test.ts -t "live notebook lane"'
+```
+
 ## Proof boundaries
 
 A notebook result covers the local app, database, Auth and Storage, and the
 document workflow on the seeded score. The only function check is that the
-functions server answers one unkeyed `OPTIONS` request.
+functions server answers one unkeyed `OPTIONS` request. The [live
+proof](#live-proof) adds none, because saving and reading a note calls no edge
+function.
 
 A notebook result does not prove:
 
