@@ -7,6 +7,7 @@ import { sharedWithStudent } from '@/features/notes/lessonAccess';
 import type { NotebookDay } from '@/features/notes/NotebookView';
 import { annotationNeedsMusicFont } from '@/features/viewer/ink/musicFont';
 import { PAPER_HEIGHT, PAPER_WIDTH, paperPdf } from '@/features/viewer/lessonPage/paperPdf';
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
 import { fromServerRow } from '@/sync/syncEngine';
 import type { LessonPageRow } from '@/types/database';
@@ -48,8 +49,6 @@ const INK_COLOR = rgb(28 / 255, 25 / 255, 23 / 255);
 const MUTED_COLOR = rgb(87 / 255, 83 / 255, 78 / 255);
 const RULE_COLOR = rgb(227 / 255, 223 / 255, 211 / 255);
 
-/** supabase/config.toml max_rows: PostgREST answers with at most this many rows. */
-const POSTGREST_MAX_ROWS = 1000;
 const PAGE_ID_BATCH = 100;
 
 export const notebookSheets = (days: readonly NotebookDay[], options: NotebookSheetsOptions): NotebookSheet[] => {
@@ -239,29 +238,24 @@ const fetchPageAnnotations = async (pageIds: readonly string[]): Promise<Map<str
     const byPage = new Map<string, Annotation[]>();
     for (let start = 0; start < pageIds.length; start += PAGE_ID_BATCH) {
         const batch = pageIds.slice(start, start + PAGE_ID_BATCH);
-        for (let from = 0; ; from += POSTGREST_MAX_ROWS) {
-            const { data, error } = await getSupabase()
-                .from('annotations')
-                .select('*')
-                .in('lesson_page_id', batch)
-                .is('deleted_at', null)
-                .order('seq', { ascending: true })
-                .order('id', { ascending: true })
-                .range(from, from + POSTGREST_MAX_ROWS - 1);
-            if (error) {
-                throw new Error(`Could not load lesson page ink: ${error.message}`);
+        const rows = await readAllRows(
+            () =>
+                getSupabase()
+                    .from('annotations')
+                    .select('*')
+                    .in('lesson_page_id', batch)
+                    .is('deleted_at', null)
+                    .order('seq', { ascending: true })
+                    .order('id', { ascending: true }),
+            'Could not load lesson page ink',
+        );
+        for (const row of rows) {
+            if (!row.lesson_page_id) {
+                continue;
             }
-            for (const row of data) {
-                if (!row.lesson_page_id) {
-                    continue;
-                }
-                const list = byPage.get(row.lesson_page_id) ?? [];
-                list.push(fromServerRow(row));
-                byPage.set(row.lesson_page_id, list);
-            }
-            if (data.length < POSTGREST_MAX_ROWS) {
-                break;
-            }
+            const list = byPage.get(row.lesson_page_id) ?? [];
+            list.push(fromServerRow(row));
+            byPage.set(row.lesson_page_id, list);
         }
     }
     return byPage;
