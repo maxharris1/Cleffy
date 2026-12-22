@@ -2800,6 +2800,7 @@ describe('CloudViewer lesson page beside the score', () => {
                 in: () => chain,
                 order: () => chain,
                 limit: () => chain,
+                range: () => chain,
                 insert: () => {
                     inserts.push(table);
                     return chain;

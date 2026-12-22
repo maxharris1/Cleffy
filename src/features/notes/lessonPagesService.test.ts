@@ -32,7 +32,8 @@ const query = (table: string) => {
         if (remove) {
             rows = rows.filter((row) => !result.includes(row));
         }
-        result = [...result].sort((a, b) => {
+        // Postgres can return tied rows in a different order on the next page.
+        result = (offset ? [...result].reverse() : [...result]).sort((a, b) => {
             for (const [column, ascending] of orders) {
                 const left = a[column] as string | number;
                 const right = b[column] as string | number;
@@ -135,6 +136,17 @@ describe('listLessonPages', () => {
         const pages = await listLessonPages(DOC);
 
         expect(pages.map((p) => p.id)).toEqual(['dec8-1', 'dec8-2', 'dec8-3', 'dec1-1', 'dec1-2']);
+    });
+
+    it('returns all 1200 pages once in order when tied positions straddle a page boundary', async () => {
+        const expected = Array.from({ length: 1200 }, (_, n) =>
+            page(`page-${String(n).padStart(4, '0')}`, '2026-12-08', n >= 990 && n < 1010 ? 991 : n + 1),
+        );
+        rows = [...expected, page('other-doc', '2026-12-08', 1, 'doc-2')].reverse();
+
+        const pages = await listLessonPages(DOC);
+
+        expect(pages.map((p) => p.id)).toEqual(expected.map((row) => row.id));
     });
 });
 

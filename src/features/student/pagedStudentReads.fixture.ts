@@ -13,7 +13,7 @@ const client = createClient<Database>('http://postgrest.test', 'anon-key', {
 });
 
 export const serveRows = (tables: Record<string, Row[]>) => {
-    const documentBatches: string[][] = [];
+    const idBatches: string[][] = [];
     transport.mockImplementation(async (input) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         const table = url.pathname.split('/').at(-1)!;
@@ -26,10 +26,10 @@ export const serveRows = (tables: Record<string, Row[]>) => {
                 rows = rows.filter((row) => row[key] === null);
             } else if (filter === 'not.is.null') {
                 rows = rows.filter((row) => row[key] !== null);
-            } else if (table === 'documents' && key === 'id' && filter.startsWith('in.(')) {
+            } else if (filter.startsWith('in.(')) {
                 const ids = filter.slice(4, -1).split(',');
-                documentBatches.push(ids);
-                rows = rows.filter((row) => ids.includes(row.id));
+                idBatches.push(ids);
+                rows = rows.filter((row) => ids.includes(row[key]!));
             }
         }
         const offset = Number(params.get('offset'));
@@ -48,7 +48,7 @@ export const serveRows = (tables: Record<string, Row[]>) => {
         return Response.json(rows.slice(offset, offset + limit));
     });
     vi.spyOn(supabase, 'getSupabase').mockReturnValue(client);
-    return documentBatches;
+    return idBatches;
 };
 
 export const datedRows = (length: number) =>

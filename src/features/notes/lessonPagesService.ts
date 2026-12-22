@@ -4,16 +4,17 @@ import type { LessonPagePaper, LessonPageRow, LessonPageUpdate } from '@/types/d
 
 /** Reads rely on RLS (lesson_pages_select), like listNotes: the owner sees every page, the student only the shared ones about them. */
 export const listLessonPages = async (documentId: string): Promise<LessonPageRow[]> => {
-    const { data, error } = await getSupabase()
-        .from('lesson_pages')
-        .select('*')
-        .eq('document_id', documentId)
-        .order('noted_on', { ascending: false })
-        .order('position', { ascending: true });
-    if (error) {
-        throw new Error(`Could not load lesson pages: ${error.message}`);
-    }
-    return data;
+    return readAllRows(
+        () =>
+            getSupabase()
+                .from('lesson_pages')
+                .select('*')
+                .eq('document_id', documentId)
+                .order('noted_on', { ascending: false })
+                .order('position', { ascending: true })
+                .order('id'),
+        'Could not load lesson pages',
+    );
 };
 
 export interface NewLessonPage {
