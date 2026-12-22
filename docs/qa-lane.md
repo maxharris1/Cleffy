@@ -377,6 +377,13 @@ server and Vite before starting new ones, so Vite always gets the current
 
 ## Outside-service settings
 
+Standard mode requires all 19 settings. The trusted Factory `non-ai` profile sets
+`CLEFFY_QA_MODE=non-ai` on boot, doctor and recovery for journeys listed in
+`factory.md`. It drops `ANTHROPIC_API_KEY` at boot and checks the other 18 settings.
+The doctor also checks the recorded mode and worktree. Do not set a global override
+or use this as a fallback after a failed health check. Score analysis and unbound
+work still require the full contract. Notebook-only mode remains a separate assignment.
+
 `scripts/qa/required-settings.txt` lists the environment variables the lane
 passes to edge functions. `doctor.sh` reports the name of each missing variable
 and exits with a failure. Lanes that set `CLEFFY_QA_SETTINGS_DOC=docs/qa-lane.md`

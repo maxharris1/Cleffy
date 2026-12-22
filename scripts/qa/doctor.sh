@@ -95,7 +95,7 @@ notebook_tail() {
 }
 
 if ! mode="$(lane_mode)"; then
-    report "lane mode" "CLEFFY_QA_MODE must be standard or notebook"
+    report "lane mode" "CLEFFY_QA_MODE must be standard, non-ai or notebook"
     exit 1
 fi
 
@@ -120,7 +120,7 @@ if [ -e "$mode_file" ]; then
     else
         report "lane mode" ok
     fi
-elif [ "$mode" = notebook ]; then
+elif [ "$mode" != standard ]; then
     report "lane mode" "no $mode_file"
 fi
 
@@ -178,6 +178,8 @@ if [ -s "$LANE_DIR/start.json" ]; then
         report "functions env" "has a STRIPE_*LIVE* name"
     elif [ "$(grep -Ec '^[[:space:]]*(export[[:space:]]+)?STRIPE_MODES=' "$env_file")" != 1 ] || ! grep -qx 'STRIPE_MODES=test' "$env_file"; then
         report "functions env" "STRIPE_MODES is not exactly one STRIPE_MODES=test line"
+    elif [ "$mode" = non-ai ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?ANTHROPIC_API_KEY[[:space:]]*=' "$env_file"; then
+        report "functions env" "unexpected Anthropic key in non-ai lane"
     else
         report "functions env" ok
     fi
@@ -194,6 +196,7 @@ else
 fi
 
 for name in $(settings); do
+    if [ "$mode" = non-ai ] && [ "$name" = ANTHROPIC_API_KEY ]; then continue; fi
     problem="$(setting_problem "$name")"
     report "setting $name" "${problem:-ok}"
 done
