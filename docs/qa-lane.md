@@ -366,7 +366,7 @@ The functions get `SUPABASE_URL`, `SUPABASE_ANON_KEY` and
 `VITE_SUPABASE_URL`, so the app reaches the API and the functions through one URL.
 The server does not verify JWTs, the same as `functions serve --no-verify-jwt`.
 When `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` names a file, Deno gets it as
-`DENO_CERT`.
+`DENO_CERT`. A lane booted as root may get a [copy](#running-as-root) of it.
 
 `boot-lane.sh` and `doctor.sh` pass the functions check only when
 `OPTIONS /functions/v1/imslp-search` answers 2xx; any other answer, such as
@@ -570,6 +570,13 @@ That bit lets a user pass through the folder. It does not let a user list it. If
 `cleffy-qa` still cannot read `scripts/qa/boot-lane.sh`, the boot fails closed
 with `FAILED lane-access` without widening permissions inside the worktree.
 
+`NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` can name a CA bundle only root can read,
+such as a cloud sandbox's proxy CA under `/root`. When `cleffy-qa` cannot read
+it, the boot copies its certificates, and nothing else in the file, to
+`certs/<name>.pem` in the lane dir and passes that path instead. The original
+file and its folders keep their modes, and TLS verification stays on. A file
+with no PEM certificate, or a failed copy, stops the boot with `FAILED lane-ca`.
+
 `scripts/qa/prove-root-boot.sh` proves the drop across both a first boot and a
 second-boot reuse. It must run as root. It first runs the real `stripe` with the
 listener's arguments against a dead API base, and fails unless the CLI accepts
@@ -586,7 +593,8 @@ unchanged, zero `cleffy-qa`-owned files exist in the worktree,
 `$LANE_DIR/vite-cache` is owned by `cleffy-qa`, Postgres and Stripe processes
 are running and every listed process runs as `cleffy-qa`, each `VITE_*` setting
 is in Vite's environment, `STRIPE_MODES=test`, `RESEND_ALLOWED_DOMAINS=resend.dev`
-and a `whsec_` secret are in `.env`, and `logs/stripe-listen.log` is redacted.
+and a `whsec_` secret are in `.env`, `logs/stripe-listen.log` is redacted, and
+Deno's CA bundle is the lane's copy of a root-only original that did not change.
 On exit it stops the lane's pidfile processes. The `QA lane root boot` workflow
 (`.github/workflows/qa-lane-root.yml`) runs it under `sudo` on a fresh GitHub
 runner for each pull request that changes `scripts/qa/` or

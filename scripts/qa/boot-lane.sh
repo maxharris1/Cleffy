@@ -105,6 +105,24 @@ blocked_parents() {
     done
 }
 
+# The caller's CA bundle can sit where only root can read it, such as /root. The
+# lane user then gets a copy of its certificates; the original stays untouched.
+# Root opens the original and the lane user writes the copy.
+copy_ca_for_lane_user() {
+    local name="$1" cert="${!1}" copy="$2"
+    if ! grep -q '^-----BEGIN CERTIFICATE-----' "$cert"; then
+        echo "FAILED lane-ca: $LANE_USER cannot read $name ($cert), and it holds no PEM certificate to copy" >&2
+        return 1
+    fi
+    # shellcheck disable=SC2016
+    if ! sed -n '/^-----BEGIN CERTIFICATE-----/,/^-----END CERTIFICATE-----/p' "$cert" |
+        runuser -u "$LANE_USER" -- sh -c 'umask 022; mkdir -p "${1%/*}" && cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "$copy"; then
+        echo "FAILED lane-ca: could not copy $name ($cert) to $copy for $LANE_USER" >&2
+        return 1
+    fi
+    echo "[boot-lane] copied the certificates in $name to $copy for $LANE_USER"
+}
+
 reexec_as_lane_user() {
     id -u "$LANE_USER" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$LANE_USER"
     mkdir -p "$LANE_DIR"
@@ -124,6 +142,14 @@ reexec_as_lane_user() {
     [ "$LANE_MODE" = notebook ] || provider_names="$(settings)"
     for name in $provider_names CLEFFY_QA_MODE CLEFFY_QA_SETTINGS_DOC CLEFFY_QA_APP_PORT LESSON_CALL_ENABLED NODE_EXTRA_CA_CERTS SSL_CERT_FILE HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy; do
         [ -n "${!name:-}" ] && keep+=("$name=${!name}")
+    done
+    local ca_copy
+    for name in NODE_EXTRA_CA_CERTS SSL_CERT_FILE; do
+        [ -n "${!name:-}" ] && [ -f "${!name}" ] || continue
+        runuser -u "$LANE_USER" -- test -r "${!name}" && continue
+        ca_copy="$LANE_DIR/certs/$name.pem"
+        copy_ca_for_lane_user "$name" "$ca_copy" || return 1
+        keep+=("$name=$ca_copy")
     done
     exec runuser -u "$LANE_USER" -- env -i "${keep[@]}" bash "$REPO_ROOT/scripts/qa/boot-lane.sh"
 }
