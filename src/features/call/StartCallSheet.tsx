@@ -16,14 +16,15 @@ type StartCallSheetProps = ({ rosterId: string; studentName: string | null } | {
     onClose: () => void;
 };
 
-async function hasMediaPermission() {
+async function canAskWithoutPrompt() {
     if (!navigator.permissions?.query) return false;
     try {
         const permissions = await Promise.all([
             navigator.permissions.query({ name: 'camera' }),
             navigator.permissions.query({ name: 'microphone' }),
         ]);
-        return permissions.every(({ state }) => state === 'granted');
+        const states = permissions.map(({ state }) => state);
+        return states.includes('denied') || !states.includes('prompt');
     } catch {
         return false;
     }
@@ -46,9 +47,9 @@ export const StartCallSheet = (props: StartCallSheetProps) => {
 
     useEffect(() => {
         let active = true;
-        void hasMediaPermission().then(async (granted) => {
+        void canAskWithoutPrompt().then(async (promptless) => {
             if (!active) return;
-            if (granted) await startPreview();
+            if (promptless) await startPreview();
             setLoading(false);
         });
         return () => {

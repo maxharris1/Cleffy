@@ -923,6 +923,45 @@ it('shows the plan refusal after releasing the pre-join stream', async () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Lesson calls come with the Teacher plan.');
 });
 
+it('restarts a dropped call with a fresh camera on Try again', async () => {
+    const { getUserMedia } = stubCallWindowEnvironment();
+    const fresh = preJoinStream();
+    getUserMedia.mockResolvedValue(fresh.stream);
+    findRosterStudent.mockResolvedValue(makeRow('roster-1', 'Ana Lopez'));
+    const { channels } = setupSupabase(teacherSession('Ms. Clara'));
+    const latest = renderReader();
+    const { stream, states } = preJoinStream();
+    let started!: Promise<void>;
+    act(() => {
+        started = latest.current.start('roster-1', stream);
+    });
+    await waitFor(() => expect(peers).toHaveLength(1));
+    await act(() => started);
+    await act(async () => {
+        channels[0]!.status?.('SUBSCRIBED');
+        channels[0]!.broadcast?.({
+            event: 'call:offer',
+            payload: { from: 'student-roster-1', callId: 'lesson-1', sdp: 'v=0\r\n' },
+        });
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    act(() => peers[0]!.connect());
+    act(() => {
+        peers[0]!.iceConnectionState = 'failed';
+        peers[0]!.oniceconnectionstatechange?.();
+        vi.advanceTimersByTime(30_000);
+    });
+    expect(latest.current.state).toEqual({ status: 'failed', reason: 'connection' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('The call dropped.');
+    expect(states()).toEqual(['ended', 'ended']);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })));
+    expect(latest.current.state).toEqual({ status: 'ringing' });
+    expect(peers).toHaveLength(2);
+    await waitFor(() => expect(engineSpyState.instances[0]!.setLocalStream).toHaveBeenLastCalledWith(fresh.stream));
+    expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it.each(['refused-row', 'leave-before-ready', 'join-without-teacher'] as const)(
     'stops a handed-off stream the call never used (%s)',
     async (path) => {

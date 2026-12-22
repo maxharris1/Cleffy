@@ -36,6 +36,7 @@ const connectedCall = (): UseLessonCallResult => ({
 
 beforeEach(() => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise(() => undefined) } });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         return DOMRect.fromRect({ width: parseFloat(this.style.width) || 1440, height: 900 });
     });

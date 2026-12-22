@@ -268,4 +268,23 @@ describe('StartCallSheet media errors', () => {
         expect(screen.queryByText(message)).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Call Ana' })).toBeEnabled();
     });
+
+    it.each([
+        ['camera and microphone', ['denied', 'denied']],
+        ['camera only', ['denied', 'granted']],
+        ['microphone only', ['granted', 'denied']],
+    ])('says the browser is blocking as soon as the sheet opens with %s already denied', async (_, states) => {
+        const query = vi.fn(async ({ name }: PermissionDescriptor) => ({ state: states[name === 'camera' ? 0 : 1] }));
+        const { stream, getUserMedia } = stubPreview({ query } as unknown as Pick<Permissions, 'query'>);
+        getUserMedia.mockRejectedValueOnce(new DOMException('failed', 'NotAllowedError'));
+        render(<StartCallSheet rosterId="roster-1" studentName="Ana Lopez" onClose={vi.fn()} />);
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            'Your browser is blocking the camera. Allow it in the site settings, then try again.',
+        );
+        expect(screen.queryByRole('button', { name: 'Allow camera and microphone' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(await screen.findByText('You · mirrored')).toBeVisible();
+        expect(screen.getByRole('dialog').querySelector('video')?.srcObject).toBe(stream);
+    });
 });
