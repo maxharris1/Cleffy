@@ -144,3 +144,17 @@ it('shows a dropped call over the page in stand mode', async () => {
     expect(within(callWindow).getByRole('button', { name: 'Try again' })).toBeVisible();
     expect(inset()).toBe('');
 });
+
+it('shows a media failure over the page in stand mode and restarts the camera on Try again', async () => {
+    const getUserMedia = vi.fn().mockRejectedValue(new DOMException('Denied', 'NotAllowedError'));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    await renderCall();
+    click('Full screen');
+    const surface = document.querySelector<HTMLElement>('[data-stand-mode]')!;
+    const alert = await screen.findByRole('alert');
+    expect(surface).toContainElement(alert);
+    expect(alert).toHaveTextContent('Your browser is blocking the camera.');
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+    expect(shownPage()).toBe(0);
+});

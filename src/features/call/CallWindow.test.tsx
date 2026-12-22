@@ -284,6 +284,7 @@ describe('CallWindow', () => {
         vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(
             DOMRect.fromRect({ width: 1200, height: 800 }),
         );
+        stubGetUserMedia(new Promise(() => undefined));
         const saved = JSON.stringify(placement);
         window.localStorage.setItem('cleffy:call-window', saved);
         const Page = ({ onScore }: { onScore: boolean }) => (
@@ -1007,22 +1008,42 @@ describe('CallWindow', () => {
         }
     });
 
-    it.each([
-        ['NotAllowedError', 'Your browser is blocking the camera.'],
-        ['NotFoundError', 'No camera or microphone found.'],
-        ['NotReadableError', 'Another app is using your camera or microphone.'],
-    ])('explains %s with a working retry', async (name, message) => {
-        const media = fakeStream([fakeTrack('video'), fakeTrack('audio')]);
-        const getUserMedia = vi
-            .fn()
-            .mockRejectedValueOnce(new DOMException('Denied', name))
-            .mockResolvedValueOnce(media);
-        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
-        const call = makeCall({ status: 'ringing' });
-        render(<CallWindow role="teacher" remoteName="Ana" call={call} />);
-        expect(await screen.findByRole('alert')).toHaveTextContent(message);
-        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-        await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledWith(media));
+    describe.each([
+        ['NotAllowedError', 'Your browser is blocking the camera. Allow it in the site settings, then try again.'],
+        ['NotFoundError', 'No camera or microphone found. Connect one, then try again.'],
+        ['NotReadableError', 'Another app is using your camera or microphone. Close it, then try again.'],
+    ])('when the camera fails with %s', (name, message) => {
+        it.each(['teacher', 'student'] as const)('tells the %s and sends the camera on Try again', async (role) => {
+            const media = fakeStream([fakeTrack('video'), fakeTrack('audio')]);
+            const getUserMedia = vi
+                .fn()
+                .mockRejectedValueOnce(new DOMException('Denied', name))
+                .mockResolvedValueOnce(media);
+            vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+            const call = makeCall({ status: 'connecting' });
+            render(<CallWindow role={role} remoteName="Ana" call={call} />);
+            const alert = await screen.findByRole('alert');
+            expect(within(alert).getByText(message)).toBeVisible();
+            const actions = [...within(alert).queryAllByRole('button'), ...within(alert).queryAllByRole('link')];
+            expect(actions.map((element) => element.textContent)).toEqual(['Try again']);
+            fireEvent.click(actions[0]!);
+            await vi.waitFor(() => expect(call.setLocalStream).toHaveBeenCalledWith(media));
+            expect(screen.queryByRole('alert')).toBeNull();
+        });
+    });
+
+    it('opens a collapsed call to show a media failure, and lets it collapse again', async () => {
+        const capture = createDeferred<MediaStream>();
+        stubGetUserMedia(capture.promise);
+        render(<CallWindow role="teacher" remoteName="Ana" call={makeCall({ status: 'connected' })} />);
+        const collapse = screen.getByRole('button', { name: 'Collapse call window' });
+        fireEvent.click(collapse);
+        expect(collapse).not.toBeVisible();
+        await act(async () => capture.reject(new DOMException('Busy', 'NotReadableError')));
+        expect(screen.getByRole('alert')).toHaveTextContent('Another app is using your camera or microphone.');
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible();
+        fireEvent.click(collapse);
+        expect(screen.getByRole('button', { name: 'Expand call window' })).toBeVisible();
         expect(screen.queryByRole('alert')).toBeNull();
     });
 
@@ -1161,6 +1182,7 @@ describe('CallWindow placement', () => {
     beforeEach(() => {
         viewer = { width: 1200, height: 800 };
         observed = [];
+        stubGetUserMedia(new Promise(() => undefined));
         vi.stubGlobal(
             'ResizeObserver',
             class {
@@ -1254,6 +1276,28 @@ describe('CallWindow placement', () => {
         expect(screen.getByRole('button', { name: 'Call window, floating' })).toBeInTheDocument();
         expect(region()).toHaveStyle({ left: '848px', top: '16px', width: '304px' });
         expect(published()).toBe('');
+    });
+
+    it('moves a window at the bottom of the score up while a media error makes it taller', async () => {
+        messageHeight = 235;
+        window.localStorage.setItem(
+            'cleffy:call-window',
+            JSON.stringify({ mode: 'floating', width: 200, x: 0, y: 655 }),
+        );
+        const media = fakeStream([fakeTrack('video'), fakeTrack('audio')]);
+        const getUserMedia = vi
+            .fn()
+            .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+            .mockResolvedValueOnce(media);
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+        renderCall();
+        expect(region()).toHaveStyle({ top: '655px' });
+        await screen.findByRole('alert');
+        remeasure();
+        expect(region()).toHaveStyle({ left: '0px', top: '565px', width: '200px' });
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+        expect(region()).toHaveStyle({ top: '655px' });
     });
 
     describe('when the call stops in a window at the bottom left', () => {
