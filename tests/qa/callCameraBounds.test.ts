@@ -48,6 +48,23 @@ describe.skipIf(!chrome && !process.env.CI)('blocked camera preview in Chromium'
         expect(result.viewport.right).toBe(width);
     });
 
+    it.each([390, 1365])('checks the optional browser guidance at %i × 844', async (width) => {
+        await page.setViewportSize({ width, height: 844 });
+        await page.getByRole('alert').evaluate((alert) => {
+            const help = document.createElement('p');
+            help.textContent =
+                'Click the icon beside the address and open Site Settings to allow camera and microphone.';
+            alert.append(help);
+        });
+        expect((await checkCallCameraFit(page)).pass).toBe(true);
+        await page.addStyleTag({ content: '[role=alert] p + p { height: 3px; overflow: hidden }' });
+        const result = await checkCallCameraFit(page);
+        expect(result.message.fits).toBe(true);
+        expect(result.retry.fits).toBe(true);
+        expect(result.pass).toBe(false);
+        expect(result.additionalGuidance[0].fits).toBe(false);
+    });
+
     it('rejects text clipped inside its paragraph even when the paragraph fits', async () => {
         await page.addStyleTag({ content: 'p { height: 26px; overflow: hidden }' });
         const { pass, message, retry } = await checkCallCameraFit(page);

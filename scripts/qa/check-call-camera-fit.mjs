@@ -47,16 +47,22 @@ export async function checkCallCameraFit(page) {
             return { text: element.innerText, lines, clip, fits };
         };
         const message = measureText(paragraph);
+        const additionalGuidance = Array.from(alert.querySelectorAll('p')).slice(1).map(measureText);
         const box = rect(button.getBoundingClientRect());
         const clip = clipBounds(button.parentElement);
         const label = measureText(button);
         const retry = { rect: box, clip, label, fits: preview.contains(button) && inside(box, clip) && label.fits };
-        return { viewport, preview: rect(preview.getBoundingClientRect()), message, retry };
+        return { viewport, preview: rect(preview.getBoundingClientRect()), message, additionalGuidance, retry };
     });
 
     const callDisabled = (await call.isVisible()) && (await call.isDisabled());
     const retryEnabled = await action.isEnabled();
     const pass =
-        bounds.message.text === guidance && bounds.message.fits && bounds.retry.fits && retryEnabled && callDisabled;
+        bounds.message.text === guidance &&
+        bounds.message.fits &&
+        bounds.additionalGuidance.every((item) => item.fits) &&
+        bounds.retry.fits &&
+        retryEnabled &&
+        callDisabled;
     return { ...bounds, callDisabled, retryEnabled, pass };
 }
