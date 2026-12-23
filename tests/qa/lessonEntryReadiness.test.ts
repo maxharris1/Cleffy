@@ -612,6 +612,94 @@ describe('the lesson-calls procedure leaves nothing behind', { timeout: 60_000 }
         expect(readFileSync(join(repo, ENV_FILE), 'utf8')).toBe('VITE_OTHER=1\n');
     });
 
+    describe('with stubbed lane commands', () => {
+        const RECOVER_ON = 'LESSON_CALL_ENABLED=1 CLEFFY_QA_MODE=';
+        const RECOVER_OFF = 'env -u LESSON_CALL_ENABLED';
+        let log: string;
+
+        beforeEach(() => {
+            const bin = join(dir, 'bin');
+            log = join(dir, 'commands.log');
+            mkdirSync(bin);
+            writeFileSync(log, '');
+            writeFileSync(
+                join(bin, 'npm'),
+                `#!/bin/bash
+flag=$(grep -s VITE_FEATURE_LESSON_CALL ${ENV_FILE} | tail -n 1)
+echo "$* mode=$CLEFFY_QA_MODE server=\${LESSON_CALL_ENABLED-unset} \${flag:-no flag}" >>"$COMMAND_LOG"
+if [ "$2" = "$FAIL_SCRIPT" ]; then exit 1; fi
+`,
+                { mode: 0o755 },
+            );
+        });
+
+        const bootedIn = (mode: string) => writeFileSync(join(lane, 'lane.mode'), `mode=${mode}\nroot=${repo}\n`);
+        const runAs = (marker: string, assigned: string, env: Record<string, string> = {}) => {
+            const block = guideBlock('bash', marker);
+            expect(block.match(/^ {2}MODE=standard$/gm)).toHaveLength(1);
+            return spawnSync('bash', ['-c', block.replace('MODE=standard', `MODE=${assigned}`)], {
+                cwd: repo,
+                encoding: 'utf8',
+                env: {
+                    ...process.env,
+                    PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+                    CLEFFY_QA_LANE_DIR: lane,
+                    COMMAND_LOG: log,
+                    ...env,
+                },
+            });
+        };
+        const commands = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+
+        it.each(['standard', 'non-ai'])('keeps %s from flag-on recovery to flag-off cleanup', (mode) => {
+            const original = 'VITE_OTHER=1\n';
+            const shell = { CLEFFY_QA_MODE: mode === 'standard' ? 'non-ai' : 'standard' };
+            writeFileSync(join(repo, ENV_FILE), original);
+            bootedIn(mode);
+
+            expect(setup().status).toBe(0);
+            expect(runAs(RECOVER_ON, mode, shell)).toMatchObject({ status: 0, stderr: '' });
+            expect(cleanup().status).toBe(0);
+            expect(readFileSync(join(repo, ENV_FILE), 'utf8')).toBe(original);
+            const leaked = { ...shell, LESSON_CALL_ENABLED: '1' };
+            expect(runAs(RECOVER_OFF, mode, leaked)).toMatchObject({ status: 0, stderr: '' });
+
+            expect(commands()).toEqual([
+                `run qa:recover mode=${mode} server=1 VITE_FEATURE_LESSON_CALL=1`,
+                `run qa:doctor mode=${mode} server=unset VITE_FEATURE_LESSON_CALL=1`,
+                `run qa:recover mode=${mode} server=unset no flag`,
+                `run qa:doctor mode=${mode} server=unset no flag`,
+            ]);
+        });
+
+        it.each([
+            ['standard', 'non-ai'],
+            ['non-ai', 'standard'],
+            ['standard', null],
+        ])('stops before recovery when assigned %s on a lane booted in %s', (assigned, booted) => {
+            if (booted) bootedIn(booted);
+            for (const marker of [RECOVER_ON, RECOVER_OFF]) {
+                const stopped = runAs(marker, assigned);
+                expect(stopped.status).not.toBe(0);
+                expect(stopped.stderr).toContain(`BLOCKED: the lane did not boot in ${assigned} mode`);
+            }
+            expect(commands()).toEqual([]);
+        });
+
+        it.each(['qa:recover', 'qa:doctor'])('reports a failed %s', (script) => {
+            bootedIn('standard');
+            for (const marker of [RECOVER_ON, RECOVER_OFF]) {
+                expect(runAs(marker, 'standard', { FAIL_SCRIPT: script }).status).not.toBe(0);
+            }
+        });
+
+        it('sets the mode on every lane command', () => {
+            const laneCommands = guide.split('\n').filter((line) => /^ *[^`]*npm run qa:/.test(line));
+            expect(laneCommands).toHaveLength(4);
+            laneCommands.forEach((line) => expect(line).toContain('CLEFFY_QA_MODE="$MODE" npm run qa:'));
+        });
+    });
+
     it('probes the live Vite for the served flag and checkout without printing its keys', async () => {
         const config = join(lane, 'vite.config.mjs');
         writeFileSync(config, `loadConfigFromFile(env, undefined, ${JSON.stringify(repo)});`);
