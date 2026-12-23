@@ -19,6 +19,8 @@ The same teacher can open **Students**, choose a student who has set up their ac
 
 ### Preconditions
 
+Keep the mode Factory assigned for this whole journey. The two recovery blocks below set `MODE=standard`. Change it to `non-ai` in both only when Factory explicitly assigned `CLEFFY_QA_MODE=non-ai` for boot, doctor and recovery. A missing setting or a value the shell already exports is not an assignment. Each block compares `MODE` with the mode the lane booted in and stops before recovery when they differ. Then restore the flag file and report BLOCKED.
+
 The lane builds with lesson calls off, and Vite reads the flag only from its environment. Turn it on from the repo root with this block. It saves your `.env.development.local` (git ignores the file) in the lane folder first, and is safe to repeat:
 
 ```bash
@@ -42,13 +44,22 @@ The lane builds with lesson calls off, and Vite reads the flag only from its env
 )
 ```
 
-Then restart the lane with the server switch on:
+Then restart the lane with the server switch on and run the doctor:
 
 ```bash
-LESSON_CALL_ENABLED=1 CLEFFY_QA_MODE=standard npm run qa:recover
+(
+  set -eu
+  MODE=standard
+  if ! grep -qx "mode=$MODE" "${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}/lane.mode"; then
+    echo "BLOCKED: the lane did not boot in $MODE mode" >&2
+    exit 1
+  fi
+  LESSON_CALL_ENABLED=1 CLEFFY_QA_MODE="$MODE" npm run qa:recover
+  CLEFFY_QA_MODE="$MODE" npm run qa:doctor
+)
 ```
 
-It stops and restarts Vite and the functions server. Do not rely on `npm run qa:boot` here: on a healthy lane it prints `READY` and keeps the old Vite. Wait for `READY` and for all `OK` lines from `npm run qa:doctor`.
+It stops and restarts Vite and the functions server. Do not rely on `npm run qa:boot` here: on a healthy lane it prints `READY` and keeps the old Vite. Wait for `READY` and for all `OK` lines from the doctor.
 
 Check the server switch and save the printed status as `call.iceStatus`. It is `405` with the switch on and `404` with it off, which makes the call BLOCKED:
 
@@ -250,7 +261,7 @@ function lessonVerdict(trace) {
 
 ## Gotchas
 
-Without the build flag no account sees **Lesson call**, so a missing button on step 1 first means reading the probe's `flag` and rerunning the setup block and `npm run qa:recover`. `qa-new` holds 3 cloud scores at most; if its upload is refused with **You have reached your 3 free cloud scores**, open one of its scores instead.
+Without the build flag no account sees **Lesson call**, so a missing button on step 1 first means reading the probe's `flag` and rerunning the setup and recovery blocks. `qa-new` holds 3 cloud scores at most; if its upload is refused with **You have reached your 3 free cloud scores**, open one of its scores instead.
 
 **No relay on a lane.** The lane has no `CLOUDFLARE_TURN_*` values, so `call-ice` answers with STUN-only servers. Two contexts on one machine connect to each other directly, even when the lane cannot reach Cloudflare. A pass says nothing about calls through a relay.
 
@@ -266,6 +277,14 @@ Without the build flag no account sees **Lesson call**, so a missing button on s
 - **Call settings** in the connected call's window. The dialog shows **Camera**, **Microphone**, a **Music sound** switch that is on, **I'm wearing headphones** and `Cleffy doesn't record calls.` Its last lines include `Your browser applied: echo control on, noise trimming off, volume levelling off.` Turn **Music sound** off and that line changes to `echo control on, noise trimming on, volume levelling on.` Turn it on again and the first line returns.
 
 **Blocked camera.** This needs a student's copy, such as the one from step 5, but no running call. Use a full Chromium build (`channel: 'chromium'`) with `--use-fake-device-for-media-stream` and without `--use-fake-ui-for-media-stream`. The headless shell has no permission prompt and reports a different error, and with no camera at all the sheet reads **No camera or microphone found.** Set `camera` and `microphone` to `denied` with CDP `Browser.setPermission`, open the student's copy as `qa-gift` and press **Lesson call**. The **Call <student>** sheet opens reading **Your browser is blocking the camera. Allow it in the site settings, then try again.** with **Try again**. Its **Call <student>** button stays disabled.
+
+Check that the whole message can be read at two sizes, 390 × 844 and 1365 × 844. For each size:
+
+1. Open a new context with that viewport. Set both permissions to `denied` before you open the sheet, then settle the message.
+2. Import `checkCallCameraFit` from `scripts/qa/check-call-camera-fit.mjs`, save what `await checkCallCameraFit(page)` returns and take a screenshot.
+3. Press **Try again** with both permissions still denied, settle the message, then measure and take a screenshot again.
+
+Name the screenshots `camera-390-before.png`, `camera-390-after.png`, `camera-1365-before.png` and `camera-1365-after.png`. Save the four measurements in `result.json` as `cameraFit`, beside `build.start` and `build.end`. Every measurement must read `"pass":true`. It covers the message, any extra guidance, an enabled **Try again** and a disabled **Call <student>**.
 
 When done, passed or not, restore `.env.development.local` from the same repo root. Do it before you delete the lane folder:
 
@@ -284,4 +303,17 @@ When done, passed or not, restore `.env.development.local` from the same repo ro
 )
 ```
 
-Then follow the skill's [cleanup](../SKILL.md#cleanup). If the lane stays up, run `CLEFFY_QA_MODE=standard npm run qa:recover` without `LESSON_CALL_ENABLED`, so Vite and the functions server drop both switches.
+Then follow the skill's [cleanup](../SKILL.md#cleanup). If the lane stays up, restart it in the same mode without `LESSON_CALL_ENABLED`, so Vite and the functions server drop both switches. Record the doctor's output as the cleanup result:
+
+```bash
+(
+  set -eu
+  MODE=standard
+  if ! grep -qx "mode=$MODE" "${CLEFFY_QA_LANE_DIR:-/tmp/cleffy-qa-lane}/lane.mode"; then
+    echo "BLOCKED: the lane did not boot in $MODE mode" >&2
+    exit 1
+  fi
+  env -u LESSON_CALL_ENABLED CLEFFY_QA_MODE="$MODE" npm run qa:recover
+  env -u LESSON_CALL_ENABLED CLEFFY_QA_MODE="$MODE" npm run qa:doctor
+)
+```
