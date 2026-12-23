@@ -116,12 +116,29 @@ Steps 5–12 run the call. Three contexts stay open together: A is `qa-gift`, B 
 8. In C, still on `/assignments`, wait 5 seconds and count the `Join call` buttons and the `started a lesson call` texts. Both must be zero. Then check that A and B are still connected.
 9. In A, click **Library**, then the score from step 1. In B, wait for the notice `<Teacher> opened <title>` and press **Open it**. Wait for the page to render, record the URL B lands on, and check that both windows are still connected. Save `follow.png` from B.
 10. In B, count the ink as `inkBefore`: the pixels with alpha above 0 on the first `canvas[data-ink-layer=committed]`. In A, press `Whose copy: Original. Switch copy` in the header and choose B’s student. A is now on the student’s copy, the page B has open. Wait for its page to render and drag one pen stroke across it. Poll B’s count for up to 10 seconds and save it as `inkAfter`. Check both windows again. Save `mark.png` from B.
-11. In A, open **Leave** in the call window and choose **End call for both**. A’s window goes at once. B’s window shows a message ending `ended the call.` and no video. Save `ended.png` from B, press **Close**, and check that B’s window has gone.
-12. In A, open each new student’s page, press **Archive…** and confirm with **Archive**.
+11. Let `checkStudentCallEnd` end the call, and do not press **Leave** yourself. It first checks that both windows are connected and both remote videos advance. Then it presses **Leave** and **End call for both** in A and checks that A’s window goes. B’s window must show only the message ending `ended the call.` and **Close**, with no video. The helper saves `student-ended.png`, presses **Close**, checks that B’s window has gone and uses the page underneath: on the student’s copy, **Back to library** leads to the **Your pieces.** heading on `/assignments`. In a script in `scripts/qa/scratch/`, with `teacher` as A’s page, `student` as B’s page and `EVIDENCE_DIR` as the scenario folder, run this. `Your teacher` is right for `qa-gift`, which has no display name. For a teacher with one, pass the full name from step 9’s notice:
+
+    ```js
+    import { checkStudentCallEnd } from '../check-student-call-end.mjs';
+
+    const callEnd = await checkStudentCallEnd({
+        teacher,
+        student,
+        teacherName: 'Your teacher',
+        pageControl: student.getByRole('link', { name: 'Back to library', exact: true }),
+        pageResult: student.getByRole('heading', { name: 'Your pieces.', exact: true }),
+        evidenceDir: EVIDENCE_DIR,
+    });
+    trace.call.end = callEnd.end;
+    if (callEnd.status === 'FAIL') trace.productFailures.push(...callEnd.problems);
+    ```
+
+    `BLOCKED` means a side was not connected, so nothing was ended and `end` stays empty. `FAIL` means the call was ended and a check after that failed. If the helper throws, save the error and leave `end` out, which is BLOCKED. Whatever happens, call it once and never end the call by hand to fill the gap.
+12. Do this whatever step 11 returned or threw. In A, open each new student’s page, press **Archive…** and confirm with **Archive**.
 
 ### Proof
 
-Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the header before each screenshot: capture `before.png` after step 2's upload (`qa-new`, no button) and `after.png` after step 1 (`qa-gift`, **Lesson call** showing). Record the document URLs and `Lesson call` visibility for steps 1–3 in `result.json` (expected `true`, `false`, `false`). For step 4, save the settled member view as `member.png` and record `memberScoreUrl`, `joinCallCount` and `callStartedNoticeCount`. The URL must match step 1 and both counts must be zero. Save step 1's open dialog as `teacher-dialog.png`. Steps 7, 9, 10 and 11 add `call-connected.png`, `follow.png`, `mark.png` and `ended.png`. Record video in A and B.
+Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the header before each screenshot: capture `before.png` after step 2's upload (`qa-new`, no button) and `after.png` after step 1 (`qa-gift`, **Lesson call** showing). Record the document URLs and `Lesson call` visibility for steps 1–3 in `result.json` (expected `true`, `false`, `false`). For step 4, save the settled member view as `member.png` and record `memberScoreUrl`, `joinCallCount` and `callStartedNoticeCount`. The URL must match step 1 and both counts must be zero. Save step 1's open dialog as `teacher-dialog.png`. Steps 7, 9 and 10 add `call-connected.png`, `follow.png` and `mark.png`. Step 11’s helper saves `student-connected.png`, `student-ended.png` and `student-closed.png` from B, and `student-call-end.json` with both video measurements and the names of the buttons and links left in B’s window. Record video in A and B.
 
 Also record the run in `result.json` as `trace`. Record only what you read off the page, and leave out a count you did not take:
 
@@ -138,8 +155,8 @@ Also record the run in `result.json` as `trace`. Record only what you read off t
   - `remoteVideo.teacher` and `remoteVideo.student`: `playing`, `videoWidth`, for the video that person sees.
   - `follow`: `originalUrl`, `openedNoticeSeen`, `landedUrl`, `expectedCopyUrl`, `connectedAfter`.
   - `mark`: `copyUrl` (A’s page), `inkBefore`, `inkAfter`, `connectedDuring`.
-  - `end`: `teacherWindowGone`, `studentEndedNotice`, `studentWindowGoneAfterClose`.
-- `productFailures`: a list of any other product errors seen.
+  - `end`: the `end` that step 11’s helper returned: `teacherWindowGone`, `studentEndedNotice`, `studentWindowGoneAfterClose`.
+- `productFailures`: a list of any other product errors seen, with the helper’s `problems` when step 11 returned `FAIL`.
 
 Copy this function into the scenario script and save `lessonVerdict(trace)` as `verdict` in `result.json`. Report its statuses as they are. For the call, a check you recorded as false is a FAIL and one you left out is BLOCKED:
 
@@ -269,7 +286,7 @@ Without the build flag no account sees **Lesson call**, so a missing button on s
 
 **The student’s window needs Close.** **End call for both** removes the teacher’s window. The student’s stays up with the message and a **Close** button until they press it. That is the design, not a failure.
 
-**Teacher name.** The notices use the teacher’s first name, or `Your teacher` when the account has none, as on `qa-gift`.
+**Teacher name.** The **started a lesson call** notice uses the teacher’s first name. The **opened** notice and the **ended the call.** message use the full name. All three read `Your teacher` when the account has no display name, as on `qa-gift`.
 
 **Needs a human check.** The call steps do not cover these:
 
