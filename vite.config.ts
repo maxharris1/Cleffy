@@ -358,10 +358,11 @@ export default defineConfig({
         }),
     ],
     optimizeDeps: {
-        // Only the PDF worker imports this, so the startup scan misses it. Found
-        // later, it makes the dev server reload every open page, which empties a
-        // half-filled login form.
-        include: ['pdfjs-dist/build/pdf.worker.mjs'],
+        // Only workers import these, so the startup scan misses them. Found later,
+        // each makes the dev server reload every open page, which empties a
+        // half-filled login form and drops the first upload (the PDF worker) or
+        // the first export (fontkit). tests/workerDeps.test.ts keeps this complete.
+        include: ['pdfjs-dist/build/pdf.worker.mjs', '@pdf-lib/fontkit'],
     },
     resolve: {
         alias: {

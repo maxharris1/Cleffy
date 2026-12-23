@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { chromiumPath } from '#qa/chromium';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
@@ -870,7 +871,8 @@ const restartLane = async (lane: Lane) => {
 
 const chrome =
     process.env.CLEFFY_UI_CHROMIUM ||
-    ['/usr/bin/google-chrome', '/usr/bin/chromium', chromium.executablePath()].find(existsSync);
+    ['/usr/bin/google-chrome', '/usr/bin/chromium', chromium.executablePath()].find(existsSync) ||
+    chromiumPath();
 
 describe.skipIf(!chrome && !process.env.CI)('local lesson entry in Chromium', { timeout: 60_000 }, () => {
     let browser: Browser;

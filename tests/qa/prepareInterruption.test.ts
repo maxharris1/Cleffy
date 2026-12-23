@@ -32,6 +32,7 @@ const QA_FILES = [
     'scripts/qa/required-settings.txt',
 ] as const;
 
+const UNPRIVILEGED_ID = 65_534;
 const WATCHDOG_AFTER_RECORDS_MS = 250;
 const OUTER_GRACE_MS = 800;
 const OUTER_GRACE_CEILING_MS = 1_200;
@@ -847,8 +848,13 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
     const checkDeps = 'source scripts/qa/boot-lane.sh && check_worktree_deps';
     const invalidExisting = 'existing node_modules has no worktree-local vite; refusing to replace it';
     const timeoutArgs = ['-k', `${OUTER_GRACE_MS / 1000}s`, '15s'];
-    const prepare = (env: NodeJS.ProcessEnv, args = [PREPARE_SCRIPT]) =>
-        spawnSync('timeout', [...timeoutArgs, 'bash', ...args], { cwd: fixture.tree2, env, encoding: 'utf8' });
+    const prepare = (env: NodeJS.ProcessEnv, args = [PREPARE_SCRIPT], user: { uid?: number; gid?: number } = {}) =>
+        spawnSync('timeout', [...timeoutArgs, 'bash', ...args], {
+            cwd: fixture.tree2,
+            env,
+            encoding: 'utf8',
+            ...user,
+        });
 
     const expectLocalVite = (modules: string, env: NodeJS.ProcessEnv) => {
         execFileSync('bash', ['-c', checkDeps], { cwd: fixture.tree2, env });
@@ -940,7 +946,11 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
                 exec "$@"
             `,
             );
-            const uid = lstatSync(tree2).uid;
+            // The scenarios simulate root over a tree a normal user owns. Under real
+            // root the tree would be root's, with no owner to drop to, and root
+            // ignores the read-only modes, so hand the fixture to a normal user.
+            const user = process.getuid?.() === 0 ? { uid: UNPRIVILEGED_ID, gid: UNPRIVILEGED_ID } : {};
+            const uid = user.uid ?? lstatSync(tree2).uid;
             stub(
                 'getent',
                 `
@@ -963,6 +973,7 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
                     const { uid, gid, mode } = lstatSync(path);
                     return { uid, gid, mode };
                 });
+            if (user.uid) execFileSync('chown', ['-R', `${user.uid}:${user.gid}`, root]);
             const before = ownership();
             const rootEnv = { ...fixtureEnv(stubs, serviceDir), npm_config_cache: cache, TMPDIR: tmp };
             const script = `
@@ -974,7 +985,7 @@ process.exit(require('node:child_process').spawnSync(${JSON.stringify(npmAbs)}, 
                 ${scenario === 'missing owner' ? 'export GETENT_STATUS=2' : ''}
                 main
             `;
-            const result = prepare(rootEnv, ['-c', script]);
+            const result = prepare(rootEnv, ['-c', script], user);
             expect(existsSync(ownerCalls)).toBe(false);
             expect(ownership()).toEqual(before);
             assertIntact();

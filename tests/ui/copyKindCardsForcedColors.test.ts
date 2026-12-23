@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -18,7 +19,7 @@ import type { CopyKind } from '@/types/database';
  *     CLEFFY_UI_CHROMIUM=/usr/bin/google-chrome npx vitest run tests/ui/copyKindCardsForcedColors.test.ts
  */
 
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 
 const markup = (kind: CopyKind) =>
     renderToStaticMarkup(createElement(CopyKindCards, { kind, disabled: false, onChange: () => {} }));

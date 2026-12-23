@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
     chmodSync,
     closeSync,
@@ -11,6 +12,7 @@ import {
     rmSync,
     writeFileSync,
 } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -36,6 +38,15 @@ const parseJson = <T>(raw: string): T | undefined => {
     } catch {
         return undefined;
     }
+};
+
+const freePort = async (): Promise<number> => {
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    await once(server, 'close');
+    return port;
 };
 
 const killProcessGroup = (pgid: number): void => {
@@ -349,7 +360,10 @@ describe('QA lane stop ownership and bounds', () => {
         writeFileSync(join(lane, 'start.json'), '{"env":{"ANON_KEY":"fixture"}}\n');
         writeFileSync(vitePidfile, `${unrelatedPid}\n`);
 
-        const startViteRes = runBash(`source "$1"; REPO_ROOT="${fakeRepo}"; start_vite`);
+        // start_vite refuses a port something else answers on, as a running lane does on the default one.
+        const startViteRes = runBash(`source "$1"; REPO_ROOT="${fakeRepo}"; start_vite`, {
+            CLEFFY_QA_APP_PORT: String(await freePort()),
+        });
         await waitForSignalFlush();
         expect(startViteRes.status, startViteRes.stderr).toBe(0);
         expect(isLive(unrelatedPid)).toBe(true);
@@ -398,8 +412,12 @@ P=$1; shift; O="$*"; ours "$P"
 `;
 
 const listenerPids = (port: number): number[] => {
-    const { stdout } = spawnSync('ss', ['-Htlnp', `sport = :${port}`], { encoding: 'utf8' });
-    return [...new Set([...stdout.matchAll(/pid=(\d+)/g)].map((match) => Number(match[1])))];
+    const ss = spawnSync('ss', ['-Htlnp', `sport = :${port}`], { encoding: 'utf8' });
+    if (!ss.error) return [...new Set([...ss.stdout.matchAll(/pid=(\d+)/g)].map((match) => Number(match[1])))];
+    // Minimal images leave out iproute2, which has ss.
+    const lsof = spawnSync('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8' });
+    if (lsof.error) throw new Error('These tests need ss (iproute2) or lsof to see who holds a port');
+    return lsof.stdout.split('\n').filter(Boolean).map(Number);
 };
 
 const factoryOwns = (launcher: number, port: number): boolean =>

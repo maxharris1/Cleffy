@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { chromium, type Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -36,9 +37,7 @@ describe.skipIf(!BASE)('QA seeded states sign in through the login form', () => 
     let browser: Browser;
 
     beforeAll(async () => {
-        browser = await chromium.launch(
-            process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {},
-        );
+        browser = await chromium.launch({ executablePath: chromiumPath() });
     }, 60_000);
 
     afterAll(async () => {
