@@ -393,6 +393,8 @@ select pg_temp.chk('38 down restores documents_storage_path_derived to derived o
     from pg_constraint where conrelid = 'public.documents'::regclass and conname = 'documents_storage_path_derived'$q$);
 
 \ir ../../supabase/migrations/20261128120000_document_copies.sql
+-- Dropping copy_source took the index 20270110120000 put on it.
+\ir ../../supabase/migrations/20270110120000_copy_read_indexed.sql
 select pg_temp.chk('39 up after down rebuilds the same catalog', $q$
     select not exists ((select * from t_catalog_up) except (select * from pg_temp.catalog()))
        and not exists ((select * from pg_temp.catalog()) except (select * from t_catalog_up))$q$);
