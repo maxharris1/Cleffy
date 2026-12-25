@@ -1,3 +1,5 @@
+import type { Session } from '@supabase/supabase-js';
+
 /**
  * Dual storage for the Supabase session.
  *
@@ -163,6 +165,60 @@ export const localStorageKeys = (): string[] => {
         return keys;
     } catch {
         return [];
+    }
+};
+
+/**
+ * Every whole session in localStorage, expired or not. The compact form
+ * (compactAuthSession) names no user, so it is not one of them.
+ */
+export const readStoredSessions = (): Session[] => {
+    const sessions: Session[] = [];
+    for (const key of localStorageKeys()) {
+        const raw = isAuthSessionKey(key) ? globalThis.localStorage.getItem(key) : null;
+        const parsed: unknown = raw ? JSON.parse(raw) : null;
+        if (!parsed || typeof parsed !== 'object') {
+            continue;
+        }
+        const candidate = parsed as Partial<Session>;
+        if (
+            typeof candidate.access_token === 'string' &&
+            candidate.access_token.length > 0 &&
+            typeof candidate.refresh_token === 'string' &&
+            candidate.refresh_token.length > 0 &&
+            candidate.user &&
+            typeof candidate.user.id === 'string' &&
+            candidate.user.id.length > 0
+        ) {
+            sessions.push(candidate as Session);
+        }
+    }
+    return sessions;
+};
+
+/** A page opened by an auth link: whose session it ends up with is the link's to say. */
+const onAuthLinkLanding = (): boolean =>
+    location.pathname.startsWith('/auth/callback') ||
+    /[#&](access_token|refresh_token|error|error_code|type)=/.test(location.hash);
+
+/**
+ * The registered account this device is still signed in to, even when its
+ * access token has expired. The auth client removes the stored session itself
+ * once the server refuses its refresh token, so one still here has not been
+ * refused. Null for a guest, on an auth link's landing page, and when two
+ * accounts are stored (nothing here says which is the client's).
+ */
+export const readStoredAccount = (): Session | null => {
+    try {
+        const accounts = readStoredSessions().filter(
+            (session) => !session.user.is_anonymous && Number.isFinite(session.expires_at),
+        );
+        const account = accounts[0];
+        return account && !onAuthLinkLanding() && accounts.every(({ user }) => user.id === account.user.id)
+            ? account
+            : null;
+    } catch {
+        return null;
     }
 };
 
