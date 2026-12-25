@@ -11,7 +11,7 @@ import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment, ThumbRevs } from '@/features/roster/rosterService';
 import { StudentDetailPage } from '@/features/roster/StudentDetailPage';
 import { getDb } from '@/sync/db';
-import type { ManagedStudentRow } from '@/types/database';
+import type { AssignmentRow, ManagedStudentRow } from '@/types/database';
 
 let rows: RosterAssignment[] = [];
 
@@ -29,8 +29,10 @@ vi.mock('@/features/roster/rosterService', () => ({
     listRoster: (...args: unknown[]) => listRoster(...args),
     findRosterStudent: async (studentId: string) =>
         ((await listRoster()) as ManagedStudentRow[]).find((row) => row.id === studentId) ?? null,
-    listAssignmentsForStudent: async (studentUserId: string) =>
-        rows.filter(({ assignment }) => assignment.student_user_id === studentUserId),
+    readAssignments: async (studentUserId: string) =>
+        rows.map(({ assignment }) => assignment).filter((row) => row.student_user_id === studentUserId),
+    withTitles: async (assignments: AssignmentRow[]) =>
+        assignments.map((assignment) => ({ assignment, documentTitle: 'Untitled score', copyOf: null })),
     listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
     documentThumbRevs: (...args: unknown[]) => documentThumbRevs(...args),
     unassignScore: (...args: unknown[]) => unassignScore(...args),

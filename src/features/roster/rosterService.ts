@@ -437,7 +437,7 @@ export const readAssignments = async (studentUserId?: string): Promise<Assignmen
         return query.order('created_at', { ascending: false }).order('id');
     }, 'Could not load assignments');
 
-const withTitles = async (rows: AssignmentRow[]): Promise<RosterAssignment[]> => {
+export const withTitles = async (rows: AssignmentRow[]): Promise<RosterAssignment[]> => {
     const summaries = await documentSummaries(rows.map((row) => row.document_id));
     return rows.map((assignment) => {
         const summary = summaries.get(assignment.document_id);

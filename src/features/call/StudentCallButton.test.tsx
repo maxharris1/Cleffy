@@ -18,7 +18,8 @@ const findRosterStudent = vi.fn();
 vi.mock('@/lib/features', () => ({ features: flags }));
 vi.mock('@/features/roster/rosterService', () => ({
     findRosterStudent: (id: string) => findRosterStudent(id),
-    listAssignmentsForStudent: async () => [],
+    readAssignments: async () => [],
+    withTitles: async () => [],
     documentThumbRevs: async () => new Map(),
     fetchStudentTimeline: async () => [],
 }));
