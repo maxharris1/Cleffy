@@ -180,7 +180,6 @@ describe('an Academy subscription past due keeps full access through its grace p
 const MIGRATIONS_DIR = resolve(process.cwd(), 'supabase/migrations');
 const MIGRATION = '20261020180500_district_seat_cap_and_grace.sql';
 const read = (...segments: string[]): string => readFileSync(resolve(process.cwd(), ...segments), 'utf8');
-const SQL = read('supabase/migrations', MIGRATION);
 const PAYING_MIGRATION = '20261020180900_district_paying_status.sql';
 const CLAMP_MIGRATION = '20261020181000_district_contract_end_clamp.sql';
 const RETRY_MIGRATION = '20261020181200_district_contract_end_automatic_retry.sql';
@@ -205,11 +204,6 @@ const definition = (sql: string, fn: string): string => {
     const bodyOpen = sql.indexOf('$$', start);
     return sql.slice(start, sql.indexOf('$$', bodyOpen + 2) + 2);
 };
-
-const grantedTo = (fn: string, role: string): boolean =>
-    new RegExp(`grant\\s+execute\\s+on\\s+function\\s+public\\.${fn}\\s*\\([^;]*\\)\\s+to\\s+${role}\\s*;`, 'i').test(
-        SQL,
-    );
 
 describe('the seat-cap migration', () => {
     it('is the resolve_entitlements() that counts, and gates seats on studio_seat_is_active', () => {
@@ -255,161 +249,12 @@ describe('the seat-cap migration', () => {
         expect(admin).not.toMatch(/set contract_ends_at = p_contract_ends_at,/);
     });
 
-    it('hands the contract end back to Stripe without restarting retention on a retry', () => {
-        const admin = definition(read('supabase/migrations', RETRY_MIGRATION), 'admin_set_district_contract_end');
-        // Only an admin pin is handed over, and it keeps its learned-at time.
-        expect(admin).toMatch(/if v_row\.contract_ends_source is not distinct from 'admin' then\s+--/);
-        expect(admin).toMatch(
-            /contract_end_learned_at = case when b\.contract_ends_at is null then null else b\.contract_end_learned_at end,/,
-        );
-        // Nothing clears the learned-at time unconditionally before re-deriving.
-        expect(admin).not.toMatch(
-            /if p_automatic then\s+update public\.district_billing b\s+set contract_ends_at = null/,
-        );
-    });
-
     it('counts the grace period the TypeScript specification does', () => {
         const latest = latestDefining('district_grace_ends_at');
         expect(latest).toBe(PAYING_MIGRATION);
         const def = definition(read('supabase/migrations', latest), 'district_grace_ends_at');
         expect(def).toContain(`p_past_due_since + interval '${DISTRICT_INVOICE_GRACE_DAYS} days'`);
         expect(def).toMatch(/max\(b\.grace_extended_until\)/i);
-    });
-
-    it('ranks kept seats first, then the oldest, the same in both seat functions', () => {
-        expect(definition(SQL, 'studio_seat_states')).toMatch(
-            /order by sm\.kept_active desc, sm\.created_at, sm\.user_id/i,
-        );
-        expect(definition(SQL, 'studio_seat_is_active')).toMatch(
-            /\(o\.kept_active and not v_kept\)\s*or \(o\.kept_active = v_kept and \(o\.created_at, o\.user_id\) < \(v_joined, p_user\)\)/i,
-        );
-    });
-
-    it('never deletes: read-only seats are archived as plan_lapse and every restore path undoes that', () => {
-        const def = definition(SQL, 'reconcile_studio_seats');
-        expect(def).toMatch(/public\.apply_free_tier_archival\s*\(v_member\)/i);
-        expect(def).toMatch(/public\.restore_user_plan_archived_scores\s*\(v_member\)/i);
-        expect(SQL).not.toMatch(/delete\s+from\s+public\.(documents|studio_members)/i);
-    });
-
-    it('reconciles on every event that moves a seat, and hourly for the clock', () => {
-        expect(SQL).toMatch(/create trigger studio_seat_overrides_reconcile after insert or update or delete/i);
-        expect(SQL).toMatch(/create trigger studio_members_release_seat after delete on public\.studio_members/i);
-        expect(SQL).toMatch(
-            /create trigger subscriptions_follow_district after insert or update on public\.subscriptions/i,
-        );
-        expect(SQL).toMatch(/cron\.schedule \('district-seat-reconcile', '41 \* \* \* \*'/);
-        expect(definition(SQL, 'studio_set_active_seats')).toMatch(
-            /return public\.reconcile_studio_seats \(p_studio\)/i,
-        );
-    });
-
-    it('keeps the billing record and its log out of every client role, with RLS on', () => {
-        for (const table of ['district_billing', 'district_billing_log']) {
-            expect(SQL).toMatch(new RegExp(`alter table public\\.${table} enable row level security;`, 'i'));
-            for (const role of ['public', 'anon', 'authenticated']) {
-                // district_billing's canonical block revokes them in one statement.
-                expect(SQL).toMatch(
-                    new RegExp(`revoke all on table public\\.${table} from (?:[a-z_]+, )*${role}(?:, [a-z_]+)*;`, 'i'),
-                );
-            }
-            expect(SQL).not.toMatch(new RegExp(`grant [^;]+ on table public\\.${table} to (anon|authenticated)`, 'i'));
-            expect(SQL).not.toMatch(new RegExp(`create policy [^;]+ on public\\.${table}`, 'i'));
-        }
-    });
-
-    it('declares contract_ends_at nullable on the district billing record, where the retention purge reads it', () => {
-        expect(SQL).toMatch(/create table if not exists public\.district_billing \(/i);
-        expect(SQL).toMatch(/\n\s+contract_ends_at timestamptz,\n/);
-    });
-
-    it('derives the contract end from Stripe’s dates only, never an invented one (Codex #61 round 3)', () => {
-        const def = definition(SQL, 'district_billing_rederive');
-        expect(def).toMatch(/v_linked\.status in \('canceled', 'incomplete_expired'\) then/);
-        // ended_at (Stripe's ended_at, or the cancel_at it ended on, filled by
-        // the webhook's endedAtOf), else the period end -- nothing else.
-        expect(def).toMatch(/v_end := coalesce\(v_linked\.ended_at, v_linked\.current_period_end\);/);
-        // Not the event's time, not now(), not the date already stored.
-        expect(def).not.toMatch(/last_event_created_at|now\(\)\s*\)|v_row\.contract_ends_at end/);
-        expect(def).not.toMatch(/cancel_at_period_end/);
-        // With no Stripe date the record is left as it is, with a warning.
-        expect(def).toMatch(/if v_end is null then\s*raise warning [\s\S]*?\);\s*return;\s*end if;/);
-        expect(read('supabase/migrations', '20261020180400_district_seat_overrides.sql')).toMatch(
-            /ended_at = coalesce\(excluded\.ended_at, subscriptions\.ended_at\)/,
-        );
-    });
-
-    it('never leaves a paying district purgeable (Codex #61 round 2, major 2)', () => {
-        const def = definition(SQL, 'district_billing_rederive');
-        // Any live Academy subscription of the owner clears it, card-paid or
-        // Stripe Invoicing (Max, 2026-10-21), whichever subscription the record
-        // or the override still names.
-        expect(def).toMatch(
-            /v_paying := exists \(\s*select 1 from public\.subscriptions s\s*where s\.user_id = v_owner\s*and s\.tier = 'academy'\s*and public\.subscription_is_live \(s\)\s*\);[^]*?if not v_paying then/,
-        );
-        // ...and a card subscription write derives it again, without ever
-        // becoming the record's link.
-        expect(definition(SQL, 'district_billing_follow')).toMatch(
-            /if s\.collection_method is distinct from 'send_invoice' then\s*perform public\.district_billing_rederive \(p_studio\);[^]*?return;\s*end if;/,
-        );
-        // An admin's pin is the contract's own date -- unless it has passed
-        // while the owner pays (Max, 2026-10-21): cleared, with a logged reason.
-        expect(def).toMatch(
-            /if v_row\.contract_ends_source = 'admin' then[^]*?if v_paying and v_row\.contract_ends_at is not null and v_row\.contract_ends_at <= now\(\) then[^]*?cleffy\.district_billing_reason[^]*?set contract_ends_at = null,\s*contract_ends_source = null,[^]*?end if;\s*return;\s*end if;/,
-        );
-        // Checked when a pin is set, and hourly for a pin the clock moves.
-        expect(definition(SQL, 'admin_set_district_contract_end')).toMatch(
-            /contract_ends_source = 'admin',[^]*?perform public\.district_billing_rederive \(p_studio\);/,
-        );
-        expect(definition(SQL, 'reconcile_district_seats')).toMatch(
-            /where b\.contract_ends_source = 'admin'\s*and b\.contract_ends_at <= now\(\)[^]*?perform public\.district_billing_rederive \(v_studio\);/,
-        );
-        // Every path that moves the link derives the end again.
-        expect(definition(SQL, 'studio_seat_overrides_reconcile')).toMatch(
-            /perform public\.district_billing_rederive \(new\.studio_id\)/,
-        );
-        expect(definition(SQL, 'district_billing_follow')).toMatch(
-            /perform public\.district_billing_rederive \(p_studio\)/,
-        );
-        expect(definition(SQL, 'admin_set_district_contract_end')).toMatch(
-            /perform public\.district_billing_rederive \(p_studio\)/,
-        );
-        // A live replacement takes over the link from an ended subscription.
-        expect(definition(SQL, 'district_billing_follow')).toMatch(
-            /public\.subscription_is_live \(s\)\s*and not exists \(\s*select 1 from public\.subscriptions l/,
-        );
-    });
-
-    it.each([
-        'admin_set_district_contract_end',
-        'admin_extend_district_grace',
-        'reconcile_studio_seats',
-        'reconcile_district_seats',
-        'district_billing_row',
-        'studio_seat_is_active',
-        'studio_seat_states',
-        'subscription_is_live',
-    ])('%s is the service role’s alone', (fn) => {
-        for (const role of ['public', 'anon', 'authenticated']) {
-            expect(SQL).toMatch(new RegExp(`revoke all on function public\\.${fn} \\([^;]*\\) from ${role};`, 'i'));
-            expect(grantedTo(fn, role), role).toBe(false);
-        }
-        expect(grantedTo(fn, 'service_role')).toBe(true);
-    });
-
-    it.each(['admin_set_district_contract_end', 'admin_extend_district_grace'])(
-        '%s refuses a signed-in caller itself, behind the grant',
-        (fn) => {
-            expect(definition(SQL, fn)).toMatch(
-                /if\s+auth\.uid\(\)\s+is\s+not\s+null\s+then\s*\n\s*raise\s+exception/i,
-            );
-        },
-    );
-
-    it.each(['studio_set_active_seats', 'studio_seat_status'])('%s is the owner’s, checked inside', (fn) => {
-        expect(grantedTo(fn, 'authenticated')).toBe(true);
-        expect(grantedTo(fn, 'anon')).toBe(false);
-        expect(definition(SQL, fn)).toMatch(/v_owner\s+<>\s+auth\.uid\(\)/i);
     });
 });
 

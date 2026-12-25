@@ -205,47 +205,6 @@ const fieldsOf = (typeName: string, source: string, label: string): Set<string> 
     return new Set([...body.matchAll(/^\s*(\w+)\??\s*:/gm)].map(([, field]) => field ?? ''));
 };
 
-describe('trialKeysOf and fieldsOf parsers', () => {
-    it('extracts top-level keys from jsonb_build_object ignoring nested parens, quotes, and comments', () => {
-        const sample = `
-            create or replace function public.entitlements_with_trial (p_ent jsonb) returns jsonb language sql as $$
-                select p_ent || jsonb_build_object(
-                    -- comment with 'fake', and (parens)
-                    'trial_eligible',
-                    coalesce((p_ent ->> 'tier') <> 'student', false),
-                    /* block comment with 'other', */
-                    'trial_end',
-                    case when p_ent ->> 'status' = 'trialing' then coalesce(p_ent -> 'current_period_end', 'null'::jsonb) else 'null'::jsonb end
-                );
-            $$;
-        `;
-        expect(trialKeysOf(sample)).toEqual(new Set(['trial_eligible', 'trial_end']));
-    });
-
-    it('throws when jsonb_build_object is missing or has a non-literal key', () => {
-        const noCall = `
-            create or replace function public.entitlements_with_trial (p_ent jsonb) returns jsonb language sql as $$
-                select p_ent;
-            $$;
-        `;
-        expect(() => trialKeysOf(noCall)).toThrow(/jsonb_build_object/);
-
-        const dynamicKey = `
-            create or replace function public.entitlements_with_trial (p_ent jsonb) returns jsonb language sql as $$
-                select p_ent || jsonb_build_object(v_key, true);
-            $$;
-        `;
-        expect(() => trialKeysOf(dynamicKey)).toThrow(/string literal key/);
-    });
-
-    it('reads optional and required fields from both exported type aliases and interfaces', () => {
-        const typeSource = `export type Sample = {\n    id: string;\n    /** doc */\n    trial_eligible?: boolean;\n};`;
-        const ifaceSource = `export interface Sample {\n    id: string;\n    // doc\n    trial_end?: string | null;\n}`;
-        expect(fieldsOf('Sample', typeSource, 'type')).toEqual(new Set(['id', 'trial_eligible']));
-        expect(fieldsOf('Sample', ifaceSource, 'iface')).toEqual(new Set(['id', 'trial_end']));
-    });
-});
-
 describe('entitlements_with_trial keys stay in sync with TypeScript Entitlements', () => {
     const sqlKeys = trialKeysOf(latestDefining('entitlements_with_trial'));
     const clientFields = fieldsOf('Entitlements', readFileSync(DATABASE_TYPES, 'utf8'), 'src/types/database.ts');

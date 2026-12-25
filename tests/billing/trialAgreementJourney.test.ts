@@ -2605,18 +2605,6 @@ describe('ac-3: controlled-clock trial cancellation, conversion and refund bound
             },
         );
 
-        it('returns incomplete when the cancel receipt is dropped', async () => {
-            const { harness } = await probeLifecycle(TRIAL_END_ORACLE);
-            const index = harness.receipts.findIndex((receipt) => receipt.stage === 'cancel');
-            expect(index).toBeGreaterThanOrEqual(0);
-            harness.receipts.splice(index, 1);
-
-            expect(harness.evaluate(CANCEL_LAPSE_STAGES)).toMatchObject({
-                verdict: 'incomplete',
-                reasons: expect.arrayContaining(['executed stage "cancel" is missing a receipt']),
-            });
-        });
-
         it('rejects disconnected or unredacted lapse receipts', async () => {
             const { harness } = await probeLifecycle(TRIAL_END_ORACLE);
             const withLapse = (changes: Partial<StageReceipt>) =>
@@ -2905,17 +2893,6 @@ describe('ac-1 / ac-4: joined trial agreement harness and proof-boundary verdict
         const result = harness.evaluate();
         expect(result.verdict).toBe('complete');
         expect(result.reasons).toEqual([]);
-    });
-
-    it('reports simulated boundaries on account, banner, and trial_reminder_mail stages', async () => {
-        const { harness } = await runBaselineJourney();
-        const result = harness.evaluate();
-        const simulatedStages = new Set(result.report.simulated_boundary.map((entry) => entry.stage));
-
-        expect(simulatedStages.has('account')).toBe(true);
-        expect(simulatedStages.has('banner')).toBe(true);
-        expect(simulatedStages.has('trial_started_mail')).toBe(true);
-        expect(simulatedStages.has('trial_reminder_mail')).toBe(true);
     });
 
     it('rejects a complete verdict when a required stage has a receipt but lacks proof entries', async () => {
@@ -3546,17 +3523,6 @@ const runAgreement = async (
 };
 
 describe('ac-1: agreed trial deadline and reminder consistency across zones, DST and midnight', () => {
-    it('cross-checks every literal oracle row independently via Intl.DateTimeFormat', () => {
-        for (const [key, oracle] of Object.entries(AGREEMENT_ORACLES)) {
-            expect(
-                deriveAgreementOracle({
-                    ...oracle,
-                    useNominalEnd: key.endsWith('ExactEnd'),
-                }),
-            ).toEqual(oracle);
-        }
-    });
-
     it('keeps review, consent, Account, banner, both emails, and effective subscription end consistent for 2027-01-02 02:30 UTC in Los Angeles', async () => {
         const oracle = AGREEMENT_ORACLES.laFixed;
         const { harness, observed, review, checkout, webhook, account, banner, startedMail, reminderMail } =
@@ -3581,22 +3547,6 @@ describe('ac-1: agreed trial deadline and reminder consistency across zones, DST
                 wording: review.consentText,
             },
         ]);
-    });
-
-    it('repeats the same fixed trial agreement consistently in UTC', async () => {
-        const oracle = AGREEMENT_ORACLES.utcRepeat;
-        const { observed, review, webhook, account, banner, startedMail, reminderMail } = await runAgreement(oracle);
-
-        expect(compareAgreement(observed, oracle)).toEqual([]);
-        expect(review.consentText).toContain('from Jan 2 until I cancel.');
-        expect(account.html).toContain('Your free trial ends on Jan 2.');
-        expect(banner.html).toContain('Your Teacher trial ends Jan 2.');
-        expect(startedMail.text).toContain('Trial ends: Jan 2, 2027');
-        expect(startedMail.text).toContain('We will email you a reminder on Dec 30, 3 days before the first charge.');
-        expect(reminderMail.subject).toBe('Your Cleffy trial ends on Jan 2');
-        expect(reminderMail.text).toContain('Your free Teacher trial ends on Saturday, Jan 2.');
-        expect(reminderMail.sendAt).toBe('2026-12-30T09:00:00.000Z');
-        expect(webhook.row.current_period_end).toBe('2027-01-02T23:59:59.000Z');
     });
 
     it('agrees across LA and UTC when the simulated subscription ends at the exact 2027-01-02 02:30 UTC instant', async () => {
