@@ -1,6 +1,7 @@
-import { documentIdBatches, listRoster, readAssignments } from '@/features/roster/rosterService';
+import { listRoster } from '@/features/roster/rosterService';
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
-import type { AssignmentRow, CopyKind, ManagedStudentRow } from '@/types/database';
+import type { AssignmentRow, CopyKind, DocumentRow, ManagedStudentRow } from '@/types/database';
 
 export interface CopyMember {
     studentUserId: string;
@@ -199,25 +200,30 @@ export const groupCopyNames = (copies: ScoreCopy[]): Map<string, GroupCopyName> 
     return names;
 };
 
-const readCopyRows = async (documentIds: string[]): Promise<CopyRow[]> => {
-    const pages = await Promise.all(
-        documentIdBatches(documentIds).map(async (ids) => {
-            const { data, error } = await getSupabase()
-                .from('documents')
-                .select('id, copy_of, copy_kind')
-                .in('id', ids);
-            if (error) {
-                throw new Error(`Could not load score copies: ${error.message}`);
-            }
-            return data ?? [];
-        }),
+interface AssignedDocumentRow extends Pick<AssignmentRow, 'document_id' | 'student_user_id'> {
+    /** Null when the caller cannot read the document. */
+    documents: Pick<DocumentRow, 'copy_of' | 'copy_kind'> | null;
+}
+
+/** Every assignment with its document's copy columns, in one read instead of assignments and then documents. */
+const readAssignedDocuments = (): Promise<AssignedDocumentRow[]> =>
+    readAllRows<AssignedDocumentRow>(
+        () =>
+            getSupabase()
+                .from('assignments')
+                .select('document_id, student_user_id, documents(copy_of, copy_kind)')
+                .order('created_at', { ascending: false })
+                .order('id'),
+        'Could not load score copies',
     );
-    return pages.flat().map((row) => ({ id: row.id, copy_of: row.copy_of ?? null, copy_kind: row.copy_kind ?? null }));
-};
 
 export const fetchCopyIndex = async (rosterRequest = listRoster()): Promise<CopyIndex> => {
-    const [assignments, roster] = await Promise.all([readAssignments(), rosterRequest]);
-    const copyRows = await readCopyRows(assignments.map(({ document_id }) => document_id));
+    const [assignments, roster] = await Promise.all([readAssignedDocuments(), rosterRequest]);
+    const copyRows = assignments.flatMap(({ document_id, documents }): CopyRow[] =>
+        documents
+            ? [{ id: document_id, copy_of: documents.copy_of ?? null, copy_kind: documents.copy_kind ?? null }]
+            : [],
+    );
     return buildCopyIndex(assignments, copyRows, roster);
 };
 

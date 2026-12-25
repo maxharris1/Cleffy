@@ -852,7 +852,15 @@ export type Database = {
                 Row: AssignmentRow;
                 Insert: never;
                 Update: never;
-                Relationships: [];
+                Relationships: [
+                    {
+                        foreignKeyName: 'assignments_document_id_fkey';
+                        columns: ['document_id'];
+                        isOneToOne: false;
+                        referencedRelation: 'documents';
+                        referencedColumns: ['id'];
+                    },
+                ];
             };
             practice_notes: {
                 // The one roster table clients write directly: the teacher's own
