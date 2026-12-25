@@ -72,9 +72,26 @@ export const browseFromIndex = async (
         return { rows: [], total: 0, indexReady: false, hasMore: false, notReady: [] };
     }
 
-    const { data: missingRaw, error: readyError } = await admin.rpc('imslp_index_ready', {
-        categories: args.needed,
-    });
+    // Independent reads, so they share one round trip of waiting. A rejected
+    // works read is held as an error result: it must not reject Promise.all
+    // ahead of the readiness answer.
+    const readWorks = async (): ReturnType<BrowseRpcClient['rpc']> => {
+        try {
+            return await admin.rpc('imslp_browse_works', {
+                groups: args.groups,
+                sort: args.sort,
+                lim: args.limit,
+                off: args.offset,
+                popular_titles: args.popularTitles,
+            });
+        } catch (error) {
+            return { data: null, error: error instanceof Error ? error : { message: String(error) } };
+        }
+    };
+    const [{ data: missingRaw, error: readyError }, { data: rows, error: browseError }] = await Promise.all([
+        admin.rpc('imslp_index_ready', { categories: args.needed }),
+        readWorks(),
+    ]);
     if (readyError) {
         throw new Error(readyError.message);
     }
@@ -83,14 +100,6 @@ export const browseFromIndex = async (
     if (!readiness.ready) {
         return { rows: [], total: 0, indexReady: false, hasMore: false, notReady: readiness.notReady };
     }
-
-    const { data: rows, error: browseError } = await admin.rpc('imslp_browse_works', {
-        groups: args.groups,
-        sort: args.sort,
-        lim: args.limit,
-        off: args.offset,
-        popular_titles: args.popularTitles,
-    });
     if (browseError) {
         throw new Error(browseError.message);
     }
