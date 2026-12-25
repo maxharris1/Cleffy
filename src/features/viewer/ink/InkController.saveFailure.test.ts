@@ -8,6 +8,7 @@ import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
 import { resetInkRecoveryForTests } from '@/sync/inkRecovery';
 import { useViewerStore } from '@/state/store';
+import { FakePath2D } from '@/test/fakePath2D';
 
 /**
  * SF-1: InkController's edits are fire-and-forget (a pen-up does not wait on
@@ -26,16 +27,13 @@ const layout: DocumentLayout = {
     contentHeight: PAGE_H,
 };
 
-class FakePath2D {
-    constructor(readonly d = '') {}
-}
-
 /** A 2D context that keeps what the canvas would show. */
 const fakeCanvas = (width: number, height: number) => {
     const shown: string[] = [];
     const ctx = {
         save: () => undefined,
         restore: () => undefined,
+        scale: () => undefined,
         clearRect: () => {
             shown.length = 0;
         },

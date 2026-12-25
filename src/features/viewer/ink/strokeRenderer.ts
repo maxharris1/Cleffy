@@ -1,4 +1,4 @@
-import { getStroke } from 'perfect-freehand';
+import { getStrokeOutlinePoints, getStrokePoints } from 'perfect-freehand';
 
 import { canvasFont, SYSTEM_FONT_FAMILY } from '@/features/import/textFit';
 import { ensureMusicFontLoaded, isMusicFontReady, textDrawSpec, textNoteLines } from '@/features/viewer/ink/musicFont';
@@ -17,9 +17,9 @@ export const FREEHAND_OPTIONS = {
  * Outline polygon → smooth SVG path string (quadratic midpoint curves).
  * Adapted from the perfect-freehand README — the library does not export it.
  * Emits EXPLICIT `Q` segments only (no `T` shorthand): pdf-lib's SVG path
- * parser mangles smooth-continuation commands, and the same string feeds both
- * the canvas renderer (Path2D) and the PDF export worker, so screen ink and
- * exported ink stay geometrically identical.
+ * parser mangles smooth-continuation commands. This feeds the PDF export
+ * worker; `outlinePath` is the same curve for the canvas, and the two must stay
+ * the same so screen ink and exported ink are geometrically identical.
  */
 export const getSvgPathFromStroke = (points: number[][]): string => {
     const len = points.length;
@@ -40,6 +40,23 @@ export const getSvgPathFromStroke = (points: number[][]): string => {
     return result;
 };
 
+/** `getSvgPathFromStroke` as a Path2D, without writing and parsing the string (most of a build's cost). */
+export const outlinePath = (points: number[][]): Path2D => {
+    const path = new Path2D();
+    const len = points.length;
+    if (len < 4) {
+        return path;
+    }
+    const px = (i: number): number => points[i % len]?.[0] ?? 0;
+    const py = (i: number): number => points[i % len]?.[1] ?? 0;
+    path.moveTo((px(0) + px(1)) / 2, (py(0) + py(1)) / 2);
+    for (let i = 1; i <= len; i++) {
+        path.quadraticCurveTo(px(i), py(i), (px(i) + px(i + 1)) / 2, (py(i) + py(i + 1)) / 2);
+    }
+    path.closePath();
+    return path;
+};
+
 /** Unflatten [x,y,p,…] into perfect-freehand input, scaled to page pixels. */
 export const strokeInputPoints = (payload: StrokePayload, pageWpx: number, pageHpx: number): number[][] => {
     const out: number[][] = [];
@@ -49,42 +66,87 @@ export const strokeInputPoints = (payload: StrokePayload, pageWpx: number, pageH
     return out;
 };
 
-/** Build the fill path for a stroke/highlight at a given page pixel size. */
-export const buildStrokePath = (payload: StrokePayload, pageWpx: number, pageHpx: number): Path2D => {
-    const outline = getStroke(strokeInputPoints(payload, pageWpx, pageHpx), {
+/** A fill path, the page pixel size it was built at, and the page widths it may be scaled to. */
+interface BuiltPath {
+    path: Path2D;
+    width: number;
+    height: number;
+    /** Scaled to any width from `minWidth` up to (not including) `maxWidth`, it is what a build there gives. */
+    minWidth: number;
+    maxWidth: number;
+}
+
+/** perfect-freehand leaves out the points this close to a stroke's end, in px whatever the stroke's size. */
+const END_SKIP_PX = 3;
+
+const buildPath = (payload: StrokePayload, pageWpx: number, pageHpx: number): BuiltPath => {
+    const options = {
         ...FREEHAND_OPTIONS,
         size: Math.max(1, payload.w * pageWpx),
         simulatePressure: payload.sp === 1,
-    });
-    return new Path2D(getSvgPathFromStroke(outline));
+    };
+    const points = getStrokePoints(strokeInputPoints(payload, pageWpx, pageHpx), options);
+    const built = { path: outlinePath(getStrokeOutlinePoints(points, options)), width: pageWpx, height: pageHpx };
+    if (payload.w * pageWpx < 1 || payload.pts.length <= 3) {
+        // The 1px minimum width, and a dot's length, are fixed in px: this size only.
+        return { ...built, minWidth: pageWpx, maxWidth: pageWpx };
+    }
+    // Everything else about the outline scales with the page, so it holds for
+    // the widths at which the same points are left out at the end.
+    let minWidth = 1 / payload.w;
+    let maxWidth = Infinity;
+    const length = points.at(-1)?.runningLength ?? 0;
+    for (let i = points.length - 2; i >= 0; i--) {
+        const toEnd = length - points[i]!.runningLength;
+        const crossing = (pageWpx * END_SKIP_PX) / toEnd;
+        if (toEnd >= END_SKIP_PX) {
+            minWidth = Math.max(minWidth, crossing);
+            break;
+        }
+        maxWidth = crossing;
+    }
+    return { ...built, minWidth, maxWidth };
+};
+
+/** Build the fill path for a stroke/highlight at a given page pixel size. */
+export const buildStrokePath = (payload: StrokePayload, pageWpx: number, pageHpx: number): Path2D =>
+    buildPath(payload, pageWpx, pageHpx).path;
+
+const fits = (built: BuiltPath, pageWpx: number, pageHpx: number): boolean => {
+    if (built.width === pageWpx && built.height === pageHpx) {
+        return true;
+    }
+    // Canvas sizes are floored to whole px, so one page's shape is off by up to a px a side.
+    const wobble = 1 / Math.min(pageWpx, pageHpx) + 1 / Math.min(built.width, built.height);
+    const shape = (built.height * pageWpx) / (built.width * pageHpx);
+    return pageWpx >= built.minWidth && pageWpx < built.maxWidth && Math.abs(shape - 1) <= wobble;
 };
 
 /**
- * Stroke paths by annotation id, valid for one version of the mark at one
- * raster size (width and height: y is scaled by the height, and a page's size
- * can change under a loaded document while its pdf is still streaming). Building a path (perfect-freehand outline, SVG string, Path2D
- * parse) is what a repaint costs, so a page repaint must find every mark here.
- * It used to be a 400-entry cache cleared whole when full: a page with more
- * marks than that rebuilt every path on every repaint, which on a 2,000-mark
- * page was a second-long freeze after each stroke. Entries are dropped by
- * `retainOnly` instead, after a full repaint, so the cache holds what the page
- * shows and nothing it no longer does.
+ * Stroke paths by annotation id, valid for one version of the mark on one page
+ * shape. Building a path is what a repaint costs, so a page repaint must find
+ * its marks here, and at a new zoom too: a path is reused, scaled, at every
+ * width where a build would give the same outline (BuiltPath), and rebuilt
+ * where it would not. A page's shape can change under a loaded document while
+ * its pdf is still streaming; an outline is as thick across as down only for
+ * the shape it was built for, so that rebuilds too. Entries are dropped by
+ * `retainOnly` after a full repaint, so the cache holds what the page shows
+ * and nothing it no longer does.
  */
 export class StrokePathCache {
-    private cache = new Map<string, { key: string; path: Path2D }>();
+    private cache = new Map<string, BuiltPath & { version: string }>();
 
-    get(annotation: Annotation, pageWpx: number, pageHpx: number): Path2D | null {
+    get(annotation: Annotation, pageWpx: number, pageHpx: number): BuiltPath | null {
         if (isTextPayload(annotation.payload)) {
             return null;
         }
-        const key = `${annotation.updatedAt}:${Math.round(pageWpx)}x${Math.round(pageHpx)}`;
         const hit = this.cache.get(annotation.id);
-        if (hit && hit.key === key) {
-            return hit.path;
+        if (hit && hit.version === annotation.updatedAt && fits(hit, pageWpx, pageHpx)) {
+            return hit;
         }
-        const path = buildStrokePath(annotation.payload, pageWpx, pageHpx);
-        this.cache.set(annotation.id, { key, path });
-        return path;
+        const built = { ...buildPath(annotation.payload, pageWpx, pageHpx), version: annotation.updatedAt };
+        this.cache.set(annotation.id, built);
+        return built;
     }
 
     /** Forget every mark not in `ids`. */
@@ -172,18 +234,16 @@ export const drawAnnotation = (
         return;
     }
 
-    const path = cache
-        ? cache.get(annotation, pageWpx, pageHpx)
-        : buildStrokePath(annotation.payload, pageWpx, pageHpx);
-    if (!path) {
-        return;
-    }
+    const cached = cache?.get(annotation, pageWpx, pageHpx);
     ctx.save();
     if (annotation.kind === 'highlight') {
         ctx.globalAlpha = HIGHLIGHT_ALPHA;
         ctx.globalCompositeOperation = 'multiply';
     }
     ctx.fillStyle = annotation.color;
-    ctx.fill(path);
+    if (cached) {
+        ctx.scale(pageWpx / cached.width, pageHpx / cached.height);
+    }
+    ctx.fill(cached?.path ?? buildStrokePath(annotation.payload, pageWpx, pageHpx));
     ctx.restore();
 };
