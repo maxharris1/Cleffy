@@ -299,9 +299,11 @@ no-op. Rollout for a fresh project:
     ```
 
     Each tick spends up to 60 MediaWiki requests on one category (batches of
-    500 pages, usually 4 requests each) and resumes where it left off. The
-    committed catalog already answers every chip; cron keeps membership from
-    going stale.
+    500 pages, usually 4 requests each) and resumes where it left off. A
+    finished category is walked again once its `completed_at` is 24 hours old.
+    When nothing is due, the tick makes no IMSLP requests and returns
+    `{"ok":true,"category":null,"requests":0}`; that is healthy. The committed
+    catalog already answers every chip; cron keeps membership from going stale.
 
 Locally the cron does not fire (no vault secrets); with the stack up, run
 `npm run imslp:seed` (no env needed — it targets the local API port from
