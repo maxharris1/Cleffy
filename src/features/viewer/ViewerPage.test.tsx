@@ -415,7 +415,7 @@ const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
     const preserved = await pdfOfPages(2);
     const replacement = await pdfOfPages(3);
     const files = new Map([[sharedPath, preserved]]);
-    let row = { storage_path: sharedPath, content_rev: 0 };
+    let row: { storage_path: string; content_rev: number } | null = { storage_path: sharedPath, content_rev: 0 };
     const server = {
         onStorage: (_path: string): Promise<void> | void => undefined,
         replaceOriginalAndRepointCopy: () => {
@@ -426,6 +426,9 @@ const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
         moveCopyOntoNewerOwnPdf: () => {
             files.set(ownPath, replacement);
             row = { storage_path: ownPath, content_rev: 1 };
+        },
+        revokeAccess: () => {
+            row = null;
         },
         fetch: (url: string) => files.get(url.replace(/^signed:/, ''))!.slice(0),
         pageCountHandedToViewer: async () => {
@@ -459,7 +462,7 @@ const copyOnSharedPdf = async (sharedPath = 'original-doc/original.pdf') => {
     };
     await getDb().pdfCache.clear();
     await getDb().pdfMeta.clear();
-    fetchDocument.mockImplementation(async () => serverDoc({ ...row, copy_kind: 'student' }));
+    fetchDocument.mockImplementation(async () => row && serverDoc({ ...row, copy_kind: 'student' }));
     loadDocumentSource.mockImplementation(service.loadDocumentSource);
     loadDocumentFile.mockImplementation(service.loadDocumentFile);
     loadDocumentOffline.mockImplementation(service.loadDocumentOffline);
@@ -864,6 +867,73 @@ describe('CloudViewer warm open', () => {
             viewportPages: await server.pageCountHandedToViewer(),
             readonly: viewport().getAttribute('data-readonly'),
         }).toEqual({ viewportPages: 2, readonly: 'false' });
+    });
+
+    describe('a copy streaming from its original’s PDF', () => {
+        /** Opens the copy as a stream; `bytes` is the file its response was fixed to. */
+        const openStreaming = async () => {
+            const server = await copyOnSharedPdf();
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (url: string) => {
+                    const file = server.fetch(url);
+                    return new Response(new ReadableStream(), {
+                        headers: { 'Content-Length': String(file.byteLength) },
+                    });
+                }),
+            );
+            const view = renderViewer();
+            await waitFor(() => expect(pdfProps.current?.data).toHaveProperty('claimDownload'));
+            const props = pdfProps.current!;
+            const stream = props.data as { url: string };
+            return { server, view, props, stream, bytes: server.fetch(stream.url) };
+        };
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            vi.restoreAllMocks();
+        });
+
+        it('reopens from the copy’s own PDF when the original was replaced by the time the stream ends', async () => {
+            const { server, props, stream, bytes } = await openStreaming();
+            server.replaceOriginalAndRepointCopy();
+
+            act(() => props.onStreamComplete!(stream, bytes, Promise.resolve(2)));
+
+            await waitFor(() => expect(pdfProps.current?.data).toBeInstanceOf(ArrayBuffer));
+            expect(await server.pageCountHandedToViewer()).toBe(2);
+            expect(await getDb().pdfMeta.get(DOC_ID)).toMatchObject({
+                contentRev: 1,
+                storagePath: `${DOC_ID}/original.pdf`,
+                myRole: 'owner',
+            });
+        });
+
+        it('closes the score, and keeps nothing, when access was revoked by the time the stream ends', async () => {
+            const { server, props, stream, bytes } = await openStreaming();
+            server.revokeAccess();
+
+            act(() => props.onStreamComplete!(stream, bytes, Promise.resolve(2)));
+
+            expect(await screen.findByText(/no longer available to you/)).toBeInTheDocument();
+            expect(screen.queryByTestId('pdf-provider')).not.toBeInTheDocument();
+            expect(await getDb().pdfMeta.get(DOC_ID)).toBeUndefined();
+        });
+
+        it('keeps the copy’s own PDF for offline when closed mid-stream while the original is replaced', async () => {
+            const { server, view, props, stream, bytes } = await openStreaming();
+            server.replaceOriginalAndRepointCopy();
+            view.unmount();
+            props.onStreamAbandoned!(stream, { complete: Promise.resolve(bytes), abort: vi.fn() });
+            await waitFor(async () => expect(await getDb().pdfMeta.get(DOC_ID)).toMatchObject({ contentRev: 1 }));
+
+            pdfProps.current = null;
+            vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+            fetchDocument.mockRejectedValue(new TypeError('Failed to fetch'));
+            fetchMyRole.mockRejectedValue(new TypeError('Failed to fetch'));
+            renderViewer();
+            await waitFor(() => expect(pdfProps.current?.data).not.toHaveProperty('url'));
+            expect(await server.pageCountHandedToViewer()).toBe(2);
+        });
     });
 
     it('downloads the file whole when the stream fails', async () => {

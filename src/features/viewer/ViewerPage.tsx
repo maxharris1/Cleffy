@@ -41,7 +41,12 @@ import {
 } from '@/features/library/documentsService';
 import { getMemoryThumbnailUrl } from '@/features/library/thumbnailService';
 import { removeCachedLibraryDocument } from '@/features/library/libraryBootstrap';
-import { consumeViewerHandoff, createOneShotDownloadClaim, type ViewerHandoff } from '@/features/viewer/viewerHandoff';
+import {
+    consumeViewerHandoff,
+    createOneShotDownloadClaim,
+    discardPrefetchedDownload,
+    type ViewerHandoff,
+} from '@/features/viewer/viewerHandoff';
 import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis } from '@/features/playback/useScoreAnalysis';
 import { canDrawOnPage, sharedWithStudent } from '@/features/notes/lessonAccess';
@@ -736,7 +741,12 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                         : opened;
                     if (!cancelled) {
                         const stream: ScoreStream | null = source?.url
-                            ? { url: source.url, doc: withPages, role: cacheRole }
+                            ? {
+                                  url: source.url,
+                                  claimDownload: source.claimDownload,
+                                  doc: withPages,
+                                  role: cacheRole,
+                              }
                             : null;
                         setState((prev) => {
                             const keep =
@@ -761,6 +771,8 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             };
                         });
                         setLoadError(null);
+                    } else if (source?.url) {
+                        discardPrefetchedDownload(source.claimDownload?.());
                     }
                 } catch (err) {
                     if (cancelled) {
@@ -871,14 +883,44 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         return { doc, role };
     }, []);
 
+    /** Swap a stream still on screen for the whole file. */
+    const replaceStream = useCallback(
+        async (source: StreamedPdfSource, from: DocumentRow, role: MemberRole | undefined) => {
+            const { doc, bytes } = await loadDocumentFile(from, { userId, role });
+            setState((prev) =>
+                prev?.pdf === source
+                    ? {
+                          ...prev,
+                          doc: { ...prev.doc, content_rev: doc.content_rev, storage_path: doc.storage_path },
+                          pdf: bytes,
+                          bytes,
+                      }
+                    : prev,
+            );
+        },
+        [userId],
+    );
+
     /**
      * A first open finished streaming: this is the offline copy (and the
-     * bytes the import tools need).
+     * bytes the import tools need). A copy that moved onto its own file
+     * meanwhile reopens from it; one whose row can no longer be read is not
+     * kept, and the server is asked whether this account still has it.
      */
     const onStreamComplete = useCallback(
         (source: StreamedPdfSource, bytes: ArrayBuffer, count: Promise<number | undefined>) => {
             const { doc, role } = streamStamp(source);
-            void cacheDocumentBytes(doc, bytes, { userId, role });
+            void (async () => {
+                const current = await cacheDocumentBytes(doc, bytes, { userId, role });
+                if (stateRef.current?.pdf !== source) {
+                    return;
+                }
+                if (current && current !== doc) {
+                    await replaceStream(source, current, role);
+                } else if (current === null) {
+                    recheckAccess();
+                }
+            })().catch((err: unknown) => console.warn('Could not keep the streamed score', err));
             setState((prev) => (prev?.pdf === source ? { ...prev, bytes } : prev));
             if (doc.page_count && doc.page_count > 0) return;
             void count
@@ -894,7 +936,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 })
                 .catch(() => undefined);
         },
-        [userId, streamStamp],
+        [userId, streamStamp, recheckAccess, replaceStream],
     );
 
     /**
@@ -920,28 +962,15 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         (source: StreamedPdfSource, err: unknown) => {
             const stream = source as ScoreStream;
             console.warn('Streaming the score failed; downloading it whole', err);
-            void loadDocumentFile(stream.doc, { userId, role: stream.role })
-                .then(({ doc, bytes }) =>
-                    setState((prev) =>
-                        prev?.pdf === source
-                            ? {
-                                  ...prev,
-                                  doc: { ...prev.doc, content_rev: doc.content_rev, storage_path: doc.storage_path },
-                                  pdf: bytes,
-                                  bytes,
-                              }
-                            : prev,
-                    ),
-                )
-                .catch((fallbackErr: unknown) => {
-                    if (stateRef.current?.pdf !== source) {
-                        return;
-                    }
-                    setState(null);
-                    setLoadError(firstOpenFailure(fallbackErr));
-                });
+            void replaceStream(source, stream.doc, stream.role).catch((fallbackErr: unknown) => {
+                if (stateRef.current?.pdf !== source) {
+                    return;
+                }
+                setState(null);
+                setLoadError(firstOpenFailure(fallbackErr));
+            });
         },
-        [userId],
+        [replaceStream],
     );
 
     const onStatus = useCallback((status: SyncStatus) => setSyncStatus(status), []);
