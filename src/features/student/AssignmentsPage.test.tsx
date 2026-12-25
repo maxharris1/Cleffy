@@ -12,6 +12,7 @@ import { getDb } from '@/sync/db';
 import type { AssignmentRow, ManagedStudentRow } from '@/types/database';
 
 const fetchMyAssignments = vi.fn();
+const fetchMyAddedScores = vi.fn();
 const fetchMyRosterProfile = vi.fn();
 const fetchSignInStillValid = vi.fn();
 const signOut = vi.fn();
@@ -26,7 +27,7 @@ vi.mock('@/features/student/studentApi', () => ({
 }));
 
 vi.mock('@/features/student/addedScores', () => ({
-    fetchMyAddedScores: async () => new Map(),
+    fetchMyAddedScores: (...args: unknown[]) => fetchMyAddedScores(...args),
 }));
 
 // userTypeOf and displayNameOf stay real: the gate below is the page's own.
@@ -117,6 +118,7 @@ const renderAssignments = () =>
 beforeEach(() => {
     vi.clearAllMocks();
     fetchMyAssignments.mockResolvedValue([]);
+    fetchMyAddedScores.mockResolvedValue(new Map());
     fetchMyRosterProfile.mockResolvedValue(null);
     fetchSignInStillValid.mockResolvedValue(true);
     signOut.mockResolvedValue(undefined);
@@ -248,6 +250,79 @@ describe('AssignmentsPage', () => {
 
         expect(await screen.findByRole('link', { name: /Für Elise/ })).toBeInTheDocument();
         expect(fetchMyAssignments.mock.calls.length).toBe(reads + 1);
+    });
+
+    describe('coming back to the tab', () => {
+        const endpoints = [fetchMyAssignments, fetchMyAddedScores, fetchMyRosterProfile, fetchSignInStillValid];
+        const wakes = {
+            visibilitychange: () => fireEvent(document, new Event('visibilitychange')),
+            focus: () => fireEvent.focus(window),
+        };
+        const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+
+        /** Renders, lets the first load finish, and counts reads from there. */
+        const renderSettled = async () => {
+            renderAssignments();
+            expect(await screen.findByRole('heading', { name: 'Nothing here yet' })).toBeInTheDocument();
+            await settle();
+            endpoints.forEach((endpoint) => endpoint.mockClear());
+        };
+        const reads = () => endpoints.map((endpoint) => endpoint.mock.calls.length);
+
+        it.each([
+            ['visibilitychange', 'focus'],
+            ['focus', 'visibilitychange'],
+        ] as const)('reads each endpoint once for %s then %s', async (first, second) => {
+            await renderSettled();
+            wakes[first]();
+            wakes[second]();
+            await settle();
+            expect(reads()).toEqual([1, 1, 1, 1]);
+        });
+
+        it.each([
+            ['the list', () => fetchMyAssignments.mockRejectedValue(new Error('offline'))],
+            ['the profile', () => fetchMyRosterProfile.mockRejectedValue(new Error('offline'))],
+            ['the sign-in check', () => fetchSignInStillValid.mockResolvedValue(null)],
+        ])('retries exactly once when %s could not be read', async (_name, fail) => {
+            await renderSettled();
+            fail();
+            wakes.visibilitychange();
+            wakes.focus();
+            await settle();
+            expect(reads()).toEqual([2, 2, 2, 2]);
+        });
+
+        it('still queues a second pass for a wake over a second into the first', async () => {
+            await renderSettled();
+            vi.useFakeTimers({ toFake: ['performance'] });
+            wakes.visibilitychange();
+            vi.advanceTimersByTime(1_000);
+            wakes.focus();
+            await settle();
+            expect(reads()).toEqual([2, 2, 2, 2]);
+        });
+
+        it('still queues a second pass for a wake during a load the timer started', async () => {
+            vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+            await renderSettled();
+            vi.advanceTimersByTime(ASSIGNMENTS_REFRESH_MS);
+            wakes.focus();
+            await settle();
+            expect(reads()).toEqual([2, 2, 2, 2]);
+        });
+
+        it('signs out once when the sign-in has ended', async () => {
+            await renderSettled();
+            fetchMyRosterProfile.mockResolvedValue(rosterRow('Ada'));
+            fetchSignInStillValid.mockResolvedValue(false);
+            wakes.visibilitychange();
+            wakes.focus();
+            expect(await screen.findByText('student login (signed out by teacher)')).toBeInTheDocument();
+            await settle();
+            expect(signOutKeepingChanges).toHaveBeenCalledOnce();
+            expect(reads()).toEqual([1, 1, 1, 1]);
+        });
     });
 
     it('signs out, and says why, once the teacher has ended this sign-in', async () => {
