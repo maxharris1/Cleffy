@@ -404,6 +404,63 @@ describe('browseFromIndex (mocked RPC over the works mirror)', () => {
         expect(result.indexReady).toBe(false);
         expect(result.notReady).toEqual([...PIANO, 'Baroque']);
     });
+
+    type RpcResult = Awaited<ReturnType<BrowseRpcClient['rpc']>>;
+    const BAROQUE = { groups: [['Baroque']], needed: ['Baroque'], sort: 'relevance', limit: 50, offset: 0 };
+    const runBrowse = (ready: () => Promise<RpcResult>, works: () => Promise<RpcResult>) =>
+        browseFromIndex(
+            { rpc: (fn) => (fn === 'imslp_index_ready' ? ready() : works()) },
+            { ...BAROQUE, popularTitles: [] },
+        );
+    const ok = (data: unknown) => async (): Promise<RpcResult> => ({ data, error: null });
+    const fail = (message: string) => async (): Promise<RpcResult> => ({ data: null, error: { message } });
+    const reject = (message: string) => (): Promise<RpcResult> => Promise.reject(new Error(message));
+    const NOT_READY = { rows: [], total: 0, indexReady: false, hasMore: false, notReady: ['Baroque'] };
+
+    it('starts the readiness and works reads before either resolves', async () => {
+        const started: string[] = [];
+        const resolvers = new Map<string, (result: RpcResult) => void>();
+        const pending = browseFromIndex(
+            {
+                rpc: (fn) => {
+                    started.push(fn);
+                    return new Promise<RpcResult>((resolve) => resolvers.set(fn, resolve));
+                },
+            },
+            { ...BAROQUE, popularTitles: [] },
+        );
+        expect(started).toEqual(['imslp_index_ready', 'imslp_browse_works']);
+        const row = { page_title: 'Goldberg Variations', page_id: 1, touched: null, total: 1 };
+        resolvers.get('imslp_browse_works')?.({ data: [row], error: null });
+        resolvers.get('imslp_index_ready')?.({ data: [], error: null });
+        expect(await pending).toEqual({ rows: [row], total: 1, indexReady: true, hasMore: false, notReady: [] });
+    });
+
+    it('stays not-ready when the works read fails or rejects', async () => {
+        expect(await runBrowse(ok(['Baroque']), fail('works failed'))).toEqual(NOT_READY);
+        expect(await runBrowse(ok(['Baroque']), reject('works rejected'))).toEqual(NOT_READY);
+    });
+
+    it('reports the readiness error ahead of a works error', async () => {
+        await expect(runBrowse(fail('ready failed'), fail('works failed'))).rejects.toThrow('ready failed');
+        await expect(runBrowse(reject('ready rejected'), reject('works rejected'))).rejects.toThrow('ready rejected');
+    });
+
+    it('throws a works failure once the index is ready', async () => {
+        await expect(runBrowse(ok([]), fail('works failed'))).rejects.toThrow('works failed');
+        await expect(runBrowse(ok([]), reject('works rejected'))).rejects.toThrow('works rejected');
+    });
+
+    it('makes no RPC when no category is needed', async () => {
+        const called: string[] = [];
+        const rpc: BrowseRpcClient['rpc'] = async (fn) => {
+            called.push(fn);
+            return { data: [], error: null };
+        };
+        const result = await browseFromIndex({ rpc }, { ...BAROQUE, groups: [], needed: [], popularTitles: [] });
+        expect(result).toEqual({ ...NOT_READY, notReady: [] });
+        expect(called).toEqual([]);
+    });
 });
 
 describe('readinessFor', () => {
