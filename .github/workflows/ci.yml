@@ -135,21 +135,21 @@ jobs:
                   bash scripts/ci/pr-prettier-check.sh "$BASE_SHA" "$HEAD_SHA"
 
     test:
-        name: test (${{ matrix.shard }}/2)
+        name: test (${{ matrix.shard }}/${{ strategy.job-total }})
         runs-on: ubuntu-latest
-        # A shard takes 4 to 5.5 minutes; slow runners have been cut off at 6.
+        # Two shards took 2.5 to 5.5 minutes each and set the length of the run.
         timeout-minutes: 10
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2]
+                shard: [1, 2, 3, 4]
         steps:
             - uses: actions/checkout@v4
             - *setup-node
             - *restore-node-modules
             - *npm-ci
             - *save-pristine-node-modules
-            - run: npx vitest run --shard=${{ matrix.shard }}/2
+            - run: npx vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
     # The checks that need a real database (decision 30 on #62), in two
     # parallel jobs that each start their own stack. db-proofs runs the SQL
