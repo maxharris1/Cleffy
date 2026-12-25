@@ -25,11 +25,12 @@ const page = <T>(rows: T[], url: URL): T[] => {
 const transport = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname.endsWith('/assignments')) {
+        const documents = { copy_of: 'o1', copy_kind: 'group' };
         return Response.json(
             page(
                 [
-                    { document_id: 'g1', student_user_id: 'u-0' },
-                    { document_id: 'g1', student_user_id: `u-${MAX_ROWS}` },
+                    { document_id: 'g1', student_user_id: 'u-0', documents },
+                    { document_id: 'g1', student_user_id: `u-${MAX_ROWS}`, documents },
                 ],
                 url,
             ),
@@ -37,9 +38,6 @@ const transport = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     }
     if (url.pathname.endsWith('/managed_students')) {
         return Response.json(page(roster, url));
-    }
-    if (url.pathname.endsWith('/documents')) {
-        return Response.json([{ id: 'g1', copy_of: 'o1', copy_kind: 'group' }]);
     }
     return new Response('not found', { status: 404 });
 });

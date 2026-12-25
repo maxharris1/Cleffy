@@ -18,8 +18,6 @@ const ALLOWLIST: Record<string, string> = {
         'documentIdBatches passes at most 100 primary keys.',
     "src/features/roster/rosterService.ts documentThumbRevs from('documents').in('id', ids)":
         'documentIdBatches passes at most 100 primary keys.',
-    "src/features/roster/copyIndex.ts readCopyRows from('documents').in('id', ids)":
-        'documentIdBatches passes at most 100 primary keys.',
     "src/features/student/studentApi.ts fetchMyAssignments from('documents').in('id', ids)":
         'documentIdBatches passes at most 100 primary keys.',
     "src/features/notes/notesService.ts listNoteRecipients from('managed_students').in('student_user_id', ids)":
