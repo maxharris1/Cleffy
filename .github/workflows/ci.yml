@@ -597,6 +597,7 @@ jobs:
               run: >-
                   deno test --config supabase/functions/deno.json --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY
                   supabase/functions/imslp-work/index_test.ts
+                  supabase/functions/imslp-work/license_write_test.ts
             - name: IMSLP search handler and import preflight Deno tests
               run: >-
                   deno test --config supabase/functions/deno.json --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY
