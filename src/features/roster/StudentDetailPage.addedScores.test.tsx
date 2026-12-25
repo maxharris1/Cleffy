@@ -8,7 +8,8 @@ import type { RosterAssignment } from '@/features/roster/rosterService';
 import { StudentDetailPage } from '@/features/roster/StudentDetailPage';
 import type { Entitlements, ManagedStudentRow } from '@/types/database';
 
-const listAssignmentsForStudent = vi.fn();
+const readAssignments = vi.fn();
+const withTitles = vi.fn();
 const fetchCopyIndex = vi.fn();
 const fetchAddedOriginals = vi.fn();
 
@@ -42,7 +43,8 @@ vi.mock('@/features/student/teacherAddedScores', () => ({
 
 vi.mock('@/features/roster/rosterService', () => ({
     findRosterStudent: async (studentId: string) => (studentId === ana.id ? ana : null),
-    listAssignmentsForStudent: (...args: unknown[]) => listAssignmentsForStudent(...args),
+    readAssignments: (...args: unknown[]) => readAssignments(...args),
+    withTitles: (...args: unknown[]) => withTitles(...args),
     documentThumbRevs: async () => new Map(),
     fetchStudentTimeline: async () => [],
 }));
@@ -88,10 +90,9 @@ const asideBody = async () =>
         .textContent;
 
 beforeEach(() => {
-    listAssignmentsForStudent.mockResolvedValue([
-        assigned('copy-1', 'Arabesque No. 1'),
-        assigned('copy-2', 'Minuet in G'),
-    ]);
+    const scores = [assigned('copy-1', 'Arabesque No. 1'), assigned('copy-2', 'Minuet in G')];
+    readAssignments.mockResolvedValue(scores.map(({ assignment }) => assignment));
+    withTitles.mockResolvedValue(scores);
     fetchCopyIndex.mockResolvedValue(
         buildCopyIndex(
             [
