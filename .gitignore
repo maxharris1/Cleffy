@@ -5,6 +5,7 @@ node_modules
 dist
 dev-dist
 coverage
+.cache
 
 # environment — never commit real keys
 .env
