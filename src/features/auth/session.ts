@@ -54,9 +54,9 @@ const captchaOptions = (captchaToken?: string | null): { captchaToken: string } 
     captchaToken ? { captchaToken } : {};
 
 /**
- * Clock skew buffer (in seconds) when trusting a stored session synchronously
- * for Frame-1 paint. A token expiring within this window is treated as expired
- * for first paint until GoTrue's async getSession() refreshes or clears it.
+ * Clock skew buffer (in seconds) when trusting a stored session synchronously.
+ * A token expiring within this window counts as expired: useSession reports it
+ * as still loading until GoTrue's async getSession() refreshes or clears it.
  */
 export const SESSION_EXPIRY_SKEW_S = 30;
 
@@ -72,10 +72,11 @@ const isOffline = (): boolean => typeof navigator !== 'undefined' && navigator.o
 /**
  * Synchronously read a persisted Supabase session from localStorage so F5
  * reloads paint the app shell and cached scores on Frame 1 without flashing
- * BrandLoading. Only non-expired sessions (with a small skew buffer on
- * `expires_at`) are trusted synchronously; an expired session is treated as
- * signed out for the first paint while GoTrue's getSession() +
- * onAuthStateChange() confirm or refresh the token in the background.
+ * BrandLoading. A registered account paints even when its token has expired
+ * (readStoredAccount), while GoTrue's getSession() + onAuthStateChange()
+ * refresh it in the background; a refused refresh signs it out. Only what this
+ * device already holds can show meanwhile: requests wait for the new token.
+ * A guest's expired session is treated as signed out for the first paint.
  */
 export const readStoredSessionSync = (nowMs: number = Date.now()): Session | null => {
     try {
@@ -83,9 +84,9 @@ export const readStoredSessionSync = (nowMs: number = Date.now()): Session | nul
             return null;
         }
         const stored = readStoredSessions();
-        const live = stored.find((session) => !sessionExpired(session, nowMs));
-        if (live) {
-            return live;
+        const session = stored.find((candidate) => !sessionExpired(candidate, nowMs)) ?? readStoredAccount();
+        if (session) {
+            return session;
         }
         if (stored.length > 0) {
             clearAllHotCaches();
@@ -169,9 +170,7 @@ export const useSession = (): SessionState => {
         if (knownSession !== undefined) {
             return { session: knownSession, loading: awaitingRefresh, lastEvent: null };
         }
-        // Offline there is no refresh to wait for: an expired token is no
-        // reason to lock the account out of what is on its own device.
-        const stored = (isOffline() ? readStoredAccount() : null) ?? readStoredSessionSync();
+        const stored = readStoredSessionSync();
         if (stored) {
             rememberSession(stored);
             awaitingRefresh = sessionExpired(stored);

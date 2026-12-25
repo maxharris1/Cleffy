@@ -39,7 +39,9 @@ export const RequireRegistered = ({
 /** Session gate — only mounted when a project exists to ask. */
 const RequireGuestConfigured = ({ children, next }: { children: ReactNode; next?: string }) => {
     const { session, loading } = useSession();
-    if (loading && !session) {
+    // Not on an expired session still being refreshed: if that is refused, this
+    // page is where they belong, and the redirect would have lost it.
+    if (loading) {
         return <BrandLoading />;
     }
     if (isRegisteredSession(session)) {

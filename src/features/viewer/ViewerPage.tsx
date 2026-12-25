@@ -589,9 +589,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         let cancelled = false;
         (async () => {
             // No session yet: on an SPA navigation the session is known
-            // synchronously, and a cold start resolves it from local storage in
-            // milliseconds — the effect re-runs then. Painting earlier would
-            // show cached scores to a browser that turns out to be signed out.
+            // synchronously, and so is a stored one on a cold start, even
+            // expired (readStoredSessionSync) — the effect re-runs if one
+            // comes later. Painting without one would show cached scores to a
+            // browser that is signed out.
             if (!userId) {
                 return;
             }

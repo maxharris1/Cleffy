@@ -214,6 +214,44 @@ describe('an expired sign-in that cannot be refreshed', () => {
     });
 });
 
+describe('an expired sign-in whose refresh is still on its way, online', () => {
+    let answer: (response: Response) => void;
+    beforeEach(() => {
+        store(teacher());
+        seedCaches('teacher-1');
+        const refresh = new Promise<Response>((resolve) => {
+            answer = resolve;
+        });
+        server = (url) => (url.includes(REFRESH_PATH) ? refresh : json(200, []));
+    });
+
+    it('paints from the first render, still loading, and sends no request until the new token is in', async () => {
+        const page = await load();
+        expect(page.renders[0]).toMatchObject({ loading: true, session: { user: { id: 'teacher-1' } } });
+        expect(cachesOf('teacher-1')).not.toBeNull();
+        const read = Promise.resolve(page.supabase.from('documents').select('id'));
+        await pass(2000);
+        expect(page.state().loading).toBe(true);
+        expect(restRequests()).toHaveLength(0);
+
+        answer(json(200, { ...teacher(nowSec() + 3600), access_token: 'fresh' }));
+        await pass(50);
+        await read;
+        expect(page.state()).toMatchObject({ loading: false, session: { access_token: 'fresh' } });
+        expect(restRequests().map(({ bearer }) => bearer)).toEqual(['Bearer fresh']);
+    });
+
+    it('takes a refused account off the screen with its caches as soon as the refusal arrives', async () => {
+        const page = await load();
+        await pass(2000);
+        answer(json(400, { error_code: 'refresh_token_not_found', msg: 'refused' }));
+        await pass(0);
+        expect(page.state()).toMatchObject({ session: null, loading: false });
+        expect(cachesOf('teacher-1')).toBeNull();
+        expect(localStorage.getItem(KEY)).toBeNull();
+    });
+});
+
 describe('what still signs out', { timeout: 30_000 }, () => {
     it.each([
         'refresh_token_not_found',

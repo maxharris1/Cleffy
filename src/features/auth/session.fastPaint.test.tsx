@@ -130,22 +130,31 @@ describe('readStoredSessionSync expiry and hot entitlements clearing', () => {
         expect(valid?.user.id).toBe(USER_ID);
     });
 
-    it('treats an expired or within-skew stored session as signed out and clears hot caches', () => {
+    it('returns an expired or within-skew registered session and keeps its hot caches', () => {
         const nowMs = Date.UTC(2026, 11, 7, 12, 0, 0);
         const nowS = Math.floor(nowMs / 1000);
 
-        // Already expired
+        // Already expired, and within the skew window (expires in 15s < 30s skew)
+        for (const expiresAt of [nowS - 10, nowS + 15]) {
+            seedHotCaches();
+            localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(expiresAt)));
+            expect(readStoredSessionSync(nowMs)?.user.id).toBe(USER_ID);
+            expect(readHotEntitlements(USER_ID)?.tier).toBe('teacher');
+            expect(readHotLibraryList(USER_ID)?.documents).toHaveLength(1);
+        }
+    });
+
+    it('treats an expired guest, or a session with no expiry, as signed out and clears hot caches', () => {
+        const nowMs = Date.UTC(2026, 11, 7, 12, 0, 0);
+        const nowS = Math.floor(nowMs / 1000);
+
+        const guest = makeStoredSession(nowS - 10);
+        guest.user.is_anonymous = true;
         seedHotCaches();
-        localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(nowS - 10)));
+        localStorage.setItem(AUTH_KEY, JSON.stringify(guest));
         expect(readStoredSessionSync(nowMs)).toBeNull();
         expect(readHotEntitlements(USER_ID)).toBeNull();
         expect(readHotLibraryList(USER_ID)).toBeNull();
-
-        // Within skew window (expires in 15s < 30s skew)
-        seedHotCaches();
-        localStorage.setItem(AUTH_KEY, JSON.stringify(makeStoredSession(nowS + 15)));
-        expect(readStoredSessionSync(nowMs)).toBeNull();
-        expect(readHotEntitlements(USER_ID)).toBeNull();
 
         // Missing expires_at
         seedHotCaches();

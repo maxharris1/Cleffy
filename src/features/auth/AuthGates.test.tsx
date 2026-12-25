@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RequireRegistered, RequireStudent } from '@/features/auth/AuthGates';
+import { RequireGuest, RequireRegistered, RequireStudent } from '@/features/auth/AuthGates';
 import type * as sessionModule from '@/features/auth/session';
 import type { SessionState } from '@/features/auth/session';
 
@@ -136,5 +136,36 @@ describe('RequireStudent', () => {
     it('keeps the call join link through student sign-in', () => {
         renderGate(studentGate(), '/gated?call=join');
         expect(screen.getByText('student login?call=join')).toBeInTheDocument();
+    });
+});
+
+describe('an expired session still being refreshed', () => {
+    beforeEach(() => {
+        vi.stubEnv('VITE_SUPABASE_URL', 'http://127.0.0.1:54321');
+        vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon-key-for-tests');
+    });
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    it('paints a teacher and a student at once', () => {
+        useSession.mockReturnValue({ ...settled(sessionOf()), loading: true });
+        renderGate(registeredGate());
+        expect(screen.getByText('teacher user-1')).toBeInTheDocument();
+        cleanup();
+        useSession.mockReturnValue({ ...settled(sessionOf({ userType: 'student' })), loading: true });
+        renderGate(studentGate());
+        expect(screen.getByText('student user-1')).toBeInTheDocument();
+    });
+
+    it('does not leave a sign-in page for it until the refresh has answered', () => {
+        useSession.mockReturnValue({ ...settled(sessionOf()), loading: true });
+        const gate = <RequireGuest next="/gift">sign-in form</RequireGuest>;
+        renderGate(gate);
+        expect(screen.getByText('Loading…')).toBeInTheDocument();
+        cleanup();
+        useSession.mockReturnValue(settled(null));
+        renderGate(gate);
+        expect(screen.getByText('sign-in form')).toBeInTheDocument();
     });
 });
