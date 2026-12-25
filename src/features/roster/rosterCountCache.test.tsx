@@ -33,6 +33,7 @@ vi.mock('@/features/roster/rosterService', () => ({
         rows.filter(({ assignment }) => assignment.student_user_id === studentUserId),
     listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
     documentThumbRevs: (...args: unknown[]) => documentThumbRevs(...args),
+    readAssignmentsByStudent: (...args: unknown[]) => listAssignmentsForStudents(...args),
     unassignScore: (...args: unknown[]) => unassignScore(...args),
     assignScore: vi.fn(),
     fetchStudentTimeline: async () => [],

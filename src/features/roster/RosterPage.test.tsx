@@ -12,12 +12,12 @@ import type { RosterAssignment } from '@/features/roster/rosterService';
 import type { ManagedStudentRow } from '@/types/database';
 
 const listRoster = vi.fn();
-const listAssignmentsForStudents = vi.fn();
+const readAssignmentsByStudent = vi.fn();
 const provisionStudent = vi.fn();
 
 vi.mock('@/features/roster/rosterService', () => ({
     listRoster: (...args: unknown[]) => listRoster(...args),
-    listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
+    readAssignmentsByStudent: (...args: unknown[]) => readAssignmentsByStudent(...args),
     provisionStudent: (...args: unknown[]) => provisionStudent(...args),
     attestationFor: (country: string, countryName: string) => ({ country, countryName, attested: true }),
     attestationProblem: (country: string, confirmed: boolean) =>
@@ -135,7 +135,7 @@ const codeResult = (displayName: string) => ({
 beforeEach(() => {
     vi.clearAllMocks();
     listRoster.mockResolvedValue([]);
-    listAssignmentsForStudents.mockResolvedValue(new Map());
+    readAssignmentsByStudent.mockResolvedValue(new Map());
 });
 
 afterEach(() => {
@@ -148,7 +148,7 @@ describe('RosterPage', () => {
             student('s1', 'Ada Lovelace', { username: 'ada_lovelace', claimed_at: '2026-08-02T00:00:00Z' }),
             student('s2', 'Bo Diddley', { archived_at: '2026-08-20T00:00:00Z' }),
         ]);
-        listAssignmentsForStudents.mockResolvedValue(
+        readAssignmentsByStudent.mockResolvedValue(
             new Map([['s1-user', [rosterAssignment('doc-1', 'Prelude and Fugue', 's1-user')]]]),
         );
         renderRoster();
@@ -183,7 +183,7 @@ describe('RosterPage', () => {
             return { ...row, assignment: { ...row.assignment, due_at: at.toISOString() } };
         };
         listRoster.mockResolvedValue([student('s1', 'Ada Lovelace'), student('s2', 'Bo Diddley')]);
-        listAssignmentsForStudents.mockResolvedValue(
+        readAssignmentsByStudent.mockResolvedValue(
             new Map([['s1-user', [due('a', later), due('b', past), due('c', soon)]]]),
         );
         renderRoster();
@@ -192,7 +192,7 @@ describe('RosterPage', () => {
         const ada = await screen.findByRole('link', { name: /Ada Lovelace/ });
         await waitFor(() => expect(ada).toHaveTextContent(`Next due ${expected}`));
         expect(screen.getByRole('link', { name: /Bo Diddley/ })).not.toHaveTextContent('Next due');
-        expect(listAssignmentsForStudents).toHaveBeenCalledOnce();
+        expect(readAssignmentsByStudent).toHaveBeenCalledOnce();
     });
 
     it('tells the teacher each student gets their own copy of what is assigned', async () => {
@@ -217,7 +217,7 @@ describe('RosterPage', () => {
     it('leaves the counts out of the head when a first load fails with nothing cached', async () => {
         await getDb().rosterCache.clear();
         listRoster.mockRejectedValue(new Error('network down'));
-        listAssignmentsForStudents.mockRejectedValue(new Error('network down'));
+        readAssignmentsByStudent.mockRejectedValue(new Error('network down'));
         renderRoster();
 
         expect(await screen.findByText('network down')).toBeInTheDocument();
@@ -233,7 +233,7 @@ describe('RosterPage', () => {
             cachedAt: '2026-08-29T00:00:00Z',
         });
         listRoster.mockRejectedValue(new Error('network down'));
-        listAssignmentsForStudents.mockRejectedValue(new Error('network down'));
+        readAssignmentsByStudent.mockRejectedValue(new Error('network down'));
         try {
             renderRoster();
 
@@ -451,7 +451,7 @@ describe('RosterPage', () => {
             cachedAt: '2026-08-29T00:00:00Z',
         });
         const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
-        listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+        readAssignmentsByStudent.mockReturnValue(firstAssignments.promise);
         listRoster.mockResolvedValue([existing]);
         provisionStudent.mockImplementation(async () => {
             listRoster.mockResolvedValue([existing, student('s1', 'Ada Lovelace')]);
@@ -512,7 +512,7 @@ describe('RosterPage', () => {
         const user = userEvent.setup();
         await getDb().rosterCache.clear();
         const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
-        listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+        readAssignmentsByStudent.mockReturnValue(firstAssignments.promise);
         listRoster.mockRejectedValueOnce(new Error('network down'));
         provisionStudent.mockImplementation(async () => {
             listRoster.mockResolvedValue([student('s1', 'Ada Lovelace')]);
@@ -587,7 +587,7 @@ describe('RosterPage', () => {
             cachedAt: '2026-08-29T00:00:00Z',
         });
         const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
-        listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+        readAssignmentsByStudent.mockReturnValue(firstAssignments.promise);
         listRoster.mockResolvedValue([existing]);
         provisionStudent.mockImplementation(async () => {
             listRoster.mockResolvedValue([existing, student('s1', 'Ada Lovelace')]);
@@ -614,7 +614,7 @@ describe('RosterPage', () => {
             unmount();
 
             listRoster.mockReturnValue(new Promise(() => undefined));
-            listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+            readAssignmentsByStudent.mockReturnValue(new Promise(() => undefined));
             renderRoster();
             const remounted = await screen.findByRole('link', { name: /Existing Student/ });
             expect(remounted).toHaveTextContent('1 score');
@@ -632,7 +632,7 @@ describe('RosterPage', () => {
             cachedAt: '2026-08-29T00:00:00Z',
         });
         const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
-        listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+        readAssignmentsByStudent.mockReturnValue(firstAssignments.promise);
         listRoster.mockResolvedValue([ada]);
         try {
             renderRoster();
@@ -664,7 +664,7 @@ describe('RosterPage', () => {
                 cachedAt: '2026-08-29T00:00:00Z',
             });
             const firstAssignments = deferred<Map<string, RosterAssignment[]>>();
-            listAssignmentsForStudents.mockReturnValue(firstAssignments.promise);
+            readAssignmentsByStudent.mockReturnValue(firstAssignments.promise);
             listRoster.mockResolvedValue([existing]);
             provisionStudent.mockImplementation(async () => {
                 listRoster.mockResolvedValue([existing, student('s1', 'Ada Lovelace')]);
@@ -728,7 +728,7 @@ describe('RosterPage', () => {
                 unmount();
 
                 listRoster.mockReturnValue(new Promise(() => undefined));
-                listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+                readAssignmentsByStudent.mockReturnValue(new Promise(() => undefined));
                 renderRoster();
                 const remounted = await screen.findByRole('link', { name: /Existing Student/ });
                 expect(remounted).toHaveTextContent('1 score');
