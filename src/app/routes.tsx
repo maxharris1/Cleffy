@@ -7,6 +7,7 @@ import {
     loadAccountPage,
     loadAssignmentsPage,
     loadDemoPage,
+    loadJoinPage,
     loadLandingPage,
     loadLoginPage,
     loadNotFoundPage,
@@ -58,7 +59,7 @@ const SearchPage = () => {
     return <Search />;
 };
 // Lazy: the invite landing is reached once per share link, by a guest.
-const JoinPage = lazy(() => import('@/features/share/JoinPage').then((m) => ({ default: m.JoinPage })));
+const JoinPage = lazy(() => loadJoinPage().then((m) => ({ default: m.JoinPage })));
 const ShareLinkPage = lazy(() => loadShareLinkPage().then((m) => ({ default: m.ShareLinkPage })));
 const LinkUnavailable = lazy(() => loadShareLinkPage().then((m) => ({ default: m.LinkUnavailable })));
 const InvitePage = lazy(() => import('@/features/share/InvitePage').then((m) => ({ default: m.InvitePage })));
