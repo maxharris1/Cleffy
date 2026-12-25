@@ -1,9 +1,11 @@
-import { resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { chromium, type Browser } from 'playwright';
-import { createServer, type ViteDevServer } from 'vite';
+import { build, preview, type PreviewServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
@@ -63,35 +65,51 @@ const isPresenceControl = (name: string) => /collaborators|, on page/.test(name)
 
 /**
  * The owner's viewer header laid out in a real Chromium with the app's CSS and
- * fonts, with people whose names are 22 characters long. Needs a Chromium:
+ * fonts, with people whose names are 22 characters long. The fixture is bundled
+ * once: the cases load it about 200 times, each in a fresh browser context with
+ * a cold cache, and a dev server would send every source module each time.
+ * Needs a Chromium:
  *
  *     CLEFFY_UI_CHROMIUM=/usr/bin/google-chrome npx vitest run tests/ui/viewerHeaderPresenceLayout.test.ts
  */
 describe.skipIf(!CHROMIUM)('the owner’s viewer header with an ensemble present, in Chromium', () => {
     let browser: Browser | undefined;
-    let server: ViteDevServer | undefined;
+    let server: PreviewServer | undefined;
+    let outDir: string | undefined;
 
     beforeAll(async () => {
-        server = await createServer({
+        outDir = await mkdtemp(join(tmpdir(), 'viewer-header-presence-'));
+        await build({
             configFile: false,
             root: ROOT,
-            cacheDir: resolve(ROOT, 'node_modules/.vite-viewer-header-presence'),
+            publicDir: false,
             logLevel: 'error',
             plugins: [react(), tailwindcss()],
             resolve: { alias: { '@': resolve(ROOT, 'src') } },
-            server: { host: '127.0.0.1', port: 0, hmr: false },
             define: {
                 'import.meta.env.VITE_SUPABASE_URL': JSON.stringify('http://127.0.0.1:1'),
                 'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify('anon'),
             },
+            build: {
+                outDir,
+                emptyOutDir: true,
+                rollupOptions: { input: resolve(ROOT, 'tests/ui/fixtures/viewerHeader.html') },
+            },
         });
-        await server.listen();
+        server = await preview({
+            configFile: false,
+            root: ROOT,
+            logLevel: 'error',
+            build: { outDir },
+            preview: { host: '127.0.0.1', port: 0 },
+        });
         browser = await chromium.launch({ executablePath: CHROMIUM });
     }, 60_000);
 
     afterAll(async () => {
         await browser?.close();
         await server?.close();
+        if (outDir) await rm(outDir, { recursive: true, force: true });
     });
 
     const layout = async (width: number, names: string[], options: LayoutOptions = {}) => {
