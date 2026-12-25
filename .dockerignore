@@ -6,6 +6,7 @@ node_modules
 dist
 dev-dist
 coverage
+.cache
 .git
 supabase/.temp
 e2e-fixtures
