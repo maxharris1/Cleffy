@@ -78,8 +78,10 @@ jobs:
                   fi
                   cat "$GITHUB_OUTPUT"
 
+    # fast-checks, test and ui-chrome-tests run on every event and read nothing
+    # from plan, so they start with it instead of ~20s later. `checks` still
+    # needs plan and every one of them.
     fast-checks:
-        needs: plan
         runs-on: ubuntu-latest
         timeout-minutes: 10
         steps:
@@ -133,7 +135,6 @@ jobs:
                   bash scripts/ci/pr-prettier-check.sh "$BASE_SHA" "$HEAD_SHA"
 
     test:
-        needs: plan
         name: test (${{ matrix.shard }}/2)
         runs-on: ubuntu-latest
         # A shard takes 4 to 5.5 minutes; slow runners have been cut off at 6.
@@ -263,7 +264,6 @@ jobs:
     # themselves without Chrome or the built CSS.
     ui-chrome-tests:
         name: ui-chrome-tests (${{ matrix.group }})
-        needs: plan
         runs-on: ubuntu-latest
         timeout-minutes: 12
         strategy:
