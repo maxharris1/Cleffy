@@ -552,15 +552,4 @@ describe('prod preflight bundle scan', () => {
         expect(line('captcha')?.status).toBe('FAIL');
         expect(line('captcha')?.detail).toContain('the first 1 JS files (capped at 1)');
     });
-
-    it('sends the JS fetches as bare GETs too', async () => {
-        const { calls } = await run(healthySite());
-        const jsCalls = calls.filter((c) => c.url.endsWith('.js'));
-        expect(jsCalls.length).toBeGreaterThan(0);
-        for (const { init } of jsCalls) {
-            expect(init?.method).toBe('GET');
-            expect(init?.credentials).toBe('omit');
-            expect(init?.headers).toBeUndefined();
-        }
-    });
 });

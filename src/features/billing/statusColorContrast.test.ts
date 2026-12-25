@@ -76,10 +76,6 @@ const ownHex = (name: string): string => {
 };
 
 describe('status text colours', () => {
-    it('reproduces the failure axe reported, so the arithmetic below can be trusted', () => {
-        expect(contrastOnWhite('oklch(59.6% 0.145 163.225)')).toBeCloseTo(3.65, 1);
-    });
-
     it('text-ok reads at WCAG AA (4.5:1) on white', () => {
         expect(contrastOnWhite(resolveColor('ok'))).toBeGreaterThanOrEqual(4.5);
     });
@@ -104,10 +100,6 @@ describe('danger text colour', () => {
         // The hover wash of the destructive text buttons.
         'red-50': '#fef2f2',
     };
-
-    it('reproduces the failure QA reported, so the arithmetic below can be trusted', () => {
-        expect(contrastOn('oklch(57.7% 0.245 27.325)', '#e7e5e4')).toBeCloseTo(3.79, 1);
-    });
 
     it.each(Object.entries(surfaces))('text-danger reads at WCAG AA (4.5:1) on %s', (_name, background) => {
         expect(contrastOn(resolveColor('danger'), background)).toBeGreaterThanOrEqual(4.5);

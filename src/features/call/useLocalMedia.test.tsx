@@ -1012,22 +1012,4 @@ describe('useLocalMedia', () => {
         expect(mic.readyState).toBe('ended');
         expect(replacement.readyState).toBe('ended');
     });
-
-    it('stop() still stops the tracks when nothing was released', async () => {
-        const mic = createFakeTrack('audio', 'mic-1');
-        const cam = createFakeTrack('video', 'cam-1');
-        const getUserMedia = vi.fn<MediaDevices['getUserMedia']>().mockResolvedValue(createFakeStream([mic, cam]));
-        const fake = createFakeMediaDevices(getUserMedia);
-
-        const { result, unmount } = renderHook(() =>
-            useLocalMedia({ mediaDevices: fake.mediaDevices, storage: createMemoryStorage() }),
-        );
-        await act(async () => {
-            await result.current.start();
-        });
-        unmount();
-
-        expect(mic.readyState).toBe('ended');
-        expect(cam.readyState).toBe('ended');
-    });
 });

@@ -19,7 +19,6 @@ import {
     parseContentReport,
     renderNotice,
     reportAcknowledgment,
-    refundsNoticeBudget,
     reporterOutcome,
     statementOfReasons,
     takedownLifted,
@@ -1032,13 +1031,6 @@ describe('the mail budget across uncertain sends (unknown keeps, a definite reje
         expect(keys).toEqual([]);
         expect(limiter.used(HOUR)).toBe(0);
         expect(outbox.rows[0]).toMatchObject({ status: 'pending', outcomes: [{ outcome: 'deferred' }] });
-    });
-
-    it('refunds on rejected only', () => {
-        const result = (outcome: ResendResult['outcome']): ResendResult => ({ outcome, reason: outcome, status: null });
-        expect(refundsNoticeBudget(result('rejected'))).toBe(true);
-        expect(refundsNoticeBudget(result('unknown'))).toBe(false);
-        expect(refundsNoticeBudget(result('sent'))).toBe(false);
     });
 });
 

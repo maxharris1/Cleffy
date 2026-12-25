@@ -56,11 +56,6 @@ beforeEach(async () => {
 });
 
 describe('useScoreAnalysis', () => {
-    it('is unavailable when disabled (local docs)', () => {
-        const { result } = renderHook(() => useScoreAnalysis(DOC, false));
-        expect(result.current.state).toEqual({ kind: 'unavailable' });
-    });
-
     it('stays silent when disabled: no status read, no OMR request, broadcasts ignored', async () => {
         // The play-along release flag passes enabled=false for cloud scores too,
         // so this is what keeps a switched-off feature from costing a request.

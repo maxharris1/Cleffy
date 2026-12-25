@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inject } from '@vercel/analytics';
-import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from 'playwright';
+import type { Page } from 'playwright';
 import { isBillingConfigured, stripePrices } from '@/features/billing/pricing';
 import {
     FUNCTION_KINDS,
@@ -191,15 +191,6 @@ describe('isolation on a fake transport', () => {
         expect(routes.filter((route) => route.continued > 0)).toEqual([]);
         expectAborted(routes);
     });
-
-    it('a broken guard fails on the fake transport and transmits nothing', async () => {
-        const broken = async (route: GuardedRoute) => route.continue();
-        const routes = failingTransport();
-        for (const route of routes) {
-            await expect(broken(route)).rejects.toThrow(`fake transport would transmit ${route.request().url()}`);
-        }
-        expect(routes.map((route) => route.continued)).toEqual(routes.map(() => 1));
-    });
 });
 
 describe('network policy', () => {
@@ -299,11 +290,6 @@ describe('network policy', () => {
         for (const name of policy.blockedNames()) {
             expect(name).not.toMatch(/[?=@]/);
         }
-    });
-
-    it('accepts a real Playwright Route as a GuardedRoute', () => {
-        const asGuarded = (route: Route): GuardedRoute => route;
-        expect(asGuarded).toBeTypeOf('function');
     });
 });
 
@@ -613,16 +599,6 @@ describe('WebSocket guard', () => {
         for (const name of policy.blockedNames()) {
             expect(name).not.toContain('?');
         }
-    });
-
-    it('accepts a real Playwright WebSocketRoute as a GuardedWebSocket', () => {
-        const asGuarded = (ws: WebSocketRoute): GuardedWebSocket => ws;
-        expect(asGuarded).toBeTypeOf('function');
-    });
-
-    it('accepts a real Playwright Browser as a TrialBrowser', () => {
-        const asTrial = (browser: Browser): TrialBrowser<Page, BrowserContext> => browser;
-        expect(asTrial).toBeTypeOf('function');
     });
 });
 

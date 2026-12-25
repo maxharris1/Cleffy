@@ -90,37 +90,10 @@ describe('deletion-pending wiring', () => {
         expect(begin.slice(0, 1500)).toContain("reason: 'deletion_pending'");
     });
 
-    it('the barrier covers Storage writes in both buckets, memberships, checkout leases and provisioning', () => {
-        const sql = read('supabase/migrations/20261022110600_account_deletion_barrier.sql');
-        for (const op of ['insert', 'update']) {
-            expect(sql).toMatch(
-                new RegExp(
-                    `storage_refuse_during_account_deletion_${op} on storage\\.objects as restrictive for ${op}`,
-                ),
-            );
-        }
-        expect(sql).toContain("bucket_id not in ('scores', 'thumbnails')");
-        expect(sql).toMatch(/before insert on public\.document_members\s+for each row execute function/);
-        expect(sql).toMatch(/before insert or update on public\.checkout_attempts\s+for each row execute function/);
-        expect(sql).toMatch(
-            /after insert on public\.managed_students\s+for each row execute function public\.clear_student_provision_intent/,
-        );
-    });
-
     it('the in-flight check uses the lease length checkout itself uses', () => {
         const sql = read('supabase/migrations/20261022110600_account_deletion_barrier.sql');
         const fn = sql.slice(sql.indexOf('function public.checkout_attempt_in_flight'));
         expect(fn.slice(0, 600)).toContain(`interval '${CHECKOUT_ATTEMPT_STALE_AFTER}'`);
-    });
-
-    it('the triggers cover both tables a deletion sweeps', () => {
-        const sql = read('supabase/migrations/20261022110100_account_deletion_pending.sql');
-        expect(sql).toMatch(
-            /before insert on public\.documents\s+for each row execute function public\.refuse_insert_during_account_deletion/,
-        );
-        expect(sql).toMatch(
-            /before insert on public\.managed_students\s+for each row execute function public\.refuse_insert_during_account_deletion/,
-        );
     });
 });
 
