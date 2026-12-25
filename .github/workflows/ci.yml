@@ -258,8 +258,8 @@ jobs:
                   bash scripts/ci/sql-proofs.sh "$DB_URL" 1 tests/sql/*.sql supabase/sql-tests/sharing_access_control.sql
 
     # Pure Chromium UI layout checks (no Supabase Docker stack needed).
-    # Sharded into 2 balanced VMs so Chromium+Vite never thrash 1 runner (keeps
-    # wall clock ~2m vs 7.5m when bundled in stack-tests). Every tests/ui file
+    # In 3 groups so Chromium+Vite never thrash 1 runner. `layouts` is every file
+    # the other groups do not name, so a new one runs there. Every tests/ui file
     # runs here, and a skipped test fails the job: the layout tests skip
     # themselves without Chrome or the built CSS.
     ui-chrome-tests:
@@ -272,8 +272,10 @@ jobs:
                 include:
                     - group: viewer-presence
                       files: tests/ui/viewerHeaderPresenceLayout.test.ts
+                    - group: phone-header-toolbar
+                      files: tests/ui/viewerHeaderPhoneLayout.test.ts tests/ui/toolbarLayout.test.ts
                     - group: layouts
-                      files: tests/ui --exclude tests/ui/viewerHeaderPresenceLayout.test.ts
+                      files: tests/ui --exclude tests/ui/viewerHeaderPresenceLayout.test.ts --exclude tests/ui/viewerHeaderPhoneLayout.test.ts --exclude tests/ui/toolbarLayout.test.ts
         env:
             CLEFFY_UI_CHROMIUM: /usr/bin/google-chrome
         steps:
