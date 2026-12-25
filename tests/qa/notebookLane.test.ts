@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
     chmodSync,
     closeSync,
@@ -176,13 +176,11 @@ const PROVIDER_NAME = /^(ANTHROPIC|STRIPE|RESEND)_/;
 const isProviderName = (name: string) => PROVIDER_NAME.test(name) || REQUIRED_SETTINGS.includes(name);
 const BAD_MODE = 'FAILED lane-mode: CLEFFY_QA_MODE must be standard, non-ai or notebook';
 
+/** An orphan that has exited stays a zombie until PID 1 reaps it, which some containers do seconds late. */
 function isLive(pid: number): boolean {
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch {
-        return false;
-    }
+    const { stdout } = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+    const stat = stdout.trim();
+    return stat.length > 0 && !/^[ZX]/.test(stat);
 }
 
 function kill(pid: number) {
