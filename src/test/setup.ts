@@ -1,8 +1,13 @@
-import '@testing-library/jest-dom/vitest';
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterAll, afterEach, beforeAll, vi } from 'vitest';
+
+// The DOM matchers cost about 0.1 s to load in each file, and more than half of
+// the files run without a DOM.
+if (typeof document !== 'undefined') {
+    await import('@testing-library/jest-dom/vitest');
+}
 
 // Idle prefetches import whole route chunks (pdf.js among them) on a timer,
 // which in jsdom would land after the test that scheduled them has finished.
