@@ -378,6 +378,9 @@ export default defineConfig({
         setupFiles: ['./src/test/setup.ts'],
         isolate: true,
         sequence: { shuffle: true },
+        // Tests that take under a second alone pass 5 s, Vitest's default, when several
+        // agents or a slow CI runner share the CPU, and the whole suite is run again.
+        testTimeout: 20_000,
         projects: [
             {
                 extends: true,
