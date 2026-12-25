@@ -1,11 +1,13 @@
 import { createClient } from '@supabase/supabase-js';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { nextDueOf } from '@/features/roster/nextDue';
 import {
     documentThumbRevs,
     listAssignmentsForStudent,
     listAssignmentsForStudents,
+    readAssignmentsByStudent,
+    type RosterAssignment,
 } from '@/features/roster/rosterService';
 import type { AssignmentRow } from '@/types/database';
 
@@ -24,11 +26,15 @@ const assignment = (n: number, studentUserId: string): AssignmentRow => ({
 });
 
 const table: AssignmentRow[] = [];
+let documentsFail = false;
 
 const transport = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const params = url.searchParams;
     if (url.pathname.endsWith('/documents')) {
+        if (documentsFail) {
+            return Response.json({ message: 'documents offline' }, { status: 500 });
+        }
         const ids = (params.get('id') ?? '').replace(/^in\.\(|\)$/g, '').split(',');
         return Response.json(
             ids.slice(0, MAX_ROWS).map((id) => ({
@@ -129,5 +135,56 @@ describe('listAssignmentsForStudents', () => {
             return url.pathname.endsWith('/assignments') && !url.searchParams.has('student_user_id');
         });
         expect(batchedReads).toHaveLength(2);
+    });
+});
+
+describe('readAssignmentsByStudent', () => {
+    const requestsTo = (path: string) =>
+        transport.mock.calls.filter(([input]) =>
+            new URL(input instanceof Request ? input.url : String(input)).pathname.endsWith(path),
+        );
+
+    beforeEach(() => {
+        table.length = 0;
+        for (let n = 0; n < MAX_ROWS + 205; n++) {
+            const due = n % 3 === 0 ? new Date(Date.UTC(2099, 0, 1 + ((n * 37) % 300))).toISOString() : null;
+            table.push({ ...assignment(n, `student-${n % 7}`), due_at: due });
+        }
+        transport.mockClear();
+    });
+
+    afterEach(() => {
+        documentsFail = false;
+        transport.mockClear();
+    });
+
+    it('gives the counts and due dates listAssignmentsForStudents gives, past one response', async () => {
+        const summarise = (grouped: Map<string, Pick<RosterAssignment, 'assignment'>[]>) =>
+            [...grouped].map(([id, rows]) => ({
+                id,
+                count: rows.length,
+                due: nextDueOf(rows),
+                rows: rows.map(({ assignment: row }) => row),
+            }));
+
+        const summary = summarise(await readAssignmentsByStudent());
+
+        expect(summary).toEqual(summarise(await listAssignmentsForStudents()));
+        expect(summary.reduce((total, { count }) => total + count, 0)).toBe(MAX_ROWS + 205);
+        expect(summary.filter(({ due }) => due !== null)).toHaveLength(7);
+    });
+
+    it('asks for the assignment pages and no score titles', async () => {
+        await readAssignmentsByStudent();
+
+        expect(requestsTo('/assignments')).toHaveLength(2);
+        expect(requestsTo('/documents')).toHaveLength(0);
+    });
+
+    it('still resolves when score titles cannot be read', async () => {
+        documentsFail = true;
+
+        await expect(listAssignmentsForStudents()).rejects.toThrow('documents offline');
+        expect((await readAssignmentsByStudent()).size).toBe(7);
     });
 });

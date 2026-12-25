@@ -9,7 +9,7 @@ export const formatDue = (iso: string): string => {
 };
 
 /** The earliest due date from today on; a due date already behind them is not "next". */
-export const nextDueOf = (assignments: RosterAssignment[]): string | null => {
+export const nextDueOf = (assignments: Pick<RosterAssignment, 'assignment'>[]): string | null => {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     const upcoming = assignments
