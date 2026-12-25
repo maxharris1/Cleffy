@@ -28,6 +28,9 @@ export interface CategorySyncRow {
 /** Skip a `building` row whose `updated_at` is still inside this window — another tick holds it. */
 export const BUILDING_LEASE_MS = 90_000;
 
+/** Minimum age of an `ok` snapshot before it is walked again. */
+export const CATEGORY_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
 const CATEGORY_NAME_RE = /^[\p{L}\p{M}0-9,.'\- ()]+$/u;
 
 /** Category titles go into MW query params, never the host; still reject URL-like junk. */
@@ -122,9 +125,12 @@ const completedMs = (row: CategorySyncRow | undefined): number => {
 
 /**
  * Next category to page: never/building first (oldest completed_at, missing
- * treated as epoch), then failed, then the oldest ok snapshot. Ties keep the
- * order of `categories`, so a cold index builds the default-instrument
- * intersections before the long composer tail.
+ * treated as epoch), then failed, then the oldest ok snapshot that is at least
+ * CATEGORY_REFRESH_INTERVAL_MS old. An ok row whose completed_at is missing,
+ * invalid or in the future counts as due. Null means nothing is due, which is
+ * the normal idle state between refreshes. Ties keep the order of
+ * `categories`, so a cold index builds the default-instrument intersections
+ * before the long composer tail.
  */
 export const pickNextCategory = (
     categories: string[],
@@ -150,7 +156,12 @@ export const pickNextCategory = (
         if (row.state === 'failed') {
             return [1, completedMs(row)];
         }
-        return [2, completedMs(row)];
+        const completed = completedMs(row);
+        const age = nowMs - completed;
+        if (age >= 0 && age < CATEGORY_REFRESH_INTERVAL_MS) {
+            return null;
+        }
+        return [2, completed];
     };
 
     let best: string | null = null;
