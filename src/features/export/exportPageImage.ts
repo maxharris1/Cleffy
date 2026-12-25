@@ -1,10 +1,8 @@
-import { getDocument } from 'pdfjs-dist';
-
 import { exportNotice, loadExportMarks } from '@/features/export/exportAnnotations';
 import { safeFileBase, shareOrDownloadFile, type ShareOutcome } from '@/features/export/shareFile';
 import { drawAnnotation, StrokePathCache } from '@/features/viewer/ink/strokeRenderer';
-import { createPdfWorker } from '@/features/viewer/pdf/pdfWorker';
 import { pdfDocumentOptions } from '@/features/viewer/pdf/pdfDocumentOptions';
+import { loadAsPrefetch } from '@/lib/staleChunk';
 
 /** Target longest side for exported page photos (CSS/device-independent). */
 const EXPORT_MAX_SIDE = 2048;
@@ -45,6 +43,13 @@ export const buildAnnotatedPagePng = async (
         onNotice?.(notice);
     }
 
+    // Loaded on demand: the student home page holds this export (EndedSignInInkPrompt)
+    // and should not wait for pdf.js. As a prefetch, because the marks may exist
+    // only in this tab's memory: a missing chunk must fail the export, not reload
+    // the page and lose them.
+    const [{ getDocument }, { createPdfWorker }] = await loadAsPrefetch(() =>
+        Promise.all([import('pdfjs-dist'), import('@/features/viewer/pdf/pdfWorker')]),
+    );
     const worker = createPdfWorker();
     const loadingTask = getDocument({ data: sourceBytes.slice(0), worker, ...pdfDocumentOptions });
     try {
