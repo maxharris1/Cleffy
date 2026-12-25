@@ -18,6 +18,7 @@ import { buildAnnotatedPdf, deliverPdf } from '@/features/export/exportPdf';
 import { loadDocumentBytes } from '@/features/library/documentsService';
 import type { NotebookDay } from '@/features/notes/NotebookView';
 import { dayLabel, shortDay } from '@/features/viewer/lessonPage/lessonPageLabels';
+import { isChunkLoadError, loadAsPrefetch } from '@/lib/staleChunk';
 import { useOnline } from '@/lib/useOnline';
 import type { DocumentRow, MemberRole } from '@/types/database';
 import { Button } from '@/ui/Button';
@@ -154,6 +155,11 @@ export const ExportNotebookDialog = ({
         };
     }, []);
 
+    // Warm the PDF library while the options are read, so Export PDF need not wait for it.
+    useEffect(() => {
+        void loadAsPrefetch(() => import('pdf-lib')).catch(() => undefined);
+    }, []);
+
     const solo = exportRole === 'solo';
     const subtitle =
         exportRole === 'teacher' && copy
@@ -220,7 +226,13 @@ export const ExportNotebookDialog = ({
             if (mountedRef.current) onClose();
         } catch (err) {
             if (mountedRef.current) {
-                setError(err instanceof Error ? err.message : 'Could not export notebook.');
+                setError(
+                    isChunkLoadError(err)
+                        ? 'Part of Cleffy could not be loaded. Check your connection, then reload.'
+                        : err instanceof Error
+                          ? err.message
+                          : 'Could not export notebook.',
+                );
             }
         } finally {
             if (mountedRef.current) {

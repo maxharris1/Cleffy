@@ -1,4 +1,4 @@
-import { PDFDocument, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
+import type { PDFFont } from 'pdf-lib';
 
 import { fetchMusicFont, runExportWorker } from '@/features/export/exportPdf';
 import { sanitizeWinAnsi } from '@/features/export/pdfMapping';
@@ -44,10 +44,6 @@ const SUBHEAD_SIZE = 10;
 const BODY_SIZE = 12;
 const LINE_HEIGHT = 18;
 const NOTE_GAP = 16;
-
-const INK_COLOR = rgb(28 / 255, 25 / 255, 23 / 255);
-const MUTED_COLOR = rgb(87 / 255, 83 / 255, 78 / 255);
-const RULE_COLOR = rgb(227 / 255, 223 / 255, 211 / 255);
 
 const PAGE_ID_BATCH = 100;
 
@@ -144,6 +140,12 @@ export const buildNotebookPdf = async (
     renderPage: LessonPageRenderer,
     score?: File,
 ): Promise<Uint8Array> => {
+    // Loaded on demand: the viewer holds this export and should not wait for pdf-lib.
+    const { PDFDocument, rgb, StandardFonts } = await import('pdf-lib');
+    const INK_COLOR = rgb(28 / 255, 25 / 255, 23 / 255);
+    const MUTED_COLOR = rgb(87 / 255, 83 / 255, 78 / 255);
+    const RULE_COLOR = rgb(227 / 255, 223 / 255, 211 / 255);
+
     const doc = score
         ? await PDFDocument.load(await score.arrayBuffer(), { ignoreEncryption: true })
         : await PDFDocument.create();
