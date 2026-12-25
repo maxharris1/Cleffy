@@ -22,6 +22,8 @@ export interface LicenseIo {
     admin: Pick<SupabaseClient, 'from'> | null;
     fetchWorkPageHtml: (workTitle: string) => Promise<string | null>;
     timing: Pick<RequestTiming<LicenseSpan>, 'time'>;
+    /** Takes over the cache write so the caller need not wait for it. Without it the write is awaited. */
+    background?: (write: Promise<unknown>) => void;
 }
 
 /**
@@ -109,10 +111,18 @@ export const resolveLicenses = async (
             downloadable: isDownloadable(license),
             fetched_at: fetchedAt,
         }));
-        try {
-            await io.timing.time('lic_upsert', async () => admin.from('imslp_file_licenses').upsert(upserts));
-        } catch {
-            // cache write is best-effort — the response already has the data
+        const writeCache = async (): Promise<void> => {
+            try {
+                await io.timing.time('lic_upsert', async () => admin.from('imslp_file_licenses').upsert(upserts));
+            } catch {
+                // cache write is best-effort — the response already has the data
+            }
+        };
+        const write = writeCache();
+        if (io.background) {
+            io.background(write);
+        } else {
+            await write;
         }
     }
 
