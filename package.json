@@ -25,6 +25,7 @@
         "format": "prettier --write .",
         "format:check": "prettier --check .",
         "test": "vitest run",
+        "test:changed": "node scripts/test-changed.mjs",
         "test:watch": "vitest",
         "supabase:drift": "node scripts/check-supabase-drift.mjs",
         "migrations:mirror": "node scripts/build-apply-migrations.mjs",

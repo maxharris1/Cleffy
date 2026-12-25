@@ -9,6 +9,7 @@ const SCRIPT_NAMES = [
     'lint:check',
     'typecheck',
     'test',
+    'test:changed',
     'build',
     'cloud:up',
     'local:up',
