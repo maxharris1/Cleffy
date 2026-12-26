@@ -1,5 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
 
+import { forgetSignInConfirmed, noteSignInConfirmed, offlineLimitPassed } from '@/features/auth/offlineLimit';
+
 /**
  * Dual storage for the Supabase session.
  *
@@ -149,6 +151,7 @@ export const forgetStoredSessions = (io: AuthStorageIo = browserIo(), keys: stri
         }
     }
     clearRestoreCookie(io);
+    forgetSignInConfirmed(io);
 };
 
 /** Every localStorage key, or none when storage is unavailable (private mode). */
@@ -168,29 +171,52 @@ export const localStorageKeys = (): string[] => {
     }
 };
 
+/** The value as a whole session. The compact form (compactAuthSession) names no user, so it is not one. */
+const parseSession = (value: string | null): Session | null => {
+    const parsed: unknown = value ? JSON.parse(value) : null;
+    if (!parsed || typeof parsed !== 'object') {
+        return null;
+    }
+    const candidate = parsed as Partial<Session>;
+    return typeof candidate.access_token === 'string' &&
+        candidate.access_token.length > 0 &&
+        typeof candidate.refresh_token === 'string' &&
+        candidate.refresh_token.length > 0 &&
+        candidate.user &&
+        typeof candidate.user.id === 'string' &&
+        candidate.user.id.length > 0
+        ? (candidate as Session)
+        : null;
+};
+
+/** `parseSession` for a value on its way in or out of storage, which passes whatever it holds. */
+const registeredSessionIn = (value: string | null): Session | null => {
+    try {
+        const session = parseSession(value);
+        return session && !session.user.is_anonymous ? session : null;
+    } catch {
+        return null;
+    }
+};
+
 /**
- * Every whole session in localStorage, expired or not. The compact form
- * (compactAuthSession) names no user, so it is not one of them.
+ * Long expired, whatever the token and the device clock say. A clock set back
+ * makes an old token look live; past the offline limit nothing may use it, the
+ * auth client included, before a refresh. Not 0, which that client reads as
+ * "no expiry".
  */
+const mustRefresh = (session: Session): Session => ({ ...session, expires_at: 1 });
+
+/** Whether the server has gone too long without confirming this stored account (offlineLimit). */
+export const pastOfflineLimit = (session: Session): boolean => offlineLimitPassed(browserIo(), session);
+
+/** Every whole session in localStorage, expired or not. */
 export const readStoredSessions = (): Session[] => {
     const sessions: Session[] = [];
     for (const key of localStorageKeys()) {
-        const raw = isAuthSessionKey(key) ? globalThis.localStorage.getItem(key) : null;
-        const parsed: unknown = raw ? JSON.parse(raw) : null;
-        if (!parsed || typeof parsed !== 'object') {
-            continue;
-        }
-        const candidate = parsed as Partial<Session>;
-        if (
-            typeof candidate.access_token === 'string' &&
-            candidate.access_token.length > 0 &&
-            typeof candidate.refresh_token === 'string' &&
-            candidate.refresh_token.length > 0 &&
-            candidate.user &&
-            typeof candidate.user.id === 'string' &&
-            candidate.user.id.length > 0
-        ) {
-            sessions.push(candidate as Session);
+        const session = isAuthSessionKey(key) ? parseSession(globalThis.localStorage.getItem(key)) : null;
+        if (session) {
+            sessions.push(!session.user.is_anonymous && pastOfflineLimit(session) ? mustRefresh(session) : session);
         }
     }
     return sessions;
@@ -227,7 +253,8 @@ export const createAuthStorage = (io: AuthStorageIo = browserIo()) => ({
     getItem: (key: string): string | null => {
         const local = io.getLocal(key);
         if (local) {
-            return local;
+            const session = isAuthSessionKey(key) ? registeredSessionIn(local) : null;
+            return session && offlineLimitPassed(io, session) ? JSON.stringify(mustRefresh(session)) : local;
         }
         if (!isAuthSessionKey(key)) {
             return null;
@@ -235,6 +262,16 @@ export const createAuthStorage = (io: AuthStorageIo = browserIo()) => ({
         return readNamedCookie(io.readCookies(), AUTH_RESTORE_COOKIE);
     },
     setItem: (key: string, value: string): void => {
+        if (isAuthSessionKey(key)) {
+            // The auth client only ever comes by a new access token in the auth
+            // server's answer to a sign-in or a refresh.
+            const session = registeredSessionIn(value);
+            if (!session) {
+                forgetSignInConfirmed(io);
+            } else if (session.access_token !== registeredSessionIn(io.getLocal(key))?.access_token) {
+                noteSignInConfirmed(io, session.user.id);
+            }
+        }
         io.setLocal(key, value);
         if (!isAuthSessionKey(key)) {
             return;
@@ -248,6 +285,7 @@ export const createAuthStorage = (io: AuthStorageIo = browserIo()) => ({
         io.removeLocal(key);
         if (isAuthSessionKey(key)) {
             clearRestoreCookie(io);
+            forgetSignInConfirmed(io);
         }
     },
 });

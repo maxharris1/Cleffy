@@ -378,3 +378,258 @@ describe('what is left as it was', () => {
         expect(page.state().session?.user.id).toBe('teacher-2');
     });
 });
+
+describe('the offline limit', { timeout: 30_000 }, () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const RECORD = 'cleffy:sign-in-confirmed';
+    const DOC = 'c0ffee00-0000-4000-8000-00000000000a';
+    const passDays = (days: number) => vi.setSystemTime(Date.now() + days * DAY_MS);
+    const loadOffline = async () => {
+        online = false;
+        server = noNetwork;
+        const page = await load();
+        await pass(50);
+        return page;
+    };
+    const fresh = (id: string) => ({ ...sessionFor(id, nowSec() + 3600), access_token: `fresh-of-${id}` });
+    /** An auth server that refreshes teacher-1, signs teacher-2 in, and takes any write. */
+    const allUp: Server = (url) => {
+        if (url.includes('/auth/v1/')) {
+            return json(200, fresh(url.includes('grant_type=password') ? 'teacher-2' : 'teacher-1'));
+        }
+        return json(200, []);
+    };
+    const uploads = () => requests.filter(({ url }) => url.includes('/rest/v1/annotations'));
+
+    beforeEach(() => {
+        store(sessionFor('teacher-1', nowSec() + 3600));
+        seedCaches('teacher-1');
+    });
+
+    it('opens the account after 29 days, and signed out after 31, from the first render', async () => {
+        passDays(29);
+        const within = await loadOffline();
+        expect(within.renders.every(({ session }) => session?.user.id === 'teacher-1')).toBe(true);
+
+        passDays(2);
+        const past = await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        expect(past.renders.every(({ session }) => session === null)).toBe(true);
+        expect(past.state().loading).toBe(false);
+        // The sign-in itself stays for the server to judge.
+        expect(localStorage.getItem(KEY)).toContain('refresh-of-teacher-1');
+    });
+
+    it('is signed out at the first failed attempt, not after every retry', async () => {
+        passDays(31);
+        expect((await loadOffline()).state()).toMatchObject({ session: null, loading: false });
+        online = true;
+        server = () => json(503, {});
+        const page = await load();
+        await pass(50);
+        expect(page.state()).toMatchObject({ session: null, loading: false });
+    });
+
+    it('counts from the last confirmation: a refresh starts it again, a failed one does not', async () => {
+        passDays(20);
+        await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        server = allUp;
+        await goOnline();
+        passDays(20);
+        expect((await loadOffline()).state().session?.user.id).toBe('teacher-1');
+        await pass(ALL_RETRIES_MS);
+        passDays(11);
+        expect((await loadOffline()).state().session).toBeNull();
+    });
+
+    it.each([
+        [29, 'teacher-1'],
+        [31, undefined],
+    ])('with no record, counts from the token’s expiry: %i days', async (days, expected) => {
+        localStorage.setItem(KEY, JSON.stringify(sessionFor('teacher-1', nowSec())));
+        localStorage.removeItem(RECORD);
+        passDays(days);
+        expect((await loadOffline()).state().session?.user.id).toBe(expected);
+    });
+
+    it('goes on counting after the clock is set back, though the token then looks live', async () => {
+        passDays(20);
+        await loadOffline();
+        passDays(-20);
+        expect((await loadOffline()).state().session?.user.id).toBe('teacher-1');
+        passDays(11);
+        expect((await loadOffline()).state().session).toBeNull();
+
+        // Back to within the token's own hour: still signed out.
+        passDays(-11);
+        const page = await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        expect(page.renders.every(({ session }) => session === null)).toBe(true);
+    });
+
+    it.each(['the connection returning', 'opening the app online'])(
+        'a wrong future date, corrected, ends with %s',
+        async (how) => {
+            passDays(400);
+            expect((await loadOffline()).state().session).toBeNull();
+            passDays(-400);
+            const page = await loadOffline();
+            expect(page.state().session).toBeNull();
+
+            server = allUp;
+            if (how === 'opening the app online') {
+                online = true;
+                expect((await load()).renders[0]?.session).toBeNull();
+                await pass(50);
+            } else {
+                await pass(ALL_RETRIES_MS);
+                await goOnline();
+                expect(page.state().session?.access_token).toBe('fresh-of-teacher-1');
+            }
+            expect((await loadOffline()).state().session?.user.id).toBe('teacher-1');
+        },
+    );
+
+    it('reconnecting after the limit brings the account back; a refusal ends it', async () => {
+        passDays(31);
+        const page = await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        expect(page.state().session).toBeNull();
+        server = allUp;
+        await goOnline();
+        expect(page.state()).toMatchObject({ lastEvent: 'TOKEN_REFRESHED', session: { user: { id: 'teacher-1' } } });
+
+        passDays(31);
+        const refused = await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        server = refusing('refresh_token_not_found');
+        await goOnline();
+        expect(refused.state().session).toBeNull();
+        expect(localStorage.getItem(KEY)).toBeNull();
+        expect(localStorage.getItem(RECORD)).toBeNull();
+    });
+
+    it('leaves an app that is already open alone, later remounts included', async () => {
+        passDays(29);
+        const page = await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        passDays(2);
+        await pass(ALL_RETRIES_MS);
+        const remounted = renderHook(() => page.useSession());
+        await pass(ALL_RETRIES_MS);
+        expect(remounted.result.current.session?.user.id).toBe('teacher-1');
+        expect(page.state().session?.user.id).toBe('teacher-1');
+        remounted.unmount();
+        expect((await loadOffline()).state().session).toBeNull();
+    });
+
+    it('applies to a student', async () => {
+        store(sessionFor('pupil-1', nowSec() - 60, { app_metadata: { user_type: 'student' } }));
+        passDays(29);
+        const page = await loadOffline();
+        expect(page.userTypeOf(page.state().session)).toBe('student');
+        passDays(2);
+        expect((await loadOffline()).state().session).toBeNull();
+    });
+
+    it('counts each account on its own: the next one to sign in starts afresh', async () => {
+        passDays(31);
+        const page = await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        online = true;
+        server = allUp;
+        await act(async () => void (await page.signInWithPassword('b@example.test', 'pw', null)));
+        passDays(29);
+        expect((await loadOffline()).state().session?.user.id).toBe('teacher-2');
+    });
+
+    it('does not touch a guest’s stored session', async () => {
+        store(sessionFor('guest-1', nowSec() + 3600, { is_anonymous: true }));
+        expect(localStorage.getItem(RECORD)).toBeNull();
+        passDays(31);
+        await loadOffline();
+        expect(createAuthStorage().getItem(KEY)).toBe(localStorage.getItem(KEY));
+        expect(localStorage.getItem(RECORD)).toBeNull();
+    });
+
+    it('keeps unsynced ink and the cached score, for that account alone, and uploads it on its return', async () => {
+        const inkOf = async () => {
+            const [{ getDb }, { AnnotationStore }, { startBackgroundDrain }, { createSupabaseAnnotationsApi }] =
+                await Promise.all([
+                    import('@/sync/db'),
+                    import('@/sync/annotationStore'),
+                    import('@/sync/backgroundDrain'),
+                    import('@/sync/syncEngine'),
+                ]);
+            return { db: getDb(), AnnotationStore, startBackgroundDrain, createSupabaseAnnotationsApi };
+        };
+        const drainAs = async (page: Awaited<ReturnType<typeof load>>, userId: string) => {
+            const { db, startBackgroundDrain, createSupabaseAnnotationsApi } = await inkOf();
+            const api = createSupabaseAnnotationsApi(page.supabase);
+            const drain = startBackgroundDrain({ db, api, userId, startDelayMs: 60_000 });
+            await finish(drain.poke());
+            drain.stop();
+        };
+        const seesMark = async (userId: string) => {
+            const { db, AnnotationStore } = await inkOf();
+            const score = new AnnotationStore(db, DOC);
+            score.setAuthor(userId);
+            await finish(score.load());
+            return score.get('mark-1') !== undefined;
+        };
+
+        passDays(29);
+        await loadOffline();
+        const { db, AnnotationStore } = await inkOf();
+        const score = new AnnotationStore(db, DOC);
+        score.setAuthor('teacher-1');
+        await finish(
+            score.create({
+                id: 'mark-1',
+                docId: DOC,
+                page: 0,
+                kind: 'stroke',
+                color: '#111111',
+                payload: { pts: [0.1, 0.1, 0.5], w: 0.005 },
+                createdBy: null,
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+                deletedAt: null,
+                seq: 0,
+            }),
+        );
+        await finish(db.pdfCache.put({ docId: DOC, userId: 'teacher-1' } as never));
+
+        passDays(2);
+        const past = await loadOffline();
+        await pass(ALL_RETRIES_MS);
+        expect(past.state().session).toBeNull();
+        const kept = async () => {
+            const { db } = await inkOf();
+            const rows = Promise.all([db.ops.toArray(), db.annotations.count(), db.pdfCache.count()]);
+            await finish(rows);
+            const [ops, marks, pdfs] = await rows;
+            return { owners: ops.map(({ userId }) => userId), marks, pdfs };
+        };
+        expect(await kept()).toEqual({ owners: ['teacher-1'], marks: 1, pdfs: 1 });
+
+        // Someone else signs in on the device.
+        online = true;
+        server = allUp;
+        await act(async () => void (await past.signInWithPassword('b@example.test', 'pw', null)));
+        expect(past.state().session?.user.id).toBe('teacher-2');
+        await drainAs(past, 'teacher-2');
+        expect(uploads()).toEqual([]);
+        expect(await seesMark('teacher-2')).toBe(false);
+        expect(await kept()).toEqual({ owners: ['teacher-1'], marks: 1, pdfs: 1 });
+
+        // The first account signs in again.
+        server = (url) => (url.includes('/auth/v1/') ? json(200, fresh('teacher-1')) : json(200, []));
+        await act(async () => void (await past.signInWithPassword('a@example.test', 'pw', null)));
+        expect(await seesMark('teacher-1')).toBe(true);
+        await drainAs(past, 'teacher-1');
+        expect(uploads().map(({ bearer }) => bearer)).toEqual(['Bearer fresh-of-teacher-1']);
+        expect((await kept()).owners).toEqual([]);
+    });
+});
