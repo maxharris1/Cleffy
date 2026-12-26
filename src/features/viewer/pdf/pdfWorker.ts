@@ -4,9 +4,9 @@ import { PDFWorker } from 'pdfjs-dist';
 export const SPARE_WORKER_TTL_MS = 60_000;
 
 /** The worker warmPdfWorker started, until createPdfWorker takes it or it expires. */
-let spare: { worker: PDFWorker; expiry: ReturnType<typeof setTimeout> } | null = null;
+let spare: { worker: PDFWorker; release: () => void } | null = null;
 
-const spawnPdfWorker = (): PDFWorker => {
+const spawnPdfWorker = (): { worker: PDFWorker; port: Worker } => {
     const port = new Worker(new URL('./pdfWorkerEntry.ts', import.meta.url), { type: 'module' });
     // PDFWorker.create, not `new PDFWorker(...)`: the constructor's generated
     // .d.ts mistypes `port` as `null`, while the factory takes PDFWorkerParameters.
@@ -27,7 +27,7 @@ const spawnPdfWorker = (): PDFWorker => {
         destroyPdfWorker();
         port.terminate();
     };
-    return worker;
+    return { worker, port };
 };
 
 /**
@@ -40,12 +40,12 @@ const spawnPdfWorker = (): PDFWorker => {
  */
 export const createPdfWorker = (): PDFWorker => {
     if (spare) {
-        const { worker, expiry } = spare;
+        const { worker, release } = spare;
         spare = null;
-        clearTimeout(expiry);
+        release();
         return worker;
     }
-    return spawnPdfWorker();
+    return spawnPdfWorker().worker;
 };
 
 /**
@@ -57,23 +57,35 @@ export const createPdfWorker = (): PDFWorker => {
  * SPARE_WORKER_TTL_MS. Never throws: it only saves time, so a worker that
  * cannot start here (a SecurityError, say) leaves the open as it was, and
  * createPdfWorker meets the same error where it did before warming existed.
+ *
+ * A spare that reports an error is dropped, so the next createPdfWorker starts
+ * a fresh one. pdf.js counts a worker it was handed a port for as ready at once
+ * and never listens for its errors, so a spare whose script did not load would
+ * leave the score loading forever. An uncaught error inside a spare fires the
+ * same event and is treated the same: it has no document yet, so nothing is
+ * lost. Once taken, the worker is no longer watched.
  */
 export const warmPdfWorker = (): void => {
     if (spare) {
         return;
     }
-    let worker: PDFWorker;
     try {
-        worker = spawnPdfWorker();
+        const { worker, port } = spawnPdfWorker();
+        const discard = () => {
+            if (spare?.worker === worker) {
+                spare = null;
+                release();
+                worker.destroy();
+            }
+        };
+        const expiry = setTimeout(discard, SPARE_WORKER_TTL_MS);
+        const release = () => {
+            clearTimeout(expiry);
+            port.removeEventListener('error', discard);
+        };
+        port.addEventListener('error', discard);
+        spare = { worker, release };
     } catch (err) {
         console.warn('Could not start the pdf.js worker early', err);
-        return;
     }
-    const expiry = setTimeout(() => {
-        if (spare?.worker === worker) {
-            spare = null;
-            worker.destroy();
-        }
-    }, SPARE_WORKER_TTL_MS);
-    spare = { worker, expiry };
 };
