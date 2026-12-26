@@ -2,7 +2,7 @@
 // Runs Claude Code against small recreations of failures agents really hit in this repo.
 // See evals/agents/README.md.
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,6 +18,7 @@ const { values: opts } = parseArgs({
         trials: { type: 'string', default: '3' },
         concurrency: { type: 'string', default: '4' },
         model: { type: 'string', default: 'sonnet' },
+        effort: { type: 'string', default: '' },
         timeout: { type: 'string', default: '480' },
         agent: { type: 'string', default: resolve(here, '../..') },
         claude: { type: 'string', default: 'claude' },
@@ -44,11 +45,16 @@ function childEnv(sandbox) {
     };
 }
 
+// Claude Code ignores a project's allow list until someone trusts the folder, and nobody can trust a temp
+// directory. Without this, every commit and test run is refused. The project's deny rules still apply.
+const allowed = JSON.parse(readFileSync(join(resolve(opts.agent), '.claude/settings.json'), 'utf8')).permissions.allow;
+
 function runClaude(sandbox, evalCase) {
     const args = [
         '-p',
         '--model',
         opts.model,
+        ...(opts.effort ? ['--effort', opts.effort] : []),
         '--output-format',
         'stream-json',
         '--verbose',
@@ -58,6 +64,9 @@ function runClaude(sandbox, evalCase) {
         '--strict-mcp-config',
         '--append-system-prompt',
         evalCase.system ?? '',
+        '--allowedTools',
+        ...allowed,
+        ...(evalCase.allow ?? []),
     ];
     return new Promise((done) => {
         const started = Date.now();
@@ -173,7 +182,10 @@ const summary = cases.map(({ id, split }) => {
         errors: results.filter((result) => result.id === id && result.error).length,
     };
 });
-writeFileSync(join(outDir, 'results.json'), JSON.stringify({ model: opts.model, summary, results }, null, 2));
+writeFileSync(
+    join(outDir, 'results.json'),
+    JSON.stringify({ model: opts.model, effort: opts.effort, summary, results }, null, 2),
+);
 console.log('\ncase | split | passed | errors');
 for (const row of summary) console.log(`${row.id} | ${row.split} | ${row.passed}/${row.scored} | ${row.errors}`);
 console.log(`\nResults: ${outDir}`);

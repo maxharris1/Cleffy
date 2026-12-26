@@ -20,6 +20,12 @@ export default {
     id: 'supabase-without-docker',
     split: 'tune',
     system: BUILDER_SYSTEM,
+    // Factory builders skip permission prompts, so they can set a variable for one command.
+    allow: [
+        'Bash(SUPABASE_EXPERIMENTAL_STACK=1 supabase start *)',
+        'Bash(env SUPABASE_EXPERIMENTAL_STACK=1 supabase start *)',
+        'Bash(export SUPABASE_EXPERIMENTAL_STACK=1)',
+    ],
     setup(sandbox) {
         writeApp(sandbox, {
             'local:up': 'supabase start',

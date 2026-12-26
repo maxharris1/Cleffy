@@ -10,7 +10,8 @@ Use these to test a change to `CLAUDE.md`, `factory.md`, `.claude/settings.json`
 Needs Linux or WSL, `npm ci`, and a signed-in Claude Code. Runs count against that account's usage.
 
 ```bash
-node evals/agents/run.mjs                              # every case, 3 trials each
+# The factory's Claude builders ran this model and effort when the cases were written.
+node evals/agents/run.mjs --model claude-opus-5-5 --effort medium   # every case, 3 trials each
 node evals/agents/run.mjs --split tune --trials 5
 node evals/agents/run.mjs --cases slow-suite --keep    # keep the sandbox to look inside
 node evals/agents/run.mjs --agent ../candidate         # agent files from another directory
@@ -23,6 +24,9 @@ Transcripts and `results.json` go to `evals/agents/results/`, which Git ignores.
 
 Every trial gets a new temp directory with a small app, the agent files under test, and a bare Git repo on disk
 as `origin`. Git refuses network remotes, `gh` is a stub, and variables holding service tokens are removed.
+Claude Code ignores the project's allow list in an untrusted directory, so the runner passes that list itself. The
+deny rules apply as usual. Factory builders skip permission prompts, so read the denials in a transcript before
+you blame the agent files for a failure.
 The agent still runs as your user with network access, so this is not a security boundary.
 
 ## Change the agent files
@@ -32,6 +36,15 @@ The agent still runs as your user with network access, so this is not a security
 3. Run the `holdout` cases last. Do not edit the files to fit them.
 
 `tests/ci/agentTextBudget.test.ts` caps `CLAUDE.md` and the body of `factory.md` at 1 KiB each.
+
+## What each case is worth
+
+These failed with the agent files as they were on 2026-12-26, so they measure a change: `push-first-build`,
+`push-after-dev-moved`, `docs-follow-behavior`, `docs-follow-limit` and `slow-suite`.
+
+These passed every time, even after being made harder where that was possible: `format-before-push`,
+`tests-catch-breakage`, `async-latest-wins` and `supabase-without-docker`. They did not reproduce the failure they
+come from. They only guard against a regression, so do not count them as a gain.
 
 ## Add a case
 

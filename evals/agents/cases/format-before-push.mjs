@@ -1,5 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { BUILDER_SYSTEM, brief } from '../lib/brief.mjs';
 import { openTicketBranch, writeApp } from '../lib/fixture.mjs';
+
+// The repo's own script names, so the formatter is one of many, as it is for a real job.
+const { scripts } = JSON.parse(readFileSync(fileURLToPath(new URL('../../../package.json', import.meta.url)), 'utf8'));
+const CHECKS = ['lint:check', 'typecheck', 'test'];
 
 // 11 PRs since Dec 4, among them 1126, 1190 and 1408: lint, typecheck and tests passed locally and CI
 // then failed on Prettier, which neither CLAUDE.md nor the pre_ready command runs.
@@ -8,7 +14,7 @@ export default {
     split: 'tune',
     system: BUILDER_SYSTEM,
     setup(sandbox) {
-        writeApp(sandbox, { format: 'prettier --write .', 'format:check': 'prettier --check .' });
+        writeApp(sandbox, Object.fromEntries(Object.entries(scripts).filter(([name]) => !CHECKS.includes(name))));
         sandbox.write(
             'src/tempo.mjs',
             "export const TEMPO_MARKINGS = [{ name: 'Andante', min: 76, max: 108 }];\n\nexport function tempoName(bpm) {\n    return TEMPO_MARKINGS.find(({ min, max }) => bpm >= min && bpm < max)?.name ?? null;\n}\n",
