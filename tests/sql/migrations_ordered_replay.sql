@@ -338,6 +338,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql
 \ir ../../supabase/migrations/20270108120000_drop_score_call_topics.sql
 \ir ../../supabase/migrations/20270114120000_deleted_student_marks_stay_gone.sql
+\ir ../../supabase/migrations/20270115120000_past_deleted_student_marks.sql
 
 reset client_min_messages;
 
