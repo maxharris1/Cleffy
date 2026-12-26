@@ -12,6 +12,7 @@ import type * as CopyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
 import type * as RosterService from '@/features/roster/rosterService';
 import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
+import { resetViewerHandoff, stageViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
 import type * as Supabase from '@/lib/supabase';
 import { perfReport } from '@/lib/perf';
@@ -568,6 +569,7 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    resetViewerHandoff();
     vi.useRealTimers();
     resetInkRecoveryForTests();
     performance.clearMarks();
@@ -1003,6 +1005,52 @@ describe('CloudViewer warm open', () => {
         expect(screen.getByText('Nocturne (cached)')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument();
         expect(screen.queryByTestId('share-export-menu')).not.toBeInTheDocument();
+    });
+});
+
+describe('CloudViewer opened from a list row that names only the file', () => {
+    const sharedPath = `00000000-0000-0000-0000-000000000000/${'a'.repeat(64)}.pdf`;
+    const row = serverDoc({ title: 'Nocturne (list row)', storage_path: sharedPath });
+
+    /** The real services over a fake server, and every path they ask Storage for. */
+    const openFromRow = async () => {
+        const service = await vi.importActual<typeof DocumentsService>('@/features/library/documentsService');
+        const server = await copyOnSharedPdf(sharedPath);
+        prefetchScoreUrl.mockImplementation(service.prefetchScoreUrl);
+        const asked: string[] = [];
+        server.onStorage = (path) => void asked.push(path);
+        sessionKind.userType = 'student';
+        const answer = deferred<DocumentRow | null>();
+        fetchDocument.mockReturnValue(answer.promise);
+        stageViewerHandoff(DOC_ID, { doc: row });
+        renderViewer();
+        await waitFor(() => expect(asked).toEqual([sharedPath]));
+        return { answer, asked };
+    };
+
+    it('signs that file once, and shows no score until the server confirms', async () => {
+        fetchMyRole.mockResolvedValue('viewer');
+        const { answer, asked } = await openFromRow();
+        await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+        expect(screen.queryByTestId('pdf-viewport')).not.toBeInTheDocument();
+
+        answer.resolve({ ...row, copy_kind: 'student' });
+
+        expect(await screen.findByTestId('pdf-viewport')).toHaveAttribute('data-readonly', 'true');
+        expect(pdfProps.current?.data).toMatchObject({ url: `signed:${sharedPath}` });
+        expect(asked).toEqual([sharedPath]);
+    });
+
+    it('shows nothing of the score to a student who has lost access', async () => {
+        fetchMyRole.mockResolvedValue(null);
+        const { answer, asked } = await openFromRow();
+
+        answer.resolve(null);
+
+        expect(await screen.findByText(/access was revoked/)).toBeInTheDocument();
+        expect(screen.queryByTestId('pdf-viewport')).not.toBeInTheDocument();
+        expect(screen.queryByText(row.title)).not.toBeInTheDocument();
+        expect(asked).toEqual([sharedPath]);
     });
 });
 

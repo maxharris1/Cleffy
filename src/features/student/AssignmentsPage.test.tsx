@@ -8,6 +8,7 @@ import type * as sessionModule from '@/features/auth/session';
 import { IDLE_LESSON_CALL_CONTEXT, LessonCallContext } from '@/features/call/lessonCallContext';
 import { AssignmentsPage, ASSIGNMENTS_REFRESH_MS } from '@/features/student/AssignmentsPage';
 import type { AssignedScore } from '@/features/student/studentApi';
+import { consumeViewerHandoff, resetViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { getDb } from '@/sync/db';
 import type { AssignmentRow, ManagedStudentRow } from '@/types/database';
 
@@ -110,6 +111,7 @@ const renderAssignments = () =>
             <Routes>
                 <Route path="/assignments" element={<AssignmentsPage />} />
                 <Route path="/student" element={<StudentLoginStub />} />
+                <Route path="/doc/:documentId" element={<p>viewer</p>} />
             </Routes>
         </MemoryRouter>,
     );
@@ -127,6 +129,7 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    resetViewerHandoff();
     vi.useRealTimers();
 });
 
@@ -341,6 +344,38 @@ describe('AssignmentsPage', () => {
 
         expect(await screen.findByRole('link', { name: /Prelude and Fugue/ })).toBeInTheDocument();
         expect(signOut).not.toHaveBeenCalled();
+    });
+
+    it('tells the viewer which file the clicked piece reads, and claims nothing about access', async () => {
+        const piece = assigned('doc-1', 'Nocturne');
+        piece.document.storage_path = `00000000-0000-0000-0000-000000000000/${'a'.repeat(64)}.pdf`;
+        fetchMyAssignments.mockResolvedValue([piece]);
+        renderAssignments();
+
+        fireEvent.click(await screen.findByRole('link', { name: /Nocturne/ }));
+
+        expect(await screen.findByText('viewer')).toBeInTheDocument();
+        // Exactly the row: a role, bytes or a signed URL here would let the
+        // viewer paint before the server confirms the student.
+        expect(consumeViewerHandoff('doc-1')).toEqual({ doc: piece.document });
+    });
+
+    it('opens a piece from a cached list that has no storage path', async () => {
+        const piece = assigned('doc-1', 'Prelude and Fugue');
+        const { storage_path: _, ...document } = piece.document;
+        await getDb().assignmentsCache.put({
+            userId: 'student-1',
+            scores: [{ ...piece, document }] as never,
+            cachedAt: '2026-10-10T00:00:00Z',
+        });
+        fetchMyAssignments.mockReturnValue(new Promise(() => undefined));
+        renderAssignments();
+
+        fireEvent.click(await screen.findByRole('link', { name: /Prelude and Fugue/ }));
+
+        expect(await screen.findByText('viewer')).toBeInTheDocument();
+        expect(consumeViewerHandoff('doc-1')?.doc.storage_path).toBeUndefined();
+        await getDb().assignmentsCache.clear();
     });
 
     it('puts the teacher’s call notice with Join call and Later under the ink bar', async () => {
