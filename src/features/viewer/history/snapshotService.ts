@@ -1,5 +1,9 @@
 import { isCloudDocId } from '@/features/library/documentsService';
-import { localDateString, type LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
+import {
+    localDateString,
+    type LocalAnnotationSnapshot,
+    type SnapshotDay,
+} from '@/features/viewer/history/snapshotTypes';
 import { getSupabase } from '@/lib/supabase';
 import { getDb, type ScribblerDb } from '@/sync/db';
 import type { AnnotationSnapshotRow } from '@/types/database';
@@ -103,24 +107,70 @@ export const ensureDayStartingSnapshot = async (
     return snapshot;
 };
 
-export const listSnapshots = async (docId: string): Promise<LocalAnnotationSnapshot[]> => {
+/**
+ * The days with a saved starting point, newest first, without their marks: a
+ * day's marks are most of its size, and are read when it is opened
+ * (getSnapshot). `complete` is false when the server could not be asked, so
+ * only the days held on this device are listed.
+ */
+export const listSnapshotDays = async (docId: string): Promise<{ days: SnapshotDay[]; complete: boolean }> => {
     const db = getDb();
+    let remote: SnapshotDay[] | null = null;
     if (isCloudDocId(docId)) {
-        // Upload first so the pull below reconciles this device's own
-        // starting point against the server's choice for the day.
+        // Upload first so the list below holds this device's own starting
+        // point, or the server's choice for the day.
         await retryPendingSnapshots(db, docId).catch(() => undefined);
-        await pullSnapshotsRemote(db, docId).catch(() => undefined);
+        remote = await fetchSnapshotDays(docId).catch(() => null);
     }
-    const rows = await db.annotationSnapshots.where('docId').equals(docId).toArray();
-    return rows.sort((a, b) => b.capturedOn.localeCompare(a.capturedOn));
+    const days = new Map<string, SnapshotDay>(remote?.map((day) => [day.capturedOn, day]));
+    await db.annotationSnapshots
+        .where('docId')
+        .equals(docId)
+        .each(({ id, capturedOn, payload }) => {
+            const listed = days.get(capturedOn);
+            // The server's row is the day's starting point everywhere, so a
+            // different one here says nothing about it.
+            if (!listed || listed.id === id) {
+                days.set(capturedOn, { id, capturedOn, markCount: payload.filter((a) => !a.deletedAt).length });
+            }
+        });
+    return {
+        days: [...days.values()].sort((a, b) => b.capturedOn.localeCompare(a.capturedOn)),
+        complete: remote !== null || !isCloudDocId(docId),
+    };
 };
 
+/**
+ * One day with its marks. Always the server's copy when it can be reached,
+ * even if this device holds one: deleting a student takes their marks out of
+ * the saved days. Throws when the day is neither reachable nor held here.
+ */
 export const getSnapshot = async (docId: string, snapshotId: string): Promise<LocalAnnotationSnapshot | null> => {
-    const row = await getDb().annotationSnapshots.get(snapshotId);
-    if (!row || row.docId !== docId) {
-        return null;
+    const db = getDb();
+    let unreachable = false;
+    if (isCloudDocId(docId)) {
+        const epoch = writeEpoch;
+        const remote = await fetchSnapshot(docId, snapshotId).catch(() => undefined);
+        if (epoch !== writeEpoch) {
+            return null;
+        }
+        if (remote) {
+            // Kept for offline use; a refused write costs that, not the view.
+            await adoptServerSnapshot(db, remote, epoch).catch((err: unknown) => {
+                console.warn('Could not keep the day on this device', err);
+            });
+            return remote;
+        }
+        unreachable = remote === undefined;
     }
-    return row;
+    const row = await db.annotationSnapshots.get(snapshotId);
+    if (row?.docId === docId) {
+        return row;
+    }
+    if (unreachable) {
+        throw new Error('Could not load this day. Check your connection, then try again.');
+    }
+    return null;
 };
 
 /** PostgREST statuses that will not change on retry (RLS, invalid input). */
@@ -282,25 +332,43 @@ export const countPendingSnapshots = async (db: ScribblerDb = getDb()): Promise<
         .filter((row) => isCloudDocId(row.docId))
         .count();
 
-/** Cap remote snapshot pull — lesson history UI is recent-first. */
+/** Cap on the days listed — lesson history UI is recent-first. */
 export const SNAPSHOT_PULL_LIMIT = 30;
 
-const pullSnapshotsRemote = async (db: ScribblerDb, docId: string): Promise<void> => {
-    const epoch = writeEpoch;
+/** Offline, a request only fails after the auth client's retries; nothing is gained by waiting for it. */
+const refuseOffline = (): void => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('offline');
+    }
+};
+
+const fetchSnapshotDays = async (docId: string): Promise<SnapshotDay[]> => {
+    refuseOffline();
     const { data, error } = await getSupabase()
         .from('annotation_snapshots')
-        .select('*')
+        .select('id, captured_on')
         .eq('document_id', docId)
         .order('captured_on', { ascending: false })
         .limit(SNAPSHOT_PULL_LIMIT);
     if (error) {
         throw new Error(error.message);
     }
-    for (const row of data ?? []) {
-        // Per row, replacing any local snapshot for the same day: a blind
-        // bulkPut would now trip the unique index (and used to keep both).
-        await adoptServerSnapshot(db, toLocal(row), epoch);
+    return data.map((row) => ({ id: row.id, capturedOn: row.captured_on, markCount: null }));
+};
+
+/** Null when the server holds no such day for this account. */
+const fetchSnapshot = async (docId: string, snapshotId: string): Promise<LocalAnnotationSnapshot | null> => {
+    refuseOffline();
+    const { data, error } = await getSupabase()
+        .from('annotation_snapshots')
+        .select('*')
+        .eq('document_id', docId)
+        .eq('id', snapshotId)
+        .maybeSingle();
+    if (error) {
+        throw new Error(error.message);
     }
+    return data ? toLocal(data) : null;
 };
 
 const isConstraintError = (err: unknown): boolean => {

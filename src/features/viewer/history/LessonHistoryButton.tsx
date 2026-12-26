@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import { getSnapshot, listSnapshots, SNAPSHOT_PULL_LIMIT } from '@/features/viewer/history/snapshotService';
-import type { LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
+import { getSnapshot, listSnapshotDays, SNAPSHOT_PULL_LIMIT } from '@/features/viewer/history/snapshotService';
+import type { SnapshotDay } from '@/features/viewer/history/snapshotTypes';
 import type { AnnotationStore } from '@/sync/annotationStore';
 import { Button } from '@/ui/Button';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
@@ -64,19 +64,30 @@ const LessonHistoryDialog = ({
     onRestore?: () => void;
     onClose: () => void;
 }) => {
-    const [rows, setRows] = useState<LocalAnnotationSnapshot[] | null>(null);
+    const [rows, setRows] = useState<SnapshotDay[] | null>(null);
+    const [complete, setComplete] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const [openingId, setOpeningId] = useState<string | null>(null);
     const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
+    // A day takes time to download. Closed meanwhile, it must not change the score.
+    const closedRef = useRef(false);
+    useEffect(() => {
+        closedRef.current = false;
+        return () => {
+            closedRef.current = true;
+        };
+    }, []);
     // Only true history viewing counts — an import-preview overlay is not ours.
     const viewing = store.overlayMode === 'history';
 
     useEffect(() => {
         let cancelled = false;
-        void listSnapshots(store.docId)
+        void listSnapshotDays(store.docId)
             .then((list) => {
                 if (!cancelled) {
-                    setRows(list);
+                    setRows(list.days);
+                    setComplete(list.complete);
                 }
             })
             .catch((err: unknown) => {
@@ -91,8 +102,13 @@ const LessonHistoryDialog = ({
 
     const viewDay = async (snapshotId: string) => {
         setBusy(true);
+        setOpeningId(snapshotId);
+        setError(null);
         try {
             const snap = await getSnapshot(store.docId, snapshotId);
+            if (closedRef.current) {
+                return;
+            }
             if (!snap) {
                 setError('Snapshot not found');
                 return;
@@ -100,8 +116,11 @@ const LessonHistoryDialog = ({
             onRevealScore?.();
             store.setHistoryOverlay(snap.payload);
             onClose();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not load this day');
         } finally {
             setBusy(false);
+            setOpeningId(null);
         }
     };
 
@@ -110,8 +129,12 @@ const LessonHistoryDialog = ({
             return;
         }
         setBusy(true);
+        setError(null);
         try {
             const snap = await getSnapshot(store.docId, snapshotId);
+            if (closedRef.current) {
+                return;
+            }
             if (!snap) {
                 setError('Snapshot not found');
                 return;
@@ -155,9 +178,14 @@ const LessonHistoryDialog = ({
 
             <div className="mt-4">
                 {error ? <ErrorText className="mb-2">{error}</ErrorText> : null}
+                {rows !== null && !complete ? (
+                    <p className="mb-2 text-[13px] text-ink-muted">
+                        Couldn&apos;t reach the server. Only days saved on this device are listed.
+                    </p>
+                ) : null}
                 {rows === null ? (
                     <LoadingText className="text-sm">Loading…</LoadingText>
-                ) : rows.length === 0 ? (
+                ) : rows.length === 0 && !complete ? null : rows.length === 0 ? (
                     <p className="text-[15px] leading-normal text-ink-muted">
                         No daily starting points yet. The first mark you make each day freezes that morning&apos;s state
                         automatically.
@@ -179,9 +207,11 @@ const LessonHistoryDialog = ({
                                         <p className="text-[15px] font-semibold text-ink">
                                             {formatDay(row.capturedOn)}
                                         </p>
-                                        <p className="text-[13px] text-ink-muted tabular-nums">
-                                            {row.payload.filter((a) => !a.deletedAt).length} marks
-                                        </p>
+                                        {row.markCount === null ? null : (
+                                            <p className="text-[13px] text-ink-muted tabular-nums">
+                                                {row.markCount} marks
+                                            </p>
+                                        )}
                                     </div>
                                     <div className="flex shrink-0 gap-2">
                                         <button
@@ -190,7 +220,7 @@ const LessonHistoryDialog = ({
                                             onClick={() => void viewDay(row.id)}
                                             className={buttonClassName('accentGhost', 'sm')}
                                         >
-                                            View
+                                            {openingId === row.id ? 'Opening…' : 'View'}
                                         </button>
                                         {canRestore ? (
                                             <Button

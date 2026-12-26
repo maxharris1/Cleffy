@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
+import type { LocalAnnotationSnapshot, SnapshotDay } from '@/features/viewer/history/snapshotTypes';
 import type { AnnotationStore } from '@/sync/annotationStore';
 
 const toast = vi.hoisted(() => ({
@@ -14,11 +14,11 @@ const toast = vi.hoisted(() => ({
 }));
 vi.mock('@/ui/toast', async (importOriginal) => ({ ...(await importOriginal<object>()), toast }));
 
-const listSnapshots = vi.fn();
+const listSnapshotDays = vi.fn();
 const getSnapshot = vi.fn();
 vi.mock('@/features/viewer/history/snapshotService', () => ({
     SNAPSHOT_PULL_LIMIT: 30,
-    listSnapshots: (...args: unknown[]) => listSnapshots(...args),
+    listSnapshotDays: (...args: unknown[]) => listSnapshotDays(...args),
     getSnapshot: (...args: unknown[]) => getSnapshot(...args),
 }));
 
@@ -36,6 +36,8 @@ const SNAPSHOT: LocalAnnotationSnapshot = {
     pending: 0,
 };
 
+const DAY: SnapshotDay = { id: 'snap-1', capturedOn: '2026-10-22', markCount: null };
+
 const storeWith = (restoreFromSnapshot: () => Promise<void>) =>
     ({
         docId: 'doc-1',
@@ -45,7 +47,7 @@ const storeWith = (restoreFromSnapshot: () => Promise<void>) =>
     }) as unknown as AnnotationStore;
 
 beforeEach(() => {
-    listSnapshots.mockResolvedValue([SNAPSHOT]);
+    listSnapshotDays.mockResolvedValue({ days: [DAY], complete: true });
     getSnapshot.mockResolvedValue(SNAPSHOT);
 });
 
@@ -146,5 +148,70 @@ describe('LessonHistoryButton', () => {
             [...confirmDialog.querySelectorAll('button')].find((b) => b.textContent === 'Restore') as HTMLButtonElement,
         );
         await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
+    });
+
+    it('counts marks only for the days this device holds', async () => {
+        listSnapshotDays.mockResolvedValue({
+            days: [
+                { ...DAY, markCount: 12 },
+                { id: 'snap-0', capturedOn: '2026-10-21', markCount: null },
+            ],
+            complete: true,
+        });
+        render(<LessonHistoryButton store={storeWith(vi.fn())} canRestore />);
+        await userEvent.setup().click(screen.getByRole('button', { name: 'History' }));
+
+        expect(await screen.findAllByRole('listitem')).toHaveLength(2);
+        expect(screen.getAllByText(/marks$/).map((p) => p.textContent)).toEqual(['12 marks']);
+    });
+
+    it('says when only saved days are listed, and does not claim there is no history', async () => {
+        listSnapshotDays.mockResolvedValue({ days: [], complete: false });
+        render(<LessonHistoryButton store={storeWith(vi.fn())} canRestore />);
+        await userEvent.setup().click(screen.getByRole('button', { name: 'History' }));
+
+        expect(await screen.findByText(/Only days saved on this device/)).toBeInTheDocument();
+        expect(screen.queryByText(/No daily starting points yet/)).not.toBeInTheDocument();
+    });
+
+    it('shows that a day is opening, and says so when it cannot be loaded', async () => {
+        let fail: (err: Error) => void = () => undefined;
+        getSnapshot.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+        const store = storeWith(vi.fn());
+        render(<LessonHistoryButton store={store} canRestore />);
+        const user = userEvent.setup();
+        await user.click(screen.getByRole('button', { name: 'History' }));
+        await user.click(await screen.findByRole('button', { name: 'View' }));
+        expect(screen.getByRole('button', { name: 'Opening…' })).toBeDisabled();
+
+        fail(new Error('Could not load this day.'));
+
+        expect(await screen.findByText('Could not load this day.')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'View' })).toBeEnabled();
+        expect(store.setHistoryOverlay).not.toHaveBeenCalled();
+    });
+
+    it.each(['View', 'Restore'] as const)('changes nothing if closed while %s is downloading', async (action) => {
+        let arrive: (snap: LocalAnnotationSnapshot) => void = () => undefined;
+        getSnapshot.mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+        const restoreFromSnapshot = vi.fn(async () => undefined);
+        const store = storeWith(restoreFromSnapshot);
+        const { unmount } = render(<LessonHistoryButton store={store} canRestore />);
+        if (action === 'Restore') {
+            await restore();
+        } else {
+            const user = userEvent.setup();
+            await user.click(screen.getByRole('button', { name: 'History' }));
+            await user.click(await screen.findByRole('button', { name: 'View' }));
+        }
+        expect(getSnapshot).toHaveBeenCalled();
+
+        unmount();
+        arrive(SNAPSHOT);
+        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(store.setHistoryOverlay).not.toHaveBeenCalled();
+        expect(restoreFromSnapshot).not.toHaveBeenCalled();
     });
 });
