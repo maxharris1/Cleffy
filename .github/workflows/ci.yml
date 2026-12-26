@@ -56,7 +56,7 @@ jobs:
                   else
                       echo "run_db=false" >> "$GITHUB_OUTPUT"
                   fi
-                  if has '^(supabase/|tests/(billing|storage|auth|analytics|student|qa)/|src/features/(billing|auth|student|account)|src/lib/supabase|src/services/|scripts/ci/reserve-supabase-ports|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
+                  if has '^(supabase/|tests/(billing|storage|auth|analytics|student|qa)/|src/features/(billing|auth|student|account)|src/features/library/Library(Page|Shell)|src/lib/supabase|src/services/|scripts/ci/reserve-supabase-ports|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
                       echo "run_stack=true" >> "$GITHUB_OUTPUT"
                   else
                       echo "run_stack=false" >> "$GITHUB_OUTPUT"
@@ -127,13 +127,17 @@ jobs:
               env:
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
                   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-              run: git diff -z --name-only --diff-filter=ACMR "$BASE_SHA...$HEAD_SHA" | xargs -0 -r npx prettier --check --ignore-unknown
+              run: |
+                  set -euo pipefail
+                  bash scripts/ci/pr-prettier-check.test.sh
+                  bash scripts/ci/pr-prettier-check.sh "$BASE_SHA" "$HEAD_SHA"
 
     test:
         needs: plan
         name: test (${{ matrix.shard }}/2)
         runs-on: ubuntu-latest
-        timeout-minutes: 6
+        # A shard takes 4 to 5.5 minutes; slow runners have been cut off at 6.
+        timeout-minutes: 10
         strategy:
             fail-fast: false
             matrix:
@@ -392,6 +396,34 @@ jobs:
                   CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
                   CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
                       npx vitest run tests/qa/qaSeedStatesLocal.test.ts
+            - uses: denoland/setup-deno@v2
+              with:
+                  deno-version: v2.1.4
+            # The real access-grant-accept handler behind the QA lane's Deno
+            # functions server, allowed only loopback network: a checkout,
+            # mail or other hosted call from the function fails here.
+            - name: Gift acceptance journey (giftAcceptanceJourney.test.ts through local auth, the function and Postgres)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+                  lane="$RUNNER_TEMP/gift-lane"
+                  mkdir -p "$lane"
+                  deno cache --config supabase/functions/deno.json supabase/functions/access-grant-accept/index.ts
+                  SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                      deno run --allow-net=127.0.0.1,localhost --allow-env --allow-read --allow-write="$lane" \
+                      --config supabase/functions/deno.json scripts/qa/functions-server.ts \
+                      "$GITHUB_WORKSPACE/supabase/functions" "$API_URL" "$lane/functions.url" >"$lane/functions.log" 2>&1 &
+                  for _ in $(seq 60); do [ -s "$lane/functions.url" ] && break; sleep 1; done
+                  [ -s "$lane/functions.url" ] || { echo "::error::the functions server never listened"; cat "$lane/functions.log"; exit 1; }
+                  CLEFFY_REQUIRE_LOCAL_DB=1 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
+                  CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+                  CLEFFY_LOCAL_FUNCTIONS_URL="$(cat "$lane/functions.url")" \
+                      npx vitest run --reporter=verbose tests/qa/giftAcceptanceJourney.test.ts || { cat "$lane/functions.log"; exit 1; }
+                  if grep -iE 'requires net access|NotCapable|PermissionDenied' "$lane/functions.log"; then
+                      echo "::error::the function tried to reach a non-local host"; exit 1
+                  fi
+                  echo "function-side non-local network attempts: 0"
             - name: QA seeded states sign in through the login form (qaSeedStatesLogin.test.ts)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
@@ -400,6 +432,51 @@ jobs:
                   for _ in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; sleep 1; done
                   CLEFFY_REQUIRE_LOCAL_DB=1 CLEFFY_E2E_BASE=http://127.0.0.1:5173 \
                       npx vitest run tests/qa/qaSeedStatesLogin.test.ts || { cat /tmp/vite.log; exit 1; }
+            - name: Trial browser checks (tests/qa/trialBrowser/ against Vite on 5174)
+              run: |
+                  eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
+                  VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_ANON_KEY="$ANON_KEY" \
+                  VITE_STRIPE_PRICE_PERSONAL_MONTHLY=price_qa_personal_monthly \
+                  VITE_STRIPE_PRICE_PERSONAL_ANNUAL=price_qa_personal_annual \
+                  VITE_STRIPE_PRICE_TEACHER_MONTHLY=price_qa_teacher_monthly \
+                  VITE_STRIPE_PRICE_TEACHER_ANNUAL=price_qa_teacher_annual \
+                      npx vite --host 127.0.0.1 --port 5174 --strictPort >/tmp/vite-trial.log 2>&1 &
+                  for _ in $(seq 60); do curl -sf http://127.0.0.1:5174/ >/dev/null && break; sleep 1; done
+                  curl -sf http://127.0.0.1:5174/ >/dev/null || { echo "::error::Vite on 5174 never answered"; cat /tmp/vite-trial.log; exit 1; }
+                  CLEFFY_REQUIRE_LOCAL_DB=1 CLEFFY_E2E_BASE=http://127.0.0.1:5174 \
+                  CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
+                  CLEFFY_E2E_EVIDENCE_DIR="$RUNNER_TEMP/trial-evidence" \
+                      npx vitest run --maxWorkers=2 --reporter=default --reporter=json \
+                          --outputFile.json="$RUNNER_TEMP/trial.json" tests/qa/trialBrowser/ ||
+                      { cat /tmp/vite-trial.log; exit 1; }
+            - name: No trial browser case was skipped and at least one ran
+              run: |
+                  jq -r '.testResults[] | select(any(.assertionResults[]; .status != "passed" and .status != "failed")) | .name' "$RUNNER_TEMP/trial.json" | while read -r file; do echo "::error file=${file#"$GITHUB_WORKSPACE/"}::tests skipped in this file"; done
+                  jq -e '.success and .numTotalTests > 0 and .numPendingTests == 0 and .numTodoTests == 0' "$RUNNER_TEMP/trial.json"
+            - name: Trial browser report
+              if: always()
+              run: |
+                  json="$RUNNER_TEMP/trial.json"
+                  [ -f "$json" ] || { echo "No trial browser report: the run did not finish." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+                  shopt -s nullglob
+                  files=("$RUNNER_TEMP"/trial-evidence/trial-browser/*.json)
+                  evidence="$(jq -s . "${files[@]}" </dev/null)"
+                  {
+                      echo "### Trial browser checks"
+                      jq -r '"Passed \(.numPassedTests), failed \(.numFailedTests), skipped \(.numPendingTests + .numTodoTests), total \(.numTotalTests)."' "$json"
+                      jq -r '[.testResults[].assertionResults[] | select(.status != "passed" and .status != "failed") | .fullName] | if length > 0 then "Skipped: " + join("; ") else empty end' "$json"
+                      echo
+                      echo "| Case | Status | Outcomes | Blocked |"
+                      echo "| --- | --- | --- | --- |"
+                      jq -r --argjson evidence "$evidence" '[.testResults[].assertionResults[]] as $tests | $evidence[] | .case as $case | "| \($case) | \([$tests[] | select(.title == $case) | .status] | first // "unknown") | \(.outcomes | join(", ")) | \(.blocked | to_entries | map("\(.key) \(.value)") | join(", ")) |"' "$json"
+                  } >> "$GITHUB_STEP_SUMMARY"
+            - name: Upload the trial browser evidence
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: trial-browser-evidence
+                  path: ${{ runner.temp }}/trial-evidence
+                  if-no-files-found: warn
 
     # Required status check context in protect-main ruleset. Fast pass-through
     # on PRs to dev that do not touch services/omr-service; always runs in full
@@ -520,8 +597,12 @@ jobs:
               run: >-
                   deno test --config supabase/functions/deno.json --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY
                   supabase/functions/imslp-work/index_test.ts
-            - name: imslp-download Server-Timing Deno tests
-              run: deno test --config supabase/functions/deno.json supabase/functions/imslp-download/timing_test.ts
+            - name: IMSLP search handler and import preflight Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY
+                  supabase/functions/imslp-search/index_test.ts
+                  supabase/functions/imslp-download/preflight_test.ts
+                  supabase/functions/imslp-download/timing_test.ts
             - name: Share v2 Edge Function Deno tests
               run: >-
                   deno test --config supabase/functions/deno.json
@@ -533,6 +614,14 @@ jobs:
               run: >-
                   deno test --config supabase/functions/deno.json --allow-env=OMR_SERVICE_URL,OMR_SERVICE_SECRET
                   supabase/functions/score-analyze/push_test.ts
+            - name: Admin activity alert Deno tests
+              run: deno test --config supabase/functions/deno.json supabase/functions/_shared/adminAlerts_test.ts
+            - name: admin-alerts handler Deno tests
+              run: deno test --config supabase/functions/deno.json supabase/functions/admin-alerts/index_test.ts
+            - name: Resend delivery allowlist Deno tests
+              run: >-
+                  deno test --config supabase/functions/deno.json --allow-env=RESEND_ALLOWED_DOMAINS
+                  supabase/functions/_shared/resendDelivery_test.ts
 
     # Single required aggregator context for protect-main and the factory.
     # `if: always()` so it reports even when a job it needs failed or was skipped.

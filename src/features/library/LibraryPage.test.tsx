@@ -1,6 +1,6 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
+import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as InstallSurfaceModule from '@/features/install/installSurface';
@@ -41,6 +41,8 @@ const setDocumentTag = vi.fn();
 const fetchLibraryBootstrap = vi.fn();
 const readCachedLibraryList = vi.fn();
 const writeCachedLibraryList = vi.fn();
+const prependCachedLibraryDocument = vi.fn();
+const applyLibraryStarter = vi.fn();
 const fetchDocumentsByIds = vi.fn();
 const fetchCopyIndex = vi.fn();
 const listRoster = vi.fn();
@@ -81,6 +83,11 @@ vi.mock('@/features/library/libraryBootstrap', () => ({
     fetchLibraryBootstrap: (...args: unknown[]) => fetchLibraryBootstrap(...args),
     readCachedLibraryList: (...args: unknown[]) => readCachedLibraryList(...args),
     writeCachedLibraryList: (...args: unknown[]) => writeCachedLibraryList(...args),
+    prependCachedLibraryDocument: (...args: unknown[]) => prependCachedLibraryDocument(...args),
+}));
+
+vi.mock('@/features/library/libraryStarter', () => ({
+    applyLibraryStarter: (...args: unknown[]) => applyLibraryStarter(...args),
 }));
 
 vi.mock('@/features/library/tagsService', () => ({
@@ -97,6 +104,8 @@ vi.mock('@/features/library/tagsService', () => ({
 // a time (ROWS_PER_TASK), and make the hundred-row tests crawl.
 vi.mock('@/features/library/thumbnailService', () => ({
     getThumbnail: vi.fn(() => Promise.resolve(null)),
+    readyCoverUrl: () => undefined,
+    primeLibraryCovers: vi.fn(),
 }));
 vi.mock('@/features/share/shareService', async (importActual) => ({
     ...(await importActual<typeof shareServiceModule>()),
@@ -227,6 +236,15 @@ const LocationProbe = () => {
     return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
 };
 
+const NavigateButton = ({ to }: { to: string }) => {
+    const navigate = useNavigate();
+    return (
+        <button type="button" onClick={() => void navigate(to)}>
+            Go elsewhere
+        </button>
+    );
+};
+
 const renderLibrary = (entry = '/library') =>
     render(
         <MemoryRouter initialEntries={[entry]}>
@@ -269,6 +287,8 @@ beforeEach(() => {
     });
     readCachedLibraryList.mockResolvedValue(null);
     writeCachedLibraryList.mockResolvedValue(undefined);
+    prependCachedLibraryDocument.mockResolvedValue(undefined);
+    applyLibraryStarter.mockImplementation(async (_userId: string, documents: unknown[]) => documents);
     mockBootstrap();
     listFavoriteDocumentIds.mockResolvedValue(new Set());
     setDocumentFavorite.mockResolvedValue(undefined);
@@ -423,6 +443,18 @@ describe('LibraryPage', () => {
         } finally {
             document.removeEventListener('keydown', record);
         }
+    });
+
+    it('leaves Escape that ends an IME composition to the input method', async () => {
+        const user = userEvent.setup();
+        renderLibrary();
+        const search = await screen.findByRole('searchbox', { name: 'Search scores' });
+        await user.type(search, 'bach');
+
+        const notPrevented = fireEvent.keyDown(search, { key: 'Escape', isComposing: true });
+
+        expect(notPrevented).toBe(true);
+        expect(search).toHaveValue('bach');
     });
 
     it('says “1 page”, not “1 pages”, for a single-page score', async () => {
@@ -824,6 +856,25 @@ describe('LibraryPage', () => {
         const saving = await screen.findByRole('button', { name: 'Saving…' });
         expect(saving).toBeDisabled();
         expect(within(saving).getByText('Save changes')).toHaveAttribute('aria-hidden', 'true');
+    });
+
+    it('shows the starter score in place of an empty library', async () => {
+        mockBootstrap({ documents: [] });
+        const starter = doc('starter-1', 'Für Elise (Beethoven, Ludwig van)');
+        applyLibraryStarter.mockResolvedValue([starter]);
+        renderLibrary();
+
+        expect(await screen.findByRole('link', { name: 'Für Elise (Beethoven, Ludwig van)' })).toBeInTheDocument();
+        expect(screen.queryByText('No scores yet')).not.toBeInTheDocument();
+        expect(screen.getByText('Ada Teacher · 1 score')).toBeInTheDocument();
+        expect(applyLibraryStarter).toHaveBeenCalledWith('teacher-1', [], false);
+        await waitFor(() =>
+            expect(prependCachedLibraryDocument).toHaveBeenCalledWith(
+                'teacher-1',
+                expect.objectContaining({ documents: [] }),
+                starter,
+            ),
+        );
     });
 
     it('swaps the empty library’s Upload score caption in place while a score uploads', async () => {
@@ -1523,6 +1574,29 @@ describe('pagination and server search', () => {
         expect(screen.queryByText(/Couldn’t search all of your scores/)).not.toBeInTheDocument();
     });
 
+    it('ignores a server search that settles after the query was cleared', async () => {
+        const user = userEvent.setup();
+        mockBootstrap({ documents: firstPage, hasMore: true });
+        let failFirst!: (reason: Error) => void;
+        fetchLibraryPage
+            .mockReturnValueOnce(new Promise((_, reject) => (failFirst = reject)))
+            .mockReturnValueOnce(new Promise(() => undefined));
+        renderLibrary();
+        await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)');
+        const search = screen.getByLabelText('Search scores');
+        await user.type(search, 'gymno');
+        await waitFor(() => expect(fetchLibraryPage).toHaveBeenCalledTimes(1));
+        expect(screen.queryByText('Prelude and Fugue (Bach, Johann Sebastian)')).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Clear search' }));
+        expect(await screen.findByText('Prelude and Fugue (Bach, Johann Sebastian)')).toBeInTheDocument();
+        await act(async () => failFirst(new Error('Could not load scores: offline')));
+
+        await user.type(search, 'gymno');
+        await waitFor(() => expect(fetchLibraryPage).toHaveBeenCalledTimes(2));
+        expect(screen.queryByText(/Couldn’t search all of your scores/)).not.toBeInTheDocument();
+    });
+
     it('drops a deleted score from server results too', async () => {
         const user = userEvent.setup();
         deleteDocument.mockResolvedValue(undefined);
@@ -1967,6 +2041,46 @@ describe('Home Screen banner', () => {
     });
 });
 
+describe('trial ending banner', () => {
+    const trialing = (endsInMs: number) => ({
+        ...FREE_ENTITLEMENTS,
+        tier: 'teacher' as const,
+        status: 'trialing',
+        source: 'subscription' as const,
+        trial_end: new Date(Date.now() + endsInMs).toISOString(),
+        trial_recorded: true,
+    });
+
+    afterEach(() => {
+        outletContext.entitlements = undefined;
+    });
+
+    it('shows above the library two days before a Teacher trial ends', async () => {
+        outletContext.entitlements = trialing(2 * 86_400_000 - 60_000);
+        renderLibrary();
+
+        expect(await screen.findByText(/^Your Teacher trial ends/)).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
+    });
+
+    it('does not show for a grant-deferred first charge cached from the RPC before trial_recorded', async () => {
+        const { trial_recorded: _omitted, ...cached } = trialing(2 * 86_400_000);
+        outletContext.entitlements = cached;
+        renderLibrary();
+
+        await screen.findByRole('heading', { level: 1, name: 'Library' });
+        expect(screen.queryByText(/^Your Teacher trial ends/)).not.toBeInTheDocument();
+    });
+
+    it('does not show for an active subscription', async () => {
+        outletContext.entitlements = { ...trialing(2 * 86_400_000), status: 'active' };
+        renderLibrary();
+
+        await screen.findByRole('heading', { level: 1, name: 'Library' });
+        expect(screen.queryByText(/^Your Teacher trial ends/)).not.toBeInTheDocument();
+    });
+});
+
 describe('LibraryPage student copies', () => {
     const student = (id: string, displayName: string): ManagedStudentRow => ({
         id,
@@ -2112,6 +2226,112 @@ describe('LibraryPage student copies', () => {
             'href',
             '/doc/c-leo-1',
         );
+    });
+
+    const holdNextCopyIndex = () => {
+        let fail!: () => void;
+        fetchCopyIndex.mockImplementationOnce(
+            () =>
+                new Promise((_resolve, reject) => {
+                    fail = () => reject(new Error('Copy lookup failed.'));
+                }),
+        );
+        return () => fail();
+    };
+
+    it('keeps the student shelf up while the copy index reloads after a delete, and when that reload fails', async () => {
+        const user = userEvent.setup();
+        deleteDocument.mockResolvedValue(undefined);
+        renderLibrary('/library?copies=s-leo');
+        const row = (await screen.findByText('Gymnopédie No. 1 (Satie, Erik)')).closest('li')!;
+        const failReload = holdNextCopyIndex();
+        await user.click(within(row).getByRole('button', { name: 'Score actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+        const dialog = await screen.findByRole('alertdialog');
+        await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(2));
+
+        const shelfIsUp = () => {
+            expect(screen.queryByText('Loading copies…')).not.toBeInTheDocument();
+            expect(screen.getByRole('combobox', { name: 'Student' })).toHaveValue('s-leo');
+            expect(screen.getByText('Clair de lune (Debussy, Claude)')).toBeInTheDocument();
+            expect(screen.getByText('Canon in D (Pachelbel, Johann)')).toBeInTheDocument();
+            expect(screen.queryByText('Gymnopédie No. 1 (Satie, Erik)')).not.toBeInTheDocument();
+        };
+        shelfIsUp();
+        await act(async () => failReload());
+        shelfIsUp();
+        expect(screen.queryByText('Copy lookup failed.')).not.toBeInTheDocument();
+    });
+
+    it('leaves no link to a deleted copy in My scores when the copy index reload after the delete fails', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        const user = userEvent.setup();
+        deleteDocument.mockResolvedValue(undefined);
+        renderLibrary('/library?copies=s-leo');
+        let tile: HTMLElement = await screen.findByRole('link', { name: /Gymnopédie/ });
+        while (within(tile).queryAllByRole('button', { name: 'Score actions' }).length === 0) {
+            tile = tile.parentElement!;
+        }
+        const failReload = holdNextCopyIndex();
+        await user.click(within(tile).getByRole('button', { name: 'Score actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+        const dialog = await screen.findByRole('alertdialog');
+        await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(2));
+        await act(async () => failReload());
+        expect(screen.queryByRole('link', { name: /Gymnopédie/ })).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'My scores' }));
+        const groupCopy = await screen.findByRole('link', {
+            name: '1 student copy of Prelude and Fugue (Bach, Johann Sebastian)',
+        });
+        expect(groupCopy).toHaveAttribute('href', '/doc/c-group');
+        expect(document.querySelector('a[href="/doc/c-leo-1"]')).not.toBeInTheDocument();
+    });
+
+    it('keeps tile copy rows while the copy index reloads after an assign, and when that reload fails', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        const user = userEvent.setup();
+        countLiveMarks.mockResolvedValue(0);
+        listAssignmentsForStudents.mockResolvedValue(new Map());
+        assignCopies.mockResolvedValue(['c-new']);
+        renderLibrary();
+        const tileRow = { name: '2 student copies of Prelude and Fugue (Bach, Johann Sebastian)' };
+        await screen.findByRole('button', tileRow);
+        const failReload = holdNextCopyIndex();
+        await openScoreMenu(user, 1);
+        await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Assign to students' });
+        await user.click(await within(dialog).findByRole('checkbox', { name: /Leo Martin/ }));
+        await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(2));
+
+        expect(screen.getByRole('button', tileRow)).toBeInTheDocument();
+        await act(async () => failReload());
+        expect(screen.getByRole('button', tileRow)).toBeInTheDocument();
+    });
+
+    it('retries a failed tile lookup in My scores when the browser comes back online', async () => {
+        window.localStorage.setItem('cleffy:library-view', 'grid');
+        fetchCopyIndex.mockRejectedValueOnce(new Error('Copy lookup failed.'));
+        renderLibrary();
+        await screen.findByRole('link', { name: 'Prelude and Fugue (Bach, Johann Sebastian)' });
+        await waitFor(() => expect(fetchCopyIndex).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('button', { name: /student copies of Prelude/ })).not.toBeInTheDocument();
+
+        act(() => {
+            window.dispatchEvent(new Event('online'));
+        });
+        expect(
+            await screen.findByRole('button', {
+                name: '2 student copies of Prelude and Fugue (Bach, Johann Sebastian)',
+            }),
+        ).toBeInTheDocument();
+        expect(fetchCopyIndex).toHaveBeenCalledTimes(2);
     });
 
     it('opens on My scores, listing the originals', async () => {
@@ -2551,5 +2771,368 @@ describe('LibraryPage student copies', () => {
         await user.click(screen.getByRole('button', { name: 'Student copies' }));
         expect(await screen.findByText('No students yet')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: /students/i })).toHaveAttribute('href', '/students');
+    });
+
+    describe('assign mode', () => {
+        const preludeTitle = 'Prelude and Fugue (Bach, Johann Sebastian)';
+        const chloeTitle = 'An Chloe (Mozart, Wolfgang Amadeus)';
+        const location = () => screen.getByTestId('location').textContent;
+
+        beforeEach(() => {
+            countLiveMarks.mockResolvedValue(0);
+            listAssignmentsForStudents.mockResolvedValue(new Map());
+            assignCopies.mockResolvedValue(['c-new']);
+            mockBootstrap({
+                documents: [
+                    doc('d1', preludeTitle),
+                    doc('d2', chloeTitle),
+                    { ...doc('d3', 'Waltz (Chopin, Frédéric)'), owner_id: 'other' },
+                ],
+            });
+        });
+
+        const assignDialog = () => screen.findByRole('dialog', { name: 'Assign to students' });
+
+        const expectTicked = async (dialog: HTMLElement, name: RegExp, ticked: boolean) => {
+            const box = await within(dialog).findByRole('checkbox', { name });
+            await waitFor(() => (ticked ? expect(box).toBeChecked() : expect(box).not.toBeChecked()));
+        };
+
+        it.each(['grid', 'list'])(
+            'shows the student and opens a %s score in the dialog with them ticked, then assigns it',
+            async (view) => {
+                window.localStorage.setItem('cleffy:library-view', view);
+                const user = userEvent.setup();
+                renderLibrary('/library?assign=s-chloe');
+
+                const subtitle = await screen.findByText(/Pick a score to assign to Chloe Park\./);
+                expect(within(subtitle).getByRole('link', { name: 'Back to Chloe’s page' })).toHaveAttribute(
+                    'href',
+                    '/students/s-chloe',
+                );
+
+                await user.click(await screen.findByRole('link', { name: chloeTitle }));
+                const dialog = await assignDialog();
+                expect(location()).toBe('/library?assign=s-chloe');
+                await expectTicked(dialog, /Chloe Park/, true);
+                await expectTicked(dialog, /Leo Martin/, false);
+
+                await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+                await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+                expect(assignCopies).toHaveBeenCalledWith('d2', ['s-chloe-user'], expect.any(Object));
+                expect(screen.getByText(/Pick a score to assign to Chloe Park\./)).toBeInTheDocument();
+                expect(location()).toBe('/library?assign=s-chloe');
+            },
+        );
+
+        it('still picks for the student when the copy index fails to load', async () => {
+            fetchCopyIndex.mockRejectedValue(new Error('Could not load score copies: offline'));
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            const dialog = await assignDialog();
+            expect(location()).toBe('/library?assign=s-chloe');
+            await expectTicked(dialog, /Chloe Park/, true);
+        });
+
+        it('picks for the student while the copy index is still loading', async () => {
+            fetchCopyIndex.mockReturnValue(new Promise(() => {}));
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            const dialog = await assignDialog();
+            expect(location()).toBe('/library?assign=s-chloe');
+            await expectTicked(dialog, /Chloe Park/, true);
+        });
+
+        it('opens a score shared with the teacher as usual', async () => {
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+
+            await user.click(screen.getByRole('link', { name: 'Waltz (Chopin, Frédéric)' }));
+            expect(location()).toBe('/doc/d3');
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        });
+
+        it('keeps the score menu’s Assign to student… with nobody ticked', async () => {
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+
+            await openScoreMenu(user, 1);
+            await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+            const dialog = await assignDialog();
+            await expectTicked(dialog, /Chloe Park/, false);
+            await expectTicked(dialog, /Leo Martin/, false);
+        });
+
+        it.each([
+            ['without the param', '/library'],
+            ['for an unknown student', '/library?assign=s-nobody'],
+        ])('opens scores and ticks nobody from the menu %s', async (_label, entry) => {
+            const user = userEvent.setup();
+            renderLibrary(entry);
+            const link = await screen.findByRole('link', { name: chloeTitle });
+
+            await openScoreMenu(user, 1);
+            await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+            const dialog = await assignDialog();
+            await expectTicked(dialog, /Chloe Park/, false);
+            await expectTicked(dialog, /Leo Martin/, false);
+            await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            expect(screen.queryByText(/Pick a score to assign/)).not.toBeInTheDocument();
+
+            await user.click(link);
+            expect(location()).toBe('/doc/d2');
+        });
+
+        const deferred = <T,>() => {
+            let resolve!: (value: T) => void;
+            let reject!: (reason: unknown) => void;
+            const promise = new Promise<T>((res, rej) => {
+                resolve = res;
+                reject = rej;
+            });
+            return { promise, resolve, reject };
+        };
+
+        /** The page's own roster read waits on the returned gate; the dialog's read does not. */
+        const holdRoster = () => {
+            const gate = deferred<ManagedStudentRow[]>();
+            listRoster.mockReturnValueOnce(gate.promise);
+            return gate;
+        };
+
+        const holdScores = () => {
+            const gate = deferred<void>();
+            const load = fetchLibraryBootstrap.getMockImplementation();
+            fetchLibraryBootstrap.mockImplementationOnce(async (...args: unknown[]) => {
+                await gate.promise;
+                return load?.(...args);
+            });
+            return gate;
+        };
+
+        const waitingStatus = () => screen.findByRole('status', { name: /Loading your students/ });
+
+        it.each([
+            ['grid', 'roster first'],
+            ['grid', 'roster after the click'],
+            ['list', 'roster first'],
+            ['list', 'roster after the click'],
+        ])('assigns an owned %s score to the intended student once, %s', async (view, order) => {
+            window.localStorage.setItem('cleffy:library-view', view);
+            const rosterGate = holdRoster();
+            const scoresGate = holdScores();
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+
+            if (order === 'roster first') {
+                rosterGate.resolve(roster);
+                await screen.findByText(/Pick a score to assign to Chloe Park\./);
+                scoresGate.resolve();
+                await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            } else {
+                scoresGate.resolve();
+                await user.click(await screen.findByRole('link', { name: chloeTitle }));
+                expect(location()).toBe('/library?assign=s-chloe');
+                expect(await waitingStatus()).toHaveTextContent(chloeTitle);
+                expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+                rosterGate.resolve(roster);
+            }
+
+            const dialog = await assignDialog();
+            expect(location()).toBe('/library?assign=s-chloe');
+            expect(screen.getAllByRole('dialog')).toHaveLength(1);
+            expect(dialog).toHaveTextContent(`“${chloeTitle}”`);
+            await expectTicked(dialog, /Chloe Park/, true);
+            await expectTicked(dialog, /Leo Martin/, false);
+            expect(assignCopies).not.toHaveBeenCalled();
+
+            await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            expect(assignCopies).toHaveBeenCalledTimes(1);
+            expect(assignCopies).toHaveBeenCalledWith('d2', ['s-chloe-user'], expect.any(Object));
+            expect(location()).toBe('/library?assign=s-chloe');
+        });
+
+        it.each(['grid', 'list'])(
+            'lets the %s score menu replace a pending pick while the roster loads',
+            async (view) => {
+                window.localStorage.setItem('cleffy:library-view', view);
+                const rosterGate = holdRoster();
+                const user = userEvent.setup();
+                renderLibrary('/library?assign=s-chloe');
+                await user.click(await screen.findByRole('link', { name: chloeTitle }));
+                await waitingStatus();
+
+                await openScoreMenu(user, 0);
+                await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+                const dialog = await assignDialog();
+                expect(dialog).toHaveTextContent(`“${preludeTitle}”`);
+                await user.click(await within(dialog).findByRole('checkbox', { name: /Leo Martin/ }));
+                await act(async () => {
+                    rosterGate.resolve(roster);
+                    await rosterGate.promise;
+                });
+
+                expect(screen.getAllByRole('dialog')).toHaveLength(1);
+                expect(dialog).toHaveTextContent(`“${preludeTitle}”`);
+                await expectTicked(dialog, /Leo Martin/, true);
+                await expectTicked(dialog, /Chloe Park/, false);
+                await user.click(within(dialog).getByRole('button', { name: 'Assign' }));
+                await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+                expect(assignCopies).toHaveBeenCalledTimes(1);
+                expect(assignCopies).toHaveBeenCalledWith('d1', ['s-leo-user'], expect.any(Object));
+            },
+        );
+
+        it('opens nothing when the score menu’s dialog is cancelled before the roster lands', async () => {
+            const rosterGate = holdRoster();
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            await waitingStatus();
+
+            await openScoreMenu(user, 0);
+            await user.click(screen.getByRole('menuitem', { name: 'Assign to student…' }));
+            const dialog = await assignDialog();
+            await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            await act(async () => {
+                rosterGate.resolve(roster);
+                await rosterGate.promise;
+            });
+
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(assignCopies).not.toHaveBeenCalled();
+        });
+
+        it('offers Retry when the roster read fails, then picks for the student', async () => {
+            const rosterGate = holdRoster();
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await screen.findByRole('link', { name: chloeTitle });
+            rosterGate.reject(new Error('offline'));
+
+            const failure = await screen.findByRole('status', { name: /Couldn’t load your students/ });
+            expect(within(failure).getByRole('link', { name: 'Back to student’s page' })).toHaveAttribute(
+                'href',
+                '/students/s-chloe',
+            );
+            await user.click(within(failure).getByRole('button', { name: 'Retry' }));
+            await screen.findByText(/Pick a score to assign to Chloe Park\./);
+            await user.click(screen.getByRole('link', { name: chloeTitle }));
+            const dialog = await assignDialog();
+            await expectTicked(dialog, /Chloe Park/, true);
+            expect(location()).toBe('/library?assign=s-chloe');
+        });
+
+        it('keeps a pick made while the roster failed and opens it once the retried read lands', async () => {
+            const firstRead = holdRoster();
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            const link = await screen.findByRole('link', { name: chloeTitle });
+            firstRead.reject(new Error('offline'));
+            await screen.findByRole('button', { name: 'Retry' });
+
+            const secondRead = holdRoster();
+            await user.click(link);
+            expect(await waitingStatus()).toHaveTextContent(chloeTitle);
+            secondRead.resolve(roster);
+            const dialog = await assignDialog();
+            await expectTicked(dialog, /Chloe Park/, true);
+            expect(location()).toBe('/library?assign=s-chloe');
+        });
+
+        it.each([
+            ['another student', '/library?assign=s-leo'],
+            ['plain browsing', '/library'],
+            ['the student page', '/students/s-chloe'],
+        ])('drops a pending pick when the teacher moves to %s before the roster lands', async (_label, next) => {
+            const rosterGate = holdRoster();
+            const user = userEvent.setup();
+            render(
+                <MemoryRouter initialEntries={['/library?assign=s-chloe']}>
+                    <LocationProbe />
+                    <NavigateButton to={next} />
+                    <Routes>
+                        <Route element={<ContextFrame />}>
+                            <Route path="/library" element={<LibraryPage />} />
+                        </Route>
+                        <Route path="/students/:id" element={<p>Student page</p>} />
+                    </Routes>
+                </MemoryRouter>,
+            );
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            await waitingStatus();
+
+            await user.click(screen.getByRole('button', { name: 'Go elsewhere' }));
+            expect(location()).toBe(next);
+            rosterGate.resolve(roster);
+            await waitFor(() => expect(listRoster).toHaveBeenCalledTimes(1));
+            await act(async () => {
+                await rosterGate.promise;
+            });
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(screen.queryByRole('status', { name: /Loading your students/ })).not.toBeInTheDocument();
+        });
+
+        it('arms no assignment for a student who already holds the score after a pending pick', async () => {
+            const rosterGate = holdRoster();
+            listAssignmentsForStudents.mockResolvedValue(
+                new Map([['s-chloe-user', [{ copyOf: 'd2', assignment: { document_id: 'c-chloe-d2' } }]]]),
+            );
+            const user = userEvent.setup();
+            renderLibrary('/library?assign=s-chloe');
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            await waitingStatus();
+            rosterGate.resolve(roster);
+
+            const dialog = await assignDialog();
+            const chloe = await within(dialog).findByRole('checkbox', { name: /Chloe Park/ });
+            await waitFor(() => expect(chloe).toBeDisabled());
+            expect(within(dialog).getByRole('button', { name: 'Assign' })).toBeDisabled();
+        });
+
+        it.each([
+            [
+                'archived',
+                's-chloe',
+                [
+                    student('s-leo', 'Leo Martin'),
+                    { ...student('s-chloe', 'Chloe Park'), archived_at: '2026-09-01T00:00:00Z' },
+                ],
+            ],
+            ['unknown', 's-nobody', roster],
+        ])('drops a pending pick for an %s student and then opens scores as usual', async (_label, id, people) => {
+            const rosterGate = holdRoster();
+            const user = userEvent.setup();
+            renderLibrary(`/library?assign=${id}`);
+            await user.click(await screen.findByRole('link', { name: chloeTitle }));
+            await waitingStatus();
+            rosterGate.resolve(people);
+
+            await waitFor(() =>
+                expect(screen.queryByRole('status', { name: /Loading your students/ })).not.toBeInTheDocument(),
+            );
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(location()).toBe(`/library?assign=${id}`);
+            await user.click(screen.getByRole('link', { name: chloeTitle }));
+            expect(location()).toBe('/doc/d2');
+        });
+
+        it('lets copies win over assign', async () => {
+            renderLibrary('/library?copies=s-leo&assign=s-chloe');
+            expect(await screen.findByText(/Leo Martin’s copies\./)).toBeInTheDocument();
+            expect(screen.queryByText(/Pick a score to assign/)).not.toBeInTheDocument();
+        });
     });
 });

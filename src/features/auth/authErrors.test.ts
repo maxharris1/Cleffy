@@ -1,7 +1,13 @@
 import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 
-import { mapAuthError, passwordResetProblem } from '@/features/auth/authErrors';
+import {
+    GOOGLE_SIGN_IN_CANCELLED,
+    GOOGLE_SIGN_IN_UNAVAILABLE,
+    mapAuthError,
+    mapEmailCodeError,
+    passwordResetProblem,
+} from '@/features/auth/authErrors';
 
 describe('mapAuthError', () => {
     it('maps by Auth error code', () => {
@@ -38,6 +44,30 @@ describe('mapAuthError', () => {
     });
 });
 
+describe('mapEmailCodeError', () => {
+    it('names a wrong or expired code, including the codeless sentence GoTrue uses', () => {
+        expect(mapEmailCodeError({ code: 'otp_expired', message: 'Token has expired or is invalid' })).toBe(
+            'That code is wrong or has expired. Request a new one.',
+        );
+        expect(mapEmailCodeError('Token has expired or is invalid')).toBe(
+            'That code is wrong or has expired. Request a new one.',
+        );
+    });
+
+    it('keeps the shared wording for a rate limit or a captcha refusal', () => {
+        expect(mapEmailCodeError({ code: 'over_email_send_rate_limit', message: 'noise' })).toBe(
+            'Too many attempts. Try again later.',
+        );
+        expect(mapEmailCodeError({ code: 'captcha_failed', message: 'captcha protection: request disallowed' })).toBe(
+            'That “I’m human” check didn’t go through. Try it again.',
+        );
+    });
+
+    it('does not pass an unknown failure through', () => {
+        expect(mapEmailCodeError({ message: 'Custom failure' })).toBe('Could not check that code.');
+    });
+});
+
 describe('mapAuthError — password policy refusals', () => {
     it('names the policy when the server calls a password weak', () => {
         expect(mapAuthError({ code: 'weak_password', message: 'Password should contain at least one character' })).toBe(
@@ -57,6 +87,23 @@ describe('mapAuthError — password policy refusals', () => {
         expect(mapAuthError({ code: 'same_password', message: 'noise' })).toBe(
             'Choose a password different from your current one.',
         );
+    });
+});
+
+describe('mapAuthError — Google sign-in', () => {
+    it('maps a cancelled Google sign-in, and a provider that is not switched on', () => {
+        expect(mapAuthError('access_denied')).toBe(GOOGLE_SIGN_IN_CANCELLED);
+        expect(mapAuthError({ code: 'access_denied', message: 'User canceled the authentication' })).toBe(
+            GOOGLE_SIGN_IN_CANCELLED,
+        );
+        expect(mapAuthError('Unsupported provider: provider is not enabled')).toBe(GOOGLE_SIGN_IN_UNAVAILABLE);
+        expect(mapAuthError('Unsupported provider: missing OAuth secret')).toBe(GOOGLE_SIGN_IN_UNAVAILABLE);
+        // An expired email link is also error=access_denied. Its code and its
+        // sentence still win over the cancel copy.
+        expect(mapAuthError({ code: 'otp_expired', message: 'access_denied' })).toBe(
+            'This link has expired. Request a new one.',
+        );
+        expect(mapAuthError('Email link is invalid or has expired')).toBe('This link has expired. Request a new one.');
     });
 });
 

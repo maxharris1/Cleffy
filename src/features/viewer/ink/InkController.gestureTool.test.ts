@@ -65,8 +65,6 @@ const fakeCanvas = (width: number, height: number) => {
 const pointer = (clientX: number, clientY: number) =>
     ({ clientX, clientY, pointerType: 'pen', pressure: 0.5 }) as unknown as PointerEvent;
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
-
 let db: ScribblerDb;
 let store: AnnotationStore;
 let ink: InkController;
@@ -116,15 +114,23 @@ afterEach(() => {
 
 const strokesShown = () => page.shown.length;
 
+const savedMarkIds = async () =>
+    (await db.annotations.toArray())
+        .filter((mark) => !mark.deletedAt)
+        .map((mark) => mark.id)
+        .sort();
+
+const waitForSavedMarks = (count: number) => expect.poll(savedMarkIds, { interval: 10 }).toHaveLength(count);
+
 const startErasingSecondStroke = async () => {
     drawStroke(100, 300);
     drawStroke(300, 300);
-    await settle();
+    await waitForSavedMarks(2);
     expect(strokesShown()).toBe(2);
     useViewerStore.getState().setTool('eraser');
     ink.delegate.onInkDown(pointer(310, 302));
     ink.delegate.onInkMove(pointer(330, 304));
-    await settle();
+    await waitForSavedMarks(1);
     expect(strokesShown()).toBe(1);
 };
 
@@ -134,10 +140,8 @@ describe('InkController ends a gesture with the tool that began it', () => {
         useViewerStore.getState().setTool(null);
         ink.delegate.onInkMove(pointer(335, 304));
         ink.delegate.onInkUp(pointer(335, 304));
-        await settle();
 
         await store.undoLast();
-        await settle();
         expect(strokesShown()).toBe(2);
     });
 
@@ -146,14 +150,12 @@ describe('InkController ends a gesture with the tool that began it', () => {
         useViewerStore.getState().setTool('pen');
         ink.delegate.onInkUp(pointer(330, 304));
         drawStroke(500, 300);
-        await settle();
+        await waitForSavedMarks(2);
         expect(strokesShown()).toBe(2);
 
         await store.undoLast();
-        await settle();
         expect(strokesShown()).toBe(1);
         await store.undoLast();
-        await settle();
         expect(strokesShown()).toBe(2);
     });
 
@@ -163,7 +165,7 @@ describe('InkController ends a gesture with the tool that began it', () => {
         ink.delegate.onInkMove(pointer(340, 300));
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkUp(pointer(340, 300));
-        await settle();
+        await waitForSavedMarks(1);
         expect(strokesShown()).toBe(1);
     });
 });
@@ -173,12 +175,12 @@ describe('InkController erase undo batch', () => {
         drawStroke(100, 300);
         drawStroke(300, 300);
         drawStroke(500, 300);
-        await settle();
+        await waitForSavedMarks(3);
         expect(strokesShown()).toBe(3);
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkDown(pointer(110, 302));
         ink.delegate.onInkMove(pointer(130, 304));
-        await settle();
+        await waitForSavedMarks(2);
         expect(strokesShown()).toBe(2);
         ink.delegate.onInkMove(pointer(310, 302));
         ink.delegate.onInkMove(pointer(330, 304));
@@ -187,68 +189,54 @@ describe('InkController erase undo batch', () => {
     it('one undo restores every mark the gesture erased when the stylus lifts before the last delete lands', async () => {
         await eraseFirstTwoOfThree();
         ink.delegate.onInkUp(pointer(330, 304));
-        await settle();
+        await waitForSavedMarks(1);
         expect(strokesShown()).toBe(1);
 
         await store.undoLast();
-        await settle();
         expect(strokesShown()).toBe(3);
     });
 
     it('one undo restores every mark the gesture erased when the gesture is cancelled before the last delete lands', async () => {
         await eraseFirstTwoOfThree();
         ink.delegate.onInkCancel(pointer(330, 304));
-        await settle();
+        await waitForSavedMarks(1);
         expect(strokesShown()).toBe(1);
 
         await store.undoLast();
-        await settle();
         expect(strokesShown()).toBe(3);
     });
 
     it('undo pressed right after the stylus lifts, before the last delete lands, restores every mark the gesture erased', async () => {
         await eraseFirstTwoOfThree();
         ink.delegate.onInkUp(pointer(330, 304));
-        const undoing = store.undoLast();
-        await settle();
-        await undoing;
-        await settle();
+        await store.undoLast();
         expect(strokesShown()).toBe(3);
 
         await store.redoLast();
-        await settle();
         expect(strokesShown()).toBe(1);
     });
 
     it('undo pressed right after the gesture is cancelled, before the last delete lands, restores every mark the gesture erased', async () => {
         await eraseFirstTwoOfThree();
         ink.delegate.onInkCancel(pointer(330, 304));
-        const undoing = store.undoLast();
-        await settle();
-        await undoing;
-        await settle();
+        await store.undoLast();
         expect(strokesShown()).toBe(3);
 
         await store.redoLast();
-        await settle();
         expect(strokesShown()).toBe(1);
     });
 
     it('undo and redo replay a settled erase as one step', async () => {
         await eraseFirstTwoOfThree();
-        await settle();
+        await waitForSavedMarks(1);
         ink.delegate.onInkUp(pointer(330, 304));
-        await settle();
         expect(strokesShown()).toBe(1);
 
         await store.undoLast();
-        await settle();
         expect(strokesShown()).toBe(3);
         await store.redoLast();
-        await settle();
         expect(strokesShown()).toBe(1);
         await store.undoLast();
-        await settle();
         expect(strokesShown()).toBe(3);
     });
 
@@ -266,17 +254,17 @@ describe('InkController erase undo batch', () => {
         return { held, release };
     };
 
-    const marksSaved = async () => (await db.annotations.toArray()).filter((a) => !a.deletedAt).length;
-
     const undoWhileLastDeletePendingThenDraw = async (end: (e: PointerEvent) => void) => {
         drawStroke(100, 300);
         drawStroke(300, 300);
         drawStroke(500, 300);
-        await settle();
+        await waitForSavedMarks(3);
+        const original = [...store.getPage(0).keys()];
+        expect(original).toHaveLength(3);
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkDown(pointer(110, 302));
         ink.delegate.onInkMove(pointer(130, 304));
-        await settle();
+        await waitForSavedMarks(2);
         expect(strokesShown()).toBe(2);
 
         const gate = holdNextSnapshotCheck();
@@ -288,46 +276,46 @@ describe('InkController erase undo batch', () => {
 
         useViewerStore.getState().setTool('pen');
         drawStroke(700, 300);
-        await settle();
-        expect(await marksSaved()).toBe(2);
-
-        gate.release();
-        await undoing;
-        await settle();
+        const added = [...store.getPage(0).keys()].find((id) => !original.includes(id));
+        try {
+            expect(added).toBeDefined();
+            await expect.poll(savedMarkIds).toEqual([original[2], added].sort());
+        } finally {
+            gate.release();
+            await undoing;
+        }
+        expect(await savedMarkIds()).toEqual([...original, added].sort());
     };
 
     it('undo pressed while the last delete is pending after lift keeps a stroke drawn after the press', async () => {
         await undoWhileLastDeletePendingThenDraw((e) => ink.delegate.onInkUp(e));
         expect(strokesShown()).toBe(4);
-        expect(await marksSaved()).toBe(4);
     });
 
     it('undo pressed while the last delete is pending after cancel keeps a stroke drawn after the press', async () => {
         await undoWhileLastDeletePendingThenDraw((e) => ink.delegate.onInkCancel(e));
         expect(strokesShown()).toBe(4);
-        expect(await marksSaved()).toBe(4);
     });
 
     const mirrorAfterUndoOvertakenByPurge = async (end: (e: PointerEvent) => void, holdLastDelete: boolean) => {
         drawStroke(100, 300);
         drawStroke(300, 300);
         drawStroke(500, 300);
-        await settle();
+        await waitForSavedMarks(3);
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkDown(pointer(110, 302));
         ink.delegate.onInkMove(pointer(130, 304));
-        await settle();
+        await waitForSavedMarks(2);
         const gate = holdLastDelete ? holdNextSnapshotCheck() : null;
         ink.delegate.onInkMove(pointer(310, 302));
         ink.delegate.onInkMove(pointer(330, 304));
-        await (gate ? gate.held : settle());
+        await (gate ? gate.held : waitForSavedMarks(1));
         end(pointer(330, 304));
 
         const undone = Promise.allSettled([store.undoLast()]);
         await purgeLocalDocument(DOC);
         gate?.release();
         await undone;
-        await settle();
         return {
             rows: await db.annotations.where('docId').equals(DOC).toArray(),
             ops: await db.ops.where('docId').equals(DOC).toArray(),
@@ -401,15 +389,15 @@ describe('InkController erase undo batch overlapping handwriting conversion', ()
         drawStroke(100, 300);
         drawStroke(300, 300);
         drawStroke(500, 300);
-        await settle();
+        await waitForSavedMarks(3);
         const [a, b, c] = [...store.getPage(0).keys()] as [string, string, string];
         handwriting.onStrokeCommitted(store.get(c)!);
 
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkDown(pointer(110, 302));
         ink.delegate.onInkMove(pointer(130, 304));
-        await settle();
-        expect((await row(a))?.deletedAt).not.toBeNull();
+        await expect(store.whenSaved(a)).resolves.toBe(true);
+        expect((await row(a))?.deletedAt).toBeTruthy();
 
         const conversion = holdNextSnapshotCheck();
         timers.fire();
@@ -426,10 +414,9 @@ describe('InkController erase undo batch overlapping handwriting conversion', ()
         expect(printed).toBeDefined();
 
         eraseB.release();
-        await settle();
-        expect((await row(b))?.deletedAt).not.toBeNull();
+        await expect(store.whenSaved(b)).resolves.toBe(true);
+        expect((await row(b))?.deletedAt).toBeTruthy();
         end(pointer(330, 304));
-        await settle();
         return { a, b, c, printed: printed.id };
     };
 
@@ -437,7 +424,6 @@ describe('InkController erase undo batch overlapping handwriting conversion', ()
         const { a, b, c, printed } = await eraseAcrossConversion(end);
 
         await store.undoLast();
-        await settle();
         expect(store.getPage(0).has(a)).toBe(true);
         expect(store.getPage(0).has(b)).toBe(true);
         expect((await row(a))?.deletedAt).toBeNull();
@@ -446,7 +432,6 @@ describe('InkController erase undo batch overlapping handwriting conversion', ()
         expect((await row(printed))?.deletedAt).toBeNull();
 
         await store.undoLast();
-        await settle();
         expect((await row(printed))?.deletedAt).not.toBeNull();
         expect(store.getPage(0).has(printed)).toBe(false);
         expect(store.getPage(0).has(c)).toBe(true);
@@ -480,20 +465,19 @@ describe('InkController settled erase undo overtaken by a loss-of-access purge',
         drawStroke(100, 300);
         drawStroke(300, 300);
         drawStroke(500, 300);
-        await settle();
+        await waitForSavedMarks(3);
         const erased = drawn().slice(0, 2).sort();
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkDown(pointer(110, 302));
         ink.delegate.onInkMove(pointer(130, 304));
         ink.delegate.onInkMove(pointer(310, 302));
         ink.delegate.onInkMove(pointer(330, 304));
-        await settle();
+        await waitForSavedMarks(1);
         expect(strokesShown()).toBe(1);
         expect((await db.annotations.bulkGet(erased)).map((row) => Boolean(row?.deletedAt))).toEqual([true, true]);
         end(pointer(330, 304));
 
         await Promise.allSettled([store.undoLast(), purgeLocalDocument(CLOUD_DOC, { heldInk })]);
-        await settle();
         const exported = await loadExportMarks(CLOUD_DOC, AUTHOR, undefined, { lostAccess: true });
         return {
             marks: lostAccessInk().map((score) => [score.userId, score.docId, score.marks]),
@@ -541,11 +525,11 @@ describe('InkController settled erase undo overtaken by a loss-of-access purge',
         drawStroke(100, 300);
         drawStroke(300, 300);
         drawStroke(500, 300);
-        await settle();
+        await waitForSavedMarks(3);
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkDown(pointer(110, 302));
         ink.delegate.onInkMove(pointer(130, 304));
-        await settle();
+        await waitForSavedMarks(2);
         const gate = holdSnapshot();
         ink.delegate.onInkMove(pointer(310, 302));
         ink.delegate.onInkMove(pointer(330, 304));
@@ -557,7 +541,6 @@ describe('InkController settled erase undo overtaken by a loss-of-access purge',
         await purgeLocalDocument(CLOUD_DOC);
         gate.release();
         await Promise.allSettled([undoing]);
-        await settle();
         return lostAccessInk().map((score) => ({ marks: score.marks, bytes: score.bytes }));
     };
 
@@ -577,19 +560,18 @@ describe('InkController settled erase undo overtaken by a loss-of-access purge',
         const releaseSource = rememberScoreSource(CLOUD_DOC, 'Sonata', BYTES);
         drawStroke(100, 300);
         drawStroke(300, 300);
-        await settle();
+        await waitForSavedMarks(2);
         useViewerStore.getState().setTool('eraser');
         ink.delegate.onInkDown(pointer(110, 302));
         ink.delegate.onInkMove(pointer(130, 304));
         ink.delegate.onInkMove(pointer(310, 302));
         ink.delegate.onInkMove(pointer(330, 304));
         ink.delegate.onInkUp(pointer(330, 304));
-        await settle();
+        await waitForSavedMarks(0);
 
         const undoing = store.undoLast();
         releaseSource();
         await Promise.allSettled([undoing, purgeLocalDocument(CLOUD_DOC)]);
-        await settle();
         expect(
             lostAccessInk().map((score) => ({ marks: score.marks, title: score.title, bytes: score.bytes })),
         ).toEqual([{ marks: 2, title: 'Sonata', bytes: BYTES }]);

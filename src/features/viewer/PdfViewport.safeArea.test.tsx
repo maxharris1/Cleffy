@@ -45,12 +45,11 @@ beforeEach(() => {
     );
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => VIEWPORT.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewportHeight);
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-        return this.className.includes('h-[var(--safe-bottom)]') ? safeBottom : 0;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return this.className.includes('h-[var(--safe-bottom)]')
+            ? DOMRect.fromRect({ x: 0, y: VIEWPORT.height - safeBottom, width: VIEWPORT.width, height: safeBottom })
+            : DOMRect.fromRect({ x: 0, y: 0, ...VIEWPORT });
     });
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() =>
-        DOMRect.fromRect({ x: 0, y: 0, ...VIEWPORT }),
-    );
     safeBottom = SAFE_BOTTOM_PX;
     viewportHeight = VIEWPORT.height;
     observers.length = 0;

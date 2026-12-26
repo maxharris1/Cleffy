@@ -1,29 +1,20 @@
 import { isStandaloneDisplay } from '@/features/install/installSurface';
 
 /** In-app destinations LoginPage will honor after a successful sign-in. */
-export type AuthNextPath = '/library' | '/assignments';
+export type AuthNextPath = '/library' | '/assignments' | '/gift';
 
 export const DEFAULT_AUTH_NEXT: AuthNextPath = '/library';
 
 export const parseAuthNext = (raw: string | null | undefined): AuthNextPath => {
-    if (raw === '/assignments') {
-        return '/assignments';
+    if (raw === '/assignments' || raw === '/gift') {
+        return raw;
     }
     return DEFAULT_AUTH_NEXT;
 };
 
-export const loginPathWithNext = (next: AuthNextPath): string => {
-    switch (next) {
-        case '/library':
-            return '/login?next=%2Flibrary';
-        case '/assignments':
-            return '/login?next=%2Fassignments';
-        default: {
-            const _never: never = next;
-            return _never;
-        }
-    }
-};
+export const loginPathWithNext = (next: AuthNextPath): string => `/login?next=${encodeURIComponent(next)}`;
+
+export const registerPathWithNext = (next: AuthNextPath): string => `/register?next=${encodeURIComponent(next)}`;
 
 /**
  * Where RequireRegistered sends a guest.

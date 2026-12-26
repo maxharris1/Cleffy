@@ -1,0 +1,953 @@
+[
+    {
+        "time": "2026-12-17T22:31:40.199000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 339.8,
+        "spans": {
+            "search_preflight": 319.5
+        },
+        "coldStart": true,
+        "missingCategories": 0,
+        "catalogCandidates": 113
+    },
+    {
+        "time": "2026-12-17T22:31:40.472000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 627.6,
+        "spans": {
+            "work_cache": 621.9
+        },
+        "coldStart": true,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:31:41.207000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 89.5,
+        "spans": {
+            "search_preflight": 87.2
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 7
+    },
+    {
+        "time": "2026-12-17T22:31:41.857000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 383.2,
+        "spans": {
+            "work_cache": 382.7
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:31:42.416000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 113.6,
+        "spans": {
+            "search_preflight": 110.7
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 52
+    },
+    {
+        "time": "2026-12-17T22:31:42.733000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 289.1,
+        "spans": {
+            "work_cache": 288.3
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:31:43.655000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 113.5,
+        "spans": {
+            "search_preflight": 112
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 6
+    },
+    {
+        "time": "2026-12-17T22:31:44.055000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 318.2,
+        "spans": {
+            "work_cache": 317.7
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:31:45.041000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 282.6,
+        "spans": {
+            "search_preflight": 277.5
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:31:45.344000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 394.7,
+        "spans": {
+            "work_cache": 394.4
+        },
+        "coldStart": false,
+        "workCacheHit": false
+    },
+    {
+        "time": "2026-12-17T22:31:45.430000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 206.4,
+        "spans": {
+            "search_preflight": 200.5
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:31:45.822000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 169.5,
+        "spans": {
+            "search_preflight": 163.4
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:31:46.203000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 139.5,
+        "spans": {
+            "search_preflight": 128.9
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:31:46.532000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 304.9,
+        "spans": {
+            "work_cache": 304.6
+        },
+        "coldStart": false,
+        "workCacheHit": false
+    },
+    {
+        "time": "2026-12-17T22:31:46.773000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 252.6,
+        "spans": {
+            "search_preflight": 235.1
+        },
+        "coldStart": true,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:31:47.452000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 430.2,
+        "spans": {
+            "search_preflight": 426.2
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:31:47.775000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 97.4,
+        "spans": {
+            "search_preflight": 95.5
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 15
+    },
+    {
+        "time": "2026-12-17T22:31:48.068000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 96.7,
+        "spans": {
+            "search_preflight": 94.3
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 2
+    },
+    {
+        "time": "2026-12-17T22:31:49.032000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 696.5,
+        "spans": {
+            "search_preflight": 92.6,
+            "mw_search": 1548.3
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 3
+    },
+    {
+        "time": "2026-12-17T22:31:49.962000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 706.3,
+        "spans": {
+            "search_preflight": 85.2,
+            "mw_search": 1927.4
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 2
+    },
+    {
+        "time": "2026-12-17T22:31:50.636000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 390.2,
+        "spans": {
+            "search_preflight": 87.6,
+            "mw_search": 521.8
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 0
+    },
+    {
+        "time": "2026-12-17T22:31:51.226000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 392.9,
+        "spans": {
+            "search_preflight": 78.7,
+            "mw_search": 521.6
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 1
+    },
+    {
+        "time": "2026-12-17T22:31:51.591000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 150.7,
+        "spans": {
+            "search_preflight": 147.6
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 123
+    },
+    {
+        "time": "2026-12-17T22:31:52.364000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 516.6,
+        "spans": {
+            "search_preflight": 133.9,
+            "mw_search": 168.1
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 0
+    },
+    {
+        "time": "2026-12-17T22:31:52.678000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 86.2,
+        "spans": {
+            "search_preflight": 85
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 7
+    },
+    {
+        "time": "2026-12-17T22:31:53.023000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 75.1,
+        "spans": {
+            "search_preflight": 74.1
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 6
+    },
+    {
+        "time": "2026-12-17T22:31:53.491000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 168.3,
+        "spans": {
+            "search_preflight": 82.3,
+            "mw_search": 168.3
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 0
+    },
+    {
+        "time": "2026-12-17T22:31:55.640000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 331.4,
+        "spans": {
+            "search_preflight": 316.3
+        },
+        "coldStart": true,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:31:56.147000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 299.4,
+        "spans": {
+            "search_preflight": 296.2
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:32:46.097000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 306.2,
+        "spans": {
+            "search_preflight": 302.4
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:32:46.155000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 202.5,
+        "spans": {
+            "work_cache": 202.1
+        },
+        "coldStart": false,
+        "workCacheHit": false
+    },
+    {
+        "time": "2026-12-17T22:32:46.494000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 156.3,
+        "spans": {
+            "search_preflight": 151.2
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:32:46.688000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 166.2,
+        "spans": {
+            "work_cache": 165.9
+        },
+        "coldStart": false,
+        "workCacheHit": false
+    },
+    {
+        "time": "2026-12-17T22:32:46.810000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 115.3,
+        "spans": {
+            "search_preflight": 109.4
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:32:47.118000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 317.4,
+        "spans": {
+            "work_cache": 316.6
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:32:47.148000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 123.2,
+        "spans": {
+            "search_preflight": 113.1
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:32:47.654000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 179.6,
+        "spans": {
+            "search_preflight": 175
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:32:47.878000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 297.8,
+        "spans": {
+            "work_cache": 297.5
+        },
+        "coldStart": false,
+        "workCacheHit": false
+    },
+    {
+        "time": "2026-12-17T22:32:48.596000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 648.5,
+        "spans": {
+            "search_preflight": 639.9
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 200
+    },
+    {
+        "time": "2026-12-17T22:32:48.910000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 106.4,
+        "spans": {
+            "search_preflight": 104.8
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 15
+    },
+    {
+        "time": "2026-12-17T22:32:49.320000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 120.9,
+        "spans": {
+            "search_preflight": 119.7
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 2
+    },
+    {
+        "time": "2026-12-17T22:32:49.665000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 314.6,
+        "spans": {
+            "work_cache": 314.4
+        },
+        "coldStart": false,
+        "workCacheHit": false
+    },
+    {
+        "time": "2026-12-17T22:32:49.937000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 455.5,
+        "spans": {
+            "search_preflight": 127.9,
+            "mw_search": 446.9
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 3
+    },
+    {
+        "time": "2026-12-17T22:32:50.523000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 402.1,
+        "spans": {
+            "search_preflight": 79.2,
+            "mw_search": 599.7
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 2
+    },
+    {
+        "time": "2026-12-17T22:32:51.124000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 350,
+        "spans": {
+            "search_preflight": 70.3,
+            "mw_search": 514.4
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 0
+    },
+    {
+        "time": "2026-12-17T22:32:51.734000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 419.1,
+        "spans": {
+            "search_preflight": 80.2,
+            "mw_search": 523.4
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 1
+    },
+    {
+        "time": "2026-12-17T22:32:52.154000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 119.3,
+        "spans": {
+            "search_preflight": 116.8
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 123
+    },
+    {
+        "time": "2026-12-17T22:32:52.795000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 445.5,
+        "spans": {
+            "search_preflight": 77.4,
+            "mw_search": 168
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 0
+    },
+    {
+        "time": "2026-12-17T22:32:53.090000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 91.3,
+        "spans": {
+            "search_preflight": 90.2
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 7
+    },
+    {
+        "time": "2026-12-17T22:32:53.312000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 143.2,
+        "spans": {
+            "work_cache": 142.7
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:32:53.364000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 75.3,
+        "spans": {
+            "search_preflight": 74.2
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 6
+    },
+    {
+        "time": "2026-12-17T22:32:53.764000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 154.5,
+        "spans": {
+            "search_preflight": 68.9,
+            "mw_search": 168.3
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 0
+    },
+    {
+        "time": "2026-12-17T22:32:54.741000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 149.9,
+        "spans": {
+            "search_preflight": 129.7
+        },
+        "coldStart": true,
+        "missingCategories": 0,
+        "catalogCandidates": 113
+    },
+    {
+        "time": "2026-12-17T22:32:56.996000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 644.2,
+        "spans": {
+            "rl_ip": 126.7,
+            "auth": 120.9,
+            "elig_rl_del": 57.1,
+            "import_preflight": 110,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.4,
+            "db_doc_write": 153.9,
+            "url_sign": 69.9
+        },
+        "coldStart": true,
+        "cacheHit": true,
+        "licenseHit": true,
+        "byteLength": 1790109
+    },
+    {
+        "time": "2026-12-17T22:33:08.493000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 113.7,
+        "spans": {
+            "search_preflight": 111.4
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 113
+    },
+    {
+        "time": "2026-12-17T22:33:08.723000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 170.2,
+        "spans": {
+            "work_cache": 169.3
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:33:10.611000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 497.1,
+        "spans": {
+            "rl_ip": 87,
+            "auth": 62.1,
+            "elig_rl_del": 41.4,
+            "import_preflight": 106.8,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 136.5,
+            "url_sign": 62.2
+        },
+        "coldStart": false,
+        "cacheHit": true,
+        "licenseHit": true,
+        "byteLength": 1790109
+    },
+    {
+        "time": "2026-12-17T22:33:16.500000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 96,
+        "spans": {
+            "search_preflight": 94.9
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 7
+    },
+    {
+        "time": "2026-12-17T22:33:16.737000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 149.9,
+        "spans": {
+            "work_cache": 149.5
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:33:18.430000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 483.2,
+        "spans": {
+            "rl_ip": 128.9,
+            "auth": 38.3,
+            "elig_rl_del": 70.9,
+            "import_preflight": 71.4,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 115.4,
+            "url_sign": 57.1
+        },
+        "coldStart": false,
+        "cacheHit": true,
+        "licenseHit": true,
+        "byteLength": 1091745
+    },
+    {
+        "time": "2026-12-17T22:33:25.086000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 0.2,
+        "spans": {},
+        "coldStart": false
+    },
+    {
+        "time": "2026-12-17T22:33:25.158000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 0.2,
+        "spans": {},
+        "coldStart": false,
+        "workCacheHit": null
+    },
+    {
+        "time": "2026-12-17T22:33:25.328000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 105,
+        "spans": {
+            "search_preflight": 103.1
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 52
+    },
+    {
+        "time": "2026-12-17T22:33:25.390000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 174.8,
+        "spans": {
+            "work_cache": 174
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:33:27.297000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 0.3,
+        "spans": {},
+        "coldStart": false,
+        "cacheHit": null,
+        "licenseHit": null,
+        "byteLength": null
+    },
+    {
+        "time": "2026-12-17T22:33:27.836000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 407.3,
+        "spans": {
+            "rl_ip": 81.8,
+            "auth": 38.1,
+            "elig_rl_del": 36.3,
+            "import_preflight": 78.6,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 102.7,
+            "url_sign": 69
+        },
+        "coldStart": false,
+        "cacheHit": true,
+        "licenseHit": true,
+        "byteLength": 7245648
+    },
+    {
+        "time": "2026-12-17T22:33:53.020000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 126.5,
+        "spans": {
+            "search_preflight": 121.9
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 113
+    },
+    {
+        "time": "2026-12-17T22:33:53.032000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 0.1,
+        "spans": {},
+        "coldStart": false,
+        "workCacheHit": null
+    },
+    {
+        "time": "2026-12-17T22:33:53.244000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 171.6,
+        "spans": {
+            "work_cache": 171
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:33:55.040000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 512,
+        "spans": {
+            "rl_ip": 79.4,
+            "auth": 92.1,
+            "elig_rl_del": 46.4,
+            "import_preflight": 84.3,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 136.8,
+            "url_sign": 72.3
+        },
+        "coldStart": false,
+        "cacheHit": true,
+        "licenseHit": true,
+        "byteLength": 1790109
+    },
+    {
+        "time": "2026-12-17T22:34:01.501000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 124.1,
+        "spans": {
+            "search_preflight": 123.1
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 7
+    },
+    {
+        "time": "2026-12-17T22:34:02.139000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 360.8,
+        "spans": {
+            "work_cache": 360.4
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:34:03.475000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 474.5,
+        "spans": {
+            "rl_ip": 88.2,
+            "auth": 42.6,
+            "elig_rl_del": 49.8,
+            "import_preflight": 102.6,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 123.5,
+            "url_sign": 67.1
+        },
+        "coldStart": false,
+        "cacheHit": true,
+        "licenseHit": true,
+        "byteLength": 1091745
+    },
+    {
+        "time": "2026-12-17T22:34:09.740000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 99.1,
+        "spans": {
+            "search_preflight": 97.6
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 52
+    },
+    {
+        "time": "2026-12-17T22:34:10.110000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 294.6,
+        "spans": {
+            "work_cache": 293.9
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T22:34:12.202000",
+        "fn": "imslp-download",
+        "status": 200,
+        "totalMs": 438.8,
+        "spans": {
+            "rl_ip": 71,
+            "auth": 53,
+            "elig_rl_del": 38.2,
+            "import_preflight": 101.8,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 125.8,
+            "url_sign": 48.3
+        },
+        "coldStart": false,
+        "cacheHit": true,
+        "licenseHit": true,
+        "byteLength": 7245648
+    }
+]

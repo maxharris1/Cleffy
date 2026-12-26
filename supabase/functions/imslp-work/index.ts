@@ -18,7 +18,12 @@ import {
     parseImslpFileBlocks,
     type ImslpFileMeta,
 } from '../_shared/imslpFileBlocks.ts';
-import { readWorkEditionsCache, writeWorkEditionsCache, type CachedWorkEdition } from '../_shared/imslpWorkCache.ts';
+import {
+    purgeExpiredWorkEditionsCache,
+    readWorkEditionsCache,
+    writeWorkEditionsCache,
+    type CachedWorkEdition,
+} from '../_shared/imslpWorkCache.ts';
 import { fetchWorkPageOrImages, wikitextFromMwPage } from '../_shared/imslpWorkPage.ts';
 import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedJson } from '../_shared/readCappedJson.ts';
 import { classifyLicense, isDownloadable, type ImslpLicenseClass } from '../_shared/imslpLicense.ts';
@@ -40,6 +45,9 @@ interface Edition extends ImslpFileMeta {
 
 type WorkSpan = 'rl' | 'work_cache' | 'mw_page' | 'mw_imageinfo' | LicenseSpan;
 
+const CACHE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+let lastCacheSweepAt = 0;
+
 const scheduleBackground = (promise: Promise<unknown>): void => {
     const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
     if (runtime?.waitUntil) {
@@ -49,6 +57,18 @@ const scheduleBackground = (promise: Promise<unknown>): void => {
     }
 };
 
+const maybeScheduleCacheSweep = (admin: ReturnType<typeof serviceClient>): void => {
+    if (!admin) {
+        return;
+    }
+    const now = Date.now();
+    if (now - lastCacheSweepAt < CACHE_SWEEP_INTERVAL_MS) {
+        return;
+    }
+    lastCacheSweepAt = now;
+    scheduleBackground(purgeExpiredWorkEditionsCache(admin, now));
+};
+
 Deno.serve(
     withServerTiming<WorkSpan>('imslp-work', async (req, timing, fields) => {
         fields.licenseSource = null;
@@ -56,37 +76,46 @@ Deno.serve(
         fields.pdfTitles = 0;
         fields.workCacheHit = null;
         if (req.method === 'OPTIONS') {
-            return optionsResponse();
+            return optionsResponse(600);
         }
         if (req.method !== 'POST') {
             return jsonResponse({ error: 'Method not allowed' }, 405);
         }
 
-        const rate = await timing.time('rl', () => checkRateLimit(`work:${clientKey(req)}`, 20, 60_000));
-        if (!rate.ok) {
-            return jsonResponse({ error: 'Too many requests', retryAfterSec: rate.retryAfterSec }, 429);
-        }
-
         const read = await readCappedJson(req, CONTROL_BODY_MAX_BYTES);
         if (!read.ok) {
+            const rate = await timing.time('rl', () => checkRateLimit(`work:${clientKey(req)}`, 20, 60_000));
+            if (!rate.ok) {
+                return jsonResponse({ error: 'Too many requests', retryAfterSec: rate.retryAfterSec }, 429);
+            }
             return read.status === 413
                 ? jsonResponse(PAYLOAD_TOO_LARGE, 413)
                 : jsonResponse({ error: 'Invalid JSON body' }, 400);
         }
         if (!isJsonObject(read.value)) {
+            const rate = await timing.time('rl', () => checkRateLimit(`work:${clientKey(req)}`, 20, 60_000));
+            if (!rate.ok) {
+                return jsonResponse({ error: 'Too many requests', retryAfterSec: rate.retryAfterSec }, 429);
+            }
             return jsonResponse({ error: 'Invalid JSON body' }, 400);
         }
-        const body = read.value as { title?: string };
+        const body = read.value as { title?: string; cacheOnly?: boolean };
 
         const title = typeof body.title === 'string' ? body.title.trim() : '';
+        const cacheOnly = body.cacheOnly === true;
         if (!title) {
+            const rate = await timing.time('rl', () => checkRateLimit(`work:${clientKey(req)}`, 20, 60_000));
+            if (!rate.ok) {
+                return jsonResponse({ error: 'Too many requests', retryAfterSec: rate.retryAfterSec }, 429);
+            }
             return jsonResponse({ error: 'title is required' }, 400);
         }
 
         try {
             const admin = serviceClient();
+            maybeScheduleCacheSweep(admin);
             const cachedWork = admin
-                ? await timing.time('work_cache', () => readWorkEditionsCache(admin, title))
+                ? await timing.time('work_cache', () => readWorkEditionsCache(admin, title, Date.now(), true))
                 : null;
             fields.workCacheHit = cachedWork !== null;
 
@@ -131,8 +160,13 @@ Deno.serve(
                     { admin: serviceClient(), fetchWorkPageHtml, timing },
                     cachedWork.canonicalTitle,
                     pdfTitles,
+                    { cacheOnly },
+                    cachedWork.licenses,
                 );
                 fields.licenseSource = licenseSource;
+                if (cacheOnly && licenseSource !== 'cache') {
+                    return jsonResponse({ cached: false });
+                }
                 const licenseFields = buildLicenseFields(licenses, licenseSource);
                 const editions: Edition[] = cachedWork.editions.map((item) => ({
                     ...item,
@@ -145,6 +179,16 @@ Deno.serve(
                     imslpUrl: workPageUrl(cachedWork.canonicalTitle),
                     editions,
                 });
+            }
+
+            if (cacheOnly) {
+                return jsonResponse({ cached: false });
+            }
+
+            // Rate-limit live IMSLP cache misses (warm cache hits above do not burn quota).
+            const rate = await timing.time('rl', () => checkRateLimit(`work:${clientKey(req)}`, 20, 60_000));
+            if (!rate.ok) {
+                return jsonResponse({ error: 'Too many requests', retryAfterSec: rate.retryAfterSec }, 429);
             }
 
             // The wikitext rides along with the image list: its #fte:imslpfile

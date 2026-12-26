@@ -3,12 +3,23 @@ import { resolve } from 'node:path';
 
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { cancellationMailKey } from '../../supabase/functions/_shared/billingOutbox';
+import {
+    cancellationMailKey,
+    type PurchaseMail,
+    type PurchaseMailEntry,
+    purchaseMailsFor,
+    trialReminderKey,
+    trialReminderSendAt,
+} from '../../supabase/functions/_shared/billingOutbox';
 import {
     type DeletedAccountStripe,
     stopDeletedAccountSubscription,
 } from '../../supabase/functions/_shared/deletedAccountBilling';
+import { resolveEntitlements, TIER_LIMITS, UNLIMITED } from '../../supabase/functions/_shared/entitlements';
+import { CURRENCIES } from '../../supabase/functions/_shared/billingTerms';
 import {
+    AGREED_TERM_CURRENCIES,
+    agreedTermsOf,
     DISTRICT_PLAN_METADATA,
     duplicateUndoStateOf,
     EDGE_FUNCTION_WALL_CLOCK_MS,
@@ -329,6 +340,7 @@ class FakeStore implements WebhookStore {
      * nothing new.
      */
     purchases: PurchaseNotice[] = [];
+    outbox = new Map<string, PurchaseMailEntry>();
     cancellations: CancellationNotice[] = [];
     /** Makes recording a notice throw, as the consent write or the outbox insert failing would. */
     noticeFails = false;
@@ -338,6 +350,18 @@ class FakeStore implements WebhookStore {
         }
         if (!this.purchases.some((queued) => queued.sessionId === notice.sessionId)) {
             this.purchases.push(notice);
+        }
+        const mail: PurchaseMail = {
+            ...notice,
+            termsVersion: null,
+            refundsVersion: null,
+            recurringAmountMinor: null,
+        };
+        for (const entry of purchaseMailsFor(mail)) {
+            const key = `${entry.kind}:${entry.dedupeKey}`;
+            if (!this.outbox.has(key)) {
+                this.outbox.set(key, entry);
+            }
         }
     };
     recordCancellationNotice = async (notice: CancellationNotice) => {
@@ -364,6 +388,19 @@ class FakeStore implements WebhookStore {
     };
     log = (message: string) => {
         this.logs.push(message);
+    };
+    trials = new Map<string, { subscriptionId: string; trialStart: string; trialEnd: string }>();
+    trialRecordFails = false;
+    recordTrialUse = async (userId: string, subscriptionId: string, trialStart: string, trialEnd: string) => {
+        if (this.trialRecordFails) {
+            throw new Error('could not record trial use: connection reset');
+        }
+        if (this.deletedUsers.has(userId)) {
+            return;
+        }
+        if (!this.trials.has(userId)) {
+            this.trials.set(userId, { subscriptionId, trialStart, trialEnd });
+        }
     };
 }
 
@@ -591,6 +628,8 @@ describe('stripe event handling', () => {
                     amountDiscountMinor: null,
                     renewsAt: new Date(1_800_000_000 * 1000).toISOString(),
                     purchasedAt: new Date(EVENT_CREATED * 1000).toISOString(),
+                    trialEnd: null,
+                    firstChargeOn: null,
                 },
             ]);
         });
@@ -2837,5 +2876,756 @@ describe('charge.refunded', () => {
         expect(ledger.slice(0, ledger.indexOf('},'))).toMatch(
             /from\('duplicate_refunds'\)[\s\S]*\.eq\('stripe_subscription_id', subscriptionId\)[\s\S]*\.eq\('mode', mode\)/,
         );
+    });
+});
+
+describe('14-day Teacher trial', () => {
+    const TRIAL_START = 1_790_000_000;
+    const TRIAL_END = TRIAL_START + 14 * 24 * 60 * 60;
+    const TRIAL_START_ISO = new Date(TRIAL_START * 1000).toISOString();
+    const TRIAL_END_ISO = new Date(TRIAL_END * 1000).toISOString();
+    const DURING_TRIAL_MS = (TRIAL_START + 24 * 60 * 60) * 1000;
+
+    const trialSub = (overrides: Partial<StripeSubscriptionLike> = {}): StripeSubscriptionLike => ({
+        id: 'sub_trial_1',
+        status: 'trialing',
+        customer: 'cus_trial_1',
+        collection_method: 'charge_automatically',
+        current_period_end: TRIAL_END,
+        trial_start: TRIAL_START,
+        trial_end: TRIAL_END,
+        items: { data: [{ price: { id: 'price_teacher_monthly' } }] },
+        metadata: { user_id: 'teacher-1' },
+        ...overrides,
+    });
+
+    const resolveFromStore = (store: FakeStore, userId: string, nowMs: number) =>
+        resolveEntitlements(
+            {
+                userId,
+                subscriptions: [...store.subscriptions.values()].map((row) => ({
+                    user_id: row.user_id,
+                    tier: row.tier,
+                    status: row.status,
+                    current_period_end: row.current_period_end,
+                    cancel_at_period_end: row.cancel_at_period_end,
+                    collection_method: row.collection_method,
+                })),
+                studioOwnerIds: [],
+                ownerSubscriptions: [],
+            },
+            nowMs,
+        );
+
+    let store: FakeStore;
+
+    beforeEach(() => {
+        store = new FakeStore();
+    });
+
+    it('records trial use and writes tier teacher when a trialing Teacher subscription lands (resolving to Teacher limits)', async () => {
+        const sub = trialSub();
+        store.remote.set(sub.id, sub);
+
+        const checkoutResult = await handleStripeEvent(
+            {
+                id: 'evt_trial_checkout',
+                type: 'checkout.session.completed',
+                created: EVENT_CREATED,
+                data: {
+                    object: {
+                        id: 'cs_trial_1',
+                        customer: 'cus_trial_1',
+                        subscription: sub.id,
+                        client_reference_id: 'teacher-1',
+                        metadata: { user_id: 'teacher-1', consent_id: 'consent-trial-1' },
+                        amount_total: 0,
+                        currency: 'usd',
+                    },
+                },
+            },
+            store,
+            PRICE_TIERS,
+        );
+        expect(checkoutResult.status).toBe(200);
+
+        const createdResult = await deliver(
+            store,
+            subscriptionEvent('evt_trial_created', 'customer.subscription.created', sub, EVENT_CREATED + 1),
+        );
+        expect(createdResult.status).toBe(200);
+
+        const row = store.subscriptions.get(sub.id);
+        expect(row).toMatchObject({
+            stripe_subscription_id: sub.id,
+            user_id: 'teacher-1',
+            tier: 'teacher',
+            status: 'trialing',
+            price_id: 'price_teacher_monthly',
+            current_period_end: TRIAL_END_ISO,
+        });
+        expect(store.trials.size).toBe(1);
+        expect(store.trials.get('teacher-1')).toEqual({
+            subscriptionId: sub.id,
+            trialStart: TRIAL_START_ISO,
+            trialEnd: TRIAL_END_ISO,
+        });
+        expect(store.restored).toEqual(['teacher-1', 'teacher-1']);
+
+        const entitlements = resolveFromStore(store, 'teacher-1', DURING_TRIAL_MS);
+        expect(entitlements.tier).toBe('teacher');
+        expect(entitlements.status).toBe('trialing');
+        expect(entitlements.source).toBe('subscription');
+        expect(entitlements.limits).toEqual(TIER_LIMITS.teacher);
+        expect(entitlements.limits.students).toBe(UNLIMITED);
+    });
+
+    it('records trial use once even when live read-back is already canceled or on customer.subscription.deleted, and stays idempotent on repeat events', async () => {
+        const canceledReadBack = trialSub({ status: 'canceled', ended_at: TRIAL_START + 3600 });
+        store.remote.set(canceledReadBack.id, canceledReadBack);
+
+        const createdResult = await handleStripeEvent(
+            subscriptionEvent(
+                'evt_trial_created_canceled',
+                'customer.subscription.created',
+                trialSub({ status: 'trialing' }),
+                EVENT_CREATED,
+            ),
+            store,
+            PRICE_TIERS,
+        );
+        expect(createdResult.status).toBe(200);
+        expect(store.trials.get('teacher-1')).toEqual({
+            subscriptionId: canceledReadBack.id,
+            trialStart: TRIAL_START_ISO,
+            trialEnd: TRIAL_END_ISO,
+        });
+
+        const secondSub = trialSub({
+            id: 'sub_trial_2',
+            trial_start: TRIAL_START + 100,
+            trial_end: TRIAL_END + 100,
+        });
+        store.remote.set(secondSub.id, secondSub);
+        const repeatResult = await handleStripeEvent(
+            subscriptionEvent('evt_trial_repeat', 'customer.subscription.updated', secondSub, EVENT_CREATED + 10),
+            store,
+            PRICE_TIERS,
+        );
+        expect(repeatResult.status).toBe(200);
+        expect(store.trials.size).toBe(1);
+        expect(store.trials.get('teacher-1')?.subscriptionId).toBe(canceledReadBack.id);
+
+        const deletedSub = trialSub({
+            id: 'sub_trial_deleted',
+            metadata: { user_id: 'teacher-2' },
+            customer: 'cus_trial_2',
+            trial_end: null,
+        });
+        const deletedResult = await handleStripeEvent(
+            subscriptionEvent('evt_trial_deleted_first', 'customer.subscription.deleted', deletedSub, EVENT_CREATED),
+            store,
+            PRICE_TIERS,
+        );
+        expect(deletedResult.status).toBe(200);
+        expect(store.trials.get('teacher-2')).toEqual({
+            subscriptionId: deletedSub.id,
+            trialStart: TRIAL_START_ISO,
+            trialEnd: TRIAL_END_ISO,
+        });
+    });
+
+    it('does not record trial use for non-trial or incomplete / incomplete_expired subscriptions', async () => {
+        const paidResult = await deliver(
+            store,
+            subscriptionEvent('evt_no_trial', 'customer.subscription.created', {
+                id: 'sub_paid',
+                status: 'active',
+                metadata: { user_id: 'teacher-paid' },
+            }),
+        );
+        expect(paidResult.status).toBe(200);
+        expect(store.trials.size).toBe(0);
+
+        for (const status of ['incomplete', 'incomplete_expired'] as const) {
+            const sub = trialSub({
+                id: `sub_${status}`,
+                status,
+                metadata: { user_id: `teacher-${status}` },
+            });
+            const result = await deliver(
+                store,
+                subscriptionEvent(`evt_${status}`, 'customer.subscription.created', sub),
+            );
+            expect(result.status).toBe(200);
+        }
+        expect(store.trials.size).toBe(0);
+    });
+
+    it.each(['price_teacher_monthly', 'price_teacher_annual'] as const)(
+        'failed first charge after a Teacher trial (%s: invoice.payment_failed -> past_due) writes tier free, does not archive, drops entitlements to Free limits, and keeps the trial ledger row',
+        async (priceId) => {
+            const sub = trialSub({ items: { data: [{ price: { id: priceId } }] } });
+            await deliver(store, subscriptionEvent('evt_trial_start', 'customer.subscription.created', sub));
+            expect(store.subscriptions.get(sub.id)?.tier).toBe('teacher');
+            expect(store.trials.get('teacher-1')?.subscriptionId).toBe(sub.id);
+
+            const nextPeriodEnd = TRIAL_END + 30 * 24 * 60 * 60;
+            store.remote.set(sub.id, {
+                ...sub,
+                status: 'past_due',
+                current_period_end: nextPeriodEnd,
+            });
+            const failed = await handleStripeEvent(
+                {
+                    id: 'evt_first_charge_failed',
+                    type: 'invoice.payment_failed',
+                    created: EVENT_CREATED + 10,
+                    data: { object: { customer: 'cus_trial_1', subscription: sub.id } },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(failed.status).toBe(200);
+
+            expect(store.subscriptions.get(sub.id)).toMatchObject({
+                tier: 'free',
+                status: 'past_due',
+                price_id: priceId,
+            });
+            expect(store.archived).toEqual([]);
+            expect(store.trials.get('teacher-1')).toEqual({
+                subscriptionId: sub.id,
+                trialStart: TRIAL_START_ISO,
+                trialEnd: TRIAL_END_ISO,
+            });
+
+            const duringPastDue = resolveFromStore(store, 'teacher-1', (TRIAL_END + 60) * 1000);
+            expect(duringPastDue.tier).toBe('free');
+            expect(duringPastDue.source).toBe('none');
+            expect(duringPastDue.limits).toEqual(TIER_LIMITS.free);
+
+            store.remote.set(sub.id, {
+                ...sub,
+                status: 'active',
+                current_period_end: nextPeriodEnd,
+            });
+            const paid = await handleStripeEvent(
+                {
+                    id: 'evt_retry_paid',
+                    type: 'invoice.paid',
+                    created: EVENT_CREATED + 20,
+                    data: { object: { customer: 'cus_trial_1', subscription: sub.id } },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(paid.status).toBe(200);
+            expect(store.subscriptions.get(sub.id)).toMatchObject({ tier: 'teacher', status: 'active' });
+            expect(resolveFromStore(store, 'teacher-1', (TRIAL_END + 120) * 1000).limits).toEqual(TIER_LIMITS.teacher);
+            expect(store.restored).toEqual(['teacher-1', 'teacher-1']);
+
+            store.remote.set(sub.id, {
+                ...sub,
+                status: 'unpaid',
+                current_period_end: nextPeriodEnd,
+            });
+            const unpaid = await handleStripeEvent(
+                {
+                    id: 'evt_unpaid',
+                    type: 'customer.subscription.updated',
+                    created: EVENT_CREATED + 30,
+                    data: { object: { ...sub, status: 'unpaid', current_period_end: nextPeriodEnd } },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(unpaid.status).toBe(200);
+            expect(store.subscriptions.get(sub.id)).toMatchObject({ tier: 'free', status: 'unpaid' });
+            expect(store.archived).toEqual(['teacher-1']);
+            expect(store.trials.get('teacher-1')?.subscriptionId).toBe(sub.id);
+        },
+    );
+
+    it('retries on recordTrialUse failure (500 trial_not_recorded, releases claim and lock), refuses 503 on pending deletion without recording, and acknowledges 200 for a deleted account', async () => {
+        const sub = trialSub();
+        store.remote.set(sub.id, sub);
+        store.trialRecordFails = true;
+
+        const event = subscriptionEvent('evt_trial_fail', 'customer.subscription.created', sub);
+        const failed = await handleStripeEvent(event, store, PRICE_TIERS);
+        expect(failed).toEqual({ status: 500, body: { error: 'trial_not_recorded', retry: true } });
+        expect(store.events.has(event.id)).toBe(false);
+        expect(store.released).toContain(event.id);
+        expect(store.locks.size).toBe(0);
+        expect(store.trials.size).toBe(0);
+        expect(
+            store.logs.some(
+                (line) =>
+                    line.includes('ALERT') &&
+                    line.includes(event.type) &&
+                    line.includes(event.id) &&
+                    line.includes(sub.id),
+            ),
+        ).toBe(true);
+
+        store.trialRecordFails = false;
+        const retried = await handleStripeEvent(event, store, PRICE_TIERS);
+        expect(retried.status).toBe(200);
+        expect(store.events.get(event.id)?.status).toBe('done');
+        expect(store.trials.get('teacher-1')?.subscriptionId).toBe(sub.id);
+
+        const racingStore = new FakeStore();
+        const racingSub = trialSub({ id: 'sub_trial_race', metadata: { user_id: 'teacher-race' } });
+        racingStore.remote.set(racingSub.id, racingSub);
+        const origUpsert = racingStore.upsertSubscription;
+        racingStore.upsertSubscription = async (row, holder) => {
+            const outcome = await origUpsert(row, holder);
+            racingStore.deletion.set('teacher-race', 'pending');
+            return outcome;
+        };
+        const raceEvent = subscriptionEvent('evt_trial_race', 'customer.subscription.created', racingSub);
+        const refused = await handleStripeEvent(raceEvent, racingStore, PRICE_TIERS);
+        expect(refused).toEqual({ status: 503, body: { error: 'account_deletion_pending', retry: true } });
+        expect(racingStore.events.has(raceEvent.id)).toBe(false);
+        expect(racingStore.released).toContain(raceEvent.id);
+        expect(racingStore.locks.size).toBe(0);
+        expect(racingStore.trials.size).toBe(0);
+
+        const deletedStore = new FakeStore();
+        const deletedSub = trialSub({ id: 'sub_trial_gone', metadata: { user_id: 'teacher-gone' } });
+        deletedStore.remote.set(deletedSub.id, deletedSub);
+        deletedStore.deletedUsers.add('teacher-gone');
+        const deletedResult = await handleStripeEvent(
+            subscriptionEvent('evt_trial_gone', 'customer.subscription.created', deletedSub),
+            deletedStore,
+            PRICE_TIERS,
+        );
+        expect(deletedResult.status).toBe(200);
+        expect(deletedStore.stripeCancelledForDeletedAccount).toEqual([deletedSub.id]);
+        expect(deletedStore.subscriptions.size).toBe(0);
+        expect(deletedStore.trials.size).toBe(0);
+    });
+
+    it('stripe-webhook/index.ts wires recordTrialUse to billing_trials with verified mode, ignoreDuplicates, and FOREIGN_KEY_VIOLATION handling', () => {
+        const source = readFileSync(resolve(process.cwd(), 'supabase/functions/stripe-webhook/index.ts'), 'utf8');
+        const start = source.indexOf('recordTrialUse:');
+        expect(start).toBeGreaterThan(-1);
+        const block = source.slice(start, start + 900);
+        expect(block).toContain(".from('billing_trials')");
+        expect(block).toContain('.upsert(');
+        expect(block).toContain('user_id: userId');
+        expect(block).toMatch(/\bmode\b/);
+        expect(block).toContain('stripe_subscription_id: subscriptionId');
+        expect(block).toContain('trial_start: trialStartIso');
+        expect(block).toContain('trial_end: trialEndIso');
+        expect(block).toContain("onConflict: 'user_id,mode'");
+        expect(block).toContain('ignoreDuplicates: true');
+        expect(block).toContain('error.code === FOREIGN_KEY_VIOLATION');
+    });
+
+    describe('purchase mails for a trial versus a paid checkout', () => {
+        const trialCheckoutEvent = (
+            id = 'evt_trial_mail_checkout',
+            sessionId = 'cs_trial_mail_1',
+        ): StripeEventLike => ({
+            id,
+            type: 'checkout.session.completed',
+            created: EVENT_CREATED,
+            data: {
+                object: {
+                    id: sessionId,
+                    customer: 'cus_trial_1',
+                    subscription: 'sub_trial_1',
+                    client_reference_id: 'teacher-1',
+                    metadata: { user_id: 'teacher-1', consent_id: 'consent-trial-1' },
+                    amount_total: 0,
+                    currency: 'usd',
+                },
+            },
+        });
+
+        it('queues trial_started and one reminder (no purchase_confirmation) for a trialing checkout', async () => {
+            const sub = trialSub({ metadata: { user_id: 'teacher-1', first_charge_on: '2026-10-06' } });
+            store.remote.set(sub.id, sub);
+
+            const result = await handleStripeEvent(trialCheckoutEvent(), store, PRICE_TIERS);
+            expect(result.status).toBe(200);
+            expect(store.purchases).toHaveLength(1);
+            expect(store.purchases[0]?.trialEnd).toBe(TRIAL_END_ISO);
+            expect(store.purchases[0]?.firstChargeOn).toBe('2026-10-06');
+
+            const entries = [...store.outbox.values()];
+            expect(entries).toHaveLength(2);
+            expect(entries.some((entry) => entry.kind === 'purchase_confirmation')).toBe(false);
+            expect(store.outbox.get('trial_started:cs_trial_mail_1')).toMatchObject({
+                kind: 'trial_started',
+                dedupeKey: 'cs_trial_mail_1',
+                payload: {
+                    userId: 'teacher-1',
+                    sessionId: 'cs_trial_mail_1',
+                    subscriptionId: sub.id,
+                    trialEnd: TRIAL_END_ISO,
+                    firstChargeOn: '2026-10-06',
+                },
+            });
+            expect('sendAt' in store.outbox.get('trial_started:cs_trial_mail_1')!).toBe(false);
+
+            const reminderKey = trialReminderKey(sub.id, TRIAL_END_ISO);
+            expect(store.outbox.get(`trial_ending_reminder:${reminderKey}`)).toEqual({
+                kind: 'trial_ending_reminder',
+                dedupeKey: reminderKey,
+                payload: {
+                    userId: 'teacher-1',
+                    subscriptionId: sub.id,
+                    priceId: 'price_teacher_monthly',
+                    currency: 'usd',
+                    recurringAmountMinor: null,
+                    trialEnd: TRIAL_END_ISO,
+                    firstChargeOn: '2026-10-06',
+                },
+                sendAt: trialReminderSendAt(TRIAL_END_ISO),
+            });
+        });
+
+        it('queues only purchase_confirmation keyed on the session for a paid checkout', async () => {
+            store.remote.set('sub_paid_1', {
+                id: 'sub_paid_1',
+                status: 'active',
+                customer: 'cus_paid_1',
+                current_period_end: 1_800_000_000,
+                items: { data: [{ price: { id: 'price_teacher_monthly' } }] },
+                metadata: { user_id: 'teacher-paid' },
+            });
+
+            const result = await handleStripeEvent(
+                {
+                    id: 'evt_paid_mail_checkout',
+                    type: 'checkout.session.completed',
+                    created: EVENT_CREATED,
+                    data: {
+                        object: {
+                            id: 'cs_paid_mail_1',
+                            customer: 'cus_paid_1',
+                            subscription: 'sub_paid_1',
+                            client_reference_id: 'teacher-paid',
+                            metadata: { user_id: 'teacher-paid', consent_id: 'consent-paid-1' },
+                            amount_total: 1900,
+                            currency: 'usd',
+                        },
+                    },
+                },
+                store,
+                PRICE_TIERS,
+            );
+            expect(result.status).toBe(200);
+            expect(store.purchases).toHaveLength(1);
+            expect(store.purchases[0]?.trialEnd).toBeNull();
+
+            const entries = [...store.outbox.values()];
+            expect(entries).toHaveLength(1);
+            expect(entries[0]).toMatchObject({
+                kind: 'purchase_confirmation',
+                dedupeKey: 'cs_paid_mail_1',
+                payload: {
+                    userId: 'teacher-paid',
+                    sessionId: 'cs_paid_mail_1',
+                    subscriptionId: 'sub_paid_1',
+                    trialEnd: null,
+                },
+            });
+            expect('sendAt' in entries[0]!).toBe(false);
+        });
+
+        it('treats a grant-end first charge as no trial: no billing_trials row, no trial mails', async () => {
+            const sub = trialSub({
+                metadata: { user_id: 'teacher-1', first_charge: 'grant_end', first_charge_on: '2027-01-09' },
+            });
+            store.remote.set(sub.id, sub);
+            const result = await handleStripeEvent(trialCheckoutEvent(), store, PRICE_TIERS);
+            expect(result.status).toBe(200);
+            expect(store.trials.size).toBe(0);
+            expect(store.purchases[0]?.trialEnd).toBeNull();
+            expect(store.purchases[0]?.firstChargeOn).toBe('2027-01-09');
+            expect([...store.outbox.values()].map((entry) => entry.kind)).toEqual(['purchase_confirmation']);
+        });
+
+        it('reads a malformed first_charge_on as null', async () => {
+            const sub = trialSub({
+                metadata: { user_id: 'teacher-1', first_charge: 'grant_end', first_charge_on: 'soon' },
+            });
+            store.remote.set(sub.id, sub);
+            await handleStripeEvent(trialCheckoutEvent(), store, PRICE_TIERS);
+            expect(store.purchases[0]?.firstChargeOn).toBeNull();
+        });
+
+        it('dedupes trial mails across replays, failed-then-retried notice writes, and post-trial redeliveries', async () => {
+            const sub = trialSub();
+            store.remote.set(sub.id, sub);
+            const event = trialCheckoutEvent('evt_trial_replay', 'cs_trial_replay');
+
+            store.noticeFails = true;
+            const failed = await handleStripeEvent(event, store, PRICE_TIERS);
+            expect(failed).toEqual({ status: 500, body: { error: 'notice_not_recorded', retry: true } });
+            expect(store.outbox.size).toBe(0);
+
+            store.noticeFails = false;
+            expect((await handleStripeEvent(event, store, PRICE_TIERS)).status).toBe(200);
+            expect((await handleStripeEvent(event, store, PRICE_TIERS)).status).toBe(200);
+
+            store.remote.set(sub.id, { ...sub, status: 'active' });
+            const lateEvent = trialCheckoutEvent('evt_trial_late_redelivery', 'cs_trial_replay');
+            expect((await handleStripeEvent(lateEvent, store, PRICE_TIERS)).status).toBe(200);
+
+            const entries = [...store.outbox.values()];
+            expect(entries.map((entry) => entry.kind)).toEqual(['trial_started', 'trial_ending_reminder']);
+        });
+    });
+});
+
+describe('agreed terms', () => {
+    const NO_TERMS = { amount_minor: null, currency: null, renewal_interval: null, tax_inclusive: null };
+
+    type Item = NonNullable<NonNullable<NonNullable<StripeSubscriptionLike['items']>['data']>[number]>;
+    type Price = NonNullable<Item['price']>;
+
+    const usdMonthlyPrice: Price = {
+        id: 'price_teacher_monthly',
+        currency: 'usd',
+        unit_amount: 1234,
+        tax_behavior: 'exclusive',
+        billing_scheme: 'per_unit',
+        transform_quantity: null,
+        recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+    };
+
+    const gbpAnnualPrice: Price = {
+        id: 'price_teacher_annual',
+        currency: 'usd',
+        unit_amount: 12000,
+        tax_behavior: 'exclusive',
+        billing_scheme: 'per_unit',
+        transform_quantity: null,
+        recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' },
+        currency_options: {
+            usd: { unit_amount: 12000, tax_behavior: 'exclusive' },
+            gbp: { unit_amount: 9876, tax_behavior: 'inclusive' },
+        },
+    };
+
+    const sub = (
+        currency: string,
+        price: Price,
+        overrides: Partial<StripeSubscriptionLike> = {},
+        item: Partial<Item> = {},
+    ): StripeSubscriptionLike => ({
+        id: 'sub_terms',
+        status: 'active',
+        customer: 'cus_terms',
+        current_period_end: 1_800_000_000,
+        currency,
+        discount: null,
+        discounts: [],
+        items: { data: [{ price, quantity: 1, discounts: [], ...item }] },
+        metadata: { user_id: 'teacher-terms' },
+        ...overrides,
+    });
+
+    const termsOf = (row: SubscriptionUpsert | undefined) => ({
+        amount_minor: row?.amount_minor,
+        currency: row?.currency,
+        renewal_interval: row?.renewal_interval,
+        tax_inclusive: row?.tax_inclusive,
+    });
+
+    const recordingStore = () => {
+        const store = new FakeStore();
+        const sent: SubscriptionUpsert[] = [];
+        const upsert = store.upsertSubscription;
+        store.upsertSubscription = async (row, holder) => {
+            sent.push(row);
+            return upsert(row, holder);
+        };
+        return { store, sent };
+    };
+
+    const updated = (id: string, object: StripeSubscriptionLike): StripeEventLike => ({
+        id,
+        type: 'customer.subscription.updated',
+        created: EVENT_CREATED,
+        data: { object },
+    });
+
+    it("sends a monthly USD subscription's own terms to upsertSubscription", async () => {
+        const { store, sent } = recordingStore();
+        await deliver(store, updated('evt_terms_usd', sub('usd', usdMonthlyPrice)));
+        expect(sent).toHaveLength(1);
+        expect(termsOf(sent[0])).toEqual({
+            amount_minor: 1234,
+            currency: 'usd',
+            renewal_interval: 'month',
+            tax_inclusive: false,
+        });
+    });
+
+    it('sends the gbp currency option of an annual price that defaults to usd', async () => {
+        const { store, sent } = recordingStore();
+        await deliver(store, updated('evt_terms_gbp', sub('gbp', gbpAnnualPrice)));
+        expect(termsOf(sent[0])).toEqual({
+            amount_minor: 9876,
+            currency: 'gbp',
+            renewal_interval: 'year',
+            tax_inclusive: true,
+        });
+    });
+
+    it('sends two identical upserts when a failed delivery is replayed, and none once it is done', async () => {
+        const { store, sent } = recordingStore();
+        store.remote.set('sub_9', { ...sub('gbp', gbpAnnualPrice), id: 'sub_9', customer: 'cus_9', metadata: null });
+        const checkout: StripeEventLike = {
+            id: 'evt_terms_checkout',
+            type: 'checkout.session.completed',
+            created: EVENT_CREATED,
+            data: {
+                object: {
+                    id: 'cs_terms',
+                    customer: 'cus_9',
+                    subscription: 'sub_9',
+                    client_reference_id: 'teacher-9',
+                    metadata: { user_id: 'teacher-9', consent_id: 'consent-terms' },
+                    amount_total: 9876,
+                    currency: 'gbp',
+                    total_details: { amount_tax: 1646 },
+                    customer_details: { address: { country: 'gb' } },
+                },
+            },
+        };
+
+        store.noticeFails = true;
+        expect((await handleStripeEvent(checkout, store, PRICE_TIERS)).status).toBe(500);
+        store.noticeFails = false;
+        expect((await handleStripeEvent(checkout, store, PRICE_TIERS)).status).toBe(200);
+
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toEqual(sent[0]);
+        expect(termsOf(sent[0])).toEqual({
+            amount_minor: 9876,
+            currency: 'gbp',
+            renewal_interval: 'year',
+            tax_inclusive: true,
+        });
+
+        expect((await handleStripeEvent(checkout, store, PRICE_TIERS)).body).toMatchObject({ duplicate: true });
+        expect(sent).toHaveLength(2);
+    });
+
+    it("sends the switched-to annual price's own terms, never a catalogue price, and clears unprovable ones", async () => {
+        const { store, sent } = recordingStore();
+        await deliver(store, updated('evt_terms_monthly', sub('usd', usdMonthlyPrice)));
+
+        const offCatalogueAnnual: Price = {
+            ...usdMonthlyPrice,
+            id: 'price_teacher_annual',
+            unit_amount: 11111,
+            tax_behavior: 'inclusive',
+            recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' },
+        };
+        await deliver(store, updated('evt_terms_switch', sub('usd', offCatalogueAnnual)));
+        expect(termsOf(sent[1])).toEqual({
+            amount_minor: 11111,
+            currency: 'usd',
+            renewal_interval: 'year',
+            tax_inclusive: true,
+        });
+        expect(termsOf(store.subscriptions.get('sub_terms'))).toEqual(termsOf(sent[1]));
+
+        await deliver(
+            store,
+            updated('evt_terms_discounted', sub('usd', offCatalogueAnnual, { discounts: ['di_synthetic'] })),
+        );
+        expect(termsOf(sent[2])).toEqual(NO_TERMS);
+    });
+
+    it('agreedTermsOf answers all four fields or none', () => {
+        const monthly = { ...usdMonthlyPrice };
+        const cases: Array<[string, StripeSubscriptionLike]> = [
+            ['a missing currency option with a different default currency', sub('eur', gbpAnnualPrice)],
+            ['a default currency with no option and no match', sub('eur', monthly)],
+            ['an unsupported currency', sub('jpy', { ...monthly, currency: 'jpy' })],
+            ['no currency', sub('usd', monthly, { currency: null })],
+            ['a subscription discount', sub('usd', monthly, { discount: { id: 'di_synthetic' } })],
+            ['subscription discounts', sub('usd', monthly, { discounts: ['di_synthetic'] })],
+            ['an item discount', sub('usd', monthly, {}, { discounts: ['di_synthetic'] })],
+            [
+                'more than one item',
+                sub('usd', monthly, {
+                    items: {
+                        data: [
+                            { price: monthly, quantity: 1 },
+                            { price: monthly, quantity: 1 },
+                        ],
+                    },
+                }),
+            ],
+            ['no items', sub('usd', monthly, { items: { data: [] } })],
+            ['quantity 2', sub('usd', monthly, {}, { quantity: 2 })],
+            ['no quantity', sub('usd', monthly, {}, { quantity: undefined })],
+            ['no price', sub('usd', monthly, {}, { price: null })],
+            ['interval_count 2', sub('usd', { ...monthly, recurring: { interval: 'month', interval_count: 2 } })],
+            ['a weekly interval', sub('usd', { ...monthly, recurring: { interval: 'week', interval_count: 1 } })],
+            ['a one-off price', sub('usd', { ...monthly, recurring: null })],
+            [
+                'metered usage',
+                sub('usd', { ...monthly, recurring: { interval: 'month', interval_count: 1, usage_type: 'metered' } }),
+            ],
+            ['tiered billing', sub('usd', { ...monthly, billing_scheme: 'tiered' })],
+            ['a quantity transform', sub('usd', { ...monthly, transform_quantity: { divide_by: 10 } })],
+            ['tax_behavior unspecified', sub('usd', { ...monthly, tax_behavior: 'unspecified' })],
+            ['no tax_behavior', sub('usd', { ...monthly, tax_behavior: null })],
+            [
+                'an option with unspecified tax_behavior',
+                sub('gbp', {
+                    ...gbpAnnualPrice,
+                    currency_options: { gbp: { unit_amount: 9876, tax_behavior: 'unspecified' } },
+                }),
+            ],
+            ['a null unit_amount', sub('usd', { ...monthly, unit_amount: null })],
+            [
+                'an option with a null unit_amount',
+                sub('gbp', {
+                    ...gbpAnnualPrice,
+                    currency_options: { gbp: { unit_amount: null, tax_behavior: 'inclusive' } },
+                }),
+            ],
+            ['a fractional unit_amount', sub('usd', { ...monthly, unit_amount: 12.5 })],
+            ['a negative unit_amount', sub('usd', { ...monthly, unit_amount: -1 })],
+        ];
+        for (const [name, subscription] of cases) {
+            expect({ name, terms: agreedTermsOf(subscription) }).toEqual({ name, terms: NO_TERMS });
+        }
+        expect(agreedTermsOf(sub('USD', monthly))).toEqual({
+            amount_minor: 1234,
+            currency: 'usd',
+            renewal_interval: 'month',
+            tax_inclusive: false,
+        });
+    });
+
+    it('supports exactly the currencies billingTerms supports', () => {
+        expect(AGREED_TERM_CURRENCIES).toEqual(CURRENCIES);
+    });
+
+    it('stripe-webhook/index.ts reads currency options and writes all four terms', () => {
+        const source = readFileSync(resolve(process.cwd(), 'supabase/functions/stripe-webhook/index.ts'), 'utf8');
+        const fetch = source.slice(source.indexOf('fetchSubscription:'));
+        expect(fetch.slice(0, fetch.indexOf('} catch'))).toMatch(
+            /stripe\.subscriptions\.retrieve\(subscriptionId, \{\s*expand: \['items\.data\.price\.currency_options'\],?\s*\}\)/,
+        );
+        const write = source.slice(source.indexOf("admin.rpc('write_subscription_under_lock'"));
+        const params = write.slice(0, write.indexOf('});'));
+        expect(params).toContain('p_amount_minor: row.amount_minor');
+        expect(params).toContain('p_currency: row.currency');
+        expect(params).toContain('p_renewal_interval: row.renewal_interval');
+        expect(params).toContain('p_tax_inclusive: row.tax_inclusive');
     });
 });

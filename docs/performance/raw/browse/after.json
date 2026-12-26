@@ -1,0 +1,555 @@
+{
+    "date": "2026-12-21",
+    "project": "qdbnlrgylelelvwbkvnm",
+    "entry": "/assets/index-CNmVNRB7.js",
+    "viewport": [2056, 1142, 2],
+    "columns": ["case", "utc", "command", "lower", "upper", "total", "listed", "order", "more"],
+    "browser": [
+        ["Baroque", "20:12:34.104", 106, 1039, 1418, 3404, 100, 3030914278, 1],
+        ["Baroque page 2", "20:12:35.916", 117, 0, 1529, 3404, 200, 1815006377, 1],
+        ["Baroque A–Z", "20:12:38.100", 121, 0, 967, 3404, 100, 1144510470, 1],
+        ["Baroque New", "20:12:39.462", 147, 0, 1308, 3404, 100, 112643913, 1],
+        ["Classical", "20:12:43.869", 243, 0, 1228, 4951, 100, 2167107687, 1],
+        ["Romantic", "20:12:47.968", 120, 0, 988, 38672, 100, 698152376, 1],
+        ["Early 20th century", "20:12:51.689", 123, 0, 891, 9941, 100, 2559238532, 1],
+        ["Modern", "20:12:54.812", 135, 0, 1187, 10690, 100, 128472738, 1],
+        ["Sonata", "20:14:28.158", 46, 1646, 2087, 4539, 100, 1296543252, 1],
+        ["Nocturne", "20:14:32.712", 35, 3195, 3594, 1077, 100, 895447448, 1],
+        ["Fugue", "20:14:39.249", 43, 3021, 3391, 1087, 100, 1238562514, 1],
+        ["Waltz", "20:14:45.061", 29, 2111, 2462, 6732, 100, 3092072973, 1],
+        ["Beethoven", "20:15:48.827", 57, 1310, 1729, 179, 100, 2491352224, 1],
+        ["Bach", "20:15:52.101", 37, 0, 913, 434, 100, 3315623428, 1],
+        ["Mozart", "20:15:54.375", 36, 0, 992, 327, 100, 347632996, 1],
+        ["Schubert", "20:15:56.756", 39, 798, 1257, 229, 100, 652302599, 1],
+        ["Tchaikovsky", "20:15:59.550", 40, 0, 1103, 67, 67, 3610956354, 0],
+        ["Debussy", "20:16:02.166", 32, 782, 1166, 52, 52, 3395603228, 0],
+        ["Brahms", "20:16:04.421", 28, 859, 1260, 73, 73, 1326833608, 0],
+        ["Liszt", "20:16:07.033", 56, 562, 904, 423, 100, 2759740675, 1]
+    ],
+    "gateway": [
+        {
+            "ms": "909",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:35.132000",
+            "version": "160"
+        },
+        {
+            "ms": "476",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:36.487000",
+            "version": "160"
+        },
+        {
+            "ms": "373",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:38.537000",
+            "version": "160"
+        },
+        {
+            "ms": "416",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:39.944000",
+            "version": "160"
+        },
+        {
+            "ms": "418",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:44.453000",
+            "version": "160"
+        },
+        {
+            "ms": "547",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:48.595000",
+            "version": "160"
+        },
+        {
+            "ms": "376",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:52.136000",
+            "version": "160"
+        },
+        {
+            "ms": "423",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:55.337000",
+            "version": "160"
+        },
+        {
+            "ms": "608",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:28.800000",
+            "version": "160"
+        },
+        {
+            "ms": "420",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:33.207000",
+            "version": "160"
+        },
+        {
+            "ms": "501",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:39.790000",
+            "version": "160"
+        },
+        {
+            "ms": "479",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:45.582000",
+            "version": "160"
+        },
+        {
+            "ms": "756",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:49.729000",
+            "version": "160"
+        },
+        {
+            "ms": "464",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:52.547000",
+            "version": "160"
+        },
+        {
+            "ms": "417",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:54.778000",
+            "version": "160"
+        },
+        {
+            "ms": "388",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:57.163000",
+            "version": "160"
+        },
+        {
+            "ms": "395",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:59.910000",
+            "version": "160"
+        },
+        {
+            "ms": "572",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:02.727000",
+            "version": "160"
+        },
+        {
+            "ms": "486",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:04.877000",
+            "version": "160"
+        },
+        {
+            "ms": "364",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:07.373000",
+            "version": "160"
+        }
+    ],
+    "handler": [
+        {
+            "browse": 255,
+            "cold": 0,
+            "ms": 532.4,
+            "rate": 276.3,
+            "timestamp": "2026-12-21T20:12:35.098000"
+        },
+        {
+            "browse": 256.3,
+            "cold": 0,
+            "ms": 339.3,
+            "rate": 82.1,
+            "timestamp": "2026-12-21T20:12:36.432000"
+        },
+        {
+            "browse": 202.4,
+            "cold": 0,
+            "ms": 272.8,
+            "rate": 69.7,
+            "timestamp": "2026-12-21T20:12:38.501000"
+        },
+        {
+            "browse": 212.4,
+            "cold": 0,
+            "ms": 294.2,
+            "rate": 81.1,
+            "timestamp": "2026-12-21T20:12:39.911000"
+        },
+        {
+            "browse": 217.7,
+            "cold": 0,
+            "ms": 301.5,
+            "rate": 83.1,
+            "timestamp": "2026-12-21T20:12:44.408000"
+        },
+        {
+            "browse": 341.5,
+            "cold": 0,
+            "ms": 428.1,
+            "rate": 86,
+            "timestamp": "2026-12-21T20:12:48.554000"
+        },
+        {
+            "browse": 200.2,
+            "cold": 0,
+            "ms": 264.8,
+            "rate": 64,
+            "timestamp": "2026-12-21T20:12:52.091000"
+        },
+        {
+            "browse": 252.4,
+            "cold": 0,
+            "ms": 314.3,
+            "rate": 61.3,
+            "timestamp": "2026-12-21T20:12:55.304000"
+        },
+        {
+            "browse": 222.3,
+            "cold": 1,
+            "ms": 366.9,
+            "rate": 140.1,
+            "timestamp": "2026-12-21T20:14:28.763000"
+        },
+        {
+            "browse": 190.2,
+            "cold": 0,
+            "ms": 298,
+            "rate": 106.9,
+            "timestamp": "2026-12-21T20:14:33.163000"
+        },
+        {
+            "browse": 238.1,
+            "cold": 0,
+            "ms": 332.5,
+            "rate": 93.5,
+            "timestamp": "2026-12-21T20:14:39.754000"
+        },
+        {
+            "browse": 248.7,
+            "cold": 0,
+            "ms": 358.5,
+            "rate": 109.1,
+            "timestamp": "2026-12-21T20:14:45.537000"
+        },
+        {
+            "browse": 265,
+            "cold": 1,
+            "ms": 423.8,
+            "rate": 155.4,
+            "timestamp": "2026-12-21T20:15:49.697000"
+        },
+        {
+            "browse": 188.6,
+            "cold": 0,
+            "ms": 257.5,
+            "rate": 66.7,
+            "timestamp": "2026-12-21T20:15:52.512000"
+        },
+        {
+            "browse": 204.8,
+            "cold": 0,
+            "ms": 317,
+            "rate": 111.6,
+            "timestamp": "2026-12-21T20:15:54.744000"
+        },
+        {
+            "browse": 172.9,
+            "cold": 0,
+            "ms": 284.6,
+            "rate": 110.9,
+            "timestamp": "2026-12-21T20:15:57.130000"
+        },
+        {
+            "browse": 198.5,
+            "cold": 0,
+            "ms": 288.4,
+            "rate": 89.3,
+            "timestamp": "2026-12-21T20:15:59.868000"
+        },
+        {
+            "browse": 179.7,
+            "cold": 1,
+            "ms": 323.2,
+            "rate": 138.7,
+            "timestamp": "2026-12-21T20:16:02.691000"
+        },
+        {
+            "browse": 277.6,
+            "cold": 0,
+            "ms": 358.5,
+            "rate": 80.4,
+            "timestamp": "2026-12-21T20:16:04.843000"
+        },
+        {
+            "browse": 183.9,
+            "cold": 0,
+            "ms": 262.1,
+            "rate": 77.5,
+            "timestamp": "2026-12-21T20:16:07.333000"
+        }
+    ],
+    "rpc": [
+        {
+            "ms": "95",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:34.849000"
+        },
+        {
+            "ms": "128",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:34.961000"
+        },
+        {
+            "ms": "67",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:36.181000"
+        },
+        {
+            "ms": "102",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:36.319000"
+        },
+        {
+            "ms": "65",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:38.307000"
+        },
+        {
+            "ms": "101",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:38.390000"
+        },
+        {
+            "ms": "85",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:39.707000"
+        },
+        {
+            "ms": "94",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:39.809000"
+        },
+        {
+            "ms": "64",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:44.197000"
+        },
+        {
+            "ms": "121",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:44.277000"
+        },
+        {
+            "ms": "73",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:48.226000"
+        },
+        {
+            "ms": "225",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:48.319000"
+        },
+        {
+            "ms": "45",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:51.896000"
+        },
+        {
+            "ms": "126",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:51.956000"
+        },
+        {
+            "ms": "65",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:55.057000"
+        },
+        {
+            "ms": "145",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:12:55.136000"
+        },
+        {
+            "ms": "56",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:28.548000"
+        },
+        {
+            "ms": "129",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:28.622000"
+        },
+        {
+            "ms": "67",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:32.983000"
+        },
+        {
+            "ms": "81",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:33.070000"
+        },
+        {
+            "ms": "67",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:39.522000"
+        },
+        {
+            "ms": "117",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:39.620000"
+        },
+        {
+            "ms": "63",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:45.298000"
+        },
+        {
+            "ms": "128",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:14:45.399000"
+        },
+        {
+            "ms": "88",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:49.443000"
+        },
+        {
+            "ms": "133",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:49.551000"
+        },
+        {
+            "ms": "53",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:52.328000"
+        },
+        {
+            "ms": "99",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:52.400000"
+        },
+        {
+            "ms": "69",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:54.553000"
+        },
+        {
+            "ms": "88",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:54.645000"
+        },
+        {
+            "ms": "47",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:56.965000"
+        },
+        {
+            "ms": "77",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:57.037000"
+        },
+        {
+            "ms": "76",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:59.674000"
+        },
+        {
+            "ms": "88",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:15:59.768000"
+        },
+        {
+            "ms": "52",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:02.518000"
+        },
+        {
+            "ms": "94",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:02.584000"
+        },
+        {
+            "ms": "96",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:04.570000"
+        },
+        {
+            "ms": "145",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:04.686000"
+        },
+        {
+            "ms": "68",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:07.154000"
+        },
+        {
+            "ms": "81",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:16:07.240000"
+        }
+    ]
+}

@@ -28,6 +28,7 @@ vi.mock('@/sync/db', () => ({
         },
         thumbnails: {
             get: (docId: string) => Promise.resolve(thumbnails.get(docId)),
+            bulkGet: (ids: string[]) => Promise.resolve(ids.map((id) => thumbnails.get(id))),
             put: (row: CachedThumbnail) => {
                 if (storeFailure.put) {
                     return Promise.reject(storeFailure.put);
@@ -125,6 +126,64 @@ beforeEach(() => {
 });
 
 describe('getThumbnail', () => {
+    it('primes only the first local covers, consumes them once and forgets them on purge', async () => {
+        const { primeLibraryCovers, getThumbnail, forgetMemoryThumbnails } = await loadService();
+        const docs = Array.from({ length: 10 }, (_, i) => ({ id: 'score-' + i }));
+        for (const doc of docs) cacheThumb(doc.id, 4);
+        const expected = thumbnails.get('score-0')!.blob;
+        primeLibraryCovers(docs);
+        thumbnails.clear();
+        expect(storageDownload).not.toHaveBeenCalled();
+        expect(renderFirstPageJpeg).not.toHaveBeenCalled();
+        expect(await getThumbnail('score-0', 4, 4)).toBe(expected);
+        expect(await getThumbnail('score-0', 4, null)).toBeNull();
+        expect(await getThumbnail('score-9', 4, null)).toBeNull();
+        forgetMemoryThumbnails('score-1');
+        expect(await getThumbnail('score-1', 4, null)).toBeNull();
+        forgetMemoryThumbnails();
+        expect(await getThumbnail('score-2', 4, null)).toBeNull();
+    });
+
+    it('only reuses a known cover at the current published revision and drops it at purge', async () => {
+        const { getThumbnail, getMemoryThumbnailUrl, readyCoverUrl, forgetMemoryThumbnails } = await loadService();
+        const revoke = vi.fn();
+        vi.stubGlobal(
+            'URL',
+            class extends URL {
+                static override createObjectURL = () => 'blob:recent';
+                static override revokeObjectURL = revoke;
+            },
+        );
+        try {
+            cacheThumb('d1', 2);
+            storageExists.mockResolvedValue({ data: true, error: null });
+            await getThumbnail('d1', 2, 2);
+            expect(getMemoryThumbnailUrl('d1')).toBe('blob:recent');
+            expect(readyCoverUrl('d1', 2, 2)).toBe('blob:recent');
+            expect(readyCoverUrl('d1', 3, 3)).toBeUndefined();
+            expect(readyCoverUrl('d1', 2, null)).toBeUndefined();
+            forgetMemoryThumbnails('d1');
+            expect(revoke).toHaveBeenCalledWith('blob:recent');
+            expect(readyCoverUrl('d1', 2, 2)).toBeUndefined();
+            await getThumbnail('d1', 3, 3); // missing remote returns an old local JPEG
+            getMemoryThumbnailUrl('d1');
+            expect(readyCoverUrl('d1', 3, 3)).toBeUndefined();
+            forgetMemoryThumbnails();
+            expect(getMemoryThumbnailUrl('d1')).toBeUndefined();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('does not refill memory from a pending request after sign-out', async () => {
+        const { getThumbnail, getMemoryThumbnailBlob, forgetMemoryThumbnails } = await loadService();
+        cacheThumb('d1', 2);
+        const pending = getThumbnail('d1', 2, 2);
+        forgetMemoryThumbnails();
+        expect(await pending).toBeNull();
+        expect(getMemoryThumbnailBlob('d1')).toBeNull();
+    });
+
     it('serves a cached thumbnail at the requested revision without rendering', async () => {
         const stored = pngBlob();
         cacheThumb('d1', 2, stored);

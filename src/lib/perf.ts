@@ -1,3 +1,4 @@
+import { trialTiming } from '@/lib/scoreTrial';
 /**
  * Perceived-load instrumentation: a handful of User Timing marks on the paths
  * this app optimises (session known, library painted from cache / from the
@@ -47,6 +48,7 @@ export const perfMark = (name: PerfMark): void => {
     }
     try {
         performance.mark(`${PREFIX}${name}`);
+        trialTiming(name);
     } catch {
         // A browser that refuses the mark has nothing to measure with anyway.
     }

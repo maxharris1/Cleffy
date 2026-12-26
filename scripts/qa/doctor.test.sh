@@ -5,6 +5,8 @@ DOCTOR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/doctor.sh"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SETTINGS_TXT="$REPO_ROOT/scripts/qa/required-settings.txt"
 SETTINGS_MD="$REPO_ROOT/docs/qa-lane.md"
+# shellcheck source=lane-lib.sh
+source "$REPO_ROOT/scripts/qa/lane-lib.sh"
 tmp="$(mktemp -d)"
 cleanup() {
     local pid
@@ -54,6 +56,14 @@ serve 204 >"$tmp/lane/functions.url"
 out="$(run_lane_doctor)" || true
 echo "$out"
 grep -qx 'OK function' <<<"$out" || fail "no OK function line with a function answering 204"
+
+app_url="$(serve 200)"
+closed_port="$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
+out="$(CLEFFY_QA_APP_PORT="${app_url##*:}" run_lane_doctor)" || true
+grep -qx 'OK app' <<<"$out" || fail "no OK app line with CLEFFY_QA_APP_PORT on a server answering 200: $out"
+out="$(CLEFFY_QA_APP_PORT="$closed_port" run_lane_doctor)" || true
+grep -qx "FAIL app: GET http://127.0.0.1:$closed_port/ returned 000" <<<"$out" ||
+    fail "doctor.sh did not check the closed CLEFFY_QA_APP_PORT: $out"
 
 expected_settings=(
     ANTHROPIC_API_KEY
@@ -106,6 +116,10 @@ sentinel_values=()
 for name in "${expected_settings[@]}"; do
     if [ "$name" = STRIPE_SECRET_KEY_TEST ]; then
         val="sk_test_sentinel_stripe_secret"
+    elif [ "$name" = TURNSTILE_SECRET_KEY ]; then
+        val="$TURNSTILE_TEST_SECRET_KEY"
+    elif [ "$name" = VITE_TURNSTILE_SITE_KEY ]; then
+        val="$TURNSTILE_TEST_SITE_KEY"
     else
         val="sentinel_value_${name}"
     fi

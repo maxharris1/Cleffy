@@ -504,7 +504,8 @@ applying an update.
 ## Refunds — a manual step
 
 The Refund Policy (`/refunds`, `src/features/legal/refundPolicy.ts`) promises a
-full refund on request within 14 days of the first purchase of a paid plan.
+full refund on request within 14 days of the first charge for a paid plan (a
+trial's $0 invoice does not count).
 After the refund, the subscription is cancelled and the account returns to free.
 Requests arrive at support@. The `/cancel` page's "request my 14-day refund"
 emails support@ with Reply-To set to the buyer.
@@ -538,8 +539,11 @@ once.
 Every refund is one Stripe action, a check and a log line:
 
 1. **Check eligibility.** It must be the customer's first paid subscription,
-   and the request must come within 14 days of it. Check the subscription's
-   `created` date in Stripe, or `checkout_consents.created_at` for the user.
+   and the request must come within 14 days of its first charge: the date of
+   the customer's earliest paid, non-zero invoice (Stripe → the customer →
+   Invoices, `Paid`), the rule `firstChargeAtOf` applies for `/cancel`. Do not
+   use the subscription's `created` date or `checkout_consents.created_at`:
+   for a Teacher trial those mark the trial start, not the first charge.
    Counsel still has to settle a re-subscription, a plan change within the 14
    days, and Academy (placeholder in the policy).
 2. **Refund the full amount**, tax included. Stripe → Payments → the charge →
@@ -1440,6 +1444,8 @@ the bundle that calls them. In particular:
 - Apply `20261010120300` before `student-provision` and its dependent bundle.
   Apply `20261010120302` after `20261010120300`. Pair the annotation payload
   constraints (`20261010120301`) with a bundle that respects them.
+- Deploy `admin-alerts` and set its Edge secrets before creating the Vault
+  pair `admin_alerts_url` / `admin_alerts_secret` (see Admin activity alerts).
 - Redeploy all Edge Functions that import changed `_shared/` modules.
 
 For the Realtime topic transition, see §10. Across the IMSLP catalog migration
@@ -1510,11 +1516,11 @@ from the Network tab. Evaluate these expressions separately:
 
 ```js
 const r = await fetch(u);
-[r.headers.get('content-length'), r.headers.get('content-encoding')]
+[r.headers.get('content-length'), r.headers.get('content-encoding')];
 ```
 
 ```js
-(await fetch(u, { headers: { Range: 'bytes=0-99' } })).status
+(await fetch(u, { headers: { Range: 'bytes=0-99' } })).status;
 ```
 
 Expect the file size and `null`, then `206`. Open a large uncached score with
@@ -1679,9 +1685,9 @@ the repo or in `config.toml`.
 The redirect URI to paste into the Google Cloud console and the Azure app
 registration is the project's GoTrue callback:
 
-| Site | Supabase project | OAuth callback URL |
-| --- | --- | --- |
-| cleffy.io | `jibgwgosihadbjgxdsfe` | `https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback` |
+| Site          | Supabase project       | OAuth callback URL                                          |
+| ------------- | ---------------------- | ----------------------------------------------------------- |
+| cleffy.io     | `jibgwgosihadbjgxdsfe` | `https://jibgwgosihadbjgxdsfe.supabase.co/auth/v1/callback` |
 | dev.cleffy.io | `qdbnlrgylelelvwbkvnm` | `https://qdbnlrgylelelvwbkvnm.supabase.co/auth/v1/callback` |
 
 Each project must also allow the app pages a provider sign-in returns to:
@@ -1694,6 +1700,18 @@ production's redirect list allows both www URLs, for example with
 `https://www.cleffy.io/**`, before turning a provider on. Without them GoTrue
 falls back to the Site URL and the user lands with no dialog to finish in. Dev
 gets its URLs from `[remotes.dev.auth]` in `supabase/config.toml`.
+
+Teacher sign-in (`/login`) and sign-up (`/register`) show Continue with Google.
+The button calls `signInWithOAuth({ provider: 'google' })` and returns to
+`/auth/callback` with no query string, so the allow list does not need a new
+path. Before it navigates it reads `GET /auth/v1/settings`. While
+`external.google` is not true, or that call fails, the button stays on the
+page and says Google sign-in isn’t available — it does not open the authorize
+URL, which is the raw "provider is not enabled" JSON page. No feature flag
+and no new env var: the provider switch is the switch. The code reads only the
+Supabase URL and anon key it already uses (`VITE_SUPABASE_URL` /
+`VITE_SUPABASE_ANON_KEY`, or `VITE_SUPABASE_PROD_*` / `VITE_SUPABASE_DEV_*`
+chosen by hostname). The Google client id and secret stay in the dashboard.
 
 Once a provider is on, delete-account accepts a sign-in made in the last 5
 minutes as re-auth for an account whose only identities are Google or
@@ -1885,9 +1903,10 @@ on any project).
 - `SHARE_INVITE_FROM` (optional, default `Cleffy <noreply@cleffy.io>`) and the
   existing `APP_URL` (links in invite mail) and `RESEND_API_KEY`.
 
-**Mail budget.** `share-invite` takes 10/hour and 50/day out of
-`LAUNCH_MAIL_SPLIT` (guest codes 9/60, content-report acks 6/25, support
-inbound 6/25, student account mail 5/25); the total stays 60/300.
+**Mail budget.** `share-invite` takes 7/hour and 35/day out of
+`LAUNCH_MAIL_SPLIT` (guest codes 6/45, content-report acks 6/25, support
+inbound 6/25, student account mail 5/25, admin activity alerts 6/30); the total
+stays 60/300.
 
 **Cron jobs** (scheduled by `20261113120200`, nothing to do by hand):
 
@@ -1925,6 +1944,143 @@ supabase functions deploy guest-email-confirm   # link-guest age step
 **Rollback.** Unset `VITE_FEATURE_SHARE_V2` and `SHARE_V2_ENABLED`. Optionally
 rotate the signing secret; outstanding viewer tokens die within 10 minutes
 anyway. The migrations can stay: with no general links, nothing reads them.
+
+## Lesson calls — off until Max turns them on
+
+One-to-one video lesson calls on a score (#915 and the tickets after it). A
+teacher on the Teacher or Academy plan starts a call with one student; nothing
+is recorded. Calls are peer-to-peer WebRTC, signalled over a private Supabase
+Realtime `call:` topic, with Cloudflare TURN relay credentials from the
+`call-ice` Edge Function. Everything ships inert behind two switches. The
+global `Permissions-Policy` already allows `camera=(self)` and
+`microphone=(self)`, so only our own pages can ask for them.
+
+**Switches.** Both default off; turn on the backend first.
+
+| Where                       | Name                       | Value                                         |
+| --------------------------- | -------------------------- | --------------------------------------------- |
+| Edge secret                 | `LESSON_CALL_ENABLED`      | `1` turns on `call-ice`                       |
+| Vercel (Production/Preview) | `VITE_FEATURE_LESSON_CALL` | `1` shows the call button and the call window |
+
+**Secrets** (`supabase secrets set …`, per project; never in the repo):
+
+- `CLOUDFLARE_TURN_KEY_ID`: the Cloudflare Realtime TURN key's id.
+- `CLOUDFLARE_TURN_API_TOKEN`: that key's API token.
+
+**Rollout, by a human or Grokbot (never an agent):**
+
+1. In the Cloudflare dashboard, create a Realtime TURN key. Keep its key id
+   and API token.
+2. Set both as Edge Function secrets:
+   `supabase secrets set CLOUDFLARE_TURN_KEY_ID=… CLOUDFLARE_TURN_API_TOKEN=…`.
+3. Confirm Dashboard → Realtime → Settings → "Allow public access" is off, so
+   only the `call:` topic policy decides who joins a call's channel.
+4. Apply the `call:` topic policy migration and deploy the function:
+   `supabase functions deploy call-ice`.
+5. Set `LESSON_CALL_ENABLED=1` in Supabase, then `VITE_FEATURE_LESSON_CALL=1`
+   in Vercel: Preview first, then Production.
+
+**Rollback.** Unset `VITE_FEATURE_LESSON_CALL` and `LESSON_CALL_ENABLED`.
+
+## Admin activity alerts — off until Max turns them on
+
+A demo visit or a new teacher account mails Max one short alert. Everything
+ships inert: no migration inserts the `public.admin_alert_config` row and no
+migration creates the Vault pair, so nothing is queued or mailed until the
+steps below are done.
+
+**Migrations** (applied in order by the GitHub integration on merge):
+
+1. `20261210120000_admin_activity_alerts_schema.sql`
+2. `20261210130000_admin_activity_alerts_poke.sql`
+3. `20261211120000_reserve_admin_activity_alert.sql`
+4. `20261211130000_admin_activity_alerts_web_events.sql`
+5. `20261211150000_record_admin_alert_refusal.sql`
+6. `20261212120000_admin_activity_alerts_auth_users.sql`
+
+**Function.** `admin-alerts` takes no JWT (`verify_jwt = false` in
+`supabase/config.toml`); the `x-admin-alerts-secret` header is the gate:
+
+```bash
+supabase functions deploy admin-alerts --no-verify-jwt
+```
+
+**Edge secrets** (`supabase secrets set …`, per project; secrets do not
+inherit, see §5):
+
+- `ADMIN_ALERTS_SECRET`: a new random value; the Vault `admin_alerts_secret`
+  must equal it.
+- `RESEND_API_KEY`: already set.
+- `ADMIN_ALERTS_FROM` (optional): falls back to the default sender.
+
+**Vault** (SQL editor, per project). The function URL is the project's
+functions URL plus `/admin-alerts`:
+
+```sql
+select vault.create_secret('<project functions URL>/admin-alerts', 'admin_alerts_url');
+select vault.create_secret('<same value as ADMIN_ALERTS_SECRET>', 'admin_alerts_secret');
+select name from vault.decrypted_secrets
+where name in ('admin_alerts_url', 'admin_alerts_secret');
+```
+
+While either is missing, the poke logs a notice and does nothing.
+
+**Config row.** `public.admin_alert_config` holds one row (`id` is always
+`true`). Columns: `enabled`, `recipient_email`, `excluded_emails`,
+`excluded_user_ids`, `hourly_cap` (default 6). Insert it disabled:
+
+```sql
+insert into public.admin_alert_config
+    (id, enabled, recipient_email, excluded_emails, excluded_user_ids, hourly_cap)
+values (true, false, '<recipient address>', '{<excluded address>}', '{<excluded user id>}', 6)
+on conflict (id) do update set
+    enabled = excluded.enabled,
+    recipient_email = excluded.recipient_email,
+    excluded_emails = excluded.excluded_emails,
+    excluded_user_ids = excluded.excluded_user_ids,
+    hourly_cap = excluded.hourly_cap;
+```
+
+Re-running this statement on an existing row disables it again.
+
+While the row is missing or `enabled = false`, nothing new is queued and no
+alert is sent. A drain drops (`alerts_disabled`) only the rows it claims, and
+it claims only rows that are due: a row waiting out a retry stays `pending`,
+and is sent if alerts are enabled again before a drain claims it.
+
+**Cron job** (scheduled by `20261210130000`, nothing to do by hand):
+`admin-activity-alerts` every 5 minutes. Check it with
+`select jobname, schedule, active from cron.job where jobname = 'admin-activity-alerts';`.
+
+**No Database Webhook.** The events come from SQL triggers on
+`public.web_events` and `auth.users`, and pg_cron and pg_net post to the
+function. Do not create a dashboard Database Webhook for this feature.
+
+**Rollout, by Max** (on the `dev` project first, then production):
+
+1. Merge. The migrations go out with the GitHub integration, inert.
+2. Set the Edge secrets above.
+3. Deploy `admin-alerts` with `--no-verify-jwt`.
+4. Create the Vault pair.
+5. Insert the config row with `enabled = false`, then
+   `update public.admin_alert_config set enabled = true;`.
+6. Smoke-test: one demo visit sends one mail.
+
+**Rollback.**
+
+1. `update public.admin_alert_config set enabled = false;`.
+2. Keep `admin-alerts` deployed and the Vault pair in place until this
+   returns 0. The cron drain drops each pending row once its retry is due:
+
+    ```sql
+    select count(*) from public.admin_activity_alerts where status = 'pending';
+    ```
+
+3. Optionally delete the Vault pair; the poke then does nothing. Delete it
+   earlier only if old alerts may still send when alerts are turned back on:
+   rows left pending stay pending and send on reactivation.
+
+The migrations can stay.
 
 ## Migration history — reconciled 2026-08-27
 

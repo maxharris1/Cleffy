@@ -7,6 +7,8 @@ import {
     copiesOfScore,
     copyMenuDetail,
     fetchCopyIndex,
+    groupCopyNames,
+    withoutCopy,
     type CopyMember,
     type ScoreCopy,
 } from '@/features/roster/copyIndex';
@@ -103,6 +105,35 @@ describe('buildCopyIndex', () => {
     });
 });
 
+describe('withoutCopy', () => {
+    const index = buildCopyIndex(
+        [...assigned('c1', 'u-leo'), ...assigned('c2', 'u-leo', 'u-ana')],
+        [copyRow('c1', 'student', 'o1'), copyRow('c2', 'group', 'o1')],
+        roster,
+    );
+
+    it('drops the copy from every lookup and keeps its siblings', () => {
+        const pruned = withoutCopy(index, 'c1');
+
+        expect(pruned.byCopy.has('c1')).toBe(false);
+        expect(pruned.byOriginal.get('o1')?.map(({ id }) => id)).toEqual(['c2']);
+        expect(pruned.byStudent.get('r-leo')?.map(({ id }) => id)).toEqual(['c2']);
+        expect(pruned.byStudent.get('r-ana')?.map(({ id }) => id)).toEqual(['c2']);
+        expect(index.byCopy.has('c1')).toBe(true);
+    });
+
+    it('removes a key left with no copies', () => {
+        const pruned = withoutCopy(withoutCopy(index, 'c1'), 'c2');
+
+        expect(pruned.byOriginal.has('o1')).toBe(false);
+        expect(pruned.byStudent.has('r-leo')).toBe(false);
+    });
+
+    it('returns the same index for a score that is not a copy', () => {
+        expect(withoutCopy(index, 'o1')).toBe(index);
+    });
+});
+
 describe('copyLabel', () => {
     it('names a student copy after its student', () => {
         expect(copyLabel(copy('student', 'Leo'))).toBe('Leo’s copy');
@@ -132,6 +163,74 @@ describe('copyMenuDetail', () => {
 
     it('calls a group copy with no one else in it an own copy', () => {
         expect(copyMenuDetail(copy('group', 'Leo'), 'r-leo')).toBe('Own copy');
+    });
+});
+
+describe('groupCopyNames', () => {
+    const group = (id: string, ...names: string[]): ScoreCopy => ({
+        id,
+        originalId: 'o',
+        kind: 'group',
+        members: names.map((name) => ({ studentUserId: `u-${name}`, rosterId: `r-${name}`, name })),
+    });
+    const named = (...copies: ScoreCopy[]) => Object.fromEntries(groupCopyNames(copies));
+
+    it('adds last initials and full-name details when two groups share first names', () => {
+        expect(named(group('g1', 'Ana Ruiz', 'Dev Patel'), group('g2', 'Ana Quinn', 'Dev Ross'))).toEqual({
+            g1: { label: 'Ana R. + Dev P.', detail: 'Shared by Ana Ruiz and Dev Patel' },
+            g2: { label: 'Ana Q. + Dev R.', detail: 'Shared by Ana Quinn and Dev Ross' },
+        });
+    });
+
+    it('keeps first names for groups that do not collide', () => {
+        expect(named(group('g1', 'Ana Ruiz', 'Dev Patel'))).toEqual({
+            g1: { label: 'Ana + Dev', detail: 'Shared by Ana and Dev' },
+        });
+        expect(
+            named(
+                group('g1', 'Ana Ruiz', 'Dev Patel'),
+                group('g2', 'Chloe Martin', 'Dev Ross'),
+                copy('student', 'Leo'),
+            ),
+        ).toEqual({
+            g1: { label: 'Ana + Dev', detail: 'Shared by Ana and Dev' },
+            g2: { label: 'Chloe + Dev', detail: 'Shared by Chloe and Dev' },
+        });
+    });
+
+    it('only lengthens the groups that collide', () => {
+        expect(
+            named(
+                group('g1', 'Ana Ruiz', 'Dev Patel'),
+                group('g2', 'Ana Quinn', 'Dev Ross'),
+                group('g3', 'Leo Park', 'Dev Ross'),
+            ),
+        ).toMatchObject({
+            g1: { label: 'Ana R. + Dev P.' },
+            g2: { label: 'Ana Q. + Dev R.' },
+            g3: { label: 'Leo + Dev' },
+        });
+    });
+
+    it('falls back to full names when last initials still collide', () => {
+        expect(named(group('g1', 'Ana Ruiz', 'Dev Patel'), group('g2', 'Ana Reed', 'Dev Patel'))).toEqual({
+            g1: { label: 'Ana Ruiz + Dev Patel', detail: 'Shared by Ana Ruiz and Dev Patel' },
+            g2: { label: 'Ana Reed + Dev Patel', detail: 'Shared by Ana Reed and Dev Patel' },
+        });
+    });
+
+    it('leaves a one-word name as written', () => {
+        expect(named(group('g1', 'Leo', 'Dev Patel'), group('g2', 'Leo', 'Dev Ross'))).toMatchObject({
+            g1: { label: 'Leo + Dev P.' },
+            g2: { label: 'Leo + Dev R.' },
+        });
+    });
+
+    it('gives two copies of the same group full names', () => {
+        expect(named(group('g1', 'Ana Ruiz', 'Dev Patel'), group('g2', 'Ana Ruiz', 'Dev Patel'))).toEqual({
+            g1: { label: 'Ana Ruiz + Dev Patel', detail: 'Shared by Ana Ruiz and Dev Patel' },
+            g2: { label: 'Ana Ruiz + Dev Patel', detail: 'Shared by Ana Ruiz and Dev Patel' },
+        });
     });
 });
 

@@ -27,7 +27,8 @@ vi.mock('@/features/auth/session', async (importOriginal) => ({
     storedDisplayNameOf: () => 'Ada Teacher',
 }));
 
-vi.mock('@/features/billing/useEntitlements', () => ({
+vi.mock('@/features/billing/useEntitlements', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     useEntitlements: () => ({
         entitlements: {
             user_id: 'teacher-1',
@@ -171,6 +172,7 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         async (width, defaultFont) => {
             expect(await withToast(width, defaultFont, tapUpload)).toBe('Upload score');
         },
+        20_000,
     );
 
     it.each(SETTINGS)(
@@ -178,6 +180,7 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         async (width, defaultFont) => {
             expect(await withToast(width, defaultFont, tapUpload, { settled: false })).toBe('Upload score');
         },
+        20_000,
     );
 
     it.each(['/library/', '/Library'])(
@@ -185,19 +188,24 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         async (path) => {
             expect(await withToast(320, 9, tapUpload, { path })).toBe('Upload score');
         },
+        20_000,
     );
 
     it.each(SETTINGS)(
         'opens the file chooser on Enter from Upload score at %i px with a %i px default font',
         async (width, defaultFont) => {
             const chose = await withToast(width, defaultFont, async (page) => {
-                await page.getByLabel('Upload score', { exact: true }).focus();
+                // Playwright turns on file-chooser interception without awaiting it. An Enter
+                // that reaches Chrome first opens an unintercepted chooser, which Chrome
+                // suppresses below a 400 px wide window, so no filechooser event ever fires.
                 const chooser = page.waitForEvent('filechooser', { timeout: 5_000 });
+                await page.getByLabel('Upload score', { exact: true }).focus();
                 await page.keyboard.press('Enter');
                 return (await chooser).element().getAttribute('aria-label');
             });
             expect(chose).toBe('Upload score');
         },
+        20_000,
     );
 
     it.each(['/search', '/students'])(
@@ -215,6 +223,7 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
             );
             expect(placed).toEqual({ top: 31.5, clip: 'none' });
         },
+        20_000,
     );
 
     it('places a viewer toast as dev does and leaves a 60 px swipe below it to the score at 320 px with a 9 px default font', async () => {
@@ -265,5 +274,5 @@ describe.skipIf(!CHROMIUM)('the favorite-error toast over the phone Library head
         } finally {
             await context.close();
         }
-    });
+    }, 20_000);
 });

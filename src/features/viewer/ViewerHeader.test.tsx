@@ -38,6 +38,19 @@ describe('ViewerHeader', () => {
         expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument();
     });
 
+    it('shows a disabled Back button, not a link, while the destination is unknown', () => {
+        const label = 'Back to student (waiting for student details)';
+        render(
+            <MemoryRouter>
+                <ViewerHeader backTo={null} backLabel={label} title="Nocturne (Chopin)" />
+            </MemoryRouter>,
+        );
+        const back = screen.getByRole('button', { name: label });
+        expect(back).toBeDisabled();
+        expect(back).toHaveAttribute('title', label);
+        expect(screen.queryByRole('link', { name: /^Back to / })).not.toBeInTheDocument();
+    });
+
     it('lets the action cluster wrap instead of clipping off the viewport', () => {
         renderHeader();
         const nav = screen.getByRole('navigation', { name: 'Score' });

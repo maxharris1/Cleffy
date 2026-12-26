@@ -188,7 +188,7 @@ describe('StudentDetailPage', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Leo Martin' })).toBeInTheDocument();
         expect(screen.getByText(/@leo_plays · 2 scores · next due/)).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Students' })).toHaveAttribute('href', '/students');
-        expect(screen.getByRole('link', { name: 'Assign a score' })).toHaveAttribute('href', '/library');
+        expect(screen.getByRole('link', { name: 'Assign a score' })).toHaveAttribute('href', '/library?assign=s1');
         expect(screen.queryByText('Write a note')).not.toBeInTheDocument();
     });
 
@@ -265,7 +265,9 @@ describe('StudentDetailPage', () => {
         listAssignmentsForStudent.mockResolvedValue([]);
         renderAt('/students/s1');
 
-        expect(await screen.findByText(/Nothing assigned yet/)).toBeInTheDocument();
+        expect(
+            await screen.findByText('Nothing assigned yet. Use Assign a score to pick one from your library.'),
+        ).toBeInTheDocument();
         expect(screen.queryByText(/Your original stays clean/)).not.toBeInTheDocument();
     });
 
@@ -432,6 +434,33 @@ describe('StudentDetailPage', () => {
         });
         await getDb().rosterCache.clear();
     });
+    it('corrects a stale cached count after an access change even when the score read after it fails', async () => {
+        await getDb().rosterCache.put({
+            userId: 'teacher-1',
+            students: [student('s1', 'Leo Martin')],
+            assignmentCounts: [['s1-user', 2]],
+            assignmentRevs: [['s1-user', 'prior-rev']],
+            cachedAt: '2026-08-01T00:00:00Z',
+        });
+        listAssignmentsForStudent.mockResolvedValue([assigned('doc-1', 'Für Elise', 's1-user')]);
+        const user = userEvent.setup();
+        const { unmount } = renderAt('/students/s1');
+
+        const item = within((await scoreItems())[0]!);
+        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        await user.click(item.getByRole('button', { name: 'View' }));
+        expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
+        await getDb().transaction('r', getDb().rosterCache, () => undefined);
+        unmount();
+
+        listRoster.mockReturnValue(new Promise(() => undefined));
+        listAssignmentsForStudents.mockReturnValue(new Promise(() => undefined));
+        renderRoster();
+
+        expect(await screen.findByRole('link', { name: /Leo Martin/ })).toHaveTextContent('1 score');
+        await getDb().rosterCache.clear();
+    });
+
     it('lists practice notes with the day, piece, text and who can see each one', async () => {
         fetchStudentTimeline.mockResolvedValue([
             {

@@ -1,11 +1,12 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { type ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PdfViewport } from '@/features/viewer/PdfViewport';
 import { SignedOutInkNotice } from '@/features/viewer/SignedOutInkNotice';
 import { useViewerStore } from '@/state/store';
 import type * as InkRecovery from '@/sync/inkRecovery';
+import { stubAnimate } from '@/test/animate';
 import {
     createViewerInsetHarness,
     SAFE_BOTTOM_PX,
@@ -316,4 +317,37 @@ describe('PdfViewport inset movement and still-resize edge cases', () => {
         expect(scrollY()).toBeCloseTo(cold, 6);
         expect(nextPageButton()).toBeDisabled();
     });
+});
+
+describe('PdfViewport multi-step inset sequences', () => {
+    it.each([true, false])(
+        'ends at the 0 px end after a multi-cycle 34 -> 17 -> 0 inset sequence (reducedMotion %s)',
+        async (reducedMotion) => {
+            onTestFinished(stubAnimate({ reducedMotion }).restore);
+            const cold = await harness.coldMountEndScrollY(0);
+            await mountAtEnd(SAFE_BOTTOM_PX, 'doc-multi-cycle');
+
+            harness.changeInset(17, 'toolbar-first', 'batched');
+            harness.geometry.safeBottom = 0;
+            harness.flushFrame();
+            settleInset(0, 'viewport-first', 'batched');
+
+            expectSettledAtEnd(cold);
+            harness.wheel(-1);
+            expect(scrollY()).toBeCloseTo(cold - 1, 6);
+        },
+    );
+
+    it.each(orders)(
+        'end-pins to the 34 px end across a fractional 0 -> 17.25 -> 34 inset progression (%s)',
+        async (order) => {
+            const cold = await harness.coldMountEndScrollY(SAFE_BOTTOM_PX);
+            await mountAtEnd(0, 'doc-fractional');
+
+            settleInset(17.25, order);
+            settleInset(SAFE_BOTTOM_PX, order);
+
+            expectSettledAtEnd(cold);
+        },
+    );
 });

@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
 import { useEffect, useState } from 'react';
-import { useOutletContext, useSearchParams } from 'react-router';
+import { Link, useOutletContext, useSearchParams } from 'react-router';
 
 import {
     ACCOUNT_BODY,
@@ -29,17 +29,27 @@ import { NoBillingAccountError, createPortalSession, redirectTo } from '@/featur
 import { PricingDialog } from '@/features/billing/PricingDialog';
 import { StudioSeats } from '@/features/billing/StudioSeats';
 import { clearCachedEntitlements, loadUsage } from '@/features/billing/entitlementsService';
-import { formatPlanDate, ownSubscriptionOf, planPeriodOf } from '@/features/billing/planStatus';
+import {
+    agreedTrialCharge,
+    formatPlanDate,
+    formatShortPlanDate,
+    formatTrialDaysLeft,
+    grantDaysLeft,
+    ownSubscriptionOf,
+    planPeriodOf,
+    trialDaysLeft,
+} from '@/features/billing/planStatus';
 import { PLAN_LABELS, TIER_LABELS } from '@/features/billing/pricing';
-import { useEntitlements } from '@/features/billing/useEntitlements';
+import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { CancelSubscriptionLink } from '@/features/billing/CancelSubscriptionLink';
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreLayoutPreferences } from '@/features/viewer/ScoreLayoutPreferences';
 import { features } from '@/lib/features';
-import type { UsageMetric } from '@/types/database';
+import type { EntitlementQuote, UsageMetric } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
+import { buttonClassName } from '@/ui/classNames';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
 import { ErrorText } from '@/ui/ErrorText';
 import { LoadingText } from '@/ui/Loading';
@@ -123,6 +133,48 @@ const useTransientFlag = (): [boolean, (shown: boolean) => void] => {
     return [shown, setShown];
 };
 
+const ActiveTrialNotice = ({ endsAt, quote }: { endsAt: string; quote: EntitlementQuote | undefined }) => {
+    const charge = agreedTrialCharge(quote);
+    const date = formatShortPlanDate(endsAt);
+    return charge
+        ? `Your free trial ends on ${date}. We’ll charge ${charge} that day, unless you cancel first.`
+        : `Your free trial ends on ${date}. We couldn’t confirm the amount you agreed to, so Manage billing shows the charge. Cancel before then and you won’t be charged.`;
+};
+
+const GrantPlanCard = ({ plan, endsAt, onKeep }: { plan: string; endsAt: string; onKeep: () => void }) => {
+    const date = formatPlanDate(endsAt);
+    const days = grantDaysLeft(endsAt);
+    return (
+        <>
+            <section className="flex max-w-[388px] flex-col gap-2 rounded-2xl bg-ink p-[22px] text-paper shadow-[0_30px_50px_-30px_rgba(28,25,23,0.7)] [--focus-ring:var(--color-ink-rule)]">
+                <h3 className="flex flex-wrap items-center gap-2.5 text-base font-semibold">
+                    {plan} <span className="rounded-full bg-paper/14 px-[9px] py-[3px] text-xs">Free access</span>
+                </h3>
+                <p className="mt-1.5 font-display text-4xl leading-none font-semibold">$0</p>
+                <p className="text-[13px] text-on-ink-muted">until {date} · a gift from Max</p>
+                <p className="mt-2 text-sm leading-[1.45] text-on-ink-muted">
+                    Everything in {plan}. No card on file, and nothing will be charged.
+                </p>
+                <p className="text-sm text-tick-on-ink">
+                    {days} {days === 1 ? 'day' : 'days'} left
+                </p>
+                <Button
+                    variant="inkOutline"
+                    className="mt-3 self-start border-ink-rule! whitespace-normal!"
+                    onClick={onKeep}
+                >
+                    Keep {plan} after {formatShortPlanDate(endsAt)}
+                </Button>
+            </section>
+            <p className={`${ACCOUNT_BODY} mt-[22px] max-w-[640px]`}>
+                If you add a card now, the first charge is on {date}, when your free time ends. Without a card, you move
+                to Free then and keep every score: anything over the Free limit is archived, still viewable and
+                exportable.
+            </p>
+        </>
+    );
+};
+
 /**
  * Everything about this account in ruled sections: who you are, what you pay,
  * what you have used, what this device is holding, and the way out. Centred at
@@ -131,7 +183,8 @@ const useTransientFlag = (): [boolean, (shown: boolean) => void] => {
 export const AccountPage = () => {
     const { userId } = useOutletContext<LibraryOutletContext>();
     const { session } = useSession();
-    const { entitlements, loading, refresh } = useEntitlements(userId);
+    const entitlementsState = useEntitlements(userId);
+    const { entitlements, loading, refresh } = entitlementsState;
     const [usage, setUsage] = useState<Partial<Record<UsageMetric, number>>>({});
     const [pricingOpen, setPricingOpen] = useState(false);
     const [portalBusy, setPortalBusy] = useState(false);
@@ -331,8 +384,13 @@ export const AccountPage = () => {
     // A cancelled plan's period end is its last day, not a renewal: saying
     // "Renews" to someone who cancelled tells them they will be charged again.
     const period = planPeriodOf(entitlements);
+    const grant = entitlements?.access_grant;
     const subscription = ownSubscriptionOf(entitlements);
-    const resumable = subscription?.cancelling === true;
+    const portalLabel = subscription?.cancelling
+        ? 'Resume subscription'
+        : period?.kind === 'trial'
+          ? 'Manage billing'
+          : 'Manage subscription';
     const label = displayNameOf(session);
     const email = session.user.email ?? '';
     const joined = formatJoined(session.user.created_at);
@@ -498,51 +556,86 @@ export const AccountPage = () => {
                 </AccountSection>
 
                 <AccountSection title="Plan & billing">
-                    <div className="flex flex-wrap items-center justify-between gap-4">
-                        <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                                <p className="display-opsz font-display text-[30px] leading-tight font-semibold text-ink">
-                                    {PLAN_LABELS[tier]}
-                                </p>
-                                <Badge tone="accent">Current plan</Badge>
-                                {entitlements?.seat_read_only ? (
-                                    <span className="text-sm text-due">read-only academy seat</span>
-                                ) : entitlements?.source === 'studio_member' ? (
-                                    <span className="text-sm text-ink-muted">through your academy</span>
+                    {period?.kind === 'grant' ? (
+                        <GrantPlanCard
+                            plan={PLAN_LABELS[tier]}
+                            endsAt={period.endsAt}
+                            onKeep={() => setPricingOpen(true)}
+                        />
+                    ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-4">
+                            <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                                    <p className="display-opsz font-display text-[30px] leading-tight font-semibold text-ink">
+                                        {PLAN_LABELS[tier]}
+                                    </p>
+                                    {period?.kind === 'trial' ? (
+                                        <Badge className="bg-rose-100! text-rose-800!">
+                                            {formatTrialDaysLeft(trialDaysLeft(period.endsAt))}
+                                        </Badge>
+                                    ) : (
+                                        <Badge tone="accent">Current plan</Badge>
+                                    )}
+                                    {entitlements?.seat_read_only ? (
+                                        <span className="text-sm text-due">read-only academy seat</span>
+                                    ) : entitlements?.source === 'studio_member' ? (
+                                        <span className="text-sm text-ink-muted">through your academy</span>
+                                    ) : null}
+                                </div>
+                                {period?.kind === 'renews' ? (
+                                    <p className="mt-1.5 text-[15px] text-ink-muted">
+                                        Renews {formatPlanDate(period.endsAt)}
+                                    </p>
+                                ) : period?.kind === 'trial' ? (
+                                    <p className="mt-1.5 text-[15px] text-ink-muted">
+                                        {period.cancelling ? (
+                                            `Your trial ends on ${formatShortPlanDate(period.endsAt)}. You won’t be charged, and your account moves to Free that day.`
+                                        ) : (
+                                            <ActiveTrialNotice endsAt={period.endsAt} quote={entitlements?.quote} />
+                                        )}
+                                    </p>
+                                ) : period?.kind === 'deferred' ? (
+                                    <p className="mt-1.5 text-[15px] text-ink-muted">
+                                        {period.confirmed
+                                            ? `Your first payment is due on ${formatPlanDate(period.endsAt)}.`
+                                            : `Your next payment is due on ${formatPlanDate(period.endsAt)}. We couldn’t confirm whether this period is a free trial, so Manage subscription has the details.`}
+                                    </p>
+                                ) : period?.kind === 'ends' ? (
+                                    <p className="mt-1.5 text-[15px] text-due">
+                                        {period.viaAcademy
+                                            ? `Your academy’s plan ends ${formatPlanDate(period.endsAt)} — ask its owner if you need it longer.`
+                                            : `Ends ${formatPlanDate(period.endsAt)} — your plan won’t renew. Resume it any time before then.`}
+                                    </p>
+                                ) : null}
+                                {grant?.state === 'waiting' ? (
+                                    <p className="mt-1.5 text-[15px] text-ink-muted">
+                                        Free {PLAN_LABELS[grant.tier]} time from Max starts on{' '}
+                                        {formatPlanDate(grant.starts_at)}, when this plan ends.
+                                    </p>
                                 ) : null}
                             </div>
-                            {period?.kind === 'renews' ? (
-                                <p className="mt-1.5 text-[15px] text-ink-muted">
-                                    Renews {formatPlanDate(period.endsAt)}
-                                </p>
-                            ) : period?.kind === 'ends' ? (
-                                <p className="mt-1.5 text-[15px] text-due">
-                                    {period.viaAcademy
-                                        ? `Your academy’s plan ends ${formatPlanDate(period.endsAt)} — ask its owner if you need it longer.`
-                                        : `Ends ${formatPlanDate(period.endsAt)} — your plan won’t renew. Resume it any time before then.`}
-                                </p>
-                            ) : null}
-                        </div>
 
-                        <div className="flex flex-wrap gap-2.5">
-                            {tier === 'free' ? (
-                                <Button onClick={() => setPricingOpen(true)}>Upgrade</Button>
-                            ) : (
-                                <Button variant="secondary" onClick={() => setPricingOpen(true)}>
-                                    Change plan
-                                </Button>
-                            )}
-                            {entitlements?.source !== 'studio_member' ? (
-                                <Button variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
-                                    {portalBusy
-                                        ? 'Opening…'
-                                        : resumable
-                                          ? 'Resume subscription'
-                                          : 'Manage subscription'}
-                                </Button>
-                            ) : null}
+                            <div className="flex flex-wrap gap-2.5">
+                                {tier === 'free' ? (
+                                    <Button onClick={() => setPricingOpen(true)}>Upgrade</Button>
+                                ) : (
+                                    <Button variant="secondary" onClick={() => setPricingOpen(true)}>
+                                        Change plan
+                                    </Button>
+                                )}
+                                {entitlements?.source !== 'studio_member' && entitlements?.source !== 'grant' ? (
+                                    <Button variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
+                                        {portalBusy ? 'Opening…' : portalLabel}
+                                    </Button>
+                                ) : null}
+                                {period?.kind === 'trial' && !period.cancelling ? (
+                                    <Link to="/cancel" className={buttonClassName('secondary')}>
+                                        Cancel trial
+                                    </Link>
+                                ) : null}
+                            </div>
                         </div>
-                    </div>
+                    )}
 
                     {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
 
@@ -652,7 +745,7 @@ export const AccountPage = () => {
 
                 <div className="border-t border-hairline pt-8 pb-4">
                     <LegalLinks withContact />
-                    <CancelSubscriptionLink className="mt-3" />
+                    {entitlements?.source !== 'grant' ? <CancelSubscriptionLink className="mt-3" /> : null}
                 </div>
 
                 {clearOpen ? (
@@ -669,8 +762,13 @@ export const AccountPage = () => {
 
                 {pricingOpen ? (
                     <PricingDialog
+                        key={userId}
                         currentTier={tier}
                         subscription={subscription}
+                        trialEligible={trialEligibilityOf(entitlementsState)}
+                        eligibilityFailed={entitlementsState.eligibilityFailed}
+                        onRetryEligibility={refresh}
+                        grantEndsAt={period?.kind === 'grant' ? period.endsAt : null}
                         onClose={() => setPricingOpen(false)}
                     />
                 ) : null}

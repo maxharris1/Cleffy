@@ -15,7 +15,9 @@ let pageSizes = LANDSCAPE_PAGES;
 vi.mock('@/features/viewer/pdf/pdfContext', () => ({
     usePdf: () => ({ doc: {}, pageSizes, status: 'ready', error: null }),
 }));
-vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => null }));
+vi.mock('@/features/viewer/pdf/PageView', () => ({
+    PageView: ({ pageIndex }: { pageIndex: number }) => <canvas data-testid={`page-${pageIndex}`} />,
+}));
 
 const viewport = { width: 390, height: 620 };
 const resizeCallbacks: ResizeObserverCallback[] = [];
@@ -64,6 +66,9 @@ beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewport.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewport.height);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.className.includes('h-[var(--safe-bottom)]')) {
+            return DOMRect.fromRect({ x: 0, y: viewport.height, width: viewport.width, height: 0 });
+        }
         if (this.hasAttribute('data-ui-overlay') && this.querySelector('button[aria-label="Pen"]') !== null) {
             return viewport.width < SM_BREAKPOINT
                 ? DOMRect.fromRect({ x: 0, y: viewport.height - 12 - 54, width: viewport.width, height: 54 })
@@ -79,6 +84,35 @@ afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+describe('PdfViewport during a transient empty measurement', () => {
+    it('waits for real dimensions on first mount', async () => {
+        viewport.height = 0;
+        render(<PdfViewport docId="initially-hidden" readOnly />);
+        expect(screen.queryByTestId('page-0')).toBeNull();
+        resizeTo(390, 620);
+        expect(await screen.findByTestId('page-0')).toBeVisible();
+    });
+
+    it('retains the painted canvas across empty sizes and handles the next real resize', async () => {
+        render(<PdfViewport docId="transient-resize" readOnly />);
+        const first = await screen.findByTestId('page-0');
+        const initial = useViewerStore.getState().view;
+        for (const [width, height] of [
+            [0, 620],
+            [390, 0],
+            [0, 0],
+            [390, 620],
+        ] as const) {
+            resizeTo(width, height);
+            expect(screen.getByTestId('page-0')).toBe(first);
+            expect(useViewerStore.getState().view).toEqual(initial);
+        }
+        resizeTo(844, 320);
+        await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(initial.scale));
+        expectPageInScoreArea(0);
+    });
 });
 
 describe('PdfViewport rotating a phone into two pages', () => {

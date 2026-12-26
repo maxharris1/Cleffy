@@ -14,6 +14,7 @@ import {
     type ResendEmail,
     type ResendResult,
 } from '../../supabase/functions/_shared/resendDelivery';
+import { retryDelayMs } from '../../supabase/functions/_shared/retryDelay';
 import { forwardedSubject, inboxTagFor, isOwnForward } from '../../supabase/functions/_shared/supportMail';
 import {
     type ClaimAnswer,
@@ -199,7 +200,7 @@ class World {
                 const next =
                     outcome === 'deferred'
                         ? this.now + Math.max(detail.retryAfterSec ?? 300, 60) * 1000
-                        : this.now + 60_000 * 2 ** Math.max(row.attempts - 1, 0);
+                        : this.now + retryDelayMs(row.attempts);
                 const pastWindow =
                     (outcome === 'deferred' || outcome === 'retry') &&
                     row.firstSendAt !== null &&

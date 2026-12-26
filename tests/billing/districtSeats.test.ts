@@ -160,6 +160,7 @@ const storeFor = (remote: StripeSubscriptionLike, customers = new Map<string, st
             }
             customers.set(customerId, userId);
         },
+        recordTrialUse: async () => {},
         upsertSubscription: async (row) => {
             written.push(row);
             return { outcome: 'written' };

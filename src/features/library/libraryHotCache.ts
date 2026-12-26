@@ -27,9 +27,11 @@ interface StoredHotLibrary {
     documentTags: Array<[string, string[]]>;
 }
 
+export const hotEntitlementsKey = (userId: string): string => `${HOT_ENTITLEMENTS_PREFIX}${userId}`;
+
 export const writeHotEntitlements = (userId: string, entitlements: Entitlements): void => {
     try {
-        globalThis.localStorage?.setItem(`${HOT_ENTITLEMENTS_PREFIX}${userId}`, JSON.stringify(entitlements));
+        globalThis.localStorage?.setItem(hotEntitlementsKey(userId), JSON.stringify(entitlements));
     } catch {
         // Private browsing or quota — Dexie remains the fallback.
     }
@@ -37,7 +39,7 @@ export const writeHotEntitlements = (userId: string, entitlements: Entitlements)
 
 export const readHotEntitlements = (userId: string): Entitlements | null => {
     try {
-        const raw = globalThis.localStorage?.getItem(`${HOT_ENTITLEMENTS_PREFIX}${userId}`);
+        const raw = globalThis.localStorage?.getItem(hotEntitlementsKey(userId));
         if (!raw) {
             return null;
         }
@@ -102,6 +104,32 @@ export const clearHotCaches = (userId: string): void => {
     try {
         globalThis.localStorage?.removeItem(`${HOT_ENTITLEMENTS_PREFIX}${userId}`);
         globalThis.localStorage?.removeItem(`${HOT_LIBRARY_PREFIX}${userId}`);
+    } catch {
+        // Best-effort.
+    }
+};
+
+/**
+ * Remove every hot entitlements & library snapshot from localStorage.
+ * Used by sign-out and session-invalid/expiry paths where a specific userId
+ * may no longer be known (e.g. token refresh failure or SIGNED_OUT event).
+ */
+export const clearAllHotCaches = (): void => {
+    try {
+        const storage = globalThis.localStorage;
+        if (!storage) {
+            return;
+        }
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < storage.length; i++) {
+            const key = storage.key(i);
+            if (key && (key.startsWith(HOT_ENTITLEMENTS_PREFIX) || key.startsWith(HOT_LIBRARY_PREFIX))) {
+                keysToRemove.push(key);
+            }
+        }
+        for (const key of keysToRemove) {
+            storage.removeItem(key);
+        }
     } catch {
         // Best-effort.
     }

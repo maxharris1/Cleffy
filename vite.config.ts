@@ -357,6 +357,12 @@ export default defineConfig({
             },
         }),
     ],
+    optimizeDeps: {
+        // Only the PDF worker imports this, so the startup scan misses it. Found
+        // later, it makes the dev server reload every open page, which empties a
+        // half-filled login form.
+        include: ['pdfjs-dist/build/pdf.worker.mjs'],
+    },
     resolve: {
         alias: {
             '@': fileURLToPath(new URL('./src', import.meta.url)),

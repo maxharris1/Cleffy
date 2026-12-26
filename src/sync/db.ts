@@ -4,6 +4,7 @@ import type { RecognizedRegion } from '@/features/fingering/model';
 import type { LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
 import type {
     AssignmentRow,
+    CopyKind,
     DocumentRow,
     Entitlements,
     LibraryTagRow,
@@ -101,6 +102,7 @@ export interface CachedPdf {
     storagePath?: string;
     /** Last-known archive state — archived scores are read-only (billing, M6). */
     archivedAt?: string | null;
+    copyKind?: CopyKind | null;
     /**
      * Account that cached these bytes. Warm-open and offline load refuse a
      * row whose userId is missing (legacy) or does not match the session —
@@ -194,11 +196,7 @@ export interface CachedLibraryList {
     /** document_id → tag ids */
     documentTags: Array<[string, string[]]>;
     cachedAt: string;
-    /**
-     * libraryMutationEpoch() at put time. A later write with a smaller value
-     * is dropped so a detached bootstrap or a stale persist cannot clobber
-     * a newer snapshot. Rows written before this field existed read as 0.
-     */
+    /** Legacy page-local counter. Never compare it across navigations. */
     writtenAtEpoch?: number;
 }
 
@@ -208,6 +206,8 @@ export interface CachedRoster {
     students: ManagedStudentRow[];
     /** student_user_id → assignment count (titles filled on network refresh). */
     assignmentCounts: Array<[string, number]>;
+    /** student_user_id → opaque revision, renewed whenever that student's count changes. */
+    assignmentRevs?: Array<[string, string]>;
     cachedAt: string;
 }
 
@@ -384,8 +384,35 @@ export class ScribblerDb extends Dexie {
         // - ops `[docId+annotationId]` avoids full per-doc outbox scans on every ack
         // - annotationSnapshots `pending` avoids full-table deserialization scans on
         //   every viewer open, reconnect, and 30s background drain wake.
+        //
+        // Rollback story: IndexedDB schema versions are strictly monotonic — once a
+        // browser upgrades to v11 (IDB version 110), opening at IDB version 100
+        // fails with `VersionError`. Because v11 only adds two non-unique indexes
+        // and mutates zero records, Dexie 4 can still open the existing v11 store
+        // read/write in versionless fallback mode if rolled back to v10, but older
+        // builds cannot alter schema or run migrations (and any direct versioned
+        // open throws `VersionError`). To remove or change these indexes cleanly,
+        // ship a forward v12 migration rather than reverting v11; in an emergency,
+        // clearing site storage resets the local cache.
         this.version(11).stores({
             annotations: 'id, docId, [docId+page], [docId+seq]',
+            ops: '++opId, docId, [docId+annotationId]',
+            syncState: 'docId',
+            pdfCache: 'docId',
+            pdfMeta: 'docId',
+            annotationSnapshots: 'id, docId, &[docId+capturedOn], capturedOn, pending',
+            scoreCache: 'docId',
+            fingeringRegions: 'id, docId, createdAt',
+            entitlements: 'userId',
+            thumbnails: 'docId',
+            libraryList: 'userId',
+            rosterCache: 'userId',
+            assignmentsCache: 'userId',
+        });
+        // Score rows omit `lessonPageId`, so IndexedDB leaves them out of its
+        // index. v12 rewrites no record; undo it with a forward v13 (see v11).
+        this.version(12).stores({
+            annotations: 'id, docId, [docId+page], [docId+seq], lessonPageId',
             ops: '++opId, docId, [docId+annotationId]',
             syncState: 'docId',
             pdfCache: 'docId',

@@ -1,0 +1,112 @@
+{
+    "dateUTC": "2026-12-17",
+    "source": "Operator observations in connected Chrome and read-only Supabase project, catalog and log queries",
+    "browser": "Connected local Chrome on macOS",
+    "catalogCheck": "select public.imslp_index_ready(array['For piano','For piano (arr)','For keyboard','For keyboard (arr)','For harpsichord','For harpsichord (arr)','For clavichord']) missing, now() as checked_at",
+    "production": {
+        "origin": "https://www.cleffy.io",
+        "project": "jibgwgosihadbjgxdsfe",
+        "databaseRegion": "us-west-2",
+        "bundle": "index-BSuohGQm.js",
+        "role": "Teacher",
+        "observedSizes": [
+            [2056, 1191],
+            [2056, 1142]
+        ],
+        "initialScoreCount": 2,
+        "finalScoreCount": 2,
+        "missing": [],
+        "catalogCheckUTC": "04:10:09",
+        "createdIds": [],
+        "importStatus": "The browser approval check blocked the Satie arrangement before creation.",
+        "followup": {
+            "readOnly": true,
+            "startUTC": "13:21:15",
+            "size": [2056, 1142],
+            "bundle": "index-BSuohGQm.js",
+            "project": "jibgwgosihadbjgxdsfe",
+            "missing": [],
+            "catalogCheckUTC": "13:24:37.873649",
+            "browserActions": 137
+        }
+    },
+    "development": {
+        "origin": "https://dev.cleffy.io",
+        "project": "qdbnlrgylelelvwbkvnm",
+        "bundle": "index-BvEeP5Is.js",
+        "state": "Authenticated after user sign-in",
+        "catalogCheckUTC": "04:10:12",
+        "missing": ["For clavichord", "For harpsichord", "For harpsichord (arr)", "For keyboard", "For keyboard (arr)"],
+        "createdIds": [
+            "a3fdc072-e3dd-48ee-b6f7-5bf8e42c3cc5",
+            "689f66b8-fd86-40d4-b114-94d9a5e52721",
+            "ee8cd00c-6155-441a-b787-30ef080fa37b"
+        ],
+        "initialBundle": "index-JwSEb3Ou.js",
+        "role": "Teacher",
+        "size": [2056, 1142],
+        "initialScoreCount": 2,
+        "finalScoreCount": 2,
+        "browserActions": 137,
+        "repeatCatalogCheckUTC": "13:10:18.68559",
+        "repeatMissing": [
+            "For clavichord",
+            "For harpsichord",
+            "For harpsichord (arr)",
+            "For keyboard",
+            "For keyboard (arr)"
+        ],
+        "browserRestoredUTC": "13:16:56.434",
+        "cleanup": {
+            "remaining": 0,
+            "verified_at": "2026-12-17 13:17:27.19865+00"
+        }
+    },
+    "local": {
+        "origin": "http://127.0.0.1:5173",
+        "project": "cleffy328f",
+        "backend": "http://127.0.0.1:54421",
+        "databasePort": 54422,
+        "frontendBase": "31103b38a9b17b09af59ea8dae5d9e5238483867",
+        "bundles": {
+            "base": "index-BHkLoTWp.js",
+            "v1": "index-DKNkK4lH.js",
+            "v2": "index-ByBDKZoa.js",
+            "v3": "index-B7YDZQxe.js"
+        },
+        "role": "Personal QA seed",
+        "catalogRows": 244670,
+        "syncRows": 64,
+        "fixtureRows": 100,
+        "editionButtonCountsFromChrome": {
+            "moonlight": 123,
+            "fur elise": 44,
+            "clair de lune": 145,
+            "gymnopedies": 63
+        },
+        "publisherByFilename": {
+            "PMLP1458-Beeth op27 no2 EB4341.pdf": "Ullstein, 1918",
+            "PMLP14377-Beethoven.WoO59.Fur.Elise.pdf": "Bessel",
+            "PMLP2397-SheetMusic 29267.pdf": "E. Fromont, 1905"
+        },
+        "reauthenticated": true,
+        "rapidFillOrder": ["Chopin", "Bach", "Beethoven", "moonlight"],
+        "rapidFillResult": {
+            "count": 37,
+            "hash": -801683856
+        },
+        "recoveryAfter429": {
+            "query": "clair de lune",
+            "action": "Try again",
+            "count": 23,
+            "hash": -2050140522
+        },
+        "manualReloadAfterTimeout": "672e60d7-4b26-470d-8c9a-aa7dd238730d",
+        "viewportOverride": "Requested 390x844 and 820x1180. DOM width remained 1869. Reset override.",
+        "serviceWorkerControlled": false,
+        "afterTrialBuild": {
+            "bundle": "index-DG72yhYq.js",
+            "change": "Independent optional routing controls. Both unset. Build and regression checks only."
+        }
+    }
+}

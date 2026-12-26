@@ -60,12 +60,49 @@ describe('CancelPage', () => {
         renderAt('/cancel?token=tok-123');
 
         expect(await screen.findByText('Cleffy Teacher')).toBeInTheDocument();
+        expect(screen.getByText(/within 14 days of your first charge/)).toBeInTheDocument();
         await user.click(screen.getByRole('checkbox', { name: /request a full refund/ }));
         await user.click(screen.getByRole('button', { name: 'Cancel now' }));
 
         expect(confirmCancel).toHaveBeenCalledWith('tok-123', true);
         expect(await screen.findByRole('heading', { name: 'Your subscription is cancelled' })).toBeInTheDocument();
+        expect(screen.getByText(/You won’t be charged again/)).toBeInTheDocument();
+        expect(screen.getByText(/You keep full access until/)).toBeInTheDocument();
         expect(screen.getByText(/passed your refund request/)).toBeInTheDocument();
+    });
+
+    it('trial: says nothing will be charged and offers no refund', async () => {
+        peekCancel.mockResolvedValue({
+            email: 'a•••@example.com',
+            plan: 'Teacher',
+            status: 'trialing',
+            periodEnd: '2026-11-03T20:00:00.000Z',
+            alreadyCancelling: false,
+            refundEligible: false,
+        });
+        renderAt('/cancel?token=tok-trial');
+
+        expect(await screen.findByText('Cleffy Teacher')).toBeInTheDocument();
+        expect(screen.getByText(/Free trial until/)).toBeInTheDocument();
+        expect(screen.getByText(/nothing will be charged/)).toBeInTheDocument();
+        expect(screen.queryByText(/Renews on/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/period you have paid for/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
+    it('trial: never renders a refund checkbox even if refundEligible is true', async () => {
+        peekCancel.mockResolvedValue({
+            email: 'a•••@example.com',
+            plan: 'Teacher',
+            status: 'trialing',
+            periodEnd: '2026-11-03T20:00:00.000Z',
+            alreadyCancelling: false,
+            refundEligible: true,
+        });
+        renderAt('/cancel?token=tok-trial-bad-flag');
+
+        expect(await screen.findByText(/nothing will be charged/)).toBeInTheDocument();
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     });
 
     it('a subscription that had already ended still reports the refund request it sent (decision 72(1))', async () => {
@@ -114,6 +151,7 @@ describe('CancelPage', () => {
         renderAt('/cancel?token=tok-123');
 
         expect(await screen.findByText(/This account is being deleted/)).toBeInTheDocument();
+        expect(screen.getByText(/within 14 days of your first charge/)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Cancel now' })).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Request a full refund' }));
 

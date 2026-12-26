@@ -185,6 +185,7 @@ const PAYING_MIGRATION = '20261020180900_district_paying_status.sql';
 const CLAMP_MIGRATION = '20261020181000_district_contract_end_clamp.sql';
 const RETRY_MIGRATION = '20261020181200_district_contract_end_automatic_retry.sql';
 const ONE_STUDIO_MIGRATION = '20261022100300_one_studio_per_owner.sql';
+const ACCESS_GRANTS_MIGRATION = '20261220120200_resolve_entitlements_access_grants.sql';
 
 const latestDefining = (fn: string): string => {
     const pattern = new RegExp(`create\\s+or\\s+replace\\s+function\\s+public\\.${fn}\\s*\\(`, 'i');
@@ -211,14 +212,11 @@ const grantedTo = (fn: string, role: string): boolean =>
     );
 
 describe('the seat-cap migration', () => {
-    // 20261022100300 (one studio per owner, launch re-audit BL-4) redefines it
-    // with both seat lookups skipping a superseded studio and nothing else
-    // changed, so the cap's properties are checked on whichever is latest.
     it('is the resolve_entitlements() that counts, and gates seats on studio_seat_is_active', () => {
         const latest = latestDefining('resolve_entitlements');
-        expect([MIGRATION, ONE_STUDIO_MIGRATION]).toContain(latest);
+        expect([MIGRATION, ONE_STUDIO_MIGRATION, ACCESS_GRANTS_MIGRATION]).toContain(latest);
         const def = definition(read('supabase/migrations', latest), 'resolve_entitlements');
-        if (latest === ONE_STUDIO_MIGRATION) {
+        if (latest !== MIGRATION) {
             expect(def.match(/st\.superseded_at\s+is\s+null/gi)).toHaveLength(2);
         }
         expect(def).toMatch(/public\.studio_seat_is_active\s*\(sm\.studio_id,\s*v_user\)/i);

@@ -13,7 +13,8 @@ import { features } from '@/lib/features';
  *
  * The "Opening a shared score by link" section and the link-guest retention wording appear only while VITE_FEATURE_SHARE_V2 is on
  * (src/lib/features.ts), like the AI sections of the Privacy Policy: the
- * notice covers what this build does.
+ * notice covers what this build does. The lesson-call item and its
+ * placeholder appear only while VITE_FEATURE_LESSON_CALL is on.
  */
 
 const { brand, name, legalForm, postalAddress, emails } = LEGAL_ENTITY;
@@ -73,7 +74,19 @@ export const CHILDREN_NOTICE: LegalDocument = {
                         ? 'Anyone who creates an account themselves confirms they are 16 or older when they sign up.'
                         : 'Anyone who creates an account themselves, or joins a shared score as a guest through a share link, confirms they are 16 or older when they sign up or join.',
                     'A teacher who creates a student account confirms that the student meets the minimum age for the student’s country.',
+                    ...(features.lessonCall
+                        ? [
+                              'A teacher can start a lesson call only with a signed-in student on their list, and calls are not recorded.',
+                          ]
+                        : []),
                 ),
+                ...(features.lessonCall
+                    ? [
+                          placeholder(
+                              'Counsel to confirm the lesson-call wording: video calls a teacher starts with one signed-in student on their list, not recorded.',
+                          ),
+                      ]
+                    : []),
             ],
         },
         {
@@ -110,7 +123,6 @@ export const CHILDREN_NOTICE: LegalDocument = {
             id: 'status',
             heading: 'Status of this notice',
             blocks: [
-                p('This notice is a draft. It is not in effect until counsel has reviewed it.'),
                 placeholder(
                     'Counsel to confirm the internal-operations basis (16 CFR 312.5(c)(7)) and the notice contents (312.4(d)).',
                 ),

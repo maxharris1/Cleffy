@@ -172,6 +172,7 @@ export interface StrokeMeta {
     kind: 'stroke' | 'highlight';
     color: string;
     w: number;
+    lessonPageId?: string;
 }
 
 /** Fed by InkController with local pen movement; batches over the channel. */
@@ -391,8 +392,8 @@ export class DocRealtimeChannel {
     /** Members on doc:{id} at the last presence sync, this user included. */
     private members = 0;
 
-    // Presence track coalescing (page-only payload).
     private lastTrackedPage: number | null = null;
+    private lastTrackedLessonPageId: string | null = null;
     private lastPresenceTrackAt = 0;
     private presenceTrackTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1213,6 +1214,15 @@ export class DocRealtimeChannel {
         this.trackPresence();
     }
 
+    setLessonPage(lessonPageId: string | null): void {
+        if (lessonPageId === null) {
+            delete this.opts.self.lessonPageId;
+        } else {
+            this.opts.self.lessonPageId = lessonPageId;
+        }
+        this.trackPresence();
+    }
+
     /** Sole writer for `channel.track` presence state. */
     private trackPresence(opts?: { force?: boolean }): void {
         if (this.presenceTrackTimer) {
@@ -1232,7 +1242,8 @@ export class DocRealtimeChannel {
             return;
         }
         const page = this.opts.self.page;
-        if (!force && this.lastTrackedPage === page) {
+        const lessonPageId = this.opts.self.lessonPageId ?? null;
+        if (!force && this.lastTrackedPage === page && this.lastTrackedLessonPageId === lessonPageId) {
             return;
         }
         // Min-gap applies to reconnect storms too; first join (lastPresenceTrackAt=0) is immediate.
@@ -1246,6 +1257,7 @@ export class DocRealtimeChannel {
             return;
         }
         this.lastTrackedPage = page;
+        this.lastTrackedLessonPageId = lessonPageId;
         this.lastPresenceTrackAt = Date.now();
         void channel
             .track({ ...this.opts.self })
@@ -1367,4 +1379,5 @@ const metaToMsg = (meta: StrokeMeta, userId: string): InkProgressMsg => ({
     color: meta.color,
     w: meta.w,
     pts: [],
+    ...(meta.lessonPageId ? { lessonPageId: meta.lessonPageId } : {}),
 });

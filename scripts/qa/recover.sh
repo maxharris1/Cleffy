@@ -11,11 +11,12 @@ as_lane_user() {
     fi
 }
 
-stop_pidfile "$LANE_DIR/vite.pid"
+read_lane_mode || exit 1
+stop_vite
 stop_pidfile "$LANE_DIR/functions.pid"
-stop_pidfile "$LANE_DIR/stripe-listen.pid"
+stop_stripe_listen
 if [ -d "$LANE_DIR/supabase" ]; then
     as_lane_user env SUPABASE_EXPERIMENTAL_STACK=1 supabase stop --workdir "$LANE_DIR" || true
 fi
-rm -f "$LANE_DIR/start.json"
+rm -f "$LANE_DIR/start.json" "$LANE_DIR/lane.mode"
 exec bash "$REPO_ROOT/scripts/qa/boot-lane.sh"

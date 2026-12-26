@@ -1,0 +1,38 @@
+{
+    "reason": "Chrome focus changed during Sonata. Results were present on return, but no reliable browser interval was captured. Reloaded dev before repeating the form block.",
+    "case": "Sonata",
+    "total": 4539,
+    "windowUTC": ["2026-12-21T20:12:59Z", "2026-12-21T20:13:45Z"],
+    "handler": [
+        {
+            "browse": 240.8,
+            "cold": 0,
+            "ms": 438.5,
+            "rate": 197,
+            "timestamp": "2026-12-21T20:13:03.500000"
+        }
+    ],
+    "gateway": [
+        {
+            "ms": "555",
+            "region": "us-west-2",
+            "status": "200",
+            "timestamp": "2026-12-21T20:13:03.532000",
+            "version": "160"
+        }
+    ],
+    "rpc": [
+        {
+            "ms": "78",
+            "path": "/rest/v1/rpc/imslp_index_ready",
+            "status": "200",
+            "timestamp": "2026-12-21T20:13:03.264000"
+        },
+        {
+            "ms": "123",
+            "path": "/rest/v1/rpc/imslp_browse_works",
+            "status": "200",
+            "timestamp": "2026-12-21T20:13:03.364000"
+        }
+    ]
+}

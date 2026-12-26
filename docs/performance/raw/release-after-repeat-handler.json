@@ -1,0 +1,115 @@
+[
+    {
+        "time": "2026-12-17T21:07:41.328000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 0.1,
+        "spans": {},
+        "coldStart": false
+    },
+    {
+        "time": "2026-12-17T21:07:41.484000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 0.1,
+        "spans": {},
+        "coldStart": false,
+        "workCacheHit": null
+    },
+    {
+        "time": "2026-12-17T21:07:42.016000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 475.9,
+        "spans": {
+            "work_cache": 475.2
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T21:07:42.585000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 1096.8,
+        "spans": {
+            "rl": 505.4,
+            "catalog": 588.5
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 113
+    },
+    {
+        "time": "2026-12-17T21:07:43.908000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 502.3,
+        "spans": {
+            "work_cache": 501.9
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T21:07:44.048000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 752.5,
+        "spans": {
+            "rl": 278.4,
+            "catalog": 473
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 7
+    },
+    {
+        "time": "2026-12-17T21:07:46.018000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 485.4,
+        "spans": {
+            "work_cache": 484.7
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T21:07:46.019000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 604.2,
+        "spans": {
+            "rl": 236.7,
+            "catalog": 365.6
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 52
+    },
+    {
+        "time": "2026-12-17T21:07:47.158000",
+        "fn": "imslp-work",
+        "status": 200,
+        "totalMs": 285.5,
+        "spans": {
+            "work_cache": 285.1
+        },
+        "coldStart": false,
+        "workCacheHit": true
+    },
+    {
+        "time": "2026-12-17T21:07:47.372000",
+        "fn": "imslp-search",
+        "status": 200,
+        "totalMs": 609,
+        "spans": {
+            "rl": 271.4,
+            "catalog": 336.5
+        },
+        "coldStart": false,
+        "missingCategories": 0,
+        "catalogCandidates": 6
+    }
+]

@@ -15,9 +15,11 @@ const publish = () => {
     listeners.forEach((listener) => listener());
 };
 
-export const subscribeBottomDocks = (listener: () => void) => {
+export const subscribeBottomDocks = (listener: () => void): (() => void) => {
     listeners.add(listener);
-    return () => listeners.delete(listener);
+    return () => {
+        listeners.delete(listener);
+    };
 };
 
 export const snapshotBottomDocks = () => {

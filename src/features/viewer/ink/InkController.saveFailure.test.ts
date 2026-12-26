@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DocumentLayout } from '@/features/viewer/geometry';
@@ -60,8 +61,6 @@ const fakeCanvas = (width: number, height: number) => {
 const pointer = (clientX: number, clientY: number) =>
     ({ clientX, clientY, pointerType: 'pen', pressure: 0.5 }) as unknown as PointerEvent;
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
-
 let db: ScribblerDb;
 let store: AnnotationStore;
 let ink: InkController;
@@ -116,10 +115,12 @@ describe('InkController when the device cannot store a mark', () => {
         );
 
         drawStroke(300, 300);
-        await settle();
-
         const [mark] = [...store.getPage(0).values()];
         expect(mark).toBeDefined();
+        await store.whenSaved(mark!.id);
+        await setImmediate();
+
+        expect(store.getPage(0).has(mark!.id)).toBe(true);
         expect(page.shown).toHaveLength(1);
         expect(store.hasPersistFailure(mark!.id)).toBe(true);
         expect(unhandled).not.toHaveBeenCalled();
@@ -127,8 +128,8 @@ describe('InkController when the device cannot store a mark', () => {
 
     it('an eraser pass whose write fails does the same', async () => {
         drawStroke(300, 300);
-        await settle();
         const [mark] = [...store.getPage(0).values()];
+        await expect(store.whenSaved(mark!.id)).resolves.toBe(true);
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         vi.spyOn(db.ops, 'bulkAdd').mockRejectedValue(
             new DOMException('The quota has been exceeded.', 'QuotaExceededError'),
@@ -138,9 +139,10 @@ describe('InkController when the device cannot store a mark', () => {
         ink.delegate.onInkDown(pointer(310, 302));
         ink.delegate.onInkMove(pointer(330, 304));
         ink.delegate.onInkUp(pointer(330, 304));
-        await settle();
+        await store.whenSaved(mark!.id);
+        await setImmediate();
 
-        expect(store.get(mark!.id)?.deletedAt).not.toBeNull();
+        expect(store.get(mark!.id)?.deletedAt).toBeTruthy();
         expect(store.hasPersistFailure(mark!.id)).toBe(true);
         expect(unhandled).not.toHaveBeenCalled();
     });

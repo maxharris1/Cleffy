@@ -64,3 +64,19 @@ describe('prefetchWhenIdle', () => {
         expect(chunk).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('prefetchNow', () => {
+    it('runs once per key by default, and repeats when repeat is true', async () => {
+        const { prefetchNow } = await load();
+        const once = vi.fn(() => Promise.resolve());
+        const repeatable = vi.fn(() => Promise.resolve());
+
+        prefetchNow('viewer', once);
+        prefetchNow('viewer', once);
+        expect(once).toHaveBeenCalledTimes(1);
+
+        prefetchNow('pdf-worker', repeatable, { repeat: true });
+        prefetchNow('pdf-worker', repeatable, { repeat: true });
+        expect(repeatable).toHaveBeenCalledTimes(2);
+    });
+});

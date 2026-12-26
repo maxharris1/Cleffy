@@ -11,6 +11,7 @@ import {
     type ComponentProps,
 } from 'react';
 
+import { useRightDockWidth } from '@/features/call/rightDock';
 import { LoopRangeOverlay } from '@/features/playback/LoopRangeOverlay';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { PlayheadController } from '@/features/playback/PlayheadController';
@@ -48,7 +49,8 @@ import { HandwritingController } from '@/features/viewer/ink/handwriting/handwri
 import { recognizeOnDevice } from '@/features/viewer/ink/handwriting/recognizer';
 import { warmPrintPipeline } from '@/features/viewer/ink/handwriting/warmup';
 import { InkController, type FingeringSelection, type TextIntent } from '@/features/viewer/ink/InkController';
-import { editedTextPayload, MIN_TEXT_NOTE_WIDTH, TEXT_NOTE_EDGE } from '@/features/viewer/ink/musicFont';
+import { MIN_TEXT_NOTE_WIDTH, TEXT_NOTE_EDGE } from '@/features/viewer/ink/musicFont';
+import { commitTextIntent } from '@/features/viewer/ink/commitTextIntent';
 import { TextEditorOverlay } from '@/features/viewer/ink/TextEditorOverlay';
 import {
     onInsetFrame,
@@ -58,6 +60,8 @@ import {
     type InsetSettleState,
 } from '@/features/viewer/insetSettle';
 import { PageLayoutMenu } from '@/features/viewer/PageLayoutMenu';
+import { observePreview } from './pdf/firstPagePreview';
+import { scoreTrial, trialTiming } from '@/lib/scoreTrial';
 import { PageView } from '@/features/viewer/pdf/PageView';
 import { clearPrerenderedPages, prerenderPdfPage } from '@/features/viewer/pdf/standPrerender';
 import { usePdf } from '@/features/viewer/pdf/pdfContext';
@@ -82,7 +86,7 @@ import { AnnotationStore, settleEdit } from '@/sync/annotationStore';
 import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
 import type { PresencePeer, ScoreAnalysisBroadcast } from '@/sync/wire';
 import { useViewerStore } from '@/state/store';
-import { clampTextNote, isTextPayload, type ViewState } from '@/types/models';
+import type { ViewState } from '@/types/models';
 import type { ScoreData } from '@/types/scoreData';
 import { isDialogOpen } from '@/ui/dialogStack';
 import { ErrorText } from '@/ui/ErrorText';
@@ -119,9 +123,6 @@ const VIEW_SETTLE_MS = 120;
 const wrapperTransform = (view: ViewState, renderScale: number): string =>
     `translate(${-view.scrollX}px, ${-view.scrollY}px) scale(${view.scale / renderScale})`;
 
-/** Default text-note size as a fraction of page width. */
-const DEFAULT_TEXT_SIZE = 0.018;
-
 /**
  * Phones: the strip (px) the pager and zoom row cover above the bottom
  * toolbar (0.5rem + one 44px control + 4px), so the top of the viewport is
@@ -140,11 +141,14 @@ const FLOATING_CONTROLS_STRIP = 66;
  */
 const edgeTapStripPx = (viewportWidth: number): number => Math.min(64, Math.max(36, viewportWidth * 0.08));
 
+/** offsetHeight rounds to whole px; toolbar geometry is read fractionally, so the inset must be too. */
+const probeHeight = (probe: HTMLElement | null) => probe?.getBoundingClientRect().height ?? 0;
+
 const measureLiveEdges = (
     el: HTMLElement,
     probe: HTMLElement | null,
 ): { snapshot: EdgeSnapshot; docksPublished: boolean } => {
-    const inset = probe?.offsetHeight ?? 0;
+    const inset = probeHeight(probe);
     const overlay = el.querySelector('[data-toolbar]');
     let toolbar: EdgeSnapshot['toolbar'] = null;
     if (overlay) {
@@ -223,6 +227,10 @@ export interface PdfViewportProps {
     readOnly?: boolean;
     /** Expose the live AnnotationStore to the parent (share/history chrome). */
     onStoreReady?: (store: AnnotationStore) => void;
+    /** The score's sync connection once it opens, and null when it closes. */
+    onConnection?: (handle: ViewerSyncHandle | null) => void;
+    /** Reports whether the editing toolbar is currently rendered over the score. */
+    onToolbarVisibleChange?: (visible: boolean) => void;
     /** Present when play-along is available: playhead + tap-to-seek + loop tint. */
     playback?: PlaybackFeature;
     /**
@@ -262,6 +270,8 @@ export interface PdfViewportProps {
     };
     /** Optional already-decoded cover URL from Library for instant <16 ms visual handoff before PDF raster finishes. */
     previewSrc?: string;
+    draft?: boolean;
+    recentKey?: string;
 }
 
 /**
@@ -272,11 +282,15 @@ export const PdfViewport = ({
     docId,
     readOnly = false,
     onStoreReady,
+    onConnection,
+    onToolbarVisibleChange,
     playback,
     noticeInset = 0,
     authorId,
     sync,
     previewSrc,
+    draft,
+    recentKey,
 }: PdfViewportProps) => {
     const { doc, pageSizes, status, error } = usePdf();
     const backend = useViewerBackend();
@@ -290,12 +304,29 @@ export const PdfViewport = ({
     const [view, setSettledView] = useState(() => useViewerStore.getState().view);
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const mountedKeyRef = useRef('');
+    // Don't put an offscreen scan in the pdf.js worker's queue while the
+    // first visible row is still decoding. The viewport is keyed by document.
+    const [overscan, setOverscan] = useState(false);
+    const overscanRef = useRef(false);
+    const enableOverscan = useCallback(() => setOverscan(true), []);
     const preferredColumns = useViewerStore((s) => s.pageColumns);
     const spreadCover = useViewerStore((s) => s.spreadCover);
     const standMode = useViewerStore((s) => s.standMode);
+    const frameRef = useRef<HTMLDivElement | null>(null);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const inkRef = useRef<InkController | null>(null);
-    const [viewportSize, setViewportSize] = useState<ViewportSize>({ width: 0, height: 0 });
+    // Read through a ref: a new callback must not reconnect the score.
+    const onConnectionRef = useRef(onConnection);
+    useLayoutEffect(() => {
+        onConnectionRef.current = onConnection;
+    });
+    const [frameSize, setFrameSize] = useState<ViewportSize>({ width: 0, height: 0 });
+    const dockWidth = useRightDockWidth();
+    const rightDock = standMode || frameSize.width < 1024 ? 0 : Math.min(dockWidth, frameSize.width - 1);
+    const viewportSize = useMemo(
+        () => ({ width: frameSize.width - rightDock, height: frameSize.height, rightDock }),
+        [frameSize, rightDock],
+    );
     /** Px of the viewport's edges the toolbar covers; scrolling extends past them by as much. */
     const [obscured, setObscured] = useState<ObscuredEdges>(NO_OBSCURED);
     const [renderScale, setRenderScale] = useState<number | null>(null);
@@ -304,7 +335,7 @@ export const PdfViewport = ({
     const textIntentHandled = useRef(false);
     const didFitRef = useRef(false);
     /** Viewport the current view was last fitted/re-fitted for. */
-    const fittedViewportRef = useRef<ViewportSize | null>(null);
+    const fittedViewportRef = useRef<typeof viewportSize | null>(null);
     /** Columns of the layout that view was in (a rotation across `sm` changes them). */
     const fittedColumnsRef = useRef<PageColumns | null>(null);
     const fittedObscuredRef = useRef<ObscuredEdges>(NO_OBSCURED);
@@ -397,6 +428,8 @@ export const PdfViewport = ({
         /** The zoom as a multiple of fit-width. */
         relative: number;
         size: ViewportSize;
+        /** False when full screen started before the viewport had ever been fitted (e.g. hidden phone score). */
+        fitted: boolean;
     } | null>(null);
     /**
      * Just left stand mode: the page it was showing, put back at the top of
@@ -462,6 +495,13 @@ export const PdfViewport = ({
     const settleGlideRef = useRef<number | null>(null);
     const insetSettleRef = useRef<InsetSettleState>({ phase: 'uninitialized' });
     const insetFrameRef = useRef<number | null>(null);
+    /**
+     * Last view a move to the bottom bound wrote, mid-glide included: an inset
+     * pin follows it even after an unsettled inset report moved it off the
+     * baseline's end. Any other view write replaces the object, and a baseline
+     * settled without a pin (a dock, toolbar or size change) clears it.
+     */
+    const endAnchorRef = useRef<ViewState | null>(null);
     const programmaticViewWriteRef = useRef(false);
     const writeProgrammaticView = useCallback((next: ViewState) => {
         programmaticViewWriteRef.current = true;
@@ -510,8 +550,15 @@ export const PdfViewport = ({
         }
         slackRef.current = null;
         settlePendingRef.current = false;
+        const toEnd =
+            target.scrollY ===
+            clampScroll({ ...from, scrollY: Infinity }, layoutRef.current, width, height, obscuredRef.current).scrollY;
+        const write = (next: ViewState) => {
+            writeProgrammaticView(next);
+            endAnchorRef.current = toEnd ? next : null;
+        };
         if (prefersReducedMotion()) {
-            writeProgrammaticView(target);
+            write(target);
             return;
         }
         const startedAt = performance.now();
@@ -534,7 +581,7 @@ export const PdfViewport = ({
                           scrollX: from.scrollX + (target.scrollX - from.scrollX) * ease,
                           scrollY: from.scrollY + (target.scrollY - from.scrollY) * ease,
                       };
-            writeProgrammaticView(last);
+            write(last);
             settleGlideRef.current = t >= 1 ? null : requestAnimationFrame(step);
         };
         settleGlideRef.current = requestAnimationFrame(step);
@@ -555,8 +602,9 @@ export const PdfViewport = ({
             }
             const live = measureLiveEdges(el, safeBottomProbeRef.current);
             const size = viewportSizeRef.current;
+            const prev = insetSettleRef.current;
             const { state, result } = onInsetFrame(
-                insetSettleRef.current,
+                prev,
                 live.snapshot,
                 {
                     inset: safeBottomRef.current,
@@ -568,6 +616,14 @@ export const PdfViewport = ({
                 obscuredRef.current.bottom,
             );
             insetSettleRef.current = state;
+            if (
+                result.action !== 'pin' &&
+                'baseline' in prev &&
+                'baseline' in state &&
+                prev.baseline !== state.baseline
+            ) {
+                endAnchorRef.current = null;
+            }
             if (result.action === 'retry') {
                 insetFrameRef.current = requestAnimationFrame(step);
                 return;
@@ -590,13 +646,15 @@ export const PdfViewport = ({
                 top: obscuredRef.current.top,
                 bottom: result.baselineObscuredBottom,
             });
-            if (Math.abs(v.scrollY - oldEnd.scrollY) > 0.5) {
+            if (Math.abs(v.scrollY - oldEnd.scrollY) > 0.5 && v !== endAnchorRef.current) {
                 return;
             }
             cancelSettleGlide();
             slackRef.current = null;
             settlePendingRef.current = false;
-            writeProgrammaticView(end(size.width, size.height, obscuredRef.current));
+            const pinned = end(size.width, size.height, obscuredRef.current);
+            writeProgrammaticView(pinned);
+            endAnchorRef.current = pinned;
         };
         step();
     }, [cancelInsetFrame, cancelSettleGlide, writeProgrammaticView]);
@@ -625,12 +683,7 @@ export const PdfViewport = ({
         },
         [applyObscured, signalInsetSettle],
     );
-    useEffect(() => {
-        const unsubscribe = subscribeBottomDocks(signalInsetSettle);
-        return () => {
-            unsubscribe();
-        };
-    }, [signalInsetSettle]);
+    useEffect(() => subscribeBottomDocks(signalInsetSettle), [signalInsetSettle]);
     useEffect(() => {
         const viewportChanged =
             viewportSizeRef.current.width !== viewportSize.width ||
@@ -765,17 +818,25 @@ export const PdfViewport = ({
 
     // Track viewport size.
     useEffect(() => {
+        const frame = frameRef.current;
         const el = containerRef.current;
-        if (!el) {
+        if (!frame || !el) {
             return;
         }
         const measure = () => {
-            const width = el.clientWidth;
+            const width = standModeRef.current ? el.clientWidth : frame.clientWidth;
             const height = el.clientHeight;
+            // A temporarily hidden container reports zero. Keep the last
+            // usable layout so this delivery cannot unmount painted pages.
+            // A viewer that starts hidden still waits for its first real size.
+            if (!width || !height) {
+                trialTiming('viewport-empty');
+                return;
+            }
             // Before the size reaches state, so the first fit already sees it.
             // Stand mode hides the pager and zoom row.
             controlsStripRef.current = standModeRef.current ? 0 : controlsStripFor(width);
-            const safeBottom = safeBottomProbeRef.current?.offsetHeight ?? 0;
+            const safeBottom = probeHeight(safeBottomProbeRef.current);
             const safeBottomChanged = safeBottom !== safeBottomRef.current;
             safeBottomRef.current = safeBottom;
             applyObscured();
@@ -783,12 +844,13 @@ export const PdfViewport = ({
             // A resize in the same delivery clamps against the new size (below);
             // settling now would clamp against the old one first.
             const sized = viewportSizeRef.current;
-            if (safeBottomChanged && sized.width === width && sized.height === height) {
+            if (safeBottomChanged && sized.width + sized.rightDock === width && sized.height === height) {
                 settleIntoBounds();
             }
-            setViewportSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+            setFrameSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
         };
         const observer = new ResizeObserver(measure);
+        observer.observe(frame);
         observer.observe(el);
         if (safeBottomProbeRef.current) {
             observer.observe(safeBottomProbeRef.current);
@@ -817,6 +879,7 @@ export const PdfViewport = ({
             edges,
         );
         useViewerStore.getState().resetView(fitted);
+        setSettledView(fitted);
         setRenderScale(scale);
     }, [status, viewportSize, layout, pageColumns]);
 
@@ -830,10 +893,10 @@ export const PdfViewport = ({
         if (!didFitRef.current || !prev || viewportSize.width === 0 || viewportSize.height === 0) {
             return;
         }
+        fittedViewportRef.current = viewportSize;
         if (prev.width === viewportSize.width && prev.height === viewportSize.height) {
             return;
         }
-        fittedViewportRef.current = viewportSize;
         const { view: v, setView } = useViewerStore.getState();
         const prevColumns = fittedColumnsRef.current ?? pageColumns;
         fittedColumnsRef.current = pageColumns;
@@ -866,10 +929,15 @@ export const PdfViewport = ({
             const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * ratio));
             const cx = (v.scrollX + prev.width / 2) / v.scale;
             const cy = (v.scrollY + prev.height / 2) / v.scale;
+            const keepTop =
+                prev.rightDock !== viewportSize.rightDock &&
+                v.scrollY === rowTopScrollY(PAGE_GAP, v.scale, prev.width, prevEdges);
             next = {
                 scale,
                 scrollX: cx * scale - viewportSize.width / 2,
-                scrollY: cy * scale - viewportSize.height / 2,
+                scrollY: keepTop
+                    ? rowTopScrollY(PAGE_GAP, scale, viewportSize.width, obscuredRef.current)
+                    : cy * scale - viewportSize.height / 2,
             };
         }
         next = clampScroll(next, layout, viewportSize.width, viewportSize.height, obscuredRef.current);
@@ -886,8 +954,15 @@ export const PdfViewport = ({
             const v = useViewerStore.getState().view;
             const before = layoutRef.current;
             const size = viewportSizeRef.current;
-            const page = focusedPageIndex(v, size.height, before.layouts, obscuredRef.current, size.width);
-            standEntryRef.current = { view: v, page, relative: v.scale / fitPageWidthScale(before, size.width), size };
+            const fitted = didFitRef.current && size.width > 0 && size.height > 0 && before.layouts.length > 0;
+            const page = fitted ? focusedPageIndex(v, size.height, before.layouts, obscuredRef.current, size.width) : 0;
+            standEntryRef.current = {
+                view: v,
+                page,
+                relative: fitted ? v.scale / fitPageWidthScale(before, size.width) : 1,
+                size,
+                fitted,
+            };
             standReturnRef.current = null;
             // Nothing else moves the view while stand mode has it: a settle
             // under way stops here (a follow glide, on its next frame).
@@ -939,7 +1014,7 @@ export const PdfViewport = ({
         }
         const { entry } = back;
         const next =
-            back.page === entry.page && entry.size.width === width && entry.size.height === height
+            entry.fitted && back.page === entry.page && entry.size.width === width && entry.size.height === height
                 ? clampScroll(entry.view, layout, width, height, obscuredRef.current)
                 : pageTopView(layout, back.page, entry.relative, width, height, obscuredRef.current);
         setView(next);
@@ -1120,7 +1195,14 @@ export const PdfViewport = ({
                 }
             }
             const { width, height } = viewportSizeRef.current;
-            if (mountedPageIndices(state.view, layoutRef.current, width, height).join(',') !== mountedKeyRef.current) {
+            const indices = mountedPageIndices(
+                state.view,
+                layoutRef.current,
+                width,
+                height,
+                overscanRef.current ? undefined : 0,
+            );
+            if (indices.join(',') !== mountedKeyRef.current) {
                 // A page is scrolling into (or out of) the mounted window: render now.
                 settle();
                 return;
@@ -1361,10 +1443,14 @@ export const PdfViewport = ({
                 },
             });
             channelRef.current = connection;
+            onConnectionRef.current?.(connection);
         }
 
         return () => {
             channelRef.current = null;
+            if (connection) {
+                onConnectionRef.current?.(null);
+            }
             connection?.stop();
             gestureRef.current = null;
             controller.destroy();
@@ -1541,53 +1627,16 @@ export const PdfViewport = ({
         }
         textIntentHandled.current = true;
         setTextIntent(null);
-        // maxLength stops typing and pasting past the server's cap; this is the
-        // backstop for anything that reaches the textarea some other way.
-        const trimmed = clampTextNote(text.trim());
-        const { existing } = textIntent;
-        if (existing) {
-            const live = annotationStore.get(existing.id);
-            const base = live && isTextPayload(live.payload) ? live.payload : existing.payload;
-            if (!isTextPayload(base)) {
-                return;
-            }
-            // Live payload keeps a font change made while this editor is open.
-            const edited = editedTextPayload(base, trimmed);
-            // Typed in an editor moved in from the edge: the note goes where it was typed.
-            const next = at && typeof edited === 'object' ? { ...edited, x: at.nx, y: at.ny } : edited;
-            if (next === 'delete') {
-                settleEdit(annotationStore.delete(existing.id));
-            } else if (next !== 'unchanged') {
-                settleEdit(annotationStore.update(existing.id, { payload: next }));
-            }
-            return;
+        const createdId = commitTextIntent({
+            store: annotationStore,
+            intent: textIntent,
+            text,
+            at,
+            color: useViewerStore.getState().color,
+        });
+        if (createdId) {
+            inkRef.current?.selectTextNote(createdId, textIntent.pageIndex);
         }
-        if (trimmed === '') {
-            return;
-        }
-        const now = new Date().toISOString();
-        const id = crypto.randomUUID();
-        settleEdit(
-            annotationStore.create({
-                id,
-                docId,
-                page: textIntent.pageIndex,
-                kind: 'text',
-                color: useViewerStore.getState().color,
-                payload: {
-                    x: at?.nx ?? textIntent.nx,
-                    y: at?.ny ?? textIntent.ny,
-                    text: trimmed,
-                    size: DEFAULT_TEXT_SIZE,
-                },
-                createdBy: null,
-                createdAt: now,
-                updatedAt: now,
-                deletedAt: null,
-                seq: 0,
-            }),
-        );
-        inkRef.current?.selectTextNote(id, textIntent.pageIndex);
     };
 
     // Device pixels per CSS pixel for page bitmaps, reduced when everything
@@ -1605,14 +1654,25 @@ export const PdfViewport = ({
     // row into an offscreen bitmap cache so Bluetooth pedal / tap page turns
     // blit onto the visible canvas in <1 ms without mounting extra PageViews.
     const standRow = pageRow(layout.layouts, Math.min(standPage, layout.layouts.length - 1));
+    // Select the same row the first fit will show. A stale zoom from the
+    // previous score can otherwise start extra decodes before that effect.
+    const initialView =
+        renderScale === null
+            ? {
+                  scale: effectiveRenderScale,
+                  scrollX: 0,
+                  scrollY: rowTopScrollY(PAGE_GAP, effectiveRenderScale, viewportSize.width, obscured),
+              }
+            : view;
     const mounted = standMode
         ? Array.from({ length: standRow.last - standRow.first + 1 }, (_, i) => standRow.first + i)
-        : mountedPageIndices(view, layout, viewportSize.width, viewportSize.height);
+        : mountedPageIndices(initialView, layout, viewportSize.width, viewportSize.height, overscan ? undefined : 0);
     const mountedKey = mounted.join(',');
     // What the live-view subscription compares against to decide it must render.
     useLayoutEffect(() => {
         mountedKeyRef.current = mountedKey;
-    }, [mountedKey]);
+        overscanRef.current = overscan;
+    }, [mountedKey, overscan]);
 
     useEffect(() => {
         if (!standMode || !doc || status !== 'ready' || layout.layouts.length === 0) {
@@ -1642,7 +1702,7 @@ export const PdfViewport = ({
     }, [standMode, doc, status, layout, standPage, standRow.first, standRow.last, effectiveRenderScale, pixelRatio]);
 
     const pages = [];
-    if (doc) {
+    if (doc && viewportSize.width > 0 && viewportSize.height > 0) {
         for (const i of mounted) {
             const pageLayout = layout.layouts[i];
             if (pageLayout) {
@@ -1656,6 +1716,9 @@ export const PdfViewport = ({
                         pixelRatio={pixelRatio}
                         registry={registry}
                         previewSrc={i === 0 ? previewSrc : undefined}
+                        draft={i === 0 && draft}
+                        recentKey={i === 0 ? recentKey : undefined}
+                        onRasterSettled={enableOverscan}
                     />,
                 );
             }
@@ -1681,10 +1744,20 @@ export const PdfViewport = ({
     const fingeringLayout = fingeringSel ? layout.layouts[fingeringSel.pageIndex] : undefined;
 
     const scoreShown = status === 'ready' && doc !== null;
+    const toolbarShown = scoreShown && !effectiveReadOnly && !standMode;
+
+    useLayoutEffect(() => {
+        onToolbarVisibleChange?.(toolbarShown);
+        return () => {
+            if (toolbarShown) {
+                onToolbarVisibleChange?.(false);
+            }
+        };
+    }, [toolbarShown, onToolbarVisibleChange]);
 
     // NOTE: the ref'd container must render in every state — the ResizeObserver
     // and GestureController bind once and would otherwise attach to nothing.
-    return (
+    const surface = (
         // overflow-clip, not -hidden: a hidden box still scrolls to show a focused
         // caret, which slid the whole viewer sideways while typing a note.
         // In stand mode it is the element shown full screen, or (no Fullscreen
@@ -1693,6 +1766,7 @@ export const PdfViewport = ({
         <div
             ref={containerRef}
             data-stand-mode={standMode || undefined}
+            style={{ marginRight: rightDock }}
             className="ink-surface relative h-full overflow-clip bg-desk data-stand-mode:fixed data-stand-mode:inset-x-0 data-stand-mode:top-0 data-stand-mode:z-[60] data-stand-mode:h-dvh"
         >
             <div
@@ -1705,6 +1779,7 @@ export const PdfViewport = ({
                     <div className="flex h-full items-start justify-center overflow-hidden p-4">
                         <img
                             src={previewSrc}
+                            onLoad={scoreTrial === 'cover' ? (event) => observePreview(event.currentTarget) : undefined}
                             alt=""
                             aria-hidden="true"
                             className="max-h-full max-w-full bg-white object-contain shadow-[0_0_0_1px_rgba(28,25,23,0.08),0_20px_40px_-24px_rgba(28,25,23,0.5)]"
@@ -1771,9 +1846,7 @@ export const PdfViewport = ({
                             </div>
                         </div>
                     ) : null}
-                    {effectiveReadOnly || standMode ? null : (
-                        <Toolbar store={annotationStore} onObscuredChange={reportObscured} />
-                    )}
+                    {toolbarShown ? <Toolbar store={annotationStore} onObscuredChange={reportObscured} /> : null}
                     {features.fingering && readOnly && overlayMode === null && !standMode ? (
                         <ReadOnlyFingeringToggle />
                     ) : null}
@@ -1844,6 +1917,12 @@ export const PdfViewport = ({
                     onInteract={keepStandMenu}
                 />
             ) : null}
+        </div>
+    );
+
+    return (
+        <div ref={frameRef} className="h-full bg-desk">
+            {surface}
         </div>
     );
 };

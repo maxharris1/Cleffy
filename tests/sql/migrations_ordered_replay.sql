@@ -283,6 +283,60 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261201130000_assignments_only_on_copies.sql
 \ir ../../supabase/migrations/20261202120000_signup_attest_16.sql
 \ir ../../supabase/migrations/20261207120000_imslp_perf_cache_and_search.sql
+\ir ../../supabase/migrations/20261210120000_admin_activity_alerts_schema.sql
+\ir ../../supabase/migrations/20261210130000_admin_activity_alerts_poke.sql
+\ir ../../supabase/migrations/20261211120000_reserve_admin_activity_alert.sql
+\ir ../../supabase/migrations/20261211130000_admin_activity_alerts_web_events.sql
+\ir ../../supabase/migrations/20261211150000_record_admin_alert_refusal.sql
+\ir ../../supabase/migrations/20261212120000_admin_activity_alerts_auth_users.sql
+\ir ../../supabase/migrations/20261213120000_record_admin_alert_delivery.sql
+\ir ../../supabase/migrations/20261214120000_charge_unconfirmed_admin_alert.sql
+\ir ../../supabase/migrations/20261215120000_record_admin_alert_recharge.sql
+\ir ../../supabase/migrations/20261216120000_defer_admin_alert_suppression.sql
+\ir ../../supabase/migrations/20261217183000_library_starter.sql
+\ir ../../supabase/migrations/20261218120000_trial_ledger.sql
+\ir ../../supabase/migrations/20261218120100_trial_entitlements.sql
+\ir ../../supabase/migrations/20261219120000_trial_mail_outbox.sql
+\ir ../../supabase/migrations/20261220120000_access_grants.sql
+\ir ../../supabase/migrations/20261220120100_accept_access_grant.sql
+\ir ../../supabase/migrations/20261220120200_resolve_entitlements_access_grants.sql
+\ir ../../supabase/migrations/20261221120000_lesson_pages.sql
+\ir ../../supabase/migrations/20261222120000_access_grant_trial_summary.sql
+\ir ../../supabase/migrations/20261223120000_access_grant_admin.sql
+\ir ../../supabase/migrations/20261224120000_free_pdf_exports_ten.sql
+\ir ../../supabase/migrations/20261225120000_lesson_pages_access.sql
+\ir ../../supabase/migrations/20261226120000_access_grant_expiry.sql
+\ir ../../supabase/migrations/20261226120100_access_grant_end_on_revoke.sql
+\ir ../../supabase/migrations/20261226120200_gift_route_pattern.sql
+\ir ../../supabase/migrations/20261226120300_pricing_route_pattern.sql
+\ir ../../supabase/migrations/20261227120000_access_grant_reminders.sql
+\ir ../../supabase/migrations/20261227120001_lesson_page_strokes.sql
+\ir ../../supabase/migrations/20261227120100_lesson_page_strokes_batch.sql
+\ir ../../supabase/migrations/20261227120200_lesson_page_strokes_readers.sql
+\ir ../../supabase/migrations/20261227120250_assign_copies_skip_page_strokes.sql
+\ir ../../supabase/migrations/20261227120300_lesson_page_last_written.sql
+\ir ../../supabase/migrations/20261227120400_lesson_page_strokes_access.sql
+\ir ../../supabase/migrations/20261228120000_imslp_lookup_batch.sql
+\ir ../../supabase/migrations/20261228120100_imslp_stable_cutoff.sql
+\ir ../../supabase/migrations/20261228120200_entitlements_trial_end_recorded_trials.sql
+\ir ../../supabase/migrations/20261228120300_imslp_import_preflight.sql
+\ir ../../supabase/migrations/20261229120000_documents_added_by_student.sql
+\ir ../../supabase/migrations/20261229120100_imslp_search_preflight.sql
+\ir ../../supabase/migrations/20261230120000_student_add_score.sql
+\ir ../../supabase/migrations/20261230120100_imslp_import_admission.sql
+\ir ../../supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql
+\ir ../../supabase/migrations/20261230120300_student_added_score_finish.sql
+\ir ../../supabase/migrations/20261230120400_student_add_score_upload.sql
+\ir ../../supabase/migrations/20261231120000_student_added_scores.sql
+\ir ../../supabase/migrations/20261231120100_realtime_call_topics.sql
+\ir ../../supabase/migrations/20270101120000_documents_touch_skips_student_delete.sql
+\ir ../../supabase/migrations/20270102120000_subscription_terms.sql
+\ir ../../supabase/migrations/20270103120000_subscription_write_terms.sql
+\ir ../../supabase/migrations/20270104120000_entitlements_quote.sql
+\ir ../../supabase/migrations/20270105120000_entitlement_quote_reasons.sql
+\ir ../../supabase/migrations/20270106120000_realtime_lesson_topics.sql
+\ir ../../supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql
+\ir ../../supabase/migrations/20270108120000_drop_score_call_topics.sql
 
 reset client_min_messages;
 
@@ -377,6 +431,22 @@ select pg_temp.chk ('16 after the replay, the run cancels A and clears its carri
        and exists (select 1 from public.district_retention_log
                    where studio_id = 'd5200000-0000-4000-8000-0000000005da' and step = 'cancelled'
                      and (counts ->> 'reattributed_restored')::int = 0)$q$);
+
+select pg_temp.chk ('17 after the replay, get_entitlements references entitlement_quote', $q$
+    select pg_get_functiondef('public.get_entitlements(uuid)'::regprocedure) like '%entitlement_quote%'
+       and to_regprocedure('public.entitlement_quote(jsonb)') is not null
+       and pg_get_functiondef('public.entitlement_quote(jsonb)'::regprocedure) like '%not_renewing%'$q$);
+
+select pg_temp.chk ('18 after the replay, score-shaped call topics are dropped and lesson topics remain', $q$
+    select to_regprocedure('public.call_topic_allowed(text)') is null
+       and to_regprocedure('public.realtime_call_topic(text)') is null
+       and not exists (select 1 from pg_policies
+                       where schemaname = 'realtime' and tablename = 'messages' and policyname like 'call_topic_%')
+       and (select array_agg(policyname::text order by policyname) from pg_policies
+            where schemaname = 'realtime' and tablename = 'messages' and policyname like 'lesson_topic_%')
+           = array['lesson_topic_receive', 'lesson_topic_send']
+       and to_regprocedure('public.lesson_topic_allowed(text)') is not null
+       and to_regprocedure('public.realtime_lesson_topic(text)') is not null$q$);
 
 -- ---------------------------------------------------------------------------
 -- Report: every check, then `failures | total`

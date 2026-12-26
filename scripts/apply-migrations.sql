@@ -32015,3 +32015,3927 @@ create index if not exists imslp_work_editions_cache_canonical
 alter table public.imslp_work_editions_cache enable row level security;
 revoke all on table public.imslp_work_editions_cache from public, anon, authenticated;
 grant all on table public.imslp_work_editions_cache to service_role;
+
+-- ===== supabase/migrations/20261210120000_admin_activity_alerts_schema.sql =====
+create table if not exists public.admin_alert_config (
+    id boolean primary key default true check (id),
+    enabled boolean not null default false,
+    recipient_email text,
+    excluded_emails text[] not null default '{}' check (array_position(excluded_emails, null) is null),
+    excluded_user_ids uuid[] not null default '{}' check (array_position(excluded_user_ids, null) is null),
+    hourly_cap integer not null default 6 check (hourly_cap > 0),
+    updated_at timestamptz not null default now(),
+    updated_by text not null default 'unknown'
+);
+
+create table if not exists public.admin_activity_alerts (
+    id uuid primary key default gen_random_uuid(),
+    event_type text not null check (event_type in ('demo_visit', 'new_teacher')),
+    source_key text not null unique check (char_length(trim(source_key)) > 0),
+    occurred_at timestamptz not null,
+    status text not null default 'pending' check (status in ('pending', 'sent', 'suppressed', 'dropped')),
+    attempts integer not null default 0 check (attempts >= 0),
+    next_attempt_at timestamptz not null default now(),
+    claim_token uuid,
+    claimed_until timestamptz,
+    last_error text,
+    created_at timestamptz not null default now(),
+    sent_at timestamptz
+);
+
+create index if not exists admin_activity_alerts_due
+    on public.admin_activity_alerts (next_attempt_at, created_at)
+    where status = 'pending';
+
+alter table public.admin_alert_config enable row level security;
+alter table public.admin_activity_alerts enable row level security;
+
+revoke all on table public.admin_alert_config, public.admin_activity_alerts from public, anon, authenticated;
+grant all on table public.admin_alert_config, public.admin_activity_alerts to service_role;
+
+create or replace function public.claim_admin_activity_alerts (
+    p_limit integer default 20,
+    p_lease interval default interval '2 minutes'
+)
+returns setof public.admin_activity_alerts
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if p_lease is null or p_lease <= interval '0' then
+        raise exception 'p_lease must be positive' using errcode = '22023';
+    end if;
+
+    return query
+    with due as (
+        select d.id
+        from public.admin_activity_alerts d
+        where d.status = 'pending'
+          and d.next_attempt_at <= now()
+          and (d.claimed_until is null or d.claimed_until <= now())
+        order by d.next_attempt_at, d.created_at, d.id
+        limit least(greatest(coalesce(p_limit, 20), 0), 100)
+        for update skip locked
+    ),
+    claimed as (
+        update public.admin_activity_alerts o
+        set claim_token = gen_random_uuid(),
+            claimed_until = now() + p_lease,
+            attempts = o.attempts + 1
+        from due
+        where o.id = due.id
+        returning o.*
+    )
+    select c.*
+    from claimed c
+    order by c.next_attempt_at, c.created_at, c.id;
+end;
+$$;
+
+create or replace function public.settle_admin_activity_alert (
+    p_id uuid,
+    p_claim uuid,
+    p_outcome text,
+    p_error text default null,
+    p_retry_after interval default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if p_outcome is null or p_outcome not in ('sent', 'suppressed', 'dropped', 'retry') then
+        raise exception 'unknown outcome %', p_outcome using errcode = '22023';
+    end if;
+
+    if p_outcome = 'retry' and p_retry_after is not null and p_retry_after < interval '0' then
+        raise exception 'p_retry_after must be non-negative' using errcode = '22023';
+    end if;
+
+    perform 1
+    from public.admin_activity_alerts o
+    where o.id = p_id
+      and o.claim_token = p_claim
+      and o.status = 'pending'
+    for update;
+
+    if not found then
+        return false;
+    end if;
+
+    if p_outcome = 'sent' then
+        update public.admin_activity_alerts
+        set status = 'sent',
+            sent_at = now(),
+            claim_token = null,
+            claimed_until = null,
+            last_error = null
+        where id = p_id;
+    elsif p_outcome in ('suppressed', 'dropped') then
+        update public.admin_activity_alerts
+        set status = p_outcome,
+            sent_at = null,
+            claim_token = null,
+            claimed_until = null,
+            last_error = left(p_error, 500)
+        where id = p_id;
+    else
+        update public.admin_activity_alerts
+        set claim_token = null,
+            claimed_until = null,
+            last_error = left(p_error, 500),
+            next_attempt_at = now() + coalesce(p_retry_after, interval '1 minute')
+        where id = p_id;
+    end if;
+
+    return true;
+end;
+$$;
+
+revoke all on function public.claim_admin_activity_alerts (integer, interval) from public, anon, authenticated;
+revoke all on function public.settle_admin_activity_alert (uuid, uuid, text, text, interval) from public, anon, authenticated;
+grant execute on function public.claim_admin_activity_alerts (integer, interval) to service_role;
+grant execute on function public.settle_admin_activity_alert (uuid, uuid, text, text, interval) to service_role;
+
+-- ===== supabase/migrations/20261210130000_admin_activity_alerts_poke.sql =====
+create or replace function public.poke_admin_alerts_worker ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_url text;
+    v_secret text;
+begin
+    select s.decrypted_secret into v_url
+    from vault.decrypted_secrets s
+    where s.name = 'admin_alerts_url'
+    limit 1;
+
+    select s.decrypted_secret into v_secret
+    from vault.decrypted_secrets s
+    where s.name = 'admin_alerts_secret'
+    limit 1;
+
+    v_url := rtrim(btrim(coalesce(v_url, '')), '/');
+
+    if v_url = '' or v_secret is null or length(btrim(v_secret)) = 0 then
+        raise notice 'poke_admin_alerts_worker: vault secrets admin_alerts_url/admin_alerts_secret missing — skip';
+        return;
+    end if;
+
+    perform net.http_post(
+        url := v_url,
+        headers := jsonb_build_object(
+            'Content-Type', 'application/json',
+            'x-admin-alerts-secret', v_secret
+        ),
+        body := '{}'::jsonb,
+        timeout_milliseconds := 5000
+    );
+end;
+$$;
+
+create or replace function public.admin_activity_alerts_tick ()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    delete from public.admin_activity_alerts
+    where status in ('sent', 'suppressed', 'dropped')
+      and coalesce(sent_at, created_at) < now() - interval '30 days';
+
+    if exists (
+        select 1
+        from public.admin_activity_alerts
+        where status = 'pending'
+          and next_attempt_at <= now()
+          and (claimed_until is null or claimed_until <= now())
+    ) then
+        perform public.poke_admin_alerts_worker();
+    end if;
+end;
+$$;
+
+revoke all on function public.poke_admin_alerts_worker () from public, anon, authenticated;
+revoke all on function public.admin_activity_alerts_tick () from public, anon, authenticated;
+grant execute on function public.poke_admin_alerts_worker () to service_role;
+grant execute on function public.admin_activity_alerts_tick () to service_role;
+
+do $$
+begin
+    perform cron.unschedule (jobid)
+    from cron.job
+    where jobname = 'admin-activity-alerts';
+exception
+    when undefined_table then null;
+    when others then null;
+end;
+$$;
+
+select cron.schedule ('admin-activity-alerts', '*/5 * * * *', $$select public.admin_activity_alerts_tick ()$$);
+
+-- ===== supabase/migrations/20261211120000_reserve_admin_activity_alert.sql =====
+-- One alert takes one hour and one day charge, in the same transaction that records it on the row.
+-- A row that holds a charge may already have been delivered, so it is never charged again or capped,
+-- unless the attempt that took the charge was refused by the provider: then the row is charged again
+-- in each window its earlier charge no longer counts in.
+alter table public.admin_activity_alerts
+    add column if not exists budget_reserved_at timestamptz,
+    add column if not exists budget_hour_until timestamptz,
+    add column if not exists budget_day_until timestamptz,
+    add column if not exists budget_unsent boolean not null default false;
+
+create or replace function public.reserve_admin_activity_alert (
+    p_id uuid,
+    p_claim uuid,
+    p_hour_key text,
+    p_hour_limit integer,
+    p_hour_window_ms integer,
+    p_day_key text,
+    p_day_limit integer,
+    p_day_window_ms integer
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    now_ts timestamptz := clock_timestamp();
+    alert record;
+    hour_bucket public.edge_rate_buckets%rowtype;
+    day_bucket public.edge_rate_buckets%rowtype;
+    hour_used integer;
+    day_used integer;
+    charge_hour boolean;
+    charge_day boolean;
+    hour_until timestamptz;
+    day_until timestamptz;
+begin
+    if p_hour_window_ms is null or p_hour_window_ms < 1 or p_day_window_ms is null or p_day_window_ms < 1 then
+        raise exception 'window must be positive' using errcode = '22023';
+    end if;
+
+    select o.status, o.claim_token, o.budget_reserved_at, o.budget_hour_until, o.budget_day_until, o.budget_unsent
+    into alert
+    from public.admin_activity_alerts o
+    where o.id = p_id
+    for update;
+
+    if not found or alert.status <> 'pending' or alert.claim_token is distinct from p_claim then
+        return 'lease_lost';
+    end if;
+    if alert.budget_reserved_at is not null and not alert.budget_unsent then
+        return 'already_reserved';
+    end if;
+    if coalesce(p_hour_limit, 0) < 1 then
+        return 'hour_full';
+    end if;
+    if coalesce(p_day_limit, 0) < 1 then
+        return 'day_full';
+    end if;
+
+    insert into public.edge_rate_buckets (key, count, reset_at)
+    values (p_hour_key, 0, now_ts), (p_day_key, 0, now_ts)
+    on conflict (key) do nothing;
+
+    select * into hour_bucket from public.edge_rate_buckets where key = p_hour_key for update;
+    select * into day_bucket from public.edge_rate_buckets where key = p_day_key for update;
+
+    charge_hour := not coalesce(alert.budget_unsent and hour_bucket.reset_at > now_ts
+                                and hour_bucket.reset_at = alert.budget_hour_until, false);
+    charge_day := not coalesce(alert.budget_unsent and day_bucket.reset_at > now_ts
+                               and day_bucket.reset_at = alert.budget_day_until, false);
+    hour_used := case when hour_bucket.reset_at <= now_ts then 0 else hour_bucket.count end;
+    day_used := case when day_bucket.reset_at <= now_ts then 0 else day_bucket.count end;
+
+    if charge_hour and hour_used >= p_hour_limit then
+        return 'hour_full';
+    end if;
+    if charge_day and day_used >= p_day_limit then
+        return 'day_full';
+    end if;
+
+    hour_until := alert.budget_hour_until;
+    day_until := alert.budget_day_until;
+
+    if charge_hour then
+        update public.edge_rate_buckets
+        set count = hour_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_hour_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_hour_key
+        returning reset_at into hour_until;
+    end if;
+
+    if charge_day then
+        update public.edge_rate_buckets
+        set count = day_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_day_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_day_key
+        returning reset_at into day_until;
+    end if;
+
+    update public.admin_activity_alerts
+    set budget_reserved_at = now_ts,
+        budget_hour_until = hour_until,
+        budget_day_until = day_until,
+        budget_unsent = false
+    where id = p_id;
+    return 'reserved';
+end;
+$$;
+
+revoke all on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    from public, anon, authenticated;
+grant execute on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    to service_role;
+
+-- 'refused' settles a retry whose provider refused the send this lease's reservation was taken for,
+-- and records in the same transaction that nothing was delivered for that reservation. Every other
+-- outcome is as in 20261210120000_admin_activity_alerts_schema.sql.
+create or replace function public.settle_admin_activity_alert (
+    p_id uuid,
+    p_claim uuid,
+    p_outcome text,
+    p_error text default null,
+    p_retry_after interval default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if p_outcome is null or p_outcome not in ('sent', 'suppressed', 'dropped', 'retry', 'refused') then
+        raise exception 'unknown outcome %', p_outcome using errcode = '22023';
+    end if;
+
+    if p_outcome in ('retry', 'refused') and p_retry_after is not null and p_retry_after < interval '0' then
+        raise exception 'p_retry_after must be non-negative' using errcode = '22023';
+    end if;
+
+    perform 1
+    from public.admin_activity_alerts o
+    where o.id = p_id
+      and o.claim_token = p_claim
+      and o.status = 'pending'
+    for update;
+
+    if not found then
+        return false;
+    end if;
+
+    if p_outcome = 'sent' then
+        update public.admin_activity_alerts
+        set status = 'sent',
+            sent_at = now(),
+            claim_token = null,
+            claimed_until = null,
+            last_error = null
+        where id = p_id;
+    elsif p_outcome in ('suppressed', 'dropped') then
+        update public.admin_activity_alerts
+        set status = p_outcome,
+            sent_at = null,
+            claim_token = null,
+            claimed_until = null,
+            last_error = left(p_error, 500)
+        where id = p_id;
+    else
+        update public.admin_activity_alerts
+        set claim_token = null,
+            claimed_until = null,
+            last_error = left(p_error, 500),
+            next_attempt_at = now() + coalesce(p_retry_after, interval '1 minute'),
+            budget_unsent = budget_unsent or (p_outcome = 'refused' and budget_reserved_at is not null)
+        where id = p_id;
+    end if;
+
+    return true;
+end;
+$$;
+
+revoke all on function public.settle_admin_activity_alert (uuid, uuid, text, text, interval) from public, anon, authenticated;
+grant execute on function public.settle_admin_activity_alert (uuid, uuid, text, text, interval) to service_role;
+
+-- ===== supabase/migrations/20261211130000_admin_activity_alerts_web_events.sql =====
+create or replace function public.enqueue_admin_activity_alert (
+    p_event_type text,
+    p_source_key text,
+    p_occurred_at timestamptz,
+    p_user_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    cfg public.admin_alert_config%rowtype;
+    inserted boolean := false;
+begin
+    select * into cfg from public.admin_alert_config where id;
+
+    if not found or cfg.enabled is not true or nullif(btrim(cfg.recipient_email), '') is null then
+        return false;
+    end if;
+
+    if p_user_id is not null and exists (
+        select 1
+        from auth.users u
+        where u.id = p_user_id
+          and (
+              u.is_anonymous
+              or u.raw_app_meta_data ->> 'user_type' = 'student'
+              or u.id = any (cfg.excluded_user_ids)
+              or lower(btrim(u.email)) in (select lower(btrim(e)) from unnest(cfg.excluded_emails) e)
+          )
+    ) then
+        return false;
+    end if;
+
+    insert into public.admin_activity_alerts (event_type, source_key, occurred_at)
+    values (p_event_type, p_source_key, p_occurred_at)
+    on conflict (source_key) do nothing
+    returning true into inserted;
+
+    if inserted then
+        begin
+            perform public.poke_admin_alerts_worker();
+        exception
+            when others then
+                raise warning 'admin_activity_alerts: poke failed for %: %', p_source_key, sqlerrm;
+        end;
+    end if;
+
+    return coalesce(inserted, false);
+end;
+$$;
+
+-- Fails open: an alert error must never roll back the visitor's web_events row.
+create or replace function public.admin_alert_on_web_event ()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    begin
+        perform public.enqueue_admin_activity_alert('demo_visit', 'demo_visit:' || new.id, new.occurred_at, new.user_id);
+    exception
+        when others then
+            raise warning 'admin_activity_alerts: % skipped: %', 'demo_visit:' || new.id, sqlerrm;
+    end;
+    return null;
+end;
+$$;
+
+drop trigger if exists admin_alert_on_web_event on public.web_events;
+
+create trigger admin_alert_on_web_event
+after insert on public.web_events
+for each row
+when (new.event = 'demo_visit')
+execute function public.admin_alert_on_web_event ();
+
+revoke all on function public.enqueue_admin_activity_alert (text, text, timestamptz, uuid) from public, anon, authenticated, service_role;
+revoke all on function public.admin_alert_on_web_event () from public, anon, authenticated, service_role;
+
+-- ===== supabase/migrations/20261211150000_record_admin_alert_refusal.sql =====
+-- Records, in its own transaction, that the provider refused the send this lease's reservation was
+-- taken for, so the refusal survives a retry settlement that never commits. The row is then charged
+-- again, and capped, in each window its earlier charge no longer counts in
+-- (20261211120000_reserve_admin_activity_alert.sql). A row with no refusal recorded may have been
+-- delivered, so it is still never charged again or capped.
+create or replace function public.record_admin_activity_alert_refusal (p_id uuid, p_claim uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    update public.admin_activity_alerts
+    set budget_unsent = true
+    where id = p_id
+      and claim_token = p_claim
+      and status = 'pending'
+      and budget_reserved_at is not null;
+    return found;
+end;
+$$;
+
+revoke all on function public.record_admin_activity_alert_refusal (uuid, uuid) from public, anon, authenticated;
+grant execute on function public.record_admin_activity_alert_refusal (uuid, uuid) to service_role;
+
+-- ===== supabase/migrations/20261212120000_admin_activity_alerts_auth_users.sql =====
+-- Fails open: an alert error must never roll back a sign-up or guest upgrade.
+create or replace function public.admin_alert_on_auth_user ()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    begin
+        -- GoTrue clears is_anonymous before it attaches the proven address, so
+        -- the helper's excluded_emails check would see no email yet.
+        if new.email is null and exists (
+            select 1
+            from public.guest_email_verifications g
+            join public.admin_alert_config c on c.id
+            where g.user_id = new.id
+              and g.verified_at is not null
+              and lower(btrim(g.verified_email)) in (select lower(btrim(e)) from unnest(c.excluded_emails) e)
+        ) then
+            return null;
+        end if;
+        perform public.enqueue_admin_activity_alert('new_teacher', 'new_teacher:' || new.id, now(), new.id);
+    exception
+        when others then
+            raise warning 'admin_activity_alerts: % skipped: %', 'new_teacher:' || new.id, sqlerrm;
+    end;
+    return null;
+end;
+$$;
+
+revoke all on function public.admin_alert_on_auth_user () from public, anon, authenticated, service_role;
+
+grant execute on function public.admin_alert_on_auth_user () to supabase_auth_admin;
+
+drop trigger if exists admin_alert_on_teacher_signup on auth.users;
+
+create trigger admin_alert_on_teacher_signup
+after insert on auth.users
+for each row
+when (not coalesce(new.is_anonymous, false))
+execute function public.admin_alert_on_auth_user ();
+
+drop trigger if exists admin_alert_on_guest_upgrade on auth.users;
+
+create trigger admin_alert_on_guest_upgrade
+after update of is_anonymous on auth.users
+for each row
+when (old.is_anonymous is true and new.is_anonymous is false)
+execute function public.admin_alert_on_auth_user ();
+
+-- ===== supabase/migrations/20261213120000_record_admin_alert_delivery.sql =====
+alter table public.admin_activity_alerts
+    add column if not exists budget_delivered boolean not null default false;
+
+create or replace function public.record_admin_activity_alert_delivery (p_id uuid, p_claim uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    update public.admin_activity_alerts
+    set budget_delivered = true
+    where id = p_id
+      and claim_token = p_claim
+      and status = 'pending'
+      and budget_reserved_at is not null;
+    return found;
+end;
+$$;
+
+revoke all on function public.record_admin_activity_alert_delivery (uuid, uuid) from public, anon, authenticated;
+grant execute on function public.record_admin_activity_alert_delivery (uuid, uuid) to service_role;
+
+-- ===== supabase/migrations/20261214120000_charge_unconfirmed_admin_alert.sql =====
+-- 'already_reserved' always permits a retry. Until delivery is confirmed, each new
+-- window counts that retry once, even if the charge exceeds the cap.
+create or replace function public.reserve_admin_activity_alert (
+    p_id uuid,
+    p_claim uuid,
+    p_hour_key text,
+    p_hour_limit integer,
+    p_hour_window_ms integer,
+    p_day_key text,
+    p_day_limit integer,
+    p_day_window_ms integer
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    now_ts timestamptz := clock_timestamp();
+    alert record;
+    hour_bucket public.edge_rate_buckets%rowtype;
+    day_bucket public.edge_rate_buckets%rowtype;
+    hour_used integer;
+    day_used integer;
+    unconfirmed boolean;
+    charge_hour boolean;
+    charge_day boolean;
+    hour_until timestamptz;
+    day_until timestamptz;
+begin
+    if p_hour_window_ms is null or p_hour_window_ms < 1 or p_day_window_ms is null or p_day_window_ms < 1 then
+        raise exception 'window must be positive' using errcode = '22023';
+    end if;
+
+    select o.status, o.claim_token, o.budget_reserved_at, o.budget_hour_until, o.budget_day_until,
+           o.budget_unsent, o.budget_delivered
+    into alert
+    from public.admin_activity_alerts o
+    where o.id = p_id
+    for update;
+
+    if not found or alert.status <> 'pending' or alert.claim_token is distinct from p_claim then
+        return 'lease_lost';
+    end if;
+    if alert.budget_reserved_at is not null and alert.budget_delivered then
+        return 'already_reserved';
+    end if;
+
+    unconfirmed := alert.budget_reserved_at is not null and not alert.budget_unsent;
+    if not unconfirmed and coalesce(p_hour_limit, 0) < 1 then
+        return 'hour_full';
+    end if;
+    if not unconfirmed and coalesce(p_day_limit, 0) < 1 then
+        return 'day_full';
+    end if;
+
+    insert into public.edge_rate_buckets (key, count, reset_at)
+    values (p_hour_key, 0, now_ts), (p_day_key, 0, now_ts)
+    on conflict (key) do nothing;
+
+    select * into hour_bucket from public.edge_rate_buckets where key = p_hour_key for update;
+    select * into day_bucket from public.edge_rate_buckets where key = p_day_key for update;
+
+    charge_hour := not coalesce(alert.budget_reserved_at is not null and hour_bucket.reset_at > now_ts
+                                and hour_bucket.reset_at = alert.budget_hour_until, false);
+    charge_day := not coalesce(alert.budget_reserved_at is not null and day_bucket.reset_at > now_ts
+                               and day_bucket.reset_at = alert.budget_day_until, false);
+    hour_used := case when hour_bucket.reset_at <= now_ts then 0 else hour_bucket.count end;
+    day_used := case when day_bucket.reset_at <= now_ts then 0 else day_bucket.count end;
+
+    if not unconfirmed and charge_hour and hour_used >= p_hour_limit then
+        return 'hour_full';
+    end if;
+    if not unconfirmed and charge_day and day_used >= p_day_limit then
+        return 'day_full';
+    end if;
+
+    hour_until := alert.budget_hour_until;
+    day_until := alert.budget_day_until;
+
+    if charge_hour then
+        update public.edge_rate_buckets
+        set count = hour_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_hour_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_hour_key
+        returning reset_at into hour_until;
+    end if;
+
+    if charge_day then
+        update public.edge_rate_buckets
+        set count = day_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_day_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_day_key
+        returning reset_at into day_until;
+    end if;
+
+    update public.admin_activity_alerts
+    set budget_reserved_at = now_ts,
+        budget_hour_until = hour_until,
+        budget_day_until = day_until,
+        budget_unsent = false
+    where id = p_id;
+    return case when unconfirmed then 'already_reserved' else 'reserved' end;
+end;
+$$;
+
+revoke all on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    from public, anon, authenticated;
+grant execute on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    to service_role;
+
+-- ===== supabase/migrations/20261215120000_record_admin_alert_recharge.sql =====
+alter table public.admin_activity_alerts
+    add column if not exists budget_hour_recharge_claim uuid,
+    add column if not exists budget_day_recharge_claim uuid;
+
+create or replace function public.reserve_admin_activity_alert (
+    p_id uuid,
+    p_claim uuid,
+    p_hour_key text,
+    p_hour_limit integer,
+    p_hour_window_ms integer,
+    p_day_key text,
+    p_day_limit integer,
+    p_day_window_ms integer
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    now_ts timestamptz := clock_timestamp();
+    alert record;
+    hour_bucket public.edge_rate_buckets%rowtype;
+    day_bucket public.edge_rate_buckets%rowtype;
+    hour_used integer;
+    day_used integer;
+    unconfirmed boolean;
+    charge_hour boolean;
+    charge_day boolean;
+    hour_until timestamptz;
+    day_until timestamptz;
+begin
+    if p_hour_window_ms is null or p_hour_window_ms < 1 or p_day_window_ms is null or p_day_window_ms < 1 then
+        raise exception 'window must be positive' using errcode = '22023';
+    end if;
+
+    select o.status, o.claim_token, o.budget_reserved_at, o.budget_hour_until, o.budget_day_until,
+           o.budget_unsent, o.budget_delivered
+    into alert
+    from public.admin_activity_alerts o
+    where o.id = p_id
+    for update;
+
+    if not found or alert.status <> 'pending' or alert.claim_token is distinct from p_claim then
+        return 'lease_lost';
+    end if;
+    if alert.budget_reserved_at is not null and alert.budget_delivered then
+        return 'already_reserved';
+    end if;
+
+    unconfirmed := alert.budget_reserved_at is not null and not alert.budget_unsent;
+    if not unconfirmed and coalesce(p_hour_limit, 0) < 1 then
+        return 'hour_full';
+    end if;
+    if not unconfirmed and coalesce(p_day_limit, 0) < 1 then
+        return 'day_full';
+    end if;
+
+    insert into public.edge_rate_buckets (key, count, reset_at)
+    values (p_hour_key, 0, now_ts), (p_day_key, 0, now_ts)
+    on conflict (key) do nothing;
+
+    select * into hour_bucket from public.edge_rate_buckets where key = p_hour_key for update;
+    select * into day_bucket from public.edge_rate_buckets where key = p_day_key for update;
+
+    charge_hour := not coalesce(alert.budget_reserved_at is not null and hour_bucket.reset_at > now_ts
+                                and hour_bucket.reset_at = alert.budget_hour_until, false);
+    charge_day := not coalesce(alert.budget_reserved_at is not null and day_bucket.reset_at > now_ts
+                               and day_bucket.reset_at = alert.budget_day_until, false);
+    hour_used := case when hour_bucket.reset_at <= now_ts then 0 else hour_bucket.count end;
+    day_used := case when day_bucket.reset_at <= now_ts then 0 else day_bucket.count end;
+
+    if not unconfirmed and charge_hour and hour_used >= p_hour_limit then
+        return 'hour_full';
+    end if;
+    if not unconfirmed and charge_day and day_used >= p_day_limit then
+        return 'day_full';
+    end if;
+
+    hour_until := alert.budget_hour_until;
+    day_until := alert.budget_day_until;
+
+    if charge_hour then
+        update public.edge_rate_buckets
+        set count = hour_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_hour_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_hour_key
+        returning reset_at into hour_until;
+    end if;
+
+    if charge_day then
+        update public.edge_rate_buckets
+        set count = day_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_day_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_day_key
+        returning reset_at into day_until;
+    end if;
+
+    update public.admin_activity_alerts
+    set budget_reserved_at = now_ts,
+        budget_hour_until = hour_until,
+        budget_day_until = day_until,
+        budget_unsent = false,
+        budget_hour_recharge_claim = case when unconfirmed and charge_hour then p_claim
+                                          when charge_hour then null
+                                          else budget_hour_recharge_claim end,
+        budget_day_recharge_claim = case when unconfirmed and charge_day then p_claim
+                                         when charge_day then null
+                                         else budget_day_recharge_claim end
+    where id = p_id;
+    return case when unconfirmed then 'already_reserved' else 'reserved' end;
+end;
+$$;
+
+revoke all on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    from public, anon, authenticated;
+grant execute on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    to service_role;
+
+drop function if exists public.record_admin_activity_alert_delivery (uuid, uuid);
+
+create or replace function public.record_admin_activity_alert_delivery (
+    p_id uuid,
+    p_claim uuid,
+    p_replayed boolean default false,
+    p_hour_key text default null,
+    p_day_key text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    alert record;
+begin
+    select o.budget_hour_until, o.budget_day_until, o.budget_hour_recharge_claim, o.budget_day_recharge_claim
+    into alert
+    from public.admin_activity_alerts o
+    where o.id = p_id
+      and o.claim_token = p_claim
+      and o.status = 'pending'
+      and o.budget_reserved_at is not null
+    for update;
+
+    if not found then
+        return false;
+    end if;
+
+    if p_replayed and alert.budget_hour_recharge_claim = p_claim then
+        update public.edge_rate_buckets
+        set count = greatest(count - 1, 0)
+        where key = p_hour_key
+          and reset_at = alert.budget_hour_until
+          and reset_at > clock_timestamp();
+    end if;
+
+    if p_replayed and alert.budget_day_recharge_claim = p_claim then
+        update public.edge_rate_buckets
+        set count = greatest(count - 1, 0)
+        where key = p_day_key
+          and reset_at = alert.budget_day_until
+          and reset_at > clock_timestamp();
+    end if;
+
+    update public.admin_activity_alerts
+    set budget_delivered = true,
+        budget_hour_recharge_claim = null,
+        budget_day_recharge_claim = null
+    where id = p_id;
+    return true;
+end;
+$$;
+
+revoke all on function public.record_admin_activity_alert_delivery (uuid, uuid, boolean, text, text)
+    from public, anon, authenticated;
+grant execute on function public.record_admin_activity_alert_delivery (uuid, uuid, boolean, text, text)
+    to service_role;
+
+-- ===== supabase/migrations/20261216120000_defer_admin_alert_suppression.sql =====
+create or replace function public.reserve_admin_activity_alert (
+    p_id uuid,
+    p_claim uuid,
+    p_hour_key text,
+    p_hour_limit integer,
+    p_hour_window_ms integer,
+    p_day_key text,
+    p_day_limit integer,
+    p_day_window_ms integer
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    now_ts timestamptz := clock_timestamp();
+    alert record;
+    hour_bucket public.edge_rate_buckets%rowtype;
+    day_bucket public.edge_rate_buckets%rowtype;
+    hour_used integer;
+    day_used integer;
+    unconfirmed boolean;
+    charge_hour boolean;
+    charge_day boolean;
+    hour_until timestamptz;
+    day_until timestamptz;
+    hour_refusal text;
+    day_refusal text;
+begin
+    if p_hour_window_ms is null or p_hour_window_ms < 1 or p_day_window_ms is null or p_day_window_ms < 1 then
+        raise exception 'window must be positive' using errcode = '22023';
+    end if;
+
+    select o.status, o.claim_token, o.budget_reserved_at, o.budget_hour_until, o.budget_day_until,
+           o.budget_unsent, o.budget_delivered
+    into alert
+    from public.admin_activity_alerts o
+    where o.id = p_id
+    for update;
+
+    if not found or alert.status <> 'pending' or alert.claim_token is distinct from p_claim then
+        return 'lease_lost';
+    end if;
+    if alert.budget_reserved_at is not null and alert.budget_delivered then
+        return 'already_reserved';
+    end if;
+
+    unconfirmed := alert.budget_reserved_at is not null and not alert.budget_unsent;
+    if not unconfirmed and coalesce(p_hour_limit, 0) < 1 then
+        return 'hour_full';
+    end if;
+    if not unconfirmed and coalesce(p_day_limit, 0) < 1 then
+        return 'day_full';
+    end if;
+
+    insert into public.edge_rate_buckets (key, count, reset_at)
+    values (p_hour_key, 0, now_ts), (p_day_key, 0, now_ts)
+    on conflict (key) do nothing;
+
+    select * into hour_bucket from public.edge_rate_buckets where key = p_hour_key for update;
+    select * into day_bucket from public.edge_rate_buckets where key = p_day_key for update;
+
+    charge_hour := not coalesce(alert.budget_reserved_at is not null and hour_bucket.reset_at > now_ts
+                                and hour_bucket.reset_at = alert.budget_hour_until, false);
+    charge_day := not coalesce(alert.budget_reserved_at is not null and day_bucket.reset_at > now_ts
+                               and day_bucket.reset_at = alert.budget_day_until, false);
+    hour_used := case when hour_bucket.reset_at <= now_ts then 0 else hour_bucket.count end;
+    day_used := case when day_bucket.reset_at <= now_ts then 0 else day_bucket.count end;
+
+    -- A live lease's unconfirmed recharge in this window may still hand its charge back
+    -- (record_admin_activity_alert_delivery), so a bucket full only of those is pending, not full.
+    if not unconfirmed and charge_hour and hour_used >= p_hour_limit then
+        hour_refusal := case when hour_used - (
+            select count(*)
+            from public.admin_activity_alerts o
+            where o.id <> p_id
+              and o.status = 'pending'
+              and o.claimed_until > now_ts
+              and o.claim_token = o.budget_hour_recharge_claim
+              and not o.budget_delivered
+              and o.budget_hour_until = hour_bucket.reset_at
+        ) < p_hour_limit then 'hour_pending' else 'hour_full' end;
+    end if;
+    if not unconfirmed and charge_day and day_used >= p_day_limit then
+        day_refusal := case when day_used - (
+            select count(*)
+            from public.admin_activity_alerts o
+            where o.id <> p_id
+              and o.status = 'pending'
+              and o.claimed_until > now_ts
+              and o.claim_token = o.budget_day_recharge_claim
+              and not o.budget_delivered
+              and o.budget_day_until = day_bucket.reset_at
+        ) < p_day_limit then 'day_pending' else 'day_full' end;
+    end if;
+
+    if hour_refusal = 'hour_full' or day_refusal = 'day_full' then
+        return case when hour_refusal = 'hour_full' then hour_refusal else day_refusal end;
+    end if;
+    if coalesce(hour_refusal, day_refusal) is not null then
+        return coalesce(hour_refusal, day_refusal);
+    end if;
+
+    hour_until := alert.budget_hour_until;
+    day_until := alert.budget_day_until;
+
+    if charge_hour then
+        update public.edge_rate_buckets
+        set count = hour_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_hour_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_hour_key
+        returning reset_at into hour_until;
+    end if;
+
+    if charge_day then
+        update public.edge_rate_buckets
+        set count = day_used + 1,
+            reset_at = case when reset_at <= now_ts
+                            then now_ts + make_interval(secs => p_day_window_ms / 1000.0)
+                            else reset_at end
+        where key = p_day_key
+        returning reset_at into day_until;
+    end if;
+
+    update public.admin_activity_alerts
+    set budget_reserved_at = now_ts,
+        budget_hour_until = hour_until,
+        budget_day_until = day_until,
+        budget_unsent = false,
+        budget_hour_recharge_claim = case when unconfirmed and charge_hour then p_claim
+                                          when charge_hour then null
+                                          else budget_hour_recharge_claim end,
+        budget_day_recharge_claim = case when unconfirmed and charge_day then p_claim
+                                         when charge_day then null
+                                         else budget_day_recharge_claim end
+    where id = p_id;
+    return case when unconfirmed then 'already_reserved' else 'reserved' end;
+end;
+$$;
+
+revoke all on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    from public, anon, authenticated;
+grant execute on function public.reserve_admin_activity_alert (uuid, uuid, text, integer, integer, text, integer, integer)
+    to service_role;
+
+-- ===== supabase/migrations/20261217183000_library_starter.sql =====
+-- Empty-library starter.
+--
+-- A teacher whose library has nothing in it gets one score they own: Für Elise,
+-- the Albert Ernest Wier edition already shipped at public/demo/fur-elise.pdf
+-- (IMSLP #05929, Public Domain). The browser uploads those bytes into the
+-- scores bucket after claim_library_starter inserts the row. Deleting the
+-- score does not delete the grant, so the same account is not given it again.
+--
+-- Hosted projects: this file is the migration. Do not apply it to a hosted
+-- database from an agent or CI. Max applies hosted migrations.
+--
+-- Provenance, recorded here because documents_guard_provenance refuses it from
+-- a signed-in browser. IMSLP file #05929, scanned by Kdkeller (2007-05-13):
+--   Work: Für Elise, WoO 59 (Beethoven, Ludwig van)
+--   Editor: Albert Ernest Wier (1879–1945)
+--   Publication: Masterpieces of Piano Music, pp. 48–50. New York: Albert E. Wier, n.d. Plate 1918.
+--   License: Public Domain (IMSLP's tag; the file is hosted on IMSLP's main servers)
+--   Work page: https://imslp.org/wiki/Für_Elise,_WoO_59_(Beethoven,_Ludwig_van)
+-- The bytes are the copy already in this repo, not a fresh download.
+--
+-- Safe to run twice.
+
+create table if not exists public.library_starter_grants (
+    user_id uuid primary key references auth.users (id) on delete cascade,
+    -- seeded: the starter row was created (it may since have been deleted).
+    -- skipped: the library was already in use, or this account cannot hold a cloud score.
+    outcome text not null check (outcome in ('seeded', 'skipped')),
+    -- No foreign key: deleting the score must keep the grant.
+    document_id uuid,
+    decided_at timestamptz not null default now(),
+    constraint library_starter_grants_outcome_document check (
+        (outcome = 'seeded' and document_id is not null)
+        or (outcome = 'skipped' and document_id is null)
+    )
+);
+
+comment on table public.library_starter_grants is
+    'One library-starter decision per account. Survives deletion of the score so it is not re-added.';
+
+alter table public.library_starter_grants enable row level security;
+
+-- No policies and no client grants. The decision is written only by the
+-- functions below, which run as the owner. A teacher cannot clear the grant.
+revoke all on table public.library_starter_grants from public, anon, authenticated;
+grant select, insert, update, delete on table public.library_starter_grants to service_role;
+
+-- Stable id per account so two devices racing the first open share one row.
+create or replace function public.library_starter_document_id (p_user uuid) returns uuid
+language sql immutable strict
+set search_path = ''
+as $$
+    select (
+        substr(h, 1, 8) || '-' ||
+        substr(h, 9, 4) || '-' ||
+        '5' || substr(h, 14, 3) || '-' ||
+        '8' || substr(h, 18, 3) || '-' ||
+        substr(h, 21, 12)
+    )::uuid
+    from (select md5('cleffy.library-starter.v1:' || p_user::text) as h) s
+$$;
+
+create or replace function public.library_starter_document_json (p_doc public.documents) returns jsonb
+language sql stable
+set search_path = ''
+as $$
+    select jsonb_build_object(
+        'id', p_doc.id,
+        'owner_id', p_doc.owner_id,
+        'title', p_doc.title,
+        'storage_path', p_doc.storage_path,
+        'page_count', p_doc.page_count,
+        'content_rev', p_doc.content_rev,
+        'thumb_rev', p_doc.thumb_rev,
+        'created_at', p_doc.created_at,
+        'updated_at', p_doc.updated_at,
+        'archived_at', p_doc.archived_at,
+        'copy_kind', p_doc.copy_kind
+    )
+$$;
+
+-- What the signed-in account should do with the starter.
+--   {"action":"noop"} — already decided, or this account should not receive one.
+--   {"action":"seed","document":{...}} — upload the bundled PDF to document.storage_path,
+--     then call finish_library_starter. The grant is written only after that,
+--     so a failed upload can try again.
+create or replace function public.claim_library_starter () returns jsonb
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+    v_user uuid := auth.uid();
+    v_starter uuid;
+    v_limit int;
+    v_doc public.documents%rowtype;
+begin
+    if v_user is null then
+        raise exception 'not authenticated' using errcode = '42501';
+    end if;
+    -- A link guest has no library of their own. Leave the decision unset so a
+    -- later non-guest session on this user, if one ever exists, can still claim.
+    if coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false) then
+        return jsonb_build_object('action', 'noop');
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('cleffy.library_starter'), hashtext(v_user::text));
+
+    if exists (select 1 from public.library_starter_grants g where g.user_id = v_user) then
+        return jsonb_build_object('action', 'noop');
+    end if;
+
+    v_starter := public.library_starter_document_id(v_user);
+
+    -- Anything the library would list, other than a starter row left from an
+    -- upload that has not been finished yet. Own student copies are hidden
+    -- from this list and do not count as "already has scores".
+    if exists (
+        select 1
+        from jsonb_array_elements(
+            coalesce(public.library_documents(p_limit => 20) -> 'documents', '[]'::jsonb)
+        ) as listed (item)
+        where (listed.item ->> 'id')::uuid is distinct from v_starter
+    ) then
+        insert into public.library_starter_grants (user_id, outcome)
+        values (v_user, 'skipped');
+        return jsonb_build_object('action', 'noop');
+    end if;
+
+    v_limit := (public.resolve_entitlements(v_user) -> 'limits' ->> 'cloud_scores')::int;
+    -- A provisioned student (limit 0) cannot own a cloud score. Remember that
+    -- so every library open does not retry the insert.
+    if v_limit = 0 then
+        insert into public.library_starter_grants (user_id, outcome)
+        values (v_user, 'skipped');
+        return jsonb_build_object('action', 'noop');
+    end if;
+
+    select * into v_doc from public.documents d where d.id = v_starter;
+    if not found then
+        begin
+            insert into public.documents (
+                id,
+                owner_id,
+                title,
+                storage_path,
+                source_url,
+                source_license,
+                source_attribution
+            )
+            values (
+                v_starter,
+                v_user,
+                'Für Elise (Beethoven, Ludwig van)',
+                v_starter::text || '/original.pdf',
+                'https://imslp.org/wiki/F%C3%BCr_Elise,_WoO_59_(Beethoven,_Ludwig_van)',
+                'Public Domain',
+                jsonb_build_object(
+                    'source', 'imslp',
+                    'work', 'Für Elise, WoO 59 (Beethoven, Ludwig van)',
+                    'composer', 'Ludwig van Beethoven',
+                    'editor', 'Albert Ernest Wier',
+                    'arranger', null,
+                    'publisher', 'Albert E. Wier',
+                    'year', null
+                )
+            )
+            returning * into v_doc;
+        exception
+            when sqlstate 'P0001' then
+                if sqlerrm is distinct from 'limit_reached' then
+                    raise;
+                end if;
+                -- Cap full (archived scores still count) but nothing to show.
+                -- Leave the grant unset so a later free slot can try again.
+                return jsonb_build_object('action', 'noop');
+        end;
+    elsif v_doc.owner_id is distinct from v_user then
+        raise exception 'library starter id is owned by someone else' using errcode = '42501';
+    end if;
+
+    return jsonb_build_object('action', 'seed', 'document', public.library_starter_document_json(v_doc));
+end;
+$$;
+
+-- Record that the upload finished. False when the row is already gone, and
+-- the grant is then left unset so the next claim can create it again.
+create or replace function public.finish_library_starter (p_document_id uuid) returns boolean
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+    v_user uuid := auth.uid();
+begin
+    if v_user is null then
+        raise exception 'not authenticated' using errcode = '42501';
+    end if;
+    if p_document_id is distinct from public.library_starter_document_id(v_user) then
+        raise exception 'not the library starter' using errcode = '42501';
+    end if;
+    if not exists (
+        select 1 from public.documents d
+        where d.id = p_document_id and d.owner_id = v_user
+    ) then
+        return false;
+    end if;
+    insert into public.library_starter_grants (user_id, outcome, document_id)
+    values (v_user, 'seeded', p_document_id)
+    on conflict (user_id) do nothing;
+    return true;
+end;
+$$;
+
+revoke all on function public.library_starter_document_id (uuid) from public, anon, authenticated;
+revoke all on function public.library_starter_document_json (public.documents) from public, anon, authenticated;
+revoke all on function public.claim_library_starter () from public, anon;
+revoke all on function public.finish_library_starter (uuid) from public, anon;
+grant execute on function public.claim_library_starter () to authenticated;
+grant execute on function public.finish_library_starter (uuid) to authenticated;
+
+-- ===== supabase/migrations/20261218120000_trial_ledger.sql =====
+create table if not exists public.billing_trials (
+    user_id uuid not null references auth.users (id) on delete cascade,
+    mode text not null check (mode in ('live', 'test')),
+    stripe_subscription_id text not null,
+    trial_start timestamptz not null,
+    trial_end timestamptz not null,
+    recorded_at timestamptz not null default now(),
+    primary key (user_id, mode)
+);
+
+alter table public.billing_trials enable row level security;
+
+revoke all on table public.billing_trials from public, anon, authenticated;
+grant select, insert, update, delete on table public.billing_trials to service_role;
+
+create or replace function public.trial_eligible (
+    p_user uuid,
+    p_modes text[]
+) returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select p_user is not null
+       and coalesce(p_modes && array['live', 'test']::text[], false)
+       and not exists (
+           select 1
+           from public.billing_trials t
+           where t.user_id = p_user
+             and t.mode = any (p_modes)
+       )
+       and not exists (
+           select 1
+           from public.subscriptions s
+           where s.user_id = p_user
+             and s.mode = any (p_modes)
+             and s.status not in ('incomplete', 'incomplete_expired')
+       )
+       and not exists (
+           select 1
+           from public.checkout_consents c
+           where c.user_id = p_user
+             and c.mode = any (p_modes)
+             and c.completed_at is not null
+       );
+$$;
+
+revoke all on function public.trial_eligible (uuid, text[]) from public, anon, authenticated;
+grant execute on function public.trial_eligible (uuid, text[]) to service_role;
+
+-- ===== supabase/migrations/20261218120100_trial_entitlements.sql =====
+create or replace function public.entitlements_with_trial (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select p_ent || jsonb_build_object(
+        'trial_eligible',
+        coalesce((p_ent ->> 'tier') <> 'student', false)
+            and public.trial_eligible (
+                (p_ent ->> 'user_id')::uuid,
+                public.entitling_billing_modes ()
+            ),
+        'trial_end',
+        case
+            when p_ent ->> 'status' = 'trialing'
+                then coalesce(p_ent -> 'current_period_end', 'null'::jsonb)
+            else 'null'::jsonb
+        end
+    );
+$$;
+
+revoke all on function public.entitlements_with_trial (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlements_with_trial (jsonb) to service_role;
+
+create or replace function public.get_entitlements (p_user uuid default null) returns jsonb language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+begin
+    if v_caller is null then
+        if p_user is null then
+            raise exception 'get_entitlements requires p_user when unauthenticated' using errcode = '22023';
+        end if;
+        return public.entitlements_with_trial (public.resolve_entitlements (p_user));
+    end if;
+
+    if p_user is not null and p_user <> v_caller then
+        raise exception 'cannot read another user''s entitlements' using errcode = '42501';
+    end if;
+    return public.entitlements_with_trial (public.resolve_entitlements (v_caller));
+end;
+$$;
+
+-- ===== supabase/migrations/20261219120000_trial_mail_outbox.sql =====
+-- Trial mail: two outbox kinds, and a way to write a mail down for later.
+--
+-- Both new kinds carry a dedupe key, as every kind but `cancel_link` must.
+--
+-- schedule_billing_mail is a sibling of enqueue_billing_mail rather than a
+-- fifth, defaulted argument to it: migrations land before the functions are
+-- deployed, and in between the running webhook's four-argument named call
+-- would be ambiguous between two overloads.
+--
+-- The row waits as `pending` with a future next_attempt_at, which
+-- claim_billing_mail and billing_mail_outbox_tick already pass over until it
+-- is due. Safe to run twice (tests/sql/migrations_ordered_replay.sql does).
+
+alter table public.billing_mail_outbox drop constraint if exists billing_mail_outbox_kind_check;
+alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_check check (
+    kind in ('purchase_confirmation', 'cancellation_confirmation', 'cancel_link', 'trial_started', 'trial_ending_reminder')
+) not valid;
+
+-- Idempotent on (kind, dedupe_key) like enqueue: a replay answers the row it
+-- already has and moves neither its send time nor anything else. A send time
+-- in the past, or none, means now.
+create or replace function public.schedule_billing_mail (
+    p_kind text,
+    p_dedupe_key text,
+    p_mode text,
+    p_payload jsonb,
+    p_send_at timestamptz
+) returns uuid
+language plpgsql
+set search_path = ''
+as $$
+declare
+    v_id uuid;
+begin
+    if p_dedupe_key is null then
+        raise exception 'a scheduled mail needs a dedupe key' using errcode = '22023';
+    end if;
+
+    insert into public.billing_mail_outbox (kind, dedupe_key, mode, payload, next_attempt_at)
+    values (p_kind, p_dedupe_key, p_mode, p_payload, greatest(p_send_at, now()))
+    on conflict (kind, dedupe_key) where dedupe_key is not null do nothing
+    returning id into v_id;
+
+    if v_id is null then
+        select o.id into v_id
+        from public.billing_mail_outbox o
+        where o.kind = p_kind and o.dedupe_key = p_dedupe_key;
+    end if;
+    return v_id;
+end;
+$$;
+
+revoke all on function public.schedule_billing_mail (text, text, text, jsonb, timestamptz) from public, anon, authenticated;
+grant execute on function public.schedule_billing_mail (text, text, text, jsonb, timestamptz) to service_role;
+
+-- ===== supabase/migrations/20261220120000_access_grants.sql =====
+create table if not exists public.access_grants (
+    id uuid primary key default gen_random_uuid(),
+    email text check (email is null or (email = lower(btrim(email)) and email <> '')),
+    tier text not null check (tier in ('teacher', 'personal')),
+    duration_days int not null check (duration_days > 0),
+    note text,
+    granted_by text not null check (btrim(granted_by) <> ''),
+    created_at timestamptz not null default now(),
+    token_hash text not null unique check (token_hash ~ '^[0-9a-f]{64}$'),
+    token_expires_at timestamptz not null,
+    opened_at timestamptz,
+    accepted_at timestamptz,
+    user_id uuid references auth.users (id) on delete cascade,
+    starts_at timestamptz,
+    ends_at timestamptz,
+    revoked_at timestamptz,
+    ended_processed_at timestamptz,
+    check (
+        (accepted_at, user_id, starts_at, ends_at) is null
+        or ((accepted_at, user_id, starts_at, ends_at) is not null and ends_at > starts_at)
+    )
+);
+
+create index if not exists access_grants_user_accepted_idx
+    on public.access_grants (user_id, accepted_at desc) where accepted_at is not null;
+
+alter table public.access_grants enable row level security;
+
+revoke all on table public.access_grants from public, anon, authenticated;
+grant select, insert, update, delete on table public.access_grants to service_role;
+
+create or replace function public.create_access_grant (
+    p_token_hash text,
+    p_tier text,
+    p_duration_days int,
+    p_granted_by text,
+    p_email text default null,
+    p_note text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_id uuid;
+begin
+    insert into public.access_grants (email, tier, duration_days, note, granted_by, token_hash, token_expires_at)
+    values (nullif(lower(btrim(p_email)), ''), p_tier, p_duration_days, p_note, p_granted_by,
+            lower(p_token_hash), now() + interval '30 days')
+    returning id into v_id;
+
+    return v_id;
+end;
+$$;
+
+revoke all on function public.create_access_grant (text, text, int, text, text, text) from public, anon, authenticated;
+grant execute on function public.create_access_grant (text, text, int, text, text, text) to service_role;
+
+-- ===== supabase/migrations/20261220120100_accept_access_grant.sql =====
+create or replace function public.accept_access_grant (p_token_hash text, p_user uuid) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_now timestamptz := now();
+    v_grant public.access_grants;
+    v_user_email text;
+    v_sub_end timestamptz;
+    v_starts_at timestamptz;
+    v_ends_at timestamptz;
+begin
+    select * into v_grant from public.access_grants g
+    where g.token_hash = lower(p_token_hash)
+    for update;
+
+    if not found then
+        raise exception 'grant_not_found'
+            using errcode = 'P0002', detail = json_build_object('code', 'grant_not_found')::text;
+    end if;
+
+    if v_grant.revoked_at is not null then
+        raise exception 'grant_revoked'
+            using errcode = 'P0001', detail = json_build_object('code', 'grant_revoked')::text;
+    end if;
+
+    if v_grant.accepted_at is not null then
+        if v_grant.user_id is distinct from p_user then
+            raise exception 'grant_already_used'
+                using errcode = 'P0001', detail = json_build_object('code', 'grant_already_used')::text;
+        end if;
+        return jsonb_build_object('id', v_grant.id, 'tier', v_grant.tier,
+                                  'starts_at', v_grant.starts_at, 'ends_at', v_grant.ends_at);
+    end if;
+
+    if v_grant.token_expires_at <= v_now then
+        raise exception 'grant_expired'
+            using errcode = 'P0001', detail = json_build_object('code', 'grant_expired')::text;
+    end if;
+
+    select u.email into v_user_email from auth.users u where u.id = p_user;
+    if not found then
+        raise exception 'user_not_found'
+            using errcode = 'P0002', detail = json_build_object('code', 'user_not_found')::text;
+    end if;
+
+    if v_grant.email is not null and lower(btrim(v_user_email)) is distinct from v_grant.email then
+        raise exception 'grant_email_mismatch'
+            using errcode = '42501', detail = json_build_object('code', 'grant_email_mismatch')::text;
+    end if;
+
+    select max(s.current_period_end) into v_sub_end
+    from public.subscriptions s
+    where s.user_id = p_user and public.subscription_is_live(s);
+
+    v_starts_at := greatest(v_now, coalesce(v_sub_end, v_now));
+    v_ends_at := v_starts_at + make_interval(days => v_grant.duration_days);
+
+    update public.access_grants
+    set accepted_at = v_now, user_id = p_user, starts_at = v_starts_at, ends_at = v_ends_at
+    where id = v_grant.id;
+
+    return jsonb_build_object('id', v_grant.id, 'tier', v_grant.tier,
+                              'starts_at', v_starts_at, 'ends_at', v_ends_at);
+end;
+$$;
+
+revoke all on function public.accept_access_grant (text, uuid) from public, anon, authenticated;
+grant execute on function public.accept_access_grant (text, uuid) to service_role;
+
+-- ===== supabase/migrations/20261220120200_resolve_entitlements_access_grants.sql =====
+create or replace function public.resolve_entitlements (p_user uuid) returns jsonb language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_user uuid := p_user;
+    v_tier text := 'free';
+    v_status text;
+    v_source text := 'none';
+    v_period_end timestamptz;
+    v_cancelling boolean := false;
+    v_read_only boolean := false;
+    v_sub record;
+    v_grant record;
+begin
+    if v_user is null then
+        raise exception 'resolve_entitlements requires p_user' using errcode = '22023';
+    end if;
+
+    perform 1
+    from auth.users u
+    where u.id = v_user
+      and u.raw_app_meta_data ->> 'user_type' = 'student';
+
+    if found then
+        return jsonb_build_object(
+            'user_id', v_user,
+            'tier', 'student',
+            'status', null::text,
+            'source', 'managed',
+            'current_period_end', null::timestamptz,
+            'cancel_at_period_end', false,
+            'seat_read_only', false,
+            'limits', public.tier_limits ('student')
+        );
+    end if;
+
+    select s.tier, s.status, s.current_period_end, s.cancel_at_period_end
+    into v_sub
+    from public.subscriptions s
+    where s.user_id = v_user
+      and public.subscription_is_live (s)
+    order by case s.tier when 'academy' then 3 when 'teacher' then 2 when 'personal' then 1 else 0 end desc,
+             s.current_period_end desc nulls last
+    limit 1;
+
+    if found then
+        v_tier := v_sub.tier;
+        v_status := v_sub.status;
+        v_period_end := v_sub.current_period_end;
+        v_cancelling := v_sub.cancel_at_period_end;
+        v_source := 'subscription';
+    else
+        select s.status, s.current_period_end, s.cancel_at_period_end
+        into v_sub
+        from public.studio_members sm
+        join public.studios st on st.id = sm.studio_id
+        join public.subscriptions s on s.user_id = st.owner_id
+        where sm.user_id = v_user
+          and st.superseded_at is null
+          and s.tier = 'academy'
+          and public.subscription_is_live (s)
+          and public.studio_seat_is_active (sm.studio_id, v_user)
+        order by s.current_period_end desc nulls last
+        limit 1;
+
+        if found then
+            v_tier := 'academy';
+            v_status := v_sub.status;
+            v_period_end := v_sub.current_period_end;
+            v_cancelling := v_sub.cancel_at_period_end;
+            v_source := 'studio_member';
+        else
+            select g.tier, g.ends_at
+            into v_grant
+            from public.access_grants g
+            where g.user_id = v_user
+              and g.accepted_at is not null
+              and g.revoked_at is null
+              and g.starts_at <= now()
+              and now() < g.ends_at
+            order by (g.tier = 'teacher') desc, g.ends_at desc
+            limit 1;
+
+            if found then
+                v_tier := v_grant.tier;
+                v_status := 'granted';
+                v_period_end := v_grant.ends_at;
+                v_source := 'grant';
+            else
+                perform 1
+                from public.studio_members sm
+                join public.studios st on st.id = sm.studio_id
+                where sm.user_id = v_user
+                  and st.superseded_at is null
+                  and not public.studio_seat_is_active (sm.studio_id, v_user);
+
+                if found then
+                    v_read_only := true;
+                    v_source := 'studio_member';
+                end if;
+            end if;
+        end if;
+    end if;
+
+    return jsonb_build_object(
+        'user_id', v_user,
+        'tier', v_tier,
+        'status', v_status,
+        'source', v_source,
+        'current_period_end', v_period_end,
+        'cancel_at_period_end', coalesce(v_cancelling, false),
+        'seat_read_only', v_read_only,
+        'limits', case when v_read_only then public.tier_limits ('student') else public.tier_limits (v_tier) end
+    );
+end;
+$$;
+
+revoke all on function public.resolve_entitlements (uuid) from public;
+revoke all on function public.resolve_entitlements (uuid) from anon;
+revoke all on function public.resolve_entitlements (uuid) from authenticated;
+grant execute on function public.resolve_entitlements (uuid) to service_role;
+
+-- ===== supabase/migrations/20261221120000_lesson_pages.sql =====
+-- Lesson pages: one handwritten page per row on a score copy, beside the
+-- typed practice_notes of the same lesson day. The owner and student policies
+-- and the authenticated grants come in #741 part 2; until then only the service
+-- role can touch this table.
+-- Pages are not documents rows, so documents_enforce_score_cap never counts them.
+create table if not exists public.lesson_pages (
+    id uuid primary key,
+    document_id uuid not null references public.documents (id) on delete cascade,
+    -- Null on a solo player's page. A student assigned to the copy later never
+    -- sees a page made before they were.
+    student_user_id uuid references auth.users (id) on delete cascade,
+    author_id uuid not null references auth.users (id) on delete cascade,
+    noted_on date not null default current_date,
+    position int not null check (position >= 1),
+    paper text not null default 'blank' check (paper in ('blank', 'staff')),
+    student_can_draw boolean not null default false,
+    shared boolean not null default true,
+    title text,
+    last_written_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    constraint lesson_pages_private_no_drawing check (shared or not student_can_draw)
+);
+
+create index if not exists lesson_pages_doc_day on public.lesson_pages (document_id, noted_on desc, position);
+
+create index if not exists lesson_pages_student_day on public.lesson_pages (student_user_id, noted_on desc);
+
+drop trigger if exists lesson_pages_touch on public.lesson_pages;
+
+create trigger lesson_pages_touch before update on public.lesson_pages
+for each row execute function public.touch_updated_at ();
+
+-- Runs for every role, the service role included, so "fixed after insert" does
+-- not rest on the client column grants. Every foreign key here cascades to a
+-- delete, never a set-null, so no FK action rewrites a fixed column.
+create or replace function public.lesson_pages_guard_columns () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if not new.shared then
+        new.student_can_draw := false;
+    end if;
+
+    if tg_op = 'UPDATE' then
+        if new.document_id is distinct from old.document_id
+            or new.student_user_id is distinct from old.student_user_id
+            or new.author_id is distinct from old.author_id
+            or new.noted_on is distinct from old.noted_on then
+            raise exception 'lesson_pages: document_id, student_user_id, author_id and noted_on are fixed after insert'
+                using errcode = '42501';
+        end if;
+        return new;
+    end if;
+
+    if current_user in ('authenticated', 'anon') then
+        new.created_at := now();
+        new.updated_at := now();
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists lesson_pages_guard_columns on public.lesson_pages;
+
+create trigger lesson_pages_guard_columns before insert or update on public.lesson_pages
+for each row execute function public.lesson_pages_guard_columns ();
+
+revoke all on function public.lesson_pages_guard_columns () from public, anon, authenticated;
+
+alter table public.lesson_pages enable row level security;
+
+revoke all on table public.lesson_pages from public, anon, authenticated;
+grant select, insert, update, delete on table public.lesson_pages to service_role;
+
+-- ===== supabase/migrations/20261222120000_access_grant_trial_summary.sql =====
+create or replace function public.trial_eligible (
+    p_user uuid,
+    p_modes text[]
+) returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select p_user is not null
+       and coalesce(p_modes && array['live', 'test']::text[], false)
+       and not exists (
+           select 1
+           from public.billing_trials t
+           where t.user_id = p_user
+             and t.mode = any (p_modes)
+       )
+       and not exists (
+           select 1
+           from public.subscriptions s
+           where s.user_id = p_user
+             and s.mode = any (p_modes)
+             and s.status not in ('incomplete', 'incomplete_expired')
+       )
+       and not exists (
+           select 1
+           from public.checkout_consents c
+           where c.user_id = p_user
+             and c.mode = any (p_modes)
+             and c.completed_at is not null
+       )
+       and not exists (
+           select 1
+           from public.access_grants g
+           where g.user_id = p_user
+             and g.accepted_at is not null
+       );
+$$;
+
+revoke all on function public.trial_eligible (uuid, text[]) from public, anon, authenticated;
+grant execute on function public.trial_eligible (uuid, text[]) to service_role;
+
+create or replace function public.entitlements_with_trial (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select p_ent || jsonb_build_object(
+        'trial_eligible',
+        coalesce((p_ent ->> 'tier') <> 'student', false)
+            and public.trial_eligible (
+                (p_ent ->> 'user_id')::uuid,
+                public.entitling_billing_modes ()
+            ),
+        'trial_end',
+        case
+            when p_ent ->> 'status' = 'trialing'
+                then coalesce(p_ent -> 'current_period_end', 'null'::jsonb)
+            else 'null'::jsonb
+        end,
+        'access_grant',
+        case
+            when coalesce((p_ent ->> 'tier') <> 'student', false)
+                then coalesce(
+                    (
+                        select jsonb_build_object(
+                            'tier', g.tier,
+                            'starts_at', g.starts_at,
+                            'ends_at', g.ends_at,
+                            'state', case
+                                when g.starts_at > now() then 'waiting'
+                                when now() < g.ends_at then 'active'
+                                else 'ended'
+                            end
+                        )
+                        from public.access_grants g
+                        where g.user_id = (p_ent ->> 'user_id')::uuid
+                          and g.accepted_at is not null
+                          and g.revoked_at is null
+                          and g.ends_at > now() - interval '30 days'
+                        order by g.accepted_at desc, g.ends_at desc, g.id desc
+                        limit 1
+                    ),
+                    'null'::jsonb
+                )
+            else 'null'::jsonb
+        end
+    );
+$$;
+
+revoke all on function public.entitlements_with_trial (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlements_with_trial (jsonb) to service_role;
+
+-- ===== supabase/migrations/20261223120000_access_grant_admin.sql =====
+alter table public.access_grants add column if not exists first_name text;
+
+alter table public.access_grants drop constraint if exists access_grants_first_name_check;
+alter table public.access_grants add constraint access_grants_first_name_check check (
+    first_name is null or (btrim(first_name) <> '' and char_length(first_name) <= 80)
+);
+
+create index if not exists access_grants_email_created_idx
+    on public.access_grants (email, created_at desc) where email is not null;
+
+drop function if exists public.create_access_grant (text, text, int, text, text, text);
+
+create or replace function public.create_access_grant (
+    p_token_hash text,
+    p_tier text,
+    p_duration_days int,
+    p_granted_by text,
+    p_email text default null,
+    p_note text default null,
+    p_first_name text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_id uuid;
+begin
+    insert into public.access_grants (email, tier, duration_days, note, first_name, granted_by, token_hash, token_expires_at)
+    values (
+        nullif(lower(btrim(p_email)), ''),
+        p_tier,
+        p_duration_days,
+        p_note,
+        nullif(btrim(p_first_name), ''),
+        p_granted_by,
+        lower(p_token_hash),
+        now() + interval '30 days'
+    )
+    returning id into v_id;
+
+    return v_id;
+end;
+$$;
+
+revoke all on function public.create_access_grant (text, text, int, text, text, text, text) from public, anon, authenticated;
+grant execute on function public.create_access_grant (text, text, int, text, text, text, text) to service_role;
+
+alter table public.billing_mail_outbox drop constraint if exists billing_mail_outbox_kind_check;
+alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_check check (
+    kind in (
+        'purchase_confirmation',
+        'cancellation_confirmation',
+        'cancel_link',
+        'trial_started',
+        'trial_ending_reminder',
+        'access_grant_invite'
+    )
+) not valid;
+
+-- ===== supabase/migrations/20261224120000_free_pdf_exports_ten.sql =====
+-- Only Free PDF exports change. Keep usage_counters intact so exports
+-- already claimed this month count toward the new allowance.
+create or replace function public.tier_limits (p_tier text) returns jsonb language sql immutable
+set search_path = public as $$
+    select case p_tier
+        -- students = 0 is what makes Personal a solo plan: no roster, no seats.
+        when 'personal' then jsonb_build_object(
+            'cloud_scores', -1, 'omr_runs', -1, 'vision_reads', 500, 'smart_imports', -1, 'pdf_exports', -1, 'students', 0
+        )
+        when 'teacher' then jsonb_build_object(
+            'cloud_scores', -1, 'omr_runs', -1, 'vision_reads', 500, 'smart_imports', -1, 'pdf_exports', -1, 'students', -1
+        )
+        when 'academy' then jsonb_build_object(
+            'cloud_scores', -1, 'omr_runs', -1, 'vision_reads', 500, 'smart_imports', -1, 'pdf_exports', -1, 'students', -1
+        )
+        -- Not purchasable: a provisioned student account. It creates nothing of
+        -- its own -- every score it can reach is one a teacher assigned -- and it
+        -- is never export-gated, because there is nobody to sell an upgrade to.
+        when 'student' then jsonb_build_object(
+            'cloud_scores', 0, 'omr_runs', 0, 'vision_reads', 0, 'smart_imports', 0, 'pdf_exports', -1, 'students', 0
+        )
+        -- Free: the whole practice tool in small amounts, for one player.
+        else jsonb_build_object(
+            'cloud_scores', 3, 'omr_runs', 3, 'vision_reads', 5, 'smart_imports', 2, 'pdf_exports', 10, 'students', 0
+        )
+    end;
+$$;
+
+-- ===== supabase/migrations/20261225120000_lesson_pages_access.sql =====
+drop policy if exists lesson_pages_select on public.lesson_pages;
+create policy lesson_pages_select on public.lesson_pages for select to authenticated
+using (
+    public.document_role (document_id) = 'owner'
+    or (
+        shared
+        and student_user_id = (select auth.uid ())
+        and public.document_role (document_id) is not null
+        and not (select public.student_access_revoked ())
+    )
+);
+
+drop policy if exists lesson_pages_insert on public.lesson_pages;
+create policy lesson_pages_insert on public.lesson_pages for insert to authenticated
+with check (
+    author_id = (select auth.uid ())
+    and public.document_role (document_id) = 'owner'
+    and (
+        student_user_id is null
+        or exists (
+            select 1 from public.assignments a
+            where a.document_id = lesson_pages.document_id
+              and a.student_user_id = lesson_pages.student_user_id
+        )
+    )
+);
+
+drop policy if exists lesson_pages_update on public.lesson_pages;
+create policy lesson_pages_update on public.lesson_pages for update to authenticated
+using (public.document_role (document_id) = 'owner')
+with check (public.document_role (document_id) = 'owner');
+
+drop policy if exists lesson_pages_delete on public.lesson_pages;
+create policy lesson_pages_delete on public.lesson_pages for delete to authenticated
+using (public.document_role (document_id) = 'owner');
+
+revoke all on table public.lesson_pages from public, anon, authenticated;
+grant select, delete on table public.lesson_pages to authenticated;
+grant insert (id, document_id, student_user_id, author_id, noted_on, position, paper, student_can_draw, shared, title)
+    on table public.lesson_pages to authenticated;
+grant update (paper, student_can_draw, shared, title, position) on table public.lesson_pages to authenticated;
+grant select, insert, update, delete on table public.lesson_pages to service_role;
+
+-- ===== supabase/migrations/20261226120000_access_grant_expiry.sql =====
+create or replace function public.end_access_grant (p_grant uuid) returns boolean
+language plpgsql security definer
+set search_path = ''
+as $$
+declare
+    v_user uuid;
+begin
+    select g.user_id into v_user
+    from public.access_grants g
+    where g.id = p_grant
+      and g.accepted_at is not null
+      and g.ended_processed_at is null
+      and (g.ends_at <= now() or g.revoked_at is not null)
+    for update;
+
+    if not found then
+        return false;
+    end if;
+
+    if not exists (
+        select 1 from public.subscriptions s
+        where s.user_id = v_user and public.subscription_is_live(s)
+    ) and not exists (
+        select 1 from public.access_grants g
+        where g.user_id = v_user and g.id <> p_grant
+          and g.accepted_at is not null and g.revoked_at is null
+          and g.starts_at <= now() and now() < g.ends_at
+    ) then
+        perform public.apply_free_tier_archival(v_user);
+    end if;
+
+    update public.access_grants set ended_processed_at = now() where id = p_grant;
+    return true;
+end;
+$$;
+
+revoke all on function public.end_access_grant (uuid) from public, anon, authenticated;
+grant execute on function public.end_access_grant (uuid) to service_role;
+
+create or replace function public.process_ended_access_grants () returns int
+language plpgsql security definer
+set search_path = ''
+as $$
+declare
+    v_grant uuid;
+    v_processed int := 0;
+begin
+    for v_grant in
+        select g.id from public.access_grants g
+        where g.accepted_at is not null
+          and g.ended_processed_at is null
+          and (g.ends_at <= now() or g.revoked_at is not null)
+        order by g.ends_at, g.id
+        for update skip locked
+    loop
+        if public.end_access_grant(v_grant) then
+            v_processed := v_processed + 1;
+        end if;
+    end loop;
+    return v_processed;
+end;
+$$;
+
+revoke all on function public.process_ended_access_grants () from public, anon, authenticated;
+grant execute on function public.process_ended_access_grants () to service_role;
+
+select cron.schedule ('access-grant-expiry', '23 * * * *', $$select public.process_ended_access_grants ()$$);
+
+-- ===== supabase/migrations/20261226120100_access_grant_end_on_revoke.sql =====
+create or replace function public.end_access_grant_on_revoke () returns trigger
+language plpgsql security definer
+set search_path = ''
+as $$
+begin
+    -- Concurrent revokes of different grants could each see the other grant as live.
+    perform pg_advisory_xact_lock(hashtext('cleffy.access_grant_revoke'), hashtext(new.user_id::text));
+    perform public.end_access_grant(new.id);
+    return new;
+end;
+$$;
+
+revoke all on function public.end_access_grant_on_revoke () from public, anon, authenticated;
+grant execute on function public.end_access_grant_on_revoke () to service_role;
+
+drop trigger if exists access_grants_end_on_revoke on public.access_grants;
+create trigger access_grants_end_on_revoke after update of revoked_at on public.access_grants
+for each row when (old.revoked_at is null and new.revoked_at is not null and new.accepted_at is not null)
+execute function public.end_access_grant_on_revoke ();
+
+-- ===== supabase/migrations/20261226120200_gift_route_pattern.sql =====
+-- Adds /gift (#807). web_route_patterns() stays equal to src/app/routePatterns.ts.
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/students/:studentId',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/s',
+        '/invite',
+        '/gift',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;
+
+-- ===== supabase/migrations/20261226120300_pricing_route_pattern.sql =====
+create or replace function public.web_route_patterns () returns text[]
+language sql
+immutable
+parallel safe
+set search_path = ''
+as $$
+    select array[
+        '/',
+        '/pricing',
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/update-password',
+        '/student',
+        '/student/claim',
+        '/student/welcome',
+        '/assignments',
+        '/library',
+        '/search',
+        '/students',
+        '/students/:studentId',
+        '/account',
+        '/admin/reports',
+        '/settings',
+        '/doc/:documentId',
+        '/try',
+        '/join/:token',
+        '/s',
+        '/invite',
+        '/gift',
+        '/auth/callback',
+        '/privacy',
+        '/children-privacy',
+        '/terms',
+        '/cancel',
+        '/refunds',
+        '/copyright',
+        '/report',
+        '/account-deleted'
+    ]::text[]
+$$;
+
+revoke all on function public.web_route_patterns () from public, anon, authenticated;
+
+grant execute on function public.web_route_patterns () to service_role;
+
+-- ===== supabase/migrations/20261227120000_access_grant_reminders.sql =====
+-- Free-access ending reminders: two outbox rows per accepted grant, sent
+-- 14 and 3 days before ends_at, written at accept and backfilled here for
+-- grants already accepted. A send time already past, or before a deferred
+-- grant starts, is skipped rather than clamped to now() by
+-- schedule_billing_mail, so no reminder goes out late or early.
+-- Safe to run twice: schedule_billing_mail does nothing on a repeat
+-- (kind, dedupe_key).
+--
+-- The kind check is added not valid, as 20261219120000 and 20261223120000
+-- now add theirs: a recovery replays those over an outbox that already holds
+-- reminders, and a validating check would refuse them. New rows are checked.
+
+alter table public.billing_mail_outbox drop constraint if exists billing_mail_outbox_kind_check;
+alter table public.billing_mail_outbox add constraint billing_mail_outbox_kind_check check (
+    kind in (
+        'purchase_confirmation',
+        'cancellation_confirmation',
+        'cancel_link',
+        'trial_started',
+        'trial_ending_reminder',
+        'access_grant_invite',
+        'access_ending_reminder'
+    )
+) not valid;
+
+-- SQL has no app URL to read the mode from, so it follows the deployment:
+-- production entitles only live subscriptions (20261022100200).
+create or replace function public.schedule_access_grant_reminders (p_grant uuid) returns int
+language plpgsql security definer
+set search_path = ''
+as $$
+declare
+    v_grant public.access_grants;
+    v_mode text;
+    v_days int;
+    v_scheduled int := 0;
+begin
+    select * into v_grant from public.access_grants g
+    where g.id = p_grant
+      and g.accepted_at is not null
+      and g.revoked_at is null
+      and g.ended_processed_at is null;
+    if not found then
+        return 0;
+    end if;
+
+    v_mode := case when public.entitling_billing_modes() = array['live'] then 'live' else 'test' end;
+
+    foreach v_days in array array[14, 3] loop
+        if v_grant.ends_at - make_interval(days => v_days) > greatest(now(), v_grant.starts_at) then
+            perform public.schedule_billing_mail(
+                'access_ending_reminder',
+                v_grant.id || ':' || v_days,
+                v_mode,
+                jsonb_build_object('grantId', v_grant.id, 'daysBefore', v_days),
+                v_grant.ends_at - make_interval(days => v_days)
+            );
+            v_scheduled := v_scheduled + 1;
+        end if;
+    end loop;
+    return v_scheduled;
+end;
+$$;
+
+revoke all on function public.schedule_access_grant_reminders (uuid) from public, anon, authenticated;
+grant execute on function public.schedule_access_grant_reminders (uuid) to service_role;
+
+create or replace function public.accept_access_grant (p_token_hash text, p_user uuid) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_now timestamptz := now();
+    v_grant public.access_grants;
+    v_user_email text;
+    v_sub_end timestamptz;
+    v_starts_at timestamptz;
+    v_ends_at timestamptz;
+begin
+    select * into v_grant from public.access_grants g
+    where g.token_hash = lower(p_token_hash)
+    for update;
+
+    if not found then
+        raise exception 'grant_not_found'
+            using errcode = 'P0002', detail = json_build_object('code', 'grant_not_found')::text;
+    end if;
+
+    if v_grant.revoked_at is not null then
+        raise exception 'grant_revoked'
+            using errcode = 'P0001', detail = json_build_object('code', 'grant_revoked')::text;
+    end if;
+
+    if v_grant.accepted_at is not null then
+        if v_grant.user_id is distinct from p_user then
+            raise exception 'grant_already_used'
+                using errcode = 'P0001', detail = json_build_object('code', 'grant_already_used')::text;
+        end if;
+        return jsonb_build_object('id', v_grant.id, 'tier', v_grant.tier,
+                                  'starts_at', v_grant.starts_at, 'ends_at', v_grant.ends_at);
+    end if;
+
+    if v_grant.token_expires_at <= v_now then
+        raise exception 'grant_expired'
+            using errcode = 'P0001', detail = json_build_object('code', 'grant_expired')::text;
+    end if;
+
+    select u.email into v_user_email from auth.users u where u.id = p_user;
+    if not found then
+        raise exception 'user_not_found'
+            using errcode = 'P0002', detail = json_build_object('code', 'user_not_found')::text;
+    end if;
+
+    if v_grant.email is not null and lower(btrim(v_user_email)) is distinct from v_grant.email then
+        raise exception 'grant_email_mismatch'
+            using errcode = '42501', detail = json_build_object('code', 'grant_email_mismatch')::text;
+    end if;
+
+    select max(s.current_period_end) into v_sub_end
+    from public.subscriptions s
+    where s.user_id = p_user and public.subscription_is_live(s);
+
+    v_starts_at := greatest(v_now, coalesce(v_sub_end, v_now));
+    v_ends_at := v_starts_at + make_interval(days => v_grant.duration_days);
+
+    update public.access_grants
+    set accepted_at = v_now, user_id = p_user, starts_at = v_starts_at, ends_at = v_ends_at
+    where id = v_grant.id;
+
+    perform public.schedule_access_grant_reminders(v_grant.id);
+
+    return jsonb_build_object('id', v_grant.id, 'tier', v_grant.tier,
+                              'starts_at', v_starts_at, 'ends_at', v_ends_at);
+end;
+$$;
+
+revoke all on function public.accept_access_grant (text, uuid) from public, anon, authenticated;
+grant execute on function public.accept_access_grant (text, uuid) to service_role;
+
+do $$
+begin
+    perform public.schedule_access_grant_reminders(g.id)
+    from public.access_grants g
+    where g.accepted_at is not null and g.revoked_at is null and g.ended_processed_at is null and g.ends_at > now();
+end;
+$$;
+
+-- ===== supabase/migrations/20261227120001_lesson_page_strokes.sql =====
+alter table public.annotations add column if not exists lesson_page_id uuid;
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conrelid = 'public.lesson_pages'::regclass and conname = 'lesson_pages_id_document_key'
+    ) then
+        alter table public.lesson_pages add constraint lesson_pages_id_document_key unique (id, document_id);
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conrelid = 'public.annotations'::regclass and conname = 'annotations_lesson_page_fk'
+    ) then
+        alter table public.annotations add constraint annotations_lesson_page_fk
+            foreign key (lesson_page_id, document_id) references public.lesson_pages (id, document_id) on delete cascade;
+    end if;
+
+    if not exists (
+        select 1 from pg_constraint
+        where conrelid = 'public.annotations'::regclass and conname = 'annotations_lesson_page_on_page_zero'
+    ) then
+        alter table public.annotations add constraint annotations_lesson_page_on_page_zero
+            check (lesson_page_id is null or page = 0);
+    end if;
+end;
+$$;
+
+create index if not exists annotations_lesson_page_seq on public.annotations (lesson_page_id, seq)
+where lesson_page_id is not null;
+
+drop policy if exists annotations_lesson_page_owner_select on public.annotations;
+create policy annotations_lesson_page_owner_select on public.annotations as restrictive for select to authenticated
+using (lesson_page_id is null or public.document_role (document_id) = 'owner');
+
+drop policy if exists annotations_lesson_page_owner_insert on public.annotations;
+create policy annotations_lesson_page_owner_insert on public.annotations as restrictive for insert to authenticated
+with check (lesson_page_id is null or public.document_role (document_id) = 'owner');
+
+drop policy if exists annotations_lesson_page_owner_update on public.annotations;
+create policy annotations_lesson_page_owner_update on public.annotations as restrictive for update to authenticated
+using (lesson_page_id is null or public.document_role (document_id) = 'owner')
+with check (lesson_page_id is null or public.document_role (document_id) = 'owner');
+
+-- ===== supabase/migrations/20261227120100_lesson_page_strokes_batch.sql =====
+create or replace function public.annotations_lesson_page_fixed () returns trigger language plpgsql
+set search_path = '' as $$
+begin
+    raise exception 'annotations.lesson_page_id cannot be changed' using errcode = '42501';
+end;
+$$;
+
+revoke all on function public.annotations_lesson_page_fixed () from public, anon, authenticated;
+
+drop trigger if exists annotations_lesson_page_fixed on public.annotations;
+
+create trigger annotations_lesson_page_fixed before update on public.annotations
+for each row when (new.lesson_page_id is distinct from old.lesson_page_id)
+execute function public.annotations_lesson_page_fixed ();
+
+create or replace function public.insert_annotations_batch (p_rows jsonb) returns void language plpgsql security invoker
+set search_path = public as $$
+begin
+    if jsonb_typeof(p_rows) is distinct from 'array' then
+        raise exception 'p_rows must be a JSON array';
+    end if;
+
+    insert into public.annotations (
+        id,
+        document_id,
+        lesson_page_id,
+        page,
+        kind,
+        color,
+        payload,
+        created_by,
+        created_at,
+        deleted_at
+    )
+    select
+        (elem ->> 'id')::uuid,
+        (elem ->> 'document_id')::uuid,
+        (elem ->> 'lesson_page_id')::uuid,
+        (elem ->> 'page')::int,
+        elem ->> 'kind',
+        elem ->> 'color',
+        elem -> 'payload',
+        (elem ->> 'created_by')::uuid,
+        coalesce((elem ->> 'created_at')::timestamptz, now()),
+        (elem ->> 'deleted_at')::timestamptz
+    from jsonb_array_elements(p_rows) as elem
+    on conflict (id) do nothing;
+end;
+$$;
+
+revoke all on function public.insert_annotations_batch (jsonb) from public;
+revoke all on function public.insert_annotations_batch (jsonb) from anon;
+grant execute on function public.insert_annotations_batch (jsonb) to authenticated;
+
+-- ===== supabase/migrations/20261227120200_lesson_page_strokes_readers.sql =====
+drop trigger if exists annotations_broadcast on public.annotations;
+
+create trigger annotations_broadcast after insert or update on public.annotations
+for each row when (new.lesson_page_id is null)
+execute function public.broadcast_annotation_changes ();
+
+create or replace function public.link_view_snapshot (p_since bigint default 0, p_limit integer default 500) returns jsonb language plpgsql stable security definer
+set search_path = '' as $$
+declare
+    v_access jsonb := public.link_view_access ();
+    v_doc uuid := public.link_view_document ();
+    v_limit integer := least(greatest(coalesce(p_limit, 500), 1), 1000);
+    v_since bigint := greatest(coalesce(p_since, 0), 0);
+    v_marks jsonb;
+    v_count integer;
+    v_max bigint;
+    v_more boolean;
+    v_meta jsonb;
+begin
+    if v_doc is null then
+        raise exception 'this link does not open the score'
+            using errcode = 'PT403',
+                  detail = json_build_object('code', coalesce(v_access ->> 'status', 'invalid'))::text;
+    end if;
+
+    select
+        coalesce(jsonb_agg(public.link_view_mark (
+            a.id, a.page, a.kind, a.color, a.payload, a.seq, a.deleted_at
+        ) order by a.seq), '[]'::jsonb),
+        count(*),
+        max(a.seq)
+    into v_marks, v_count, v_max
+    from (
+        select an.id, an.page, an.kind, an.color, an.payload, an.seq, an.deleted_at
+        from public.annotations an
+        where an.document_id = v_doc
+          and an.lesson_page_id is null
+          and an.seq > v_since
+        order by an.seq
+        limit v_limit
+    ) a;
+
+    v_more := v_count = v_limit and exists (
+        select 1 from public.annotations an
+        where an.document_id = v_doc
+          and an.lesson_page_id is null
+          and an.seq > coalesce(v_max, v_since)
+    );
+
+    select jsonb_build_object('title', d.title, 'page_count', d.page_count, 'content_rev', d.content_rev)
+    into v_meta
+    from public.documents d
+    where d.id = v_doc;
+
+    return jsonb_build_object(
+        'doc', v_meta,
+        'marks', v_marks,
+        'max_seq', coalesce(v_max, v_since),
+        'more', v_more
+    );
+end;
+$$;
+
+revoke all on function public.link_view_snapshot (bigint, integer) from public, authenticated;
+grant execute on function public.link_view_snapshot (bigint, integer) to anon;
+
+-- ===== supabase/migrations/20261227120250_assign_copies_skip_page_strokes.sql =====
+-- Redefined from 20261130120000_assign_copies.sql (#825): with p_include_marks
+-- a copy takes score strokes only. A page stroke (lesson_page_id set, page 0)
+-- would land on the copy as score ink on page 0.
+
+create or replace function public.assign_copies (
+    p_document uuid,
+    p_students uuid[],
+    p_kind text default 'student',
+    p_access text default 'edit',
+    p_note text default null,
+    p_due_at timestamptz default null,
+    p_include_marks boolean default false
+) returns setof uuid language plpgsql security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_source public.documents;
+    v_students uuid[];
+    v_members uuid[];
+    v_copy uuid;
+    v_role text;
+begin
+    if v_caller is null then
+        raise exception 'not authenticated' using errcode = '28000';
+    end if;
+    if public.account_deletion_pending (v_caller) or public.caller_seat_read_only () then
+        raise exception 'this account cannot assign scores' using errcode = '42501';
+    end if;
+    if p_kind is null or p_kind not in ('student', 'group') then
+        raise exception 'kind must be student or group' using errcode = '22023';
+    end if;
+    if p_access is null or p_access not in ('edit', 'view') then
+        raise exception 'access must be edit or view' using errcode = '22023';
+    end if;
+
+    select * into v_source from public.documents d where d.id = p_document for share;
+    if not found or v_source.owner_id is distinct from v_caller
+       or public.document_role (p_document) is distinct from 'owner' then
+        raise exception 'only the score owner can assign it' using errcode = '42501';
+    end if;
+    if v_source.copy_kind is not null then
+        raise exception 'assign the original score, not a copy' using errcode = '22023';
+    end if;
+    if v_source.archived_at is not null then
+        raise exception 'an archived score cannot be assigned' using errcode = '42501';
+    end if;
+
+    v_students := array(select distinct s from unnest(p_students) s where s is not null order by s);
+    if coalesce(cardinality(v_students), 0) = 0 then
+        raise exception 'name at least one student' using errcode = '22023';
+    end if;
+    if exists (
+        select 1
+        from unnest(v_students) s
+        where not exists (
+            select 1
+            from public.managed_students ms
+            where ms.teacher_id = v_caller
+              and ms.student_user_id = s
+              and ms.archived_at is null
+        )
+    ) then
+        raise exception 'not on your roster' using errcode = 'P0002';
+    end if;
+
+    -- Two assigns of one score at once would both find a student without a copy.
+    perform pg_advisory_xact_lock (hashtext('cleffy.assign_copies'), hashtext(p_document::text));
+
+    v_students := array(
+        select s
+        from unnest(v_students) s
+        where not exists (
+            select 1
+            from public.assignments a
+            join public.documents d on d.id = a.document_id
+            where a.student_user_id = s
+              and d.copy_of = p_document
+        )
+        order by s
+    );
+    if cardinality(v_students) = 0 then
+        return;
+    end if;
+
+    v_role := case when p_access = 'view' then 'viewer' else 'editor' end;
+
+    for v_members in
+        select array[s] from unnest(v_students) s where p_kind = 'student'
+        union all
+        select v_students where p_kind = 'group'
+    loop
+        v_copy := gen_random_uuid();
+
+        insert into public.documents (
+            id, owner_id, title, storage_path, page_count, content_rev, thumb_rev,
+            source_url, source_filename, source_license, source_attribution, copy_of, copy_kind
+        ) values (
+            v_copy, v_caller, v_source.title, v_source.storage_path, v_source.page_count,
+            v_source.content_rev, v_source.thumb_rev, v_source.source_url, v_source.source_filename,
+            v_source.source_license, v_source.source_attribution, p_document, p_kind
+        );
+
+        insert into public.assignments (id, document_id, student_user_id, assigned_by, note, due_at, access)
+        select gen_random_uuid(), v_copy, m, v_caller, p_note, p_due_at, p_access
+        from unnest(v_members) m;
+
+        insert into public.document_members (document_id, user_id, role)
+        select v_copy, m, v_role
+        from unnest(v_members) m
+        on conflict (document_id, user_id) do update
+            set role = case
+                when public.document_members.role = 'owner' then 'owner'
+                else excluded.role
+            end;
+
+        if coalesce(p_include_marks, false) then
+            insert into public.annotations (id, document_id, page, kind, color, payload, created_by, created_at)
+            select gen_random_uuid(), v_copy, a.page, a.kind, a.color, a.payload, a.created_by, a.created_at
+            from public.annotations a
+            where a.document_id = p_document
+              and a.lesson_page_id is null
+              and a.deleted_at is null;
+        end if;
+
+        return next v_copy;
+    end loop;
+end;
+$$;
+
+revoke all on function public.assign_copies (uuid, uuid[], text, text, text, timestamptz, boolean) from public, anon;
+grant execute on function public.assign_copies (uuid, uuid[], text, text, text, timestamptz, boolean) to authenticated;
+
+-- ===== supabase/migrations/20261227120300_lesson_page_last_written.sql =====
+create or replace function public.annotations_stamp_lesson_page () returns trigger language plpgsql security definer
+set search_path = '' as $$
+begin
+    update public.lesson_pages
+    set last_written_at = now()
+    where id = new.lesson_page_id and last_written_at is distinct from now();
+    return null;
+end;
+$$;
+
+revoke all on function public.annotations_stamp_lesson_page () from public, anon, authenticated;
+
+drop trigger if exists annotations_stamp_lesson_page on public.annotations;
+
+create trigger annotations_stamp_lesson_page after insert or update on public.annotations
+for each row when (new.lesson_page_id is not null)
+execute function public.annotations_stamp_lesson_page ();
+
+-- ===== supabase/migrations/20261227120400_lesson_page_strokes_access.sql =====
+create or replace function public.lesson_page_drawable (p_page uuid) returns boolean
+language sql stable security definer
+set search_path = '' as $$
+    select exists (
+        select 1 from public.lesson_pages lp
+        where lp.id = p_page
+          and (
+              public.document_role (lp.document_id) = 'owner'
+              or (
+                  lp.shared and lp.student_can_draw
+                  and lp.student_user_id = auth.uid()
+                  and public.document_role (lp.document_id) is not null
+                  and not public.student_access_revoked ()
+              )
+          )
+    );
+$$;
+
+revoke all on function public.lesson_page_drawable (uuid) from public, anon;
+grant execute on function public.lesson_page_drawable (uuid) to authenticated;
+
+drop policy if exists annotations_lesson_page_owner_select on public.annotations;
+drop policy if exists annotations_lesson_page_owner_insert on public.annotations;
+drop policy if exists annotations_lesson_page_owner_update on public.annotations;
+
+drop policy if exists annotations_lesson_page_select on public.annotations;
+create policy annotations_lesson_page_select on public.annotations as restrictive for select to authenticated
+using (
+    lesson_page_id is null
+    or exists (select 1 from public.lesson_pages lp where lp.id = annotations.lesson_page_id)
+);
+
+drop policy if exists annotations_lesson_page_insert on public.annotations;
+create policy annotations_lesson_page_insert on public.annotations as restrictive for insert to authenticated
+with check (lesson_page_id is null or public.lesson_page_drawable (lesson_page_id));
+
+drop policy if exists annotations_lesson_page_update on public.annotations;
+create policy annotations_lesson_page_update on public.annotations as restrictive for update to authenticated
+using (lesson_page_id is null or public.lesson_page_drawable (lesson_page_id))
+with check (lesson_page_id is null or public.lesson_page_drawable (lesson_page_id));
+
+drop policy if exists annotations_insert on public.annotations;
+create policy annotations_insert on public.annotations for insert to authenticated
+with check (
+    (
+        public.document_role (document_id) in ('owner', 'editor')
+        or (lesson_page_id is not null and public.lesson_page_drawable (lesson_page_id))
+    )
+    and created_by = (select auth.uid())
+    and not public.document_is_archived (document_id)
+);
+
+drop policy if exists annotations_update on public.annotations;
+create policy annotations_update on public.annotations for update to authenticated
+using (
+    public.document_role (document_id) in ('owner', 'editor')
+    or (lesson_page_id is not null and public.lesson_page_drawable (lesson_page_id))
+)
+with check (
+    (
+        public.document_role (document_id) in ('owner', 'editor')
+        or (lesson_page_id is not null and public.lesson_page_drawable (lesson_page_id))
+    )
+    and not public.document_is_archived (document_id)
+);
+
+-- ===== supabase/migrations/20261228120000_imslp_lookup_batch.sql =====
+-- Collapse sequential PostgREST reads. Only the Edge functions may call these.
+-- No new grants on the underlying tables, no cached authorization decisions.
+create or replace function public.imslp_work_snapshot(p_key text)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+    select jsonb_build_object(
+        'canonical_title', w.canonical_title, 'fetched_at', w.fetched_at, 'editions', w.editions,
+        'licenses', coalesce((
+            select jsonb_agg(jsonb_build_object(
+                'filename', l.filename, 'license_label', l.license_label,
+                'restriction', l.restriction, 'eu_hosted', l.eu_hosted, 'fetched_at', l.fetched_at
+            ))
+            from public.imslp_file_licenses l
+            where l.filename in (select e->>'filename' from jsonb_array_elements(w.editions) e)
+        ), '[]'::jsonb)
+    )
+    from public.imslp_work_editions_cache w where w.cache_key = p_key;
+$$;
+
+-- Use the canonical name from the immutable cache, never the file name
+-- supplied by the client. A sibling edition can have blocked the same hash.
+-- This is a read-only precheck. The caller still inserts under RLS, the cap
+-- trigger still applies, and the user client still signs the Storage URL.
+create or replace function public.imslp_import_snapshot(p_file_id text, p_user uuid, p_document uuid)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+    select jsonb_build_object(
+        'entry', to_jsonb(c),
+        'available', public.is_shared_imslp_pdf(c.storage_path),
+        'license', to_jsonb(l),
+        'taken', exists(select 1 from public.documents where id = p_document),
+        'entitlements', public.get_entitlements(p_user)
+    )
+    from public.imslp_pdf_cache c
+    left join public.imslp_file_licenses l on l.filename = c.filename
+    where c.imslp_file_id = p_file_id;
+$$;
+
+revoke all on function public.imslp_work_snapshot(text),
+    public.imslp_import_snapshot(text, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.imslp_work_snapshot(text),
+    public.imslp_import_snapshot(text, uuid, uuid) to service_role;
+
+-- Check category coverage and search the same MVCC snapshot. Never treat
+-- missing category data as a negative match or run FTS for an incomplete index.
+create or replace function public.imslp_search_snapshot(
+    p_categories text[], p_tokens text[], p_alias_titles text[], p_limit int
+)
+returns jsonb language plpgsql stable security invoker set search_path = '' as $$
+declare
+    missing text[] := public.imslp_index_ready(p_categories);
+    hits jsonb := '[]'::jsonb;
+begin
+    if cardinality(missing) = 0 then
+        select coalesce(jsonb_agg(to_jsonb(w) - 'ordinality' order by w.ordinality), '[]'::jsonb)
+        into hits from public.imslp_search_works(p_tokens, p_alias_titles, p_limit) with ordinality w;
+    end if;
+    return jsonb_build_object('missing', missing, 'hits', hits);
+end;
+$$;
+revoke all on function public.imslp_search_snapshot(text[], text[], text[], int) from public, anon, authenticated;
+grant execute on function public.imslp_search_snapshot(text[], text[], text[], int) to service_role;
+
+-- ===== supabase/migrations/20261228120100_imslp_stable_cutoff.sql =====
+-- A parallel scan can return equal ranks and lengths in any order. Break
+-- ties with the immutable primary key both before truncation and after the
+-- alias union. Keep the original scores, category data, limits and grants.
+create or replace function public.imslp_search_works (
+    p_tokens text[],
+    p_alias_titles text[] default '{}'::text[],
+    p_limit int default 150
+)
+returns table (
+    page_title text,
+    page_id int,
+    categories text[],
+    touched timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+    v_limit int := least(greatest(coalesce(p_limit, 150), 1), 300);
+    v_aliases text[] := coalesce(p_alias_titles, '{}'::text[]);
+    v_terms text[];
+    v_tsquery tsquery;
+begin
+    select coalesce(array_agg(part || ':*'), '{}'::text[])
+    into v_terms
+    from (
+        select distinct part
+        from unnest(coalesce(p_tokens, '{}'::text[])) as tok,
+             lateral regexp_split_to_table(
+                 translate(
+                     lower(coalesce(tok, '')),
+                     'áàâäãåāéèêëēíìîïīóòôöõøōúùûüūñçýÿžšřčďťňłźż',
+                     'aaaaaaaeeeeeiiiiiooooooouuuuuncyyzsrcdtnlzz'
+                 ),
+                 '[^a-z0-9]+'
+             ) as part
+        where char_length(part) > 0
+    ) cleaned;
+
+    if cardinality(v_terms) > 0 then
+        v_tsquery := to_tsquery('simple', array_to_string(v_terms, ' & '));
+    end if;
+
+    if v_tsquery is null and cardinality(v_aliases) = 0 then
+        return;
+    end if;
+
+    return query
+    with fts_matches as (
+        select
+            w.page_title,
+            w.page_id,
+            w.categories,
+            w.touched,
+            ts_rank_cd(
+                to_tsvector(
+                    'simple',
+                    regexp_replace(
+                        translate(
+                            lower(w.page_title),
+                            'áàâäãåāéèêëēíìîïīóòôöõøōúùûüūñçýÿžšřčďťňłźż',
+                            'aaaaaaaeeeeeiiiiiooooooouuuuuncyyzsrcdtnlzz'
+                        ),
+                        '[^a-z0-9]+',
+                        ' ',
+                        'g'
+                    )
+                ),
+                v_tsquery
+            ) as rank_score,
+            0 as source_priority
+        from public.imslp_works w
+        where v_tsquery is not null
+          and to_tsvector(
+              'simple',
+              regexp_replace(
+                  translate(
+                      lower(w.page_title),
+                      'áàâäãåāéèêëēíìîïīóòôöõøōúùûüūñçýÿžšřčďťňłźż',
+                      'aaaaaaaeeeeeiiiiiooooooouuuuuncyyzsrcdtnlzz'
+                  ),
+                  '[^a-z0-9]+',
+                  ' ',
+                  'g'
+              )
+          ) @@ v_tsquery
+        order by rank_score desc, char_length(w.page_title) asc, w.page_id asc
+        limit v_limit
+    ),
+    alias_matches as (
+        select
+            w.page_title,
+            w.page_id,
+            w.categories,
+            w.touched,
+            100.0::real as rank_score,
+            1 as source_priority
+        from public.imslp_works w
+        where cardinality(v_aliases) > 0
+          and w.page_title = any (v_aliases)
+    ),
+    combined as (
+        select distinct on (c.page_title)
+            c.page_title,
+            c.page_id,
+            c.categories,
+            c.touched,
+            c.rank_score,
+            c.source_priority
+        from (
+            select * from alias_matches
+            union all
+            select * from fts_matches
+        ) c
+        order by c.page_title, c.source_priority desc, c.rank_score desc
+    )
+    select
+        c.page_title,
+        c.page_id,
+        c.categories,
+        c.touched
+    from combined c
+    order by c.source_priority desc, c.rank_score desc, char_length(c.page_title) asc, c.page_id asc
+    limit v_limit;
+end;
+$$;
+
+revoke all on function public.imslp_search_works (text[], text[], int) from public, anon, authenticated;
+grant execute on function public.imslp_search_works (text[], text[], int) to service_role;
+
+-- ===== supabase/migrations/20261228120200_entitlements_trial_end_recorded_trials.sql =====
+-- trial_end names a 14-day trial only. A first charge deferred to an access
+-- grant's end is also `trialing` in Stripe, but the webhook never records it in
+-- billing_trials (stripeEvents.recordTrial), so trial_end stays null for it and
+-- for an older trial's ledger row once that subscription has stopped trialing.
+-- trial_recorded marks this answer: payloads from the function before it, still
+-- in clients' entitlement caches, set trial_end for those deferred charges too.
+create or replace function public.entitlements_with_trial (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select p_ent || jsonb_build_object(
+        'trial_eligible',
+        coalesce((p_ent ->> 'tier') <> 'student', false)
+            and public.trial_eligible (
+                (p_ent ->> 'user_id')::uuid,
+                public.entitling_billing_modes ()
+            ),
+        'trial_end',
+        case
+            when r.recorded then coalesce(p_ent -> 'current_period_end', 'null'::jsonb)
+            else 'null'::jsonb
+        end,
+        'trial_recorded',
+        r.recorded,
+        'access_grant',
+        case
+            when coalesce((p_ent ->> 'tier') <> 'student', false)
+                then coalesce(
+                    (
+                        select jsonb_build_object(
+                            'tier', g.tier,
+                            'starts_at', g.starts_at,
+                            'ends_at', g.ends_at,
+                            'state', case
+                                when g.starts_at > now() then 'waiting'
+                                when now() < g.ends_at then 'active'
+                                else 'ended'
+                            end
+                        )
+                        from public.access_grants g
+                        where g.user_id = (p_ent ->> 'user_id')::uuid
+                          and g.accepted_at is not null
+                          and g.revoked_at is null
+                          and g.ends_at > now() - interval '30 days'
+                        order by g.accepted_at desc, g.ends_at desc, g.id desc
+                        limit 1
+                    ),
+                    'null'::jsonb
+                )
+            else 'null'::jsonb
+        end
+    )
+    from (
+        select coalesce(p_ent ->> 'status' = 'trialing', false)
+           and exists (
+               select 1
+               from public.billing_trials t
+               join public.subscriptions s
+                 on s.stripe_subscription_id = t.stripe_subscription_id
+                and s.user_id = t.user_id
+                and s.mode = t.mode
+               where t.user_id = (p_ent ->> 'user_id')::uuid
+                 and s.status = 'trialing'
+                 and s.mode = any (public.entitling_billing_modes ())
+           ) as recorded
+    ) r;
+$$;
+
+revoke all on function public.entitlements_with_trial (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlements_with_trial (jsonb) to service_role;
+
+-- ===== supabase/migrations/20261228120300_imslp_import_preflight.sql =====
+-- Only the download function, after Auth and caller-scoped can_import_imslp.
+-- Keep the exact rate bucket shared with legacy clients. A refusal short-circuits
+-- before the cache read. No claim, quota debit or document write happens here.
+create or replace function public.imslp_import_preflight(
+    p_user uuid, p_limit integer, p_file_id text, p_document uuid
+) returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
+declare
+    gate jsonb;
+    snapshot jsonb;
+begin
+    gate := public.check_edge_rate_limit('download:user:' || p_user::text, p_limit, 60000);
+    if (gate -> 'ok') is distinct from 'true'::jsonb then
+        return jsonb_build_object('rate', gate);
+    end if;
+    -- Keep the rate reservation even if a subsequent read fails.
+    begin
+        if public.account_deletion_pending(p_user) is not false then
+            return jsonb_build_object('rate', gate, 'pending', true);
+        end if;
+    exception when others then
+        return jsonb_build_object('rate', gate, 'pending', null);
+    end;
+    begin
+        snapshot := public.imslp_import_snapshot(p_file_id, p_user, p_document);
+    exception when others then
+        -- No snapshot key means fall back to individual reads. An explicit
+        -- null snapshot, on the other hand, means a confirmed cache miss.
+        return jsonb_build_object('rate', gate, 'pending', false);
+    end;
+    return jsonb_build_object('rate', gate, 'pending', false, 'snapshot', snapshot);
+end;
+$$;
+
+revoke all on function public.imslp_import_preflight(uuid, integer, text, uuid) from public, anon, authenticated;
+grant execute on function public.imslp_import_preflight(uuid, integer, text, uuid) to service_role;
+
+-- ===== supabase/migrations/20261229120000_documents_added_by_student.sql =====
+-- on delete set null: the teacher keeps the score when the student's account is deleted.
+alter table public.documents
+    add column if not exists added_by_student uuid references auth.users (id) on delete set null;
+
+create index if not exists documents_added_by_student on public.documents (added_by_student)
+where added_by_student is not null;
+
+-- Not SECURITY DEFINER: the guard reads current_user, which a definer function
+-- would turn into its owner. The foreign key's on delete set null runs as the
+-- table owner, so it passes, as do the service role and definer functions.
+create or replace function public.documents_guard_added_by_student () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if current_user not in ('authenticated', 'anon') then
+        return new;
+    end if;
+    if tg_op = 'INSERT' then
+        if new.added_by_student is not null then
+            raise exception 'documents.added_by_student is set by the server' using errcode = '42501';
+        end if;
+        return new;
+    end if;
+    if new.added_by_student is distinct from old.added_by_student then
+        raise exception 'documents.added_by_student cannot be changed' using errcode = '42501';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_guard_added_by_student () from public, anon, authenticated;
+
+drop trigger if exists documents_guard_added_by_student on public.documents;
+create trigger documents_guard_added_by_student before insert or update of added_by_student on public.documents
+for each row execute function public.documents_guard_added_by_student ();
+
+-- ===== supabase/migrations/20261229120100_imslp_search_preflight.sql =====
+-- Preserve the existing caller bucket and candidate order in one PostgREST call.
+-- Run the catalog read only after admission. A failed read must not undo the
+-- reservation or require the caller to repeat it when using the old read path.
+create or replace function public.imslp_search_preflight(
+    p_client text, p_categories text[], p_tokens text[], p_alias_titles text[], p_limit integer
+) returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
+declare
+    gate jsonb;
+    snapshot jsonb;
+begin
+    gate := public.check_edge_rate_limit('search:' || p_client, 40, 60000);
+    if (gate -> 'ok') is distinct from 'true'::jsonb then
+        return jsonb_build_object('rate', gate);
+    end if;
+    begin
+        snapshot := public.imslp_search_snapshot(p_categories, p_tokens, p_alias_titles, p_limit);
+    exception when others then
+        return jsonb_build_object('rate', gate);
+    end;
+    return jsonb_build_object('rate', gate, 'snapshot', snapshot);
+end;
+$$;
+
+revoke all on function public.imslp_search_preflight(text, text[], text[], text[], integer) from public, anon, authenticated;
+grant execute on function public.imslp_search_preflight(text, text[], text[], text[], integer) to service_role;
+
+-- ===== supabase/migrations/20261230120000_student_add_score.sql =====
+-- A student adds a score into their teacher's studio: a clean original owned by
+-- the teacher and marked added_by_student, plus the student's own edit copy, as
+-- assign_copies makes it. The client then uploads the PDF to storage_path.
+create or replace function public.student_add_score (p_title text) returns table (
+    original_id uuid,
+    copy_id uuid,
+    storage_path text
+) language plpgsql security definer
+set search_path = public as $$
+declare
+    v_student uuid := auth.uid();
+    v_teacher uuid;
+    v_title text := btrim(p_title);
+    v_original uuid := gen_random_uuid();
+    v_copy uuid := gen_random_uuid();
+    v_path text := v_original::text || '/original.pdf';
+begin
+    -- auth.users, not auth.jwt(): the server record, not a possibly stale token.
+    select ms.teacher_id into v_teacher
+    from public.managed_students ms
+    join auth.users u on u.id = ms.student_user_id
+    where ms.student_user_id = v_student
+      and ms.archived_at is null
+      and coalesce(u.raw_app_meta_data ->> 'user_type', '') = 'student';
+    if v_teacher is null then
+        raise exception 'only a student on a roster can add a score' using errcode = '42501';
+    end if;
+    -- Refuses a token issued before the teacher ended this student's sessions,
+    -- and holds the roster row FOR SHARE against end_student_sessions() and
+    -- revoke_and_scrub_student() until the add commits.
+    if not public.student_write_allowed () then
+        raise exception 'this student''s access has been withdrawn' using errcode = '42501';
+    end if;
+    if public.account_deletion_pending (v_student) or public.account_deletion_pending (v_teacher)
+       or public.seat_read_only (v_student) or public.seat_read_only (v_teacher) then
+        raise exception 'this account cannot add scores' using errcode = '42501';
+    end if;
+    if v_title is null or v_title = '' then
+        raise exception 'a score needs a title' using errcode = '22023';
+    end if;
+
+    insert into public.documents (id, owner_id, title, storage_path, added_by_student)
+    values (v_original, v_teacher, v_title, v_path, v_student);
+
+    insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind)
+    values (v_copy, v_teacher, v_title, v_path, v_original, 'student');
+
+    insert into public.assignments (id, document_id, student_user_id, assigned_by, access)
+    values (gen_random_uuid(), v_copy, v_student, v_teacher, 'edit');
+
+    insert into public.document_members (document_id, user_id, role)
+    values (v_copy, v_student, 'editor');
+
+    return query select v_original, v_copy, v_path;
+end;
+$$;
+
+revoke all on function public.student_add_score (text) from public, anon, authenticated;
+grant execute on function public.student_add_score (text) to authenticated, service_role;
+
+-- ===== supabase/migrations/20261230120100_imslp_import_admission.sql =====
+-- Only the download service, after Auth verifies the caller and both the
+-- account and signed claims pass the non-student, non-anonymous checks.
+-- caller_seat_read_only() delegates to seat_read_only(auth.uid()). A service
+-- call must instead supply the identity returned by Auth. No policy changes.
+create or replace function public.imslp_import_admission(
+    p_user uuid, p_limit integer, p_file_id text, p_document uuid
+) returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
+begin
+    if p_user is null or public.seat_read_only(p_user) is not false then
+        return jsonb_build_object('eligible', false);
+    end if;
+    -- Preserve the original bucket, deletion checks and cache snapshot.
+    return jsonb_build_object('eligible', true, 'preflight',
+        public.imslp_import_preflight(p_user, p_limit, p_file_id, p_document));
+end;
+$$;
+
+revoke all on function public.imslp_import_admission(uuid, integer, text, uuid) from public, anon, authenticated;
+grant execute on function public.imslp_import_admission(uuid, integer, text, uuid) to service_role;
+
+-- ===== supabase/migrations/20261230120200_student_added_score_cap_and_upload.sql =====
+-- Added scores still count toward the teacher's documents_enforce_score_cap.
+create or replace function public.documents_enforce_student_add_cap () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_count int;
+begin
+    if new.added_by_student is null or new.copy_kind is not null or new.archived_at is not null then
+        return new;
+    end if;
+
+    perform pg_advisory_xact_lock (hashtext('cleffy.student_add_cap'), hashtext(new.added_by_student::text));
+
+    select count(*)::int into v_count
+    from public.documents d
+    where d.added_by_student = new.added_by_student
+      and d.copy_kind is null
+      and d.archived_at is null;
+
+    if v_count >= 20 then
+        raise exception 'student_add_limit_reached'
+            using errcode = 'P0001',
+                  detail = json_build_object('code', 'student_add_limit_reached', 'limit', 20)::text;
+    end if;
+
+    return new;
+end;
+$$;
+
+revoke all on function public.documents_enforce_student_add_cap () from public, anon, authenticated;
+
+-- Named to fire after documents_guard_added_by_student (same-event triggers run
+-- in name order), so a client's forged added_by_student is refused before the
+-- cap could answer about another student's count.
+drop trigger if exists documents_student_add_cap on public.documents;
+create trigger documents_student_add_cap before insert on public.documents
+for each row execute function public.documents_enforce_student_add_cap ();
+
+-- No student update or delete policy exists, so the first write is the only one.
+-- VOLATILE, because student_write_allowed() locks the roster row.
+create or replace function public.student_can_upload_added_score (p_name text) returns boolean language plpgsql volatile
+security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(p_name, '/', 1);
+    v_owner uuid;
+begin
+    if v_folder !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        return false;
+    end if;
+
+    select d.owner_id into v_owner
+    from public.documents d
+    where d.id = v_folder::uuid
+      and d.storage_path = p_name
+      and d.added_by_student = auth.uid ()
+      and d.copy_kind is null
+      and d.archived_at is null;
+
+    if v_owner is null
+       or not exists (
+           select 1 from public.managed_students ms
+           where ms.student_user_id = auth.uid ()
+             and ms.teacher_id = v_owner
+             and ms.archived_at is null
+       ) then
+        return false;
+    end if;
+
+    if not public.student_write_allowed ()
+       or public.account_deletion_pending (v_owner)
+       or public.seat_read_only (v_owner) then
+        return false;
+    end if;
+
+    return not exists (
+        select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = p_name
+    );
+end;
+$$;
+
+revoke all on function public.student_can_upload_added_score (text) from public, anon, authenticated;
+grant execute on function public.student_can_upload_added_score (text) to authenticated, service_role;
+
+drop policy if exists scores_student_added_insert on storage.objects;
+create policy scores_student_added_insert on storage.objects for insert to authenticated
+with check (bucket_id = 'scores' and public.student_can_upload_added_score (name));
+
+-- ===== supabase/migrations/20261230120300_student_added_score_finish.sql =====
+-- FOR UPDATE on the original: a cancel waits for an in-flight upload (whose
+-- write row-locks it, see scores_require_live_document), then sees its
+-- object.
+create or replace function public.student_lock_added_score (p_original uuid) returns public.documents
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_student uuid := auth.uid();
+    v_teacher uuid;
+    v_doc public.documents;
+begin
+    select ms.teacher_id into v_teacher
+    from public.managed_students ms
+    join auth.users u on u.id = ms.student_user_id
+    where ms.student_user_id = v_student
+      and ms.archived_at is null
+      and coalesce(u.raw_app_meta_data ->> 'user_type', '') = 'student';
+    if v_teacher is null then
+        raise exception 'only a student on a roster can change an added score' using errcode = '42501';
+    end if;
+    if not public.student_write_allowed () then
+        raise exception 'this student''s access has been withdrawn' using errcode = '42501';
+    end if;
+    if public.account_deletion_pending (v_student) or public.account_deletion_pending (v_teacher)
+       or public.seat_read_only (v_student) or public.seat_read_only (v_teacher) then
+        raise exception 'this account cannot change added scores' using errcode = '42501';
+    end if;
+
+    select d.* into v_doc
+    from public.documents d
+    where d.id = p_original
+      and d.added_by_student = v_student
+      and d.owner_id = v_teacher
+      and d.copy_kind is null
+      and d.archived_at is null
+    for update;
+    if v_doc.id is null then
+        raise exception 'no score added by this student' using errcode = '42501';
+    end if;
+    return v_doc;
+end;
+$$;
+
+revoke all on function public.student_lock_added_score (uuid) from public, anon, authenticated;
+
+create or replace function public.student_finish_added_score (p_original uuid, p_pages int) returns void
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_doc public.documents;
+begin
+    if p_pages is null or p_pages < 1 then
+        raise exception 'a score needs at least one page' using errcode = '22023';
+    end if;
+    v_doc := public.student_lock_added_score (p_original);
+    if v_doc.page_count is not null then
+        raise exception 'this score is already finished' using errcode = '55000';
+    end if;
+    if not exists (
+        select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_doc.storage_path
+    ) then
+        raise exception 'upload the score before finishing it' using errcode = '55000';
+    end if;
+
+    update public.documents set page_count = p_pages where id = p_original;
+
+    update public.documents d set page_count = p_pages
+    where d.copy_of = p_original
+      and d.copy_kind = 'student'
+      and exists (
+          select 1 from public.assignments s
+          where s.document_id = d.id and s.student_user_id = v_doc.added_by_student
+      );
+end;
+$$;
+
+revoke all on function public.student_finish_added_score (uuid, int) from public, anon, authenticated;
+grant execute on function public.student_finish_added_score (uuid, int) to authenticated, service_role;
+
+-- Every copy goes, not only the caller's: one the teacher assigned before the
+-- upload failed shares the same bytes-less path. Copies are deleted first, since
+-- copy_of is on delete set null.
+create or replace function public.student_cancel_added_score (p_original uuid) returns void
+language plpgsql security definer
+set search_path = public as $$
+declare
+    v_doc public.documents;
+begin
+    v_doc := public.student_lock_added_score (p_original);
+    if exists (
+        select 1 from storage.objects o where o.bucket_id = 'scores' and o.name = v_doc.storage_path
+    ) then
+        raise exception 'an uploaded score cannot be cancelled' using errcode = '55000';
+    end if;
+
+    delete from public.documents where copy_of = p_original;
+    delete from public.documents where id = p_original;
+end;
+$$;
+
+revoke all on function public.student_cancel_added_score (uuid) from public, anon, authenticated;
+grant execute on function public.student_cancel_added_score (uuid) to authenticated, service_role;
+
+-- Storage writes an upload's object on its own connection, with no caller and
+-- no RLS, after the caller's policy probe has rolled back. So the guard that a
+-- score PDF still has its score runs here, on the write itself. It row-locks
+-- the document as scores_keep_copied_pdf does (an upsert's update takes the
+-- same lock, so it never upgrades). A cancel holds it FOR UPDATE, so it either
+-- sees the committed object and is refused, or deletes the score first and
+-- this write is refused. Named to fire before storage_objects_enforce_quota, keeping
+-- documents before the quota lock.
+create or replace function public.scores_require_live_document () returns trigger language plpgsql security definer
+set search_path = public as $$
+declare
+    v_folder text := split_part(new.name, '/', 1);
+begin
+    if new.bucket_id is distinct from 'scores'
+       or new.name !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/original\.pdf$'
+       or v_folder = '00000000-0000-0000-0000-000000000000' then
+        return new;
+    end if;
+    -- A caller's probe takes the locks its policy check will take, in
+    -- student_lock_added_score's order: roster row, deletion locks, then the
+    -- document.
+    if auth.uid () is not null then
+        perform public.student_write_allowed ();
+        perform public.account_deletion_pending (auth.uid ());
+        perform public.account_deletion_pending (
+            (select d.owner_id from public.documents d where d.id = v_folder::uuid)
+        );
+    end if;
+    perform 1 from public.documents d where d.id = v_folder::uuid for no key update;
+    if not found then
+        raise exception 'storage_folder_gone'
+            using errcode = '42501',
+                  detail = json_build_object('code', 'storage_folder_gone')::text,
+                  hint = 'The score this file belongs to was deleted.';
+    end if;
+    return new;
+end;
+$$;
+
+revoke all on function public.scores_require_live_document () from public, anon, authenticated;
+
+drop trigger if exists scores_require_live_document on storage.objects;
+create trigger scores_require_live_document before insert on storage.objects
+for each row execute function public.scores_require_live_document ();
+
+-- ===== supabase/migrations/20261230120400_student_add_score_upload.sql =====
+-- A student's one upload to the original they added. The check itself,
+-- student_can_upload_added_score, landed in 20261230120200; this pins who may
+-- call it and the scores-bucket insert policy that uses it. Reruns cleanly.
+revoke all on function public.student_can_upload_added_score (text) from public, anon, authenticated;
+grant execute on function public.student_can_upload_added_score (text) to authenticated, service_role;
+
+drop policy if exists scores_student_added_insert on storage.objects;
+create policy scores_student_added_insert on storage.objects for insert to authenticated
+with check (bucket_id = 'scores' and public.student_can_upload_added_score (name));
+
+-- ===== supabase/migrations/20261231120000_student_added_scores.sql =====
+create or replace function public.student_added_scores () returns table (copy_id uuid, added_at timestamptz)
+language sql stable security definer
+set search_path = public as $$
+    select c.id, o.created_at
+    from public.assignments a
+    join public.documents c on c.id = a.document_id and c.copy_kind = 'student'
+    join public.documents o on o.id = c.copy_of
+    where a.student_user_id = auth.uid ()
+      and o.added_by_student = auth.uid ()
+      and o.copy_kind is null
+      and o.archived_at is null;
+$$;
+
+revoke all on function public.student_added_scores () from public, anon, authenticated;
+grant execute on function public.student_added_scores () to authenticated, service_role;
+
+-- ===== supabase/migrations/20261231120100_realtime_call_topics.sql =====
+-- Lesson call signalling topics: `call:{scoreId}:{n}:{studentId}`, where {n}
+-- is the score's current realtime generation in canonical decimal (`0` too,
+-- unlike `doc:`). Only the score's owner and the named student may send or
+-- receive. Plan checks live in the call-ice function and the UI, not here.
+--
+-- document_members does not record whether a member joined through an edit
+-- link, so any non-owner member may be the named student; the picker filters
+-- link joiners. Naming yourself grants nothing: the owner joins only the topic
+-- of the student they picked.
+
+-- Nulls for any topic that is not current-generation; never throws on a
+-- foreign topic.
+create or replace function public.realtime_call_topic (topic text, out score_id uuid, out student_id uuid) returns record language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_parts text[];
+    v_score uuid;
+    v_student uuid;
+begin
+    v_parts := regexp_match(
+        topic,
+        '^call:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(0|[1-9][0-9]{0,8}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    );
+    if v_parts is null then
+        return;
+    end if;
+    begin
+        v_score := v_parts[1]::uuid;
+        v_student := v_parts[3]::uuid;
+        if v_parts[2]::integer <> public.document_realtime_epoch (v_score) then
+            return;
+        end if;
+    exception when invalid_text_representation or numeric_value_out_of_range then
+        return;
+    end;
+    score_id := v_score;
+    student_id := v_student;
+end;
+$$;
+
+revoke all on function public.realtime_call_topic (text) from public;
+revoke all on function public.realtime_call_topic (text) from anon;
+revoke all on function public.realtime_call_topic (text) from authenticated;
+
+-- Owner, or the named student while they still hold a role.
+create or replace function public.call_topic_allowed (topic text) returns boolean language sql stable security definer
+set search_path = public as $$
+    select coalesce(
+        (
+            select not public.document_is_archived (t.score_id)
+                and (
+                    public.document_role (t.score_id) = 'owner'
+                    or (t.student_id = auth.uid () and public.document_role (t.score_id) is not null)
+                )
+            from public.realtime_call_topic (topic) t
+            where t.score_id is not null
+        ),
+        false
+    );
+$$;
+
+revoke all on function public.call_topic_allowed (text) from public;
+revoke all on function public.call_topic_allowed (text) from anon;
+grant execute on function public.call_topic_allowed (text) to authenticated;
+
+drop policy if exists call_topic_receive on realtime.messages;
+create policy call_topic_receive on realtime.messages for select to authenticated
+using (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'call:%'
+    and public.call_topic_allowed (realtime.topic ())
+);
+
+drop policy if exists call_topic_send on realtime.messages;
+create policy call_topic_send on realtime.messages for insert to authenticated
+with check (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'call:%'
+    and public.call_topic_allowed (realtime.topic ())
+);
+
+-- ===== supabase/migrations/20270101120000_documents_touch_skips_student_delete.sql =====
+-- ON DELETE SET NULL fires this trigger when a student account is deleted.
+create or replace function public.documents_touch_updated_at () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if new.archived_at is distinct from old.archived_at
+        or new.archived_reason is distinct from old.archived_reason
+        or new.added_by_student is distinct from old.added_by_student then
+        new.updated_at := old.updated_at;
+        return new;
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+-- ===== supabase/migrations/20270102120000_subscription_terms.sql =====
+-- Checkout consent captures one session and cannot describe later plan changes.
+-- All four fields stay null until a future writer records the current terms.
+alter table public.subscriptions
+    add column if not exists amount_minor integer check (amount_minor >= 0),
+    add column if not exists currency text check (currency in ('usd', 'eur', 'gbp')),
+    add column if not exists renewal_interval text check (renewal_interval in ('month', 'year')),
+    add column if not exists tax_inclusive boolean,
+    drop constraint if exists subscriptions_terms_all_or_none,
+    add constraint subscriptions_terms_all_or_none
+        check (num_nonnulls(amount_minor, currency, renewal_interval, tax_inclusive) in (0, 4));
+
+-- ===== supabase/migrations/20270103120000_subscription_write_terms.sql =====
+grant all on table public.subscriptions to service_role;
+
+drop function if exists public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz
+);
+
+create or replace function public.write_subscription_under_lock (
+    p_holder uuid,
+    p_subscription_id text,
+    p_user uuid,
+    p_mode text,
+    p_tier text,
+    p_status text,
+    p_price_id text,
+    p_current_period_end timestamptz,
+    p_cancel_at_period_end boolean,
+    p_last_event_created_at timestamptz,
+    p_collection_method text default null,
+    p_ended_at timestamptz default null,
+    p_amount_minor integer default null,
+    p_currency text default null,
+    p_renewal_interval text default null,
+    p_tax_inclusive boolean default null
+) returns text language plpgsql set search_path = public as $$
+declare
+    v_constraint text;
+begin
+    perform 1
+    from public.subscription_writes
+    where stripe_subscription_id = p_subscription_id and holder = p_holder
+    for update;
+
+    if not found then
+        return 'lost_lock';
+    end if;
+
+    begin
+        insert into public.subscriptions (
+            stripe_subscription_id,
+            user_id,
+            mode,
+            tier,
+            status,
+            price_id,
+            current_period_end,
+            cancel_at_period_end,
+            last_event_created_at,
+            collection_method,
+            ended_at,
+            amount_minor,
+            currency,
+            renewal_interval,
+            tax_inclusive,
+            updated_at
+        ) values (
+            p_subscription_id,
+            p_user,
+            p_mode,
+            p_tier,
+            p_status,
+            p_price_id,
+            p_current_period_end,
+            p_cancel_at_period_end,
+            p_last_event_created_at,
+            p_collection_method,
+            p_ended_at,
+            p_amount_minor,
+            p_currency,
+            p_renewal_interval,
+            p_tax_inclusive,
+            now()
+        )
+        on conflict (stripe_subscription_id) do update
+        set user_id = excluded.user_id,
+            mode = excluded.mode,
+            tier = excluded.tier,
+            status = excluded.status,
+            price_id = excluded.price_id,
+            current_period_end = excluded.current_period_end,
+            cancel_at_period_end = excluded.cancel_at_period_end,
+            last_event_created_at = excluded.last_event_created_at,
+            collection_method = coalesce(excluded.collection_method, subscriptions.collection_method),
+            ended_at = coalesce(excluded.ended_at, subscriptions.ended_at),
+            amount_minor = excluded.amount_minor,
+            currency = excluded.currency,
+            renewal_interval = excluded.renewal_interval,
+            tax_inclusive = excluded.tax_inclusive,
+            updated_at = now();
+    exception
+        when unique_violation then
+            get stacked diagnostics v_constraint = constraint_name;
+            if v_constraint = 'subscriptions_one_entitling_per_user_mode' then
+                return 'duplicate';
+            end if;
+            raise;
+        when foreign_key_violation then
+            return 'missing_user';
+    end;
+
+    return 'written';
+end;
+$$;
+
+revoke all on function public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz,
+    integer, text, text, boolean
+) from public, anon, authenticated;
+
+grant execute on function public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz,
+    integer, text, text, boolean
+) to service_role;
+
+-- ===== supabase/migrations/20270104120000_entitlements_quote.sql =====
+create or replace function public.entitlement_quote (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when p_ent ->> 'source' = 'subscription' then (
+            select case
+                when count(*) = 1
+                 and bool_and(
+                     s.amount_minor is not null
+                     and s.currency is not null
+                     and s.renewal_interval is not null
+                     and s.tax_inclusive is not null
+                 )
+                then (array_agg(jsonb_build_object(
+                    'known', true,
+                    'amount_minor', s.amount_minor,
+                    'currency', s.currency,
+                    'interval', s.renewal_interval,
+                    'tax_inclusive', s.tax_inclusive
+                )))[1]
+                else jsonb_build_object(
+                    'known', false,
+                    'amount_minor', null::integer,
+                    'currency', null::text,
+                    'interval', null::text,
+                    'tax_inclusive', null::boolean
+                )
+            end
+            from public.subscriptions s
+            where s.user_id = (p_ent ->> 'user_id')::uuid
+              and public.subscription_is_live (s)
+              and s.tier = p_ent ->> 'tier'
+              and s.current_period_end is not distinct from (p_ent ->> 'current_period_end')::timestamptz
+        )
+        else jsonb_build_object(
+            'known', false,
+            'amount_minor', null::integer,
+            'currency', null::text,
+            'interval', null::text,
+            'tax_inclusive', null::boolean
+        )
+    end;
+$$;
+
+revoke all on function public.entitlement_quote (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlement_quote (jsonb) to service_role;
+
+create or replace function public.get_entitlements (p_user uuid default null) returns jsonb language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_ent jsonb;
+begin
+    if v_caller is null then
+        if p_user is null then
+            raise exception 'get_entitlements requires p_user when unauthenticated' using errcode = '22023';
+        end if;
+        v_ent := public.entitlements_with_trial (public.resolve_entitlements (p_user));
+        return v_ent || jsonb_build_object('quote', public.entitlement_quote (v_ent));
+    end if;
+
+    if p_user is not null and p_user <> v_caller then
+        raise exception 'cannot read another user''s entitlements' using errcode = '42501';
+    end if;
+    v_ent := public.entitlements_with_trial (public.resolve_entitlements (v_caller));
+    return v_ent || jsonb_build_object('quote', public.entitlement_quote (v_ent));
+end;
+$$;
+
+-- ===== supabase/migrations/20270105120000_entitlement_quote_reasons.sql =====
+create or replace function public.entitlement_quote (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when p_ent ->> 'source' is distinct from 'subscription'
+          or p_ent ->> 'user_id' is null
+            then jsonb_build_object('known', false, 'reason', 'no_subscription')
+        else (
+            select case
+                when count(*) = 0
+                    then jsonb_build_object('known', false, 'reason', 'no_subscription')
+                when count(*) > 1
+                    then jsonb_build_object('known', false, 'reason', 'conflicting')
+                when bool_or(coalesce(s.cancel_at_period_end, false))
+                    then jsonb_build_object('known', false, 'reason', 'not_renewing')
+                when bool_or(s.status not in ('active', 'trialing'))
+                    then jsonb_build_object('known', false, 'reason', 'past_due')
+                when bool_or(
+                    s.amount_minor is null
+                    or s.currency is null
+                    or s.renewal_interval is null
+                    or s.tax_inclusive is null
+                )
+                    then jsonb_build_object('known', false, 'reason', 'missing_terms')
+                else (array_agg(jsonb_build_object(
+                    'known', true,
+                    'amount_minor', s.amount_minor,
+                    'currency', s.currency,
+                    'interval', s.renewal_interval,
+                    'tax_inclusive', s.tax_inclusive
+                )))[1]
+            end
+            from public.subscriptions s
+            where s.user_id = (p_ent ->> 'user_id')::uuid
+              and public.subscription_is_live (s)
+        )
+    end;
+$$;
+
+revoke all on function public.entitlement_quote (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlement_quote (jsonb) to service_role;
+
+-- ===== supabase/migrations/20270106120000_realtime_lesson_topics.sql =====
+create or replace function public.realtime_lesson_topic (topic text) returns uuid language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_parts text[];
+begin
+    v_parts := regexp_match(
+        topic,
+        '^lesson:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    );
+    if v_parts is null then
+        return null;
+    end if;
+    begin
+        return v_parts[1]::uuid;
+    exception when invalid_text_representation then
+        return null;
+    end;
+end;
+$$;
+
+revoke all on function public.realtime_lesson_topic (text) from public;
+revoke all on function public.realtime_lesson_topic (text) from anon;
+revoke all on function public.realtime_lesson_topic (text) from authenticated;
+
+create or replace function public.lesson_topic_allowed (topic text) returns boolean language sql stable security definer
+set search_path = public as $$
+    select coalesce(
+        (
+            select ms.archived_at is null
+                and (
+                    ms.teacher_id = auth.uid ()
+                    or (ms.student_user_id = auth.uid () and not public.student_access_revoked ())
+                )
+            from public.managed_students ms
+            where ms.id = public.realtime_lesson_topic (topic)
+        ),
+        false
+    );
+$$;
+
+revoke all on function public.lesson_topic_allowed (text) from public;
+revoke all on function public.lesson_topic_allowed (text) from anon;
+grant execute on function public.lesson_topic_allowed (text) to authenticated;
+
+drop policy if exists lesson_topic_receive on realtime.messages;
+create policy lesson_topic_receive on realtime.messages for select to authenticated
+using (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'lesson:%'
+    and public.lesson_topic_allowed (realtime.topic ())
+);
+
+drop policy if exists lesson_topic_send on realtime.messages;
+create policy lesson_topic_send on realtime.messages for insert to authenticated
+with check (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'lesson:%'
+    and public.lesson_topic_allowed (realtime.topic ())
+);
+
+-- ===== supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql =====
+-- Filter-only chip browsing. Reuse the live category GIN index, including
+-- for a generic plan with bound arguments. No new index or snapshot to sync.
+create or replace function public.imslp_browse_works (
+    groups jsonb,
+    sort text,
+    lim int,
+    off int,
+    popular_titles text[] default '{}'::text[],
+    title_filters text[] default '{}'::text[]
+)
+returns table (
+    page_title text,
+    page_id int,
+    touched timestamptz,
+    total bigint
+)
+language sql
+stable
+security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+    with bounds as (
+        select
+            case
+                when sort in ('title', 'recent', 'relevance') then sort
+                else 'relevance'
+            end as sort_key,
+            least(greatest(coalesce(lim, 50), 1), 300) as page_lim,
+            greatest(coalesce(off, 0), 0) as page_off,
+            coalesce(title_filters, '{}'::text[]) as filters
+    ),
+    group_arrays as (
+        -- Prefer short lists of alternatives for the two index probes.
+        select array_agg(cat.value) as cats,
+               row_number() over (order by count(*), g.ordinality) as pos
+        from jsonb_array_elements(coalesce(groups, '[]'::jsonb)) with ordinality as g (value, ordinality)
+        cross join lateral jsonb_array_elements_text(g.value) as cat (value)
+        where jsonb_typeof(g.value) = 'array'
+        group by g.ordinality
+    ),
+    matched as (
+        select w.page_title, w.page_id, w.touched
+        from public.imslp_works w
+        cross join bounds b
+        -- Most requests use Piano plus one filter. Expose both overlaps to
+        -- GIN so it can intersect their bitmaps before visiting heap rows.
+        -- One group reuses the same probe. No groups yield NULL and no hits.
+        where w.categories && (select cats from group_arrays where pos = 1)
+          and w.categories && (select cats from group_arrays where pos <= 2 order by pos desc limit 1)
+          and not exists (
+              select 1
+              from group_arrays ga
+              where ga.pos > 2 and not (w.categories && ga.cats)
+          )
+          and (
+              cardinality(b.filters) = 0
+              or exists (
+                  select 1
+                  from unnest(b.filters) as f (pattern)
+                  where w.page_title ~* f.pattern
+              )
+          )
+    ),
+    ordered as (
+        select
+            m.page_title,
+            m.page_id,
+            m.touched,
+            count(*) over () as total,
+            -- Build membership once instead of walking the list per work.
+            m.page_title in (select unnest(popular_titles)) as is_popular
+        from matched m
+    )
+    select
+        o.page_title,
+        o.page_id,
+        o.touched,
+        o.total
+    from ordered o
+    cross join bounds b
+    order by
+        case when b.sort_key = 'recent' then o.touched end desc nulls last,
+        case when b.sort_key = 'relevance' then o.is_popular end desc,
+        case when b.sort_key = 'relevance' then char_length(o.page_title) end asc,
+        o.page_title asc
+    limit (select page_lim from bounds)
+    offset (select page_off from bounds);
+$$;
+
+
+revoke all on function public.imslp_browse_works (jsonb, text, int, int, text[], text[]) from public, anon, authenticated;
+grant execute on function public.imslp_browse_works (jsonb, text, int, int, text[], text[]) to service_role;
+
+-- ===== supabase/migrations/20270108120000_drop_score_call_topics.sql =====
+drop policy if exists call_topic_receive on realtime.messages;
+drop policy if exists call_topic_send on realtime.messages;
+drop function if exists public.call_topic_allowed (text);
+drop function if exists public.realtime_call_topic (text);

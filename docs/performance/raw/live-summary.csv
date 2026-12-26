@@ -1,0 +1,156 @@
+phase,metric,n,median,p75,p95,maximum
+east,mixed lower,34,537.0,738,1143,1479
+east,mixed upper,34,605.0,780,1177,1523
+east,idle Find editable,10,71.5,78,,97
+east,idle Library actual,10,33.5,38,,53
+east,reload titles,10,114.5,117,,125
+east,reload actual,10,131.0,134,,161
+east,pick add,11,43,50,,72
+east,filter done,2,588.5,,,667
+east,clear popular,40,41.0,51,69,190
+east,type done,2,552.0,,,566
+east,popular target,4,27.5,,,36
+east,search gateway,47,507,620,1019,1468
+east,search handler,47,387.5,501.7,727.8,902.1
+east,search warm handler,42,385.45,492.7,670.3,900.1
+east,work gateway,18,422.0,465,,571
+east,work handler,18,338.6,373.6,,475.6
+east,work warm handler,17,338.5,359.7,,475.6
+east,download gateway,7,1572,,,3786
+east,download handler,7,1464,,,3535.3
+east,download warm handler,7,1464,,,3535.3
+east,rl_ip,7,313.6,,,422.2
+east,auth,7,283,,,385.6
+east,elig_rl_del,7,163.6,,,284.2
+east,import_preflight,7,160,,,313.5
+east,db_doc_write,7,424.1,,,600.6
+east,imslp_search_preflight origin,47,310,364,560,686
+east,storage-sign origin,7,118,,,633
+east,can_import_imslp origin,7,120,,,271
+east,imslp_import_preflight origin,7,137,,,296
+east,series created,6,1209.0,,,1543
+east,series handler,6,1401.65,,,3535.3
+east,series pdfOrigin,6,379.5,,,647
+east,series viewerLow,6,1308.5,,,3565
+east,series viewerHigh,6,1613.0,,,3871
+east,series canvasHigh,6,2700.0,,,4773
+east,series visibleLow,6,2594.0,,,4617
+east,series visibleHigh,6,3719.0,,,5147
+east,series firstSampleMs,6,390.5,,,1368
+east,series back,6,272.0,,,351
+east,series reload,6,248.5,,,341
+east,series Ullstein,2,4016.0,,,5147
+east,series Bessel,2,3797.5,,,3970
+east,series Fromont,2,3337.0,,,3813
+east,reopen canvasHigh,12,54.0,57,,118
+east,reopen visibleLow,12,99.5,247,,549
+east,reopen visibleHigh,12,246.0,713,,1203
+east,reopen firstSampleMs,12,190.5,674,,1085
+east,reopen back,12,245.5,273,,378
+east,reopen Ullstein,4,241.0,,,246
+east,reopen Bessel,4,963.0,,,1203
+east,reopen Fromont,4,242.5,,,251
+west,mixed lower,34,344.0,552,894,928
+west,mixed upper,34,373.5,584,948,968
+west,idle Find editable,10,52.5,69,,105
+west,idle Library actual,10,37.0,39,,52
+west,reload titles,10,122.0,124,,143
+west,reload actual,10,134.0,139,,159
+west,pick add,11,54,78,,157
+west,filter done,2,560.0,,,666
+west,clear popular,40,41.5,47,65,122
+west,type done,2,605.0,,,628
+west,popular target,4,40.5,,,56
+west,search gateway,47,266,502,766,826
+west,search handler,47,154.5,350,648.5,706.3
+west,search warm handler,43,150.7,390.2,648.5,706.3
+west,work gateway,18,386.0,423,,776
+west,work handler,18,296.2,318.2,,627.6
+west,work warm handler,17,294.6,317.4,,394.7
+west,download gateway,7,606,,,850
+west,download handler,7,483.2,,,644.2
+west,download warm handler,6,478.85,,,512
+west,rl_ip,7,87,,,128.9
+west,auth,7,53,,,120.9
+west,elig_rl_del,7,46.4,,,70.9
+west,import_preflight,7,101.8,,,110
+west,db_doc_write,7,125.8,,,153.9
+west,url_sign,7,67.1,,,72.3
+west,imslp_search_preflight origin,47,83,132,285,625
+west,storage-sign origin,7,37,,,52
+west,can_import_imslp origin,7,22,,,37
+west,imslp_import_preflight origin,7,68,,,90
+west,series created,6,507.5,,,576
+west,series handler,6,478.85,,,512
+west,series pdfOrigin,6,450.0,,,639
+west,series viewerLow,6,407.0,,,492
+west,series viewerHigh,6,727.0,,,783
+west,series canvasHigh,6,1677.0,,,2505
+west,series visibleLow,6,1889.5,,,2353
+west,series visibleHigh,6,2567.0,,,3380
+west,series firstSampleMs,6,551.0,,,1619
+west,series back,6,251.5,,,278
+west,series reload,6,253.5,,,266
+west,series Ullstein,2,1930.0,,,2195
+west,series Bessel,2,3040.5,,,3380
+west,series Fromont,2,2620.0,,,2807
+west,reopen canvasHigh,12,52.0,60,,166
+west,reopen visibleLow,12,109.0,276,,721
+west,reopen visibleHigh,12,269.0,1013,,1674
+west,reopen firstSampleMs,12,221.5,971,,1567
+west,reopen back,12,252.5,257,,275
+west,reopen Ullstein,4,269.0,,,435
+west,reopen Bessel,4,1233.0,,,1674
+west,reopen Fromont,4,252.5,,,265
+viewer,mixed lower,34,337.5,527,784,787
+viewer,mixed upper,34,370.0,588,818,819
+viewer,idle Find editable,10,56.5,68,,2888
+viewer,idle Library actual,10,39.5,50,,54
+viewer,reload titles,10,126.5,135,,180
+viewer,reload actual,10,139.0,146,,180
+viewer,pick add,11,44,47,,62
+viewer,filter done,2,555.0,,,743
+viewer,clear popular,40,39.0,48,54,76
+viewer,type done,2,507.0,,,515
+viewer,popular target,4,25.0,,,29
+viewer,search gateway,47,250,499,689,771
+viewer,search handler,47,141.2,382.7,471.5,656.7
+viewer,search warm handler,45,122.4,377,471.5,656.7
+viewer,work gateway,17,387,437,,471
+viewer,work handler,17,336.4,350.6,,368.4
+viewer,work warm handler,17,336.4,350.6,,368.4
+viewer,download gateway,7,544,,,1041
+viewer,download handler,7,426.3,,,598.2
+viewer,download warm handler,6,418.0,,,505.6
+viewer,rl_ip,7,83.4,,,115.7
+viewer,auth,7,46.9,,,147.7
+viewer,elig_rl_del,7,32.4,,,42.7
+viewer,import_preflight,7,79.2,,,100.8
+viewer,db_doc_write,7,126.7,,,196.7
+viewer,url_sign,7,47.7,,,87.5
+viewer,imslp_search_preflight origin,47,80,121,307,354
+viewer,storage-sign origin,7,28,,,71
+viewer,can_import_imslp origin,7,17,,,22
+viewer,imslp_import_preflight origin,7,63,,,85
+viewer,series created,6,416.5,,,479
+viewer,series handler,6,418.0,,,505.6
+viewer,series pdfOrigin,6,363.0,,,492
+viewer,series viewerLow,6,310.0,,,386
+viewer,series viewerHigh,6,636.5,,,688
+viewer,series canvasHigh,6,1634.5,,,2034
+viewer,series visibleLow,6,1350.0,,,1725
+viewer,series visibleHigh,6,2220.5,,,2523
+viewer,series firstSampleMs,6,458.5,,,957
+viewer,series back,6,255.5,,,737
+viewer,series reload,6,254.5,,,348
+viewer,series Ullstein,2,1842.5,,,2100
+viewer,series Bessel,2,2379.5,,,2485
+viewer,series Fromont,2,2345.0,,,2523
+viewer,reopen canvasHigh,12,43.5,48,,101
+viewer,reopen visibleLow,12,101.0,344,,534
+viewer,reopen visibleHigh,12,239.0,653,,799
+viewer,reopen firstSampleMs,12,195.5,605,,698
+viewer,reopen back,12,246.0,251,,256
+viewer,reopen Ullstein,4,239.0,,,281
+viewer,reopen Bessel,4,690.0,,,799
+viewer,reopen Fromont,4,229.5,,,232
