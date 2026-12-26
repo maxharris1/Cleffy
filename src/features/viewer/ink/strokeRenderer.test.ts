@@ -1,8 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getSvgPathFromStroke, sameInk, strokeInputPoints } from '@/features/viewer/ink/strokeRenderer';
+import {
+    buildStrokePath,
+    getSvgPathFromStroke,
+    outlinePath,
+    sameInk,
+    StrokePathCache,
+    strokeInputPoints,
+} from '@/features/viewer/ink/strokeRenderer';
 import { decimateStroke, strokeBbox, viewportToPagePoint } from '@/features/viewer/geometry';
-import type { Annotation } from '@/types/models';
+import { FakePath2D } from '@/test/fakePath2D';
+import type { Annotation, StrokePayload } from '@/types/models';
 
 describe('getSvgPathFromStroke', () => {
     it('produces a closed smooth path', () => {
@@ -19,6 +27,87 @@ describe('getSvgPathFromStroke', () => {
 
     it('returns empty for degenerate outlines', () => {
         expect(getSvgPathFromStroke([[0, 0]])).toBe('');
+    });
+});
+
+describe('canvas paths', () => {
+    beforeEach(() => vi.stubGlobal('Path2D', FakePath2D));
+    afterEach(() => vi.unstubAllGlobals());
+
+    const coordsOf = (path: Path2D, scaleX = 1, scaleY = 1) => (path as unknown as FakePath2D).coords(scaleX, scaleY);
+
+    const markOf = (payload: StrokePayload): Annotation => ({
+        id: 'a',
+        docId: 'd',
+        page: 0,
+        kind: 'stroke',
+        color: '#111827',
+        payload,
+        createdBy: null,
+        createdAt: '2026-10-10T00:00:00Z',
+        updatedAt: '2026-10-10T00:00:00Z',
+        deletedAt: null,
+        seq: 0,
+    });
+
+    /** A curved stroke that slows down, so its last points lie close together. */
+    const curve = (w: number, count: number, reach: number, sp?: 1): StrokePayload => {
+        const pts: number[] = [];
+        for (let i = 0; i < count; i++) {
+            const t = Math.sin((i / (count - 1)) * (Math.PI / 2));
+            pts.push(0.3 + t * reach, 0.4 + Math.sin(t * 5) * reach * 0.4, 0.3 + 0.5 * t);
+        }
+        return sp ? { pts, w, sp } : { pts, w };
+    };
+
+    it('draws the curve the PDF export writes', () => {
+        const outline = [
+            [0, 0],
+            [10, 0],
+            [10, 10],
+            [0, 10],
+        ];
+        expect((outlinePath(outline) as unknown as FakePath2D).d).toBe(getSvgPathFromStroke(outline));
+        expect((outlinePath([[0, 0]]) as unknown as FakePath2D).d).toBe('');
+    });
+
+    it('a cached path drawn at another zoom is the path a build there gives', () => {
+        const payloads: StrokePayload[] = [
+            curve(0.0025, 40, 0.08),
+            curve(0.005, 60, 0.05),
+            curve(0.005, 30, 0.02, 1),
+            curve(0.005, 12, 0.004),
+            curve(0.035, 50, 0.3),
+            { pts: [0.2, 0.2, 0.5, 0.3, 0.25, 0.5], w: 0.005 },
+            { pts: [0.2, 0.2, 0.5], w: 0.01 },
+        ];
+        let reused = 0;
+        for (const payload of payloads) {
+            const cache = new StrokePathCache();
+            let last: Path2D | null = null;
+            for (const width of [200, 300, 380, 420, 800, 1000, 1600, 2000, 3200, 1600, 800, 200]) {
+                const height = width * 1.25;
+                const cached = cache.get(markOf(payload), width, height)!;
+                reused += cached.path === last ? 1 : 0;
+                last = cached.path;
+                const drawn = coordsOf(cached.path, width / cached.width, height / cached.height);
+                const built = coordsOf(buildStrokePath(payload, width, height));
+                expect(drawn).toHaveLength(built.length);
+                expect(Math.max(...drawn.map((v, i) => Math.abs(v - built[i]!)))).toBeLessThan(0.001);
+            }
+        }
+        expect(reused).toBeGreaterThan(10);
+    });
+
+    it('rebuilds for a new version of the mark and for a new page shape', () => {
+        const cache = new StrokePathCache();
+        const mark = markOf(curve(0.005, 40, 0.08));
+        const { path } = cache.get(mark, 1000, 1300)!;
+        // The same page, its height floored to whole px at another zoom.
+        expect(cache.get(mark, 1100, 1429)!.path).toBe(path);
+        expect(cache.get(mark, 1000, 1310)!.path).not.toBe(path);
+        const { path: next } = cache.get(mark, 1000, 1300)!;
+        expect(cache.get({ ...mark, updatedAt: '2026-10-11T00:00:00Z' }, 1000, 1300)!.path).not.toBe(next);
     });
 });
 
