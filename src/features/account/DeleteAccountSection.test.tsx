@@ -96,7 +96,7 @@ describe('DeleteAccountSection', () => {
         await openDialog();
         const dialog = screen.getByRole('dialog', { name: 'Delete your account?' });
         expect(dialog).toHaveTextContent('subscription is cancelled immediately');
-        expect(dialog).toHaveTextContent('Student accounts you created are deleted');
+        expect(dialog).toHaveTextContent('every marking they made, on your scores and on other people’s');
         expect(dialog).toHaveTextContent('cannot be undone');
     });
 
