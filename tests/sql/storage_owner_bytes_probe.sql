@@ -80,6 +80,12 @@ select pg_temp.chk('04 every owner here agrees with a count by folder text', $q$
     )
     select count(*) = 2 and bool_and(public.storage_owner_bytes (owner_id) = n) from owners$q$);
 
+-- Other people's files. With only the few above, reading a whole bucket costs
+-- the planner as little as finding a folder in it, and it may pick either.
+insert into storage.objects (bucket_id, name, metadata)
+select b, gen_random_uuid()::text || '/original.pdf', '{"size": 1}'
+from generate_series(1, 2000), unnest(array['scores', 'thumbnails']) b;
+
 -- No time limit: with sequential scans discouraged, the old join still read
 -- storage.objects with no constant bucket in the index condition.
 set local enable_seqscan = off;
