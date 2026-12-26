@@ -19,3 +19,11 @@ export interface LocalAnnotationSnapshot {
     /** 1 while not yet upserted to Supabase (cloud docs only). */
     pending: 0 | 1;
 }
+
+/** A day in the lesson history list. */
+export interface SnapshotDay {
+    id: string;
+    capturedOn: string;
+    /** Null until the day's marks have been downloaded to this device. */
+    markCount: number | null;
+}
