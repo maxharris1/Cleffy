@@ -193,7 +193,9 @@ renewal reminders for annual plans (Stripe can send these — enable if required
   the teacher, or the admin API).
 - When a teacher deletes their account, their provisioned students are deleted
   too (only accounts still flagged `user_type = student` with this
-  `teacher_id`). Confirm that is acceptable versus, e.g., notifying parents.
+  `teacher_id`). Confirm that is acceptable versus, e.g., notifying parents. The
+  markings those students made are emptied first, on every score, as when a
+  teacher deletes a single student (see §14).
 
 ## 11. AI processing (Anthropic)
 
@@ -248,6 +250,11 @@ statement that "Stripe keeps payment and invoice records as the law requires".
   with the author cleared (`20261007120600_account_deletion.sql`). The policy and
   deletion dialog say so. Version-history snapshots on others' scores may still
   contain the deleted account's opaque id inside their stored payload.
+- **Exception: student accounts.** When a teacher deletes a student, or their own
+  account, the markings those students made are emptied on every score, other
+  people's and lesson history included, before the student account is deleted. If
+  that fails, the student account stays until a retry, and so does the teacher's
+  if they were deleting their own.
 - Share links a deleted owner created go with their scores.
 - Confirm this is acceptable under erasure rights (the content is arguably the
   score owner's, and the id is unlinkable once the account is gone).
