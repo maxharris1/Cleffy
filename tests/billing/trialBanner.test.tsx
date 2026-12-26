@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { loadTrialPriceId } from '@/features/billing/planStatus';
 import { TrialEndingBanner } from '@/features/billing/TrialEndingBanner';
-import type { Entitlements } from '@/types/database';
+import type { EntitlementQuote, Entitlements } from '@/types/database';
 
 vi.mock('@/features/billing/planStatus', async (importOriginal) => ({
     ...(await importOriginal<object>()),
@@ -63,8 +63,6 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     vi.stubGlobal('localStorage', memoryStorage());
-    vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_monthly');
-    vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_annual');
     vi.mocked(loadTrialPriceId).mockReset().mockResolvedValue(null);
 });
 
@@ -72,7 +70,6 @@ afterEach(() => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
 });
 
 describe('TrialEndingBanner', () => {
@@ -198,27 +195,81 @@ describe('TrialEndingBanner', () => {
         expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
     });
 
-    it.each([
-        ['monthly, US stored', 'US', 'price_monthly'],
-        ['annual, DE stored', 'DE', 'price_annual'],
-        ['annual, nothing stored', null, 'price_annual'],
-    ])('names no currency it cannot know the trial agreed (%s)', async (_label, country, priceId) => {
-        if (country) {
-            localStorage.setItem('cleffy.billingCountry', country);
-        }
-        vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['en-US']);
-        vi.mocked(loadTrialPriceId).mockResolvedValue(priceId);
+    it('names the agreed charge beside the end date', () => {
+        localStorage.setItem('cleffy.billingCountry', 'DE');
         const end = endsIn(2 * DAY_MS);
         const date = new Date(end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-        renderBanner(entitlementsFor({ trial_end: end }));
-        await act(async () => {
-            await Promise.resolve();
-        });
+        const quote: EntitlementQuote = {
+            known: true,
+            amount_minor: 1900,
+            currency: 'usd',
+            interval: 'month',
+            tax_inclusive: false,
+        };
+        renderBanner(entitlementsFor({ trial_end: end, quote }));
 
-        expect(screen.getByRole('status').querySelector('p')).toHaveTextContent(
-            `Your Teacher trial ends ${date}. Keep it and you’ll pay your plan price then, or cancel from Account.`,
+        const paragraph = screen.getByRole('status').querySelector('p');
+        expect(paragraph).toHaveTextContent(
+            `Your Teacher trial ends ${date}. Keep it and you’ll pay $19 a month + tax then, or cancel from Account.`,
             { normalizeWhitespace: true },
         );
+        expect(paragraph?.textContent).not.toContain('€');
+        expect(loadTrialPriceId).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, EntitlementQuote | undefined]>([
+        ['missing_terms', { known: false, reason: 'missing_terms' }],
+        ['absent', undefined],
+    ])('discloses uncertainty without guessing from stored country when quote is %s', (_label, quote) => {
+        localStorage.setItem('cleffy.billingCountry', 'GB');
+        const end = endsIn(2 * DAY_MS);
+        const date = new Date(end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        renderBanner(entitlementsFor({ trial_end: end, quote }));
+
+        const paragraph = screen.getByRole('status').querySelector('p');
+        expect(paragraph).toHaveTextContent(
+            `Your Teacher trial ends ${date}. We couldn’t confirm the amount you agreed to, so check Account before then, or cancel from Account.`,
+            { normalizeWhitespace: true },
+        );
+        expect(paragraph?.textContent).not.toMatch(/[$£€]|\d+ a (month|year)/);
+        expect(screen.getByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account');
+        expect(loadTrialPriceId).not.toHaveBeenCalled();
+    });
+
+    it('hides for a cancelled trial even when agreed terms are known', () => {
+        renderBanner(
+            entitlementsFor({
+                cancel_at_period_end: true,
+                quote: {
+                    known: true,
+                    amount_minor: 1900,
+                    currency: 'usd',
+                    interval: 'month',
+                    tax_inclusive: false,
+                },
+            }),
+        );
+        expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+        expect(loadTrialPriceId).not.toHaveBeenCalled();
+    });
+
+    it('dismisses via keyboard and stays dismissed across remounts', async () => {
+        const user = userEvent.setup();
+        const entitlements = entitlementsFor({
+            quote: { known: true, amount_minor: 1900, currency: 'usd', interval: 'month', tax_inclusive: false },
+        });
+        const { unmount } = renderBanner(entitlements);
+
+        await user.tab();
+        expect(screen.getByRole('link', { name: 'Account' })).toHaveFocus();
+        await user.tab();
+        expect(screen.getByRole('button', { name: 'Dismiss' })).toHaveFocus();
+        await user.keyboard('{Enter}');
+        expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
+
+        unmount();
+        renderBanner(entitlements);
+        expect(screen.queryByText(BANNER)).not.toBeInTheDocument();
     });
 
     // get_entitlements sets trial_end only for a subscription in billing_trials;

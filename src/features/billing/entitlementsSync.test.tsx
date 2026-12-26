@@ -105,6 +105,7 @@ const cancellingTeacher = (status: 'trialing' | 'active', periodEnd: string): En
     source: 'subscription',
     current_period_end: periodEnd,
     cancel_at_period_end: true,
+    trial_recorded: status === 'trialing',
     trial_end: status === 'trialing' ? periodEnd : null,
     trial_eligible: false,
     limits: UNLIMITED_LIMITS,

@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as sessionModule from '@/features/auth/session';
@@ -27,12 +27,14 @@ vi.mock('@/features/auth/session', async (importOriginal) => ({
     useSession: () => ({ session: null, loading: false, lastEvent: null }),
 }));
 
-const renderLogin = (state?: unknown) =>
+const AssignmentsUrl = () => <p>your pieces{useLocation().search}</p>;
+
+const renderLogin = (state?: unknown, search = '') =>
     render(
-        <MemoryRouter initialEntries={[{ pathname: '/student', state }]}>
+        <MemoryRouter initialEntries={[{ pathname: '/student', search, state }]}>
             <Routes>
                 <Route path="/student" element={<StudentLoginPage />} />
-                <Route path="/assignments" element={<p>your pieces</p>} />
+                <Route path="/assignments" element={<AssignmentsUrl />} />
             </Routes>
         </MemoryRouter>,
     );
@@ -107,6 +109,17 @@ describe('StudentLoginPage', () => {
         // key — which is this one, and every build until Max sets one.
         expect(loginStudent).toHaveBeenCalledWith('  Ada_Lovelace ', 'hunter2hunter2', null);
         expect(await screen.findByText('your pieces')).toBeInTheDocument();
+    });
+
+    it('lands a student who opened the call join link back on that link', async () => {
+        const user = userEvent.setup();
+        renderLogin(undefined, '?call=join');
+
+        await user.type(screen.getByLabelText('Username or email'), 'ada_lovelace');
+        await user.type(screen.getByLabelText('Password'), 'hunter2hunter2');
+        await user.click(screen.getByRole('button', { name: 'Open my music' }));
+
+        expect(await screen.findByText('your pieces?call=join')).toBeInTheDocument();
     });
 
     it('asks for both fields instead of calling the server with nothing', async () => {

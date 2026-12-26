@@ -17,6 +17,8 @@ supabase db reset --local    # applies migrations and supabase/seed.sql (the qa-
 eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY)=')"
 
 VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_ANON_KEY="$ANON_KEY" \
+VITE_STRIPE_PRICE_PERSONAL_MONTHLY=price_qa_personal_monthly \
+VITE_STRIPE_PRICE_PERSONAL_ANNUAL=price_qa_personal_annual \
 VITE_STRIPE_PRICE_TEACHER_MONTHLY=price_qa_teacher_monthly \
 VITE_STRIPE_PRICE_TEACHER_ANNUAL=price_qa_teacher_annual \
     npx vite --host 127.0.0.1 --port 5174 --strictPort &
@@ -36,7 +38,7 @@ CLEFFY_E2E_EVIDENCE_DIR="$PWD/.trial-evidence" \
 | `CLEFFY_E2E_EVIDENCE_DIR`   | Optional. Where per-case evidence is written.                                                                                   |
 | `CLEFFY_UI_CHROMIUM`        | Optional. The Chrome binary to launch. Without it, Playwright's Chromium is used.                                               |
 
-The two `VITE_STRIPE_PRICE_TEACHER_*` variables exist only on that Vite command line. They bind the synthetic seeded prices to the Teacher monthly and annual intervals for this suite. `.env*` files and production prices are not changed. Vite must be the dev server, not a build: the control case imports `/src/features/billing/pricing.ts` from it. Only `API_URL` and `ANON_KEY` come from `supabase status`. No service-role key reaches Vite, the browser or the test process.
+The four `VITE_STRIPE_PRICE_*` variables exist only on that Vite command line. They bind the synthetic seeded prices for Personal and Teacher so `isBillingConfigured()` is true and `PricingDialog` renders its plan cards for this suite. `.env*` files and production prices are not changed. Vite must be the dev server, not a build: the control case imports `/src/features/billing/pricing.ts` from it. Only `API_URL` and `ANON_KEY` come from `supabase status`. No service-role key reaches Vite, the browser or the test process.
 
 ## Adding cases
 
@@ -64,6 +66,18 @@ Each case gets a fresh browser context with service workers blocked and the netw
 | `outcome(text)`   | Records an observed result for the evidence. It refuses text that looks like an email, token, key or URL. |
 
 `signIn(page, stack, email)` logs in a seeded account with the local seed password. `expectAccountPlan(page, email, plan)` checks the plan badge in the account menu.
+
+## Quote journey
+
+`quoteJourney.test.ts` follows one agreement per case through the whole Teacher journey: monthly USD (`qa-trial-near`, `$19 a month + tax`) and annual GBP (`qa-trial-gbp`, `£150 a year (VAT included)`, a price no catalog region has). Each case signs in, reads its own `subscriptions` row over owner REST, then checks the Library reminder and the Account trial notice, reloads Account, browses another region in Change plan (`GB` or `DE`), reloads Account and Library, and finally changes plan (to annual USD or monthly GBP) and checks both surfaces again.
+
+Every check goes through `browserQuoteMismatches`, an oracle in the test file that builds the expected charge, interval, tax wording and end date from fixed agreement data. It imports nothing from the app's billing formatters. The offline cases prove that a swapped currency, interval, tax treatment or end date fails it, and each real case also checks that its captured page text fails a swapped-currency agreement. A watcher reports every charge either surface names, tagged with its page load, to the test process, so the history survives reloads and navigations. Each check covers every load since the previous check: each load may name only the agreement's charge, and the latest load must name only that charge. The one exception is the first Account load and the first Library load after the plan change. Each may also name the earlier agreement's charge, because the app shows cached entitlements before the new quote arrives. A briefly shown charge outside those sets fails, even on a load a reload discarded.
+
+- **Real and local:** sign-in, the owner-REST terms, the Account and Library text, the region browse and every reload.
+- **Simulated:** the plan change. `serveEntitlementQuote` rewrites the quote in the `get_entitlements` and `library_bootstrap` answers, and the case checks that the stored row is unchanged. The webhook, mirror and reminder side of a plan change is proven in `tests/billing/trialAgreementJourney.test.ts`.
+- **Not proven:** live Stripe Checkout or Portal, and delivery of any email.
+
+Its outcomes name only the scenario and step, pass `checkOutcome`, and go into `trial-browser-evidence` like every other case.
 
 ## Network policy
 

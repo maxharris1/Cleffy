@@ -107,75 +107,63 @@ afterEach(() => {
 });
 
 describe('PlanBadge', () => {
-    it('renders "Teacher · trial" as a pink pill when status is trialing', () => {
-        render(<PlanBadge tier="teacher" status="trialing" className="mt-2" />);
+    it('renders "Teacher · trial" as a pink pill for a trial', () => {
+        render(<PlanBadge tier="teacher" trial className="mt-2" />);
         const badge = screen.getByText('Teacher · trial');
         expect(badge).toHaveClass('bg-rose-100!', 'text-rose-800!', 'mt-2');
     });
 
-    it.each(['active', 'past_due', 'canceled', 'granted', null, undefined] as const)(
-        'leaves the Teacher badge unchanged when status is %s',
-        (status) => {
-            render(<PlanBadge tier="teacher" status={status} />);
-            const badge = screen.getByText('Teacher');
-            expect(badge).toHaveClass('bg-accent-soft', 'text-accent');
-            expect(badge).not.toHaveClass('bg-rose-100!');
-            expect(badge).not.toHaveClass('text-rose-800!');
-        },
-    );
+    it.each([false, undefined])('leaves Teacher unchanged when trial is %s', (trial) => {
+        render(<PlanBadge tier="teacher" trial={trial} />);
+        const badge = screen.getByText('Teacher');
+        expect(badge).toHaveClass('bg-accent-soft', 'text-accent');
+        expect(badge).not.toHaveClass('bg-rose-100!');
+        expect(badge).not.toHaveClass('text-rose-800!');
+    });
 
-    it('renders "Free" neutrally for an offline-expired cached trial ({ tier: free, status: trialing })', () => {
-        render(<PlanBadge tier="free" status="trialing" />);
-        const badge = screen.getByText('Free');
-        expect(screen.queryByText('Free · trial')).not.toBeInTheDocument();
+    it.each([
+        ['free', 'Free'],
+        ['student', 'Student'],
+    ] as const)('keeps %s neutral even when passed a trial flag', (tier, label) => {
+        render(<PlanBadge tier={tier} trial />);
+        const badge = screen.getByText(label);
+        expect(screen.queryByText(/trial/i)).not.toBeInTheDocument();
         expect(badge).toHaveClass('bg-ink/6', 'text-ink-soft');
         expect(badge).not.toHaveClass('bg-rose-100!');
         expect(badge).not.toHaveClass('text-rose-800!');
     });
 
-    it('renders "Student" neutrally even if status is trialing', () => {
-        render(<PlanBadge tier="student" status="trialing" />);
-        const badge = screen.getByText('Student');
-        expect(screen.queryByText('Student · trial')).not.toBeInTheDocument();
-        expect(badge).toHaveClass('bg-ink/6', 'text-ink-soft');
-        expect(badge).not.toHaveClass('bg-rose-100!');
-    });
-
-    it('leaves the Free badge unchanged when status is null', () => {
-        render(<PlanBadge tier="free" status={null} />);
-        const badge = screen.getByText('Free');
-        expect(badge).toHaveClass('bg-ink/6', 'text-ink-soft');
+    it('leaves the Free badge unchanged without a trial flag', () => {
+        render(<PlanBadge tier="free" />);
+        expect(screen.getByText('Free')).toHaveClass('bg-ink/6', 'text-ink-soft');
     });
 });
 
 describe('AccountMenu trial badge', () => {
-    const renderMenu = (tier: Entitlements['tier'], status?: string | null) =>
+    const openMenu = async (trial: boolean) => {
+        const user = userEvent.setup();
         render(
             <MemoryRouter initialEntries={['/library']}>
                 <AccountMenu
                     userLabel="Ada Teacher"
                     userEmail="ada@example.org"
-                    tier={tier}
-                    status={status}
+                    tier="teacher"
+                    trial={trial}
                     onSignOut={() => undefined}
                 />
             </MemoryRouter>,
         );
-
-    it('shows "Teacher · trial" inside the opened menu when status is trialing', async () => {
-        const user = userEvent.setup();
-        renderMenu('teacher', 'trialing');
-
         await user.click(screen.getByRole('button', { name: 'Account menu (Ada Teacher)' }));
+    };
+
+    it('shows "Teacher · trial" inside the opened menu for a trial', async () => {
+        await openMenu(true);
         const badge = await screen.findByText('Teacher · trial');
         expect(badge).toHaveClass('bg-rose-100!', 'text-rose-800!');
     });
 
-    it('keeps "Teacher" unchanged inside the opened menu when status is active', async () => {
-        const user = userEvent.setup();
-        renderMenu('teacher', 'active');
-
-        await user.click(screen.getByRole('button', { name: 'Account menu (Ada Teacher)' }));
+    it('keeps "Teacher" unchanged inside the opened menu without a trial period', async () => {
+        await openMenu(false);
         const badge = await screen.findByText('Teacher');
         expect(badge).toHaveClass('bg-accent-soft', 'text-accent');
         expect(badge).not.toHaveClass('bg-rose-100!');
@@ -184,10 +172,11 @@ describe('AccountMenu trial badge', () => {
 
 describe('planStatus trial helpers', () => {
     describe('planPeriodOf', () => {
-        it('returns a trial period using trial_end even when current_period_end is null', () => {
+        it('returns a recorded trial period using trial_end even when current_period_end is null', () => {
             const period = planPeriodOf(
                 baseEntitlements({
                     status: 'trialing',
+                    trial_recorded: true,
                     trial_end: '2027-05-20T00:00:00.000Z',
                     current_period_end: null,
                     cancel_at_period_end: false,
@@ -200,20 +189,81 @@ describe('planStatus trial helpers', () => {
             });
         });
 
-        it('falls back to current_period_end when trial_end is missing and reflects cancel_at_period_end', () => {
-            const period = planPeriodOf(
-                baseEntitlements({
-                    status: 'trialing',
-                    trial_end: null,
-                    current_period_end: '2027-05-21T00:00:00.000Z',
-                    cancel_at_period_end: true,
-                }),
-            );
-            expect(period).toEqual({
-                kind: 'trial',
-                endsAt: '2027-05-21T00:00:00.000Z',
-                cancelling: true,
-            });
+        it.each([false, true])('keeps a recorded trial a trial with cancelling %s', (cancelling) => {
+            expect(
+                planPeriodOf(
+                    baseEntitlements({
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: null,
+                        current_period_end: '2027-05-21T00:00:00.000Z',
+                        cancel_at_period_end: cancelling,
+                    }),
+                ),
+            ).toEqual({ kind: 'trial', endsAt: '2027-05-21T00:00:00.000Z', cancelling });
+        });
+
+        it.each([
+            [
+                'grant ended',
+                {
+                    tier: 'teacher',
+                    starts_at: '2027-03-01T00:00:00.000Z',
+                    ends_at: '2027-04-01T00:00:00.000Z',
+                    state: 'ended',
+                },
+            ],
+            ['grant revoked', null],
+            [
+                'grant still active',
+                {
+                    tier: 'teacher',
+                    starts_at: '2027-04-01T00:00:00.000Z',
+                    ends_at: '2027-05-21T00:00:00.000Z',
+                    state: 'active',
+                },
+            ],
+        ] as const)(
+            'classifies a deferred first charge (trial_recorded false, trial_end null) as deferred, not a trial: %s',
+            (_label, accessGrant) => {
+                expect(
+                    planPeriodOf(
+                        baseEntitlements({
+                            status: 'trialing',
+                            trial_recorded: false,
+                            trial_end: null,
+                            current_period_end: '2027-05-21T00:00:00.000Z',
+                            access_grant: accessGrant as Entitlements['access_grant'],
+                        }),
+                    ),
+                ).toEqual({ kind: 'deferred', endsAt: '2027-05-21T00:00:00.000Z', confirmed: true });
+            },
+        );
+
+        it('treats a stale legacy cache (trial_recorded absent, trial_end set) as an unconfirmed deferral', () => {
+            expect(
+                planPeriodOf(
+                    baseEntitlements({
+                        status: 'trialing',
+                        trial_end: '2027-05-21T00:00:00.000Z',
+                        current_period_end: '2027-05-21T00:00:00.000Z',
+                    }),
+                ),
+            ).toEqual({ kind: 'deferred', endsAt: '2027-05-21T00:00:00.000Z', confirmed: false });
+        });
+
+        it.each([false, undefined])('maps a cancelled deferral (trial_recorded %s) to ends', (recorded) => {
+            expect(
+                planPeriodOf(
+                    baseEntitlements({
+                        status: 'trialing',
+                        trial_recorded: recorded,
+                        trial_end: null,
+                        current_period_end: '2027-05-21T00:00:00.000Z',
+                        cancel_at_period_end: true,
+                    }),
+                ),
+            ).toEqual({ kind: 'ends', endsAt: '2027-05-21T00:00:00.000Z', viaAcademy: false });
         });
 
         it('returns null for trialing when both trial_end and current_period_end are missing', () => {

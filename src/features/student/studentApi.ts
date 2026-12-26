@@ -1,5 +1,6 @@
 import { mapAuthError } from '@/features/auth/authErrors';
-import { MANAGED_STUDENT_COLUMNS } from '@/features/roster/rosterService';
+import { MANAGED_STUDENT_COLUMNS, documentIdBatches } from '@/features/roster/rosterService';
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase, requireSupabaseConfig } from '@/lib/supabase';
 import type { AssignmentRow, DocumentRow, ManagedStudentRow } from '@/types/database';
 
@@ -202,40 +203,35 @@ export interface AssignedScore {
 /**
  * Every score assigned to the caller, newest first.
  *
- * Two queries rather than an embedded select: PostgREST resource embedding
- * needs a declared foreign-key relationship to traverse, and assignments is
- * typed here with `Relationships: []`. One `.in()` over the collected ids is
- * both simpler and still a single extra round trip however long the list is.
+ * Assignments have no typed PostgREST relationship to documents, so one
+ * batched lookup resolves the scores. Deleted scores are omitted.
  */
 export const fetchMyAssignments = async (): Promise<AssignedScore[]> => {
     const supabase = getSupabase();
-    const { data: assignments, error } = await supabase
-        .from('assignments')
-        .select('*')
-        .order('created_at', { ascending: false });
-    if (error) {
-        throw new Error(`Could not load your pieces: ${error.message}`);
-    }
+    const assignments = await readAllRows(
+        () => supabase.from('assignments').select('*').order('created_at', { ascending: false }).order('id'),
+        'Could not load your pieces',
+    );
     if (assignments.length === 0) {
         return [];
     }
 
-    const documentIds = [...new Set(assignments.map((assignment) => assignment.document_id))];
-    // Narrow columns — the student list only needs title + id for the card link.
-    const { data: documents, error: documentsError } = await supabase
-        .from('documents')
-        .select(
-            'id, owner_id, title, storage_path, page_count, content_rev, thumb_rev, created_at, updated_at, archived_at',
-        )
-        .in('id', documentIds);
-    if (documentsError) {
-        throw new Error(`Could not load your pieces: ${documentsError.message}`);
-    }
-
-    const documentsById = new Map((documents ?? []).map((doc) => [doc.id, doc]));
-    // A missing document is a score the teacher deleted without unassigning it.
-    // The row is stale, not an error: drop the pair rather than render a card
-    // that leads nowhere.
+    const documentIds = assignments.map((assignment) => assignment.document_id);
+    const pages = await Promise.all(
+        documentIdBatches(documentIds).map(async (ids) => {
+            const { data, error } = await supabase
+                .from('documents')
+                .select(
+                    'id, owner_id, title, storage_path, page_count, content_rev, thumb_rev, created_at, updated_at, archived_at',
+                )
+                .in('id', ids);
+            if (error) {
+                throw new Error(`Could not load your pieces: ${error.message}`);
+            }
+            return data ?? [];
+        }),
+    );
+    const documentsById = new Map(pages.flat().map((doc) => [doc.id, doc]));
     return assignments.flatMap((assignment) => {
         const doc = documentsById.get(assignment.document_id);
         return doc ? [{ assignment, document: doc }] : [];

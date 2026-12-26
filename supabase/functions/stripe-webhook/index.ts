@@ -311,6 +311,10 @@ Deno.serve(async (req) => {
                 p_last_event_created_at: row.last_event_created_at,
                 p_collection_method: row.collection_method,
                 p_ended_at: row.ended_at,
+                p_amount_minor: row.amount_minor,
+                p_currency: row.currency,
+                p_renewal_interval: row.renewal_interval,
+                p_tax_inclusive: row.tax_inclusive,
             });
             if (error) {
                 // 23503 on the only FK here (user_id → auth.users) is answered by
@@ -349,7 +353,9 @@ Deno.serve(async (req) => {
         },
         fetchSubscription: async (subscriptionId) => {
             try {
-                return await stripe.subscriptions.retrieve(subscriptionId);
+                return await stripe.subscriptions.retrieve(subscriptionId, {
+                    expand: ['items.data.price.currency_options'],
+                });
             } catch (err) {
                 console.error(`could not retrieve subscription ${subscriptionId}:`, err);
                 // Stripe answered, and the answer is "no such subscription": a

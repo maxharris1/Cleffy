@@ -1,5 +1,7 @@
 import { stripeMode } from '@/features/billing/pricing';
-import type { Entitlements } from '@/types/database';
+import type { EntitlementQuote, Entitlements } from '@/types/database';
+
+import { formatMoney } from '../../../supabase/functions/_shared/billingTerms';
 
 /**
  * What the current period's end date means for this plan: a renewal, or the
@@ -11,6 +13,12 @@ export type PlanPeriod =
     | { kind: 'grant'; endsAt: string }
     | { kind: 'trial'; endsAt: string; cancelling: boolean }
     | { kind: 'renews'; endsAt: string }
+    /**
+     * A first charge deferred to `endsAt` (Stripe `trialing` with no recorded
+     * trial). `confirmed` is false when the payload predates trial_recorded, so
+     * it may equally be a trial.
+     */
+    | { kind: 'deferred'; endsAt: string; confirmed: boolean }
     /** Cancelled at period end: the plan stops on `endsAt` unless resumed. */
     | { kind: 'ends'; endsAt: string; viaAcademy: boolean };
 
@@ -18,7 +26,11 @@ export const planPeriodOf = (entitlements: Entitlements | null | undefined): Pla
     if (!entitlements || entitlements.tier === 'free' || entitlements.tier === 'student') {
         return null;
     }
-    if (entitlements.source === 'subscription' && entitlements.status === 'trialing') {
+    if (
+        entitlements.source === 'subscription' &&
+        entitlements.status === 'trialing' &&
+        entitlements.trial_recorded === true
+    ) {
         const endsAt = entitlements.trial_end || entitlements.current_period_end;
         if (!endsAt) {
             return null;
@@ -40,6 +52,13 @@ export const planPeriodOf = (entitlements: Entitlements | null | undefined): Pla
             kind: 'ends',
             endsAt: entitlements.current_period_end,
             viaAcademy: entitlements.source === 'studio_member',
+        };
+    }
+    if (entitlements.source === 'subscription' && entitlements.status === 'trialing') {
+        return {
+            kind: 'deferred',
+            endsAt: entitlements.current_period_end,
+            confirmed: entitlements.trial_recorded === false,
         };
     }
     return { kind: 'renews', endsAt: entitlements.current_period_end };
@@ -118,6 +137,13 @@ export const writeTrialBannerDismissed = (userId: string, endsAt: string): boole
     } catch {
         return false;
     }
+};
+
+export const agreedTrialCharge = (quote: EntitlementQuote | undefined): string | null => {
+    if (!quote?.known) {
+        return null;
+    }
+    return `${formatMoney(quote.amount_minor, quote.currency)} a ${quote.interval} ${quote.tax_inclusive ? '(VAT included)' : '+ tax'}`;
 };
 
 export const loadTrialPriceId = async (userId: string): Promise<string | null> => {

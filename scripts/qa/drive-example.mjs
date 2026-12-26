@@ -55,7 +55,8 @@ try {
     await logIn.click();
     await page.waitForURL(/\/library$/, { timeout: TIMEOUT });
     step(`landed on ${page.url()}`);
-    const starter = page.getByText('Für Elise');
+    // The card's cover repeats the title, so only the link's full name is unique.
+    const starter = page.getByRole('link', { name: 'Für Elise (Beethoven, Ludwig van)', exact: true });
     const accountMenu = page.getByRole('button', { name: `Account menu (${EMAIL})` });
     await settle(starter);
     await settle(accountMenu);

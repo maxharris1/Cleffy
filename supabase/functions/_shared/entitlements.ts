@@ -46,6 +46,21 @@ export type AccessGrantSummary = {
     state: AccessGrantState;
 };
 
+export type EntitlementQuoteReason = 'no_subscription' | 'conflicting' | 'not_renewing' | 'past_due' | 'missing_terms';
+
+export type EntitlementQuote =
+    | {
+          known: true;
+          amount_minor: number;
+          currency: 'usd' | 'eur' | 'gbp';
+          interval: 'month' | 'year';
+          tax_inclusive: boolean;
+      }
+    | {
+          known: false;
+          reason: EntitlementQuoteReason;
+      };
+
 export interface Entitlements {
     user_id: string;
     tier: EffectiveTier;
@@ -73,6 +88,8 @@ export interface Entitlements {
     trial_recorded?: boolean;
     /** Most recent non-revoked accepted grant within 30 days of ending, else null. Added by entitlements_with_trial(); absent from resolveEntitlements() and older cached payloads. */
     access_grant?: AccessGrantSummary | null;
+    /** Agreed subscription terms from the mirror, or known: false with a reason. Added by get_entitlements(); absent from resolveEntitlements() and older cached payloads (absent means unknown). */
+    quote?: EntitlementQuote;
     limits: EntitlementLimits;
 }
 

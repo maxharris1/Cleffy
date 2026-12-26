@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { lessonTopic } from '@/sync/callChannel';
 import { docDbTopic, docTopic } from '@/sync/realtimeChannel';
 
 /**
@@ -64,4 +65,81 @@ describe('realtime topics stay in sync with the database', () => {
             expect(body).not.toMatch(/document_live_topic/);
         },
     );
+});
+
+describe('lesson topics', () => {
+    const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const parser = latestDefinition('realtime_lesson_topic');
+    const pattern = parser.match(/regexp_match\(\s*topic,\s*'(\^lesson:[^']*\$)'\s*\)/)?.[1];
+    const statements = readdirSync(MIGRATIONS_DIR)
+        .filter((file) => file.endsWith('.sql'))
+        .flatMap((file) => {
+            const sql = readFileSync(resolve(MIGRATIONS_DIR, file), 'utf8');
+            if (!/lesson:|lesson_topic/i.test(sql)) {
+                return [];
+            }
+            return sql.replace(/--[^\n]*/g, '').match(/\b(?:create\s+policy|grant|revoke)\s+[^;]*;/gi) ?? [];
+        })
+        .filter((sql) => /lesson:|lesson_topic/i.test(sql))
+        .map((sql) => sql.replace(/\s+/g, ' '));
+
+    it('builds a topic accepted by the policy', () => {
+        const topic = lessonTopic(uuid);
+        expect(topic).toBe(`lesson:${uuid}`);
+        expect(new RegExp(pattern!).test(topic)).toBe(true);
+    });
+
+    it('parses only the roster UUID and returns null on a failed cast', () => {
+        expect(pattern).toBe('^lesson:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$');
+        expect(new RegExp(pattern!).test(`lesson:${uuid}`)).toBe(true);
+        expect(parser).toMatch(/returns uuid language plpgsql stable security definer\s+set search_path = public/);
+        expect(parser).toContain('return v_parts[1]::uuid;');
+        expect(parser).toMatch(/exception when invalid_text_representation then\s+return null;/);
+    });
+
+    it.each([
+        'lesson:',
+        `lesson:${uuid}:x`,
+        `lesson:${uuid.toUpperCase()}`,
+        'lesson:not-a-uuid',
+        `lesson:${uuid}x`,
+        `doc:${uuid}`,
+    ])('rejects %s', (topic) => {
+        expect(new RegExp(pattern!).test(topic)).toBe(false);
+    });
+
+    it('limits an active roster row to its teacher and a non-revoked student', () => {
+        const allowed = latestDefinition('lesson_topic_allowed').replace(/\s+/g, ' ');
+        expect(allowed).toContain('returns boolean language sql stable security definer set search_path = public');
+        expect(allowed).toContain('from public.managed_students ms where ms.id = public.realtime_lesson_topic (topic)');
+        expect(allowed).toContain(
+            'ms.archived_at is null and ( ms.teacher_id = auth.uid () or (ms.student_user_id = auth.uid () and not public.student_access_revoked ()) )',
+        );
+    });
+
+    it('keeps the parser private and exposes only the membership check to authenticated users', () => {
+        for (const role of ['public', 'anon', 'authenticated']) {
+            expect(statements).toContain(`revoke all on function public.realtime_lesson_topic (text) from ${role};`);
+        }
+        for (const role of ['public', 'anon']) {
+            expect(statements).toContain(`revoke all on function public.lesson_topic_allowed (text) from ${role};`);
+        }
+        const grants = statements.filter((sql) =>
+            /^grant .*\b(?:realtime_lesson_topic|lesson_topic_allowed)\b/i.test(sql),
+        );
+        expect(grants).toEqual(['grant execute on function public.lesson_topic_allowed (text) to authenticated;']);
+    });
+
+    it('permits authenticated broadcast and presence only through the lesson membership check', () => {
+        const policies = statements.filter((sql) => /^create policy .* on realtime\.messages\b/i.test(sql));
+        const condition = [
+            "( realtime.messages.extension in ('broadcast', 'presence')",
+            "and realtime.topic () like 'lesson:%'",
+            'and public.lesson_topic_allowed (realtime.topic ()) );',
+        ].join(' ');
+        expect(policies).toEqual([
+            `create policy lesson_topic_receive on realtime.messages for select to authenticated using ${condition}`,
+            `create policy lesson_topic_send on realtime.messages for insert to authenticated with check ${condition}`,
+        ]);
+    });
 });

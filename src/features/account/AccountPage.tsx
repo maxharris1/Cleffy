@@ -26,34 +26,27 @@ import {
     useSession,
 } from '@/features/auth/session';
 import { NoBillingAccountError, createPortalSession, redirectTo } from '@/features/billing/billingApi';
-import { initialBillingCountry } from '@/features/billing/billingRegion';
 import { PricingDialog } from '@/features/billing/PricingDialog';
 import { StudioSeats } from '@/features/billing/StudioSeats';
 import { clearCachedEntitlements, loadUsage } from '@/features/billing/entitlementsService';
 import {
+    agreedTrialCharge,
     formatPlanDate,
     formatShortPlanDate,
     formatTrialDaysLeft,
     grantDaysLeft,
-    loadTrialPriceId,
     ownSubscriptionOf,
     planPeriodOf,
     trialDaysLeft,
 } from '@/features/billing/planStatus';
-import {
-    billingIntervalForPriceId,
-    formatTrialCharge,
-    PLAN_LABELS,
-    TIER_LABELS,
-    type BillingInterval,
-} from '@/features/billing/pricing';
+import { PLAN_LABELS, TIER_LABELS } from '@/features/billing/pricing';
 import { trialEligibilityOf, useEntitlements } from '@/features/billing/useEntitlements';
 import { CancelSubscriptionLink } from '@/features/billing/CancelSubscriptionLink';
 import { LegalLinks } from '@/features/legal/LegalLinks';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreLayoutPreferences } from '@/features/viewer/ScoreLayoutPreferences';
 import { features } from '@/lib/features';
-import type { UsageMetric } from '@/types/database';
+import type { EntitlementQuote, UsageMetric } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { buttonClassName } from '@/ui/classNames';
@@ -65,7 +58,6 @@ import { ProgressBar } from '@/ui/ProgressBar';
 import { SwapLabel } from '@/ui/SwapLabel';
 import { TextField } from '@/ui/TextField';
 
-import { currencyForCountry } from '../../../supabase/functions/_shared/billingTerms';
 import {
     PASSWORD_HINT,
     passwordProblem,
@@ -141,16 +133,12 @@ const useTransientFlag = (): [boolean, (shown: boolean) => void] => {
     return [shown, setShown];
 };
 
-const ActiveTrialNotice = ({ userId, endsAt }: { userId: string; endsAt: string }) => {
-    const [interval, setBillingInterval] = useState<BillingInterval | null>(null);
-    useEffect(() => {
-        void loadTrialPriceId(userId).then((priceId) => setBillingInterval(billingIntervalForPriceId(priceId)));
-    }, [userId]);
-
-    const charge = interval
-        ? formatTrialCharge(interval, currencyForCountry(initialBillingCountry()))
-        : 'your plan price';
-    return `Your free trial ends on ${formatShortPlanDate(endsAt)}. We’ll charge ${charge} that day, unless you cancel first.`;
+const ActiveTrialNotice = ({ endsAt, quote }: { endsAt: string; quote: EntitlementQuote | undefined }) => {
+    const charge = agreedTrialCharge(quote);
+    const date = formatShortPlanDate(endsAt);
+    return charge
+        ? `Your free trial ends on ${date}. We’ll charge ${charge} that day, unless you cancel first.`
+        : `Your free trial ends on ${date}. We couldn’t confirm the amount you agreed to, so Manage billing shows the charge. Cancel before then and you won’t be charged.`;
 };
 
 const GrantPlanCard = ({ plan, endsAt, onKeep }: { plan: string; endsAt: string; onKeep: () => void }) => {
@@ -195,7 +183,8 @@ const GrantPlanCard = ({ plan, endsAt, onKeep }: { plan: string; endsAt: string;
 export const AccountPage = () => {
     const { userId } = useOutletContext<LibraryOutletContext>();
     const { session } = useSession();
-    const { entitlements, loading, refresh } = useEntitlements(userId);
+    const entitlementsState = useEntitlements(userId);
+    const { entitlements, loading, refresh } = entitlementsState;
     const [usage, setUsage] = useState<Partial<Record<UsageMetric, number>>>({});
     const [pricingOpen, setPricingOpen] = useState(false);
     const [portalBusy, setPortalBusy] = useState(false);
@@ -602,8 +591,14 @@ export const AccountPage = () => {
                                         {period.cancelling ? (
                                             `Your trial ends on ${formatShortPlanDate(period.endsAt)}. You won’t be charged, and your account moves to Free that day.`
                                         ) : (
-                                            <ActiveTrialNotice key={userId} userId={userId} endsAt={period.endsAt} />
+                                            <ActiveTrialNotice endsAt={period.endsAt} quote={entitlements?.quote} />
                                         )}
+                                    </p>
+                                ) : period?.kind === 'deferred' ? (
+                                    <p className="mt-1.5 text-[15px] text-ink-muted">
+                                        {period.confirmed
+                                            ? `Your first payment is due on ${formatPlanDate(period.endsAt)}.`
+                                            : `Your next payment is due on ${formatPlanDate(period.endsAt)}. We couldn’t confirm whether this period is a free trial, so Manage subscription has the details.`}
                                     </p>
                                 ) : period?.kind === 'ends' ? (
                                     <p className="mt-1.5 text-[15px] text-due">
@@ -767,9 +762,12 @@ export const AccountPage = () => {
 
                 {pricingOpen ? (
                     <PricingDialog
+                        key={userId}
                         currentTier={tier}
                         subscription={subscription}
-                        trialEligible={trialEligibilityOf({ entitlements, loading })}
+                        trialEligible={trialEligibilityOf(entitlementsState)}
+                        eligibilityFailed={entitlementsState.eligibilityFailed}
+                        onRetryEligibility={refresh}
                         grantEndsAt={period?.kind === 'grant' ? period.endsAt : null}
                         onClose={() => setPricingOpen(false)}
                     />

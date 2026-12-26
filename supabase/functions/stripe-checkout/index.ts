@@ -8,7 +8,7 @@ import { LEGAL_VERSIONS } from '../_shared/legalVersions.ts';
 import { checkRateLimit, clientKey, serviceClient } from '../_shared/rateLimit.ts';
 import {
     appOrigin,
-    customerSubscriptionStatuses,
+    customerSubscriptionPage,
     expireCheckoutSession,
     expireOpenCheckoutSessions,
     modeForRequest,
@@ -281,9 +281,12 @@ Deno.serve((req) =>
             }
         },
         newAttemptId: () => crypto.randomUUID(),
-        stripeSubscriptionStatuses: async (customerId, mode) => {
+        stripeSubscriptionStatuses: async (customerId, mode, startingAfter) => {
             try {
-                return { ok: true, statuses: await customerSubscriptionStatuses(billing(mode).stripe, customerId) };
+                return {
+                    ok: true,
+                    ...(await customerSubscriptionPage(billing(mode).stripe, customerId, startingAfter)),
+                };
             } catch (error) {
                 return { ok: false, error };
             }

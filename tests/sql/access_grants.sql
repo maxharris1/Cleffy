@@ -651,6 +651,78 @@ select pg_temp.chk('59 resolve_entitlements does not emit access_grant', $q$
 $q$);
 
 reset role;
+insert into auth.users (id, email) values
+    (pg_temp.u(64), 'qa-gift-invite@cleffy.test'),
+    (pg_temp.u(65), 'not-the-gift@access-grants.test');
+
+select pg_temp.as_service();
+do $$ begin
+    perform public.create_access_grant(
+        pg_temp.h('qa-gift-expired'), 'teacher', 180, 'qa-seed', 'qa-gift-invite@cleffy.test'
+    );
+end $$;
+update public.access_grants set token_expires_at = now() - interval '1 second'
+where token_hash = pg_temp.h('qa-gift-expired');
+
+select pg_temp.refused_code('64 another account is refused the seeded invite with grant_email_mismatch', $q$
+    select public.accept_access_grant(pg_temp.h('qa-free-access-invite'), pg_temp.u(65))
+$q$, 'grant_email_mismatch');
+select pg_temp.refused_code('65 the recipient is refused an expired copy of the seeded invite with grant_expired', $q$
+    select public.accept_access_grant(pg_temp.h('qa-gift-expired'), pg_temp.u(64))
+$q$, 'grant_expired');
+
+select pg_temp.chk('66 after both refusals no grant is accepted and both accounts resolve to free', $q$
+    select (select count(*) = 2 from public.access_grants
+            where token_hash in (pg_temp.h('qa-free-access-invite'), pg_temp.h('qa-gift-expired'))
+              and accepted_at is null and user_id is null)
+       and public.resolve_entitlements(pg_temp.u(64)) ->> 'tier' = 'free'
+       and public.resolve_entitlements(pg_temp.u(65)) ->> 'tier' = 'free'
+$q$);
+
+create temp table gift_first_accept as
+select public.accept_access_grant(pg_temp.h('qa-free-access-invite'), pg_temp.u(64)) as r;
+create temp table gift_reminders_before as
+select id, next_attempt_at from public.billing_mail_outbox
+where kind = 'access_ending_reminder' and payload ->> 'grantId' = 'c0000000-0000-4000-8000-000000000013';
+create temp table gift_second_accept as
+select public.accept_access_grant(pg_temp.h('qa-free-access-invite'), pg_temp.u(64)) as r;
+
+select pg_temp.chk('67 the recipient accepts the seeded invite and resolves to a 180-day Teacher grant', $q$
+    select g.id = 'c0000000-0000-4000-8000-000000000013'
+       and g.user_id = pg_temp.u(64)
+       and g.ends_at = g.starts_at + interval '180 days'
+       and (select r ->> 'tier' = 'teacher' from gift_first_accept)
+       and public.resolve_entitlements(pg_temp.u(64)) @> jsonb_build_object(
+           'tier', 'teacher', 'source', 'grant', 'current_period_end', g.ends_at)
+    from public.access_grants g where g.token_hash = pg_temp.h('qa-free-access-invite')
+$q$);
+
+select pg_temp.chk('68 accepting again returns the same grant, one grant row and the same two reminders', $q$
+    select (select r from gift_first_accept) = (select r from gift_second_accept)
+       and (select count(*) = 1 from public.access_grants where user_id = pg_temp.u(64))
+       and (select count(*) = 2 from gift_reminders_before)
+       and (select array_agg((id, next_attempt_at, status) order by id) from public.billing_mail_outbox
+            where kind = 'access_ending_reminder'
+              and payload ->> 'grantId' = 'c0000000-0000-4000-8000-000000000013')
+         = (select array_agg((id, next_attempt_at, 'pending'::text) order by id) from gift_reminders_before)
+$q$);
+
+select pg_temp.refused_code('69 another account is refused the accepted seeded invite with grant_already_used', $q$
+    select public.accept_access_grant(pg_temp.h('qa-free-access-invite'), pg_temp.u(65))
+$q$, 'grant_already_used');
+
+select pg_temp.chk('70 acceptance writes no subscription, checkout consent or invite mail and the other account stays free', $q$
+    select not exists (select from public.subscriptions where user_id in (pg_temp.u(64), pg_temp.u(65)))
+       and not exists (select from public.checkout_consents where user_id in (pg_temp.u(64), pg_temp.u(65)))
+       and not exists (
+           select from public.billing_mail_outbox o join public.access_grants g on o.dedupe_key = g.id::text
+           where o.kind = 'access_grant_invite'
+             and g.token_hash in (pg_temp.h('qa-free-access-invite'), pg_temp.h('qa-gift-expired')))
+       and not exists (select from public.access_grants where user_id = pg_temp.u(65))
+       and public.resolve_entitlements(pg_temp.u(65)) ->> 'tier' = 'free'
+$q$);
+
+reset role;
 set local "request.jwt.claims" = '';
 set local client_min_messages = warning;
 \ir ../../supabase/migrations/20261222120000_access_grant_trial_summary.sql

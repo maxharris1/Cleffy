@@ -12,20 +12,9 @@ export const parseAuthNext = (raw: string | null | undefined): AuthNextPath => {
     return DEFAULT_AUTH_NEXT;
 };
 
-export const loginPathWithNext = (next: AuthNextPath): string => {
-    switch (next) {
-        case '/library':
-            return '/login?next=%2Flibrary';
-        case '/assignments':
-            return '/login?next=%2Fassignments';
-        case '/gift':
-            return '/login?next=%2Fgift';
-        default: {
-            const _never: never = next;
-            return _never;
-        }
-    }
-};
+export const loginPathWithNext = (next: AuthNextPath): string => `/login?next=${encodeURIComponent(next)}`;
+
+export const registerPathWithNext = (next: AuthNextPath): string => `/register?next=${encodeURIComponent(next)}`;
 
 /**
  * Where RequireRegistered sends a guest.

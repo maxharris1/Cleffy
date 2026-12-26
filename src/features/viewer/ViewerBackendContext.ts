@@ -36,6 +36,12 @@ export interface ViewerSyncArgs {
 
 export interface ViewerSyncHandle {
     setPage(page: number): void;
+    setLessonPage?(lessonPageId: string | null): void;
+    /**
+     * Sync a lesson page's store through this score's connection, and hand
+     * its controller the live ink peers draw on that page. Returns the detach.
+     */
+    attachPage(store: AnnotationStore, ink: InkController): () => void;
     stop(): void;
 }
 
@@ -70,18 +76,28 @@ export const memberBackend: ViewerBackend = {
             onRejected: callbacks.onRejected,
             onHeld: callbacks.onHeld,
         });
+        // Each controller drops live ink from another scope (the score or another page).
+        const inks = new Set<InkController>([ink]);
         const channel = new DocRealtimeChannel({
             supabase,
             docId,
             self,
-            onRemoteInk: (msg) => ink.applyRemoteInk(msg),
+            onRemoteInk: (msg) => {
+                for (const each of inks) {
+                    each.applyRemoteInk(msg);
+                }
+            },
             onDbChange: (row) => {
                 void engine.applyServerRow(row);
-                ink.remoteInkCommitted(row.id);
+                for (const each of inks) {
+                    each.remoteInkCommitted(row.id);
+                }
             },
             onPeers: (peers) => callbacks.onPeers?.(peers),
             onReconnect: () => {
-                ink.clearRemoteInk();
+                for (const each of inks) {
+                    each.clearRemoteInk();
+                }
                 // Committed rows may have gone unheard meanwhile (a drop, or
                 // a takedown moving the score's topics): live rows must not
                 // move the watermark past them before this pull lands.
@@ -111,6 +127,19 @@ export const memberBackend: ViewerBackend = {
         installSnapshotRetry();
         return {
             setPage: (page) => channel.setPage(page),
+            setLessonPage: (id) => channel.setLessonPage(id),
+            attachPage: (pageStore, pageInk) => {
+                const detach = engine.attachPage(pageStore);
+                inks.add(pageInk);
+                if (canWrite) {
+                    pageInk.setLivePublisher(channel.publisher);
+                }
+                return () => {
+                    inks.delete(pageInk);
+                    pageInk.setLivePublisher(null);
+                    detach();
+                };
+            },
             stop: () => {
                 channel.stop();
                 engine.stop();

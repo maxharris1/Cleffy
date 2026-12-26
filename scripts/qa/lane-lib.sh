@@ -41,3 +41,12 @@ setting_problem() {
         printf '%s\n' "is not Cloudflare's always-pass test key"
     fi
 }
+
+lane_mode() {
+    case "${CLEFFY_QA_MODE:-}" in
+        "" | standard) printf '%s\n' standard ;;
+        non-ai) printf '%s\n' non-ai ;;
+        notebook) printf '%s\n' notebook ;;
+        *) return 1 ;;
+    esac
+}

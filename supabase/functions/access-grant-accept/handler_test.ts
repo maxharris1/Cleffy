@@ -685,11 +685,16 @@ Deno.test('signup failures never consume the grant or delete an existing account
     }
 });
 
-Deno.test('anonymous signup rolls back only the new user on a concurrent 410 used or unavailable RPC', async () => {
+Deno.test('signup rolls back the new user only on definite refusals', async () => {
     const caller = { kind: 'user', userId: 'anon-1', isAnonymous: true, userType: null } as const;
-    for (const [reason, status] of [
-        ['used', 410],
-        ['unavailable', 503],
+    for (const [reason, status, expectedDeleted] of [
+        ['used', 410, ['new-user']],
+        ['expired', 410, ['new-user']],
+        ['revoked', 410, ['new-user']],
+        ['wrong_account', 409, ['new-user']],
+        ['invalid', 404, ['new-user']],
+        ['unavailable', 503, []],
+        ['unauthorized', 401, []],
     ] as const) {
         const { deps, post, created, deleted } = signedOut({ ...grant }, caller);
         deps.acceptGrant = (hash, userId) => {
@@ -698,6 +703,34 @@ Deno.test('anonymous signup rolls back only the new user on a concurrent 410 use
             return Promise.resolve({ ok: false, reason });
         };
         await assertError(await post(signup), status, reason);
-        assertEquals(deleted, ['new-user']);
+        assertEquals([reason, deleted], [reason, [...expectedDeleted]]);
     }
+});
+
+Deno.test('lost accept response after commit keeps the account and grant', async () => {
+    const caller = { kind: 'user', userId: 'anon-1', isAnonymous: true, userType: null } as const;
+    const { deps, post, created, deleted, acceptCalls } = signedOut({ ...grant }, caller);
+    const commit = deps.acceptGrant;
+    deps.acceptGrant = async (hash, userId) => {
+        await commit(hash, userId);
+        return { ok: false, reason: 'unavailable' };
+    };
+    await assertError(await post(signup), 503, 'unavailable');
+    assertEquals(deleted, []);
+
+    deps.acceptGrant = commit;
+    await assertError(await post(signup), 410, 'used');
+    assertEquals(created.length, 1);
+
+    deps.resolveCaller = () =>
+        Promise.resolve({ kind: 'user', userId: 'new-user', isAnonymous: false, userType: null });
+    const response = await post({ action: 'accept', token });
+    assertEquals(response.status, 200);
+    assertEquals(await response.json(), {
+        tier: 'teacher',
+        starts_at: '2026-12-16T12:00:00.000Z',
+        ends_at: '2027-06-14T12:00:00.000Z',
+        waiting: false,
+    });
+    assertEquals([acceptCalls.map(([, userId]) => userId), deleted], [['new-user', 'new-user'], []]);
 });

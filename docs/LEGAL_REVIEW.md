@@ -90,9 +90,8 @@ The policy names these processors, because the code sends them personal data:
 - The policy's "International transfers" section is generic. Confirm the
   transfer mechanism (EU SCCs / UK IDTA / EU-US Data Privacy Framework) per
   processor.
-- The Gemini helper (`supabase/functions/_shared/gemini.ts`) is not imported by
-  any deployed function today, so Google's Gemini API is not listed. If it is ever
-  wired in, the policy must be updated.
+- Google's Gemini API is not a listed processor, because no deployed function uses
+  it today. If one ever does, the policy must be updated.
 
 ## 5. Legal basis (GDPR)
 
@@ -428,7 +427,7 @@ to agree again. The server records only the Terms and Refund Policy versions,
 which the flag does not change.
 
 Lesson call versions: a build with `VITE_FEATURE_LESSON_CALL` on shows the
-Privacy Policy and the Children's Privacy Notice as `2026-12-17` (`17 December
+Privacy Policy and the Children's Privacy Notice as `2026-12-21` (`21 December
 2026`) (`LESSON_CALL_LEGAL_VERSIONS`), and these win over the Share v2 stamps
 when both flags are on. The Edge Function mirror is unchanged, for the same
 reason as Share v2.

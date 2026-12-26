@@ -18,10 +18,13 @@ import {
     Mail,
     Maximize,
     MessageSquare,
+    Mic,
+    MicOff,
     Minus,
     MoveVertical,
     Music,
     Pause,
+    PhoneOff,
     Play,
     Plus,
     Pointer,
@@ -41,6 +44,8 @@ import {
     Undo2,
     Upload,
     Users,
+    Video,
+    VideoOff,
     Volume2,
     VolumeX,
     WandSparkles,
@@ -87,6 +92,11 @@ export const LayoutGridIcon = withBrandStroke(LayoutGrid);
 export const ListIcon = withBrandStroke(List);
 export const LibraryIcon = withBrandStroke(Library);
 export const StudentsIcon = withBrandStroke(Users);
+export const VideoIcon = withBrandStroke(Video);
+export const VideoOffIcon = withBrandStroke(VideoOff);
+export const MicIcon = withBrandStroke(Mic);
+export const MicOffIcon = withBrandStroke(MicOff);
+export const PhoneOffIcon = withBrandStroke(PhoneOff);
 export const SearchIcon = withBrandStroke(Search);
 
 // Play-along transport.

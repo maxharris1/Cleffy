@@ -28,7 +28,7 @@ describe('scripts/live-tests-cleanup.sh', () => {
     it('deletes only realtime hints of scores that no longer exist, and the live-test accounts’ audit rows', () => {
         const sql = readFileSync(SCRIPT, 'utf8');
         expect(sql).toMatch(/delete from realtime\.messages m[\s\S]*not exists \(\s*select 1 from public\.documents d/);
-        expect(sql).toContain("a.payload::text ~ '@(takedown|district)\\.test\"'");
+        expect(sql).toContain("a.payload::text ~ '@(takedown|district|lesson-call)\\.test\"'");
         expect(sql.match(/delete from/g)).toHaveLength(2);
     });
 });

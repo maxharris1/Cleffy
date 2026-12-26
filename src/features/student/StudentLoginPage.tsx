@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 
 import { useSession, userTypeOf } from '@/features/auth/session';
+import { CALL_JOIN_PATH, isCallJoinSearch } from '@/features/call/joinLink';
 import { TurnstileField } from '@/features/auth/TurnstileField';
 import { useTurnstileToken } from '@/features/auth/useTurnstileToken';
 import { LegalLinks } from '@/features/legal/LegalLinks';
@@ -17,6 +18,8 @@ import { TextField } from '@/ui/TextField';
 import { SwapLabel } from '@/ui/SwapLabel';
 import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
 
+const useStudentHome = () => (isCallJoinSearch(useLocation().search) ? CALL_JOIN_PATH : '/assignments');
+
 /**
  * The student front door: the credential they chose, not the card they were given.
  *
@@ -31,13 +34,14 @@ import { formNoteClassName, formNoteLinkClassName } from '@/ui/classNames';
  */
 export const StudentLoginPage = () => {
     const { session, loading } = useSession();
+    const home = useStudentHome();
 
     if (loading) {
         return <BrandLoading />;
     }
     // Already signed in as a student: there is nothing here left to type.
     if (userTypeOf(session) === 'student') {
-        return <Navigate to="/assignments" replace />;
+        return <Navigate to={home} replace />;
     }
     return <CredentialEntry />;
 };
@@ -60,6 +64,7 @@ export const ACCOUNT_DELETED =
 const CredentialEntry = () => {
     const navigate = useNavigate();
     const location = useLocation();
+    const home = useStudentHome();
     const state = location.state as Partial<Record<keyof SignedOutByTeacherState, unknown>> | null;
     const signedOutByTeacher = state?.signedOutByTeacher === true;
     const accountDeleted = state?.accountDeleted === true;
@@ -127,7 +132,7 @@ const CredentialEntry = () => {
             // reshaping it here could only ever turn a sign-in that would have
             // worked into one that does not.
             await loginStudent(identifier, password, captchaToken);
-            navigate('/assignments', { replace: true });
+            navigate(home, { replace: true });
         } catch (err) {
             setBusy(false);
             setError(err instanceof Error ? err.message : 'That did not work');

@@ -1,0 +1,41 @@
+trial,metric,before,after,nBefore,nAfter,baseline,candidate,saved,ratio
+Early database open,reload titles,control,library,12,12,110.0,91.0,19.0,1.209
+Early database open,reload covers,control,library,12,12,144.0,142.0,2.0,1.014
+Early database open,return covers,control,library,12,12,40.5,45.0,-4.5,0.9
+Early database open,library-cache-paint,control,library,12,12,118.5,118.0,0.5,1.004
+Prioritize GET,add transfer,initial control,initial transfer,6,6,797.5,951.0,-153.5,0.839
+Prioritize GET,add headers,initial control,initial transfer,6,6,356.0,488.0,-132.0,0.73
+Prioritize GET,add paint,initial control,initial transfer,6,6,1800.0,1853.0,-53.0,0.971
+Opaque canvas,add raster,initial control,initial raster,6,6,466.5,457.0,9.5,1.021
+Opaque canvas,add paint,initial control,initial raster,6,6,1800.0,2160.0,-360.0,0.833
+Opaque canvas,reopen raster,initial control,initial raster,6,6,647.5,745.0,-97.5,0.869
+Opaque canvas,reopen paint,initial control,initial raster,6,6,697.5,763.5,-66.0,0.914
+Join membership,add metadataGets,initial control,initial join,6,6,2.0,1.0,1.0,2.0
+Join membership,add confirmed,initial control,initial join,6,6,221.5,176.0,45.5,1.259
+Join membership,add paint,initial control,initial join,6,6,1800.0,2112.0,-312.0,0.852
+Join membership,reopen confirmed,initial control,initial join,6,6,155.0,165.0,-10.0,0.939
+Join membership,reopen paint,initial control,initial join,6,6,697.5,830.5,-133.0,0.84
+Admission,add checks,pre-fix control,batched control,6,6,116.05,99.95,16.1,1.161
+Admission,add handler,pre-fix control,batched control,6,6,422.75,457.55,-34.8,0.924
+Admission,add edge,pre-fix control,batched control,6,6,561.5,572.5,-11.0,0.981
+Admission,add created,pre-fix control,batched control,6,6,450.5,466.5,-16.0,0.966
+Admission,add paint,pre-fix control,batched control,6,6,2178.0,1968.0,210.0,1.107
+Refresh,first test titles,before refresh,after refresh,8,8,259.5,219.5,40.0,1.182
+Refresh,all titles,before refresh,after refresh,8,8,266.0,219.5,46.5,1.212
+Refresh,stale first snapshot,before refresh,after refresh,8,8,1.0,0.0,1.0,
+first,reopen paint,first control,first page,6,6,754.5,643.5,111.0,1.172
+first,reopen ready,first control,first page,6,6,754.5,643.5,111.0,1.172
+first,reopen confirmed,first control,first page,6,6,197.5,148.5,49.0,1.33
+immediate,reopen paint,immediate control,immediate page,6,6,752.5,25.0,727.5,30.1
+immediate,reopen ready,immediate control,immediate page,6,6,752.5,134.5,618.0,5.595
+immediate,reopen confirmed,immediate control,immediate page,6,6,224.0,134.0,90.0,1.672
+pre-fix,add sizes,pre-fix control,pre-fix bytes,6,6,1519.0,1415.0,104.0,1.073
+pre-fix,add postEdge,pre-fix control,pre-fix bytes,6,6,842.0,820.0,22.0,1.027
+pre-fix,add paint,pre-fix control,pre-fix bytes,6,6,2178.0,1832.5,345.5,1.189
+pre-fix,add edge,pre-fix control,pre-fix bytes,6,6,561.5,534.5,27.0,1.051
+fresh,add sizes,fresh control,fresh bytes,6,6,1837.0,569.5,1267.5,3.226
+fresh,add postEdge,fresh control,fresh bytes,6,6,1040.5,18.5,1022.0,56.243
+fresh,add paint,fresh control,fresh bytes,6,6,2494.0,1039.5,1454.5,2.399
+fresh,add edge,fresh control,fresh bytes,6,6,597.5,525.0,72.5,1.138
+Resize,reopen paint,before resize control,after resize control,24,24,728.5,667.5,61.0,1.091
+Resize,reopen ready,before resize control,after resize control,24,24,728.5,667.5,61.0,1.091

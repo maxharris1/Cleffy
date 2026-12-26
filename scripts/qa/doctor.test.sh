@@ -57,6 +57,14 @@ out="$(run_lane_doctor)" || true
 echo "$out"
 grep -qx 'OK function' <<<"$out" || fail "no OK function line with a function answering 204"
 
+app_url="$(serve 200)"
+closed_port="$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
+out="$(CLEFFY_QA_APP_PORT="${app_url##*:}" run_lane_doctor)" || true
+grep -qx 'OK app' <<<"$out" || fail "no OK app line with CLEFFY_QA_APP_PORT on a server answering 200: $out"
+out="$(CLEFFY_QA_APP_PORT="$closed_port" run_lane_doctor)" || true
+grep -qx "FAIL app: GET http://127.0.0.1:$closed_port/ returned 000" <<<"$out" ||
+    fail "doctor.sh did not check the closed CLEFFY_QA_APP_PORT: $out"
+
 expected_settings=(
     ANTHROPIC_API_KEY
     STRIPE_SECRET_KEY_TEST

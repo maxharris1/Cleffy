@@ -1,0 +1,901 @@
+{
+    "gateway": [
+        {
+            "method": "OPTIONS",
+            "ms": "340",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:24.239000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1610",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:25.871000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "245",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:30.019000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "1756",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:31.804000",
+            "version": "159"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "171",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:44.001000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1220",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:45.245000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "179",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:46.009000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "1553",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:47.625000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "1462",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:49.828000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "2028",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:52.492000",
+            "version": "159"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "119",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:53.382000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "862",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:54.266000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "91",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:54.907000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "1115",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:06:56.044000",
+            "version": "159"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "1855",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:03.362000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "985",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:04.364000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1109",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:05.996000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "913",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:07.449000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1126",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:09.100000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "93",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:09.697000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "853",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:10.573000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1003",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:12.083000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "976",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:13.585000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1187",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:15.300000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "101",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:15.893000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "866",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:16.787000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "958",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:21.487000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "96",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:22.120000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "956",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:23.123000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "867",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:24.501000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "623",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:25.689000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "685",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:26.877000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "100",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:27.495000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "726",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:28.248000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1040",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:29.834000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "469",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:30.833000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "98",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:38.300000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "117",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:47.736000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "645",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:48.401000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "94",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:58.346000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "688",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:07:59.058000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "111",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:08:16.039000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "690",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:08:16.759000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "114",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:08:16.959000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "626",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:08:17.604000",
+            "version": "159"
+        }
+    ],
+    "work": [
+        {
+            "time": "2026-12-17T13:06:30.016000",
+            "licenseSource": null,
+            "imageinfoBatches": 0,
+            "pdfTitles": 0,
+            "workCacheHit": null,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 1.3,
+            "coldStart": true,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:06:31.799000",
+            "licenseSource": "live",
+            "imageinfoBatches": 4,
+            "pdfTitles": 131,
+            "workCacheHit": false,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 1709.8,
+            "coldStart": false,
+            "spans": {
+                "work_cache": 317.1,
+                "rl": 368.7,
+                "mw_page": 138.5,
+                "mw_imageinfo": 303.1,
+                "lic_db": 425.1,
+                "lic_parse": 99.9,
+                "lic_upsert": 332.1
+            }
+        },
+        {
+            "time": "2026-12-17T13:06:46.005000",
+            "licenseSource": null,
+            "imageinfoBatches": 0,
+            "pdfTitles": 0,
+            "workCacheHit": null,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 1.3,
+            "coldStart": true,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:06:47.620000",
+            "licenseSource": "live",
+            "imageinfoBatches": 2,
+            "pdfTitles": 50,
+            "workCacheHit": false,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 1371.1,
+            "coldStart": true,
+            "spans": {
+                "work_cache": 366.5,
+                "rl": 353,
+                "mw_page": 73.2,
+                "mw_imageinfo": 110.9,
+                "lic_db": 179.2,
+                "lic_parse": 63,
+                "lic_upsert": 315.4
+            }
+        },
+        {
+            "time": "2026-12-17T13:06:52.486000",
+            "licenseSource": "live",
+            "imageinfoBatches": 4,
+            "pdfTitles": 154,
+            "workCacheHit": false,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 1881,
+            "coldStart": true,
+            "spans": {
+                "work_cache": 516.5,
+                "rl": 340.5,
+                "mw_page": 121.4,
+                "mw_imageinfo": 317.5,
+                "lic_db": 400.3,
+                "lic_parse": 94.9,
+                "lic_upsert": 386.3
+            }
+        },
+        {
+            "time": "2026-12-17T13:06:54.906000",
+            "licenseSource": null,
+            "imageinfoBatches": 0,
+            "pdfTitles": 0,
+            "workCacheHit": null,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 0.2,
+            "coldStart": false,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:06:56.040000",
+            "licenseSource": "live",
+            "imageinfoBatches": 2,
+            "pdfTitles": 67,
+            "workCacheHit": false,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 1088.9,
+            "coldStart": false,
+            "spans": {
+                "work_cache": 162.5,
+                "rl": 155.7,
+                "mw_page": 23.2,
+                "mw_imageinfo": 89.5,
+                "lic_db": 350.7,
+                "lic_parse": 69.4,
+                "lic_upsert": 321.4
+            }
+        },
+        {
+            "time": "2026-12-17T13:08:16.956000",
+            "licenseSource": null,
+            "imageinfoBatches": 0,
+            "pdfTitles": 0,
+            "workCacheHit": null,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 0.1,
+            "coldStart": false,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:08:17.601000",
+            "licenseSource": "cache",
+            "imageinfoBatches": 0,
+            "pdfTitles": 131,
+            "workCacheHit": true,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 606.4,
+            "coldStart": false,
+            "spans": {
+                "work_cache": 153.9,
+                "lic_db": 451.3
+            }
+        }
+    ],
+    "importGateway": [
+        {
+            "method": "OPTIONS",
+            "ms": "286",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:02.827000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1575",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:04.515000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "230",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:04.847000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "512",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:05.392000",
+            "version": "159"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "280",
+            "path": "/functions/v1/imslp-download",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:28.721000",
+            "version": "165"
+        },
+        {
+            "method": "POST",
+            "ms": "3682",
+            "path": "/functions/v1/imslp-download",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:32.428000",
+            "version": "165"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "115",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:12.596000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1216",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:13.838000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "156",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:14.068000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "629",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:14.722000",
+            "version": "159"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "230",
+            "path": "/functions/v1/imslp-download",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:26.570000",
+            "version": "165"
+        },
+        {
+            "method": "POST",
+            "ms": "5764",
+            "path": "/functions/v1/imslp-download",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:32.413000",
+            "version": "165"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "116",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:46.567000",
+            "version": "155"
+        },
+        {
+            "method": "POST",
+            "ms": "1118",
+            "path": "/functions/v1/imslp-search",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:47.726000",
+            "version": "155"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "89",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:47.888000",
+            "version": "159"
+        },
+        {
+            "method": "POST",
+            "ms": "556",
+            "path": "/functions/v1/imslp-work",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:48.470000",
+            "version": "159"
+        },
+        {
+            "method": "OPTIONS",
+            "ms": "217",
+            "path": "/functions/v1/imslp-download",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:14:14.087000",
+            "version": "165"
+        },
+        {
+            "method": "POST",
+            "ms": "8806",
+            "path": "/functions/v1/imslp-download",
+            "region": "us-east-1",
+            "status": "200",
+            "timestamp": "2026-12-17T13:14:22.922000",
+            "version": "165"
+        }
+    ],
+    "importHandlers": [
+        {
+            "time": "2026-12-17T13:12:04.846000",
+            "licenseSource": null,
+            "imageinfoBatches": 0,
+            "pdfTitles": 0,
+            "workCacheHit": null,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 0.8,
+            "coldStart": true,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:12:05.392000",
+            "licenseSource": "cache",
+            "imageinfoBatches": 0,
+            "pdfTitles": 131,
+            "workCacheHit": true,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 401.2,
+            "coldStart": false,
+            "spans": {
+                "work_cache": 181.3,
+                "lic_db": 214.4
+            }
+        },
+        {
+            "time": "2026-12-17T13:12:28.719000",
+            "fn": "imslp-download",
+            "status": 200,
+            "totalMs": 1.5,
+            "coldStart": true,
+            "cacheHit": null,
+            "licenseHit": null,
+            "byteLength": null,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:12:32.374000",
+            "fn": "imslp-download",
+            "status": 200,
+            "totalMs": 3601.7,
+            "coldStart": false,
+            "cacheHit": true,
+            "licenseHit": true,
+            "byteLength": 1790109,
+            "spans": {
+                "rl_ip": 444.3,
+                "auth": 339.9,
+                "elig_rl_del": 864.8,
+                "cache_read_claim": 674.4,
+                "lic_cache": 346.4,
+                "precheck_pace_quota": 188.9,
+                "db_doc_write": 556.4
+            }
+        },
+        {
+            "time": "2026-12-17T13:13:14.064000",
+            "licenseSource": null,
+            "imageinfoBatches": 0,
+            "pdfTitles": 0,
+            "workCacheHit": null,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 0.1,
+            "coldStart": false,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:13:14.725000",
+            "licenseSource": "cache",
+            "imageinfoBatches": 0,
+            "pdfTitles": 50,
+            "workCacheHit": true,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 526.7,
+            "coldStart": false,
+            "spans": {
+                "work_cache": 341.1,
+                "lic_db": 184.9
+            }
+        },
+        {
+            "time": "2026-12-17T13:13:26.568000",
+            "fn": "imslp-download",
+            "status": 200,
+            "totalMs": 1,
+            "coldStart": true,
+            "cacheHit": null,
+            "licenseHit": null,
+            "byteLength": null,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:13:32.406000",
+            "fn": "imslp-download",
+            "status": 200,
+            "totalMs": 5644.5,
+            "coldStart": false,
+            "cacheHit": false,
+            "licenseHit": true,
+            "byteLength": 1091745,
+            "spans": {
+                "rl_ip": 216.3,
+                "auth": 403.1,
+                "elig_rl_del": 791.5,
+                "cache_read_claim": 768.4,
+                "lic_cache": 356,
+                "precheck_pace_quota": 777.3,
+                "imslp_wait": 101.5,
+                "imslp_cdn": 210.9,
+                "imslp_credits": 165,
+                "hash_upload_pub": 1069.5,
+                "db_doc_write": 474.4,
+                "cache_release": 145.4
+            }
+        },
+        {
+            "time": "2026-12-17T13:13:47.884000",
+            "licenseSource": null,
+            "imageinfoBatches": 0,
+            "pdfTitles": 0,
+            "workCacheHit": null,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 0.1,
+            "coldStart": false,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:13:48.471000",
+            "licenseSource": "cache",
+            "imageinfoBatches": 0,
+            "pdfTitles": 154,
+            "workCacheHit": true,
+            "fn": "imslp-work",
+            "status": 200,
+            "totalMs": 530.8,
+            "coldStart": false,
+            "spans": {
+                "work_cache": 299.8,
+                "lic_db": 230
+            }
+        },
+        {
+            "time": "2026-12-17T13:14:14.088000",
+            "fn": "imslp-download",
+            "status": 200,
+            "totalMs": 1.1,
+            "coldStart": true,
+            "cacheHit": null,
+            "licenseHit": null,
+            "byteLength": null,
+            "spans": {}
+        },
+        {
+            "time": "2026-12-17T13:14:22.916000",
+            "fn": "imslp-download",
+            "status": 200,
+            "totalMs": 8770.9,
+            "coldStart": false,
+            "cacheHit": false,
+            "licenseHit": true,
+            "byteLength": 7245648,
+            "spans": {
+                "rl_ip": 411.3,
+                "auth": 320.9,
+                "elig_rl_del": 801.8,
+                "cache_read_claim": 837,
+                "lic_cache": 423.4,
+                "precheck_pace_quota": 719.4,
+                "imslp_wait": 208.7,
+                "imslp_cdn": 311.6,
+                "imslp_credits": 429.1,
+                "hash_upload_pub": 3416.5,
+                "db_doc_write": 337.6,
+                "cache_release": 327.8
+            }
+        }
+    ]
+}

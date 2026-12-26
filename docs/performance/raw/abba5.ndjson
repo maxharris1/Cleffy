@@ -1,0 +1,512 @@
+{"start": 1797517852407.2, "event": "longtask", "at": 102077.5, "ms": 1168}
+{"start": 1797517852407.2, "event": "longtask", "at": 103245.8, "ms": 871}
+{"start": 1797517852407.2, "event": "longtask", "at": 104117.3, "ms": 171}
+{"start": 1797517852407.2, "event": "longtask", "at": 105068.7, "ms": 418}
+{"start": 1797517852407.2, "event": "longtask", "at": 114106.4, "ms": 4633}
+{"start": 1797518002853.5, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518002853.5, "mark": "session-known", "at": 174.2}
+{"start": 1797518002853.5, "mark": "library-cache-paint", "at": 225.2}
+{"start": 1797518002853.5, "mark": "library-network-paint", "at": 228}
+{"start": 1797518002853.5, "event": "reload", "at": 41.5, "title": 142.9, "titles": 143.7, "covers": 205.1, "allRows": 272.4}
+{"start": 1797518002853.5, "event": "find", "at": 380.7, "editable": 342, "focus": false}
+{"start": 1797518002853.5, "mark": "library-cache-paint", "at": 773.7}
+{"start": 1797518002853.5, "mark": "library-network-paint", "at": 794.7}
+{"start": 1797518002853.5, "event": "library", "at": 753.8, "title": 12.5, "titles": 12.9, "covers": 32.6, "allRows": 72.7}
+{"start": 1797518002853.5, "event": "libraryEdit", "label": "Beethoven", "at": 858.1000000238419, "ms": 319.4, "count": 38, "hash": -1217516165}
+{"start": 1797518002853.5, "event": "libraryEdit", "label": "reset", "at": 1196.6000000238419, "ms": 17, "count": 100, "hash": 1724618901}
+{"start": 1797518002853.5, "event": "librarySort", "label": "A\u2013Z", "at": 1269.5, "ms": 40, "count": 100, "hash": 196392185}
+{"start": 1797518002853.5, "event": "librarySort", "label": "Recent", "at": 1349.8000000715256, "ms": 9.1, "count": 100, "hash": 1724618901}
+{"start": 1797518004253.9, "event": "libraryEdit", "label": "Beethoven", "at": 333.5, "ms": 54.1, "count": 38, "hash": -1217516165}
+{"start": 1797518004253.9, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518004253.9, "mark": "session-known", "at": 28.5}
+{"start": 1797518004253.9, "mark": "library-network-paint", "at": 134.6}
+{"start": 1797518004253.9, "event": "reload", "at": 21.1, "title": 19.4, "titles": 20, "covers": 123.4, "allRows": 156.6}
+{"start": 1797518004253.9, "event": "find", "at": 213.4, "editable": 17.3, "focus": true}
+{"start": 1797518004253.9, "mark": "library-cache-paint", "at": 274.9}
+{"start": 1797518004253.9, "mark": "library-network-paint", "at": 291.8}
+{"start": 1797518004253.9, "event": "library", "at": 258.3, "title": 13.7, "titles": 14.3, "covers": 14.4, "allRows": 46.6}
+{"start": 1797518004253.9, "event": "libraryEdit", "label": "reset", "at": 412.59999990463257, "ms": 13, "count": 100, "hash": 1724618901}
+{"start": 1797518004253.9, "event": "librarySort", "label": "A\u2013Z", "at": 462.2999999523163, "ms": 40.9, "count": 100, "hash": 196392185}
+{"start": 1797518004253.9, "event": "librarySort", "label": "Recent", "at": 532.6999999284744, "ms": 41.2, "count": 100, "hash": 1724618901}
+{"start": 1797518004860.9, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518004860.9, "mark": "session-known", "at": 25.3}
+{"start": 1797518004860.9, "mark": "library-network-paint", "at": 135.3}
+{"start": 1797518004860.9, "event": "reload", "at": 20.9, "title": 15.6, "titles": 16.2, "covers": 117.5, "allRows": 158.1}
+{"start": 1797518004860.9, "event": "libraryEdit", "label": "Beethoven", "at": 726.0999999046326, "ms": 36.6, "count": 38, "hash": -1217516165}
+{"start": 1797518004860.9, "event": "libraryEdit", "label": "reset", "at": 807.5999999046326, "ms": 26.7, "count": 100, "hash": 1724618901}
+{"start": 1797518004860.9, "event": "librarySort", "label": "A\u2013Z", "at": 877.5999999046326, "ms": 46.2, "count": 100, "hash": 196392185}
+{"start": 1797518004860.9, "event": "find", "at": 235.5, "editable": 306.7, "focus": true}
+{"start": 1797518004860.9, "mark": "library-cache-paint", "at": 635.2}
+{"start": 1797518004860.9, "mark": "library-network-paint", "at": 655.8}
+{"start": 1797518004860.9, "event": "library", "at": 617, "title": 15, "titles": 15.6, "covers": 15.7, "allRows": 49.6}
+{"start": 1797518004860.9, "event": "librarySort", "label": "Recent", "at": 974.5999999046326, "ms": 8.7, "count": 100, "hash": 1724618901}
+{"start": 1797518005910.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518005910.6, "mark": "session-known", "at": 31.1}
+{"start": 1797518005910.6, "mark": "library-cache-paint", "at": 134.3}
+{"start": 1797518005910.6, "mark": "library-network-paint", "at": 138.7}
+{"start": 1797518005910.6, "event": "reload", "at": 25.9, "title": 15.4, "titles": 16.2, "covers": 127.1, "allRows": 171.6}
+{"start": 1797518005910.6, "event": "find", "at": 272.2, "editable": 335, "focus": false}
+{"start": 1797518005910.6, "mark": "library-cache-paint", "at": 676.4}
+{"start": 1797518005910.6, "mark": "library-network-paint", "at": 696.4}
+{"start": 1797518005910.6, "event": "library", "at": 653.6, "title": 14.6, "titles": 15.2, "covers": 28, "allRows": 66.5}
+{"start": 1797518005910.6, "event": "libraryEdit", "label": "Beethoven", "at": 751.5, "ms": 325.3, "count": 38, "hash": -1217516165}
+{"start": 1797518005910.6, "event": "libraryEdit", "label": "reset", "at": 1101.7999999523163, "ms": 15.9, "count": 100, "hash": 1724618901}
+{"start": 1797518005910.6, "event": "librarySort", "label": "A\u2013Z", "at": 1169.1000000238419, "ms": 42.6, "count": 100, "hash": 196392185}
+{"start": 1797518005910.6, "event": "librarySort", "label": "Recent", "at": 1293.6000000238419, "ms": 9.6, "count": 100, "hash": 1724618901}
+{"start": 1797518009868.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518009868.3, "mark": "session-known", "at": 26.5}
+{"start": 1797518009868.3, "mark": "library-cache-paint", "at": 132.4}
+{"start": 1797518009868.3, "mark": "library-network-paint", "at": 133.6}
+{"start": 1797518009868.3, "event": "reload", "at": 21.6, "title": 16.1, "titles": 16.8, "covers": 126.6, "allRows": 170.9}
+{"start": 1797518009868.3, "event": "find", "at": 239.6, "editable": 343.2, "focus": false}
+{"start": 1797518009868.3, "mark": "library-cache-paint", "at": 634.7}
+{"start": 1797518009868.3, "mark": "library-network-paint", "at": 658.5}
+{"start": 1797518009868.3, "event": "library", "at": 611, "title": 14.8, "titles": 15.4, "covers": 30.1, "allRows": 70.8}
+{"start": 1797518009868.3, "event": "libraryEdit", "label": "Beethoven", "at": 724.7999999523163, "ms": 327.8, "count": 38, "hash": -1217516165}
+{"start": 1797518009868.3, "event": "libraryEdit", "label": "reset", "at": 1069.0999999046326, "ms": 15.7, "count": 100, "hash": 1724618901}
+{"start": 1797518009868.3, "event": "librarySort", "label": "A\u2013Z", "at": 1131.7999999523163, "ms": 45.5, "count": 100, "hash": 196392185}
+{"start": 1797518009868.3, "event": "librarySort", "label": "Recent", "at": 1209.1999999284744, "ms": 9.3, "count": 100, "hash": 1724618901}
+{"start": 1797518011118.7, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518011118.7, "mark": "session-known", "at": 26.8}
+{"start": 1797518011118.7, "mark": "library-network-paint", "at": 132.8}
+{"start": 1797518011118.7, "event": "reload", "at": 21.9, "title": 13.5, "titles": 14.2, "covers": 113, "allRows": 157.7}
+{"start": 1797518011118.7, "event": "libraryEdit", "label": "Beethoven", "at": 732.1000000238419, "ms": 30.5, "count": 38, "hash": -1217516165}
+{"start": 1797518011118.7, "event": "libraryEdit", "label": "reset", "at": 788, "ms": 20.2, "count": 100, "hash": 1724618901}
+{"start": 1797518011118.7, "event": "librarySort", "label": "A\u2013Z", "at": 847.6000000238419, "ms": 39.3, "count": 100, "hash": 196392185}
+{"start": 1797518011118.7, "event": "librarySort", "label": "Recent", "at": 923.8999999761581, "ms": 12.5, "count": 100, "hash": 1724618901}
+{"start": 1797518011118.7, "event": "find", "at": 286.1, "editable": 304.1, "focus": true}
+{"start": 1797518011118.7, "mark": "library-cache-paint", "at": 668.8}
+{"start": 1797518011118.7, "mark": "library-network-paint", "at": 695.5}
+{"start": 1797518011118.7, "event": "library", "at": 656.1, "title": 19.3, "titles": 19.9, "covers": 20, "allRows": 46.1}
+{"start": 1797518012087.6, "event": "libraryEdit", "label": "Beethoven", "at": 362.8000000715256, "ms": 30.4, "count": 38, "hash": -1217516165}
+{"start": 1797518012087.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518012087.6, "mark": "session-known", "at": 26.4}
+{"start": 1797518012087.6, "mark": "library-network-paint", "at": 139.1}
+{"start": 1797518012087.6, "event": "reload", "at": 21.8, "title": 12.9, "titles": 13.7, "covers": 120, "allRows": 163.5}
+{"start": 1797518012087.6, "event": "find", "at": 234.4, "editable": 12.3, "focus": true}
+{"start": 1797518012087.6, "mark": "library-cache-paint", "at": 309}
+{"start": 1797518012087.6, "mark": "library-network-paint", "at": 327.5}
+{"start": 1797518012087.6, "event": "library", "at": 291.9, "title": 13.9, "titles": 14.5, "covers": 14.6, "allRows": 47.2}
+{"start": 1797518012087.6, "event": "libraryEdit", "label": "reset", "at": 427.8000000715256, "ms": 15.8, "count": 100, "hash": 1724618901}
+{"start": 1797518012087.6, "event": "librarySort", "label": "A\u2013Z", "at": 478.7000000476837, "ms": 41.1, "count": 100, "hash": 196392185}
+{"start": 1797518012087.6, "event": "librarySort", "label": "Recent", "at": 571.5, "ms": 8.1, "count": 100, "hash": 1724618901}
+{"start": 1797518012714.7, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518012714.7, "mark": "session-known", "at": 27.7}
+{"start": 1797518012714.7, "mark": "library-cache-paint", "at": 131.6}
+{"start": 1797518012714.7, "mark": "library-network-paint", "at": 135.7}
+{"start": 1797518012714.7, "event": "reload", "at": 22.9, "title": 14.6, "titles": 15.3, "covers": 127.1, "allRows": 169.6}
+{"start": 1797518012714.7, "event": "find", "at": 247.1, "editable": 340.8, "focus": false}
+{"start": 1797518012714.7, "mark": "library-cache-paint", "at": 641.9}
+{"start": 1797518012714.7, "mark": "library-network-paint", "at": 681.2}
+{"start": 1797518012714.7, "event": "library", "at": 622.4, "title": 11.8, "titles": 12.6, "covers": 42.2, "allRows": 64.2}
+{"start": 1797518012714.7, "event": "libraryEdit", "label": "Beethoven", "at": 715.3999999761581, "ms": 323.5, "count": 38, "hash": -1217516165}
+{"start": 1797518012714.7, "event": "libraryEdit", "label": "reset", "at": 1124.1000000238419, "ms": 16.5, "count": 100, "hash": 1724618901}
+{"start": 1797518012714.7, "event": "librarySort", "label": "A\u2013Z", "at": 1275, "ms": 54.3, "count": 100, "hash": 196392185}
+{"start": 1797518012714.7, "event": "librarySort", "label": "Recent", "at": 1361.1999999284744, "ms": 8.9, "count": 100, "hash": 1724618901}
+{"start": 1797518012714.7, "event": "longtask", "at": 1045.7, "ms": 61}
+{"start": 1797518014128.9, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518014128.9, "mark": "session-known", "at": 28.2}
+{"start": 1797518014128.9, "mark": "library-cache-paint", "at": 128.7}
+{"start": 1797518014128.9, "mark": "library-network-paint", "at": 132.6}
+{"start": 1797518014128.9, "event": "reload", "at": 23.6, "title": 14.8, "titles": 15.8, "covers": 122.6, "allRows": 171.1}
+{"start": 1797518014128.9, "event": "find", "at": 278.4, "editable": 353.5, "focus": false}
+{"start": 1797518014128.9, "mark": "library-cache-paint", "at": 698.3}
+{"start": 1797518014128.9, "mark": "library-network-paint", "at": 714.4}
+{"start": 1797518014128.9, "event": "library", "at": 677.1, "title": 16, "titles": 16.6, "covers": 29.1, "allRows": 68.9}
+{"start": 1797518014128.9, "event": "libraryEdit", "label": "Beethoven", "at": 830.5, "ms": 329.9, "count": 38, "hash": -1217516165}
+{"start": 1797518014128.9, "event": "libraryEdit", "label": "reset", "at": 1182.3999999761581, "ms": 15.6, "count": 100, "hash": 1724618901}
+{"start": 1797518014128.9, "event": "librarySort", "label": "A\u2013Z", "at": 1243.8999999761581, "ms": 39.7, "count": 100, "hash": 196392185}
+{"start": 1797518014128.9, "event": "librarySort", "label": "Recent", "at": 1326.1999999284744, "ms": 9.5, "count": 100, "hash": 1724618901}
+{"start": 1797518015501.8, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518015501.8, "mark": "session-known", "at": 28.5}
+{"start": 1797518015501.8, "mark": "library-network-paint", "at": 135.3}
+{"start": 1797518015501.8, "event": "reload", "at": 23.4, "title": 13.6, "titles": 14.3, "covers": 114.5, "allRows": 167.3}
+{"start": 1797518015501.8, "event": "find", "at": 232.9, "editable": 25.2, "focus": true}
+{"start": 1797518015501.8, "mark": "library-cache-paint", "at": 327.4}
+{"start": 1797518015501.8, "mark": "library-network-paint", "at": 349.1}
+{"start": 1797518015501.8, "event": "library", "at": 312.3, "title": 11.8, "titles": 12.6, "covers": 12.7, "allRows": 49.2}
+{"start": 1797518015501.8, "event": "libraryEdit", "label": "Beethoven", "at": 394.59999990463257, "ms": 38.3, "count": 38, "hash": -1217516165}
+{"start": 1797518015501.8, "event": "libraryEdit", "label": "reset", "at": 467.39999997615814, "ms": 23.6, "count": 100, "hash": 1724618901}
+{"start": 1797518015501.8, "event": "librarySort", "label": "A\u2013Z", "at": 535.7999999523163, "ms": 43.6, "count": 100, "hash": 196392185}
+{"start": 1797518015501.8, "event": "librarySort", "label": "Recent", "at": 629, "ms": 8.6, "count": 100, "hash": 1724618901}
+{"start": 1797518016176.5, "event": "libraryEdit", "label": "Beethoven", "at": 363, "ms": 31.5, "count": 38, "hash": -1217516165}
+{"start": 1797518016176.5, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518016176.5, "mark": "session-known", "at": 28.1}
+{"start": 1797518016176.5, "mark": "library-cache-paint", "at": 139.6}
+{"start": 1797518016176.5, "mark": "library-network-paint", "at": 142.6}
+{"start": 1797518016176.5, "event": "reload", "at": 23.3, "title": 13.3, "titles": 13.8, "covers": 123.5, "allRows": 161.2}
+{"start": 1797518016176.5, "event": "find", "at": 225.2, "editable": 15.8, "focus": true}
+{"start": 1797518016176.5, "mark": "library-cache-paint", "at": 293.8}
+{"start": 1797518016176.5, "mark": "library-network-paint", "at": 313.4}
+{"start": 1797518016176.5, "event": "library", "at": 278.7, "title": 12.3, "titles": 12.9, "covers": 13, "allRows": 46.9}
+{"start": 1797518016176.5, "event": "libraryEdit", "label": "reset", "at": 436.8000000715256, "ms": 20.2, "count": 100, "hash": 1724618901}
+{"start": 1797518016176.5, "event": "librarySort", "label": "A\u2013Z", "at": 508.89999997615814, "ms": 44.8, "count": 100, "hash": 196392185}
+{"start": 1797518016176.5, "event": "librarySort", "label": "Recent", "at": 598.3000000715256, "ms": 8.4, "count": 100, "hash": 1724618901}
+{"start": 1797518016867.9, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518016867.9, "mark": "session-known", "at": 31}
+{"start": 1797518016867.9, "mark": "library-cache-paint", "at": 136.4}
+{"start": 1797518016867.9, "mark": "library-network-paint", "at": 140.7}
+{"start": 1797518016867.9, "event": "reload", "at": 26.2, "title": 16, "titles": 16.7, "covers": 136.7, "allRows": 175.6}
+{"start": 1797518016867.9, "event": "find", "at": 301.6, "editable": 352.2, "focus": false}
+{"start": 1797518016867.9, "event": "longtask", "at": 616.3, "ms": 56}
+{"start": 1797518016867.9, "mark": "library-cache-paint", "at": 719.6}
+{"start": 1797518016867.9, "mark": "library-network-paint", "at": 740.9}
+{"start": 1797518016867.9, "event": "library", "at": 696.8, "title": 17.3, "titles": 17.9, "covers": 30.1, "allRows": 71}
+{"start": 1797518016867.9, "event": "libraryEdit", "label": "Beethoven", "at": 847.3999999761581, "ms": 328.7, "count": 38, "hash": -1217516165}
+{"start": 1797518016867.9, "event": "libraryEdit", "label": "reset", "at": 1191, "ms": 15.4, "count": 100, "hash": 1724618901}
+{"start": 1797518016867.9, "event": "librarySort", "label": "A\u2013Z", "at": 1273.8999999761581, "ms": 49.5, "count": 100, "hash": 196392185}
+{"start": 1797518016867.9, "event": "librarySort", "label": "Recent", "at": 1367.6999999284744, "ms": 8.7, "count": 100, "hash": 1724618901}
+{"start": 1797518018285.1, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518018285.1, "mark": "session-known", "at": 26.9}
+{"start": 1797518018285.1, "mark": "library-cache-paint", "at": 123.4}
+{"start": 1797518018285.1, "mark": "library-network-paint", "at": 133.8}
+{"start": 1797518018285.1, "event": "reload", "at": 22.3, "title": 14.7, "titles": 15.3, "covers": 133.1, "allRows": 184.1}
+{"start": 1797518018285.1, "event": "find", "at": 232.8, "editable": 354.1, "focus": false}
+{"start": 1797518018285.1, "mark": "library-cache-paint", "at": 663.4}
+{"start": 1797518018285.1, "mark": "library-network-paint", "at": 692.7}
+{"start": 1797518018285.1, "event": "library", "at": 628.2, "title": 27.2, "titles": 27.8, "covers": 41.8, "allRows": 89.4}
+{"start": 1797518018285.1, "event": "libraryEdit", "label": "Beethoven", "at": 744.5, "ms": 328.1, "count": 38, "hash": -1217516165}
+{"start": 1797518018285.1, "event": "libraryEdit", "label": "reset", "at": 1094.1000000238419, "ms": 14.8, "count": 100, "hash": 1724618901}
+{"start": 1797518018285.1, "event": "librarySort", "label": "A\u2013Z", "at": 1146.8000000715256, "ms": 44.6, "count": 100, "hash": 196392185}
+{"start": 1797518018285.1, "event": "librarySort", "label": "Recent", "at": 1231, "ms": 9.4, "count": 100, "hash": 1724618901}
+{"start": 1797518019560.2, "event": "libraryEdit", "label": "Beethoven", "at": 344.7000000476837, "ms": 27.2, "count": 38, "hash": -1217516165}
+{"start": 1797518019560.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518019560.2, "mark": "session-known", "at": 26}
+{"start": 1797518019560.2, "mark": "library-network-paint", "at": 137}
+{"start": 1797518019560.2, "event": "reload", "at": 21.2, "title": 12.7, "titles": 13.3, "covers": 119.8, "allRows": 149.3}
+{"start": 1797518019560.2, "event": "find", "at": 222.2, "editable": 10.1, "focus": true}
+{"start": 1797518019560.2, "mark": "library-cache-paint", "at": 295.2}
+{"start": 1797518019560.2, "mark": "library-network-paint", "at": 312.2}
+{"start": 1797518019560.2, "event": "library", "at": 279.6, "title": 12.4, "titles": 13.1, "covers": 13.1, "allRows": 39.6}
+{"start": 1797518019560.2, "event": "libraryEdit", "label": "reset", "at": 407.60000002384186, "ms": 17.1, "count": 100, "hash": 1724618901}
+{"start": 1797518019560.2, "event": "librarySort", "label": "A\u2013Z", "at": 472.7999999523163, "ms": 46.4, "count": 100, "hash": 196392185}
+{"start": 1797518019560.2, "event": "librarySort", "label": "Recent", "at": 550.2999999523163, "ms": 7.8, "count": 100, "hash": 1724618901}
+{"start": 1797518020150.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518020150.2, "mark": "session-known", "at": 25.4}
+{"start": 1797518020150.2, "mark": "library-cache-paint", "at": 130.3}
+{"start": 1797518020150.2, "mark": "library-network-paint", "at": 136.7}
+{"start": 1797518020150.2, "event": "reload", "at": 21, "title": 12.8, "titles": 13.4, "covers": 119.6, "allRows": 154.5}
+{"start": 1797518020150.2, "event": "libraryEdit", "label": "Beethoven", "at": 734.2999999523163, "ms": 28.5, "count": 38, "hash": -1217516165}
+{"start": 1797518020150.2, "event": "libraryEdit", "label": "reset", "at": 801.6000000238419, "ms": 20.2, "count": 100, "hash": 1724618901}
+{"start": 1797518020150.2, "event": "librarySort", "label": "A\u2013Z", "at": 865.2999999523163, "ms": 42.9, "count": 100, "hash": 196392185}
+{"start": 1797518020150.2, "event": "librarySort", "label": "Recent", "at": 936.5, "ms": 7.1, "count": 100, "hash": 1724618901}
+{"start": 1797518020150.2, "event": "find", "at": 262.2, "editable": 306.3, "focus": true}
+{"start": 1797518020150.2, "mark": "library-cache-paint", "at": 669.9}
+{"start": 1797518020150.2, "mark": "library-network-paint", "at": 694.5}
+{"start": 1797518020150.2, "event": "library", "at": 656.3, "title": 19.8, "titles": 20.5, "covers": 20.6, "allRows": 43.9}
+{"start": 1797518021125.5, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518021125.5, "mark": "session-known", "at": 46.2}
+{"start": 1797518021125.5, "mark": "library-network-paint", "at": 158.8}
+{"start": 1797518021125.5, "event": "reload", "at": 23, "title": 34.4, "titles": 35.2, "covers": 159.5, "allRows": 186.7}
+{"start": 1797518021125.5, "event": "find", "at": 269.8, "editable": 331.8, "focus": false}
+{"start": 1797518021125.5, "mark": "library-cache-paint", "at": 655.8}
+{"start": 1797518021125.5, "mark": "library-network-paint", "at": 687.6}
+{"start": 1797518021125.5, "event": "library", "at": 632.6, "title": 14.1, "titles": 14.7, "covers": 43.8, "allRows": 63.8}
+{"start": 1797518021125.5, "event": "libraryEdit", "label": "Beethoven", "at": 726.3999999761581, "ms": 321.7, "count": 38, "hash": -1217516165}
+{"start": 1797518021125.5, "event": "libraryEdit", "label": "reset", "at": 1063.7000000476837, "ms": 19.4, "count": 100, "hash": 1724618901}
+{"start": 1797518021125.5, "event": "librarySort", "label": "A\u2013Z", "at": 1126, "ms": 42.1, "count": 100, "hash": 196392185}
+{"start": 1797518021125.5, "event": "librarySort", "label": "Recent", "at": 1205.5, "ms": 9, "count": 100, "hash": 1724618901}
+{"start": 1797518022386.4, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518022386.4, "mark": "session-known", "at": 28.1}
+{"start": 1797518022386.4, "mark": "library-network-paint", "at": 132.5}
+{"start": 1797518022386.4, "event": "reload", "at": 23.2, "title": 12.7, "titles": 13.3, "covers": 126.6, "allRows": 179.6}
+{"start": 1797518022386.4, "event": "find", "at": 254.4, "editable": 335, "focus": false}
+{"start": 1797518022386.4, "mark": "library-cache-paint", "at": 640.3}
+{"start": 1797518022386.4, "mark": "library-network-paint", "at": 663.9}
+{"start": 1797518022386.4, "event": "library", "at": 616.7, "title": 16.3, "titles": 16.9, "covers": 33.5, "allRows": 63}
+{"start": 1797518022386.4, "event": "libraryEdit", "label": "Beethoven", "at": 717.5999999046326, "ms": 328.1, "count": 38, "hash": -1217516165}
+{"start": 1797518022386.4, "event": "libraryEdit", "label": "reset", "at": 1076, "ms": 15.5, "count": 100, "hash": 1724618901}
+{"start": 1797518022386.4, "event": "librarySort", "label": "A\u2013Z", "at": 1135, "ms": 44.3, "count": 100, "hash": 196392185}
+{"start": 1797518022386.4, "event": "librarySort", "label": "Recent", "at": 1219.0999999046326, "ms": 8.9, "count": 100, "hash": 1724618901}
+{"start": 1797518023655.7, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518023655.7, "mark": "session-known", "at": 31.2}
+{"start": 1797518023655.7, "mark": "library-network-paint", "at": 145.6}
+{"start": 1797518023655.7, "event": "reload", "at": 22.6, "title": 20.2, "titles": 21.2, "covers": 127.2, "allRows": 160.5}
+{"start": 1797518023655.7, "event": "find", "at": 238.7, "editable": 14.5, "focus": true}
+{"start": 1797518023655.7, "mark": "library-cache-paint", "at": 315.7}
+{"start": 1797518023655.7, "mark": "library-network-paint", "at": 334.1}
+{"start": 1797518023655.7, "event": "library", "at": 300.4, "title": 12, "titles": 12.7, "covers": 12.7, "allRows": 44.3}
+{"start": 1797518023655.7, "event": "libraryEdit", "label": "Beethoven", "at": 377.60000002384186, "ms": 35.3, "count": 38, "hash": -1217516165}
+{"start": 1797518023655.7, "event": "libraryEdit", "label": "reset", "at": 434.2999999523163, "ms": 17.8, "count": 100, "hash": 1724618901}
+{"start": 1797518023655.7, "event": "librarySort", "label": "A\u2013Z", "at": 499.5, "ms": 38.2, "count": 100, "hash": 196392185}
+{"start": 1797518023655.7, "event": "librarySort", "label": "Recent", "at": 578, "ms": 8.2, "count": 100, "hash": 1724618901}
+{"start": 1797518024286.9, "event": "libraryEdit", "label": "Beethoven", "at": 363.3000000715256, "ms": 30.1, "count": 38, "hash": -1217516165}
+{"start": 1797518024286.9, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518024286.9, "mark": "session-known", "at": 26.6}
+{"start": 1797518024286.9, "mark": "library-network-paint", "at": 136.5}
+{"start": 1797518024286.9, "event": "reload", "at": 21.5, "title": 13.4, "titles": 14, "covers": 115.9, "allRows": 153.2}
+{"start": 1797518024286.9, "event": "find", "at": 217, "editable": 13.4, "focus": true}
+{"start": 1797518024286.9, "mark": "library-cache-paint", "at": 289.6}
+{"start": 1797518024286.9, "mark": "library-network-paint", "at": 318.7}
+{"start": 1797518024286.9, "event": "library", "at": 275.4, "title": 10.5, "titles": 11, "covers": 11.1, "allRows": 50.9}
+{"start": 1797518024286.9, "event": "libraryEdit", "label": "reset", "at": 414.90000009536743, "ms": 20.3, "count": 100, "hash": 1724618901}
+{"start": 1797518024286.9, "event": "librarySort", "label": "A\u2013Z", "at": 480.7000000476837, "ms": 41.6, "count": 100, "hash": 196392185}
+{"start": 1797518024286.9, "event": "librarySort", "label": "Recent", "at": 567.4000000953674, "ms": 8.2, "count": 100, "hash": 1724618901}
+{"start": 1797518024908.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518024908.6, "mark": "session-known", "at": 26.1}
+{"start": 1797518024908.6, "mark": "library-cache-paint", "at": 129.2}
+{"start": 1797518024908.6, "mark": "library-network-paint", "at": 130.3}
+{"start": 1797518024908.6, "event": "reload", "at": 21.3, "title": 18.7, "titles": 19.3, "covers": 129.3, "allRows": 168.7}
+{"start": 1797518024908.6, "event": "find", "at": 308.4, "editable": 347, "focus": false}
+{"start": 1797518024908.6, "mark": "library-cache-paint", "at": 721.1}
+{"start": 1797518024908.6, "mark": "library-network-paint", "at": 751.5}
+{"start": 1797518024908.6, "event": "library", "at": 697.3, "title": 18.7, "titles": 19.2, "covers": 37.3, "allRows": 76.7}
+{"start": 1797518024908.6, "event": "libraryEdit", "label": "Beethoven", "at": 799.3000000715256, "ms": 319.4, "count": 38, "hash": -1217516165}
+{"start": 1797518024908.6, "event": "libraryEdit", "label": "reset", "at": 1141, "ms": 14.9, "count": 100, "hash": 1724618901}
+{"start": 1797518024908.6, "event": "librarySort", "label": "A\u2013Z", "at": 1201.3000000715256, "ms": 44.2, "count": 100, "hash": 196392185}
+{"start": 1797518024908.6, "event": "librarySort", "label": "Recent", "at": 1278.8999999761581, "ms": 18.8, "count": 100, "hash": 1724618901}
+{"start": 1797518026236, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518026236, "mark": "session-known", "at": 26.8}
+{"start": 1797518026236, "mark": "library-cache-paint", "at": 129.7}
+{"start": 1797518026236, "mark": "library-network-paint", "at": 132.8}
+{"start": 1797518026236, "event": "reload", "at": 22.1, "title": 15.3, "titles": 16.1, "covers": 133, "allRows": 171.3}
+{"start": 1797518026236, "event": "find", "at": 243, "editable": 344.1, "focus": false}
+{"start": 1797518026236, "mark": "library-cache-paint", "at": 637.1}
+{"start": 1797518026236, "mark": "library-network-paint", "at": 660.6}
+{"start": 1797518026236, "event": "library", "at": 615.4, "title": 13.8, "titles": 14.5, "covers": 46.4, "allRows": 61.5}
+{"start": 1797518026236, "event": "libraryEdit", "label": "Beethoven", "at": 711.9000000953674, "ms": 322.3, "count": 38, "hash": -1217516165}
+{"start": 1797518026236, "event": "libraryEdit", "label": "reset", "at": 1057.2000000476837, "ms": 15.3, "count": 100, "hash": 1724618901}
+{"start": 1797518026236, "event": "librarySort", "label": "A\u2013Z", "at": 1119.1000000238419, "ms": 49.7, "count": 100, "hash": 196392185}
+{"start": 1797518026236, "event": "librarySort", "label": "Recent", "at": 1311.5, "ms": 8.8, "count": 100, "hash": 1724618901}
+{"start": 1797518027603.7, "event": "libraryEdit", "label": "Beethoven", "at": 345.8000000715256, "ms": 32.2, "count": 38, "hash": -1217516165}
+{"start": 1797518027603.7, "event": "libraryEdit", "label": "reset", "at": 401.89999997615814, "ms": 18.6, "count": 100, "hash": 1724618901}
+{"start": 1797518027603.7, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518027603.7, "mark": "session-known", "at": 29.2}
+{"start": 1797518027603.7, "mark": "library-network-paint", "at": 143}
+{"start": 1797518027603.7, "event": "reload", "at": 24.8, "title": 15.8, "titles": 16.4, "covers": 118.7, "allRows": 157.9}
+{"start": 1797518027603.7, "event": "find", "at": 221.8, "editable": 16.9, "focus": true}
+{"start": 1797518027603.7, "mark": "library-cache-paint", "at": 296.2}
+{"start": 1797518027603.7, "mark": "library-network-paint", "at": 312.5}
+{"start": 1797518027603.7, "event": "library", "at": 283.1, "title": 10.3, "titles": 10.8, "covers": 10.8, "allRows": 41.7}
+{"start": 1797518027603.7, "event": "librarySort", "label": "A\u2013Z", "at": 459.3000000715256, "ms": 35.2, "count": 100, "hash": 196392185}
+{"start": 1797518027603.7, "event": "librarySort", "label": "Recent", "at": 527.1000000238419, "ms": 7.9, "count": 100, "hash": 1724618901}
+{"start": 1797518028183.8, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518028183.8, "mark": "session-known", "at": 27.7}
+{"start": 1797518028183.8, "mark": "library-network-paint", "at": 135.9}
+{"start": 1797518028183.8, "event": "reload", "at": 23, "title": 16.5, "titles": 17.1, "covers": 129.1, "allRows": 210.7}
+{"start": 1797518028183.8, "event": "find", "at": 789.8, "editable": 12.5, "focus": true}
+{"start": 1797518028183.8, "mark": "library-cache-paint", "at": 870.9}
+{"start": 1797518028183.8, "event": "longtask", "at": 887.9, "ms": 74}
+{"start": 1797518028183.8, "mark": "library-network-paint", "at": 966.6}
+{"start": 1797518028183.8, "event": "library", "at": 853.2, "title": 13.6, "titles": 14.4, "covers": 14.4, "allRows": 120.6}
+{"start": 1797518028183.8, "event": "libraryEdit", "label": "Beethoven", "at": 1169.7999999523163, "ms": 78.2, "count": 38, "hash": -1217516165}
+{"start": 1797518028183.8, "event": "libraryEdit", "label": "reset", "at": 1472.3999999761581, "ms": 121.8, "count": 100, "hash": 1724618901}
+{"start": 1797518028183.8, "event": "librarySort", "label": "A\u2013Z", "at": 1734.1000000238419, "ms": 52.6, "count": 100, "hash": 196392185}
+{"start": 1797518028183.8, "event": "librarySort", "label": "Recent", "at": 1902.2999999523163, "ms": 8, "count": 100, "hash": 1724618901}
+{"start": 1797518030208.8, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518030208.8, "mark": "session-known", "at": 43.6}
+{"start": 1797518030208.8, "mark": "library-cache-paint", "at": 140.3}
+{"start": 1797518030208.8, "mark": "library-network-paint", "at": 149.1}
+{"start": 1797518030208.8, "event": "reload", "at": 36.5, "title": 20.8, "titles": 21.4, "covers": 123.9, "allRows": 182.7}
+{"start": 1797518030208.8, "event": "find", "at": 497.2, "editable": 326.5, "focus": false}
+{"start": 1797518030208.8, "mark": "library-cache-paint", "at": 924}
+{"start": 1797518030208.8, "mark": "library-network-paint", "at": 944.3}
+{"start": 1797518030208.8, "event": "library", "at": 902.3, "title": 16.4, "titles": 16.9, "covers": 28.8, "allRows": 86.6}
+{"start": 1797518030208.8, "event": "libraryEdit", "label": "Beethoven", "at": 1040.1999999284744, "ms": 342.4, "count": 38, "hash": -1217516165}
+{"start": 1797518030208.8, "event": "libraryEdit", "label": "reset", "at": 1411.2999999523163, "ms": 14.6, "count": 100, "hash": 1724618901}
+{"start": 1797518030208.8, "event": "librarySort", "label": "A\u2013Z", "at": 1507.1999999284744, "ms": 60.6, "count": 100, "hash": 196392185}
+{"start": 1797518030208.8, "event": "librarySort", "label": "Recent", "at": 1635.7999999523163, "ms": 9.6, "count": 100, "hash": 1724618901}
+{"start": 1797518047107.9, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518047107.9, "mark": "session-known", "at": 125.1}
+{"start": 1797518047107.9, "mark": "library-cache-paint", "at": 174.9}
+{"start": 1797518047107.9, "mark": "library-network-paint", "at": 178.1}
+{"start": 1797518047107.9, "event": "reload", "at": 27.5, "title": 106.6, "titles": 107.2, "covers": 169.7, "allRows": 230.4}
+{"start": 1797518047107.9, "event": "find", "at": 317.1, "editable": 356.7, "focus": false}
+{"start": 1797518047107.9, "mark": "library-cache-paint", "at": 752.1}
+{"start": 1797518047107.9, "mark": "library-network-paint", "at": 769.6}
+{"start": 1797518047107.9, "event": "library", "at": 711.7, "title": 90.3, "titles": 91.1, "allRows": 91.1, "covers": 125.4}
+{"start": 1797518047107.9, "event": "libraryEdit", "label": "Beethoven", "at": 867, "ms": 334.5, "count": 38, "hash": -1217516165}
+{"start": 1797518047107.9, "event": "libraryEdit", "label": "reset", "at": 1222.1000000238419, "ms": 15.6, "count": 100, "hash": 1724618901}
+{"start": 1797518047107.9, "event": "librarySort", "label": "A\u2013Z", "at": 1298.8999999761581, "ms": 41, "count": 100, "hash": 196392185}
+{"start": 1797518047107.9, "event": "librarySort", "label": "Recent", "at": 1378.1000000238419, "ms": 9.9, "count": 100, "hash": 1724618901}
+{"start": 1797518048531.1, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518048531.1, "mark": "session-known", "at": 33.2}
+{"start": 1797518048531.1, "mark": "library-network-paint", "at": 143}
+{"start": 1797518048531.1, "event": "reload", "at": 27, "title": 18.6, "titles": 19.1, "covers": 116.5, "allRows": 165.3}
+{"start": 1797518048531.1, "event": "find", "at": 233.4, "editable": 16.5, "focus": true}
+{"start": 1797518048531.1, "mark": "library-cache-paint", "at": 329.2}
+{"start": 1797518048531.1, "mark": "library-network-paint", "at": 351.4}
+{"start": 1797518048531.1, "event": "library", "at": 311.6, "title": 14.3, "titles": 14.9, "covers": 15.1, "allRows": 49.1}
+{"start": 1797518048531.1, "event": "libraryEdit", "label": "Beethoven", "at": 394.09999990463257, "ms": 37.5, "count": 38, "hash": -1217516165}
+{"start": 1797518048531.1, "event": "libraryEdit", "label": "reset", "at": 460.5, "ms": 20.7, "count": 100, "hash": 1724618901}
+{"start": 1797518048531.1, "event": "librarySort", "label": "A\u2013Z", "at": 527.3999999761581, "ms": 59.7, "count": 100, "hash": 196392185}
+{"start": 1797518048531.1, "event": "librarySort", "label": "Recent", "at": 642, "ms": 77.3, "count": 100, "hash": 1724618901}
+{"start": 1797518048531.1, "event": "longtask", "at": 641.3, "ms": 54}
+{"start": 1797518048531.1, "event": "longtask", "at": 696.1, "ms": 57}
+{"start": 1797518049338.9, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518049338.9, "mark": "session-known", "at": 30.3}
+{"start": 1797518049338.9, "mark": "library-network-paint", "at": 149.8}
+{"start": 1797518049338.9, "event": "reload", "at": 25.3, "title": 17.1, "titles": 17.8, "covers": 128.4, "allRows": 168.5}
+{"start": 1797518049338.9, "event": "find", "at": 243.5, "editable": 12.7, "focus": true}
+{"start": 1797518049338.9, "mark": "library-cache-paint", "at": 358.5}
+{"start": 1797518049338.9, "mark": "library-network-paint", "at": 379.1}
+{"start": 1797518049338.9, "event": "library", "at": 341.4, "title": 13.7, "titles": 14.5, "covers": 14.6, "allRows": 48.2}
+{"start": 1797518049338.9, "event": "libraryEdit", "label": "Beethoven", "at": 420.39999997615814, "ms": 30.9, "count": 38, "hash": -1217516165}
+{"start": 1797518049338.9, "event": "libraryEdit", "label": "reset", "at": 508.2000000476837, "ms": 34.5, "count": 100, "hash": 1724618901}
+{"start": 1797518049338.9, "event": "librarySort", "label": "A\u2013Z", "at": 588.3999999761581, "ms": 42.2, "count": 100, "hash": 196392185}
+{"start": 1797518049338.9, "event": "librarySort", "label": "Recent", "at": 669.1000000238419, "ms": 7.5, "count": 100, "hash": 1724618901}
+{"start": 1797518050057.1, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518050057.1, "mark": "session-known", "at": 28.3}
+{"start": 1797518050057.1, "mark": "library-cache-paint", "at": 135.3}
+{"start": 1797518050057.1, "mark": "library-network-paint", "at": 136.5}
+{"start": 1797518050057.1, "event": "reload", "at": 23.4, "title": 15.8, "titles": 16.5, "covers": 126.8, "allRows": 171.3}
+{"start": 1797518050057.1, "event": "find", "at": 247.5, "editable": 339, "focus": false}
+{"start": 1797518050057.1, "mark": "library-cache-paint", "at": 638.1}
+{"start": 1797518050057.1, "mark": "library-network-paint", "at": 662.6}
+{"start": 1797518050057.1, "event": "library", "at": 616.6, "title": 13.3, "titles": 14, "covers": 31.4, "allRows": 71.8}
+{"start": 1797518050057.1, "event": "libraryEdit", "label": "Beethoven", "at": 721.5, "ms": 325.5, "count": 38, "hash": -1217516165}
+{"start": 1797518050057.1, "event": "libraryEdit", "label": "reset", "at": 1072.8000000715256, "ms": 16.1, "count": 100, "hash": 1724618901}
+{"start": 1797518050057.1, "event": "librarySort", "label": "A\u2013Z", "at": 1133.2000000476837, "ms": 43.1, "count": 100, "hash": 196392185}
+{"start": 1797518050057.1, "event": "librarySort", "label": "Recent", "at": 1217.8000000715256, "ms": 10.2, "count": 100, "hash": 1724618901}
+{"start": 1797518051325.7, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518051325.7, "mark": "session-known", "at": 26.7}
+{"start": 1797518051325.7, "mark": "library-cache-paint", "at": 128.4}
+{"start": 1797518051325.7, "mark": "library-network-paint", "at": 133.1}
+{"start": 1797518051325.7, "event": "reload", "at": 22.1, "title": 14.8, "titles": 15.4, "covers": 126.1, "allRows": 167.6}
+{"start": 1797518051325.7, "event": "find", "at": 253.2, "editable": 333.4, "focus": false}
+{"start": 1797518051325.7, "mark": "library-cache-paint", "at": 656.4}
+{"start": 1797518051325.7, "mark": "library-network-paint", "at": 683.3}
+{"start": 1797518051325.7, "event": "library", "at": 621, "title": 27.4, "titles": 28, "covers": 45.7, "allRows": 85.2}
+{"start": 1797518051325.7, "event": "libraryEdit", "label": "Beethoven", "at": 735.3999999761581, "ms": 323.1, "count": 38, "hash": -1217516165}
+{"start": 1797518051325.7, "event": "libraryEdit", "label": "reset", "at": 1079, "ms": 19.5, "count": 100, "hash": 1724618901}
+{"start": 1797518051325.7, "event": "librarySort", "label": "A\u2013Z", "at": 1142, "ms": 53.7, "count": 100, "hash": 196392185}
+{"start": 1797518051325.7, "event": "librarySort", "label": "Recent", "at": 1236.7000000476837, "ms": 9.8, "count": 100, "hash": 1724618901}
+{"start": 1797518052615, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518052615, "mark": "session-known", "at": 27.7}
+{"start": 1797518052615, "mark": "library-network-paint", "at": 141.7}
+{"start": 1797518052615, "event": "reload", "at": 22.7, "title": 12.8, "titles": 13.7, "covers": 123.6, "allRows": 158.8}
+{"start": 1797518052615, "event": "find", "at": 227.2, "editable": 10.4, "focus": true}
+{"start": 1797518052615, "mark": "library-cache-paint", "at": 299.6}
+{"start": 1797518052615, "mark": "library-network-paint", "at": 322.1}
+{"start": 1797518052615, "event": "library", "at": 281.6, "title": 14, "titles": 14.6, "covers": 14.7, "allRows": 54.1}
+{"start": 1797518052615, "event": "libraryEdit", "label": "Beethoven", "at": 386.5, "ms": 63.7, "count": 38, "hash": -1217516165}
+{"start": 1797518052615, "event": "libraryEdit", "label": "reset", "at": 501, "ms": 19.2, "count": 100, "hash": 1724618901}
+{"start": 1797518052615, "event": "librarySort", "label": "A\u2013Z", "at": 565.5, "ms": 38.7, "count": 100, "hash": 196392185}
+{"start": 1797518052615, "event": "librarySort", "label": "Recent", "at": 650.8999999761581, "ms": 9.4, "count": 100, "hash": 1724618901}
+{"start": 1797518053325.5, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518053325.5, "mark": "session-known", "at": 33.1}
+{"start": 1797518053325.5, "mark": "library-network-paint", "at": 165.1}
+{"start": 1797518053325.5, "event": "reload", "at": 28.1, "title": 14.1, "titles": 14.9, "covers": 155.2, "allRows": 215.4}
+{"start": 1797518053325.5, "event": "find", "at": 385.8, "editable": 16.9, "focus": true}
+{"start": 1797518053325.5, "event": "libraryEdit", "label": "Beethoven", "at": 608.2999999523163, "ms": 38, "count": 38, "hash": -1217516165}
+{"start": 1797518053325.5, "event": "libraryEdit", "label": "reset", "at": 689.6999999284744, "ms": 16.4, "count": 100, "hash": 1724618901}
+{"start": 1797518053325.5, "event": "librarySort", "label": "A\u2013Z", "at": 748, "ms": 73.2, "count": 100, "hash": 196392185}
+{"start": 1797518053325.5, "event": "librarySort", "label": "Recent", "at": 861.8999999761581, "ms": 34.8, "count": 100, "hash": 1724618901}
+{"start": 1797518053325.5, "mark": "library-cache-paint", "at": 514.8}
+{"start": 1797518053325.5, "mark": "library-network-paint", "at": 543.6}
+{"start": 1797518053325.5, "event": "library", "at": 484.7, "title": 25.5, "titles": 26.2, "covers": 26.3, "allRows": 65.7}
+{"start": 1797518054269.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518054269.6, "mark": "session-known", "at": 30.5}
+{"start": 1797518054269.6, "mark": "library-cache-paint", "at": 137.7}
+{"start": 1797518054269.6, "mark": "library-network-paint", "at": 138.8}
+{"start": 1797518054269.6, "event": "reload", "at": 25.1, "title": 16.3, "titles": 16.9, "covers": 134.1, "allRows": 166.9}
+{"start": 1797518054269.6, "event": "find", "at": 251.1, "editable": 335.4, "focus": false}
+{"start": 1797518054269.6, "mark": "library-cache-paint", "at": 643.3}
+{"start": 1797518054269.6, "mark": "library-network-paint", "at": 664.1}
+{"start": 1797518054269.6, "event": "library", "at": 613.3, "title": 25, "titles": 25.6, "covers": 35.4, "allRows": 72.3}
+{"start": 1797518054269.6, "event": "libraryEdit", "label": "Beethoven", "at": 708.1999999284744, "ms": 328.3, "count": 38, "hash": -1217516165}
+{"start": 1797518054269.6, "event": "libraryEdit", "label": "reset", "at": 1055, "ms": 16.9, "count": 100, "hash": 1724618901}
+{"start": 1797518054269.6, "event": "librarySort", "label": "A\u2013Z", "at": 1120.0999999046326, "ms": 50.7, "count": 100, "hash": 196392185}
+{"start": 1797518054269.6, "event": "librarySort", "label": "Recent", "at": 1207.7999999523163, "ms": 9.5, "count": 100, "hash": 1724618901}
+{"start": 1797518055527.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518055527.2, "mark": "session-known", "at": 27.9}
+{"start": 1797518055527.2, "mark": "library-cache-paint", "at": 124.5}
+{"start": 1797518055527.2, "mark": "library-network-paint", "at": 143.2}
+{"start": 1797518055527.2, "event": "reload", "at": 23.2, "title": 15.3, "titles": 16.1, "covers": 126.1, "allRows": 167.9}
+{"start": 1797518055527.2, "event": "find", "at": 245.5, "editable": 334.1, "focus": false}
+{"start": 1797518055527.2, "mark": "library-cache-paint", "at": 631.3}
+{"start": 1797518055527.2, "mark": "library-network-paint", "at": 659.2}
+{"start": 1797518055527.2, "event": "library", "at": 612.5, "title": 12.4, "titles": 13, "covers": 32.1, "allRows": 68.2}
+{"start": 1797518055527.2, "event": "libraryEdit", "label": "Beethoven", "at": 825.8999999761581, "ms": 336.5, "count": 38, "hash": -1217516165}
+{"start": 1797518055527.2, "event": "libraryEdit", "label": "reset", "at": 1227.6000000238419, "ms": 16.2, "count": 100, "hash": 1724618901}
+{"start": 1797518055527.2, "event": "librarySort", "label": "A\u2013Z", "at": 1291.1000000238419, "ms": 98.5, "count": 100, "hash": 196392185}
+{"start": 1797518055527.2, "event": "librarySort", "label": "Recent", "at": 1497.8000000715256, "ms": 9, "count": 100, "hash": 1724618901}
+{"start": 1797518057234.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518057234.2, "mark": "session-known", "at": 32.9}
+{"start": 1797518057234.2, "mark": "library-cache-paint", "at": 140.6}
+{"start": 1797518057234.2, "mark": "library-network-paint", "at": 144.8}
+{"start": 1797518057234.2, "event": "reload", "at": 26.8, "title": 15.4, "titles": 16.2, "covers": 118.5, "allRows": 171.7}
+{"start": 1797518057234.2, "event": "find", "at": 302.4, "editable": 12.5, "focus": true}
+{"start": 1797518057234.2, "event": "libraryEdit", "label": "Beethoven", "at": 576.2000000476837, "ms": 62.2, "count": 38, "hash": -1217516165}
+{"start": 1797518057234.2, "event": "libraryEdit", "label": "reset", "at": 702, "ms": 31.3, "count": 100, "hash": 1724618901}
+{"start": 1797518057234.2, "event": "librarySort", "label": "A\u2013Z", "at": 785.8000000715256, "ms": 57.8, "count": 100, "hash": 196392185}
+{"start": 1797518057234.2, "mark": "library-cache-paint", "at": 475.6}
+{"start": 1797518057234.2, "mark": "library-network-paint", "at": 497.4}
+{"start": 1797518057234.2, "event": "library", "at": 462.8, "title": 8.4, "titles": 9, "covers": 9.1, "allRows": 41.4}
+{"start": 1797518057234.2, "event": "librarySort", "label": "Recent", "at": 925.3000000715256, "ms": 6.7, "count": 100, "hash": 1724618901}
+{"start": 1797518058265.8, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518058265.8, "mark": "session-known", "at": 28.1}
+{"start": 1797518058265.8, "mark": "library-network-paint", "at": 137.3}
+{"start": 1797518058265.8, "event": "reload", "at": 23, "title": 14, "titles": 14.6, "covers": 187.5, "allRows": 207.1}
+{"start": 1797518058265.8, "event": "libraryEdit", "label": "Beethoven", "at": 986.7000000476837, "ms": 35.7, "count": 38, "hash": -1217516165}
+{"start": 1797518058265.8, "event": "find", "at": 638.8, "editable": 13.8, "focus": true}
+{"start": 1797518058265.8, "mark": "library-cache-paint", "at": 827.2}
+{"start": 1797518058265.8, "event": "library", "at": 813.3, "title": 8.6, "titles": 9.1, "covers": 9.1, "allRows": 42.5}
+{"start": 1797518058265.8, "mark": "library-network-paint", "at": 850.4}
+{"start": 1797518058265.8, "event": "libraryEdit", "label": "reset", "at": 1111.7999999523163, "ms": 49.2, "count": 100, "hash": 1724618901}
+{"start": 1797518058265.8, "event": "librarySort", "label": "A\u2013Z", "at": 1356.5, "ms": 47.2, "count": 100, "hash": 196392185}
+{"start": 1797518058265.8, "event": "librarySort", "label": "Recent", "at": 1456.3999999761581, "ms": 7.9, "count": 100, "hash": 1724618901}
+{"start": 1797518058265.8, "event": "longtask", "at": 1176.3, "ms": 102}
+{"start": 1797518059934.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518059934.3, "mark": "session-known", "at": 38.1}
+{"start": 1797518059934.3, "mark": "library-cache-paint", "at": 142.3}
+{"start": 1797518059934.3, "mark": "library-network-paint", "at": 143.3}
+{"start": 1797518059934.3, "event": "reload", "at": 32.8, "title": 19.2, "titles": 19.9, "covers": 122.1, "allRows": 192.9}
+{"start": 1797518059934.3, "event": "find", "at": 288.9, "editable": 338.2, "focus": false}
+{"start": 1797518059934.3, "mark": "library-cache-paint", "at": 685.5}
+{"start": 1797518059934.3, "mark": "library-network-paint", "at": 710.8}
+{"start": 1797518059934.3, "event": "library", "at": 665.7, "title": 11.2, "titles": 12.3, "covers": 46.3, "allRows": 75.8}
+{"start": 1797518059934.3, "event": "libraryEdit", "label": "Beethoven", "at": 907.8000000715256, "ms": 323.7, "count": 38, "hash": -1217516165}
+{"start": 1797518059934.3, "event": "libraryEdit", "label": "reset", "at": 1247.3000000715256, "ms": 16.5, "count": 100, "hash": 1724618901}
+{"start": 1797518059934.3, "event": "librarySort", "label": "A\u2013Z", "at": 1307.2000000476837, "ms": 58.2, "count": 100, "hash": 196392185}
+{"start": 1797518059934.3, "event": "librarySort", "label": "Recent", "at": 1411.1000000238419, "ms": 9.6, "count": 100, "hash": 1724618901}
+{"start": 1797518061533.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518061533.6, "mark": "session-known", "at": 28.1}
+{"start": 1797518061533.6, "mark": "library-cache-paint", "at": 133.3}
+{"start": 1797518061533.6, "mark": "library-network-paint", "at": 137.8}
+{"start": 1797518061533.6, "event": "reload", "at": 22.9, "title": 17, "titles": 17.6, "covers": 129.6, "allRows": 174.5}
+{"start": 1797518061533.6, "event": "find", "at": 263, "editable": 348.3, "focus": false}
+{"start": 1797518061533.6, "mark": "library-cache-paint", "at": 659.1}
+{"start": 1797518061533.6, "mark": "library-network-paint", "at": 677.1}
+{"start": 1797518061533.6, "event": "library", "at": 640.1, "title": 13.8, "titles": 14.3, "covers": 30.4, "allRows": 66.4}
+{"start": 1797518061533.6, "event": "libraryEdit", "label": "Beethoven", "at": 730.3999999761581, "ms": 321.2, "count": 38, "hash": -1217516165}
+{"start": 1797518061533.6, "event": "libraryEdit", "label": "reset", "at": 1062.5999999046326, "ms": 15.5, "count": 100, "hash": 1724618901}
+{"start": 1797518061533.6, "event": "librarySort", "label": "A\u2013Z", "at": 1128.5999999046326, "ms": 43.4, "count": 100, "hash": 196392185}
+{"start": 1797518061533.6, "event": "librarySort", "label": "Recent", "at": 1213.3999999761581, "ms": 9.4, "count": 100, "hash": 1724618901}
+{"start": 1797518062813.3, "event": "libraryEdit", "label": "Beethoven", "at": 348.10000002384186, "ms": 30.9, "count": 38, "hash": -1217516165}
+{"start": 1797518062813.3, "event": "libraryEdit", "label": "reset", "at": 401.60000002384186, "ms": 13.1, "count": 100, "hash": 1724618901}
+{"start": 1797518062813.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518062813.3, "mark": "session-known", "at": 28.6}
+{"start": 1797518062813.3, "mark": "library-network-paint", "at": 136}
+{"start": 1797518062813.3, "event": "reload", "at": 23.9, "title": 13, "titles": 13.7, "covers": 116.2, "allRows": 157.4}
+{"start": 1797518062813.3, "event": "find", "at": 220.8, "editable": 9.7, "focus": true}
+{"start": 1797518062813.3, "mark": "library-cache-paint", "at": 287.1}
+{"start": 1797518062813.3, "mark": "library-network-paint", "at": 310.3}
+{"start": 1797518062813.3, "event": "library", "at": 277.3, "title": 12.1, "titles": 12.7, "covers": 12.7, "allRows": 45.5}
+{"start": 1797518062813.3, "event": "librarySort", "label": "A\u2013Z", "at": 452.2000000476837, "ms": 33.1, "count": 100, "hash": 196392185}
+{"start": 1797518062813.3, "event": "librarySort", "label": "Recent", "at": 515.3999999761581, "ms": 8.4, "count": 100, "hash": 1724618901}
+{"start": 1797518063373.1, "event": "libraryEdit", "label": "Beethoven", "at": 374.09999990463257, "ms": 29.1, "count": 38, "hash": -1217516165}
+{"start": 1797518063373.1, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-DmfVgt6o.js"}
+{"start": 1797518063373.1, "mark": "session-known", "at": 28.9}
+{"start": 1797518063373.1, "mark": "library-network-paint", "at": 148}
+{"start": 1797518063373.1, "event": "reload", "at": 23.1, "title": 17.9, "titles": 18.5, "covers": 127, "allRows": 169.8}
+{"start": 1797518063373.1, "event": "find", "at": 232.1, "editable": 13.4, "focus": true}
+{"start": 1797518063373.1, "mark": "library-cache-paint", "at": 313.6}
+{"start": 1797518063373.1, "mark": "library-network-paint", "at": 338.4}
+{"start": 1797518063373.1, "event": "library", "at": 295, "title": 13.6, "titles": 14.3, "covers": 14.5, "allRows": 49.6}
+{"start": 1797518063373.1, "event": "libraryEdit", "label": "reset", "at": 515.8999999761581, "ms": 23.8, "count": 100, "hash": 1724618901}
+{"start": 1797518063373.1, "event": "librarySort", "label": "A\u2013Z", "at": 593.5999999046326, "ms": 45.6, "count": 100, "hash": 196392185}
+{"start": 1797518063373.1, "event": "librarySort", "label": "Recent", "at": 688.5, "ms": 13.4, "count": 100, "hash": 1724618901}
+{"start": 1797518064158.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-4vCwMrYx.js"}
+{"start": 1797518064158.3, "mark": "session-known", "at": 38.2}
+{"start": 1797518064158.3, "mark": "library-cache-paint", "at": 139.2}
+{"start": 1797518064158.3, "mark": "library-network-paint", "at": 148.1}
+{"start": 1797518064158.3, "event": "reload", "at": 32.4, "title": 16.6, "titles": 17.8, "covers": 124.4, "allRows": 174.8}
+{"start": 1797518064158.3, "event": "find", "at": 285.2, "editable": 343.1, "focus": false}
+{"start": 1797518064158.3, "mark": "library-cache-paint", "at": 678.1}
+{"start": 1797518064158.3, "mark": "library-network-paint", "at": 696.4}
+{"start": 1797518064158.3, "event": "library", "at": 654.5, "title": 15.6, "titles": 16.1, "covers": 34, "allRows": 69.4}
+{"start": 1797518064158.3, "event": "libraryEdit", "label": "Beethoven", "at": 753.3000000715256, "ms": 324.7, "count": 38, "hash": -1217516165}
+{"start": 1797518064158.3, "event": "libraryEdit", "label": "reset", "at": 1103.2000000476837, "ms": 14.4, "count": 100, "hash": 1724618901}
+{"start": 1797518064158.3, "event": "librarySort", "label": "A\u2013Z", "at": 1166.6000000238419, "ms": 44.2, "count": 100, "hash": 196392185}
+{"start": 1797518064158.3, "event": "librarySort", "label": "Recent", "at": 1254.1000000238419, "ms": 9.2, "count": 100, "hash": 1724618901}

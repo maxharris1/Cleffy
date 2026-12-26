@@ -30,6 +30,7 @@ export const FEATURE_AREAS = [
     'src/features/account',
     'src/features/auth',
     'src/features/billing',
+    'src/features/call',
     'src/features/demo',
     'src/features/export',
     'src/features/fingering',

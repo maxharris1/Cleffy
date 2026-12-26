@@ -35432,7 +35432,516 @@ $$;
 revoke all on function public.student_added_scores () from public, anon, authenticated;
 grant execute on function public.student_added_scores () to authenticated, service_role;
 
--- ===== supabase/migrations/20270102120000_delete_orphaned_student_copies.sql =====
+-- ===== supabase/migrations/20261231120100_realtime_call_topics.sql =====
+-- Lesson call signalling topics: `call:{scoreId}:{n}:{studentId}`, where {n}
+-- is the score's current realtime generation in canonical decimal (`0` too,
+-- unlike `doc:`). Only the score's owner and the named student may send or
+-- receive. Plan checks live in the call-ice function and the UI, not here.
+--
+-- document_members does not record whether a member joined through an edit
+-- link, so any non-owner member may be the named student; the picker filters
+-- link joiners. Naming yourself grants nothing: the owner joins only the topic
+-- of the student they picked.
+
+-- Nulls for any topic that is not current-generation; never throws on a
+-- foreign topic.
+create or replace function public.realtime_call_topic (topic text, out score_id uuid, out student_id uuid) returns record language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_parts text[];
+    v_score uuid;
+    v_student uuid;
+begin
+    v_parts := regexp_match(
+        topic,
+        '^call:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(0|[1-9][0-9]{0,8}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    );
+    if v_parts is null then
+        return;
+    end if;
+    begin
+        v_score := v_parts[1]::uuid;
+        v_student := v_parts[3]::uuid;
+        if v_parts[2]::integer <> public.document_realtime_epoch (v_score) then
+            return;
+        end if;
+    exception when invalid_text_representation or numeric_value_out_of_range then
+        return;
+    end;
+    score_id := v_score;
+    student_id := v_student;
+end;
+$$;
+
+revoke all on function public.realtime_call_topic (text) from public;
+revoke all on function public.realtime_call_topic (text) from anon;
+revoke all on function public.realtime_call_topic (text) from authenticated;
+
+-- Owner, or the named student while they still hold a role.
+create or replace function public.call_topic_allowed (topic text) returns boolean language sql stable security definer
+set search_path = public as $$
+    select coalesce(
+        (
+            select not public.document_is_archived (t.score_id)
+                and (
+                    public.document_role (t.score_id) = 'owner'
+                    or (t.student_id = auth.uid () and public.document_role (t.score_id) is not null)
+                )
+            from public.realtime_call_topic (topic) t
+            where t.score_id is not null
+        ),
+        false
+    );
+$$;
+
+revoke all on function public.call_topic_allowed (text) from public;
+revoke all on function public.call_topic_allowed (text) from anon;
+grant execute on function public.call_topic_allowed (text) to authenticated;
+
+drop policy if exists call_topic_receive on realtime.messages;
+create policy call_topic_receive on realtime.messages for select to authenticated
+using (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'call:%'
+    and public.call_topic_allowed (realtime.topic ())
+);
+
+drop policy if exists call_topic_send on realtime.messages;
+create policy call_topic_send on realtime.messages for insert to authenticated
+with check (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'call:%'
+    and public.call_topic_allowed (realtime.topic ())
+);
+
+-- ===== supabase/migrations/20270101120000_documents_touch_skips_student_delete.sql =====
+-- ON DELETE SET NULL fires this trigger when a student account is deleted.
+create or replace function public.documents_touch_updated_at () returns trigger language plpgsql
+set search_path = public as $$
+begin
+    if new.archived_at is distinct from old.archived_at
+        or new.archived_reason is distinct from old.archived_reason
+        or new.added_by_student is distinct from old.added_by_student then
+        new.updated_at := old.updated_at;
+        return new;
+    end if;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+-- ===== supabase/migrations/20270102120000_subscription_terms.sql =====
+-- Checkout consent captures one session and cannot describe later plan changes.
+-- All four fields stay null until a future writer records the current terms.
+alter table public.subscriptions
+    add column if not exists amount_minor integer check (amount_minor >= 0),
+    add column if not exists currency text check (currency in ('usd', 'eur', 'gbp')),
+    add column if not exists renewal_interval text check (renewal_interval in ('month', 'year')),
+    add column if not exists tax_inclusive boolean,
+    drop constraint if exists subscriptions_terms_all_or_none,
+    add constraint subscriptions_terms_all_or_none
+        check (num_nonnulls(amount_minor, currency, renewal_interval, tax_inclusive) in (0, 4));
+
+-- ===== supabase/migrations/20270103120000_subscription_write_terms.sql =====
+grant all on table public.subscriptions to service_role;
+
+drop function if exists public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz
+);
+
+create or replace function public.write_subscription_under_lock (
+    p_holder uuid,
+    p_subscription_id text,
+    p_user uuid,
+    p_mode text,
+    p_tier text,
+    p_status text,
+    p_price_id text,
+    p_current_period_end timestamptz,
+    p_cancel_at_period_end boolean,
+    p_last_event_created_at timestamptz,
+    p_collection_method text default null,
+    p_ended_at timestamptz default null,
+    p_amount_minor integer default null,
+    p_currency text default null,
+    p_renewal_interval text default null,
+    p_tax_inclusive boolean default null
+) returns text language plpgsql set search_path = public as $$
+declare
+    v_constraint text;
+begin
+    perform 1
+    from public.subscription_writes
+    where stripe_subscription_id = p_subscription_id and holder = p_holder
+    for update;
+
+    if not found then
+        return 'lost_lock';
+    end if;
+
+    begin
+        insert into public.subscriptions (
+            stripe_subscription_id,
+            user_id,
+            mode,
+            tier,
+            status,
+            price_id,
+            current_period_end,
+            cancel_at_period_end,
+            last_event_created_at,
+            collection_method,
+            ended_at,
+            amount_minor,
+            currency,
+            renewal_interval,
+            tax_inclusive,
+            updated_at
+        ) values (
+            p_subscription_id,
+            p_user,
+            p_mode,
+            p_tier,
+            p_status,
+            p_price_id,
+            p_current_period_end,
+            p_cancel_at_period_end,
+            p_last_event_created_at,
+            p_collection_method,
+            p_ended_at,
+            p_amount_minor,
+            p_currency,
+            p_renewal_interval,
+            p_tax_inclusive,
+            now()
+        )
+        on conflict (stripe_subscription_id) do update
+        set user_id = excluded.user_id,
+            mode = excluded.mode,
+            tier = excluded.tier,
+            status = excluded.status,
+            price_id = excluded.price_id,
+            current_period_end = excluded.current_period_end,
+            cancel_at_period_end = excluded.cancel_at_period_end,
+            last_event_created_at = excluded.last_event_created_at,
+            collection_method = coalesce(excluded.collection_method, subscriptions.collection_method),
+            ended_at = coalesce(excluded.ended_at, subscriptions.ended_at),
+            amount_minor = excluded.amount_minor,
+            currency = excluded.currency,
+            renewal_interval = excluded.renewal_interval,
+            tax_inclusive = excluded.tax_inclusive,
+            updated_at = now();
+    exception
+        when unique_violation then
+            get stacked diagnostics v_constraint = constraint_name;
+            if v_constraint = 'subscriptions_one_entitling_per_user_mode' then
+                return 'duplicate';
+            end if;
+            raise;
+        when foreign_key_violation then
+            return 'missing_user';
+    end;
+
+    return 'written';
+end;
+$$;
+
+revoke all on function public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz,
+    integer, text, text, boolean
+) from public, anon, authenticated;
+
+grant execute on function public.write_subscription_under_lock (
+    uuid, text, uuid, text, text, text, text, timestamptz, boolean, timestamptz, text, timestamptz,
+    integer, text, text, boolean
+) to service_role;
+
+-- ===== supabase/migrations/20270104120000_entitlements_quote.sql =====
+create or replace function public.entitlement_quote (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when p_ent ->> 'source' = 'subscription' then (
+            select case
+                when count(*) = 1
+                 and bool_and(
+                     s.amount_minor is not null
+                     and s.currency is not null
+                     and s.renewal_interval is not null
+                     and s.tax_inclusive is not null
+                 )
+                then (array_agg(jsonb_build_object(
+                    'known', true,
+                    'amount_minor', s.amount_minor,
+                    'currency', s.currency,
+                    'interval', s.renewal_interval,
+                    'tax_inclusive', s.tax_inclusive
+                )))[1]
+                else jsonb_build_object(
+                    'known', false,
+                    'amount_minor', null::integer,
+                    'currency', null::text,
+                    'interval', null::text,
+                    'tax_inclusive', null::boolean
+                )
+            end
+            from public.subscriptions s
+            where s.user_id = (p_ent ->> 'user_id')::uuid
+              and public.subscription_is_live (s)
+              and s.tier = p_ent ->> 'tier'
+              and s.current_period_end is not distinct from (p_ent ->> 'current_period_end')::timestamptz
+        )
+        else jsonb_build_object(
+            'known', false,
+            'amount_minor', null::integer,
+            'currency', null::text,
+            'interval', null::text,
+            'tax_inclusive', null::boolean
+        )
+    end;
+$$;
+
+revoke all on function public.entitlement_quote (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlement_quote (jsonb) to service_role;
+
+create or replace function public.get_entitlements (p_user uuid default null) returns jsonb language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_caller uuid := auth.uid();
+    v_ent jsonb;
+begin
+    if v_caller is null then
+        if p_user is null then
+            raise exception 'get_entitlements requires p_user when unauthenticated' using errcode = '22023';
+        end if;
+        v_ent := public.entitlements_with_trial (public.resolve_entitlements (p_user));
+        return v_ent || jsonb_build_object('quote', public.entitlement_quote (v_ent));
+    end if;
+
+    if p_user is not null and p_user <> v_caller then
+        raise exception 'cannot read another user''s entitlements' using errcode = '42501';
+    end if;
+    v_ent := public.entitlements_with_trial (public.resolve_entitlements (v_caller));
+    return v_ent || jsonb_build_object('quote', public.entitlement_quote (v_ent));
+end;
+$$;
+
+-- ===== supabase/migrations/20270105120000_entitlement_quote_reasons.sql =====
+create or replace function public.entitlement_quote (
+    p_ent jsonb
+) returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when p_ent ->> 'source' is distinct from 'subscription'
+          or p_ent ->> 'user_id' is null
+            then jsonb_build_object('known', false, 'reason', 'no_subscription')
+        else (
+            select case
+                when count(*) = 0
+                    then jsonb_build_object('known', false, 'reason', 'no_subscription')
+                when count(*) > 1
+                    then jsonb_build_object('known', false, 'reason', 'conflicting')
+                when bool_or(coalesce(s.cancel_at_period_end, false))
+                    then jsonb_build_object('known', false, 'reason', 'not_renewing')
+                when bool_or(s.status not in ('active', 'trialing'))
+                    then jsonb_build_object('known', false, 'reason', 'past_due')
+                when bool_or(
+                    s.amount_minor is null
+                    or s.currency is null
+                    or s.renewal_interval is null
+                    or s.tax_inclusive is null
+                )
+                    then jsonb_build_object('known', false, 'reason', 'missing_terms')
+                else (array_agg(jsonb_build_object(
+                    'known', true,
+                    'amount_minor', s.amount_minor,
+                    'currency', s.currency,
+                    'interval', s.renewal_interval,
+                    'tax_inclusive', s.tax_inclusive
+                )))[1]
+            end
+            from public.subscriptions s
+            where s.user_id = (p_ent ->> 'user_id')::uuid
+              and public.subscription_is_live (s)
+        )
+    end;
+$$;
+
+revoke all on function public.entitlement_quote (jsonb) from public, anon, authenticated;
+grant execute on function public.entitlement_quote (jsonb) to service_role;
+
+-- ===== supabase/migrations/20270106120000_realtime_lesson_topics.sql =====
+create or replace function public.realtime_lesson_topic (topic text) returns uuid language plpgsql stable security definer
+set search_path = public as $$
+declare
+    v_parts text[];
+begin
+    v_parts := regexp_match(
+        topic,
+        '^lesson:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    );
+    if v_parts is null then
+        return null;
+    end if;
+    begin
+        return v_parts[1]::uuid;
+    exception when invalid_text_representation then
+        return null;
+    end;
+end;
+$$;
+
+revoke all on function public.realtime_lesson_topic (text) from public;
+revoke all on function public.realtime_lesson_topic (text) from anon;
+revoke all on function public.realtime_lesson_topic (text) from authenticated;
+
+create or replace function public.lesson_topic_allowed (topic text) returns boolean language sql stable security definer
+set search_path = public as $$
+    select coalesce(
+        (
+            select ms.archived_at is null
+                and (
+                    ms.teacher_id = auth.uid ()
+                    or (ms.student_user_id = auth.uid () and not public.student_access_revoked ())
+                )
+            from public.managed_students ms
+            where ms.id = public.realtime_lesson_topic (topic)
+        ),
+        false
+    );
+$$;
+
+revoke all on function public.lesson_topic_allowed (text) from public;
+revoke all on function public.lesson_topic_allowed (text) from anon;
+grant execute on function public.lesson_topic_allowed (text) to authenticated;
+
+drop policy if exists lesson_topic_receive on realtime.messages;
+create policy lesson_topic_receive on realtime.messages for select to authenticated
+using (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'lesson:%'
+    and public.lesson_topic_allowed (realtime.topic ())
+);
+
+drop policy if exists lesson_topic_send on realtime.messages;
+create policy lesson_topic_send on realtime.messages for insert to authenticated
+with check (
+    realtime.messages.extension in ('broadcast', 'presence')
+    and realtime.topic () like 'lesson:%'
+    and public.lesson_topic_allowed (realtime.topic ())
+);
+
+-- ===== supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql =====
+-- Filter-only chip browsing. Reuse the live category GIN index, including
+-- for a generic plan with bound arguments. No new index or snapshot to sync.
+create or replace function public.imslp_browse_works (
+    groups jsonb,
+    sort text,
+    lim int,
+    off int,
+    popular_titles text[] default '{}'::text[],
+    title_filters text[] default '{}'::text[]
+)
+returns table (
+    page_title text,
+    page_id int,
+    touched timestamptz,
+    total bigint
+)
+language sql
+stable
+security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+    with bounds as (
+        select
+            case
+                when sort in ('title', 'recent', 'relevance') then sort
+                else 'relevance'
+            end as sort_key,
+            least(greatest(coalesce(lim, 50), 1), 300) as page_lim,
+            greatest(coalesce(off, 0), 0) as page_off,
+            coalesce(title_filters, '{}'::text[]) as filters
+    ),
+    group_arrays as (
+        -- Prefer short lists of alternatives for the two index probes.
+        select array_agg(cat.value) as cats,
+               row_number() over (order by count(*), g.ordinality) as pos
+        from jsonb_array_elements(coalesce(groups, '[]'::jsonb)) with ordinality as g (value, ordinality)
+        cross join lateral jsonb_array_elements_text(g.value) as cat (value)
+        where jsonb_typeof(g.value) = 'array'
+        group by g.ordinality
+    ),
+    matched as (
+        select w.page_title, w.page_id, w.touched
+        from public.imslp_works w
+        cross join bounds b
+        -- Most requests use Piano plus one filter. Expose both overlaps to
+        -- GIN so it can intersect their bitmaps before visiting heap rows.
+        -- One group reuses the same probe. No groups yield NULL and no hits.
+        where w.categories && (select cats from group_arrays where pos = 1)
+          and w.categories && (select cats from group_arrays where pos <= 2 order by pos desc limit 1)
+          and not exists (
+              select 1
+              from group_arrays ga
+              where ga.pos > 2 and not (w.categories && ga.cats)
+          )
+          and (
+              cardinality(b.filters) = 0
+              or exists (
+                  select 1
+                  from unnest(b.filters) as f (pattern)
+                  where w.page_title ~* f.pattern
+              )
+          )
+    ),
+    ordered as (
+        select
+            m.page_title,
+            m.page_id,
+            m.touched,
+            count(*) over () as total,
+            -- Build membership once instead of walking the list per work.
+            m.page_title in (select unnest(popular_titles)) as is_popular
+        from matched m
+    )
+    select
+        o.page_title,
+        o.page_id,
+        o.touched,
+        o.total
+    from ordered o
+    cross join bounds b
+    order by
+        case when b.sort_key = 'recent' then o.touched end desc nulls last,
+        case when b.sort_key = 'relevance' then o.is_popular end desc,
+        case when b.sort_key = 'relevance' then char_length(o.page_title) end asc,
+        o.page_title asc
+    limit (select page_lim from bounds)
+    offset (select page_off from bounds);
+$$;
+
+
+revoke all on function public.imslp_browse_works (jsonb, text, int, int, text[], text[]) from public, anon, authenticated;
+grant execute on function public.imslp_browse_works (jsonb, text, int, int, text[], text[]) to service_role;
+
+-- ===== supabase/migrations/20270108120000_drop_score_call_topics.sql =====
+drop policy if exists call_topic_receive on realtime.messages;
+drop policy if exists call_topic_send on realtime.messages;
+drop function if exists public.call_topic_allowed (text);
+drop function if exists public.realtime_call_topic (text);
+
+-- ===== supabase/migrations/20270109120000_delete_orphaned_student_copies.sql =====
+
 -- A student copy is a documents row the teacher owns. Deleting the student
 -- cascades their assignment and membership, and the library hides every copy
 -- that teacher owns, but the row stayed. Deleting the original afterwards

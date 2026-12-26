@@ -20,7 +20,7 @@ export type GiftAcceptResult =
     | { kind: 'signup_required' }
     | { kind: 'refused'; message: string }
     | { kind: 'rate_limited'; retryAfterSec: number | null }
-    | { kind: 'failed' };
+    | { kind: 'unknown'; cause: 'network' | 'unavailable' | 'malformed' };
 
 export interface GiftCreate {
     password: string;
@@ -29,6 +29,7 @@ export interface GiftCreate {
 }
 
 export const BELOW_CONSENT_AGE = 'Sorry, you can’t make an account here. Nothing was saved.';
+export const GIFT_CREATE_UNCERTAIN = 'We couldn’t confirm sign-up. Your account may already exist.';
 export const GIFT_CREATE_ERROR = 'Could not create your account. Try again in a moment.';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -115,6 +116,13 @@ export const acceptGift = async (token: string, create?: GiftCreate): Promise<Gi
         }
         const { status, body } = await callGiftAccept(payload, bearer);
 
+        const error = body['error'];
+        if (status === 503 && error === 'captcha_unavailable') {
+            return { kind: 'refused', message: CAPTCHA_FAILED };
+        }
+        if (status >= 500 || error === 'unavailable') {
+            return { kind: 'unknown', cause: 'unavailable' };
+        }
         if (status === 200) {
             const tier = body['tier'];
             const startsAt = body['starts_at'];
@@ -122,11 +130,11 @@ export const acceptGift = async (token: string, create?: GiftCreate): Promise<Gi
             const waiting = body['waiting'];
             const email = body['email'];
             if (
+                error === undefined &&
                 isGiftTier(tier) &&
                 typeof startsAt === 'string' &&
-                startsAt.length > 0 &&
                 typeof endsAt === 'string' &&
-                endsAt.length > 0 &&
+                Date.parse(endsAt) > Date.parse(startsAt) &&
                 typeof waiting === 'boolean'
             ) {
                 return {
@@ -138,12 +146,11 @@ export const acceptGift = async (token: string, create?: GiftCreate): Promise<Gi
                     ...(typeof email === 'string' && email.length > 0 ? { email } : {}),
                 };
             }
-            return { kind: 'failed' };
+            return { kind: 'unknown', cause: 'malformed' };
         }
         if (status === 429) {
             return { kind: 'rate_limited', retryAfterSec: retryAfterFrom(body) };
         }
-        const error = body['error'];
         if ((status === 410 || status === 404) && isDeadState(error)) {
             return { kind: 'dead', state: error };
         }
@@ -161,24 +168,24 @@ export const acceptGift = async (token: string, create?: GiftCreate): Promise<Gi
                 return { kind: 'sign_in_required' };
             }
         }
-        if (error === 'weak_password') {
+        if (status === 400 && error === 'weak_password') {
             const message = body['message'];
             return {
                 kind: 'refused',
                 message: typeof message === 'string' && message.length > 0 ? message : GIFT_CREATE_ERROR,
             };
         }
-        if (error === 'below_consent_age') {
+        if (status === 403 && error === 'below_consent_age') {
             return { kind: 'refused', message: BELOW_CONSENT_AGE };
         }
-        if (error === 'age_check_missing') {
+        if (status === 400 && error === 'age_check_missing') {
             return { kind: 'refused', message: GIFT_CREATE_ERROR };
         }
-        if (typeof error === 'string' && error.startsWith('captcha_')) {
+        if ((status === 400 || status === 403) && typeof error === 'string' && error.startsWith('captcha_')) {
             return { kind: 'refused', message: CAPTCHA_FAILED };
         }
-        return { kind: 'failed' };
+        return { kind: 'unknown', cause: 'malformed' };
     } catch {
-        return { kind: 'failed' };
+        return { kind: 'unknown', cause: 'network' };
     }
 };

@@ -386,6 +386,82 @@ export const localIsoDate = (epochMs: number): string => {
 
 export const trialEndsOnFor = (now: Date = new Date()): string => localIsoDate(now.getTime() + TRIAL_DAYS * DAY_MS);
 
+export const isValidTimeZone = (zone: string): boolean => {
+    if (!zone || zone !== zone.trim()) {
+        return false;
+    }
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: zone });
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const readDatePart = (parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? '';
+
+const formatZonedParts = (epochMs: number, zone: string, withTime: boolean): Intl.DateTimeFormatPart[] =>
+    new Intl.DateTimeFormat('en-CA', {
+        timeZone: zone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        ...(withTime ? { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' as const } : {}),
+    }).formatToParts(new Date(epochMs));
+
+export const isoDateInZone = (epochMs: number, zone: string): string => {
+    const parts = formatZonedParts(epochMs, zone, false);
+    const year = readDatePart(parts, 'year').padStart(4, '0');
+    const month = readDatePart(parts, 'month').padStart(2, '0');
+    const day = readDatePart(parts, 'day').padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+const wallClockAsUtc = (epochMs: number, zone: string): number => {
+    const parts = formatZonedParts(epochMs, zone, true);
+    return Date.UTC(
+        Number(readDatePart(parts, 'year')),
+        Number(readDatePart(parts, 'month')) - 1,
+        Number(readDatePart(parts, 'day')),
+        Number(readDatePart(parts, 'hour')) % 24,
+        Number(readDatePart(parts, 'minute')),
+        Number(readDatePart(parts, 'second')),
+    );
+};
+
+export const zonedInstant = (isoDate: string, zone: string, time = '00:00:00'): number => {
+    const dateUtc = parseIsoDateUtc(isoDate);
+    const match = /^(\d{2}):(\d{2}):(\d{2})$/.exec(time);
+    if (!match) {
+        throw new RangeError(`Invalid time: ${time}`);
+    }
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    const second = Number(match[3]);
+    if (hour > 23 || minute > 59 || second > 59) {
+        throw new RangeError(`Invalid time: ${time}`);
+    }
+    const targetAsUtc = dateUtc + ((hour * 60 + minute) * 60 + second) * 1000;
+    const offsetAt = (epochMs: number): number => wallClockAsUtc(epochMs, zone) - epochMs;
+    const approx = targetAsUtc - offsetAt(targetAsUtc);
+    const candBefore = targetAsUtc - offsetAt(approx - 3 * HOUR_MS);
+    if (wallClockAsUtc(candBefore, zone) === targetAsUtc) {
+        return candBefore;
+    }
+    const candAfter = targetAsUtc - offsetAt(approx + 3 * HOUR_MS);
+    if (wallClockAsUtc(candAfter, zone) === targetAsUtc) {
+        return candAfter;
+    }
+    return candBefore;
+};
+
+export const endOfLocalDate = (isoDate: string, zone: string): number =>
+    zonedInstant(formatIsoDateUtc(parseIsoDateUtc(isoDate) + DAY_MS), zone, '00:00:00') - 1000;
+
+export const trialEndsOnInZone = (nowMs: number, zone: string): string =>
+    isoDateInZone(nowMs + TRIAL_DAYS * DAY_MS, zone);
+
 /** Stripe refuses a `trial_end` less than 48 hours away, so a grant ending sooner is a plain paid checkout. */
 export const GRANT_TRIAL_END_MIN_MS = 48 * HOUR_MS;
 
@@ -599,6 +675,7 @@ export interface TrialStartedEmailInput {
     currency: Currency;
     recurringAmountMinor: number;
     trialEndMs: number;
+    chargeOn: string | null;
     startedAtMs: number;
     cardLast4: string | null;
     origin: string;
@@ -607,7 +684,7 @@ export interface TrialStartedEmailInput {
 }
 
 export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail => {
-    const endIso = formatIsoDateUtc(input.trialEndMs);
+    const endIso = input.chargeOn ?? formatIsoDateUtc(input.trialEndMs);
     const endDate = formatTrialDate(endIso);
     const remindDate = formatTrialDate(trialRemindOn(endIso));
     const price = formatMoney(input.recurringAmountMinor, input.currency);
@@ -619,7 +696,7 @@ export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail =
         [
             `Plan: ${input.planName}, billed ${input.interval === 'month' ? 'monthly' : 'yearly'}`,
             `Started: ${formatUtc(input.startedAtMs)}`,
-            `Trial ends: ${formatUtcDate(input.trialEndMs)}`,
+            `Trial ends: ${input.chargeOn ? formatChargeDate(input.chargeOn) : formatUtcDate(input.trialEndMs)}`,
         ].join('\n'),
         `On ${endDate}, ${TRADER.name} will charge ${price} ${tax} a ${input.interval}${cardPhrase}, ` +
             `and then the same every ${input.interval} until you cancel. There is no minimum term.`,
@@ -642,7 +719,9 @@ export const trialStartedEmail = (input: TrialStartedEmailInput): BillingEmail =
 
 export interface TrialReminderEmailInput {
     firstName: string | null;
+    planName: string;
     trialEndMs: number;
+    chargeOn: string | null;
     interval: RenewalInterval;
     currency: Currency;
     amountMinor: number;
@@ -650,15 +729,16 @@ export interface TrialReminderEmailInput {
 }
 
 export const trialReminderEmail = (input: TrialReminderEmailInput): BillingEmail => {
-    const shortDate = formatTrialDate(formatIsoDateUtc(input.trialEndMs));
-    const weekday = formatTrialWeekdayDate(input.trialEndMs);
+    const endIso = input.chargeOn ?? formatIsoDateUtc(input.trialEndMs);
+    const shortDate = formatTrialDate(endIso);
+    const weekday = formatTrialWeekdayDate(parseIsoDateUtc(endIso));
     const firstName = input.firstName?.trim() ?? '';
     const cardPhrase = cardEndingPhrase(input.cardLast4);
     const price = formatMoney(input.amountMinor, input.currency);
     const tax = trialTaxPhrase(input.currency);
     const paragraphs = [
         firstName ? `Hi ${firstName},` : 'Hi,',
-        `Your free Teacher trial ends on ${weekday}. On that day we'll charge ${price} ${tax}${cardPhrase}, ` +
+        `Your free ${input.planName} trial ends on ${weekday}. On that day we'll charge ${price} ${tax}${cardPhrase}, ` +
             `then the same each ${input.interval} until you cancel.`,
         "If you'd like to keep your roster, there's nothing to do.",
         `If not, cancel before ${shortDate} at ${TRADER.website}${BILLING_PATHS.cancel} or from your Account page ` +

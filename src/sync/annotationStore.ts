@@ -79,6 +79,10 @@ export class AnnotationStore {
     private metaListeners = new Set<() => void>();
     private undo = new UndoStack();
     private onDirty: ((ids: readonly string[]) => void) | null = null;
+    private inFlightWrites = 0;
+    /** Hook active while writes are in flight, so detaching a closing page still flushes its last stroke. */
+    private inFlightDirty: ((ids: readonly string[]) => void) | null = null;
+    private inFlightHeld: (() => void) | null = null;
     private author: string | null = null;
     /**
      * Marks with changes another account queued on this device (see
@@ -422,6 +426,9 @@ export class AnnotationStore {
     /** Hook for the sync engine (M3): poked after every committed op, with the marks it wrote. */
     setDirtyHook(hook: ((ids: readonly string[]) => void) | null): void {
         this.onDirty = hook;
+        if (hook && this.inFlightWrites > 0) {
+            this.inFlightDirty = hook;
+        }
     }
 
     /**
@@ -970,20 +977,19 @@ export class AnnotationStore {
      * held. Each goes out under the account that made it.
      */
     async retryFailedPersist(): Promise<boolean> {
-        const hooks = this.retryHooks;
-        const options: RetryOptions = hooks ? { serverRows: hooks.serverRows } : {};
-        const { ok, wrote, overtaken } = await retryHeld(this.author, this.docId, options);
-        if (overtaken.length > 0) {
-            // Drawn as the newer version: this device's newest copy, then the server's.
-            await this.reloadFromMirror(overtaken, { includeQueued: true }).catch(() => undefined);
-            hooks?.overtaken(overtaken);
-        }
-        this.notifyMeta();
-        this.onHeldChange?.();
-        if (wrote.length > 0) {
-            this.onDirty?.(wrote);
-        }
-        return ok;
+        return this.withWrite(async () => {
+            const hooks = this.retryHooks;
+            const options: RetryOptions = hooks ? { serverRows: hooks.serverRows } : {};
+            const { ok, wrote, overtaken } = await retryHeld(this.author, this.docId, options);
+            if (overtaken.length > 0) {
+                // Drawn as the newer version: this device's newest copy, then the server's.
+                await this.reloadFromMirror(overtaken, { includeQueued: true }).catch(() => undefined);
+                hooks?.overtaken(overtaken);
+            }
+            this.notifyMeta();
+            this.notifyHeld();
+            return { value: ok, dirty: wrote };
+        });
     }
 
     /**
@@ -1002,6 +1008,37 @@ export class AnnotationStore {
      */
     setHeldHook(hook: (() => void) | null): void {
         this.onHeldChange = hook;
+        if (hook && this.inFlightWrites > 0) {
+            this.inFlightHeld = hook;
+        }
+    }
+
+    private async withWrite<T>(run: () => Promise<{ value: T; dirty?: readonly string[] }>): Promise<T> {
+        if (this.inFlightWrites === 0) {
+            this.inFlightDirty = this.onDirty;
+            this.inFlightHeld = this.onHeldChange;
+        }
+        this.inFlightWrites += 1;
+        let outcome: { value: T; dirty?: readonly string[] };
+        let dirtyHook: ((ids: readonly string[]) => void) | null;
+        try {
+            outcome = await run();
+        } finally {
+            dirtyHook = this.onDirty ?? this.inFlightDirty;
+            this.inFlightWrites -= 1;
+            if (this.inFlightWrites === 0) {
+                this.inFlightDirty = null;
+                this.inFlightHeld = null;
+            }
+        }
+        if (outcome.dirty && outcome.dirty.length > 0) {
+            dirtyHook?.(outcome.dirty);
+        }
+        return outcome.value;
+    }
+
+    private notifyHeld(): void {
+        (this.onHeldChange ?? this.inFlightHeld)?.();
     }
 
     /**
@@ -1170,42 +1207,41 @@ export class AnnotationStore {
         const CHUNK = 4000;
         const { author, live, generation } = press;
         const reversed = [...ops].reverse();
-        const inverses: UndoableOp[] = [];
-        const wrote: string[] = [];
-        for (let start = 0; start < reversed.length; start += CHUNK) {
-            if (generation !== this.generation) {
-                // Signed out, or reset for another account, since the press:
-                // the rest of the entry is not applied. A score lost meanwhile
-                // is left to persistMany, which keeps the chunk as closed ink.
-                throw new RecoveryCancelled();
-            }
-            const commits: CommitOp[] = [];
-            const touched = new Set<number>();
-            for (const op of reversed.slice(start, start + CHUNK)) {
-                const planned = this.applyUndoableInMemory(op);
-                if (planned) {
-                    commits.push(planned.commit);
-                    inverses.push(planned.inverse);
-                    touched.add(planned.commit.annotation.page);
+        return this.withWrite(async () => {
+            const inverses: UndoableOp[] = [];
+            const wrote: string[] = [];
+            for (let start = 0; start < reversed.length; start += CHUNK) {
+                if (generation !== this.generation) {
+                    // Signed out, or reset for another account, since the press:
+                    // the rest of the entry is not applied. A score lost meanwhile
+                    // is left to persistMany, which keeps the chunk as closed ink.
+                    throw new RecoveryCancelled();
                 }
-            }
-            if (commits.length > 0) {
-                try {
-                    await this.persistMany(commits, author, live);
-                } finally {
-                    // Drawn as memory has it either way: a write that failed
-                    // is held for retry, not undone.
-                    for (const page of touched) {
-                        this.notifyPage(page);
+                const commits: CommitOp[] = [];
+                const touched = new Set<number>();
+                for (const op of reversed.slice(start, start + CHUNK)) {
+                    const planned = this.applyUndoableInMemory(op);
+                    if (planned) {
+                        commits.push(planned.commit);
+                        inverses.push(planned.inverse);
+                        touched.add(planned.commit.annotation.page);
                     }
                 }
-                wrote.push(...commits.map((commit) => commit.annotation.id));
+                if (commits.length > 0) {
+                    try {
+                        await this.persistMany(commits, author, live);
+                    } finally {
+                        // Drawn as memory has it either way: a write that failed
+                        // is held for retry, not undone.
+                        for (const page of touched) {
+                            this.notifyPage(page);
+                        }
+                    }
+                    wrote.push(...commits.map((commit) => commit.annotation.id));
+                }
             }
-        }
-        if (wrote.length > 0) {
-            this.onDirty?.(wrote);
-        }
-        return inverses.length > 0 ? inverses : null;
+            return { value: inverses.length > 0 ? inverses : null, dirty: wrote };
+        });
     }
 
     private guardAtPress(): ReplayGuard {
@@ -1278,113 +1314,119 @@ export class AnnotationStore {
         // pre-edit set. Updates/deletes keep snapshot-first because a peer
         // tombstone during that yield must not still apply (`stillApplies`).
         if (op.type === 'create') {
-            const preEdit = options.recordUndo ? this.startingPointFor(author) : [];
-            this.applyLocal(op.annotation);
-            if (options.recordUndo) {
-                this.pushCommitInverse(op, this.undo.reserve(options.batch));
+            return this.withWrite(async () => {
+                const preEdit = options.recordUndo ? this.startingPointFor(author) : [];
+                this.applyLocal(op.annotation);
+                if (options.recordUndo) {
+                    this.pushCommitInverse(op, this.undo.reserve(options.batch));
+                    try {
+                        await this.captureStartingPoint(author, preEdit, live);
+                    } catch (err) {
+                        // Never written, but drawn: held for retry like a failed
+                        // write, with the day's starting point it still owes —
+                        // or, past the registry's bounds, undone and said so.
+                        // Once its account has signed out, or the score is lost:
+                        // held as signed-out or closed ink (Export or Discard),
+                        // and no longer drawn here.
+                        const cancelled = !live();
+                        const held = { op, author, order: live.order };
+                        if (cancelled) {
+                            keepCancelled(this.db, author, this.docId, [held], live);
+                        }
+                        const refused = cancelled ? [op] : holdOps(this.db, this.docId, [held], preEdit);
+                        if (refused.length > 0) {
+                            this.rollBack([op]);
+                        }
+                        this.releaseUnpersisted([op]);
+                        this.notifyPage(op.annotation.page);
+                        this.notifyMeta();
+                        this.notifyHeld();
+                        throw cancelled
+                            ? new RecoveryCancelled()
+                            : refused.length > 0
+                              ? new HeldInkFull([op], err)
+                              : err;
+                    }
+                }
                 try {
-                    await this.captureStartingPoint(author, preEdit, live);
-                } catch (err) {
-                    // Never written, but drawn: held for retry like a failed
-                    // write, with the day's starting point it still owes —
-                    // or, past the registry's bounds, undone and said so.
-                    // Once its account has signed out, or the score is lost:
-                    // held as signed-out or closed ink (Export or Discard),
-                    // and no longer drawn here.
-                    const cancelled = !live();
-                    const held = { op, author, order: live.order };
-                    if (cancelled) {
-                        keepCancelled(this.db, author, this.docId, [held], live);
-                    }
-                    const refused = cancelled ? [op] : holdOps(this.db, this.docId, [held], preEdit);
-                    if (refused.length > 0) {
-                        this.rollBack([op]);
-                    }
-                    this.releaseUnpersisted([op]);
+                    await this.persistMany([op], author, live);
+                } finally {
                     this.notifyPage(op.annotation.page);
                     this.notifyMeta();
-                    this.onHeldChange?.();
-                    throw cancelled ? new RecoveryCancelled() : refused.length > 0 ? new HeldInkFull([op], err) : err;
                 }
-            }
-            try {
-                await this.persistMany([op], author, live);
-            } finally {
-                this.notifyPage(op.annotation.page);
-                this.notifyMeta();
-            }
-            this.onDirty?.([op.annotation.id]);
-            return true;
+                return { value: true, dirty: [op.annotation.id] };
+            });
         }
 
         const { annotation } = op;
         const slotInFrameOpenAtStart = options.recordUndo ? this.undo.reserve(options.batch) : null;
 
-        // From here the edit is unsaved (see hasUnsavedEdit), though it is
-        // not drawn until the snapshot below is checked: a reconcile of this
-        // mark deciding in that yield would otherwise decide without it, and
-        // could drop an Undo this edit builds on (QA C1).
-        this.committing.set(annotation.id, (this.committing.get(annotation.id) ?? 0) + 1);
-        noteEditsInFlight(1, this.docId);
-        try {
-            // Capture today's starting point before the first user edit of the day.
-            if (options.recordUndo) {
-                const preEdit = this.startingPointFor(author);
-                try {
-                    await this.captureStartingPoint(author, preEdit, live);
-                } catch (err) {
-                    // Refused, as it always was: the edit never applies and
-                    // the mark stays as it is. The viewer still says an edit
-                    // could not be saved (refusedEditCount), and its Retry
-                    // writes the starting point. (Not once its account has
-                    // signed out: there is nothing left to say it to.)
-                    if (live()) {
-                        noteRefusedEdit(this.db, author, this.docId, preEdit);
+        return this.withWrite(async () => {
+            // From here the edit is unsaved (see hasUnsavedEdit), though it is
+            // not drawn until the snapshot below is checked: a reconcile of this
+            // mark deciding in that yield would otherwise decide without it, and
+            // could drop an Undo this edit builds on (QA C1).
+            this.committing.set(annotation.id, (this.committing.get(annotation.id) ?? 0) + 1);
+            noteEditsInFlight(1, this.docId);
+            try {
+                // Capture today's starting point before the first user edit of the day.
+                if (options.recordUndo) {
+                    const preEdit = this.startingPointFor(author);
+                    try {
+                        await this.captureStartingPoint(author, preEdit, live);
+                    } catch (err) {
+                        // Refused, as it always was: the edit never applies and
+                        // the mark stays as it is. The viewer still says an edit
+                        // could not be saved (refusedEditCount), and its Retry
+                        // writes the starting point. (Not once its account has
+                        // signed out: there is nothing left to say it to.)
+                        if (live()) {
+                            noteRefusedEdit(this.db, author, this.docId, preEdit);
+                        }
+                        this.undo.release(slotInFrameOpenAtStart);
+                        this.notifyMeta();
+                        throw err;
                     }
-                    this.undo.release(slotInFrameOpenAtStart);
-                    this.notifyMeta();
-                    throw err;
                 }
+
+                // The snapshot read yields. A peer erase in that window must not still
+                // tombstone (or undo-record) a row that is already gone. Nor may
+                // the edit apply once its account has signed out, or memory been
+                // reset for another account: it was never drawn, so nothing is lost.
+                if (!live() || generation !== this.generation || !this.stillApplies(op)) {
+                    this.undo.release(slotInFrameOpenAtStart);
+                    return { value: false };
+                }
+
+                // 1. In-memory map (render source) — synchronous, so the UI never waits on IndexedDB.
+                // `unpersisted` holds the edit from here.
+                this.applyLocal(annotation);
+            } finally {
+                const left = (this.committing.get(annotation.id) ?? 1) - 1;
+                if (left > 0) {
+                    this.committing.set(annotation.id, left);
+                } else {
+                    this.committing.delete(annotation.id);
+                }
+                noteEditsInFlight(-1, this.docId);
+                this.releaseSavedWaiters(annotation.id);
             }
 
-            // The snapshot read yields. A peer erase in that window must not still
-            // tombstone (or undo-record) a row that is already gone. Nor may
-            // the edit apply once its account has signed out, or memory been
-            // reset for another account: it was never drawn, so nothing is lost.
-            if (!live() || generation !== this.generation || !this.stillApplies(op)) {
-                this.undo.release(slotInFrameOpenAtStart);
-                return false;
+            // 2. Inverse for undo.
+            if (options.recordUndo) {
+                this.pushCommitInverse(op, slotInFrameOpenAtStart);
             }
 
-            // 1. In-memory map (render source) — synchronous, so the UI never waits on IndexedDB.
-            // `unpersisted` holds the edit from here.
-            this.applyLocal(annotation);
-        } finally {
-            const left = (this.committing.get(annotation.id) ?? 1) - 1;
-            if (left > 0) {
-                this.committing.set(annotation.id, left);
-            } else {
-                this.committing.delete(annotation.id);
+            // 3. Durable mirror + outbox, atomically. 4. Repaint — memory has the
+            // edit whether or not the write held — and wake the sync engine.
+            try {
+                await this.persistMany([op], author, live);
+            } finally {
+                this.notifyPage(annotation.page);
+                this.notifyMeta();
             }
-            noteEditsInFlight(-1, this.docId);
-            this.releaseSavedWaiters(annotation.id);
-        }
-
-        // 2. Inverse for undo.
-        if (options.recordUndo) {
-            this.pushCommitInverse(op, slotInFrameOpenAtStart);
-        }
-
-        // 3. Durable mirror + outbox, atomically. 4. Repaint — memory has the
-        // edit whether or not the write held — and wake the sync engine.
-        try {
-            await this.persistMany([op], author, live);
-        } finally {
-            this.notifyPage(annotation.page);
-            this.notifyMeta();
-        }
-        this.onDirty?.([annotation.id]);
-        return true;
+            return { value: true, dirty: [annotation.id] };
+        });
     }
 
     /**
@@ -1506,7 +1548,7 @@ export class AnnotationStore {
                 // Neither written nor held: not made, so not drawn either.
                 this.rollBack(err.ops);
                 this.notifyMeta();
-                this.onHeldChange?.();
+                this.notifyHeld();
             } else if (err instanceof RecoveryCancelled) {
                 // Its account signed out, or the score was lost, on the way:
                 // not written, and held as signed-out or closed ink
@@ -1514,14 +1556,14 @@ export class AnnotationStore {
                 // whoever this store draws for now.
                 this.rollBack(ops);
                 this.notifyMeta();
-                this.onHeldChange?.();
+                this.notifyHeld();
             }
             throw err;
         } finally {
             this.releaseUnpersisted(ops);
             if (heldMarkCount(author, this.docId) !== held) {
                 this.notifyMeta();
-                this.onHeldChange?.();
+                this.notifyHeld();
             }
         }
     }

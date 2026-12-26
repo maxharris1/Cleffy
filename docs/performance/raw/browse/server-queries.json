@@ -1,0 +1,5 @@
+{
+    "gateway": "select timestamp,log_attributes['execution_time_ms'] as ms,log_attributes['version'] as version,log_attributes['response.status_code'] as status,log_attributes['response.headers.x_sb_edge_region'] as region from logs where source='function_edge_logs' and log_attributes['request.pathname']='/functions/v1/imslp-search' and log_attributes['request.method']='POST' order by timestamp",
+    "handler": "select timestamp,JSONExtractFloat(event_message,'totalMs') as ms,JSONExtractBool(event_message,'coldStart') as cold,JSONExtractFloat(event_message,'spans','browse') as browse,JSONExtractFloat(event_message,'spans','rl') as rate from logs where source='function_logs' and JSONExtractString(event_message,'fn')='imslp-search' and JSONHas(event_message,'spans','browse') order by timestamp",
+    "rpc": "select timestamp,log_attributes['request.path'] as path,log_attributes['response.origin_time'] as ms,log_attributes['response.status_code'] as status from logs where source='edge_logs' and log_attributes['request.path'] in ('/rest/v1/rpc/imslp_browse_works','/rest/v1/rpc/imslp_index_ready') order by timestamp"
+}

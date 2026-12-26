@@ -1,0 +1,23 @@
+[
+    {
+        "rpc": "import_preflight",
+        "shapes": 1,
+        "calls": "6",
+        "mean_exec_ms": "6.00",
+        "max_exec_ms": "8.38"
+    },
+    {
+        "rpc": "rate_limit",
+        "shapes": 1,
+        "calls": "867",
+        "mean_exec_ms": "0.93",
+        "max_exec_ms": "8.47"
+    },
+    {
+        "rpc": "search_snapshot",
+        "shapes": 1,
+        "calls": "205",
+        "mean_exec_ms": "42.38",
+        "max_exec_ms": "775.89"
+    }
+]

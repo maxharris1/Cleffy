@@ -1,0 +1,34 @@
+[
+    {
+        "proname": "imslp_import_snapshot",
+        "definer": false,
+        "anon": false,
+        "authenticated": false,
+        "service_role": true,
+        "stored_vector": false
+    },
+    {
+        "proname": "imslp_search_snapshot",
+        "definer": false,
+        "anon": false,
+        "authenticated": false,
+        "service_role": true,
+        "stored_vector": false
+    },
+    {
+        "proname": "imslp_search_works",
+        "definer": true,
+        "anon": false,
+        "authenticated": false,
+        "service_role": true,
+        "stored_vector": false
+    },
+    {
+        "proname": "imslp_work_snapshot",
+        "definer": false,
+        "anon": false,
+        "authenticated": false,
+        "service_role": true,
+        "stored_vector": false
+    }
+]

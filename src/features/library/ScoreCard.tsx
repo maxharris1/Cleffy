@@ -224,7 +224,12 @@ export const ScoreCard = memo(
                                     { repeat: true },
                                 );
                             }}
-                            onClick={() => {
+                            onClick={(event) => {
+                                if (actions.pick && isOwner) {
+                                    event.preventDefault();
+                                    actions.pick(doc);
+                                    return;
+                                }
                                 let scoreUrlPrefetch;
                                 try {
                                     scoreUrlPrefetch =

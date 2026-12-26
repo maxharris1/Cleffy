@@ -1,0 +1,85 @@
+{
+    "dev": "qdbnlrgylelelvwbkvnm",
+    "east": {
+        "sha": "ebb7d4e5b064687dd830cb6c8f54a8d73404b0bd",
+        "entry": "/assets/index-BfcUYozO.js"
+    },
+    "pilot": {
+        "excluded": true,
+        "reason": "Viewport override lowered the pixel ratio. Extra stale probe rows appended with a flag."
+    },
+    "followup": {
+        "included": false,
+        "scans": ["Fromont", "Bessel"],
+        "frames": 24,
+        "initialWhite": [1, 3],
+        "thenContent": [23, 21],
+        "lateBlank": [0, 0]
+    },
+    "west": {
+        "sha": "f1886afae758172a8628f3d6381b166e2bc547f2",
+        "base": "dev",
+        "pr": 905,
+        "head": "556ce82b63eaafc7fe07fe752a689f5c83c496d2",
+        "featureRun": 50171220242,
+        "mergeRun": 50172660372,
+        "ci": "success",
+        "status": "success",
+        "deployment": "85Cjefpc2wDgMW528tb84QYMErby",
+        "versions": [
+            {
+                "version": 157,
+                "slug": "imslp-search",
+                "status": "ACTIVE",
+                "updated_at": 1797543812236
+            },
+            {
+                "version": 169,
+                "slug": "imslp-download",
+                "status": "ACTIVE",
+                "updated_at": 1797546399308
+            },
+            {
+                "version": 160,
+                "slug": "imslp-work",
+                "status": "ACTIVE",
+                "updated_at": 1797518745274
+            }
+        ],
+        "entry": "/assets/index-CiGzNk0y.js",
+        "viewer": "ViewerPage-DEaETXyK.js"
+    },
+    "viewer": {
+        "sha": "10882b27c8b19355cd400eecd947c2b619154bc8",
+        "base": "dev",
+        "pr": 908,
+        "head": "186d36aeb2e35506cd6ca7bf9be1ec37cafe0f02",
+        "featureRun": 50172832240,
+        "mergeRun": 50174640422,
+        "ci": "success",
+        "status": "success",
+        "deployment": "4FVewFxsDKNG2a2L91yADtvmNyjg",
+        "versions": [
+            {
+                "version": 169,
+                "slug": "imslp-download",
+                "status": "ACTIVE",
+                "updated_at": 1797546399308
+            },
+            {
+                "version": 160,
+                "slug": "imslp-work",
+                "status": "ACTIVE",
+                "updated_at": 1797518745274
+            },
+            {
+                "version": 157,
+                "slug": "imslp-search",
+                "status": "ACTIVE",
+                "updated_at": 1797543812236
+            }
+        ],
+        "entry": "/assets/index-DGUTnZgq.js",
+        "viewer": "ViewerPage-0FFxnGPU.js"
+    }
+}

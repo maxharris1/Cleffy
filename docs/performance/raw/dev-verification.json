@@ -1,0 +1,229 @@
+{
+    "date": "2026-12-17",
+    "project": "qdbnlrgylelelvwbkvnm",
+    "account": "Teacher",
+    "site": "dev.cleffy.io",
+    "size": [2056, 1142],
+    "base": "988b7d90f702e9133cc128c358fb459298476306",
+    "pr": 858,
+    "prHead": "197b55504aaabbe57cf813fcfdc12f23888351af",
+    "dev": "8a9f476dba08f736bcb22e3f28b58ce97bfc66cd",
+    "before": "index-OXwVPI_R.js",
+    "after": "index-CeYd1yxx.js",
+    "deployment": "A3QAidE6QZeLuFzUYmTLrkauMYpL",
+    "releaseReadyUTC": "14:45:11",
+    "supersedingDev": "4c8a0409ce7f3e5247ead346117735f51d12c2d7",
+    "nextBuildReadyUTC": "14:47:08",
+    "github": {
+        "prCI": 50078198822,
+        "cancelledDevCI": 50079348763,
+        "subsequentGreenDevCI": 50079757691
+    },
+    "preVersions": [
+        {
+            "version": 155,
+            "slug": "imslp-search",
+            "status": "ACTIVE",
+            "updated_at": 1797353654546
+        },
+        {
+            "version": 159,
+            "slug": "imslp-work",
+            "status": "ACTIVE",
+            "updated_at": 1797353654546
+        },
+        {
+            "version": 165,
+            "slug": "imslp-download",
+            "status": "ACTIVE",
+            "updated_at": 1797448228557
+        }
+    ],
+    "postVersions": [
+        {
+            "version": 160,
+            "slug": "imslp-work",
+            "status": "ACTIVE",
+            "updated_at": 1797518726012
+        },
+        {
+            "version": 156,
+            "slug": "imslp-search",
+            "status": "ACTIVE",
+            "updated_at": 1797518728908
+        },
+        {
+            "version": 166,
+            "slug": "imslp-download",
+            "status": "ACTIVE",
+            "updated_at": 1797518722072
+        }
+    ],
+    "devSchema": [
+        {
+            "checked_at": "2026-12-17 14:45:30.087402+00",
+            "versions": "20261228120000,20261228120100",
+            "search_hash": "bdb1e88b25041b3b7d75912a92395fb1",
+            "works": 244202,
+            "snapshots": 3
+        }
+    ],
+    "catalog": [
+        {
+            "missing": [
+                "For clavichord",
+                "For harpsichord",
+                "For harpsichord (arr)",
+                "For keyboard",
+                "For keyboard (arr)"
+            ],
+            "candidate_tiebreak": true,
+            "final_tiebreak": true
+        }
+    ],
+    "original": [
+        {
+            "term": "bach",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "3d986b9a4d30a2003a2c3af61aa314d6"
+        },
+        {
+            "term": "beethoven",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "6ee4b5c39a0b745b81cd80c2fd6ddc6f"
+        },
+        {
+            "term": "nocturne",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "56bf01a4fc0fe5bb0ce94bb46f07bf49"
+        },
+        {
+            "term": "piano",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "88c2f1c94e3459e0f8ea2a6572e2ea99"
+        },
+        {
+            "term": "sonata",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "60db0fd4afb5351ba4cc9a21204742fa"
+        }
+    ],
+    "snapshotUsingReadyPianoCategory": [
+        {
+            "term": "bach",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "3d986b9a4d30a2003a2c3af61aa314d6"
+        },
+        {
+            "term": "beethoven",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "6ee4b5c39a0b745b81cd80c2fd6ddc6f"
+        },
+        {
+            "term": "nocturne",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "56bf01a4fc0fe5bb0ce94bb46f07bf49"
+        },
+        {
+            "term": "piano",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "88c2f1c94e3459e0f8ea2a6572e2ea99"
+        },
+        {
+            "term": "sonata",
+            "n": 200,
+            "unique_count": 200,
+            "id_digest": "60db0fd4afb5351ba4cc9a21204742fa"
+        }
+    ],
+    "storage": [
+        {
+            "bytes_range": "*/*",
+            "method": "POST",
+            "object": "documents",
+            "origin_ms": "274",
+            "status": "201",
+            "timestamp": "2026-12-17T14:49:51.408000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "scores",
+            "origin_ms": "119",
+            "status": "200",
+            "timestamp": "2026-12-17T14:49:51.851000"
+        },
+        {
+            "bytes_range": "",
+            "method": "GET",
+            "object": "scores",
+            "origin_ms": "632",
+            "status": "200",
+            "timestamp": "2026-12-17T14:49:52.011000"
+        },
+        {
+            "bytes_range": "*/*",
+            "method": "POST",
+            "object": "documents",
+            "origin_ms": "117",
+            "status": "201",
+            "timestamp": "2026-12-17T14:50:17.312000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "scores",
+            "origin_ms": "118",
+            "status": "200",
+            "timestamp": "2026-12-17T14:50:17.587000"
+        },
+        {
+            "bytes_range": "",
+            "method": "GET",
+            "object": "scores",
+            "origin_ms": "641",
+            "status": "200",
+            "timestamp": "2026-12-17T14:50:17.753000"
+        },
+        {
+            "bytes_range": "*/*",
+            "method": "POST",
+            "object": "documents",
+            "origin_ms": "272",
+            "status": "201",
+            "timestamp": "2026-12-17T14:51:04.136000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "scores",
+            "origin_ms": "758",
+            "status": "200",
+            "timestamp": "2026-12-17T14:51:04.610000"
+        },
+        {
+            "bytes_range": "",
+            "method": "GET",
+            "object": "scores",
+            "origin_ms": "581",
+            "status": "200",
+            "timestamp": "2026-12-17T14:51:05.418000"
+        }
+    ],
+    "cleanup": {
+        "verified_at": "2026-12-17 14:53:06.569833+00",
+        "remaining": 0,
+        "originalCount": 2,
+        "finalCount": 2,
+        "sameOriginalLinks": true
+    }
+}

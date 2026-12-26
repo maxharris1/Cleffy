@@ -328,7 +328,16 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20261230120300_student_added_score_finish.sql
 \ir ../../supabase/migrations/20261230120400_student_add_score_upload.sql
 \ir ../../supabase/migrations/20261231120000_student_added_scores.sql
-\ir ../../supabase/migrations/20270102120000_delete_orphaned_student_copies.sql
+\ir ../../supabase/migrations/20261231120100_realtime_call_topics.sql
+\ir ../../supabase/migrations/20270101120000_documents_touch_skips_student_delete.sql
+\ir ../../supabase/migrations/20270102120000_subscription_terms.sql
+\ir ../../supabase/migrations/20270103120000_subscription_write_terms.sql
+\ir ../../supabase/migrations/20270104120000_entitlements_quote.sql
+\ir ../../supabase/migrations/20270105120000_entitlement_quote_reasons.sql
+\ir ../../supabase/migrations/20270106120000_realtime_lesson_topics.sql
+\ir ../../supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql
+\ir ../../supabase/migrations/20270108120000_drop_score_call_topics.sql
+\ir ../../supabase/migrations/20270109120000_delete_orphaned_student_copies.sql
 
 reset client_min_messages;
 
@@ -423,6 +432,22 @@ select pg_temp.chk ('16 after the replay, the run cancels A and clears its carri
        and exists (select 1 from public.district_retention_log
                    where studio_id = 'd5200000-0000-4000-8000-0000000005da' and step = 'cancelled'
                      and (counts ->> 'reattributed_restored')::int = 0)$q$);
+
+select pg_temp.chk ('17 after the replay, get_entitlements references entitlement_quote', $q$
+    select pg_get_functiondef('public.get_entitlements(uuid)'::regprocedure) like '%entitlement_quote%'
+       and to_regprocedure('public.entitlement_quote(jsonb)') is not null
+       and pg_get_functiondef('public.entitlement_quote(jsonb)'::regprocedure) like '%not_renewing%'$q$);
+
+select pg_temp.chk ('18 after the replay, score-shaped call topics are dropped and lesson topics remain', $q$
+    select to_regprocedure('public.call_topic_allowed(text)') is null
+       and to_regprocedure('public.realtime_call_topic(text)') is null
+       and not exists (select 1 from pg_policies
+                       where schemaname = 'realtime' and tablename = 'messages' and policyname like 'call_topic_%')
+       and (select array_agg(policyname::text order by policyname) from pg_policies
+            where schemaname = 'realtime' and tablename = 'messages' and policyname like 'lesson_topic_%')
+           = array['lesson_topic_receive', 'lesson_topic_send']
+       and to_regprocedure('public.lesson_topic_allowed(text)') is not null
+       and to_regprocedure('public.realtime_lesson_topic(text)') is not null$q$);
 
 -- ---------------------------------------------------------------------------
 -- Report: every check, then `failures | total`

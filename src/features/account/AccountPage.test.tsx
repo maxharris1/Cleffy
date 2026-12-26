@@ -1,5 +1,5 @@
 import type { UserIdentity } from '@supabase/supabase-js';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountPage } from '@/features/account/AccountPage';
 import type * as OfflineStorageModule from '@/features/account/offlineStorage';
 import type * as InstallSurfaceModule from '@/features/install/installSurface';
+import { clearHotCaches, writeHotEntitlements } from '@/features/library/libraryHotCache';
 import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
 import type * as EntitlementsServiceModule from '@/features/billing/entitlementsService';
-import { loadTrialPriceId } from '@/features/billing/planStatus';
-import type { EntitlementLimits, Entitlements } from '@/types/database';
+import { agreedTrialCharge, loadTrialPriceId } from '@/features/billing/planStatus';
+import { formatTrialCharge } from '@/features/billing/pricing';
+import type { EntitlementLimits, EntitlementQuote, Entitlements } from '@/types/database';
 
 const updateDisplayName = vi.fn();
 const updatePassword = vi.fn();
@@ -23,6 +25,7 @@ const clearCachedEntitlements = vi.fn();
 const loadEntitlements = vi.fn();
 const readCachedEntitlements = vi.fn();
 
+const createCheckoutSession = vi.fn();
 const createPortalSession = vi.fn();
 const redirectTo = vi.fn();
 
@@ -63,6 +66,7 @@ vi.mock('@/features/auth/session', () => ({
 vi.mock('@/features/billing/entitlementsService', async () => {
     const actual = await vi.importActual<typeof EntitlementsServiceModule>('@/features/billing/entitlementsService');
     return {
+        freeEntitlements: actual.freeEntitlements,
         downgradeExpired: actual.downgradeExpired,
         isFallbackEntitlements: actual.isFallbackEntitlements,
         isUnlimited: actual.isUnlimited,
@@ -80,6 +84,7 @@ vi.mock(import('@/features/billing/planStatus'), async (importOriginal) => ({
 
 vi.mock('@/features/billing/billingApi', () => ({
     NoBillingAccountError: class NoBillingAccountError extends Error {},
+    createCheckoutSession: (...args: unknown[]) => createCheckoutSession(...args),
     createPortalSession: (...args: unknown[]) => createPortalSession(...args),
     redirectTo: (...args: unknown[]) => redirectTo(...args),
 }));
@@ -96,10 +101,6 @@ vi.mock('@/features/account/offlineStorage', async () => {
 
 vi.mock('@/features/billing/StudioSeats', () => ({
     StudioSeats: () => <div data-testid="studio-seats" />,
-}));
-
-vi.mock('@/features/billing/PricingDialog', () => ({
-    PricingDialog: () => <div data-testid="pricing-dialog" />,
 }));
 
 vi.mock('@/features/install/installSurface', async () => {
@@ -205,6 +206,160 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AccountPage', () => {
+    describe('Teacher checkout', () => {
+        beforeEach(() => {
+            vi.stubEnv('VITE_STRIPE_PRICE_PERSONAL_MONTHLY', 'price_personal_monthly');
+            vi.stubEnv('VITE_STRIPE_PRICE_PERSONAL_ANNUAL', 'price_personal_annual');
+            vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_teacher_monthly');
+            vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_teacher_annual');
+        });
+
+        afterEach(() => {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+            clearHotCaches('teacher-2');
+        });
+
+        const deferRead = () => {
+            let resolve!: (value: Entitlements) => void;
+            const pending = new Promise<Entitlements>((done) => {
+                resolve = done;
+            });
+            loadEntitlements.mockClear().mockReturnValue(pending);
+            return (value: Entitlements) => act(async () => resolve(value));
+        };
+
+        const chooseTeacher = async () => {
+            await userEvent.click(
+                await screen.findByRole('button', { name: /Choose Teacher|Start 14-day free trial/ }),
+            );
+        };
+
+        const accountInLibrary = () => (
+            <MemoryRouter initialEntries={['/account']}>
+                <Routes>
+                    <Route element={<LibraryShell />}>
+                        <Route path="/account" element={<AccountPage />} />
+                    </Route>
+                </Routes>
+            </MemoryRouter>
+        );
+
+        const openTeacher = async () => {
+            const view = render(accountInLibrary());
+            await userEvent.click(await screen.findByRole('button', { name: 'Upgrade' }));
+            await chooseTeacher();
+            return view;
+        };
+
+        const expectHeld = async () => {
+            const consent = screen.queryByRole('checkbox');
+            if (consent) await userEvent.click(consent);
+            const submit = screen.getByRole('button', { name: 'Continue to payment' });
+            await userEvent.click(submit);
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+            expect(consent).toBeNull();
+            expect(submit).toBeDisabled();
+        };
+
+        const expectFreshReview = async (eligible: boolean) => {
+            const name = eligible ? 'Start your Teacher trial' : 'Review your Teacher subscription';
+            expect(await screen.findByRole('heading', { name })).toBeVisible();
+            if (!eligible) expect(screen.getByText(/isn’t eligible for a free trial/)).toHaveTextContent(/pay today/);
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(screen.getByRole('button', { name: /^Continue to/ })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        };
+
+        it('holds payment on a failed check and offers a fresh trial after retry', async () => {
+            loadEntitlements.mockRejectedValue(new Error('offline'));
+            await openTeacher();
+            await expectHeld();
+            expect(screen.getByRole('alert')).toHaveTextContent('Nothing was charged');
+
+            loadEntitlements.mockResolvedValue({ ...entitlements(), trial_eligible: true });
+            await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+            await expectFreshReview(true);
+        });
+
+        it.each([390, 1366])('holds payment throughout a delayed focus retry at %ipx', async (width) => {
+            vi.stubGlobal('innerWidth', width);
+            fireEvent.resize(window);
+            loadEntitlements.mockRejectedValue(new Error('offline'));
+            await openTeacher();
+            await expectHeld();
+            const release = deferRead();
+            fireEvent.focus(window);
+            expect(screen.getByText('Checking for a free trial…')).toBeVisible();
+            await expectHeld();
+            await release({ ...entitlements(), trial_eligible: true });
+            await expectFreshReview(true);
+        });
+
+        it('explains a confirmed paid offer before asking for consent', async () => {
+            loadEntitlements.mockResolvedValue({ ...entitlements(), trial_eligible: false });
+            await openTeacher();
+            await expectFreshReview(false);
+        });
+
+        const switchBuyer = (view: ReturnType<typeof render>) => {
+            const session = sessionFor();
+            session.user.id = 'teacher-2';
+            useSession.mockReturnValue({ session, loading: false, lastEvent: null });
+            view.rerender(accountInLibrary());
+        };
+
+        it.each([false, true])(
+            'discards the previous buyer’s consent and late answer (%s) on a cache miss',
+            async (firstEligible) => {
+                const first = { ...entitlements(), trial_eligible: firstEligible };
+                const second = { ...entitlements(), user_id: 'teacher-2', trial_eligible: !firstEligible };
+                loadEntitlements.mockResolvedValue(first);
+                const view = await openTeacher();
+                await userEvent.click(screen.getByRole('checkbox'));
+                expect(screen.getByRole('button', { name: /^Continue to/ })).toBeEnabled();
+                const releaseFirst = deferRead();
+                fireEvent.focus(window);
+                expect(loadEntitlements).toHaveBeenCalledWith(first.user_id);
+
+                const releaseSecond = deferRead();
+                switchBuyer(view);
+                expect(loadEntitlements).toHaveBeenCalledWith(second.user_id);
+                expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+                await releaseFirst(first);
+                expect(screen.getByText('Loading your account…')).toBeVisible();
+                expect(screen.queryByRole('button', { name: /^Continue to/ })).not.toBeInTheDocument();
+                expect(createCheckoutSession).not.toHaveBeenCalled();
+
+                await releaseSecond(second);
+                await chooseTeacher();
+                await expectFreshReview(second.trial_eligible);
+                await userEvent.click(screen.getByRole('checkbox'));
+                await userEvent.click(screen.getByRole('button', { name: /^Continue to/ }));
+                expect(createCheckoutSession).toHaveBeenCalledTimes(1);
+                const [price, consent] = createCheckoutSession.mock.calls[0]!;
+                expect(price).toBe('price_teacher_annual');
+                expect(consent.trial).toBe(second.trial_eligible ? true : undefined);
+            },
+        );
+
+        it('requires fresh consent even when both buyers have the same trial offer', async () => {
+            const trial = { ...entitlements(), trial_eligible: true };
+            loadEntitlements.mockResolvedValue(trial);
+            const view = await openTeacher();
+            await userEvent.click(screen.getByRole('checkbox'));
+            expect(screen.getByRole('checkbox')).toBeChecked();
+
+            const second = { ...trial, user_id: 'teacher-2' };
+            writeHotEntitlements(second.user_id, second);
+            loadEntitlements.mockResolvedValue(second);
+            switchBuyer(view);
+            expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+            await chooseTeacher();
+            await expectFreshReview(true);
+        });
+    });
+
     it('shows the email and an avatar built from it when no name is set', async () => {
         await renderSettled();
 
@@ -471,7 +626,7 @@ describe('AccountPage', () => {
             expect(screen.queryByRole('link', { name: 'Cancel subscription' })).not.toBeInTheDocument();
 
             await user.click(screen.getByRole('button', { name: `Keep Teacher after ${shortDate}` }));
-            expect(screen.getByTestId('pricing-dialog')).toBeInTheDocument();
+            expect(await screen.findByRole('dialog', { name: 'Plans' })).toBeVisible();
             expect(createPortalSession).not.toHaveBeenCalled();
         });
 
@@ -518,32 +673,115 @@ describe('AccountPage', () => {
             expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
         });
 
+        describe('agreedTrialCharge', () => {
+            it.each<[string, EntitlementQuote, 'monthly' | 'annual', 'usd' | 'eur' | 'gbp', string]>([
+                [
+                    'USD monthly',
+                    { known: true, amount_minor: 1900, currency: 'usd', interval: 'month', tax_inclusive: false },
+                    'monthly',
+                    'usd',
+                    '$19 a month + tax',
+                ],
+                [
+                    'USD annual',
+                    { known: true, amount_minor: 19000, currency: 'usd', interval: 'year', tax_inclusive: false },
+                    'annual',
+                    'usd',
+                    '$190 a year + tax',
+                ],
+                [
+                    'EUR monthly',
+                    { known: true, amount_minor: 2100, currency: 'eur', interval: 'month', tax_inclusive: true },
+                    'monthly',
+                    'eur',
+                    '€21 a month (VAT included)',
+                ],
+                [
+                    'EUR annual',
+                    { known: true, amount_minor: 21000, currency: 'eur', interval: 'year', tax_inclusive: true },
+                    'annual',
+                    'eur',
+                    '€210 a year (VAT included)',
+                ],
+                [
+                    'GBP monthly',
+                    { known: true, amount_minor: 1800, currency: 'gbp', interval: 'month', tax_inclusive: true },
+                    'monthly',
+                    'gbp',
+                    '£18 a month (VAT included)',
+                ],
+                [
+                    'GBP annual',
+                    { known: true, amount_minor: 18000, currency: 'gbp', interval: 'year', tax_inclusive: true },
+                    'annual',
+                    'gbp',
+                    '£180 a year (VAT included)',
+                ],
+            ])('formats %s identically to formatTrialCharge', (_label, quote, interval, currency, expected) => {
+                expect(agreedTrialCharge(quote)).toBe(expected);
+                expect(agreedTrialCharge(quote)).toBe(formatTrialCharge(interval, currency));
+            });
+
+            it.each<[string, EntitlementQuote | undefined]>([
+                ['absent', undefined],
+                ['missing_terms', { known: false, reason: 'missing_terms' }],
+                ['no_subscription', { known: false, reason: 'no_subscription' }],
+                ['not_renewing', { known: false, reason: 'not_renewing' }],
+            ])('returns null when the quote is %s', (_label, quote) => {
+                expect(agreedTrialCharge(quote)).toBeNull();
+            });
+        });
+
         describe('Teacher trial', () => {
             const trialEnd = '2026-11-03T12:00:00Z';
             const date = new Date(trialEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            const usdMonthlyQuote: EntitlementQuote = {
+                known: true,
+                amount_minor: 1900,
+                currency: 'usd',
+                interval: 'month',
+                tax_inclusive: false,
+            };
 
             beforeEach(() => {
                 vi.setSystemTime(new Date('2026-10-29T12:00:00Z'));
-                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_MONTHLY', 'price_monthly');
-                vi.stubEnv('VITE_STRIPE_PRICE_TEACHER_ANNUAL', 'price_annual');
-                loadEntitlements.mockResolvedValue(paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd }));
+                loadEntitlements.mockResolvedValue(
+                    paid({
+                        tier: 'teacher',
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: trialEnd,
+                        quote: usdMonthlyQuote,
+                    }),
+                );
             });
 
             afterEach(() => {
                 vi.useRealTimers();
-                vi.unstubAllEnvs();
                 localStorage.removeItem('cleffy.billingCountry');
             });
 
-            it.each([
-                ['US', 'price_monthly', '$19 a month + tax'],
-                ['US', 'price_annual', '$190 a year + tax'],
-                ['DE', 'price_monthly', '€21 a month (VAT included)'],
-                ['GB', 'price_annual', '£180 a year (VAT included)'],
-                ['US', 'price_unknown', 'your plan price'],
-            ])('shows the end date and charge for %s %s', async (country, price, charge) => {
-                localStorage.setItem('cleffy.billingCountry', country);
-                vi.mocked(loadTrialPriceId).mockResolvedValueOnce(price);
+            it.each<[string, EntitlementQuote, string]>([
+                ['USD monthly', usdMonthlyQuote, '$19 a month + tax'],
+                [
+                    'USD annual',
+                    { known: true, amount_minor: 19000, currency: 'usd', interval: 'year', tax_inclusive: false },
+                    '$190 a year + tax',
+                ],
+                [
+                    'EUR monthly',
+                    { known: true, amount_minor: 2100, currency: 'eur', interval: 'month', tax_inclusive: true },
+                    '€21 a month (VAT included)',
+                ],
+                [
+                    'GBP annual',
+                    { known: true, amount_minor: 18000, currency: 'gbp', interval: 'year', tax_inclusive: true },
+                    '£180 a year (VAT included)',
+                ],
+            ])('shows the end date and agreed charge for %s', async (_label, quote, charge) => {
+                loadEntitlements.mockResolvedValue(
+                    paid({ tier: 'teacher', status: 'trialing', trial_recorded: true, trial_end: trialEnd, quote }),
+                );
                 await renderSettled();
 
                 expect(
@@ -554,6 +792,47 @@ describe('AccountPage', () => {
                 expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
                 expect(screen.queryByText('Current plan')).not.toBeInTheDocument();
                 expect(screen.queryByText(/^Ends .* your plan won’t renew/)).not.toBeInTheDocument();
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
+            });
+
+            it('keeps the agreed charge after browsing another region', async () => {
+                localStorage.setItem('cleffy.billingCountry', 'GB');
+                loadEntitlements.mockResolvedValue(
+                    paid({
+                        tier: 'teacher',
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: trialEnd,
+                        quote: usdMonthlyQuote,
+                    }),
+                );
+                await renderSettled();
+
+                const notice = await screen.findByText(
+                    `Your free trial ends on ${date}. We’ll charge $19 a month + tax that day, unless you cancel first.`,
+                );
+                expect(notice).toBeInTheDocument();
+                expect(notice).not.toHaveTextContent(/£/);
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
+            });
+
+            it.each<[string, EntitlementQuote | undefined]>([
+                ['missing_terms', { known: false, reason: 'missing_terms' }],
+                ['absent', undefined],
+            ])('discloses uncertainty without guessing from stored country when quote is %s', async (_label, quote) => {
+                localStorage.setItem('cleffy.billingCountry', 'GB');
+                loadEntitlements.mockResolvedValue(
+                    paid({ tier: 'teacher', status: 'trialing', trial_recorded: true, trial_end: trialEnd, quote }),
+                );
+                await renderSettled();
+
+                const notice = await screen.findByText(
+                    `Your free trial ends on ${date}. We couldn’t confirm the amount you agreed to, so Manage billing shows the charge. Cancel before then and you won’t be charged.`,
+                );
+                expect(notice).toBeInTheDocument();
+                expect(notice.textContent).not.toMatch(/[$£€]|\d+ a (month|year)/);
+                expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
             });
 
             it('shows the last day, links to cancellation and opens the billing portal', async () => {
@@ -574,21 +853,81 @@ describe('AccountPage', () => {
                 const user = userEvent.setup();
                 createPortalSession.mockResolvedValue('https://billing.stripe.com/session');
                 loadEntitlements.mockResolvedValue(
-                    paid({ tier: 'teacher', status: 'trialing', trial_end: trialEnd, cancel_at_period_end: true }),
+                    paid({
+                        tier: 'teacher',
+                        status: 'trialing',
+                        trial_recorded: true,
+                        trial_end: trialEnd,
+                        cancel_at_period_end: true,
+                        quote: usdMonthlyQuote,
+                    }),
                 );
                 await renderSettled();
 
-                expect(
-                    await screen.findByText(
-                        `Your trial ends on ${date}. You won’t be charged, and your account moves to Free that day.`,
-                    ),
-                ).toBeInTheDocument();
+                const notice = await screen.findByText(
+                    `Your trial ends on ${date}. You won’t be charged, and your account moves to Free that day.`,
+                );
+                expect(notice).toBeInTheDocument();
+                expect(notice.textContent).not.toMatch(/We’ll charge|[$£€]|\d+ a (month|year)/);
                 expect(screen.getByText('Trial · 5 days left')).toBeInTheDocument();
                 expect(screen.queryByText(/^Ends|^Renews/)).not.toBeInTheDocument();
                 expect(screen.queryByText('Cancel trial')).not.toBeInTheDocument();
                 await user.click(screen.getByRole('button', { name: 'Resume subscription' }));
                 expect(createPortalSession).toHaveBeenCalledTimes(1);
                 expect(redirectTo).toHaveBeenCalledWith('https://billing.stripe.com/session');
+            });
+        });
+
+        describe('deferred first charge', () => {
+            const firstCharge = '2026-11-20T12:00:00Z';
+            const deferred = (over: Partial<Entitlements>) =>
+                paid({ tier: 'teacher', status: 'trialing', current_period_end: firstCharge, ...over });
+
+            const expectNoTrial = () => {
+                expect(screen.queryByText(/^Trial ·/)).not.toBeInTheDocument();
+                expect(screen.queryByText(/free trial ends/)).not.toBeInTheDocument();
+                expect(screen.queryByText(/We’ll charge/)).not.toBeInTheDocument();
+                expect(screen.queryByRole('link', { name: 'Cancel trial' })).not.toBeInTheDocument();
+                expect(screen.queryByRole('button', { name: 'Manage billing' })).not.toBeInTheDocument();
+                expect(loadTrialPriceId).not.toHaveBeenCalled();
+            };
+
+            it('shows a deferred first charge as a first payment without trial badge, countdown or Cancel trial', async () => {
+                loadEntitlements.mockResolvedValue(
+                    deferred({ trial_recorded: false, trial_end: null, access_grant: null }),
+                );
+                await renderSettled();
+
+                expect(
+                    await screen.findByText(
+                        `Your first payment is due on ${new Date(firstCharge).toLocaleDateString()}.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Current plan')).toBeInTheDocument();
+                const actions = screen.getByRole('button', { name: 'Change plan' }).parentElement!;
+                expect(
+                    within(actions)
+                        .getAllByRole('button')
+                        .map((b) => b.textContent),
+                ).toEqual(['Change plan', 'Manage subscription']);
+                expect(within(actions).queryAllByRole('link')).toHaveLength(0);
+                expect(screen.getByRole('link', { name: 'Cancel subscription' })).toBeInTheDocument();
+                expectNoTrial();
+            });
+
+            it('discloses uncertainty for a trialing payload without trial_recorded', async () => {
+                loadEntitlements.mockResolvedValue(deferred({ trial_end: firstCharge }));
+                await renderSettled();
+
+                expect(
+                    await screen.findByText(
+                        `Your next payment is due on ${new Date(firstCharge).toLocaleDateString()}. We couldn’t confirm whether this period is a free trial, so Manage subscription has the details.`,
+                    ),
+                ).toBeInTheDocument();
+                expect(screen.getByText('Current plan')).toBeInTheDocument();
+                expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument();
+                expect(screen.getByRole('link', { name: 'Cancel subscription' })).toBeInTheDocument();
+                expectNoTrial();
             });
         });
 
@@ -607,6 +946,7 @@ describe('AccountPage', () => {
             const trialingTeacher = paid({
                 tier: 'teacher',
                 status: 'trialing',
+                trial_recorded: true,
                 trial_end: trialEnd,
                 current_period_end: trialEnd,
                 cancel_at_period_end: false,
@@ -665,6 +1005,7 @@ describe('AccountPage', () => {
             const trialingTeacher = paid({
                 tier: 'teacher',
                 status: 'trialing',
+                trial_recorded: true,
                 trial_end: trialEnd,
                 current_period_end: trialEnd,
                 cancel_at_period_end: false,

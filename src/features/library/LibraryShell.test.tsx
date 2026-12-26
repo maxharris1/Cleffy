@@ -7,11 +7,16 @@ import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate, useOutletContext, useParams } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createCheckoutSession } from '@/features/billing/billingApi';
+import { useEntitlements } from '@/features/billing/useEntitlements';
+import type * as EntitlementsHook from '@/features/billing/useEntitlements';
+import type * as Bootstrap from '@/features/library/libraryBootstrap';
 import { LibraryShell, type LibraryOutletContext } from '@/features/library/LibraryShell';
 import { ScoreLimitNotice } from '@/features/library/ScoreLimitNotice';
 import { savePendingPlan, takePendingPlan } from '@/features/marketing/pendingPlan';
 import { features } from '@/lib/features';
 import { perfReport } from '@/lib/perf';
+import { getDb } from '@/sync/db';
 import { dialogPanelModule } from '@/ui/lazyPrimitives';
 import type { Entitlements } from '@/types/database';
 
@@ -24,18 +29,19 @@ const toast = vi.hoisted(() => ({
 }));
 vi.mock('@/ui/toast', async (importOriginal) => ({ ...(await importOriginal<object>()), toast }));
 
-// The shell is chrome around an Outlet: everything it reaches for at import
-// time is stubbed, because none of it is what these cases are about.
+const rpc = vi.fn();
 vi.mock('@/lib/supabase', () => ({
+    getSupabase: () => ({ rpc }),
     isSupabaseConfigured: () => true,
 }));
 
 vi.mock('@/features/auth/AuthGates', () => ({
     RequireRegistered: ({ children }: { children: (session: unknown) => React.ReactNode }) =>
-        children({ user: { id: 'teacher-1', email: 'teacher@example.com' } }),
+        children({ user: { id: sessionMocks.userId, email: 'teacher@example.com' } }),
 }));
 
 const sessionMocks = vi.hoisted(() => ({
+    userId: 'teacher-1',
     signOut: vi.fn(async () => undefined),
     syncBeforeSignOut: vi.fn(async () => ({ pending: 0, refused: 0 })),
 }));
@@ -78,22 +84,23 @@ const studentEntitlements = (): Entitlements => ({
 
 vi.mock('@/features/billing/useEntitlements', async (importOriginal) => ({
     ...(await importOriginal<object>()),
-    useEntitlements: () => ({
+    useEntitlements: vi.fn(() => ({
         entitlements: entitlementsState.current,
         loading: entitlementsState.loading,
         refresh: vi.fn(),
-    }),
+    })),
 }));
 
-vi.mock('@/features/billing/entitlementsService', () => ({
-    clearCachedEntitlements: vi.fn(async () => undefined),
-    isUnlimited: (limit: number) => limit < 0,
-    FREE_LIMITS: { cloud_scores: 3 },
+vi.mock('@/features/billing/billingApi', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    createCheckoutSession: vi.fn(),
+    createPortalSession: vi.fn(),
 }));
 
 const uploadDocument = vi.fn();
 const importDocumentFromImslp = vi.fn();
 vi.mock('@/features/library/documentsService', () => ({
+    LIBRARY_PAGE_SIZE: 50,
     importDocumentFromImslp: (...args: unknown[]) => importDocumentFromImslp(...args),
     loadDocumentBytes: vi.fn(),
     uploadDocument: (...args: unknown[]) => uploadDocument(...args),
@@ -234,6 +241,7 @@ const renderShell = (initialEntry = '/library') => render(shell(initialEntry));
 
 afterEach(() => {
     cleanup();
+    sessionMocks.userId = 'teacher-1';
     vi.clearAllMocks();
     vi.unstubAllEnvs();
     performance.clearMarks();
@@ -247,11 +255,16 @@ describe('LibraryShell', () => {
         fetchLibraryBootstrap.mockResolvedValue(listSnapshot([]));
         readCachedLibraryList.mockResolvedValue(null);
     });
-    it('opens the /pricing choice once, after library entitlements load', async () => {
+
+    const savePendingTeacher = () => {
         for (const slot of ['PERSONAL_MONTHLY', 'PERSONAL_ANNUAL', 'TEACHER_MONTHLY', 'TEACHER_ANNUAL']) {
             vi.stubEnv(`VITE_STRIPE_PRICE_${slot}`, `price_${slot}`);
         }
         savePendingPlan('teacher');
+    };
+
+    it('opens the /pricing choice once, after library entitlements load', async () => {
+        savePendingTeacher();
         entitlementsState.loading = true;
         const view = renderShell();
         expect(localStorage.getItem('cleffy.pendingPlan')).not.toBeNull();
@@ -265,6 +278,78 @@ describe('LibraryShell', () => {
         view.unmount();
         renderShell();
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    describe('pending Teacher after signup', () => {
+        beforeEach(async () => {
+            const billing = await vi.importActual<typeof EntitlementsHook>('@/features/billing/useEntitlements');
+            const library = await vi.importActual<typeof Bootstrap>('@/features/library/libraryBootstrap');
+            vi.mocked(useEntitlements).mockImplementation(billing.useEntitlements);
+            fetchLibraryBootstrap.mockImplementation(library.fetchLibraryBootstrap);
+            await getDb().entitlements.clear();
+            savePendingTeacher();
+            rpc.mockResolvedValue({ status: 400, error: { message: 'Bad request' }, data: null });
+        });
+
+        afterEach(() => {
+            vi.mocked(useEntitlements).mockReset();
+        });
+
+        it('blocks paid review when both reads fail, including after reload', async () => {
+            const view = renderShell();
+            const dialog = within(await screen.findByRole('dialog', { name: 'Plans' }));
+            expect(rpc).toHaveBeenCalledWith('library_bootstrap');
+            expect(rpc).toHaveBeenCalledWith('get_entitlements', {});
+            expect(dialog.queryByRole('heading', { name: 'Review your Teacher subscription' })).toBeNull();
+            expect(dialog.queryByRole('checkbox')).toBeNull();
+            expect(dialog.getByRole('alert')).toHaveTextContent(/free trial/i);
+            expect(dialog.getByRole('button', { name: 'Try again' })).toBeEnabled();
+            expect(dialog.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+
+            view.unmount();
+            rpc.mockClear();
+            renderShell();
+            await waitFor(() => expect(rpc).toHaveBeenCalledWith('get_entitlements', {}));
+            expect(localStorage.getItem('cleffy.pendingPlan')).toBeNull();
+            expect(screen.queryByRole('dialog')).toBeNull();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        });
+
+        it('explains a confirmed refusal before showing paid consent', async () => {
+            rpc.mockResolvedValueOnce({ data: { entitlements: { ...freeEntitlements(), trial_eligible: false } } });
+            renderShell();
+            const paid = await screen.findByRole('heading', { name: 'Review your Teacher subscription' });
+            expect(screen.getByText(/isn’t eligible for a free trial/)).toAppearBefore(paid);
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        });
+
+        it('opens an unticked trial after a delayed successful retry', async () => {
+            renderShell();
+            const retry = await screen.findByRole('button', { name: 'Try again' });
+            expect(screen.queryByRole('checkbox')).toBeNull();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+
+            let reply!: () => void;
+            rpc.mockReturnValueOnce(
+                new Promise((resolve) => {
+                    reply = () => resolve({ data: { entitlements: { ...freeEntitlements(), trial_eligible: true } } });
+                }),
+            );
+            await userEvent.click(retry);
+            expect(screen.getByText('Checking for a free trial…')).toBeVisible();
+            expect(screen.queryByRole('checkbox')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+
+            await act(async () => reply());
+            expect(await screen.findByRole('heading', { name: 'Start your Teacher trial' })).toBeVisible();
+            expect(screen.getByRole('checkbox')).not.toBeChecked();
+            expect(screen.queryByText('Review your Teacher subscription')).toBeNull();
+            expect(createCheckoutSession).not.toHaveBeenCalled();
+        });
     });
 
     it('offers plans above the library when free Teacher access is ending soon', async () => {
@@ -405,6 +490,76 @@ describe('LibraryShell', () => {
         await user.click(screen.getByRole('button', { name: 'import' }));
         // A toast: the import is over, and nothing on the page waits on it.
         await waitFor(() => expect(toast.error).toHaveBeenCalledWith('IMSLP is down'));
+    });
+
+    describe('account menu plan', () => {
+        const endsAt = '2099-05-21T12:00:00Z';
+        const teacher: Entitlements = {
+            ...entitlementsState.unlimited,
+            status: 'trialing',
+            current_period_end: endsAt,
+        };
+        const deferred = { ...teacher, trial_recorded: false, trial_end: null };
+
+        const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+            await user.click(screen.getByRole('button', { name: 'Account menu (Ada Teacher)' }));
+            return within(await screen.findByRole('menu', { name: 'Account' }));
+        };
+
+        const expectPlainTeacher = async (user: ReturnType<typeof userEvent.setup>) => {
+            const menu = await openMenu(user);
+            expect(menu.queryByText(/trial/i)).not.toBeInTheDocument();
+            const badge = menu.getByText('Teacher');
+            expect(badge).toBeVisible();
+            expect(badge).not.toHaveClass('bg-rose-100!');
+        };
+
+        it('shows Teacher without a trial for a deferred first payment, including after reload', async () => {
+            const user = userEvent.setup();
+            entitlementsState.current = deferred;
+            const view = renderShell();
+            await expectPlainTeacher(user);
+
+            view.unmount();
+            renderShell();
+            await expectPlainTeacher(user);
+        });
+
+        it('shows a recorded trial and drops it when switching to a deferred Teacher', async () => {
+            const user = userEvent.setup();
+            entitlementsState.current = { ...teacher, trial_recorded: true, trial_end: endsAt };
+            const view = renderShell();
+            const menu = await openMenu(user);
+            expect(menu.getByText('Teacher · trial')).toHaveClass('bg-rose-100!', 'text-rose-800!');
+
+            await user.keyboard('{Escape}');
+            sessionMocks.userId = 'teacher-2';
+            entitlementsState.current = { ...deferred, user_id: sessionMocks.userId };
+            view.rerender(shell());
+            await expectPlainTeacher(user);
+        });
+
+        it.each([
+            ['a legacy response without trial proof', { ...teacher, trial_end: endsAt }],
+            [
+                'a recorded trial without dates',
+                { ...teacher, trial_recorded: true, current_period_end: null, trial_end: null },
+            ],
+        ] as const)('shows plain Teacher for %s', async (_, entitlements) => {
+            entitlementsState.current = entitlements;
+            renderShell();
+            await expectPlainTeacher(userEvent.setup());
+        });
+
+        it.each([
+            ['Free', freeEntitlements()],
+            ['Student', studentEntitlements()],
+        ] as const)('keeps %s neutral even with trialing status', async (label, entitlements) => {
+            entitlementsState.current = { ...entitlements, status: 'trialing' };
+            renderShell();
+            const menu = await openMenu(userEvent.setup());
+            expect(menu.getByText(label)).toHaveClass('bg-ink/6', 'text-ink-soft');
+        });
     });
 
     it('opens the account menu on paper, as the viewer’s Export menu does', async () => {

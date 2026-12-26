@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 
 import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
-import { DEFAULT_AUTH_NEXT } from '@/features/auth/authRedirect';
+import { type AuthNextPath, loginPathWithNext, parseAuthNext } from '@/features/auth/authRedirect';
+import { clearGoogleAuthNext, rememberGoogleAuthNext } from '@/features/auth/googleSignIn';
 import { GoogleSignInButton } from '@/features/auth/GoogleSignInButton';
 import { RequireGuest } from '@/features/auth/AuthGates';
 import { mapAuthError, mapEmailCodeError } from '@/features/auth/authErrors';
@@ -21,13 +22,18 @@ import { ErrorText } from '@/ui/ErrorText';
 import { SwapLabel } from '@/ui/SwapLabel';
 import { TextField } from '@/ui/TextField';
 
-export const RegisterPage = () => (
-    <RequireGuest>
-        <RegisterForm />
-    </RequireGuest>
-);
+export const RegisterPage = () => {
+    const [params] = useSearchParams();
+    const next = parseAuthNext(params.get('next'));
+    const explicitNext = params.has('next');
+    return (
+        <RequireGuest next={explicitNext ? next : undefined}>
+            <RegisterForm next={next} loginPath={explicitNext ? loginPathWithNext(next) : '/login'} />
+        </RequireGuest>
+    );
+};
 
-const RegisterForm = () => {
+const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: string }) => {
     const navigate = useNavigate();
     const [mode, setMode] = useState<'code' | 'password'>('code');
     const [needsConfirm, setNeedsConfirm] = useState(false);
@@ -42,7 +48,7 @@ const RegisterForm = () => {
             >
                 <p className={formNoteClassName}>
                     After confirming, you can{' '}
-                    <Link to="/login" className={formNoteLinkClassName}>
+                    <Link to={loginPath} className={formNoteLinkClassName}>
                         log in
                     </Link>
                     . The link works once and expires after an hour.
@@ -65,7 +71,10 @@ const RegisterForm = () => {
             >
                 <EmailCodeStep
                     email={email}
-                    onVerified={() => navigate('/library', { replace: true })}
+                    onVerified={() => {
+                        clearGoogleAuthNext();
+                        navigate(next, { replace: true });
+                    }}
                     onChangeEmail={() => setEmail('')}
                 />
             </SplitBrandShell>
@@ -96,24 +105,25 @@ const RegisterForm = () => {
                     footer={
                         <>
                             <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
-                            <GoogleSignInButton next={DEFAULT_AUTH_NEXT} />
+                            <GoogleSignInButton next={next} />
                             <p className={`mt-6 ${formNoteClassName}`}>
                                 Prefer a code?{' '}
                                 <button type="button" className={formNoteLinkClassName} onClick={() => setMode('code')}>
                                     Email me a code instead
                                 </button>
                             </p>
-                            <SignInInstead />
+                            <SignInInstead loginPath={loginPath} />
                         </>
                     }
                     onSubmit={async ({ email: nextEmail, password, captchaToken }) => {
                         const result = await signUpWithPassword(nextEmail, password, captchaToken, attest16Gate());
                         if (result.needsEmailConfirmation) {
+                            rememberGoogleAuthNext(next, nextEmail);
                             setEmail(nextEmail);
                             setNeedsConfirm(true);
                             return;
                         }
-                        navigate('/library', { replace: true });
+                        navigate(next, { replace: true });
                     }}
                 />
             ) : (
@@ -127,7 +137,7 @@ const RegisterForm = () => {
                     footer={
                         <>
                             <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
-                            <GoogleSignInButton next={DEFAULT_AUTH_NEXT} />
+                            <GoogleSignInButton next={next} />
                             <p className={`mt-6 ${formNoteClassName}`}>
                                 <button
                                     type="button"
@@ -137,15 +147,18 @@ const RegisterForm = () => {
                                     Use a password instead
                                 </button>
                             </p>
-                            <SignInInstead />
+                            <SignInInstead loginPath={loginPath} />
                         </>
                     }
                     onSubmit={async ({ email: nextEmail, captchaToken }) => {
                         const result = await requestEmailSignUpCode(nextEmail, captchaToken, attest16Gate());
                         if (result.sessionReady) {
-                            navigate('/library', { replace: true });
+                            navigate(next, { replace: true });
                             return;
                         }
+                        // The mail also carries a link to the bare /auth/callback, which
+                        // reads the same tab-scoped path a Google round trip stores.
+                        rememberGoogleAuthNext(next, nextEmail);
                         setEmail(nextEmail);
                     }}
                 />
@@ -268,10 +281,10 @@ const EmailCodeStep = ({
     );
 };
 
-const SignInInstead = () => (
+const SignInInstead = ({ loginPath }: { loginPath: string }) => (
     <p className={`mt-6 ${formNoteClassName}`}>
         Already have an account?{' '}
-        <Link to="/login" className={formNoteLinkClassName}>
+        <Link to={loginPath} className={formNoteLinkClassName}>
             Log in
         </Link>
     </p>

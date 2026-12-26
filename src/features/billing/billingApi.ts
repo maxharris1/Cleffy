@@ -67,6 +67,7 @@ export interface CheckoutConsent {
     text: string;
     trial?: true;
     trialEndsOn?: string;
+    timeZone?: string;
     /** A free-access holder's grant end, as the buyer's local date: the first charge falls on it. */
     firstChargeOn?: string;
 }

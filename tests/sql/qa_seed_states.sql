@@ -30,10 +30,11 @@ create function pg_temp.hours_left(p_end timestamptz, p_at timestamptz) returns 
     select extract(epoch from p_end - p_at) / 3600 $f$;
 
 select pg_temp.chk('01 each QA account signs in with the documented password and has its email identity', $q$
-    select count(distinct u.email) = 9 from auth.users u
+    select count(distinct u.email) = 10 from auth.users u
     where u.email in ('qa-new@cleffy.test', 'qa-one-score@cleffy.test', 'qa-subscribed@cleffy.test',
                       'qa-lapsed@cleffy.test', 'qa-gift@cleffy.test', 'qa-gift-ending@cleffy.test',
-                      'qa-trial-near@cleffy.test', 'qa-trial-later@cleffy.test', 'qa-trial-ending@cleffy.test')
+                      'qa-trial-near@cleffy.test', 'qa-trial-later@cleffy.test', 'qa-trial-ending@cleffy.test',
+                      'qa-trial-gbp@cleffy.test')
       and u.email_confirmed_at is not null
       and u.encrypted_password = extensions.crypt('cleffy-local-test', u.encrypted_password)
       and exists (select 1 from auth.identities i where i.user_id = u.id and i.provider = 'email')$q$);
@@ -92,10 +93,11 @@ create temp table t_trials (email text, customer_id text, subscription_id text, 
 insert into t_trials values
     ('qa-trial-near@cleffy.test', 'cus_qa_trial_near', 'sub_qa_trial_near', 'price_qa_teacher_monthly', false),
     ('qa-trial-later@cleffy.test', 'cus_qa_trial_later', 'sub_qa_trial_later', 'price_qa_teacher_annual', false),
-    ('qa-trial-ending@cleffy.test', 'cus_qa_trial_ending', 'sub_qa_trial_ending', 'price_qa_teacher_monthly', true);
+    ('qa-trial-ending@cleffy.test', 'cus_qa_trial_ending', 'sub_qa_trial_ending', 'price_qa_teacher_monthly', true),
+    ('qa-trial-gbp@cleffy.test', 'cus_qa_trial_gbp', 'sub_qa_trial_gbp', 'price_qa_teacher_annual', false);
 
 select pg_temp.chk('10 qa-trial-*: one customer, trialing Teacher subscription and ledger row each, ids and term dates matching, no grant', $q$
-    select count(distinct u.id) = 3 and count(distinct c.stripe_customer_id) = 3 and count(distinct s.stripe_subscription_id) = 3
+    select count(distinct u.id) = 4 and count(distinct c.stripe_customer_id) = 4 and count(distinct s.stripe_subscription_id) = 4
        and bool_and(c.stripe_customer_id = e.customer_id and s.stripe_subscription_id = e.subscription_id
                     and s.tier = 'teacher' and s.status = 'trialing' and s.price_id = e.price_id
                     and s.cancel_at_period_end = e.cancels and s.ended_at is null
@@ -114,14 +116,25 @@ select pg_temp.chk('10 qa-trial-*: one customer, trialing Teacher subscription a
     join public.subscriptions s on s.user_id = u.id and s.mode = 'test'
     join public.billing_trials b on b.user_id = u.id and b.mode = 'test'$q$);
 
-select pg_temp.chk('11 qa-trial-near and qa-trial-ending: Teacher trial ends in 24 to 48 hours; only qa-trial-ending cancels', $q$
-    select count(*) = 2 and bool_and(
+select pg_temp.chk('11 qa-trial-near, qa-trial-ending and qa-trial-gbp: Teacher trial ends in 24 to 48 hours; only qa-trial-ending cancels', $q$
+    select count(*) = 3 and bool_and(
            ent @> '{"tier":"teacher","source":"subscription","status":"trialing"}'
        and pg_temp.hours_left((ent ->> 'current_period_end')::timestamptz, now()) > 24
        and pg_temp.hours_left((ent ->> 'current_period_end')::timestamptz, now()) <= 48
        and (ent ->> 'cancel_at_period_end')::boolean = e.cancels)
     from t_trials e, pg_temp.ent(e.email) ent
-    where e.email in ('qa-trial-near@cleffy.test', 'qa-trial-ending@cleffy.test')$q$);
+    where e.email in ('qa-trial-near@cleffy.test', 'qa-trial-ending@cleffy.test', 'qa-trial-gbp@cleffy.test')$q$);
+
+select pg_temp.chk('12b qa-trial-gbp: stored agreement is 15000 gbp a year, tax inclusive; the USD trials store none of it', $q$
+    select count(*) = 4 and bool_and(
+           case when e.email = 'qa-trial-gbp@cleffy.test'
+                then s.amount_minor = 15000 and s.currency = 'gbp' and s.renewal_interval = 'year' and s.tax_inclusive
+                when e.price_id = 'price_qa_teacher_annual'
+                then s.amount_minor = 19000 and s.currency = 'usd' and s.renewal_interval = 'year' and not s.tax_inclusive
+                else s.amount_minor = 1900 and s.currency = 'usd' and s.renewal_interval = 'month' and not s.tax_inclusive
+           end)
+    from t_trials e
+    join public.subscriptions s on s.stripe_subscription_id = e.subscription_id$q$);
 
 select pg_temp.chk('12 qa-trial-later: annual Teacher trial ends in 144 to 168 hours, not canceling', $q$
     select ent @> '{"tier":"teacher","source":"subscription","status":"trialing","cancel_at_period_end":false}'
@@ -132,7 +145,7 @@ select pg_temp.chk('12 qa-trial-later: annual Teacher trial ends in 144 to 168 h
     from pg_temp.ent('qa-trial-later@cleffy.test') ent$q$);
 
 select pg_temp.chk('13 qa-trial-*: each trial is recorded (#837 predicate) and spends trial eligibility', $q$
-    select count(*) = 3 and bool_and(
+    select count(*) = 4 and bool_and(
            exists (select 1 from public.billing_trials b
                    join public.subscriptions s
                      on s.stripe_subscription_id = b.stripe_subscription_id
@@ -169,7 +182,7 @@ end $f$;
 create function pg_temp.pinned_trials(p_name text) returns table (name text, ok boolean, detail text)
 language sql stable as $f$
     select p_name,
-           count(*) = 3 and bool_and(
+           count(*) = 4 and bool_and(
                s.created_at = b.trial_start and s.updated_at = b.trial_start and b.recorded_at = b.trial_start
                and s.current_period_end = b.trial_end
                and pg_temp.hours_left(b.trial_end, b.trial_start) = 336

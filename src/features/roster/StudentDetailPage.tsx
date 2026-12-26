@@ -5,6 +5,7 @@ import { initialsOf } from '@/features/account/initials';
 import { isUnlimited } from '@/features/billing/entitlementsService';
 import { LimitReachedNotice } from '@/features/billing/LimitReachedNotice';
 import { isLimitReachedError, type LimitReachedError } from '@/features/billing/limitErrors';
+import { StudentCallButton } from '@/features/call/StudentCallButton';
 import { countryName } from '@/features/legal/countries';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { formatUpdated } from '@/features/library/libraryFormat';
@@ -502,8 +503,9 @@ const StudentDetail = ({
                         </p>
                     </div>
                 </div>
-                <div className="flex flex-wrap gap-2.5">
-                    <Link to="/library" className={buttonClassName('primary')}>
+                <div className="flex min-w-0 flex-wrap gap-2.5">
+                    <StudentCallButton student={student} entitlements={entitlements} />
+                    <Link to={`/library?assign=${student.id}`} className={buttonClassName('primary')}>
                         <PlusIcon size={17} strokeWidth={1.7} />
                         Assign a score
                     </Link>
@@ -527,7 +529,7 @@ const StudentDetail = ({
                         <ErrorText className="mt-4">{scores.message}</ErrorText>
                     ) : count === 0 ? (
                         <p className="mt-4 text-sm text-ink-muted">
-                            Nothing assigned yet. Open a score’s menu in your library and pick “Assign to student…”.
+                            Nothing assigned yet. Use Assign a score to pick one from your library.
                         </p>
                     ) : (
                         <ul className="mt-[18px] border-b border-hairline">

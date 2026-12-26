@@ -4,7 +4,45 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const MIGRATIONS_DIR = resolve(process.cwd(), 'supabase/migrations');
+const SQL_PROOFS_DIRS = ['tests/sql', 'supabase/sql-tests'] as const;
 const SQL_PROOFS_DIR = resolve(process.cwd(), 'tests/sql');
+
+/**
+ * Catalog and information_schema identifier columns have type `name` (or
+ * `sql_identifier`, a domain over `name`). PostgreSQL has no `name[] = text[]`
+ * operator, so `array_agg(policyname ...)` compared to `array[...]` fails with
+ * SQLSTATE 42883 unless cast to `text` (or `text[]`).
+ */
+const CATALOG_NAME_COLUMNS = [
+    'policyname',
+    'polname',
+    'tgname',
+    'proname',
+    'relname',
+    'nspname',
+    'attname',
+    'conname',
+    'rolname',
+    'typname',
+    'enumlabel',
+    'schemaname',
+    'tablename',
+    'indexname',
+    'viewname',
+    'matviewname',
+    'column_name',
+    'table_name',
+    'table_schema',
+    'constraint_name',
+    'trigger_name',
+    'routine_name',
+    'grantee',
+] as const;
+
+const UNCAST_CATALOG_ARRAY_AGG_RE = new RegExp(
+    `\\barray_agg\\s*\\(\\s*(?:distinct\\s+)?(?:[a-z_][a-z0-9_]*\\.)?(?:${CATALOG_NAME_COLUMNS.join('|')})\\s*(?:order\\s+by\\b[^)]*)?\\)(?!\\s*::\\s*text\\[\\])`,
+    'gi',
+);
 
 /**
  * Postgres evaluates a volatile function in a WHERE filter once per scanned row,
@@ -84,6 +122,24 @@ describe('SQL proof snapshot safety', () => {
                 const readsTable = new RegExp(`\\b(?:from|join)\\s+(?:public\\.)?${table}\\b`, 'i').test(body);
                 if (callsFn && readsTable) {
                     offenders.push(`${file} (${name}): calls ${fn}() and scans ${table} in one statement`);
+                }
+            }
+        }
+
+        expect(offenders).toEqual([]);
+    });
+
+    it('casts catalog name columns to text before array_agg (avoids name[] = text[] 42883)', () => {
+        const offenders: string[] = [];
+
+        for (const relDir of SQL_PROOFS_DIRS) {
+            const absDir = resolve(process.cwd(), relDir);
+            for (const file of readdirSync(absDir)
+                .filter((name) => name.endsWith('.sql'))
+                .sort()) {
+                const body = stripLiteralsAndComments(readFileSync(resolve(absDir, file), 'utf8'));
+                for (const match of body.matchAll(UNCAST_CATALOG_ARRAY_AGG_RE)) {
+                    offenders.push(`${relDir}/${file}: ${match[0]}`);
                 }
             }
         }
