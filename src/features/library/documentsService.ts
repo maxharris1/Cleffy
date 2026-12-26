@@ -6,7 +6,7 @@ import {
 import { prepareUploadFile } from '@/features/import/prepareUpload';
 import { forgetMemoryThumbnails, getThumbnail } from '@/features/library/thumbnailService';
 import { purgeSupersededThumbnails } from '@/features/library/thumbnailRemote';
-import { uploadPdfToStorage, type UploadProgress } from '@/lib/storageUpload';
+import { TUS_THRESHOLD_BYTES, uploadPdfToStorage, type UploadProgress } from '@/lib/storageUpload';
 import { originalPath } from '@/lib/sharedOriginalPath';
 import { trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
@@ -366,6 +366,8 @@ export interface UploadResult {
  * Upload flow (order matters for RLS): insert the documents row FIRST — the
  * owner-membership trigger fires and the storage policies key off membership
  * of the path's leading folder — then upload bytes, then patch page_count.
+ * A small file's pages are counted while it uploads, but the count is only
+ * written once the upload has succeeded.
  * On upload failure the row is rolled back so the library never shows a
  * bytes-less score.
  *
@@ -399,6 +401,17 @@ export const uploadDocument = async (
         throw new Error(`Could not create document: ${insertError.message}`);
     }
 
+    const readAndCount = async () => {
+        const bytes = await file.arrayBuffer();
+        return { bytes, pageCount: await countPdfPages(bytes) };
+    };
+    // Alongside the upload, so the count is usually ready when the upload is.
+    // A larger file waits for its upload instead: its bytes would sit in
+    // memory for the whole of a long transfer.
+    const counting = file.size <= TUS_THRESHOLD_BYTES ? readAndCount() : null;
+    // A failed upload never awaits the count, so a failed read must not go unhandled.
+    void counting?.catch(() => undefined);
+
     try {
         await uploadPdfToStorage(storagePath, file, onProgress);
     } catch (err) {
@@ -409,25 +422,33 @@ export const uploadDocument = async (
     }
     noteLibraryMutationCommitted();
 
-    const bytes = await file.arrayBuffer();
-    const pageCount = await countPdfPages(bytes);
-    if (pageCount !== null) {
-        await supabase.from('documents').update({ page_count: pageCount }).eq('id', id);
-    }
+    const { bytes, pageCount } = await (counting ?? readAndCount());
 
     // Stage bytes in memory so navigating straight into the viewer after upload
     // skips the Dexie read-back round-trip.
     stageViewerHandoff(id, { doc: { ...document, page_count: pageCount }, role: 'owner', bytes });
 
-    // Seed the offline cache immediately — no need to re-download what we just sent.
-    await putCachedPdf({
-        docId: id,
-        bytes,
-        title,
-        cachedAt: new Date().toISOString(),
-        myRole: 'owner',
-        userId: ownerId,
-    });
+    const savePageCount = async () => {
+        if (pageCount === null) {
+            return;
+        }
+        const { error } = await supabase.from('documents').update({ page_count: pageCount }).eq('id', id);
+        if (error) {
+            console.warn('Could not persist page_count', error.message);
+        }
+    };
+    await Promise.all([
+        savePageCount(),
+        // Seed the offline cache immediately — no need to re-download what we just sent.
+        putCachedPdf({
+            docId: id,
+            bytes,
+            title,
+            cachedAt: new Date().toISOString(),
+            myRole: 'owner',
+            userId: ownerId,
+        }),
+    ]);
 
     // Render the library thumbnail from the bytes we already hold. Detached on
     // purpose: the upload is done, and a slow pdf.js pass must not delay it.
