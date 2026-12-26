@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
+import { describeRestore, restoreDay as restoreSnapshot } from '@/features/viewer/history/restoreDay';
 import { getSnapshot, listSnapshots, SNAPSHOT_PULL_LIMIT } from '@/features/viewer/history/snapshotService';
 import type { LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
 import type { AnnotationStore } from '@/sync/annotationStore';
@@ -70,6 +71,13 @@ const LessonHistoryDialog = ({
     const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
     // Only true history viewing counts — an import-preview overlay is not ours.
     const viewing = store.overlayMode === 'history';
+    const closed = useRef<AbortController | null>(null);
+
+    // Closing the dialog, or the score, calls off a restore still waiting for the sync.
+    useEffect(() => {
+        closed.current = new AbortController();
+        return () => closed.current?.abort();
+    }, [store]);
 
     useEffect(() => {
         let cancelled = false;
@@ -110,19 +118,28 @@ const LessonHistoryDialog = ({
             return;
         }
         setBusy(true);
+        setError(null);
         try {
             const snap = await getSnapshot(store.docId, snapshotId);
             if (!snap) {
                 setError('Snapshot not found');
                 return;
             }
-            await store.restoreFromSnapshot(snap.payload);
-            onRestore?.();
+            const result = await restoreSnapshot(store, snap, closed.current?.signal);
+            const told = describeRestore(result, formatDay(snap.capturedOn));
+            if (!told) {
+                return;
+            }
+            if (result.kind === 'restored') {
+                onRestore?.();
+            }
+            if ('problem' in told) {
+                setError(told.problem);
+                return;
+            }
             // Fired with the close, so the dialog's exit and the toast's
             // entrance read as one hand-off.
-            toast.success('Marks restored', {
-                description: `To the starting point of ${formatDay(snap.capturedOn)}. Undo brings back what was there.`,
-            });
+            toast.success(told.title, { description: told.description });
             onClose();
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Restore failed');
@@ -218,7 +235,12 @@ const LessonHistoryDialog = ({
                     danger
                     busy={busy}
                     onConfirm={() => void restoreDay(confirmRestoreId)}
-                    onCancel={() => setConfirmRestoreId(null)}
+                    onCancel={() => {
+                        // Escape while it is busy: calls it off if it is still waiting.
+                        closed.current?.abort();
+                        closed.current = new AbortController();
+                        setConfirmRestoreId(null);
+                    }}
                 />
             ) : null}
         </Dialog>

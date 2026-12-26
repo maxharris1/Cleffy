@@ -1,9 +1,11 @@
 import { takeRetryAfterHint } from '@/lib/retryAfter';
 import type { TypedSupabaseClient } from '@/lib/supabase';
-import type { AnnotationStore } from '@/sync/annotationStore';
+import type { AnnotationStore, RestoreReading } from '@/sync/annotationStore';
+import { canonicalJson } from '@/sync/canonicalJson';
 import type { PendingOp, PendingOpType, ScribblerDb } from '@/sync/db';
 import { opOwnerFor, type LegacyOwnerCache, type OpOwner } from '@/sync/opOwnership';
-import type { AnnotationInsert, AnnotationRow, AnnotationUpdate } from '@/types/database';
+import { isScrubbedPayload } from '@/sync/scrubbedMark';
+import type { AnnotationInsert, AnnotationRow, AnnotationUpdate, MemberRole } from '@/types/database';
 import type { Annotation } from '@/types/models';
 
 /**
@@ -78,6 +80,8 @@ export interface AnnotationsApi {
      * full (see pullOnce). Absent in fakes that never compact.
      */
     fetchResyncFloor?(docId: string): Promise<{ floor: number | null; error: ApiError | null }>;
+    /** This account's role on the score, null when it has none. Absent in fakes without roles. */
+    fetchRole?(docId: string, userId: string): Promise<{ role: MemberRole | null; error: ApiError | null }>;
     /**
      * Get a fresh access token after a 401. True when one is now in place.
      * A tab that slept past its JWT's expiry wakes before the auth client's
@@ -341,14 +345,6 @@ const withOutboxLock = async <T>(docId: string, fn: () => Promise<T>): Promise<T
 const sameInstant = (a: string | null | undefined, b: string | null | undefined): boolean =>
     !!a && !!b && Date.parse(a) === Date.parse(b);
 
-/** JSON with object keys in one order: jsonb does not keep the order a payload was sent in. */
-const canonicalJson = (value: unknown): string =>
-    JSON.stringify(value, (_key, v: unknown) =>
-        v && typeof v === 'object' && !Array.isArray(v)
-            ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-            : v,
-    );
-
 /**
  * Whether a server row carries what `op` wrote, so shows the mark as that
  * push left it: its echo, or a read made after it landed. A delete is told by
@@ -466,6 +462,11 @@ export const reconcileWithServer = (ops: PendingOp[], server: AnnotationRow): Re
     }
     const finalLive = !last.annotation.deletedAt;
     const serverLive = server.deleted_at === null;
+    if (!serverLive && isScrubbedPayload(server.kind, server.payload)) {
+        // Deleted with the student who drew it: no Undo or restore of the
+        // erase before that puts it back.
+        return { kind: 'adopt' };
+    }
     const netOp = (from: PendingOp, type: PendingOpType, extra: Partial<PendingOp> = {}): PendingOp => ({
         opId: from.opId,
         docId: first.docId,
@@ -706,12 +707,19 @@ export class SyncEngine {
                 }
             },
         });
+        if (store === this.deps.store) {
+            store.setRestoreHooks({
+                read: (ids, signal) => this.readForRestore(ids, signal),
+                confirm: (recreated, signal) => this.confirmRestore(recreated, signal),
+            });
+        }
     }
 
     private clearHooks(store: AnnotationStore): void {
         store.setDirtyHook(null);
         store.setHeldHook(null);
         store.setRetryHooks(null);
+        store.setRestoreHooks(null);
     }
 
     start(): void {
@@ -1679,6 +1687,124 @@ export class SyncEngine {
         }
     }
 
+    /**
+     * Bring the score fully up to date before a day is restored over it, and
+     * say how the server has each mark of that day this device does not show.
+     * An ordinary sync, so one that ends after the caller gave up (`signal`)
+     * does no harm.
+     */
+    private async readForRestore(ids: readonly string[], signal: AbortSignal): Promise<RestoreReading> {
+        const { api, docId, store, getUserId } = this.deps;
+        await store.load();
+        await this.pullSince();
+        const userId = getUserId();
+        if (this.stopped || !userId) {
+            return { kind: 'stopped' };
+        }
+        if (this.lastPullError) {
+            return { kind: 'unreachable' };
+        }
+        // Asked before the queue is waited for: a refusing server never empties
+        // it. A score this account cannot see answers every read with no rows,
+        // so only these tell "gone from the server" from "no longer yours".
+        const [archive, floor, role, seat, signIn] = await Promise.all([
+            this.withAuth(() => api.fetchDocumentArchived(docId)),
+            this.withAuth(async () => (await api.fetchResyncFloor?.(docId)) ?? { floor: 0, error: null }),
+            this.withAuth(async () => (await api.fetchRole?.(docId, userId)) ?? { role: 'editor', error: null }),
+            this.withAuth(async () => (await api.fetchSeatReadOnly?.()) ?? { readOnly: false, error: null }),
+            this.withAuth(async () => (await api.fetchSignInEnded?.()) ?? { ended: false, error: null }),
+        ]);
+        if (archive.error || floor.error || role.error || seat.error || signIn.error) {
+            return { kind: 'unreachable' };
+        }
+        if (signIn.ended) {
+            return { kind: 'refused', reason: 'signed-out' };
+        }
+        if (floor.floor === null || (role.role !== 'owner' && role.role !== 'editor')) {
+            return { kind: 'refused', reason: 'no-access' };
+        }
+        if (archive.archived) {
+            return { kind: 'refused', reason: 'archived' };
+        }
+        if (seat.readOnly) {
+            return { kind: 'refused', reason: 'seat-read-only' };
+        }
+        if (!(await this.queueSettled(signal))) {
+            return this.stopped ? { kind: 'stopped' } : { kind: 'unreachable' };
+        }
+        const rows = await this.readRows(ids.filter((id) => store.stored(id)?.deletedAt !== null));
+        if (this.stopped) {
+            return { kind: 'stopped' };
+        }
+        return rows
+            ? { kind: 'ready', userId, onServer: new Set(rows.map((row) => row.id)), held: await this.queuedIds() }
+            : { kind: 'unreachable' };
+    }
+
+    /**
+     * Whether what a restore changed is on the server. An insert the server
+     * ignored (its id is taken) is answered like one that landed, so the marks
+     * sent as new are read back, and any that is not there is not kept here.
+     */
+    private async confirmRestore(recreated: readonly string[], signal: AbortSignal): Promise<boolean> {
+        if (!(await this.queueSettled(signal))) {
+            return false;
+        }
+        const rows = await this.readRows(recreated);
+        if (!rows || this.stopped) {
+            return false;
+        }
+        const there = new Set(rows.map((row) => row.id));
+        const queued = await this.queuedIds();
+        for (const id of recreated) {
+            if (!there.has(id) && !queued.has(id) && !this.stopped) {
+                await this.deps.store.discardLocal(id);
+            }
+        }
+        return !this.stopped;
+    }
+
+    /** Read these marks from the server and apply them; null when it could not be reached. */
+    private async readRows(ids: readonly string[]): Promise<AnnotationRow[] | null> {
+        const { api, docId } = this.deps;
+        const all: AnnotationRow[] = [];
+        for (let i = 0; i < ids.length; i += RECONCILE_BATCH_SIZE) {
+            const askedAt = ++this.clock;
+            const { data, error } = await this.withAuth(() =>
+                api.fetchMany(docId, ids.slice(i, i + RECONCILE_BATCH_SIZE)),
+            );
+            if (error || !data || this.stopped) {
+                return null;
+            }
+            await this.applyPulled(data, askedAt, false);
+            all.push(...data);
+        }
+        return all;
+    }
+
+    /**
+     * Flush until none of this account's changes to the score is queued
+     * (those of a mark this device could not save aside: see drain). False
+     * once an upload has failed and waits for its retry, or on `signal`.
+     */
+    private async queueSettled(signal: AbortSignal): Promise<boolean> {
+        const { db, docId, getUserId, store } = this.deps;
+        while (!this.stopped && !signal.aborted) {
+            await this.flush();
+            const queued = await db.ops.where('docId').equals(docId).sortBy('opId');
+            const owns = await opOwnerFor(db, docId, getUserId(), queued, this.legacyOwners);
+            if (!queued.some((op) => owns(op) && !store.hasPersistFailure(op.annotationId))) {
+                return !this.stopped;
+            }
+            if (!this.flushing && this.retryTimer) {
+                return false;
+            }
+            // Another pass, or another engine, is on it.
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return false;
+    }
+
     /** Apply one row fanned out via broadcast-from-database (M4). */
     async applyServerRow(row: AnnotationRow): Promise<void> {
         const { db, docId } = this.deps;
@@ -1931,6 +2057,15 @@ export const createSupabaseAnnotationsApi = (supabase: TypedSupabaseClient): Ann
         async fetchResyncFloor(docId) {
             const { data, error, status } = await supabase.rpc('annotation_resync_floor', { p_document: docId });
             return { floor: error || typeof data !== 'number' ? null : data, error: fail(error, status) };
+        },
+        async fetchRole(docId, userId) {
+            const { data, error, status } = await supabase
+                .from('document_members')
+                .select('role')
+                .eq('document_id', docId)
+                .eq('user_id', userId)
+                .maybeSingle();
+            return { role: data?.role ?? null, error: fail(error, status) };
         },
         async fetchSeatReadOnly() {
             const { data, error, status } = await supabase.rpc('caller_seat_read_only');

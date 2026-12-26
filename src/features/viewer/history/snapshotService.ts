@@ -222,6 +222,38 @@ export const pushSnapshotRemote = async (db: ScribblerDb, snapshot: LocalAnnotat
     await adoptServerSnapshot(db, toLocal(existing.data), epoch);
 };
 
+/**
+ * The day's starting point as the server has it now, mirrored here. Deleting
+ * a student takes their marks out of every stored snapshot, so a copy this
+ * device kept may still hold them. Throws when the server cannot be asked.
+ */
+export const refreshSnapshot = async (
+    db: ScribblerDb,
+    snapshot: LocalAnnotationSnapshot,
+): Promise<LocalAnnotationSnapshot> => {
+    const epoch = writeEpoch;
+    if (snapshot.pending) {
+        await pushSnapshotRemote(db, snapshot);
+    }
+    const { data, error } = await getSupabase()
+        .from('annotation_snapshots')
+        .select('*')
+        .eq('document_id', snapshot.docId)
+        .eq('captured_on', snapshot.capturedOn)
+        .maybeSingle();
+    if (error) {
+        throw new Error(error.message);
+    }
+    if (!data) {
+        // Refused for good when it was uploaded, or the score is no longer
+        // this account's, which the restore finds out for itself.
+        return snapshot;
+    }
+    const current = toLocal(data);
+    await adoptServerSnapshot(db, current, epoch);
+    return current;
+};
+
 let retryInFlight: Promise<void> | null = null;
 
 /**
