@@ -1,4 +1,4 @@
-import { refreshSnapshot } from '@/features/viewer/history/snapshotService';
+import { forgetDeletedInk, refreshSnapshot } from '@/features/viewer/history/snapshotService';
 import type { LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
 import { sameContent, type AnnotationStore, type RestoreHooks, type RestorePlan } from '@/sync/annotationStore';
 import { getDb } from '@/sync/db';
@@ -118,6 +118,12 @@ const restoreSynced = async (
         }
     }
 
+    await forgetDeletedInk(
+        getDb(),
+        store.docId,
+        [...gone].flatMap((id) => store.stored(id) ?? []),
+    );
+
     const wanted = new Set(day.map((mark) => mark.id));
     const others = store.liveAnnotations().flatMap(({ id }) => (wanted.has(id) ? [] : [id]));
     const plan: RestorePlan = { skip: new Set([...skip, ...gone]), recreate };
@@ -228,6 +234,6 @@ export const describeRestore = (
         title: 'Marks restored on this device',
         description: `${to} ${
             upload === 'offline' ? 'They sync when you’re back online' : 'They are still syncing'
-        }, and a mark someone else erases meanwhile stays erased. Undo brings back what was there.`,
+        }, and any mark deleted elsewhere goes again. Undo brings back what was there.`,
     };
 };

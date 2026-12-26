@@ -1,3 +1,4 @@
+import { refreshKeptDays } from '@/features/viewer/history/snapshotService';
 import { takeRetryAfterHint } from '@/lib/retryAfter';
 import type { TypedSupabaseClient } from '@/lib/supabase';
 import type { AnnotationStore, RestoreReading } from '@/sync/annotationStore';
@@ -376,13 +377,18 @@ interface OpGroup {
     ops: PendingOp[];
 }
 
+const editsAnothers = (op: PendingOp): boolean =>
+    op.type === 'update' && !!op.annotation.createdBy && op.annotation.createdBy !== op.userId;
+
 /**
  * Marks whose queued ops must be checked against the server row before any is
  * sent (at most `limit`):
  *  - two or more ops: they collapse to their net effect, so an undo/redo pair
  *    made offline sends nothing instead of replaying both halves;
  *  - any restore: a restore must not resurrect a mark someone erased again
- *    after the tombstone it undoes.
+ *    after the tombstone it undoes;
+ *  - an edit of someone else's mark: sent blind it would land on an erased row
+ *    unseen, and put a deleted student's ink back on the server.
  * Groups headed by a create are left alone — the row is not on the server yet
  * (or a lost response hides that it is, and an insert of a folded snapshot
  * would be ignored as a duplicate), so they replay op by op as before. So is a
@@ -407,7 +413,7 @@ export const groupsToReconcile = (ops: PendingOp[], verified: ReadonlySet<number
         if (group.some((op) => op.type === 'create')) {
             continue;
         }
-        if (group.length < 2 && !group.some((op) => op.type === 'restore')) {
+        if (group.length < 2 && !group.some((op) => op.type === 'restore' || editsAnothers(op))) {
             continue;
         }
         if (group.every((op) => verified.has(op.opId as number))) {
@@ -1893,6 +1899,16 @@ export class SyncEngine {
         return { floor: floor !== null && checkedSeq < floor ? floor : null, checked: true };
     }
 
+    private async refreshDays(): Promise<boolean> {
+        try {
+            await refreshKeptDays(this.deps.db, this.deps.docId);
+            return true;
+        } catch (err) {
+            console.warn('Could not check the saved days of this score', err);
+            return false;
+        }
+    }
+
     private async pullOnce(): Promise<void> {
         const { db, api, docId } = this.deps;
         // Read before the first request: a gap noted after this pull began
@@ -1967,7 +1983,15 @@ export class SyncEngine {
                 return;
             }
         }
-        await db.syncState.put({ docId, watermarkSeq: watermark, checkedSeq: checked ? watermark : checkedSeq });
+        // The first pull of the score, or a resync: the only ones that may
+        // have missed a deletion for good. A resync whose saved days could
+        // not be checked is done again by the next pull.
+        const daysChecked = (floor === null && checkedSeq > 0) || (await this.refreshDays());
+        if (this.stopped) {
+            return;
+        }
+        const complete = checked && (daysChecked || floor === null);
+        await db.syncState.put({ docId, watermarkSeq: watermark, checkedSeq: complete ? watermark : checkedSeq });
         this.lastPullError = null;
         if (gap === this.gapGeneration) {
             this.watermarkHeld = false;

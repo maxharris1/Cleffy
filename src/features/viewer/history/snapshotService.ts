@@ -2,6 +2,7 @@ import { isCloudDocId } from '@/features/library/documentsService';
 import { localDateString, type LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
 import { getSupabase } from '@/lib/supabase';
 import { getDb, type ScribblerDb } from '@/sync/db';
+import { isScrubbedPayload } from '@/sync/scrubbedMark';
 import type { AnnotationSnapshotRow } from '@/types/database';
 import type { Annotation } from '@/types/models';
 
@@ -160,6 +161,100 @@ const adoptServerSnapshot = async (db: ScribblerDb, row: LocalAnnotationSnapshot
     });
 };
 
+/** Marks looked up per request: their ids go in the URL. */
+const LOOKUP_SIZE = 100;
+
+/**
+ * `payload` without other people's marks the server no longer holds: a
+ * deleted student's, emptied or already forgotten. "Delete student" cleans
+ * the days the server has, so a day this device saved before it heard of the
+ * deletion must not carry their ink back. Throws when the server cannot say.
+ */
+const withoutDeletedInk = async (docId: string, payload: Annotation[]): Promise<Annotation[]> => {
+    // No author: drawn on this device and not uploaded yet.
+    if (!payload.some((mark) => mark.createdBy)) {
+        return payload;
+    }
+    const supabase = getSupabase();
+    const { data: auth } = await supabase.auth.getSession();
+    const userId = auth.session?.user.id;
+    if (!userId) {
+        throw new Error('not signed in');
+    }
+    const theirs = payload.filter((mark) => mark.createdBy && mark.createdBy !== userId).map((mark) => mark.id);
+    const dropped = new Set(theirs);
+    for (let i = 0; i < theirs.length; i += LOOKUP_SIZE) {
+        const { data, error } = await supabase
+            .from('annotations')
+            .select('id, kind, payload')
+            .eq('document_id', docId)
+            .in('id', theirs.slice(i, i + LOOKUP_SIZE));
+        if (error) {
+            throw new Error(error.message);
+        }
+        for (const row of data) {
+            if (!isScrubbedPayload(row.kind, row.payload)) {
+                dropped.delete(row.id);
+            }
+        }
+    }
+    return dropped.size === 0 ? payload : payload.filter((mark) => !dropped.has(mark.id));
+};
+
+/** Take these marks, emptied by "Delete student", out of every day this device keeps of the score. */
+export const forgetDeletedInk = async (
+    db: ScribblerDb,
+    docId: string,
+    marks: readonly Pick<Annotation, 'id' | 'kind' | 'payload'>[],
+): Promise<void> => {
+    const gone = new Set(marks.filter((mark) => isScrubbedPayload(mark.kind, mark.payload)).map((mark) => mark.id));
+    if (gone.size === 0) {
+        return;
+    }
+    await db.annotationSnapshots
+        .where('docId')
+        .equals(docId)
+        .filter((day) => day.payload.some((mark) => gone.has(mark.id)))
+        .modify((day) => {
+            day.payload = day.payload.filter((mark) => !gone.has(mark.id));
+        });
+};
+
+/**
+ * Bring the days this device keeps of the score in line with the server's.
+ * For a device away so long that the server has forgotten erased marks: it
+ * is never told of a deleted student's, so nothing else cleans its copies.
+ */
+export const refreshKeptDays = async (db: ScribblerDb, docId: string): Promise<void> => {
+    const epoch = writeEpoch;
+    const kept = (await db.annotationSnapshots.where('docId').equals(docId).toArray()).filter((day) => !day.pending);
+    for (let i = 0; i < kept.length; i += SNAPSHOT_PULL_LIMIT) {
+        const days = kept.slice(i, i + SNAPSHOT_PULL_LIMIT);
+        const { data, error } = await getSupabase()
+            .from('annotation_snapshots')
+            .select('*')
+            .eq('document_id', docId)
+            .in(
+                'captured_on',
+                days.map((day) => day.capturedOn),
+            );
+        if (error) {
+            throw new Error(error.message);
+        }
+        for (const row of data) {
+            await adoptServerSnapshot(db, toLocal(row), epoch);
+        }
+        const known = new Set(data.map((row) => row.captured_on));
+        for (const day of days.filter((d) => !known.has(d.capturedOn))) {
+            // Never accepted by the server, so never cleaned there.
+            const payload = await withoutDeletedInk(docId, day.payload);
+            if (epoch === writeEpoch && payload !== day.payload) {
+                await db.annotationSnapshots.update(day.id, { payload });
+            }
+        }
+    }
+};
+
 /**
  * Upload one local snapshot. Throws on a failure worth retrying (the row
  * stays pending); resolves once the day's row on the server is known and
@@ -168,6 +263,10 @@ const adoptServerSnapshot = async (db: ScribblerDb, row: LocalAnnotationSnapshot
 export const pushSnapshotRemote = async (db: ScribblerDb, snapshot: LocalAnnotationSnapshot): Promise<void> => {
     const epoch = writeEpoch;
     const supabase = getSupabase();
+    const payload = await withoutDeletedInk(snapshot.docId, snapshot.payload);
+    if (epoch !== writeEpoch) {
+        return;
+    }
     const { data, error, status } = await supabase
         .from('annotation_snapshots')
         .upsert(
@@ -176,7 +275,7 @@ export const pushSnapshotRemote = async (db: ScribblerDb, snapshot: LocalAnnotat
                 document_id: snapshot.docId,
                 captured_on: snapshot.capturedOn,
                 label: snapshot.label,
-                payload: snapshot.payload,
+                payload,
                 created_by: snapshot.createdBy,
             },
             { onConflict: 'document_id,captured_on', ignoreDuplicates: true },
@@ -197,7 +296,7 @@ export const pushSnapshotRemote = async (db: ScribblerDb, snapshot: LocalAnnotat
         throw new Error(error.message);
     }
     if (data && data.length > 0) {
-        await db.annotationSnapshots.update(snapshot.id, { pending: 0 });
+        await db.annotationSnapshots.update(snapshot.id, { pending: 0, payload });
         return;
     }
 

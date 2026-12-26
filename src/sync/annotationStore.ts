@@ -1,4 +1,4 @@
-import { ensureDayStartingSnapshot } from '@/features/viewer/history/snapshotService';
+import { ensureDayStartingSnapshot, forgetDeletedInk } from '@/features/viewer/history/snapshotService';
 import { UndoStack, type UndoableOp, type UndoBatchHandle, type UndoSlot } from '@/features/viewer/ink/undoStack';
 import { canonicalJson } from '@/sync/canonicalJson';
 import type { LocalAnnotation, ScribblerDb } from '@/sync/db';
@@ -207,6 +207,8 @@ export class AnnotationStore {
         }
         this.overlayHeld(new Map(rows.map((row) => [row.id, row])), drawnMeanwhile, touched);
         this.loaded = true;
+        // Emptied marks a build that did not clean the kept days may have pulled.
+        void this.forgetInk(rows).catch((err: unknown) => console.warn('Could not clean the saved days', err));
         for (const page of touched) {
             this.notifyPage(page);
         }
@@ -685,6 +687,8 @@ export class AnnotationStore {
      */
     async applyRemoteBatch(remotes: Annotation[], pendingIds: ReadonlySet<string>): Promise<Set<string>> {
         await this.ensureLoaded();
+        // First, and for marks held back too: a row is not always sent twice.
+        await this.forgetInk(remotes);
         const held = new Set<string>();
         const touchedPages = new Set<number>();
         const rows: LocalAnnotation[] = [];
@@ -736,6 +740,11 @@ export class AnnotationStore {
             this.notifyPage(page);
         }
         return held;
+    }
+
+    private forgetInk(marks: readonly Annotation[]): Promise<void> {
+        const erased = marks.filter((mark) => mark.deletedAt && mark.docId === this.docId);
+        return forgetDeletedInk(this.db, this.docId, erased);
     }
 
     /**
