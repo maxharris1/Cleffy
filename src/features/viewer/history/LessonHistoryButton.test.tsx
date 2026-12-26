@@ -214,4 +214,20 @@ describe('LessonHistoryButton', () => {
         expect(store.setHistoryOverlay).not.toHaveBeenCalled();
         expect(restoreFromSnapshot).not.toHaveBeenCalled();
     });
+
+    it('restores nothing if the confirmation is escaped while the day is downloading', async () => {
+        let arrive: (snap: LocalAnnotationSnapshot) => void = () => undefined;
+        getSnapshot.mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+        const restoreFromSnapshot = vi.fn(async () => undefined);
+        render(<LessonHistoryButton store={storeWith(restoreFromSnapshot)} canRestore />);
+        await restore();
+
+        await userEvent.setup().keyboard('{Escape}');
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        arrive(SNAPSHOT);
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'View' })).toBeEnabled());
+        expect(restoreFromSnapshot).not.toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
+    });
 });

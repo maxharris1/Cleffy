@@ -70,14 +70,13 @@ const LessonHistoryDialog = ({
     const [busy, setBusy] = useState(false);
     const [openingId, setOpeningId] = useState<string | null>(null);
     const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
-    // A day takes time to download. Closed meanwhile, it must not change the score.
-    const closedRef = useRef(false);
-    useEffect(() => {
-        closedRef.current = false;
-        return () => {
-            closedRef.current = true;
-        };
-    }, []);
+    // A day takes time to download. Closed or cancelled meanwhile, it must not
+    // change the score: whatever is in progress then is no longer the latest.
+    const latestRef = useRef(0);
+    const callOff = () => {
+        latestRef.current += 1;
+    };
+    useEffect(() => callOff, []);
     // Only true history viewing counts — an import-preview overlay is not ours.
     const viewing = store.overlayMode === 'history';
 
@@ -101,12 +100,13 @@ const LessonHistoryDialog = ({
     }, [store.docId]);
 
     const viewDay = async (snapshotId: string) => {
+        const request = ++latestRef.current;
         setBusy(true);
         setOpeningId(snapshotId);
         setError(null);
         try {
             const snap = await getSnapshot(store.docId, snapshotId);
-            if (closedRef.current) {
+            if (request !== latestRef.current) {
                 return;
             }
             if (!snap) {
@@ -128,11 +128,12 @@ const LessonHistoryDialog = ({
         if (!canRestore) {
             return;
         }
+        const request = ++latestRef.current;
         setBusy(true);
         setError(null);
         try {
             const snap = await getSnapshot(store.docId, snapshotId);
-            if (closedRef.current) {
+            if (request !== latestRef.current) {
                 return;
             }
             if (!snap) {
@@ -248,7 +249,10 @@ const LessonHistoryDialog = ({
                     danger
                     busy={busy}
                     onConfirm={() => void restoreDay(confirmRestoreId)}
-                    onCancel={() => setConfirmRestoreId(null)}
+                    onCancel={() => {
+                        callOff();
+                        setConfirmRestoreId(null);
+                    }}
                 />
             ) : null}
         </Dialog>
