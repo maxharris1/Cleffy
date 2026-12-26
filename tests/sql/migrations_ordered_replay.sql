@@ -337,6 +337,7 @@ set constraints all immediate;
 \ir ../../supabase/migrations/20270106120000_realtime_lesson_topics.sql
 \ir ../../supabase/migrations/20270107120000_imslp_indexed_filter_browse.sql
 \ir ../../supabase/migrations/20270108120000_drop_score_call_topics.sql
+\ir ../../supabase/migrations/20270111120000_assignments_select_owned_set.sql
 
 reset client_min_messages;
 
