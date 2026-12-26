@@ -2,7 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { describeRestore, restoreDay, RESTORE_WAIT_MS } from '@/features/viewer/history/restoreDay';
-import { retryPendingSnapshots } from '@/features/viewer/history/snapshotService';
+import {
+    getSnapshot,
+    listSnapshots,
+    refreshKeptDays,
+    retryPendingSnapshots,
+} from '@/features/viewer/history/snapshotService';
 import { localDateString, type LocalAnnotationSnapshot } from '@/features/viewer/history/snapshotTypes';
 import { AnnotationStore } from '@/sync/annotationStore';
 import type * as DbModule from '@/sync/db';
@@ -18,7 +23,11 @@ const cloud = vi.hoisted(() => ({
     days: new Map<string, unknown>(),
     /** The server's annotations, as a plain read of the table sees them. */
     marks: (): unknown[] => [],
+    /** annotation_resync_floor: null for an account that cannot read the score, which also reads no rows. */
+    floor: (): number | null => 0,
     down: false,
+    /** Runs before each request, named by its table or function; true loses its answer. */
+    asked: (_what: string): boolean => false,
 }));
 
 vi.mock('@/sync/db', async (importOriginal) => ({
@@ -29,19 +38,41 @@ vi.mock('@/lib/supabase', () => ({
     isSupabaseConfigured: () => true,
     getSupabase: () => ({
         auth: { getSession: () => Promise.resolve({ data: { session: { user: { id: 'user-me' } } } }) },
+        rpc: (name: string) => {
+            const lost = cloud.asked(name) || cloud.down;
+            return Promise.resolve(
+                lost
+                    ? { data: null, error: { message: 'network down' }, status: 0 }
+                    : { data: cloud.floor(), error: null, status: 200 },
+            );
+        },
         from: (table: string) => {
             const tests: ((row: Record<string, unknown>) => boolean)[] = [];
+            let newest: string | null = null;
+            let most = Infinity;
             const read = () => {
-                const rows = (table === 'annotations' ? cloud.marks() : [...cloud.days.values()]) as Record<
-                    string,
-                    unknown
-                >[];
-                return cloud.down
-                    ? { data: null, error: { message: 'network down' }, status: 0 }
-                    : { data: rows.filter((row) => tests.every((test) => test(row))), error: null, status: 200 };
+                if (cloud.asked(table) || cloud.down) {
+                    return { data: null, error: { message: 'network down' }, status: 0 };
+                }
+                const held = table === 'annotations' ? cloud.marks() : [...cloud.days.values()];
+                const rows = (cloud.floor() === null ? [] : held) as Record<string, unknown>[];
+                const found = rows.filter((row) => tests.every((test) => test(row)));
+                if (newest) {
+                    const by = newest;
+                    found.sort((a, b) => String(b[by]).localeCompare(String(a[by])));
+                }
+                return { data: found.slice(0, most), error: null, status: 200 };
             };
             const query = {
                 select: () => query,
+                order: (column: string) => {
+                    newest = column;
+                    return query;
+                },
+                limit: (count: number) => {
+                    most = count;
+                    return query;
+                },
                 eq: (column: string, value: unknown) => {
                     tests.push((row) => row[column] === value);
                     return query;
@@ -57,7 +88,8 @@ vi.mock('@/lib/supabase', () => ({
                 },
                 upsert: (row: { id: string; captured_on: string }) => ({
                     select: () => {
-                        const { error, status } = read();
+                        const { error, status } =
+                            cloud.floor() === null ? { error: { message: 'row-level security' }, status: 403 } : read();
                         const taken = cloud.days.has(row.captured_on);
                         if (!error && !taken) {
                             cloud.days.set(row.captured_on, row);
@@ -153,7 +185,9 @@ class Server implements AnnotationsApi {
         for (const row of [...this.rows.values()].filter((r) => r.created_by === author)) {
             this.change(row.id, {
                 deleted_at: row.deleted_at ?? new Date().toISOString(),
-                payload: { pts: [0, 0, 0], w: 0.001 },
+                payload: (row.kind === 'text'
+                    ? { x: 0, y: 0, size: 0.01, text: '' }
+                    : { pts: [0, 0, 0], w: 0.001 }) as AnnotationRow['payload'],
                 created_by: null,
             });
         }
@@ -273,7 +307,8 @@ const stall = (api: Server) => {
 const dbs = new Set<ScribblerDb>();
 
 const openTab = async (api: Server, db = new ScribblerDb(`restore-${crypto.randomUUID()}`)) => {
-    cloud.marks = () => (api.role === null ? [] : [...api.rows.values()]);
+    cloud.marks = () => [...api.rows.values()];
+    cloud.floor = () => (api.role === null ? null : api.floor);
     dbs.add(db);
     cloud.db = db;
     const store = new AnnotationStore(db, DOC);
@@ -363,6 +398,7 @@ const start = async (...marks: Annotation[]) => {
 beforeEach(() => {
     cloud.days.clear();
     cloud.down = false;
+    cloud.asked = () => false;
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
@@ -764,6 +800,324 @@ describe('a deleted student’s ink, restored before this device can check', () 
         await retryPendingSnapshots(tab.db);
         expect((cloud.days.get(today) as { payload: Annotation[] }).payload.map((a) => a.id)).toEqual(['mine']);
         expect(holdsInk(await tab.db.annotationSnapshots.toArray())).toBe(false);
+    });
+});
+
+/**
+ * The same, for the ways their ink got back on the server before: each with a
+ * stroke and a text mark of the student's, beside one of this account's own.
+ */
+describe('a deleted student’s ink stays gone', () => {
+    const INK = '0.424242';
+    const s = (over: Partial<Annotation> = {}) =>
+        mark('s', { createdBy: OTHER, payload: { pts: [0.424242, 0.1, 0.5], w: 0.005 }, ...over });
+    const t = (over: Partial<Annotation> = {}) =>
+        mark('t', {
+            createdBy: OTHER,
+            kind: 'text',
+            payload: { x: 0.1, y: 0.1, size: 0.02, text: `said ${INK}` },
+            ...over,
+        });
+    const mine = mark('mine');
+    const OFFLINE_DONE =
+        'Marks restored on this device | To the starting point of Mon. They sync when you’re back online, and any mark deleted elsewhere goes again. Undo brings back what was there.';
+    const holds = (value: unknown) => JSON.stringify(value).includes(INK);
+
+    const offline = (api: Server) => {
+        api.offline = true;
+        cloud.down = true;
+        setOnline(false);
+    };
+    const online = (api: Server) => {
+        api.offline = false;
+        cloud.down = false;
+        setOnline(true);
+    };
+    const putOnServer = ({ docId, capturedOn, createdAt, createdBy, ...day }: LocalAnnotationSnapshot) =>
+        cloud.days.set(capturedOn, {
+            id: day.id,
+            document_id: docId,
+            captured_on: capturedOn,
+            label: null,
+            payload: day.payload,
+            created_at: createdAt,
+            created_by: createdBy,
+        });
+    /** A synced score whose day, with the student's marks, is saved here and on the server. */
+    const lesson = async () => {
+        const { api, tab } = await start(s(), t(), mine);
+        const day = dayOf(s(), t(), mine);
+        await tab.db.annotationSnapshots.put(day);
+        putOnServer(day);
+        return { api, tab, day };
+    };
+    const restore = async (tab: Tab, id = 'snap') => said(await restoreDay(tab.store, (await getSnapshot(DOC, id))!));
+
+    const expectGone = async (api: Server, tab: Tab) => {
+        await retryPendingSnapshots(tab.db);
+        await sync(tab);
+        const empty = {
+            s: { kind: 'stroke', payload: { pts: [0, 0, 0], w: 0.001 } },
+            t: { kind: 'text', payload: { x: 0, y: 0, size: 0.01, text: '' } },
+        };
+        for (const id of ['s', 't'] as const) {
+            expect(api.rows.get(id)).toMatchObject({ ...empty[id], created_by: null });
+            expect(api.rows.get(id)!.deleted_at).not.toBeNull();
+        }
+        expect(onServer(api)).toEqual(['mine p0']);
+        expect(holds([...cloud.days.values()])).toBe(false);
+        expect(shown(tab.store)).toEqual(['mine p0']);
+        expect(holds(await tab.db.annotations.toArray())).toBe(false);
+        expect(await tab.db.ops.count()).toBe(0);
+        const days = await tab.db.annotationSnapshots.toArray();
+        expect(days.length).toBeGreaterThan(0);
+        expect(holds(days)).toBe(false);
+        expect(days.filter((d) => d.pending)).toEqual([]);
+        expect(tab.rejected).toEqual([]);
+        // Another device of the score sees none of it either.
+        expect(await everywhere(api, tab)).toEqual(all(['mine p0']));
+    };
+
+    it('erased before the deletion, on a device not synced since', async () => {
+        const { api, tab } = await lesson();
+        await tab.store.delete('s');
+        await tab.store.delete('t');
+        await sync(tab);
+        const erasedAt = api.rows.get('s')!.deleted_at;
+        offline(api);
+        api.deleteStudent(OTHER);
+        // The deletion keeps the time of the earlier erase, the one this device knows.
+        expect(api.rows.get('s')!.deleted_at).toBe(erasedAt);
+        expect(await restore(tab)).toBe(OFFLINE_DONE);
+        expect(shown(tab.store)).toEqual(['mine p0', 's p0', 't p0']);
+        online(api);
+        await expectGone(api, tab);
+    });
+
+    it('restored offline before the deletion, and sent after it', async () => {
+        const { api, tab } = await lesson();
+        await tab.store.delete('s');
+        await tab.store.delete('t');
+        await sync(tab);
+        offline(api);
+        expect(await restore(tab)).toBe(OFFLINE_DONE);
+        api.deleteStudent(OTHER);
+        online(api);
+        await expectGone(api, tab);
+    });
+
+    it.each(['', ', then recoloured'])('erased and restored offline before the deletion%s', async (then) => {
+        const { api, tab } = await lesson();
+        offline(api);
+        await tab.store.delete('s');
+        await tab.store.delete('t');
+        expect(await restore(tab)).toBe(OFFLINE_DONE);
+        if (then) {
+            await tab.store.update('s', { color: '#00aa00' });
+            await tab.store.update('t', { color: '#00aa00' });
+        }
+        api.deleteStudent(OTHER);
+        online(api);
+        await expectGone(api, tab);
+    });
+
+    it('recoloured before the deletion, on a device not synced since', async () => {
+        const { api, tab } = await lesson();
+        await tab.store.update('s', { color: '#cc0000' });
+        await tab.store.update('t', { color: '#cc0000' });
+        await sync(tab);
+        offline(api);
+        api.deleteStudent(OTHER);
+        expect(await restore(tab)).toBe(OFFLINE_DONE);
+        online(api);
+        await expectGone(api, tab);
+    });
+
+    it.each(['synced since', 'not synced since'])(
+        'on a day older than the list reaches, restored online by a device %s',
+        async (since) => {
+            const { api, tab } = await lesson();
+            for (let i = 0; i < 30; i++) {
+                const capturedOn = new Date(Date.parse('2026-02-01') + i * 86_400_000).toISOString().slice(0, 10);
+                putOnServer({ ...dayOf(mine), id: `later-${i}`, capturedOn });
+            }
+            api.deleteStudent(OTHER);
+            if (since === 'synced since') {
+                await sync(tab);
+            }
+            const listed = await listSnapshots(DOC);
+            expect(listed).toHaveLength(31);
+            expect(listed.at(-1)!.id).toBe('snap');
+            // The student's marks left the day with the deletion, so they do not count as missing.
+            expect(await restore(tab)).toBe(DONE);
+            await expectGone(api, tab);
+        },
+    );
+
+    it('in a day saved by the first mark drawn before this device heard', async () => {
+        const { api, tab } = await lesson();
+        offline(api);
+        api.deleteStudent(OTHER);
+        await tab.store.create(mark('new'));
+        const today = localDateString();
+        expect(holds((await tab.db.annotationSnapshots.toArray()).find((d) => d.capturedOn === today))).toBe(true);
+        online(api);
+        await retryPendingSnapshots(tab.db);
+        await sync(tab);
+        expect((cloud.days.get(today) as { payload: Annotation[] }).payload.map((m) => m.id)).toEqual(['mine']);
+        expect(holds(await tab.db.annotationSnapshots.toArray())).toBe(false);
+
+        // A second device, online throughout, goes back to that day.
+        const second = await openTab(api);
+        await second.engine.pullSince();
+        const day = (await listSnapshots(DOC)).find((d) => d.capturedOn === today)!;
+        expect(await restore(second, day.id)).toBe(DONE);
+        await expectGone(api, second);
+        cloud.db = tab.db;
+        await expectGone(api, tab);
+    });
+
+    it.each(['before', 'after'])(
+        'on a score archived while the restore waited, %s this device heard',
+        async (heard) => {
+            const { api, tab, day } = await lesson();
+            if (heard === 'after') {
+                api.deleteStudent(OTHER);
+                await sync(tab);
+            }
+            await tab.store.create(mark('new'));
+            if (heard === 'before') {
+                await tab.store.delete('s');
+                await tab.store.delete('t');
+            }
+            await sync(tab);
+            offline(api);
+            if (heard === 'before') {
+                api.deleteStudent(OTHER);
+            } else {
+                // A copy saved by a build that did not clean it.
+                await tab.db.annotationSnapshots.put(day);
+            }
+            expect(await restore(tab)).toBe(
+                heard === 'before'
+                    ? OFFLINE_DONE
+                    : '1 of 3 marks restored. 2 marks were erased for good and can’t come back. The changes sync when you’re back online. Undo brings back what was there.',
+            );
+            api.archived = true;
+            online(api);
+            for (let i = 0; i < 2; i++) {
+                await tab.engine.flush();
+                await tab.engine.pullSince();
+            }
+            // Held, not lost: the removal of the later mark is still to be sent.
+            expect(await tab.db.ops.count()).toBeGreaterThan(0);
+            expect(onServer(api)).toEqual(['mine p0', 'new p0']);
+            expect(holds([...api.rows.values()])).toBe(false);
+            api.archived = false;
+            await expectGone(api, tab);
+        },
+    );
+
+    it.each(['before', 'after'])('on a student copy, restored by another student %s hearing of it', async (heard) => {
+        const teachers = mark('teachers', { createdBy: 'user-teacher' });
+        const { api, tab } = await start(s(), t(), mine, teachers);
+        api.role = 'editor';
+        const day = dayOf(s(), t(), mine, teachers);
+        await tab.db.annotationSnapshots.put(day);
+        putOnServer(day);
+        await tab.store.delete('s');
+        await tab.store.delete('t');
+        await tab.store.delete('teachers');
+        await sync(tab);
+        if (heard === 'after') {
+            api.deleteStudent(OTHER);
+            await sync(tab);
+            await tab.db.annotationSnapshots.put(day);
+        }
+        offline(api);
+        if (heard === 'before') {
+            api.deleteStudent(OTHER);
+        }
+        expect(await restore(tab)).toBe(
+            heard === 'before'
+                ? OFFLINE_DONE
+                : '2 of 4 marks restored. 2 marks were erased for good and can’t come back. The changes sync when you’re back online. Undo brings back what was there.',
+        );
+        online(api);
+        await sync(tab);
+        // The teacher's mark, no less someone else's, does come back, and under their name.
+        expect(api.rows.get('teachers')).toMatchObject({ deleted_at: null, created_by: 'user-teacher' });
+        await tab.store.delete('teachers');
+        await expectGone(api, tab);
+    });
+});
+
+/** An account that lost the score reads no rows, just as if everyone's marks had been deleted. */
+describe('saved days when this account may have lost the score', () => {
+    const TODAY = '2026-01-06';
+    const theirs = Array.from({ length: 150 }, (_, i) => mark(`t${i}`, { createdBy: OTHER }));
+    /** A day the server never took. */
+    const unknownDay = async (pending: 0 | 1) => {
+        const { api, tab } = await start(mark('mine'), ...theirs);
+        const day = { ...dayOf(mark('mine'), ...theirs), capturedOn: TODAY, pending };
+        await tab.db.annotationSnapshots.put(day);
+        return { api, tab, day };
+    };
+    /** Before the nth request of `what`. */
+    const before = (what: string, nth: number, act: () => boolean | void) => {
+        let seen = 0;
+        cloud.asked = (name) => name === what && ++seen === nth && act() === true;
+    };
+    const losses = {
+        'lost before': (api: Server) => {
+            api.role = null;
+        },
+        'lost between two lookups': (api: Server) =>
+            before('annotations', 2, () => {
+                api.role = null;
+            }),
+        'not known, the check failing': (api: Server) => {
+            // Lookups that answer with nothing, and then no answer.
+            cloud.marks = () => [];
+            before('annotation_resync_floor', 1, () => true);
+            expect(api.role).toBe('owner');
+        },
+    };
+    type Loss = keyof typeof losses;
+
+    it.each(Object.keys(losses) as Loss[])('keeps other people’s marks in a kept day: %s', async (loss) => {
+        const { api, tab, day } = await unknownDay(0);
+        losses[loss](api);
+        await expect(refreshKeptDays(tab.db, DOC)).rejects.toThrow();
+        expect(await tab.db.annotationSnapshots.get('snap')).toEqual(day);
+    });
+
+    it.each(Object.keys(losses) as Loss[])('uploads nothing, and keeps the day whole: %s', async (loss) => {
+        const { api, tab, day } = await unknownDay(1);
+        losses[loss](api);
+        await retryPendingSnapshots(tab.db);
+        expect(cloud.days.size).toBe(0);
+        // Refused for good only where the server said so, or sign-out would wait for it for ever.
+        const pending = loss === 'not known, the check failing' ? 1 : 0;
+        expect(await tab.db.annotationSnapshots.get('snap')).toEqual({ ...day, pending });
+    });
+
+    it('still says why, restoring a day that was waiting to upload', async () => {
+        const { api, tab } = await unknownDay(1);
+        api.role = null;
+        const day = (await tab.db.annotationSnapshots.get('snap'))!;
+        expect(said(await restoreDay(tab.store, day))).toBe(
+            'You can no longer edit this score, so nothing was restored.',
+        );
+        expect((await tab.db.annotationSnapshots.get('snap'))!.payload).toEqual(day.payload);
+    });
+
+    it('drops them once the server, still readable, has none of them', async () => {
+        const { api, tab } = await unknownDay(0);
+        api.deleteStudent(OTHER);
+        theirs.forEach(({ id }) => api.compact(id));
+        await refreshKeptDays(tab.db, DOC);
+        expect((await tab.db.annotationSnapshots.get('snap'))!.payload.map((m) => m.id)).toEqual(['mine']);
     });
 });
 

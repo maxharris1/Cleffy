@@ -164,11 +164,15 @@ const adoptServerSnapshot = async (db: ScribblerDb, row: LocalAnnotationSnapshot
 /** Marks looked up per request: their ids go in the URL. */
 const LOOKUP_SIZE = 100;
 
+/** The server's own answer that this account cannot read the score; asking again will not help. */
+class ScoreUnreadableError extends Error {}
+
 /**
  * `payload` without other people's marks the server no longer holds: a
  * deleted student's, emptied or already forgotten. "Delete student" cleans
  * the days the server has, so a day this device saved before it heard of the
- * deletion must not carry their ink back. Throws when the server cannot say.
+ * deletion must not carry their ink back. Throws when the server cannot say,
+ * and a ScoreUnreadableError when this account has lost the score.
  */
 const withoutDeletedInk = async (docId: string, payload: Annotation[]): Promise<Annotation[]> => {
     // No author: drawn on this device and not uploaded yet.
@@ -183,19 +187,34 @@ const withoutDeletedInk = async (docId: string, payload: Annotation[]): Promise<
     }
     const theirs = payload.filter((mark) => mark.createdBy && mark.createdBy !== userId).map((mark) => mark.id);
     const dropped = new Set(theirs);
+    let answered = 0;
     for (let i = 0; i < theirs.length; i += LOOKUP_SIZE) {
         const { data, error } = await supabase
             .from('annotations')
             .select('id, kind, payload')
             .eq('document_id', docId)
-            .in('id', theirs.slice(i, i + LOOKUP_SIZE));
+            .in('id', theirs.slice(i, i + LOOKUP_SIZE))
+            .limit(LOOKUP_SIZE);
         if (error) {
             throw new Error(error.message);
         }
+        answered += data.length;
         for (const row of data) {
             if (!isScrubbedPayload(row.kind, row.payload)) {
                 dropped.delete(row.id);
             }
+        }
+    }
+    if (answered < theirs.length) {
+        // An account without access reads no rows either, so a missing one
+        // means a forgotten mark only if the score can still be read. Asked
+        // last, to catch access lost between the lookups.
+        const { data: floor, error } = await supabase.rpc('annotation_resync_floor', { p_document: docId });
+        if (error) {
+            throw new Error(error.message);
+        }
+        if (typeof floor !== 'number') {
+            throw new ScoreUnreadableError('the score can no longer be read');
         }
     }
     return dropped.size === 0 ? payload : payload.filter((mark) => !dropped.has(mark.id));
@@ -237,7 +256,8 @@ export const refreshKeptDays = async (db: ScribblerDb, docId: string): Promise<v
             .in(
                 'captured_on',
                 days.map((day) => day.capturedOn),
-            );
+            )
+            .limit(SNAPSHOT_PULL_LIMIT);
         if (error) {
             throw new Error(error.message);
         }
@@ -263,7 +283,19 @@ export const refreshKeptDays = async (db: ScribblerDb, docId: string): Promise<v
 export const pushSnapshotRemote = async (db: ScribblerDb, snapshot: LocalAnnotationSnapshot): Promise<void> => {
     const epoch = writeEpoch;
     const supabase = getSupabase();
-    const payload = await withoutDeletedInk(snapshot.docId, snapshot.payload);
+    let payload: Annotation[];
+    try {
+        payload = await withoutDeletedInk(snapshot.docId, snapshot.payload);
+    } catch (err) {
+        if (!(err instanceof ScoreUnreadableError)) {
+            throw err;
+        }
+        // The upload would be refused for good, as below.
+        if (epoch === writeEpoch) {
+            await db.annotationSnapshots.update(snapshot.id, { pending: 0 });
+        }
+        return;
+    }
     if (epoch !== writeEpoch) {
         return;
     }
