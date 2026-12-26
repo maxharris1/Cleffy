@@ -56,9 +56,17 @@
  *  3. Delete the teacher's provisioned students. Their accounts exist only as
  *     part of this teacher's roster; once the teacher is gone nobody can reset,
  *     archive or pay for them, so they go too (each the same way: their own
- *     scores — none, by policy, but checked — then the auth user, whose FK
- *     cascades take the roster row, assignments and practice notes). Only an
- *     account still flagged as a student of THIS teacher is deleted. That
+ *     scores — none, by policy, but checked — then their memberships, then
+ *     every mark they drew on anyone's score, lesson history included, and
+ *     last the auth user, whose FK cascades take the roster row, assignments
+ *     and practice notes). The marks go through the same clean-up as "Delete
+ *     student" (20261021120400), which also withdraws the student's access, so
+ *     one who is drawing right now cannot add a mark behind it. It comes
+ *     directly before the auth delete and must have succeeded: the auth delete
+ *     clears the marks' author, after which nothing can tell them from anyone
+ *     else's. If it fails, that account stays, and so does the teacher's, until
+ *     a retry. Only an account still flagged as a student of THIS teacher is
+ *     deleted, or has its marks touched. That
  *     includes accounts a provisioning made that never got their roster row
  *     (student_provision_intents, 20261022110600): registered before the Auth
  *     account was created, so a crash in between is found here, not orphaned.
@@ -84,8 +92,9 @@
  *     collaborators lose access the moment the request is accepted rather than
  *     depending on cascade behaviour this file cannot see.
  *
- *  6. Delete the auth user. Marks the caller drew on OTHER people's scores
- *     survive with their author cleared (20261007120600_account_deletion.sql):
+ *  6. Delete the auth user. Marks the CALLER drew on OTHER people's scores
+ *     survive with their author cleared (20261007120600_account_deletion.sql),
+ *     unlike their students' in step 3:
  *     they are part of a score somebody else owns, and silently erasing them
  *     from a paying teacher's copy is the worse failure. Every other
  *     user-keyed FK is CASCADE or SET NULL, but SET NULL is an UPDATE, and an
@@ -285,6 +294,15 @@ export interface DeletionPorts {
      * delete's own ON DELETE SET NULL (score_analyses), as the service role.
      */
     releaseAuthorship: (userId: string) => Promise<void>;
+    /**
+     * revoke_and_scrub_student() (20261021120400): archives the student, ends
+     * their sessions and empties every mark they drew, in one transaction under
+     * the roster row's lock. 'no_roster_row' (P0002) when they have none, with
+     * nothing changed. Throws on any other failure.
+     */
+    revokeAndScrubStudent: (studentUserId: string) => Promise<'scrubbed' | 'no_roster_row'>;
+    /** scrub_student_markings() (20261021120200): the marks alone. Throws on failure. */
+    scrubStudentMarkings: (studentUserId: string) => Promise<void>;
     deleteAuthUser: (userId: string) => Promise<'deleted' | 'not_found'>;
     log: (message: string) => void;
 }
@@ -521,6 +539,47 @@ export const purgeOwnedDocuments = async (
 };
 
 /**
+ * Empties every mark a student drew, whoever owns the score, right before their
+ * account goes.
+ *
+ * An account without a roster row (a provisioning that crashed) has no access
+ * to withdraw and nothing for revoke_and_scrub_student to lock, so its marks
+ * are emptied alone. A write of its own is refused already: its token says
+ * student and no roster row stands behind it (student_write_allowed), and its
+ * memberships are gone.
+ *
+ * A failure is thrown unless the account has gone in the meantime (deleted from
+ * another tab, which emptied its marks first).
+ */
+const scrubStudent = async (studentUserId: string, ports: DeletionPorts): Promise<void> => {
+    try {
+        if ((await ports.revokeAndScrubStudent(studentUserId)) === 'no_roster_row') {
+            await ports.scrubStudentMarkings(studentUserId);
+        }
+    } catch (err) {
+        if ((await ports.studentAccount(studentUserId)) !== null) {
+            throw err;
+        }
+    }
+};
+
+/**
+ * One student account, once it has been checked to be this teacher's. Scores
+ * and memberships first: neither names a mark, so the clean-up still finds all
+ * of them, and a failure there leaves the marks as they were. Then the marks
+ * and the account, with nothing in between.
+ */
+const deleteStudentAccount = async (
+    studentUserId: string,
+    ports: DeletionPorts,
+): Promise<{ deleted: boolean; objects: number }> => {
+    const { objects } = await purgeOwnedDocuments(studentUserId, ports);
+    await ports.deleteStudiosAndMemberships(studentUserId);
+    await scrubStudent(studentUserId, ports);
+    return { deleted: (await closeAuthUser(studentUserId, ports)) === 'deleted', objects };
+};
+
+/**
  * Step 3 for one teacher: every provisioned student on their roster.
  *
  * A roster row is only a pointer, so the auth user behind it is checked before
@@ -548,10 +607,9 @@ export const purgeManagedStudents = async (
             );
             continue;
         }
-        const purged = await purgeOwnedDocuments(studentUserId, ports);
-        objects += purged.objects;
-        await ports.deleteStudiosAndMemberships(studentUserId);
-        if ((await closeAuthUser(studentUserId, ports)) === 'deleted') {
+        const gone = await deleteStudentAccount(studentUserId, ports);
+        objects += gone.objects;
+        if (gone.deleted) {
             students += 1;
         }
     }
@@ -604,10 +662,9 @@ export const purgeManagedStudents = async (
             );
             continue;
         }
-        const purged = await purgeOwnedDocuments(intent.studentUserId, ports);
-        objects += purged.objects;
-        await ports.deleteStudiosAndMemberships(intent.studentUserId);
-        if ((await closeAuthUser(intent.studentUserId, ports)) === 'deleted') {
+        const gone = await deleteStudentAccount(intent.studentUserId, ports);
+        objects += gone.objects;
+        if (gone.deleted) {
             students += 1;
         }
         await ports.clearProvisionIntent(intent.rosterId);

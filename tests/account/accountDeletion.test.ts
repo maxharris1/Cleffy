@@ -140,6 +140,16 @@ class FakeWorld {
     /** Runs once, right after the first releaseAuthorship — "another tab" again. */
     onFirstRelease: (() => void) | null = null;
 
+    /** annotations: created_by is null once its author's account is gone (ON DELETE SET NULL). */
+    marks = new Map<string, { document: string; author: string | null; ink: string }>();
+    /** annotation_snapshots: a lesson day's copy of the marks, which keeps the author's id in its payload. */
+    lessonDays: Array<{ document: string; marks: Array<{ id: string; author: string | null; ink: string }> }> = [];
+    /** managed_students.archived_at: whose writes student_write_allowed() refuses. */
+    archived = new Set<string>();
+    failScrubFor: string | null = null;
+    /** Runs once, right after a student's marks were emptied: they are still drawing. */
+    onScrubbed: (() => void) | null = null;
+
     failStorageFor: string | null = null;
     failAuthDelete = false;
     failBillingRead = false;
@@ -179,9 +189,57 @@ class FakeWorld {
         this.roster.set(id, teacher);
     }
 
+    draw(id: string, document: string, author: string) {
+        this.marks.set(id, { document, author, ink: 'ink' });
+    }
+
+    /** A student's own write: refused once archived, or with no roster row (student_write_allowed). */
+    studentDraws(id: string, document: string, author: string) {
+        if (this.roster.has(author) && !this.archived.has(author)) {
+            this.draw(id, document, author);
+        }
+    }
+
+    saveLessonDay(document: string) {
+        const marks = [...this.marks].filter(([, mark]) => mark.document === document);
+        this.lessonDays.push({ document, marks: marks.map(([id, { author, ink }]) => ({ id, author, ink })) });
+    }
+
+    /** Every mark that still shows something, on a score or in one of its lesson days. */
+    inkLeft(): string[] {
+        return [
+            ...[...this.marks].filter(([, mark]) => mark.ink !== '').map(([id]) => id),
+            ...this.lessonDays.flatMap((day) => day.marks.map((mark) => `day:${mark.id}`)),
+        ].sort();
+    }
+
+    /** scrub_student_markings(): the author is how the marks are found. */
+    private scrub(studentUserId: string) {
+        if (this.failScrubFor === studentUserId) {
+            throw new Error('canceling statement due to statement timeout');
+        }
+        if (this.users.get(studentUserId)?.userType !== 'student') {
+            throw new Error('scrub_student_markings: not a provisioned student');
+        }
+        this.log.push(`scrub:${studentUserId}`);
+        for (const mark of this.marks.values()) {
+            if (mark.author === studentUserId) {
+                mark.ink = '';
+            }
+        }
+        for (const day of this.lessonDays) {
+            day.marks = day.marks.filter((mark) => mark.author !== studentUserId);
+        }
+    }
+
     /** ON DELETE CASCADE / SET NULL, as the schema declares them. */
     private cascadeUser(userId: string) {
         this.users.delete(userId);
+        for (const mark of this.marks.values()) {
+            if (mark.author === userId) {
+                mark.author = null;
+            }
+        }
         this.pending.delete(userId);
         for (const [student, teacher] of this.roster) {
             if (student === userId || teacher === userId) {
@@ -315,6 +373,12 @@ class FakeWorld {
                     this.tombstones.set(documentId, owner);
                 }
                 this.documents.delete(documentId);
+                for (const [id, mark] of this.marks) {
+                    if (mark.document === documentId) {
+                        this.marks.delete(id);
+                    }
+                }
+                this.lessonDays = this.lessonDays.filter((day) => day.document !== documentId);
                 for (const key of this.memberships) {
                     if (key.startsWith(`${documentId}:`)) {
                         this.memberships.delete(key);
@@ -365,6 +429,20 @@ class FakeWorld {
                 this.onFirstRelease = null;
                 hook?.();
             },
+            revokeAndScrubStudent: async (studentUserId) => {
+                if (!this.roster.has(studentUserId)) {
+                    return 'no_roster_row';
+                }
+                // One transaction: a scrub that fails takes the archive back.
+                this.scrub(studentUserId);
+                this.archived.add(studentUserId);
+                this.log.push(`revoke:${studentUserId}`);
+                const hook = this.onScrubbed;
+                this.onScrubbed = null;
+                hook?.();
+                return 'scrubbed';
+            },
+            scrubStudentMarkings: async (studentUserId) => this.scrub(studentUserId),
             deleteAuthUser: async (userId) => {
                 if (this.failAuthDelete) {
                     throw new Error('gotrue down');
@@ -812,6 +890,156 @@ describe('authorship that would block the auth delete', () => {
         expect(result).toMatchObject({ ok: false, status: 502, code: 'auth_delete_failed' });
         expect(world.users.has(TEACHER)).toBe(true);
         expect(world.log.filter((entry) => entry === `release:${TEACHER}`)).toHaveLength(2);
+    });
+});
+
+describe('marks the teacher’s students drew', () => {
+    const FAILED = {
+        ok: false,
+        status: 502,
+        code: 'student_delete_failed',
+        error: 'We could not remove the student accounts on your roster. Your subscription is cancelled; please try again to finish deleting your account.',
+    };
+
+    /** A teacher with a score and two students, who also draw on a colleague's score. */
+    const studio = () => {
+        const world = new FakeWorld();
+        world.users.set('colleague', { userType: null, teacherId: null });
+        world.addDocument('mine', TEACHER);
+        world.addDocument('theirs', 'colleague');
+        for (const student of ['student-1', 'student-2']) {
+            world.addStudent(student, TEACHER);
+            world.memberships.add(`theirs:${student}`);
+            world.draw(`${student}-on-mine`, 'mine', student);
+            world.draw(`${student}-on-theirs`, 'theirs', student);
+        }
+        return world;
+    };
+
+    it('are emptied on every score, lesson days included, before each account goes', async () => {
+        const world = studio();
+        world.saveLessonDay('mine');
+        world.saveLessonDay('theirs');
+        const result = await deleteAccount(teacher(), world.ports());
+        expect(result).toMatchObject({ ok: true, summary: { studentsDeleted: 2 } });
+        expect(world.inkLeft()).toEqual([]);
+        // Emptied, not removed: the colleague's devices learn of it by syncing the rows.
+        expect([...world.marks.keys()].sort()).toEqual(['student-1-on-theirs', 'student-2-on-theirs']);
+        for (const student of ['student-1', 'student-2']) {
+            const at = (step: string) => world.log.indexOf(`${step}:${student}`);
+            expect(at('memberships')).toBeGreaterThan(-1);
+            expect(at('scrub')).toBeGreaterThan(at('memberships'));
+            expect(at('auth')).toBeGreaterThan(at('scrub'));
+        }
+    });
+
+    it('leaves the marks of the teacher, a colleague and another teacher’s student exactly as they are', async () => {
+        const world = studio();
+        world.users.set('teacher-2', { userType: null, teacherId: null });
+        world.addStudent('kept', 'teacher-2');
+        // On this teacher's roster, but the account is another teacher's now.
+        world.addStudent('moved', TEACHER, { teacherId: 'teacher-2' });
+        for (const author of [TEACHER, 'colleague', 'kept', 'moved']) {
+            world.draw(`${author}-on-theirs`, 'theirs', author);
+        }
+        world.saveLessonDay('theirs');
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject({ ok: true });
+        const kept = [`${TEACHER}-on-theirs`, 'colleague-on-theirs', 'kept-on-theirs', 'moved-on-theirs'];
+        expect(world.inkLeft()).toEqual([...kept, ...kept.map((id) => `day:${id}`)].sort());
+        // The teacher's own stay without an author, as before.
+        expect(world.marks.get(`${TEACHER}-on-theirs`)).toEqual({ document: 'theirs', author: null, ink: 'ink' });
+        expect(world.marks.get('moved-on-theirs')?.author).toBe('moved');
+        expect(world.log).not.toContain('revoke:moved');
+    });
+
+    it('scrubs nobody when there are no students', async () => {
+        const world = new FakeWorld();
+        world.users.set('colleague', { userType: null, teacherId: null });
+        world.addDocument('theirs', 'colleague');
+        world.draw('own', 'theirs', TEACHER);
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject({ ok: true });
+        expect(world.log.filter((line) => /^(scrub|revoke):/.test(line))).toEqual([]);
+        expect(world.inkLeft()).toEqual(['own']);
+    });
+
+    it('cannot be added to by a student who is still drawing', async () => {
+        const world = studio();
+        world.onScrubbed = () => world.studentDraws('late', 'theirs', 'student-1');
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject({ ok: true });
+        expect(world.log).toContain('revoke:student-1');
+        expect(world.inkLeft()).toEqual([]);
+        expect(world.marks.has('late')).toBe(false);
+    });
+
+    it('are emptied for an account that has a provisioning intent and no roster row', async () => {
+        const world = new FakeWorld();
+        world.users.set('colleague', { userType: null, teacherId: null });
+        world.addDocument('theirs', 'colleague');
+        world.users.set('orphan', { userType: 'student', teacherId: TEACHER });
+        world.intents.push({ rosterId: 'roster-orphan', teacherId: TEACHER, studentUserId: 'orphan', live: false });
+        world.draw('orphan-mark', 'theirs', 'orphan');
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject({
+            ok: true,
+            summary: { studentsDeleted: 1 },
+        });
+        expect(world.inkLeft()).toEqual([]);
+        expect(world.intents).toEqual([]);
+    });
+
+    it.each(['roster', 'intent'])('keep the student and the teacher when they cannot be emptied (%s)', async (kind) => {
+        const world = studio();
+        if (kind === 'intent') {
+            world.roster.delete('student-2');
+            world.intents.push({ rosterId: 'r2', teacherId: TEACHER, studentUserId: 'student-2', live: false });
+        }
+        world.failScrubFor = 'student-2';
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject(FAILED);
+        // The first student is done; the second keeps account and author, so a retry can find the marks.
+        expect(world.users.has('student-1')).toBe(false);
+        expect(world.users.has('student-2')).toBe(true);
+        expect(world.users.has(TEACHER)).toBe(true);
+        expect(world.marks.get('student-2-on-theirs')).toEqual({
+            document: 'theirs',
+            author: 'student-2',
+            ink: 'ink',
+        });
+        expect(world.documents.has('mine')).toBe(true);
+
+        world.failScrubFor = null;
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject({
+            ok: true,
+            summary: { studentsDeleted: 1 },
+        });
+        expect(world.inkLeft()).toEqual([]);
+        expect(world.users.has('student-2')).toBe(false);
+        expect(world.users.has(TEACHER)).toBe(false);
+    });
+
+    it('are emptied again, harmlessly, when only the auth delete had failed', async () => {
+        const world = studio();
+        world.failAuthDelete = true;
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject(FAILED);
+        expect(world.users.has('student-1')).toBe(true);
+        world.failAuthDelete = false;
+        expect(await deleteAccount(teacher(), world.ports())).toMatchObject({ ok: true });
+        expect(world.inkLeft()).toEqual([]);
+        expect(world.users.has('student-1')).toBe(false);
+    });
+
+    it('do not stop the deletion when another tab deleted the student in the meantime', async () => {
+        const world = studio();
+        const ports = world.ports();
+        const revoke = ports.revokeAndScrubStudent;
+        ports.revokeAndScrubStudent = async (id) => {
+            if (id === 'student-1' && world.users.has(id)) {
+                await revoke(id);
+                await ports.deleteAuthUser(id);
+            }
+            return revoke(id);
+        };
+        expect(await deleteAccount(teacher(), ports)).toMatchObject({ ok: true });
+        expect(world.inkLeft()).toEqual([]);
+        expect(world.users.has(TEACHER)).toBe(false);
     });
 });
 

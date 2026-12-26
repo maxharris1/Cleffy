@@ -31,7 +31,7 @@ import {
 const CONSEQUENCES = [
     'Any subscription is cancelled immediately, and you will not be charged again.',
     'Every score you own is deleted — its file, markings, history and share links — for you and everyone you shared it with.',
-    'Student accounts you created are deleted, with their assignments and your practice notes.',
+    'Student accounts you created are deleted, with their assignments, your practice notes and every marking they made, on your scores and on other people’s.',
     'If you own an Academy studio, it is closed and its teachers lose their seats.',
     'You are removed from scores others shared with you. Your markings on their scores stay, no longer attributed to you.',
     'Everything Cleffy keeps on this device is cleared, including changes that have not synced yet.',

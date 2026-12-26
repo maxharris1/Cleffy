@@ -35,6 +35,19 @@ describe('deletion-pending wiring', () => {
         expect(source).toContain('p_attempt: attempt');
     });
 
+    it('delete-account empties a student’s marks through the clean-up “Delete student” uses', () => {
+        const source = read('supabase/functions/delete-account/index.ts');
+        expect(source).toContain("admin.rpc('revoke_and_scrub_student', { p_student: studentUserId })");
+        expect(source).toContain("admin.rpc('scrub_student_markings', { p_student: studentUserId })");
+        // Only "no roster row" falls back to the scrub alone; anything else stops that student's deletion.
+        const revoke = source.slice(source.indexOf('revokeAndScrubStudent: async'));
+        expect(revoke.slice(0, revoke.indexOf('scrubStudentMarkings: async'))).toMatch(
+            /error\.code === 'P0002'\) \{\s+return 'no_roster_row';\s+\}\s+throw new Error\(/,
+        );
+        const sql = read('supabase/migrations/20261021120400_delete_student_one_transaction.sql');
+        expect(sql).toMatch(/if not found then\s+raise exception 'not a roster student' using errcode = 'P0002';/);
+    });
+
     it('student-provision registers its intent (refused while deletion is pending) before any Auth account exists', () => {
         const source = read('supabase/functions/student-provision/index.ts');
         const create = source.slice(source.indexOf('const createStudent = async'));

@@ -81,12 +81,12 @@ describe('legal stamps with lesson calls on', () => {
             lessonCall: true,
             shareV2: false,
         });
-        expect(LESSON_CALL_LEGAL_VERSIONS).toEqual({ privacy: '2026-12-21', children: '2026-12-21' });
+        expect(LESSON_CALL_LEGAL_VERSIONS).toEqual({ privacy: '2026-12-26', children: '2026-12-21' });
         expect(LEGAL_VERSIONS.privacy).toBe(LESSON_CALL_LEGAL_VERSIONS.privacy);
         expect(LEGAL_VERSIONS.children).toBe(LESSON_CALL_LEGAL_VERSIONS.children);
-        expect(LEGAL_LAST_UPDATED.privacy).toBe('21 December 2026');
+        expect(LEGAL_LAST_UPDATED.privacy).toBe('26 December 2026');
         expect(LEGAL_LAST_UPDATED.children).toBe('21 December 2026');
-        expect(LEGAL_VERSIONS.terms).toBe('2026-12-15');
+        expect(LEGAL_VERSIONS.terms).toBe('2026-12-26');
         expect(LEGAL_VERSIONS.refunds).toBe('2026-12-15');
         expect(LEGAL_VERSIONS.copyright).toBe('2026-10-20');
     });
@@ -104,7 +104,7 @@ describe('legal text with Share v2 and lesson calls on', () => {
         expect(section('children', 'no-accounts')).toMatch(CALL_ITEM_IN_CHILDREN);
         expect(LEGAL_VERSIONS.privacy).toBe(LESSON_CALL_LEGAL_VERSIONS.privacy);
         expect(LEGAL_VERSIONS.children).toBe(LESSON_CALL_LEGAL_VERSIONS.children);
-        expect(LEGAL_LAST_UPDATED.privacy).toBe('21 December 2026');
+        expect(LEGAL_LAST_UPDATED.privacy).toBe('26 December 2026');
         expect(LEGAL_LAST_UPDATED.children).toBe('21 December 2026');
     });
 });
@@ -118,9 +118,9 @@ describe('legal text with lesson calls off', () => {
         expect(privacy).not.toMatch(/Lesson calls|lesson call|Realtime TURN|not recorded/);
         expect(children).not.toMatch(CALL_ITEM_IN_CHILDREN);
         expect(children).not.toMatch(CALL_PLACEHOLDER);
-        expect(LEGAL_VERSIONS.privacy).toBe('2026-12-03');
+        expect(LEGAL_VERSIONS.privacy).toBe('2026-12-26');
         expect(LEGAL_VERSIONS.children).toBe('2026-12-03');
-        expect(LEGAL_LAST_UPDATED.privacy).toBe('3 December 2026');
+        expect(LEGAL_LAST_UPDATED.privacy).toBe('26 December 2026');
         expect(LEGAL_LAST_UPDATED.children).toBe('3 December 2026');
     });
 });

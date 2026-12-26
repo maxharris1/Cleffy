@@ -354,6 +354,23 @@ const ports = (admin: SupabaseClient): DeletionPorts => ({
             throw new Error(`could not release score_analyses authorship: ${error.message}`);
         }
     },
+    revokeAndScrubStudent: async (studentUserId) => {
+        const { error } = await admin.rpc('revoke_and_scrub_student', { p_student: studentUserId });
+        if (!error) {
+            return 'scrubbed';
+        }
+        // no_data_found: no roster row, raised before anything is changed.
+        if (error.code === 'P0002') {
+            return 'no_roster_row';
+        }
+        throw new Error(`could not revoke and scrub student ${studentUserId}: ${error.message}`);
+    },
+    scrubStudentMarkings: async (studentUserId) => {
+        const { error } = await admin.rpc('scrub_student_markings', { p_student: studentUserId });
+        if (error) {
+            throw new Error(`could not scrub the marks of student ${studentUserId}: ${error.message}`);
+        }
+    },
     deleteAuthUser: async (userId) => {
         const { error } = await admin.auth.admin.deleteUser(userId);
         if (!error) {
