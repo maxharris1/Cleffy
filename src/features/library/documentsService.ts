@@ -17,7 +17,8 @@ import { readCachedEntitlements } from '@/features/billing/entitlementsService';
 import { parsePostgrestLimitError, type LimitReachedError } from '@/features/billing/limitErrors';
 import { leaveDocument } from '@/features/share/shareService';
 import { documentIdBatches } from '@/features/roster/rosterService';
-import { stageViewerHandoff } from '@/features/viewer/viewerHandoff';
+import { ProgressiveDownload } from '@/features/viewer/pdf/progressiveDownload';
+import { stageViewerHandoff, type PrefetchedScoreDownload } from '@/features/viewer/viewerHandoff';
 import { getDb } from '@/sync/db';
 import { closeDocInk, forgetDocInk } from '@/sync/inkRecovery';
 import {
@@ -1030,12 +1031,19 @@ const movedCopyRow = async (doc: DocumentRow): Promise<DocumentRow | null> => {
  * Store a downloaded score as this device's offline copy. Best-effort, like
  * every cache write: a refused write costs the offline copy, not the score.
  * A copy's bytes read through a row its current row no longer matches are
- * not kept.
+ * not kept. Resolves to the current row: `doc` itself, a copy's moved row to
+ * read instead, or null when it could not be read.
  */
-export const cacheDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheStamp = {}) => {
-    if ((await rowForBytes(doc)) === doc) {
+export const cacheDocumentBytes = async (
+    doc: DocumentRow,
+    bytes: ArrayBuffer,
+    stamp: CacheStamp = {},
+): Promise<DocumentRow | null> => {
+    const current = await rowForBytes(doc);
+    if (current === doc) {
         await storeDocumentBytes(doc, bytes, stamp);
     }
+    return current;
 };
 
 const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: CacheStamp): Promise<void> => {
@@ -1061,7 +1069,8 @@ const storeDocumentBytes = async (doc: DocumentRow, bytes: ArrayBuffer, stamp: C
  * on it until the download ended. A copy of this revision or a newer one that
  * landed meanwhile (the score reopened, or replaced, or an export downloaded
  * it) is kept instead — given this stream's role if it is the same account's
- * and has none (a download that did not know the role wrote it).
+ * and has none (a download that did not know the role wrote it). A copy whose
+ * row moved meanwhile keeps the file it moved onto.
  */
 export const cacheStreamedDocument = (
     doc: DocumentRow,
@@ -1083,7 +1092,10 @@ export const cacheStreamedDocument = (
                 }
                 return;
             }
-            await cacheDocumentBytes(doc, bytes, stamp);
+            const current = await cacheDocumentBytes(doc, bytes, stamp);
+            if (current && current !== doc && !isCancelled()) {
+                await loadDocumentFile(current, stamp);
+            }
         },
     );
 };
@@ -1201,15 +1213,61 @@ export const prefetchScoreUrl = (docId: string, storagePath?: string): ScoreUrlP
  * stream, with the row they belong to (a copy's moved row, when it moved).
  */
 export type DocumentSource = { doc: DocumentRow } & (
-    { bytes: ArrayBuffer; url?: undefined } | { url: string; bytes?: undefined }
+    | { bytes: ArrayBuffer; url?: undefined; claimDownload?: undefined }
+    /** `claimDownload` when the bytes must be vouched for: read through it, never from `url` directly. */
+    | { url: string; bytes?: undefined; claimDownload?: () => PrefetchedScoreDownload }
 );
+
+/**
+ * Fetch for a copy still on its original's PDF, which may be replaced at any
+ * moment. The copy is moved off that PDF before it is replaced, and a
+ * response's file is fixed once its headers are in; so a row read after that
+ * and still on the PDF proves the response is not the replacement. Every
+ * response, the stream's and each Range request's, waits for such a read
+ * before any of its bytes are used. Responses that arrive during one read
+ * share the next.
+ */
+const vouchedFetch = (doc: DocumentRow): typeof fetch => {
+    let reading: Promise<unknown> = Promise.resolve();
+    let next: Promise<boolean> | null = null;
+    const stillReadsPdf = () =>
+        (next ??= reading.then(() => {
+            next = null;
+            const read = currentCopyRow(doc).then(
+                (current) => current === doc,
+                () => false,
+            );
+            reading = read;
+            return read;
+        }));
+    return async (input, init) => {
+        const response = await fetch(input, init);
+        if (!(await stillReadsPdf())) {
+            void response.body?.cancel().catch(() => undefined);
+            throw new Error('Could not confirm which file this copy reads');
+        }
+        return response;
+    };
+};
+
+/** Starts at once; claimed again (a remount), it starts another, vouched for the same way. */
+const startVouchedDownload = async (doc: DocumentRow, url: string): Promise<() => PrefetchedScoreDownload> => {
+    const start = () => ProgressiveDownload.start(url, vouchedFetch(doc));
+    let started: Awaited<PrefetchedScoreDownload> | null = await start();
+    return async () => {
+        const download = started ?? (await start());
+        started = null;
+        return download;
+    };
+};
 
 /**
  * Like loadDocumentBytes, minus the wait for a download: bytes this device
  * already holds for the current revision are returned as they are; otherwise
  * a signed URL the viewer streams from (PdfProvider), rendering page 1 long
  * before the file is in. The caller caches the bytes when the stream ends
- * (cacheDocumentBytes). A copy still on its original's PDF, or a URL that
+ * (cacheDocumentBytes). A copy still on its original's PDF streams through
+ * vouchedFetch. A copy whose stream cannot be vouched for, or a URL that
  * cannot be minted, falls back to the whole download, stale-cache rules
  * included.
  */
@@ -1228,14 +1286,15 @@ export const loadDocumentSource = async (
     if (local) {
         return local;
     }
-    if (readsMutableSharedPdf(doc)) {
-        return loadDocumentFile(doc, stamp);
-    }
     const prefetched =
         options.prefetch && options.prefetch.path === doc.storage_path ? await options.prefetch.url : null;
     const url = prefetched ?? (await signScoreUrl(doc.storage_path).catch(() => null));
-    if (url) {
+    if (url && !readsMutableSharedPdf(doc)) {
         return { doc, url };
+    }
+    const claimDownload = url ? await startVouchedDownload(doc, url).catch(() => null) : null;
+    if (url && claimDownload) {
+        return { doc, url, claimDownload };
     }
     return loadDocumentFile(doc, stamp);
 };
