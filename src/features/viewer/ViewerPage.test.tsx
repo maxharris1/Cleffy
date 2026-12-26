@@ -1990,6 +1990,81 @@ describe('CloudViewer refused changes', () => {
     });
 });
 
+describe('CloudViewer access lost, then another score opened in place', () => {
+    const OTHER_DOC_ID = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const gone = new Set<string>();
+
+    /** Opens the first score, with a link that switches to the other without a remount. */
+    const openFirst = async () => {
+        gone.clear();
+        loadDocumentOffline.mockResolvedValue(null);
+        fetchDocument.mockImplementation((id: string) =>
+            Promise.resolve(gone.has(id) ? null : serverDoc({ id, owner_id: 'someone-else' })),
+        );
+        fetchMyRole.mockResolvedValue('editor');
+        render(
+            <MemoryRouter initialEntries={[`/doc/${DOC_ID}`]}>
+                <Link to={`/doc/${OTHER_DOC_ID}`}>open other score</Link>
+                <Routes>
+                    <Route path="/doc/:documentId" element={<ViewerPage />} />
+                </Routes>
+            </MemoryRouter>,
+        );
+        await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
+    };
+
+    const otherIsOpen = () => waitFor(() => expect(viewport()).toHaveAttribute('data-doc', OTHER_DOC_ID));
+
+    it('purges only the score that was lost', async () => {
+        const user = userEvent.setup();
+        await openFirst();
+
+        gone.add(DOC_ID);
+        act(() => viewportSync.current?.onMembershipChanged?.());
+        await waitFor(() => expect(purgeLocalDocument).toHaveBeenCalledWith(DOC_ID));
+
+        await user.click(screen.getByRole('link', { name: 'open other score' }));
+        await otherIsOpen();
+
+        expect(purgeLocalDocument).not.toHaveBeenCalledWith(OTHER_DOC_ID);
+        expect(removeCachedLibraryDocument).not.toHaveBeenCalledWith('teacher-1', OTHER_DOC_ID);
+    });
+
+    it('ignores a late answer about the score that was left', async () => {
+        const user = userEvent.setup();
+        await openFirst();
+
+        let answer: (doc: null) => void = () => undefined;
+        fetchDocument.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+        act(() => viewportSync.current?.onMembershipChanged?.());
+
+        await user.click(screen.getByRole('link', { name: 'open other score' }));
+        await otherIsOpen();
+        await act(async () => {
+            answer(null);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+
+        expect(viewport()).toHaveAttribute('data-doc', OTHER_DOC_ID);
+        expect(purgeLocalDocument).not.toHaveBeenCalled();
+    });
+
+    it('still checks the open score while the last one’s check is unanswered', async () => {
+        const user = userEvent.setup();
+        await openFirst();
+
+        fetchDocument.mockImplementationOnce(() => new Promise(() => undefined));
+        act(() => viewportSync.current?.onMembershipChanged?.());
+        await user.click(screen.getByRole('link', { name: 'open other score' }));
+        await otherIsOpen();
+
+        gone.add(OTHER_DOC_ID);
+        act(() => viewportSync.current?.onMembershipChanged?.());
+
+        await waitFor(() => expect(purgeLocalDocument).toHaveBeenCalledWith(OTHER_DOC_ID));
+    });
+});
+
 describe('CloudViewer refused changes across scores', () => {
     const OTHER_DOC_ID = '66666666-7777-4888-8999-aaaaaaaaaaaa';
     const GoToOther = () => {
