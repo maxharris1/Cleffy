@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 
 import type { Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
 import { emailCodeProblem, isNewEmailCodeSignUp, normalizeEmailCode } from '@/features/auth/emailCode';
-import { isAuthSessionKey, readStoredAccount, readStoredSessions } from '@/features/auth/authStorage';
+import { isAuthSessionKey, pastOfflineLimit, readStoredAccount, readStoredSessions } from '@/features/auth/authStorage';
 import { onRefreshUnreachable } from '@/features/auth/sessionRefresh';
 import { clearAllHotCaches, clearHotCaches } from '@/features/library/libraryHotCache';
 import { readAttribution } from '@/lib/attribution';
@@ -107,6 +107,17 @@ let knownSession: Session | null | undefined = undefined;
 /** knownSession has expired, and its refresh has neither landed nor failed yet. */
 let awaitingRefresh = false;
 
+/**
+ * The stored account, to stay signed in while the server is out of reach.
+ * Past the offline limit the app does not open on it: it starts signed out,
+ * and nothing but the screen changes (OFFLINE_SESSION_LIMIT_MS). One already
+ * open when the limit passes stays open, so nobody is cut off mid-lesson.
+ */
+const accountToKeep = (): Session | null => {
+    const account = readStoredAccount();
+    return account && (knownSession?.user.id === account.user.id || !pastOfflineLimit(account)) ? account : null;
+};
+
 /** Test-only reset for module-level cached session state. */
 export const __resetKnownSessionForTests = (): void => {
     knownSession = undefined;
@@ -157,9 +168,8 @@ const announceSession = (session: Session | null): void => {
 // it stays signed in on what this device holds, and the auth client goes on
 // retrying. A refusal, whenever one comes, arrives as SIGNED_OUT.
 onRefreshUnreachable(() => {
-    const account = knownSession === undefined || awaitingRefresh ? readStoredAccount() : null;
-    if (account) {
-        announceSession(account);
+    if ((knownSession === undefined || awaitingRefresh) && readStoredAccount()) {
+        announceSession(accountToKeep());
     }
 });
 
@@ -171,7 +181,7 @@ export const useSession = (): SessionState => {
         }
         // Offline there is no refresh to wait for: an expired token is no
         // reason to lock the account out of what is on its own device.
-        const stored = (isOffline() ? readStoredAccount() : null) ?? readStoredSessionSync();
+        const stored = (isOffline() ? accountToKeep() : null) ?? readStoredSessionSync();
         if (stored) {
             rememberSession(stored);
             awaitingRefresh = sessionExpired(stored);
@@ -200,7 +210,7 @@ export const useSession = (): SessionState => {
                 }
                 // Unreachable is not refused: see onRefreshUnreachable above.
                 const unanswered = isAuthRetryableFetchError(error);
-                const resolved = error ? (unanswered ? readStoredAccount() : null) : withUser(data.session);
+                const resolved = error ? (unanswered ? accountToKeep() : null) : withUser(data.session);
                 rememberSession(resolved);
                 settle(resolved);
             })
@@ -217,7 +227,7 @@ export const useSession = (): SessionState => {
             const session = withUser(authSession);
             // INITIAL_SESSION is also null when the refresh got no answer. A
             // refused session has left storage by then; one still there was not.
-            const stored = event === 'INITIAL_SESSION' && !session ? readStoredAccount() : null;
+            const stored = event === 'INITIAL_SESSION' && !session ? accountToKeep() : null;
             const nextSession = event === 'SIGNED_OUT' ? null : (session ?? stored);
             rememberSession(nextSession);
             if (mounted) {
