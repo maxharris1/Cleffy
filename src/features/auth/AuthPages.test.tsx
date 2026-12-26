@@ -12,6 +12,7 @@ import { GoogleSignInError } from '@/features/auth/googleSignIn';
 import type * as googleSignInModule from '@/features/auth/googleSignIn';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { RegisterPage } from '@/features/auth/RegisterPage';
+import { useViewport } from '@/test/touchLayout';
 
 const signInWithPassword = vi.hoisted(() => vi.fn());
 const signUpWithPassword = vi.hoisted(() => vi.fn());
@@ -40,6 +41,7 @@ vi.mock('@/features/auth/googleSignIn', async (importOriginal) => {
 
 afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     signInWithPassword.mockReset();
     signUpWithPassword.mockReset();
     requestEmailSignUpCode.mockReset();
@@ -60,6 +62,7 @@ const renderRegister = () =>
 
 describe('Auth pages', () => {
     it('renders login form with links to register and forgot password', () => {
+        useViewport({ width: 1280, coarse: false });
         render(
             <MemoryRouter initialEntries={['/login']}>
                 <Routes>
