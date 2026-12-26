@@ -41,10 +41,7 @@ const makePdf = (width: number): Uint8Array => {
     object(2, `<< /Type /Pages /Count ${PAGES} /Kids [${kids}] >>`);
     for (let p = 0; p < PAGES; p++) {
         const content = `0 0 m 100 100 l S\n%${'x'.repeat(10_000)}\n`;
-        object(
-            3 + 2 * p,
-            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 800] /Contents ${4 + 2 * p} 0 R >>`,
-        );
+        object(3 + 2 * p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 800] /Contents ${4 + 2 * p} 0 R >>`);
         object(4 + 2 * p, `<< /Length ${content.length} >>\nstream\n${content}endstream`);
     }
     const xref = file.length;
@@ -229,7 +226,6 @@ afterEach(async () => {
 
 describe('streaming a copy that still reads its original’s PDF', () => {
     it('draws page 1 and the last page before the download ends, then opens offline from the cache', async () => {
-
         const source = await loadDocumentSource(heldCopy, STAMP);
         const { download, opening } = await openStream(source);
         const doc = await opening;
@@ -267,7 +263,7 @@ describe('streaming a copy that still reads its original’s PDF', () => {
     it.each(['before signing', 'between signing and the download'] as const)(
         'opens the copy’s own PDF when the original is replaced %s',
         async (when) => {
-                let replaced = false;
+            let replaced = false;
             server[when === 'before signing' ? 'onSign' : 'onGet'] = () => {
                 if (!replaced) {
                     replaced = true;
@@ -317,7 +313,7 @@ describe('streaming a copy that still reads its original’s PDF', () => {
     it.each(['while it streams', 'just after it ends'] as const)(
         'hands back the moved row, and keeps nothing under the old one, when the original is replaced %s',
         async (when) => {
-                const source = await loadDocumentSource(heldCopy, STAMP);
+            const source = await loadDocumentSource(heldCopy, STAMP);
             const { download } = await openStream(source);
             if (when === 'while it streams') {
                 server.replaceOriginal();
@@ -381,7 +377,7 @@ describe('streaming a copy that still reads its original’s PDF', () => {
     it.each([false, true])(
         'downloads the right file whole after the connection drops mid-stream (original replaced meanwhile: %s)',
         async (replaced) => {
-                const source = await loadDocumentSource(heldCopy, STAMP);
+            const source = await loadDocumentSource(heldCopy, STAMP);
             const { download } = await openStream(source);
             if (replaced) {
                 server.replaceOriginal();
