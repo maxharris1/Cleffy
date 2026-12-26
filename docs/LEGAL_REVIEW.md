@@ -415,19 +415,25 @@ Internal drafts for counsel (not published):
   shape of 16 CFR 312.8(b).
 
 Versions (`LEGAL_DOCUMENTS_ARE_DRAFTS = false`, unsuffixed stamps): the Privacy
-Policy, Children's Privacy Notice, and Terms of Service are `2026-12-03` (`3
-December 2026`), and the Refund Policy and Copyright and Content Policy stay
+Policy and Terms of Service are `2026-12-26` (`26 December 2026`), the
+Children's Privacy Notice is `2026-12-03` (`3 December 2026`), the Refund Policy
+is `2026-12-15` (`15 December 2026`), and the Copyright and Content Policy stays
 `2026-10-20` (`20 October 2026`).
 
+The 26 December 2026 change to the Privacy Policy and the Terms: when a teacher
+deletes a student, or their own account, the markings those students made are
+removed from every score, not only from that teacher's.
+
 Share v2 versions (D12): a build with `VITE_FEATURE_SHARE_V2` on shows the
-Privacy Policy and the Children's Privacy Notice as `2026-12-03` (`3 December
-2026`) (`SHARE_V2_LEGAL_VERSIONS` in `src/features/legal/legalVersions.ts`,
-mirrored in `supabase/functions/_shared/legalVersions.ts`). Nothing asks anyone
-to agree again. The server records only the Terms and Refund Policy versions,
-which the flag does not change.
+Privacy Policy as `2026-12-26` (`26 December 2026`) and the Children's Privacy
+Notice as `2026-12-03` (`3 December 2026`) (`SHARE_V2_LEGAL_VERSIONS` in
+`src/features/legal/legalVersions.ts`, mirrored in
+`supabase/functions/_shared/legalVersions.ts`). Nothing asks anyone to agree
+again. The server records only the Terms and Refund Policy versions, which the
+flag does not change.
 
 Lesson call versions: a build with `VITE_FEATURE_LESSON_CALL` on shows the
-Privacy Policy and the Children's Privacy Notice as `2026-12-21` (`21 December
-2026`) (`LESSON_CALL_LEGAL_VERSIONS`), and these win over the Share v2 stamps
-when both flags are on. The Edge Function mirror is unchanged, for the same
-reason as Share v2.
+Privacy Policy as `2026-12-26` (`26 December 2026`) and the Children's Privacy
+Notice as `2026-12-21` (`21 December 2026`) (`LESSON_CALL_LEGAL_VERSIONS`), and
+these win over the Share v2 stamps when both flags are on. The Edge Function
+mirror is unchanged, for the same reason as Share v2.
