@@ -6,6 +6,7 @@ import { ErrorBoundary } from '@/app/ErrorBoundary';
 import { AppRoutes } from '@/app/routes';
 import { SignedOutInkGate } from '@/app/SignedOutInkGate';
 import { AuthLinkErrorNotice } from '@/features/auth/AuthLinkErrorNotice';
+import { LessonCallProvider } from '@/features/call/LessonCallProvider';
 import { redactPageView } from '@/lib/vercelAnalytics';
 import { useTrackPageViews } from '@/lib/webEvents';
 import { ToastHost } from '@/ui/ToastHost';
@@ -25,7 +26,9 @@ export const App = () => {
             <BrowserRouter>
                 <PageViews />
                 <Analytics beforeSend={redactPageView} />
-                <AppRoutes />
+                <LessonCallProvider>
+                    <AppRoutes />
+                </LessonCallProvider>
                 <AuthLinkErrorNotice />
                 <SignedOutInkGate />
                 {/* The one toast stack, portalled to <body> outside any dialog. */}

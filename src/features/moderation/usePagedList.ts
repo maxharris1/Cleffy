@@ -21,17 +21,16 @@ export interface PagedList<Row, First = Page<Row, unknown>> {
  * A keyset-paginated list: the first page on reload(), each next one appended
  * by more(). A reload started while an older request is in flight wins; the
  * older answer is dropped rather than appended to the wrong list.
+ *
+ * Generic over the row, cursor, and any extra fields the first page carries,
+ * so `first` keeps those extras without `Page<any, any>`.
  */
-// Generic over the page type alone, so a fetcher's extra fields (`first`) keep their types.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyPage = Page<any, any>;
-
-export const usePagedList = <P extends AnyPage, Row = P['rows'][number], Cursor = NonNullable<P['next']>>(
-    fetchPage: (after: Cursor | null) => Promise<P>,
+export const usePagedList = <Row, Cursor, Extra extends object = Record<never, never>>(
+    fetchPage: (after: Cursor | null) => Promise<Page<Row, Cursor> & Extra>,
     what: string,
-): PagedList<Row, P> => {
+): PagedList<Row, Page<Row, Cursor> & Extra> => {
     const [rows, setRows] = useState<Row[]>([]);
-    const [first, setFirst] = useState<P | null>(null);
+    const [first, setFirst] = useState<(Page<Row, Cursor> & Extra) | null>(null);
     const [total, setTotal] = useState<number | null>(null);
     const [next, setNext] = useState<Cursor | null>(null);
     const [loading, setLoading] = useState(false);

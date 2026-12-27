@@ -9,7 +9,10 @@ export interface VideoTileProps {
     mirrored?: boolean;
     cameraOff?: boolean;
     muted?: boolean;
+    micUnavailable?: boolean;
     muteAudio?: boolean;
+    speakerId?: string | null;
+    onSpeakerError?: (current: string | null) => void;
     label?: string | null;
     size?: 'main' | 'pip';
     className?: string;
@@ -41,7 +44,10 @@ export const VideoTile = ({
     mirrored = false,
     cameraOff = false,
     muted = false,
+    micUnavailable = false,
     muteAudio = false,
+    speakerId,
+    onSpeakerError,
     label = null,
     size = 'main',
     className = '',
@@ -69,9 +75,26 @@ export const VideoTile = ({
         };
     }, [stream, mountVideo]);
 
+    useEffect(() => {
+        const element = videoRef.current;
+        if (!element?.setSinkId || speakerId === undefined || (element.sinkId || null) === speakerId) return;
+        let active = true;
+        void element.setSinkId(speakerId ?? '').catch(() => {
+            if (active) onSpeakerError?.(element.sinkId || null);
+        });
+        return () => {
+            active = false;
+        };
+    }, [speakerId, onSpeakerError, mountVideo]);
+
     const trimmedLabel = label?.trim() ?? '';
     const trimmedName = name?.trim() ?? '';
-    const micOffLabel = trimmedLabel ? `${trimmedLabel} is muted` : trimmedName ? `${trimmedName} is muted` : 'Muted';
+    const who = trimmedLabel || trimmedName;
+    const micBadge = muted
+        ? { label: who ? `${who} is muted` : 'Muted', tone: 'text-red-300' }
+        : micUnavailable
+          ? { label: who ? `${who}'s mic isn't coming through` : "Mic isn't coming through", tone: 'text-amber-300' }
+          : null;
 
     return (
         <div className={['relative overflow-hidden bg-stone-800', className].filter(Boolean).join(' ')}>
@@ -106,7 +129,7 @@ export const VideoTile = ({
                 </div>
             ) : null}
 
-            {trimmedLabel || muted ? (
+            {trimmedLabel || micBadge ? (
                 <div
                     className={[
                         'pointer-events-none absolute flex items-center gap-1.5',
@@ -118,13 +141,14 @@ export const VideoTile = ({
                             {trimmedLabel}
                         </span>
                     ) : null}
-                    {muted ? (
+                    {micBadge ? (
                         <span
                             role="img"
-                            aria-label={micOffLabel}
-                            title={micOffLabel}
+                            aria-label={micBadge.label}
+                            title={micBadge.label}
                             className={[
-                                'inline-flex items-center justify-center rounded-full bg-black/60 text-red-300',
+                                'inline-flex items-center justify-center rounded-full bg-black/60',
+                                micBadge.tone,
                                 size === 'pip' ? 'h-5 w-5' : 'h-6 w-6',
                             ].join(' ')}
                         >

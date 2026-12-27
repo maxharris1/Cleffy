@@ -69,6 +69,7 @@ const useSheetDrag = (popupRef: RefObject<HTMLDivElement | null>, onClose: () =>
 };
 
 const MAX_WIDTH_CLASS: Record<DialogMaxWidth, string> = {
+    440: 'max-w-[440px]',
     448: 'max-w-md',
     460: 'max-w-[460px]',
     480: 'max-w-[480px]',
@@ -102,6 +103,7 @@ export const DialogPanel = ({
     label,
     onClose,
     children,
+    initialFocus,
     withHeader = true,
     sheet = false,
     alert = false,
@@ -166,7 +168,7 @@ export const DialogPanel = ({
                         // to assistive tech that reads the attribute.
                         aria-modal="true"
                         aria-label={label}
-                        initialFocus={popupRef}
+                        initialFocus={initialFocus ?? popupRef}
                         className={
                             size === 'full'
                                 ? 'size-full overflow-y-auto overscroll-contain bg-paper outline-none'

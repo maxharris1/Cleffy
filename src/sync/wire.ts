@@ -54,6 +54,7 @@ export const CALL_LIMITS = {
     maxSdpLength: 64 * 1024,
     maxCandidateLength: 1024,
     maxUsernameFragmentLength: 256,
+    maxNameLength: 80,
 } as const;
 
 const callText = (maxLength: number) => z.string().max(maxLength).regex(/\S/);
@@ -105,11 +106,38 @@ export const parseCallMessage = (
     return from === ownerId || from === studentId ? parsed.data : null;
 };
 
+export const CALL_VIEWING_EVENT = 'call:viewing';
+
+export const CALL_VIEWING_TITLE_MAX = 200;
+
+/** What the teacher has open: ids and a title only, never marks or score content. */
+const callViewingPayloadSchema = z.strictObject({
+    from: callIdSchema,
+    documentId: callIdSchema.nullable(),
+    lessonPageId: callIdSchema.optional(),
+    title: callText(CALL_VIEWING_TITLE_MAX).optional(),
+});
+
+export type CallViewing = z.infer<typeof callViewingPayloadSchema>;
+
+export const parseViewingMessage = (
+    event: string,
+    payload: unknown,
+    { ownerId }: { ownerId: string },
+): CallViewing | null => {
+    if (event !== CALL_VIEWING_EVENT) {
+        return null;
+    }
+    const parsed = callViewingPayloadSchema.safeParse(payload);
+    return parsed.success && parsed.data.from === ownerId ? parsed.data : null;
+};
+
 export const callPresenceSchema = z.object({
     userId: callIdSchema,
     role: z.enum(['teacher', 'student']),
     inCall: z.boolean(),
     ...callState,
+    name: callText(CALL_LIMITS.maxNameLength).optional(),
 });
 
 export type CallPresencePeer = z.infer<typeof callPresenceSchema>;

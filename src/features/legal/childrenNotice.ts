@@ -76,14 +76,14 @@ export const CHILDREN_NOTICE: LegalDocument = {
                     'A teacher who creates a student account confirms that the student meets the minimum age for the student’s country.',
                     ...(features.lessonCall
                         ? [
-                              'Lesson calls connect a teacher only with a signed-in student account, and calls are not recorded.',
+                              'A teacher can start a lesson call only with a signed-in student on their list, and calls are not recorded.',
                           ]
                         : []),
                 ),
                 ...(features.lessonCall
                     ? [
                           placeholder(
-                              'Counsel to confirm the lesson-call wording: one-to-one video calls between a teacher and a signed-in student account, not recorded.',
+                              'Counsel to confirm the lesson-call wording: video calls a teacher starts with one signed-in student on their list, not recorded.',
                           ),
                       ]
                     : []),

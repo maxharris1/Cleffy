@@ -39,7 +39,7 @@ export const dockedOrigin = (width: number, viewer: Size): Point => ({
 
 const rightGap = (x: number, width: number, viewer: Size) => viewer.width - x - width;
 
-export const clampPlacement = (placement: Placement, viewer: Size): Placement => {
+export const clampPlacement = (placement: Placement, viewer: Size, renderedHeight = 0): Placement => {
     const margin = placement.mode === 'docked' ? RIGHT_DOCK_GAP : 0;
     const fit = Math.min(viewer.width - 2 * margin, ((viewer.height - 2 * margin - HEADER_HEIGHT) * 16) / 9);
     const width = clamp(Math.min(placement.width, Math.floor(fit)), MIN_WIDTH, MAX_WIDTH);
@@ -50,7 +50,7 @@ export const clampPlacement = (placement: Placement, viewer: Size): Placement =>
         mode: 'floating',
         width,
         x: clamp(placement.x, 0, viewer.width - width),
-        y: clamp(placement.y, 0, viewer.height - windowHeight(width)),
+        y: clamp(placement.y, 0, viewer.height - Math.max(windowHeight(width), renderedHeight)),
     };
 };
 
@@ -149,12 +149,13 @@ const offsetIn = (element: HTMLElement, parent: HTMLElement): Point => {
     return { x: own.left - outer.left, y: own.top - outer.top };
 };
 
-export const useWindowPlacement = () => {
+export const useWindowPlacement = ({ fitContent = false }: { fitContent?: boolean } = {}) => {
     const [stored, setStored] = useState(readWindowPlacement);
     const [viewer, setViewer] = useState<Size | null>(null);
+    const [renderedHeight, setRenderedHeight] = useState(0);
     const element = useRef<HTMLElement | null>(null);
     const gesture = useRef<Gesture | null>(null);
-    const placement = viewer ? clampPlacement(stored, viewer) : stored;
+    const placement = viewer ? clampPlacement(stored, viewer, fitContent ? renderedHeight : 0) : stored;
 
     const measureRef = useCallback((node: HTMLElement | null) => {
         element.current = node;
@@ -165,9 +166,11 @@ export const useWindowPlacement = () => {
         const measure = () => {
             const { width, height } = parent.getBoundingClientRect();
             setViewer(width > 0 && height > 0 ? { width, height } : null);
+            setRenderedHeight(Math.ceil(node.getBoundingClientRect().height));
         };
         const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
         observer?.observe(parent);
+        observer?.observe(node);
         window.addEventListener('resize', measure);
         measure();
         return () => {

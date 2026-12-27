@@ -10,6 +10,7 @@ import { uploadPdfToStorage, type UploadProgress } from '@/lib/storageUpload';
 import { originalPath } from '@/lib/sharedOriginalPath';
 import { trialTiming } from '@/lib/scoreTrial';
 import { perfMark } from '@/lib/perf';
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
 import { noteLibraryMutationCommitted, noteLibraryMutation } from '@/features/library/libraryCache';
 import { readCachedEntitlements } from '@/features/billing/entitlementsService';
@@ -530,11 +531,11 @@ export const importDocumentFromImslp = async (
 
 /** Ids of the caller's favorited documents (favorites are per-user, RLS-scoped). */
 export const listFavoriteDocumentIds = async (): Promise<Set<string>> => {
-    const { data, error } = await getSupabase().from('document_favorites').select('document_id');
-    if (error) {
-        throw new Error(`Could not load favorites: ${error.message}`);
-    }
-    return new Set(data.map((row) => row.document_id));
+    const rows = await readAllRows(
+        () => getSupabase().from('document_favorites').select('document_id').order('document_id'),
+        'Could not load favorites',
+    );
+    return new Set(rows.map((row) => row.document_id));
 };
 
 export const setDocumentFavorite = async (docId: string, userId: string, favorite: boolean): Promise<void> => {

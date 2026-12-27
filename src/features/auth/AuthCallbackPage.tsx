@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 import { mapAuthError } from '@/features/auth/authErrors';
 import {
+    type ResolveAuthNext,
     clearGoogleAuthNext,
+    detachGoogleAuthNext,
     isFreshGoogleTeacher,
     markGoogleSignupCounted,
     takeGoogleAuthNext,
@@ -60,29 +62,36 @@ export const AuthCallbackPage = () => {
     const [pendingAuth] = useState(hasPendingAuthParams);
     const { session, loading, lastEvent } = useSession();
     const [timedOut, setTimedOut] = useState(false);
+    const heldNextRef = useRef<ResolveAuthNext | null>(null);
+    const navigatedRef = useRef(false);
+
+    const signedIn = pendingAuth
+        ? lastEvent === 'SIGNED_IN' && isRegisteredSession(session)
+        : !loading && isRegisteredSession(session);
 
     useEffect(() => {
-        if (urlError) {
+        if (urlError || signedIn) {
             return;
         }
         const timeout = window.setTimeout(() => setTimedOut(true), 8000);
         return () => window.clearTimeout(timeout);
-    }, [urlError]);
+    }, [urlError, signedIn]);
 
     useEffect(() => {
-        if (urlError || timedOut) {
-            // Drop the stored path on any failed callback so it cannot redirect the next sign-in.
+        if (urlError) {
             clearGoogleAuthNext();
             return;
         }
-        // Token exchange only when the URL still carries it — ignore
-        // INITIAL_SESSION, which may be a stale guest that would wipe the link.
-        if (pendingAuth ? lastEvent !== 'SIGNED_IN' : loading) {
+        if (navigatedRef.current) {
             return;
         }
-        if (!isRegisteredSession(session)) {
+        if (timedOut && !heldNextRef.current) {
+            heldNextRef.current = detachGoogleAuthNext();
+        }
+        if (!signedIn || !session) {
             return;
         }
+        navigatedRef.current = true;
         // A new Google teacher is the same account a password sign-up creates:
         // GoTrue inserted the user, the age-gate hook admitted provider
         // google, and the teacher-signup alert trigger already ran. Count the
@@ -96,8 +105,11 @@ export const AuthCallbackPage = () => {
         if (isFreshGoogleTeacher(session, Date.now()) && markGoogleSignupCounted(session.user.id)) {
             track('signup_completed', '/library');
         }
-        navigate(takeGoogleAuthNext(session.user.email), { replace: true });
-    }, [urlError, timedOut, pendingAuth, lastEvent, session, loading, navigate]);
+        const next = heldNextRef.current
+            ? heldNextRef.current(session.user.email)
+            : takeGoogleAuthNext(session.user.email);
+        navigate(next, { replace: true });
+    }, [urlError, timedOut, signedIn, session, navigate]);
 
     if (urlError) {
         return (
@@ -111,10 +123,7 @@ export const AuthCallbackPage = () => {
         );
     }
 
-    if (
-        timedOut &&
-        !(pendingAuth ? lastEvent === 'SIGNED_IN' && isRegisteredSession(session) : isRegisteredSession(session))
-    ) {
+    if (timedOut && !signedIn) {
         return (
             <BrandShell
                 title="Sign-in didn't complete"

@@ -1,0 +1,397 @@
+[
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T15:45:27.922Z",
+        "bounds": {
+            "done": [1267, 1326],
+            "ready": [1267, 1326]
+        },
+        "action": 31,
+        "info": [48, "Sonata Naddei, Sergio", 984374725, "visible", "Piano · 48 results", false],
+        "samples": 107
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:29.248Z",
+        "bounds": {
+            "popular": [0, 310]
+        },
+        "action": 297,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T15:45:29.558Z",
+        "bounds": {
+            "done": [764, 810],
+            "ready": [764, 810]
+        },
+        "action": 19,
+        "info": [50, "Bach Album Bach, Johann Sebastian", 462411940, "visible", "Piano · 50 results", false],
+        "samples": 67
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:30.368Z",
+        "bounds": {
+            "popular": [0, 286]
+        },
+        "action": 268,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T15:45:30.654Z",
+        "bounds": {
+            "done": [813, 917],
+            "ready": [813, 917]
+        },
+        "action": 69,
+        "info": [91, "Beethoven-Album Beethoven, Ludwig van", -1132230014, "visible", "Piano · 91 results", false],
+        "samples": 73
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:31.571Z",
+        "bounds": {
+            "popular": [0, 299]
+        },
+        "action": 285,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T15:45:31.870Z",
+        "bounds": {
+            "done": [997, 1050],
+            "ready": [997, 1050]
+        },
+        "action": 32,
+        "info": [100, "Nocturne Shi, Jack", 96742047, "visible", "Piano · 100 of 115", false],
+        "samples": 128
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:32.920Z",
+        "bounds": {
+            "popular": [0, 298]
+        },
+        "action": 278,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T15:45:33.218Z",
+        "bounds": {
+            "done": [933, 970],
+            "ready": [933, 970]
+        },
+        "action": 10,
+        "info": [91, "Piano Piano Tonoli, Giampietro", 1267546022, "visible", "Piano · 91 results", true],
+        "samples": 119
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:34.188Z",
+        "bounds": {
+            "popular": [0, 295]
+        },
+        "action": 282,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "lib-check",
+        "at": "2026-12-17T15:45:34.483Z",
+        "bounds": {
+            "actual": [0, 48],
+            "covers": [0, 48],
+            "titles": [0, 48]
+        },
+        "action": 30,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload-check",
+        "at": "2026-12-17T15:45:34.531Z",
+        "bounds": {
+            "actual": [0, 140],
+            "covers": [0, 140],
+            "titles": [0, 140]
+        },
+        "action": 43,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "find-check",
+        "at": "2026-12-17T15:45:34.671Z",
+        "bounds": {
+            "editable": [0, 67]
+        },
+        "action": 47,
+        "info": [true, "visible"],
+        "samples": 1
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T15:45:34.755Z",
+        "bounds": {
+            "done": [1110, 1198],
+            "ready": [1110, 1198]
+        },
+        "action": 36,
+        "info": [48, "Sonata Naddei, Sergio", 984374725, "visible", "Piano · 48 results", false],
+        "samples": 105
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:35.953Z",
+        "bounds": {
+            "popular": [0, 296]
+        },
+        "action": 284,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T15:45:36.249Z",
+        "bounds": {
+            "done": [758, 851],
+            "ready": [758, 851]
+        },
+        "action": 18,
+        "info": [50, "Bach Album Bach, Johann Sebastian", 462411940, "visible", "Piano · 50 results", false],
+        "samples": 81
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:37.100Z",
+        "bounds": {
+            "popular": [0, 294]
+        },
+        "action": 282,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T15:45:37.394Z",
+        "bounds": {
+            "done": [592, 639],
+            "ready": [592, 639]
+        },
+        "action": 16,
+        "info": [91, "Beethoven-Album Beethoven, Ludwig van", -1132230014, "visible", "Piano · 91 results", false],
+        "samples": 74
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:38.033Z",
+        "bounds": {
+            "popular": [0, 291]
+        },
+        "action": 279,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T15:45:38.324Z",
+        "bounds": {
+            "done": [574, 636],
+            "ready": [574, 636]
+        },
+        "action": 15,
+        "info": [100, "Nocturne Shi, Jack", 96742047, "visible", "Piano · 100 of 115", false],
+        "samples": 70
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:38.960Z",
+        "bounds": {
+            "popular": [0, 279]
+        },
+        "action": 268,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T15:45:39.239Z",
+        "bounds": {
+            "done": [679, 737],
+            "ready": [679, 737]
+        },
+        "action": 19,
+        "info": [91, "Piano Piano Tonoli, Giampietro", 1267546022, "visible", "Piano · 91 results", true],
+        "samples": 78
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:39.976Z",
+        "bounds": {
+            "popular": [0, 289]
+        },
+        "action": 277,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "lib-check",
+        "at": "2026-12-17T15:45:40.265Z",
+        "bounds": {
+            "actual": [0, 43],
+            "covers": [0, 43],
+            "titles": [0, 43]
+        },
+        "action": 28,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    },
+    {
+        "tag": "reload-check",
+        "at": "2026-12-17T15:45:40.308Z",
+        "bounds": {
+            "titles": [0, 125],
+            "actual": [0, 144],
+            "covers": [0, 144]
+        },
+        "action": 35,
+        "info": [2, 2, "visible", 2],
+        "samples": 2
+    },
+    {
+        "tag": "find-check",
+        "at": "2026-12-17T15:45:40.452Z",
+        "bounds": {
+            "editable": [0, 76]
+        },
+        "action": 56,
+        "info": [true, "visible"],
+        "samples": 1
+    },
+    {
+        "tag": "fill sonata",
+        "at": "2026-12-17T15:45:40.541Z",
+        "bounds": {
+            "done": [949, 996],
+            "ready": [949, 996]
+        },
+        "action": 23,
+        "info": [48, "Sonata Naddei, Sergio", 984374725, "visible", "Piano · 48 results", false],
+        "samples": 115
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:41.537Z",
+        "bounds": {
+            "popular": [0, 285]
+        },
+        "action": 273,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Bach",
+        "at": "2026-12-17T15:45:41.822Z",
+        "bounds": {
+            "done": [626, 663],
+            "ready": [626, 663]
+        },
+        "action": 16,
+        "info": [50, "Bach Album Bach, Johann Sebastian", 462411940, "visible", "Piano · 50 results", false],
+        "samples": 69
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:42.485Z",
+        "bounds": {
+            "popular": [0, 281]
+        },
+        "action": 267,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill Beethoven",
+        "at": "2026-12-17T15:45:42.766Z",
+        "bounds": {
+            "done": [846, 887],
+            "ready": [846, 887]
+        },
+        "action": 12,
+        "info": [91, "Beethoven-Album Beethoven, Ludwig van", -1132230014, "visible", "Piano · 91 results", false],
+        "samples": 103
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:43.653Z",
+        "bounds": {
+            "popular": [0, 296]
+        },
+        "action": 282,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill nocturne",
+        "at": "2026-12-17T15:45:43.949Z",
+        "bounds": {
+            "done": [541, 591],
+            "ready": [541, 591]
+        },
+        "action": 18,
+        "info": [100, "Nocturne Shi, Jack", 96742047, "visible", "Piano · 100 of 115", false],
+        "samples": 63
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:44.540Z",
+        "bounds": {
+            "popular": [0, 296]
+        },
+        "action": 280,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "fill piano",
+        "at": "2026-12-17T15:45:44.836Z",
+        "bounds": {
+            "done": [1057, 1199],
+            "ready": [1057, 1199]
+        },
+        "action": 16,
+        "info": [91, "Piano Piano Tonoli, Giampietro", 1267546022, "visible", "Piano · 91 results", true],
+        "samples": 111
+    },
+    {
+        "tag": "clear",
+        "at": "2026-12-17T15:45:46.035Z",
+        "bounds": {
+            "popular": [0, 424]
+        },
+        "action": 411,
+        "info": ["", "POPULAR\nBach"],
+        "samples": 1
+    },
+    {
+        "tag": "lib-end",
+        "at": "2026-12-17T15:45:46.459Z",
+        "bounds": {
+            "actual": [0, 39],
+            "covers": [0, 39],
+            "titles": [0, 39]
+        },
+        "action": 26,
+        "info": [2, 2, "visible", 2],
+        "samples": 1
+    }
+]

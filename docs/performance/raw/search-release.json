@@ -1,0 +1,36 @@
+{
+    "dev": "qdbnlrgylelelvwbkvnm",
+    "pull": 897,
+    "feature": "373a1062a9c3f78a414fcbe1d4583702c81b91ad",
+    "remoteDev": "ebb7d4e5b064687dd830cb6c8f54a8d73404b0bd",
+    "runIds": ["50162258967", "50163619657", "50164613251"],
+    "vercel": [
+        {
+            "context": "Vercel",
+            "state": "success",
+            "deployment": "4CQD5hHmRkC3CrSdm4eCwLsJx5ST"
+        }
+    ],
+    "sql": [
+        {
+            "observed_at": "2026-12-17 22:06:59.72889+00",
+            "version": "20261229120100",
+            "name": "imslp_search_preflight",
+            "handler_md5": "dea882ad7bf404bbe1cba58fe58904f3",
+            "security_definer": false,
+            "anon": false,
+            "authenticated": false,
+            "service_role": true
+        }
+    ],
+    "devSearch": [156, 157],
+    "devDownload": 168,
+    "devWork": 160,
+    "localOnly": ["cd88743f", "49824cea", "187ad738"],
+    "localVisual": {
+        "method": "320 by 130 CSS pixels centered horizontally at 28% of page height after 1.1 s",
+        "sameBytes": [true, true, true],
+        "sizes": [4391, 10563, 4305],
+        "order": ["Ullstein", "Bessel", "Fromont"]
+    }
+}

@@ -19,7 +19,10 @@ export type CallEngineSnapshot = {
     relay: boolean;
 };
 
+export type CallMediaState = Pick<CallPresencePeer, 'muted' | 'cameraOff'>;
 export type CallPresenceUpdate = Pick<CallPresencePeer, 'inCall' | 'muted' | 'cameraOff'>;
+
+const IDLE_PRESENCE: CallPresenceUpdate = { inCall: false, muted: true, cameraOff: true };
 
 export interface CallSignalingChannel {
     send(message: CallMessage): Promise<boolean>;
@@ -73,7 +76,7 @@ export interface CallStartOptions {
 export interface CallPeerEngineOptions {
     role: CallRole;
     selfId: string;
-    scoreId: string;
+    rosterId: string;
     studentId: string;
     channel: CallSignalingChannel;
     createPeerConnection?: (configuration: RTCConfiguration) => PeerConnectionLike;
@@ -216,6 +219,7 @@ export class CallPeerEngine {
     private readonly polite: boolean;
     private startAbort: AbortController | null = null;
     private state: CallState = { status: 'idle' };
+    private presence = IDLE_PRESENCE;
     private remoteStream: MediaStream | null = null;
     private ownedRemoteStream: MediaStream | null = null;
     private relay = false;
@@ -263,6 +267,12 @@ export class CallPeerEngine {
     async join(options?: CallStartOptions): Promise<void> {
         if (this.options.role !== 'student') return;
         await this.begin(options?.signal);
+    }
+
+    setMediaState({ muted, cameraOff }: CallMediaState): void {
+        if (muted === this.presence.muted && cameraOff === this.presence.cameraOff) return;
+        this.presence = { inCall: this.presence.inCall, muted, cameraOff };
+        if (this.presence.inCall) this.options.channel.setPresence(this.presence);
     }
 
     setLocalStream(stream: MediaStream | null): Promise<void> {
@@ -699,6 +709,11 @@ export class CallPeerEngine {
         this.scheduleDescriptionRetry(pc, callId, event, token, attempt + 1);
     }
 
+    private fetchIce(signal: AbortSignal): Promise<CallIceResult> {
+        const fetchIce = this.options.fetchIce ?? fetchCallIce;
+        return fetchIce({ rosterId: this.options.rosterId }, { signal });
+    }
+
     private scheduleIceRefresh(delayMs: number): void {
         this.iceRefreshTimer = setTimeout(() => {
             this.iceRefreshTimer = null;
@@ -709,13 +724,9 @@ export class CallPeerEngine {
     private async refreshIce(): Promise<void> {
         const controller = new AbortController();
         this.iceRefreshAbort = controller;
-        const fetchIce = this.options.fetchIce ?? fetchCallIce;
         let ice: CallIceResult | null;
         try {
-            ice = await fetchIce(
-                { scoreId: this.options.scoreId, studentId: this.options.studentId },
-                { signal: controller.signal },
-            );
+            ice = await this.fetchIce(controller.signal);
         } catch {
             ice = null;
         }
@@ -786,7 +797,8 @@ export class CallPeerEngine {
         if (pc) {
             this.closePeer(pc);
         }
-        this.options.channel.setPresence({ inCall: false, muted: true, cameraOff: true });
+        this.presence = IDLE_PRESENCE;
+        this.options.channel.setPresence(this.presence);
         this.transition(state);
     }
 
@@ -805,6 +817,8 @@ export class CallPeerEngine {
                     .catch(() => undefined);
             }
             this.closeCall(this.pc, { status: 'ended' });
+        } else {
+            this.presence = IDLE_PRESENCE;
         }
         this.releaseLocalStream();
     }
@@ -951,13 +965,9 @@ export class CallPeerEngine {
         const onExternalAbort = () => controller.abort(externalSignal?.reason);
         externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
-        const fetchIce = this.options.fetchIce ?? fetchCallIce;
         let ice: CallIceResult;
         try {
-            ice = await fetchIce(
-                { scoreId: this.options.scoreId, studentId: this.options.studentId },
-                { signal: controller.signal },
-            );
+            ice = await this.fetchIce(controller.signal);
             if (controller.signal.aborted || this.startAbort !== controller) {
                 return;
             }
@@ -983,7 +993,8 @@ export class CallPeerEngine {
         this.iceServersRelay = ice.relay;
         this.openPeerConnection();
         this.scheduleIceRefresh(iceRefreshDelayMs(ice.ttlSeconds));
-        this.options.channel.setPresence({ inCall: true, muted: true, cameraOff: true });
+        this.presence = { ...this.presence, inCall: true };
+        this.options.channel.setPresence(this.presence);
         this.transition({ status: this.options.role === 'teacher' ? 'ringing' : 'connecting' });
     }
 }

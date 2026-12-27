@@ -1,0 +1,34 @@
+[
+    {
+        "rpc": "import_preflight",
+        "exec_sum_ms": 75.833728,
+        "shapes": 1,
+        "calls": "12",
+        "mean_exec_ms": "6.32",
+        "max_exec_ms": "10.34"
+    },
+    {
+        "rpc": "rate_limit",
+        "exec_sum_ms": 857.929718,
+        "shapes": 1,
+        "calls": "939",
+        "mean_exec_ms": "0.91",
+        "max_exec_ms": "8.47"
+    },
+    {
+        "rpc": "search_preflight",
+        "exec_sum_ms": 4819.304822,
+        "shapes": 1,
+        "calls": "50",
+        "mean_exec_ms": "96.39",
+        "max_exec_ms": "1567.60"
+    },
+    {
+        "rpc": "search_snapshot",
+        "exec_sum_ms": 12317.982439,
+        "shapes": 1,
+        "calls": "271",
+        "mean_exec_ms": "45.45",
+        "max_exec_ms": "775.89"
+    }
+]

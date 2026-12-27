@@ -1,0 +1,734 @@
+{"start": 1797544428543.7, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544428543.7, "endpoint": "token", "at": 102.5, "ms": 119.1, "status": 200}
+{"start": 1797544428543.7, "mark": "library-cache-paint", "at": 317.7}
+{"start": 1797544428543.7, "mark": "library-network-paint", "at": 395}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 341.5, "ms": 171.5, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 515.1, "ms": 22.2, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 543.2, "ms": 7.9, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 553.4, "ms": 6.8, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 562.2, "ms": 6.7, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 569.9, "ms": 7, "status": 200}
+{"start": 1797544428543.7, "event": "reload", "at": 86.1, "title": 242.4, "titles": 243, "allRows": 321.6, "covers": 504.4}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 578.7, "ms": 11.3, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 591.7, "ms": 7.7, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 601, "ms": 17.3, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 626.4, "ms": 16.1, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 652.4, "ms": 8, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 661.2, "ms": 42.2, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 716.3, "ms": 18.8, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 744.3, "ms": 10.8, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 757.8, "ms": 27, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 785.6, "ms": 6.8, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 804.4, "ms": 7.1, "status": 200}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 812.7, "ms": 4.6, "status": 200}
+{"start": 1797544428543.7, "event": "find", "at": 11789.4, "editable": 11.8, "focus": true}
+{"start": 1797544428543.7, "endpoint": "imslp-search", "at": 11929, "ms": 341.9, "status": 200}
+{"start": 1797544428543.7, "endpoint": "imslp-work", "at": 12098.8, "ms": 180.1, "status": 200}
+{"start": 1797544428543.7, "event": "search", "at": 11910.8, "q": "moonlight", "first": 10, "target": 10.1, "complete": 384.2, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -1203154944}
+{"start": 1797544428543.7, "event": "work", "at": 12820, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 9.7, "enabled": 9.7}
+{"start": 1797544428543.7, "mark": "imslp-work-click", "at": 12820.2}
+{"start": 1797544428543.7, "mark": "imslp-work-ready", "at": 12820.3}
+{"start": 1797544428543.7, "event": "add", "at": 13590.7}
+{"start": 1797544428543.7, "mark": "imslp-add-click", "at": 13591}
+{"start": 1797544428543.7, "mark": "imslp-edge-start", "at": 13594.9}
+{"start": 1797544428543.7, "endpoint": "imslp-download", "at": 13595, "ms": 209, "status": 200}
+{"start": 1797544428543.7, "mark": "imslp-edge-done", "at": 13804.8}
+{"start": 1797544428543.7, "mark": "imslp-fetch-doc-done", "at": 13805.3}
+{"start": 1797544428543.7, "mark": "imslp-navigate", "at": 13805.9}
+{"start": 1797544428543.7, "mark": "pdf-doc-open", "at": 13825}
+{"start": 1797544428543.7, "mark": "viewer-mount", "at": 13825.1}
+{"start": 1797544428543.7, "endpoint": "documents", "at": 13826.9, "ms": 14.5, "status": 200}
+{"start": 1797544428543.7, "endpoint": "scores", "at": 13805.7, "ms": 41.8, "status": 200}
+{"start": 1797544428543.7, "endpoint": "scores", "at": 13833.7, "ms": 14.1, "status": 206}
+{"start": 1797544428543.7, "mark": "pdf-sizes-ready", "at": 13855.4}
+{"start": 1797544428543.7, "mark": "viewer-confirmed", "at": 13867.6}
+{"start": 1797544428543.7, "mark": "pdf-page1-painted", "at": 14068.2}
+{"start": 1797544428543.7, "mark": "library-cache-paint", "at": 15132.4}
+{"start": 1797544428543.7, "mark": "library-network-paint", "at": 15162.6}
+{"start": 1797544428543.7, "event": "library", "at": 15116.2, "title": 22, "titles": 22.4, "covers": 22.5, "allRows": 61.2}
+{"start": 1797544428543.7, "endpoint": "thumbnails", "at": 15328.3, "ms": 40.5, "status": 200}
+{"start": 1797544428543.7, "endpoint": "documents", "at": 15369.7, "ms": 6.9, "status": 204}
+{"start": 1797544448897.8, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544448897.8, "mark": "session-known", "at": 49.3}
+{"start": 1797544448897.8, "mark": "library-network-paint", "at": 131.7}
+{"start": 1797544448897.8, "endpoint": "thumbnails", "at": 143.9, "ms": 11.3, "status": 200}
+{"start": 1797544448897.8, "event": "reload", "at": 30.7, "title": 107.4, "titles": 108.1, "allRows": 154.8, "covers": 243.9}
+{"start": 1797544448897.8, "event": "find", "at": 396.6, "editable": 11.5, "focus": true}
+{"start": 1797544448897.8, "endpoint": "imslp-search", "at": 466.8, "ms": 24.7, "status": 200}
+{"start": 1797544448897.8, "event": "search", "at": 459.3, "q": "fur elise", "first": 9, "target": 9, "complete": 89.7, "count": 5, "firstTitle": "F\u00fcr Elise, WoO 59", "hash": 1396539864}
+{"start": 1797544448897.8, "endpoint": "imslp-work", "at": 630.7, "ms": 16.3, "status": 200}
+{"start": 1797544448897.8, "event": "work", "at": 1085, "q": "F\u00fcr Elise, WoO 59", "panel": 8.1, "enabled": 8.2}
+{"start": 1797544448897.8, "mark": "imslp-work-click", "at": 1085}
+{"start": 1797544448897.8, "mark": "imslp-work-ready", "at": 1085.1}
+{"start": 1797544448897.8, "event": "add", "at": 1800}
+{"start": 1797544448897.8, "mark": "imslp-add-click", "at": 1800.4}
+{"start": 1797544448897.8, "mark": "imslp-edge-start", "at": 1803.2}
+{"start": 1797544448897.8, "endpoint": "imslp-download", "at": 1803.3, "ms": 60, "status": 200}
+{"start": 1797544448897.8, "mark": "imslp-edge-done", "at": 1863.8}
+{"start": 1797544448897.8, "mark": "imslp-fetch-doc-done", "at": 1864.6}
+{"start": 1797544448897.8, "mark": "imslp-navigate", "at": 1865.5}
+{"start": 1797544448897.8, "mark": "pdf-doc-open", "at": 1879.3}
+{"start": 1797544448897.8, "mark": "viewer-mount", "at": 1879.3}
+{"start": 1797544448897.8, "endpoint": "scores", "at": 1865.2, "ms": 26.6, "status": 200}
+{"start": 1797544448897.8, "endpoint": "scores", "at": 1883.6, "ms": 8.5, "status": 206}
+{"start": 1797544448897.8, "mark": "pdf-sizes-ready", "at": 1910.1}
+{"start": 1797544448897.8, "endpoint": "documents", "at": 1881.2, "ms": 44.8, "status": 200}
+{"start": 1797544448897.8, "mark": "viewer-confirmed", "at": 1926.9}
+{"start": 1797544448897.8, "event": "longtask", "at": 2407.3, "ms": 91}
+{"start": 1797544448897.8, "mark": "pdf-page1-painted", "at": 2500.4}
+{"start": 1797544448897.8, "mark": "library-cache-paint", "at": 4051.2}
+{"start": 1797544448897.8, "event": "library", "at": 4039.2, "title": 17.6, "titles": 18.1, "covers": 18.1, "allRows": 42.8}
+{"start": 1797544448897.8, "mark": "library-network-paint", "at": 4084.9}
+{"start": 1797544448897.8, "event": "longtask", "at": 4651.4, "ms": 120}
+{"start": 1797544448897.8, "endpoint": "thumbnails", "at": 4779.7, "ms": 43.1, "status": 200}
+{"start": 1797544448897.8, "endpoint": "documents", "at": 4823.7, "ms": 10.4, "status": 204}
+{"start": 1797544453743, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544453743, "mark": "session-known", "at": 159.8}
+{"start": 1797544453743, "mark": "library-cache-paint", "at": 175.2}
+{"start": 1797544453743, "mark": "library-network-paint", "at": 200.6}
+{"start": 1797544453743, "event": "reload", "at": 54.2, "title": 126, "titles": 126.5, "covers": 139, "allRows": 167.9}
+{"start": 1797544453743, "endpoint": "thumbnails", "at": 224.5, "ms": 9.7, "status": 200}
+{"start": 1797544453743, "event": "find", "at": 394.6, "editable": 10.7, "focus": true}
+{"start": 1797544453743, "endpoint": "imslp-search", "at": 452.5, "ms": 72.7, "status": 200}
+{"start": 1797544453743, "event": "search", "at": 445, "q": "clair de lune", "first": 6.3, "target": 6.3, "complete": 85.8, "count": 23, "firstTitle": "Suite bergamasque, CD 82", "hash": 359180552}
+{"start": 1797544453743, "endpoint": "imslp-work", "at": 611.4, "ms": 37.6, "status": 200}
+{"start": 1797544453743, "event": "work", "at": 1063.8, "q": "Suite bergamasque, CD 82", "panel": 7.8, "enabled": 7.9}
+{"start": 1797544453743, "mark": "imslp-work-click", "at": 1063.9}
+{"start": 1797544453743, "mark": "imslp-work-ready", "at": 1063.9}
+{"start": 1797544453743, "event": "add", "at": 2220.3}
+{"start": 1797544453743, "mark": "imslp-add-click", "at": 2220.4}
+{"start": 1797544453743, "mark": "imslp-edge-start", "at": 2229.4}
+{"start": 1797544453743, "endpoint": "imslp-download", "at": 2229.6, "ms": 91.7, "status": 200}
+{"start": 1797544453743, "mark": "imslp-edge-done", "at": 2321.6}
+{"start": 1797544453743, "mark": "imslp-fetch-doc-done", "at": 2321.8}
+{"start": 1797544453743, "mark": "imslp-navigate", "at": 2322}
+{"start": 1797544453743, "mark": "pdf-doc-open", "at": 2346}
+{"start": 1797544453743, "mark": "viewer-mount", "at": 2346}
+{"start": 1797544453743, "endpoint": "documents", "at": 2347.4, "ms": 8, "status": 200}
+{"start": 1797544453743, "mark": "viewer-confirmed", "at": 2357}
+{"start": 1797544453743, "endpoint": "scores", "at": 2321.9, "ms": 113.9, "status": 200}
+{"start": 1797544453743, "endpoint": "scores", "at": 2375.5, "ms": 60.6, "status": null}
+{"start": 1797544453743, "mark": "pdf-sizes-ready", "at": 2442.3}
+{"start": 1797544453743, "mark": "pdf-page1-painted", "at": 2630.1}
+{"start": 1797544453743, "mark": "library-cache-paint", "at": 3645.4}
+{"start": 1797544453743, "mark": "library-network-paint", "at": 3665.1}
+{"start": 1797544453743, "event": "library", "at": 3635.6, "title": 13.8, "titles": 14.4, "covers": 14.4, "allRows": 39.7}
+{"start": 1797544453743, "endpoint": "thumbnails", "at": 3871.2, "ms": 26.6, "status": 200}
+{"start": 1797544453743, "endpoint": "documents", "at": 3898.5, "ms": 5.4, "status": 204}
+{"start": 1797544458168.9, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544458168.9, "mark": "session-known", "at": 29.7}
+{"start": 1797544458168.9, "mark": "library-cache-paint", "at": 117.5}
+{"start": 1797544458168.9, "mark": "library-network-paint", "at": 118.5}
+{"start": 1797544458168.9, "endpoint": "thumbnails", "at": 142.8, "ms": 5, "status": 200}
+{"start": 1797544458168.9, "event": "reload", "at": 21.4, "title": 104.1, "titles": 104.8, "allRows": 141.7, "covers": 231.3}
+{"start": 1797544464322.6, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544464322.6, "mark": "session-known", "at": 25.3}
+{"start": 1797544464322.6, "mark": "library-cache-paint", "at": 38.9}
+{"start": 1797544464322.6, "mark": "library-network-paint", "at": 152.7}
+{"start": 1797544464322.6, "event": "reload", "at": 20.5, "title": 22.8, "titles": 23.4, "covers": 130.7, "allRows": 143.1}
+{"start": 1797544464322.6, "endpoint": "scores", "at": 278.3, "ms": 18.6, "status": 200}
+{"start": 1797544464322.6, "mark": "viewer-mount", "at": 586}
+{"start": 1797544464322.6, "mark": "viewer-cache-paint", "at": 591.3}
+{"start": 1797544464322.6, "mark": "pdf-doc-open", "at": 593.3}
+{"start": 1797544464322.6, "endpoint": "documents", "at": 587.7, "ms": 10.1, "status": 200}
+{"start": 1797544464322.6, "mark": "viewer-confirmed", "at": 600.3}
+{"start": 1797544464322.6, "mark": "pdf-sizes-ready", "at": 601.5}
+{"start": 1797544464322.6, "event": "longtask", "at": 1141.9, "ms": 61}
+{"start": 1797544464322.6, "mark": "pdf-page1-painted", "at": 1204.4}
+{"start": 1797544464322.6, "mark": "library-cache-paint", "at": 2010.4}
+{"start": 1797544464322.6, "mark": "library-network-paint", "at": 2075.3}
+{"start": 1797544464322.6, "event": "library", "at": 1996.8, "title": 17.1, "titles": 17.7, "covers": 17.7, "allRows": 86.1}
+{"start": 1797544464322.6, "mark": "viewer-mount", "at": 2191.2}
+{"start": 1797544464322.6, "mark": "viewer-cache-paint", "at": 2195.9}
+{"start": 1797544464322.6, "mark": "pdf-doc-open", "at": 2197.5}
+{"start": 1797544464322.6, "endpoint": "documents", "at": 2191.9, "ms": 12, "status": 200}
+{"start": 1797544464322.6, "mark": "viewer-confirmed", "at": 2204.5}
+{"start": 1797544464322.6, "endpoint": "scores", "at": 2185.1, "ms": 22.3, "status": 200}
+{"start": 1797544464322.6, "mark": "pdf-sizes-ready", "at": 2209.8}
+{"start": 1797544464322.6, "mark": "pdf-page1-painted", "at": 2307.1}
+{"start": 1797544464322.6, "mark": "library-cache-paint", "at": 3013.1}
+{"start": 1797544464322.6, "mark": "library-network-paint", "at": 3042.2}
+{"start": 1797544464322.6, "event": "library", "at": 3005.7, "title": 10.5, "titles": 11, "covers": 11.1, "allRows": 46.7}
+{"start": 1797544464322.6, "mark": "viewer-mount", "at": 3156.8}
+{"start": 1797544464322.6, "endpoint": "documents", "at": 3157.5, "ms": 9, "status": 200}
+{"start": 1797544464322.6, "mark": "viewer-cache-paint", "at": 3168.5}
+{"start": 1797544464322.6, "mark": "pdf-doc-open", "at": 3169.9}
+{"start": 1797544464322.6, "mark": "viewer-confirmed", "at": 3173.5}
+{"start": 1797544464322.6, "endpoint": "scores", "at": 3150.8, "ms": 23.3, "status": 200}
+{"start": 1797544464322.6, "mark": "pdf-sizes-ready", "at": 3178.6}
+{"start": 1797544464322.6, "mark": "pdf-page1-painted", "at": 3356.5}
+{"start": 1797544464322.6, "mark": "library-cache-paint", "at": 3980.3}
+{"start": 1797544464322.6, "mark": "library-network-paint", "at": 4004.4}
+{"start": 1797544464322.6, "event": "library", "at": 3967.4, "title": 16.5, "titles": 17, "covers": 17.1, "allRows": 43.6}
+{"start": 1797544468415.4, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544468415.4, "mark": "session-known", "at": 130.7}
+{"start": 1797544468415.4, "mark": "library-cache-paint", "at": 145.6}
+{"start": 1797544468415.4, "mark": "library-network-paint", "at": 181.6}
+{"start": 1797544468415.4, "event": "reload", "at": 25.4, "title": 125.1, "titles": 125.7, "covers": 157.9, "allRows": 175.4}
+{"start": 1797544468415.4, "endpoint": "scores", "at": 272.9, "ms": 15.3, "status": 200}
+{"start": 1797544468415.4, "mark": "viewer-mount", "at": 582.1}
+{"start": 1797544468415.4, "mark": "viewer-cache-paint", "at": 586.1}
+{"start": 1797544468415.4, "mark": "pdf-doc-open", "at": 587.7}
+{"start": 1797544468415.4, "endpoint": "documents", "at": 583.5, "ms": 6.3, "status": 200}
+{"start": 1797544468415.4, "mark": "viewer-confirmed", "at": 592.9}
+{"start": 1797544468415.4, "mark": "pdf-sizes-ready", "at": 595.4}
+{"start": 1797544468415.4, "mark": "pdf-page1-painted", "at": 899}
+{"start": 1797544468415.4, "mark": "library-cache-paint", "at": 1899.6}
+{"start": 1797544468415.4, "mark": "library-network-paint", "at": 1919.9}
+{"start": 1797544468415.4, "event": "library", "at": 1888.6, "title": 14.3, "titles": 14.8, "covers": 14.9, "allRows": 42.5}
+{"start": 1797544468415.4, "mark": "viewer-mount", "at": 1945.3}
+{"start": 1797544468415.4, "endpoint": "scores", "at": 1940.9, "ms": 12.9, "status": 200}
+{"start": 1797544468415.4, "endpoint": "documents", "at": 1945.9, "ms": 5.2, "status": 200}
+{"start": 1797544468415.4, "mark": "viewer-cache-paint", "at": 1955.3}
+{"start": 1797544468415.4, "mark": "pdf-doc-open", "at": 1956.9}
+{"start": 1797544468415.4, "mark": "viewer-confirmed", "at": 1959.4}
+{"start": 1797544468415.4, "mark": "pdf-sizes-ready", "at": 1962.6}
+{"start": 1797544468415.4, "mark": "pdf-page1-painted", "at": 2026.8}
+{"start": 1797544468415.4, "mark": "library-cache-paint", "at": 2748.8}
+{"start": 1797544468415.4, "mark": "library-network-paint", "at": 2765.6}
+{"start": 1797544468415.4, "event": "library", "at": 2740.7, "title": 11.5, "titles": 11.9, "covers": 12, "allRows": 41.8}
+{"start": 1797544468415.4, "mark": "viewer-mount", "at": 2901.2}
+{"start": 1797544468415.4, "endpoint": "scores", "at": 2884.7, "ms": 12.3, "status": 200}
+{"start": 1797544468415.4, "mark": "viewer-cache-paint", "at": 2907}
+{"start": 1797544468415.4, "endpoint": "documents", "at": 2901.9, "ms": 4.2, "status": 200}
+{"start": 1797544468415.4, "mark": "pdf-doc-open", "at": 2908.3}
+{"start": 1797544468415.4, "mark": "viewer-confirmed", "at": 2911.4}
+{"start": 1797544468415.4, "mark": "pdf-sizes-ready", "at": 2912.5}
+{"start": 1797544468415.4, "mark": "pdf-page1-painted", "at": 3080.9}
+{"start": 1797544468415.4, "mark": "library-cache-paint", "at": 3811.8}
+{"start": 1797544468415.4, "mark": "library-network-paint", "at": 3830.2}
+{"start": 1797544468415.4, "event": "library", "at": 3791.9, "title": 23.2, "titles": 23.8, "covers": 23.8, "allRows": 50}
+{"start": 1797544472334.4, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544472334.4, "mark": "session-known", "at": 40.5}
+{"start": 1797544472334.4, "mark": "library-cache-paint", "at": 53.6}
+{"start": 1797544472334.4, "mark": "library-network-paint", "at": 151.7}
+{"start": 1797544472334.4, "event": "reload", "at": 36, "title": 22.5, "titles": 23, "covers": 61.1, "allRows": 127.6}
+{"start": 1797544472334.4, "endpoint": "scores", "at": 199.2, "ms": 14.5, "status": 200}
+{"start": 1797544472334.4, "mark": "viewer-mount", "at": 505.5}
+{"start": 1797544472334.4, "mark": "viewer-cache-paint", "at": 508.4}
+{"start": 1797544472334.4, "mark": "pdf-doc-open", "at": 510.3}
+{"start": 1797544472334.4, "endpoint": "documents", "at": 506.1, "ms": 6.7, "status": 200}
+{"start": 1797544472334.4, "mark": "viewer-confirmed", "at": 513.2}
+{"start": 1797544472334.4, "mark": "pdf-sizes-ready", "at": 515.9}
+{"start": 1797544472334.4, "mark": "pdf-page1-painted", "at": 805.5}
+{"start": 1797544472334.4, "mark": "library-cache-paint", "at": 1823.2}
+{"start": 1797544472334.4, "mark": "library-network-paint", "at": 1849.8}
+{"start": 1797544472334.4, "event": "library", "at": 1815, "title": 11.5, "titles": 12, "covers": 12, "allRows": 45}
+{"start": 1797544472334.4, "mark": "viewer-mount", "at": 1980}
+{"start": 1797544472334.4, "mark": "viewer-cache-paint", "at": 1983.5}
+{"start": 1797544472334.4, "mark": "pdf-doc-open", "at": 1984.9}
+{"start": 1797544472334.4, "endpoint": "scores", "at": 1969.8, "ms": 17.3, "status": 200}
+{"start": 1797544472334.4, "mark": "pdf-sizes-ready", "at": 1988.9}
+{"start": 1797544472334.4, "endpoint": "documents", "at": 1980.6, "ms": 9.5, "status": 200}
+{"start": 1797544472334.4, "mark": "viewer-confirmed", "at": 1994.5}
+{"start": 1797544472334.4, "mark": "pdf-page1-painted", "at": 2066.5}
+{"start": 1797544472334.4, "mark": "library-cache-paint", "at": 2787.3}
+{"start": 1797544472334.4, "mark": "library-network-paint", "at": 2800}
+{"start": 1797544472334.4, "event": "library", "at": 2778, "title": 12.9, "titles": 13.4, "covers": 13.5, "allRows": 47.5}
+{"start": 1797544472334.4, "mark": "viewer-mount", "at": 2835.8}
+{"start": 1797544472334.4, "endpoint": "scores", "at": 2829.3, "ms": 12.7, "status": 200}
+{"start": 1797544472334.4, "endpoint": "documents", "at": 2836.4, "ms": 6.3, "status": 200}
+{"start": 1797544472334.4, "mark": "viewer-cache-paint", "at": 2850.2}
+{"start": 1797544472334.4, "mark": "viewer-confirmed", "at": 2850.3}
+{"start": 1797544472334.4, "mark": "pdf-doc-open", "at": 2852.1}
+{"start": 1797544472334.4, "mark": "pdf-sizes-ready", "at": 2857}
+{"start": 1797544472334.4, "mark": "pdf-page1-painted", "at": 3032.2}
+{"start": 1797544472334.4, "mark": "library-cache-paint", "at": 3738.8}
+{"start": 1797544472334.4, "mark": "library-network-paint", "at": 3760.3}
+{"start": 1797544472334.4, "event": "library", "at": 3724.3, "title": 23, "titles": 23.6, "covers": 23.7, "allRows": 47.1}
+{"start": 1797544476211.5, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544476211.5, "mark": "session-known", "at": 42.3}
+{"start": 1797544476211.5, "mark": "library-cache-paint", "at": 57.4}
+{"start": 1797544476211.5, "mark": "library-network-paint", "at": 156.7}
+{"start": 1797544476211.5, "event": "reload", "at": 37.2, "title": 31.1, "titles": 32.3, "allRows": 122.6, "covers": 122.7}
+{"start": 1797544476211.5, "endpoint": "scores", "at": 297.8, "ms": 15.5, "status": 200}
+{"start": 1797544476211.5, "mark": "viewer-mount", "at": 605.3}
+{"start": 1797544476211.5, "mark": "viewer-cache-paint", "at": 608.5}
+{"start": 1797544476211.5, "mark": "pdf-doc-open", "at": 610.6}
+{"start": 1797544476211.5, "endpoint": "documents", "at": 606.1, "ms": 4.7, "status": 200}
+{"start": 1797544476211.5, "mark": "viewer-confirmed", "at": 612.8}
+{"start": 1797544476211.5, "mark": "pdf-sizes-ready", "at": 616.3}
+{"start": 1797544476211.5, "mark": "pdf-page1-painted", "at": 914.7}
+{"start": 1797544476211.5, "mark": "library-cache-paint", "at": 1928.7}
+{"start": 1797544476211.5, "mark": "library-network-paint", "at": 1971.3}
+{"start": 1797544476211.5, "event": "library", "at": 1917.3, "title": 15.1, "titles": 15.6, "covers": 15.7, "allRows": 64}
+{"start": 1797544476211.5, "mark": "viewer-mount", "at": 2091.1}
+{"start": 1797544476211.5, "mark": "viewer-cache-paint", "at": 2094.4}
+{"start": 1797544476211.5, "mark": "pdf-doc-open", "at": 2095.9}
+{"start": 1797544476211.5, "endpoint": "documents", "at": 2091.7, "ms": 5.8, "status": 200}
+{"start": 1797544476211.5, "mark": "viewer-confirmed", "at": 2100.3}
+{"start": 1797544476211.5, "endpoint": "scores", "at": 2082.8, "ms": 16.6, "status": 200}
+{"start": 1797544476211.5, "mark": "pdf-sizes-ready", "at": 2108.3}
+{"start": 1797544476211.5, "mark": "pdf-page1-painted", "at": 2203.6}
+{"start": 1797544476211.5, "mark": "library-cache-paint", "at": 2915.8}
+{"start": 1797544476211.5, "mark": "library-network-paint", "at": 2943}
+{"start": 1797544476211.5, "event": "library", "at": 2899.8, "title": 25.2, "titles": 26.2, "covers": 26.3, "allRows": 51.8}
+{"start": 1797544476211.5, "mark": "viewer-mount", "at": 3071.6}
+{"start": 1797544476211.5, "mark": "viewer-cache-paint", "at": 3077.3}
+{"start": 1797544476211.5, "mark": "pdf-doc-open", "at": 3079.1}
+{"start": 1797544476211.5, "endpoint": "documents", "at": 3072.2, "ms": 9.6, "status": 200}
+{"start": 1797544476211.5, "endpoint": "scores", "at": 3064.9, "ms": 20.1, "status": 200}
+{"start": 1797544476211.5, "mark": "viewer-confirmed", "at": 3086.2}
+{"start": 1797544476211.5, "mark": "pdf-sizes-ready", "at": 3087.4}
+{"start": 1797544476211.5, "mark": "pdf-page1-painted", "at": 3268.1}
+{"start": 1797544476211.5, "mark": "library-cache-paint", "at": 3891.1}
+{"start": 1797544476211.5, "mark": "library-network-paint", "at": 3912.4}
+{"start": 1797544476211.5, "event": "library", "at": 3881.3, "title": 13.2, "titles": 13.7, "covers": 13.8, "allRows": 41.8}
+{"start": 1797544499210.2, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544499210.2, "mark": "session-known", "at": 37.7}
+{"start": 1797544499210.2, "mark": "library-cache-paint", "at": 52.3}
+{"start": 1797544499210.2, "mark": "library-network-paint", "at": 173.5}
+{"start": 1797544499210.2, "event": "reload", "at": 32.6, "title": 24.6, "titles": 25.1, "covers": 141.5, "allRows": 150.6}
+{"start": 1797544499210.2, "endpoint": "scores", "at": 312.4, "ms": 19.5, "status": 200}
+{"start": 1797544499210.2, "mark": "viewer-mount", "at": 620.1}
+{"start": 1797544499210.2, "endpoint": "documents", "at": 621.4, "ms": 7.3, "status": 200}
+{"start": 1797544499210.2, "mark": "viewer-cache-paint", "at": 631.3}
+{"start": 1797544499210.2, "mark": "pdf-doc-open", "at": 633.7}
+{"start": 1797544499210.2, "mark": "viewer-confirmed", "at": 636.8}
+{"start": 1797544499210.2, "mark": "pdf-sizes-ready", "at": 644.4}
+{"start": 1797544499210.2, "mark": "pdf-page1-painted", "at": 832.6}
+{"start": 1797544499210.2, "mark": "library-cache-paint", "at": 1434.7}
+{"start": 1797544499210.2, "mark": "library-network-paint", "at": 1456}
+{"start": 1797544499210.2, "event": "library", "at": 1428, "title": 10.7, "titles": 11.2, "covers": 11.2, "allRows": 42.9}
+{"start": 1797544499210.2, "mark": "viewer-mount", "at": 1590}
+{"start": 1797544499210.2, "endpoint": "scores", "at": 1572.5, "ms": 14.4, "status": 200}
+{"start": 1797544499210.2, "mark": "viewer-cache-paint", "at": 1593.6}
+{"start": 1797544499210.2, "mark": "pdf-doc-open", "at": 1594.7}
+{"start": 1797544499210.2, "endpoint": "documents", "at": 1590.5, "ms": 6.6, "status": 200}
+{"start": 1797544499210.2, "mark": "viewer-confirmed", "at": 1598.2}
+{"start": 1797544499210.2, "mark": "pdf-sizes-ready", "at": 1600.8}
+{"start": 1797544499210.2, "event": "longtask", "at": 1929.1, "ms": 55}
+{"start": 1797544499210.2, "mark": "pdf-page1-painted", "at": 1986.6}
+{"start": 1797544499210.2, "event": "longtask", "at": 2443.5, "ms": 53}
+{"start": 1797544499210.2, "mark": "library-cache-paint", "at": 2976.3}
+{"start": 1797544499210.2, "mark": "library-network-paint", "at": 3025.3}
+{"start": 1797544499210.2, "event": "library", "at": 2969.3, "title": 11.2, "titles": 11.9, "covers": 11.9, "allRows": 63.4}
+{"start": 1797544499210.2, "mark": "viewer-mount", "at": 3128.9}
+{"start": 1797544499210.2, "mark": "viewer-cache-paint", "at": 3134.1}
+{"start": 1797544499210.2, "mark": "pdf-doc-open", "at": 3135.5}
+{"start": 1797544499210.2, "endpoint": "documents", "at": 3129.5, "ms": 10.3, "status": 200}
+{"start": 1797544499210.2, "mark": "viewer-confirmed", "at": 3142.7}
+{"start": 1797544499210.2, "mark": "pdf-sizes-ready", "at": 3145}
+{"start": 1797544499210.2, "endpoint": "scores", "at": 3121.2, "ms": 27.9, "status": 200}
+{"start": 1797544499210.2, "mark": "pdf-page1-painted", "at": 3231.8}
+{"start": 1797544499210.2, "mark": "library-cache-paint", "at": 3929.4}
+{"start": 1797544499210.2, "mark": "library-network-paint", "at": 3956}
+{"start": 1797544499210.2, "event": "library", "at": 3918.2, "title": 19.4, "titles": 20, "covers": 20, "allRows": 48.3}
+{"start": 1797544503269.5, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544503269.5, "mark": "session-known", "at": 120.7}
+{"start": 1797544503269.5, "mark": "library-cache-paint", "at": 140.2}
+{"start": 1797544503269.5, "mark": "library-network-paint", "at": 152.1}
+{"start": 1797544503269.5, "event": "reload", "at": 32, "title": 114.5, "titles": 115.1, "covers": 144.9, "allRows": 156}
+{"start": 1797544503269.5, "endpoint": "scores", "at": 284.2, "ms": 16.2, "status": 200}
+{"start": 1797544503269.5, "mark": "viewer-mount", "at": 590.8}
+{"start": 1797544503269.5, "mark": "viewer-cache-paint", "at": 596.1}
+{"start": 1797544503269.5, "mark": "pdf-doc-open", "at": 598.1}
+{"start": 1797544503269.5, "endpoint": "documents", "at": 591.4, "ms": 6.9, "status": 200}
+{"start": 1797544503269.5, "mark": "viewer-confirmed", "at": 601.6}
+{"start": 1797544503269.5, "mark": "pdf-sizes-ready", "at": 604.6}
+{"start": 1797544503269.5, "mark": "pdf-page1-painted", "at": 785.7}
+{"start": 1797544503269.5, "mark": "library-cache-paint", "at": 1434.3}
+{"start": 1797544503269.5, "mark": "library-network-paint", "at": 1449.9}
+{"start": 1797544503269.5, "event": "library", "at": 1422.6, "title": 16, "titles": 16.5, "covers": 16.7, "allRows": 47}
+{"start": 1797544503269.5, "mark": "viewer-mount", "at": 1492.1}
+{"start": 1797544503269.5, "mark": "viewer-cache-paint", "at": 1495.2}
+{"start": 1797544503269.5, "endpoint": "scores", "at": 1481, "ms": 13.5, "status": 200}
+{"start": 1797544503269.5, "mark": "pdf-doc-open", "at": 1496.5}
+{"start": 1797544503269.5, "mark": "pdf-sizes-ready", "at": 1499.2}
+{"start": 1797544503269.5, "endpoint": "documents", "at": 1492.8, "ms": 6.5, "status": 200}
+{"start": 1797544503269.5, "mark": "viewer-confirmed", "at": 1504.6}
+{"start": 1797544503269.5, "mark": "pdf-page1-painted", "at": 1787.9}
+{"start": 1797544503269.5, "mark": "library-cache-paint", "at": 2804.5}
+{"start": 1797544503269.5, "mark": "library-network-paint", "at": 2824.5}
+{"start": 1797544503269.5, "event": "library", "at": 2790, "title": 18.1, "titles": 18.6, "covers": 18.7, "allRows": 45.6}
+{"start": 1797544503269.5, "mark": "viewer-mount", "at": 2947.8}
+{"start": 1797544503269.5, "mark": "viewer-cache-paint", "at": 2954.3}
+{"start": 1797544503269.5, "mark": "pdf-doc-open", "at": 2955.6}
+{"start": 1797544503269.5, "endpoint": "documents", "at": 2948.5, "ms": 6.7, "status": 200}
+{"start": 1797544503269.5, "endpoint": "scores", "at": 2938.6, "ms": 17.3, "status": 200}
+{"start": 1797544503269.5, "mark": "viewer-confirmed", "at": 2958.4}
+{"start": 1797544503269.5, "mark": "pdf-sizes-ready", "at": 2961.3}
+{"start": 1797544503269.5, "mark": "pdf-page1-painted", "at": 3034.2}
+{"start": 1797544503269.5, "mark": "library-cache-paint", "at": 3753.6}
+{"start": 1797544503269.5, "mark": "library-network-paint", "at": 3774.7}
+{"start": 1797544503269.5, "event": "library", "at": 3738.1, "title": 24.7, "titles": 25.4, "covers": 25.5, "allRows": 43.6}
+{"start": 1797544507152.3, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544507152.3, "mark": "session-known", "at": 39.6}
+{"start": 1797544507152.3, "mark": "library-cache-paint", "at": 52.2}
+{"start": 1797544507152.3, "mark": "library-network-paint", "at": 150.7}
+{"start": 1797544507152.3, "event": "reload", "at": 35.6, "title": 21.6, "titles": 22.3, "covers": 117.6, "allRows": 131.6}
+{"start": 1797544507152.3, "endpoint": "scores", "at": 286.5, "ms": 15.8, "status": 200}
+{"start": 1797544507152.3, "mark": "viewer-mount", "at": 596.6}
+{"start": 1797544507152.3, "mark": "viewer-cache-paint", "at": 602.4}
+{"start": 1797544507152.3, "mark": "pdf-doc-open", "at": 604.2}
+{"start": 1797544507152.3, "endpoint": "documents", "at": 597.2, "ms": 8.8, "status": 200}
+{"start": 1797544507152.3, "mark": "viewer-confirmed", "at": 608.2}
+{"start": 1797544507152.3, "mark": "pdf-sizes-ready", "at": 611.1}
+{"start": 1797544507152.3, "mark": "pdf-page1-painted", "at": 794.3}
+{"start": 1797544507152.3, "mark": "library-cache-paint", "at": 1405.2}
+{"start": 1797544507152.3, "mark": "library-network-paint", "at": 1421.6}
+{"start": 1797544507152.3, "event": "library", "at": 1391.7, "title": 17, "titles": 17.4, "covers": 17.5, "allRows": 42.5}
+{"start": 1797544507152.3, "mark": "viewer-mount", "at": 1537.8}
+{"start": 1797544507152.3, "mark": "viewer-cache-paint", "at": 1539.7}
+{"start": 1797544507152.3, "mark": "pdf-doc-open", "at": 1541.9}
+{"start": 1797544507152.3, "endpoint": "scores", "at": 1526.5, "ms": 12.9, "status": 200}
+{"start": 1797544507152.3, "endpoint": "documents", "at": 1538.4, "ms": 6.2, "status": 200}
+{"start": 1797544507152.3, "mark": "pdf-sizes-ready", "at": 1545.4}
+{"start": 1797544507152.3, "mark": "viewer-confirmed", "at": 1549}
+{"start": 1797544507152.3, "mark": "pdf-page1-painted", "at": 1808.5}
+{"start": 1797544507152.3, "mark": "library-cache-paint", "at": 2837.6}
+{"start": 1797544507152.3, "mark": "library-network-paint", "at": 2858.7}
+{"start": 1797544507152.3, "event": "library", "at": 2822.8, "title": 23.6, "titles": 24.3, "covers": 24.3, "allRows": 41.7}
+{"start": 1797544507152.3, "mark": "viewer-mount", "at": 2981.6}
+{"start": 1797544507152.3, "mark": "viewer-cache-paint", "at": 2983.8}
+{"start": 1797544507152.3, "mark": "pdf-doc-open", "at": 2985.2}
+{"start": 1797544507152.3, "endpoint": "scores", "at": 2971.8, "ms": 15.9, "status": 200}
+{"start": 1797544507152.3, "mark": "pdf-sizes-ready", "at": 2989.2}
+{"start": 1797544507152.3, "endpoint": "documents", "at": 2982.2, "ms": 7.2, "status": 200}
+{"start": 1797544507152.3, "mark": "viewer-confirmed", "at": 2993.8}
+{"start": 1797544507152.3, "mark": "pdf-page1-painted", "at": 3055.1}
+{"start": 1797544507152.3, "mark": "library-cache-paint", "at": 3773.7}
+{"start": 1797544507152.3, "mark": "library-network-paint", "at": 3792.3}
+{"start": 1797544507152.3, "event": "library", "at": 3766.8, "title": 11.7, "titles": 12.2, "covers": 12.2, "allRows": 36.9}
+{"start": 1797544511055.8, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544511055.8, "mark": "session-known", "at": 42.8}
+{"start": 1797544511055.8, "mark": "library-cache-paint", "at": 55.9}
+{"start": 1797544511055.8, "mark": "library-network-paint", "at": 153.1}
+{"start": 1797544511055.8, "event": "reload", "at": 38.1, "title": 22.8, "titles": 23.5, "covers": 42.2, "allRows": 140}
+{"start": 1797544511055.8, "endpoint": "scores", "at": 201, "ms": 10.6, "status": 200}
+{"start": 1797544511055.8, "mark": "viewer-mount", "at": 510.1}
+{"start": 1797544511055.8, "mark": "viewer-cache-paint", "at": 516.4}
+{"start": 1797544511055.8, "mark": "pdf-doc-open", "at": 518.1}
+{"start": 1797544511055.8, "endpoint": "documents", "at": 511.5, "ms": 7.5, "status": 200}
+{"start": 1797544511055.8, "mark": "viewer-confirmed", "at": 522.9}
+{"start": 1797544511055.8, "mark": "pdf-sizes-ready", "at": 526.9}
+{"start": 1797544511055.8, "mark": "pdf-page1-painted", "at": 703.7}
+{"start": 1797544511055.8, "mark": "library-cache-paint", "at": 1314.3}
+{"start": 1797544511055.8, "mark": "library-network-paint", "at": 1332.8}
+{"start": 1797544511055.8, "event": "library", "at": 1304, "title": 13.5, "titles": 13.9, "covers": 14, "allRows": 40.1}
+{"start": 1797544511055.8, "mark": "viewer-mount", "at": 1457.3}
+{"start": 1797544511055.8, "mark": "viewer-cache-paint", "at": 1460.5}
+{"start": 1797544511055.8, "mark": "pdf-doc-open", "at": 1462}
+{"start": 1797544511055.8, "endpoint": "documents", "at": 1457.9, "ms": 5.7, "status": 200}
+{"start": 1797544511055.8, "mark": "viewer-confirmed", "at": 1464.6}
+{"start": 1797544511055.8, "endpoint": "scores", "at": 1450.8, "ms": 14.2, "status": 200}
+{"start": 1797544511055.8, "mark": "pdf-sizes-ready", "at": 1472.7}
+{"start": 1797544511055.8, "mark": "pdf-page1-painted", "at": 1759.8}
+{"start": 1797544511055.8, "mark": "library-cache-paint", "at": 2763.3}
+{"start": 1797544511055.8, "event": "library", "at": 2748, "title": 28.7, "titles": 29.5, "covers": 29.6, "allRows": 62}
+{"start": 1797544511055.8, "mark": "library-network-paint", "at": 2815.7}
+{"start": 1797544511055.8, "mark": "viewer-mount", "at": 2841.7}
+{"start": 1797544511055.8, "mark": "viewer-cache-paint", "at": 2847.6}
+{"start": 1797544511055.8, "mark": "pdf-doc-open", "at": 2849}
+{"start": 1797544511055.8, "endpoint": "documents", "at": 2842.3, "ms": 6.6, "status": 200}
+{"start": 1797544511055.8, "endpoint": "scores", "at": 2836.4, "ms": 13.7, "status": 200}
+{"start": 1797544511055.8, "mark": "viewer-confirmed", "at": 2851.3}
+{"start": 1797544511055.8, "mark": "pdf-sizes-ready", "at": 2866.8}
+{"start": 1797544511055.8, "mark": "pdf-page1-painted", "at": 2955}
+{"start": 1797544511055.8, "mark": "library-cache-paint", "at": 3741.9}
+{"start": 1797544511055.8, "mark": "library-network-paint", "at": 3768.6}
+{"start": 1797544511055.8, "event": "library", "at": 3730.5, "title": 19.8, "titles": 20.5, "covers": 20.5, "allRows": 48.3}
+{"start": 1797544514927.4, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544514927.4, "mark": "session-known", "at": 26.6}
+{"start": 1797544514927.4, "mark": "library-cache-paint", "at": 41.4}
+{"start": 1797544514927.4, "mark": "library-network-paint", "at": 137.8}
+{"start": 1797544514927.4, "event": "reload", "at": 22.2, "title": 32.2, "titles": 33, "allRows": 119.1, "covers": 119.2}
+{"start": 1797544514927.4, "endpoint": "scores", "at": 263.3, "ms": 13, "status": 200}
+{"start": 1797544514927.4, "mark": "viewer-mount", "at": 573.7}
+{"start": 1797544514927.4, "mark": "viewer-cache-paint", "at": 575.8}
+{"start": 1797544514927.4, "mark": "pdf-doc-open", "at": 578}
+{"start": 1797544514927.4, "endpoint": "documents", "at": 574.3, "ms": 7.6, "status": 200}
+{"start": 1797544514927.4, "mark": "pdf-sizes-ready", "at": 583.6}
+{"start": 1797544514927.4, "mark": "viewer-confirmed", "at": 590.3}
+{"start": 1797544514927.4, "mark": "pdf-page1-painted", "at": 681.5}
+{"start": 1797544514927.4, "mark": "library-cache-paint", "at": 1375.1}
+{"start": 1797544514927.4, "mark": "library-network-paint", "at": 1408.9}
+{"start": 1797544514927.4, "event": "library", "at": 1368.1, "title": 10.7, "titles": 11.2, "covers": 11.2, "allRows": 44.8}
+{"start": 1797544514927.4, "mark": "viewer-mount", "at": 1441.2}
+{"start": 1797544514927.4, "endpoint": "scores", "at": 1429, "ms": 10.9, "status": 200}
+{"start": 1797544514927.4, "mark": "viewer-cache-paint", "at": 1447.4}
+{"start": 1797544514927.4, "mark": "pdf-doc-open", "at": 1448.8}
+{"start": 1797544514927.4, "endpoint": "documents", "at": 1441.7, "ms": 6.3, "status": 200}
+{"start": 1797544514927.4, "mark": "viewer-confirmed", "at": 1452.4}
+{"start": 1797544514927.4, "mark": "pdf-sizes-ready", "at": 1456.8}
+{"start": 1797544514927.4, "mark": "pdf-page1-painted", "at": 1636.9}
+{"start": 1797544514927.4, "mark": "library-cache-paint", "at": 2327.9}
+{"start": 1797544514927.4, "mark": "library-network-paint", "at": 2348.2}
+{"start": 1797544514927.4, "event": "library", "at": 2314.7, "title": 16.4, "titles": 16.9, "covers": 16.9, "allRows": 46.2}
+{"start": 1797544514927.4, "mark": "viewer-mount", "at": 2450}
+{"start": 1797544514927.4, "mark": "viewer-cache-paint", "at": 2453.1}
+{"start": 1797544514927.4, "mark": "pdf-doc-open", "at": 2455}
+{"start": 1797544514927.4, "endpoint": "scores", "at": 2440.7, "ms": 16.3, "status": 200}
+{"start": 1797544514927.4, "endpoint": "documents", "at": 2450.5, "ms": 8.6, "status": 200}
+{"start": 1797544514927.4, "mark": "viewer-confirmed", "at": 2460.3}
+{"start": 1797544514927.4, "mark": "pdf-sizes-ready", "at": 2466.7}
+{"start": 1797544514927.4, "mark": "pdf-page1-painted", "at": 2764.9}
+{"start": 1797544514927.4, "mark": "library-cache-paint", "at": 3750.6}
+{"start": 1797544514927.4, "mark": "library-network-paint", "at": 3773.6}
+{"start": 1797544514927.4, "event": "library", "at": 3739.9, "title": 13.9, "titles": 14.4, "covers": 14.4, "allRows": 78.1}
+{"start": 1797544518814.6, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544518814.6, "mark": "session-known", "at": 29.2}
+{"start": 1797544518814.6, "mark": "library-cache-paint", "at": 115.3}
+{"start": 1797544518814.6, "mark": "library-network-paint", "at": 117.3}
+{"start": 1797544518814.6, "event": "reload", "at": 22.5, "title": 106.6, "titles": 107, "covers": 125.6, "allRows": 138.2}
+{"start": 1797544518814.6, "endpoint": "scores", "at": 180.7, "ms": 11.2, "status": 200}
+{"start": 1797544518814.6, "mark": "viewer-mount", "at": 487}
+{"start": 1797544518814.6, "mark": "viewer-cache-paint", "at": 489.1}
+{"start": 1797544518814.6, "mark": "pdf-doc-open", "at": 491.4}
+{"start": 1797544518814.6, "endpoint": "documents", "at": 487.7, "ms": 5.3, "status": 200}
+{"start": 1797544518814.6, "mark": "viewer-confirmed", "at": 494.3}
+{"start": 1797544518814.6, "mark": "pdf-sizes-ready", "at": 498.1}
+{"start": 1797544518814.6, "mark": "pdf-page1-painted", "at": 600.1}
+{"start": 1797544518814.6, "mark": "library-cache-paint", "at": 1279.8}
+{"start": 1797544518814.6, "mark": "library-network-paint", "at": 1297.1}
+{"start": 1797544518814.6, "event": "library", "at": 1268.7, "title": 15.2, "titles": 15.7, "covers": 15.8, "allRows": 39.6}
+{"start": 1797544518814.6, "mark": "viewer-mount", "at": 1412.6}
+{"start": 1797544518814.6, "mark": "viewer-cache-paint", "at": 1423.5}
+{"start": 1797544518814.6, "endpoint": "scores", "at": 1405.8, "ms": 14, "status": 200}
+{"start": 1797544518814.6, "endpoint": "documents", "at": 1413.1, "ms": 5.6, "status": 200}
+{"start": 1797544518814.6, "mark": "pdf-doc-open", "at": 1425.3}
+{"start": 1797544518814.6, "mark": "viewer-confirmed", "at": 1428.5}
+{"start": 1797544518814.6, "mark": "pdf-sizes-ready", "at": 1429.9}
+{"start": 1797544518814.6, "mark": "pdf-page1-painted", "at": 1611.3}
+{"start": 1797544518814.6, "mark": "library-cache-paint", "at": 2279.4}
+{"start": 1797544518814.6, "mark": "library-network-paint", "at": 2289.9}
+{"start": 1797544518814.6, "event": "library", "at": 2271.5, "title": 11.1, "titles": 11.6, "covers": 11.6, "allRows": 36.6}
+{"start": 1797544518814.6, "mark": "viewer-mount", "at": 2337.4}
+{"start": 1797544518814.6, "mark": "viewer-cache-paint", "at": 2339.3}
+{"start": 1797544518814.6, "mark": "pdf-doc-open", "at": 2340.5}
+{"start": 1797544518814.6, "mark": "pdf-sizes-ready", "at": 2343.5}
+{"start": 1797544518814.6, "endpoint": "documents", "at": 2338.1, "ms": 6.3, "status": 200}
+{"start": 1797544518814.6, "endpoint": "scores", "at": 2331.7, "ms": 14.8, "status": 200}
+{"start": 1797544518814.6, "mark": "viewer-confirmed", "at": 2350.9}
+{"start": 1797544518814.6, "mark": "pdf-page1-painted", "at": 2923.1}
+{"start": 1797544518814.6, "mark": "library-cache-paint", "at": 3713.3}
+{"start": 1797544518814.6, "mark": "library-network-paint", "at": 3733.6}
+{"start": 1797544518814.6, "event": "library", "at": 3662.2, "title": 55.4, "titles": 55.9, "covers": 56, "allRows": 82.7}
+{"start": 1797544522622.3, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544522622.3, "mark": "session-known", "at": 27.1}
+{"start": 1797544522622.3, "mark": "library-cache-paint", "at": 120.9}
+{"start": 1797544522622.3, "mark": "library-network-paint", "at": 122}
+{"start": 1797544522622.3, "event": "reload", "at": 22.5, "title": 111.4, "titles": 111.9, "covers": 132.2, "allRows": 140}
+{"start": 1797544522622.3, "endpoint": "scores", "at": 252.5, "ms": 13.8, "status": 200}
+{"start": 1797544522622.3, "mark": "viewer-mount", "at": 558.7}
+{"start": 1797544522622.3, "mark": "viewer-cache-paint", "at": 560.7}
+{"start": 1797544522622.3, "mark": "pdf-doc-open", "at": 563}
+{"start": 1797544522622.3, "endpoint": "documents", "at": 559.3, "ms": 5.2, "status": 200}
+{"start": 1797544522622.3, "mark": "viewer-confirmed", "at": 566}
+{"start": 1797544522622.3, "mark": "pdf-sizes-ready", "at": 569.7}
+{"start": 1797544522622.3, "mark": "pdf-page1-painted", "at": 663}
+{"start": 1797544522622.3, "mark": "library-cache-paint", "at": 1370.7}
+{"start": 1797544522622.3, "mark": "library-network-paint", "at": 1388}
+{"start": 1797544522622.3, "event": "library", "at": 1360.4, "title": 13.4, "titles": 13.9, "covers": 14, "allRows": 39.8}
+{"start": 1797544522622.3, "mark": "viewer-mount", "at": 1508.1}
+{"start": 1797544522622.3, "endpoint": "scores", "at": 1496.2, "ms": 10.8, "status": 200}
+{"start": 1797544522622.3, "mark": "viewer-cache-paint", "at": 1514.2}
+{"start": 1797544522622.3, "mark": "pdf-doc-open", "at": 1515.4}
+{"start": 1797544522622.3, "endpoint": "documents", "at": 1508.7, "ms": 7, "status": 200}
+{"start": 1797544522622.3, "mark": "viewer-confirmed", "at": 1519.4}
+{"start": 1797544522622.3, "mark": "pdf-sizes-ready", "at": 1520.6}
+{"start": 1797544522622.3, "mark": "pdf-page1-painted", "at": 1686.3}
+{"start": 1797544522622.3, "mark": "library-cache-paint", "at": 2393.4}
+{"start": 1797544522622.3, "mark": "library-network-paint", "at": 2410.6}
+{"start": 1797544522622.3, "event": "library", "at": 2387.6, "title": 8.8, "titles": 9.3, "covers": 9.3, "allRows": 34.8}
+{"start": 1797544522622.3, "mark": "viewer-mount", "at": 2537}
+{"start": 1797544522622.3, "mark": "viewer-cache-paint", "at": 2541.7}
+{"start": 1797544522622.3, "mark": "pdf-doc-open", "at": 2543.1}
+{"start": 1797544522622.3, "endpoint": "scores", "at": 2529.3, "ms": 15.7, "status": 200}
+{"start": 1797544522622.3, "mark": "pdf-sizes-ready", "at": 2545.8}
+{"start": 1797544522622.3, "endpoint": "documents", "at": 2537.6, "ms": 9.2, "status": 200}
+{"start": 1797544522622.3, "mark": "viewer-confirmed", "at": 2550.8}
+{"start": 1797544522622.3, "mark": "pdf-page1-painted", "at": 3113}
+{"start": 1797544522622.3, "mark": "library-cache-paint", "at": 3845.8}
+{"start": 1797544522622.3, "mark": "library-network-paint", "at": 3867.6}
+{"start": 1797544522622.3, "event": "library", "at": 3837.4, "title": 11.7, "titles": 12.1, "covers": 12.2, "allRows": 40.1}
+{"start": 1797544526594.3, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544526594.3, "mark": "session-known", "at": 52.7}
+{"start": 1797544526594.3, "mark": "library-cache-paint", "at": 68.1}
+{"start": 1797544526594.3, "mark": "library-network-paint", "at": 158.8}
+{"start": 1797544526594.3, "event": "reload", "at": 28.8, "title": 48.6, "titles": 49.2, "covers": 128.2, "allRows": 141.4}
+{"start": 1797544526594.3, "endpoint": "scores", "at": 279.3, "ms": 15.7, "status": 200}
+{"start": 1797544526594.3, "mark": "viewer-mount", "at": 585.1}
+{"start": 1797544526594.3, "mark": "viewer-cache-paint", "at": 588.3}
+{"start": 1797544526594.3, "mark": "pdf-doc-open", "at": 590.1}
+{"start": 1797544526594.3, "mark": "pdf-sizes-ready", "at": 594.7}
+{"start": 1797544526594.3, "endpoint": "documents", "at": 585.8, "ms": 9.6, "status": 200}
+{"start": 1797544526594.3, "mark": "viewer-confirmed", "at": 603.6}
+{"start": 1797544526594.3, "mark": "pdf-page1-painted", "at": 696}
+{"start": 1797544526594.3, "mark": "library-cache-paint", "at": 1415.8}
+{"start": 1797544526594.3, "mark": "library-network-paint", "at": 1438.5}
+{"start": 1797544526594.3, "event": "library", "at": 1402.2, "title": 17.7, "titles": 18.2, "covers": 18.4, "allRows": 49.3}
+{"start": 1797544526594.3, "mark": "viewer-mount", "at": 1568.4}
+{"start": 1797544526594.3, "endpoint": "scores", "at": 1551.2, "ms": 17, "status": 200}
+{"start": 1797544526594.3, "endpoint": "documents", "at": 1569, "ms": 5, "status": 200}
+{"start": 1797544526594.3, "mark": "viewer-cache-paint", "at": 1576.6}
+{"start": 1797544526594.3, "mark": "pdf-doc-open", "at": 1578.1}
+{"start": 1797544526594.3, "mark": "viewer-confirmed", "at": 1580.2}
+{"start": 1797544526594.3, "mark": "pdf-sizes-ready", "at": 1584.7}
+{"start": 1797544526594.3, "mark": "pdf-page1-painted", "at": 1764.4}
+{"start": 1797544526594.3, "mark": "library-cache-paint", "at": 2456.7}
+{"start": 1797544526594.3, "mark": "library-network-paint", "at": 2481.5}
+{"start": 1797544526594.3, "event": "library", "at": 2447.1, "title": 13.6, "titles": 14.1, "covers": 14.2, "allRows": 40.8}
+{"start": 1797544526594.3, "mark": "viewer-mount", "at": 2611.4}
+{"start": 1797544526594.3, "mark": "viewer-cache-paint", "at": 2613.3}
+{"start": 1797544526594.3, "mark": "pdf-doc-open", "at": 2614.8}
+{"start": 1797544526594.3, "endpoint": "scores", "at": 2599.5, "ms": 13.6, "status": 200}
+{"start": 1797544526594.3, "endpoint": "documents", "at": 2612, "ms": 6.5, "status": 200}
+{"start": 1797544526594.3, "mark": "viewer-confirmed", "at": 2619.2}
+{"start": 1797544526594.3, "mark": "pdf-sizes-ready", "at": 2621.6}
+{"start": 1797544526594.3, "mark": "pdf-page1-painted", "at": 2911.7}
+{"start": 1797544526594.3, "mark": "library-cache-paint", "at": 3903.3}
+{"start": 1797544526594.3, "mark": "library-network-paint", "at": 3949}
+{"start": 1797544526594.3, "event": "library", "at": 3895.3, "title": 14.7, "titles": 15.4, "covers": 15.5, "allRows": 61.7}
+{"start": 1797544533868, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544533868, "mark": "session-known", "at": 25.3}
+{"start": 1797544533868, "mark": "library-cache-paint", "at": 39.6}
+{"start": 1797544533868, "mark": "library-network-paint", "at": 129}
+{"start": 1797544533868, "event": "reload", "at": 21, "title": 23.2, "titles": 23.7, "covers": 106.6, "allRows": 118.2}
+{"start": 1797544533868, "endpoint": "scores", "at": 226.5, "ms": 11.8, "status": 200}
+{"start": 1797544533868, "mark": "viewer-mount", "at": 551.6}
+{"start": 1797544533868, "mark": "viewer-cache-paint", "at": 558}
+{"start": 1797544533868, "mark": "pdf-doc-open", "at": 559.7}
+{"start": 1797544533868, "endpoint": "documents", "at": 552.9, "ms": 7.9, "status": 200}
+{"start": 1797544533868, "mark": "viewer-confirmed", "at": 563}
+{"start": 1797544533868, "mark": "pdf-sizes-ready", "at": 568.7}
+{"start": 1797544533868, "mark": "pdf-page1-painted", "at": 748.9}
+{"start": 1797544533868, "mark": "library-cache-paint", "at": 1353.9}
+{"start": 1797544533868, "mark": "library-network-paint", "at": 1374.3}
+{"start": 1797544533868, "event": "library", "at": 1337.7, "title": 27.4, "titles": 28, "covers": 28.1, "allRows": 49.6}
+{"start": 1797544533868, "mark": "viewer-mount", "at": 1505.8}
+{"start": 1797544533868, "endpoint": "scores", "at": 1489.1, "ms": 10.9, "status": 200}
+{"start": 1797544533868, "mark": "viewer-cache-paint", "at": 1508.9}
+{"start": 1797544533868, "mark": "pdf-doc-open", "at": 1510}
+{"start": 1797544533868, "endpoint": "documents", "at": 1506.4, "ms": 5, "status": 200}
+{"start": 1797544533868, "mark": "viewer-confirmed", "at": 1514.2}
+{"start": 1797544533868, "mark": "pdf-sizes-ready", "at": 1516.5}
+{"start": 1797544533868, "mark": "pdf-page1-painted", "at": 1609.1}
+{"start": 1797544533868, "mark": "library-cache-paint", "at": 2395.3}
+{"start": 1797544533868, "mark": "library-network-paint", "at": 2416.7}
+{"start": 1797544533868, "event": "library", "at": 2383.2, "title": 15.4, "titles": 15.9, "covers": 15.9, "allRows": 43.4}
+{"start": 1797544533868, "mark": "viewer-mount", "at": 2541.4}
+{"start": 1797544533868, "mark": "viewer-cache-paint", "at": 2545.3}
+{"start": 1797544533868, "mark": "pdf-doc-open", "at": 2546.7}
+{"start": 1797544533868, "endpoint": "documents", "at": 2542.1, "ms": 10.9, "status": 200}
+{"start": 1797544533868, "endpoint": "scores", "at": 2533.3, "ms": 20.3, "status": 200}
+{"start": 1797544533868, "mark": "viewer-confirmed", "at": 2555}
+{"start": 1797544533868, "mark": "pdf-sizes-ready", "at": 2556.1}
+{"start": 1797544533868, "mark": "pdf-page1-painted", "at": 2884.3}
+{"start": 1797544533868, "mark": "library-cache-paint", "at": 3837.5}
+{"start": 1797544533868, "mark": "library-network-paint", "at": 3882.3}
+{"start": 1797544533868, "event": "library", "at": 3828.1, "title": 12.4, "titles": 13, "covers": 13, "allRows": 64.1}
+{"start": 1797544537855, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544537855, "mark": "session-known", "at": 137.3}
+{"start": 1797544537855, "mark": "library-cache-paint", "at": 150.6}
+{"start": 1797544537855, "mark": "library-network-paint", "at": 167.6}
+{"start": 1797544537855, "event": "reload", "at": 23, "title": 132.2, "titles": 132.7, "covers": 159.1, "allRows": 171.1}
+{"start": 1797544537855, "endpoint": "scores", "at": 300.4, "ms": 15.3, "status": 200}
+{"start": 1797544537855, "mark": "viewer-mount", "at": 607.9}
+{"start": 1797544537855, "mark": "viewer-cache-paint", "at": 613.1}
+{"start": 1797544537855, "mark": "pdf-doc-open", "at": 614.9}
+{"start": 1797544537855, "endpoint": "documents", "at": 608.6, "ms": 7.6, "status": 200}
+{"start": 1797544537855, "mark": "viewer-confirmed", "at": 619}
+{"start": 1797544537855, "mark": "pdf-sizes-ready", "at": 621.5}
+{"start": 1797544537855, "mark": "pdf-page1-painted", "at": 805.2}
+{"start": 1797544537855, "mark": "library-cache-paint", "at": 1415.3}
+{"start": 1797544537855, "mark": "library-network-paint", "at": 1432.9}
+{"start": 1797544537855, "event": "library", "at": 1404.9, "title": 13.5, "titles": 13.9, "covers": 14, "allRows": 40.6}
+{"start": 1797544537855, "mark": "viewer-mount", "at": 1564.7}
+{"start": 1797544537855, "endpoint": "scores", "at": 1552.7, "ms": 14.2, "status": 200}
+{"start": 1797544537855, "mark": "viewer-cache-paint", "at": 1568}
+{"start": 1797544537855, "mark": "pdf-doc-open", "at": 1570}
+{"start": 1797544537855, "endpoint": "documents", "at": 1565.4, "ms": 5, "status": 200}
+{"start": 1797544537855, "mark": "viewer-confirmed", "at": 1572.2}
+{"start": 1797544537855, "mark": "pdf-sizes-ready", "at": 1574.2}
+{"start": 1797544537855, "mark": "pdf-page1-painted", "at": 1655.2}
+{"start": 1797544537855, "mark": "library-cache-paint", "at": 2447.4}
+{"start": 1797544537855, "mark": "library-network-paint", "at": 2472.4}
+{"start": 1797544537855, "event": "library", "at": 2441.7, "title": 9.6, "titles": 10.1, "covers": 10.1, "allRows": 35.6}
+{"start": 1797544537855, "mark": "viewer-mount", "at": 2592}
+{"start": 1797544537855, "mark": "viewer-cache-paint", "at": 2593.8}
+{"start": 1797544537855, "mark": "pdf-doc-open", "at": 2594.9}
+{"start": 1797544537855, "mark": "pdf-sizes-ready", "at": 2597.4}
+{"start": 1797544537855, "endpoint": "scores", "at": 2583.4, "ms": 19.8, "status": 200}
+{"start": 1797544537855, "endpoint": "documents", "at": 2592.6, "ms": 10.5, "status": 200}
+{"start": 1797544537855, "mark": "viewer-confirmed", "at": 2604.6}
+{"start": 1797544537855, "mark": "pdf-page1-painted", "at": 3142.5}
+{"start": 1797544537855, "mark": "library-cache-paint", "at": 3881.6}
+{"start": 1797544537855, "mark": "library-network-paint", "at": 3903}
+{"start": 1797544537855, "event": "library", "at": 3874.6, "title": 10.4, "titles": 10.9, "covers": 10.9, "allRows": 37.2}
+{"start": 1797544541864.8, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-D9LcPn-a.js"}
+{"start": 1797544541864.8, "mark": "session-known", "at": 42.3}
+{"start": 1797544541864.8, "mark": "library-cache-paint", "at": 56.2}
+{"start": 1797544541864.8, "mark": "library-network-paint", "at": 144.2}
+{"start": 1797544541864.8, "event": "reload", "at": 23.7, "title": 37.2, "titles": 37.8, "covers": 124.5, "allRows": 133.6}
+{"start": 1797544541864.8, "endpoint": "scores", "at": 264.9, "ms": 18.8, "status": 200}
+{"start": 1797544541864.8, "mark": "viewer-mount", "at": 572.8}
+{"start": 1797544541864.8, "mark": "viewer-cache-paint", "at": 578.9}
+{"start": 1797544541864.8, "mark": "pdf-doc-open", "at": 580.7}
+{"start": 1797544541864.8, "endpoint": "documents", "at": 574.1, "ms": 8.7, "status": 200}
+{"start": 1797544541864.8, "mark": "viewer-confirmed", "at": 585.2}
+{"start": 1797544541864.8, "mark": "pdf-sizes-ready", "at": 590.6}
+{"start": 1797544541864.8, "mark": "pdf-page1-painted", "at": 773}
+{"start": 1797544541864.8, "mark": "library-cache-paint", "at": 1382}
+{"start": 1797544541864.8, "mark": "library-network-paint", "at": 1400.5}
+{"start": 1797544541864.8, "event": "library", "at": 1366.4, "title": 24.7, "titles": 25.6, "covers": 25.8, "allRows": 49.6}
+{"start": 1797544541864.8, "mark": "viewer-mount", "at": 1523.4}
+{"start": 1797544541864.8, "mark": "viewer-cache-paint", "at": 1528.1}
+{"start": 1797544541864.8, "mark": "pdf-doc-open", "at": 1529.6}
+{"start": 1797544541864.8, "endpoint": "scores", "at": 1515.9, "ms": 13.7, "status": 200}
+{"start": 1797544541864.8, "endpoint": "documents", "at": 1524, "ms": 6.9, "status": 200}
+{"start": 1797544541864.8, "mark": "viewer-confirmed", "at": 1532.3}
+{"start": 1797544541864.8, "mark": "pdf-sizes-ready", "at": 1534.5}
+{"start": 1797544541864.8, "mark": "pdf-page1-painted", "at": 1630.4}
+{"start": 1797544541864.8, "mark": "library-cache-paint", "at": 2328.2}
+{"start": 1797544541864.8, "mark": "library-network-paint", "at": 2345.3}
+{"start": 1797544541864.8, "event": "library", "at": 2319.6, "title": 11.8, "titles": 12.4, "covers": 12.4, "allRows": 39.6}
+{"start": 1797544541864.8, "mark": "viewer-mount", "at": 2472.3}
+{"start": 1797544541864.8, "mark": "viewer-cache-paint", "at": 2478.1}
+{"start": 1797544541864.8, "mark": "pdf-doc-open", "at": 2479.4}
+{"start": 1797544541864.8, "endpoint": "scores", "at": 2464.9, "ms": 13.9, "status": 200}
+{"start": 1797544541864.8, "endpoint": "documents", "at": 2472.8, "ms": 5.6, "status": 200}
+{"start": 1797544541864.8, "mark": "viewer-confirmed", "at": 2481.9}
+{"start": 1797544541864.8, "mark": "pdf-sizes-ready", "at": 2482.6}
+{"start": 1797544541864.8, "mark": "pdf-page1-painted", "at": 3052.6}
+{"start": 1797544541864.8, "mark": "library-cache-paint", "at": 3774.3}
+{"start": 1797544541864.8, "mark": "library-network-paint", "at": 3798.5}
+{"start": 1797544541864.8, "event": "library", "at": 3757.2, "title": 27, "titles": 27.8, "covers": 27.9, "allRows": 52.3}
+{"start": 1797544545765.5, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-DtSHTsra.js"}
+{"start": 1797544545765.5, "mark": "session-known", "at": 57.4}
+{"start": 1797544545765.5, "mark": "library-cache-paint", "at": 71.7}
+{"start": 1797544545765.5, "mark": "library-network-paint", "at": 163.4}
+{"start": 1797544545765.5, "event": "reload", "at": 37.3, "title": 41.8, "titles": 42.5, "covers": 130.7, "allRows": 138.1}
+{"start": 1797544545765.5, "endpoint": "scores", "at": 293, "ms": 14.3, "status": 200}
+{"start": 1797544545765.5, "mark": "viewer-mount", "at": 599.5}
+{"start": 1797544545765.5, "mark": "viewer-cache-paint", "at": 605.2}
+{"start": 1797544545765.5, "mark": "pdf-doc-open", "at": 607}
+{"start": 1797544545765.5, "endpoint": "documents", "at": 600.1, "ms": 7.5, "status": 200}
+{"start": 1797544545765.5, "mark": "viewer-confirmed", "at": 610.8}
+{"start": 1797544545765.5, "mark": "pdf-sizes-ready", "at": 613.8}
+{"start": 1797544545765.5, "mark": "pdf-page1-painted", "at": 805.5}
+{"start": 1797544545765.5, "mark": "library-cache-paint", "at": 1394.5}
+{"start": 1797544545765.5, "mark": "library-network-paint", "at": 1414.7}
+{"start": 1797544545765.5, "event": "library", "at": 1385.7, "title": 12, "titles": 12.5, "covers": 12.6, "allRows": 38.5}
+{"start": 1797544545765.5, "mark": "viewer-mount", "at": 1530.9}
+{"start": 1797544545765.5, "endpoint": "scores", "at": 1519, "ms": 13.8, "status": 200}
+{"start": 1797544545765.5, "mark": "viewer-cache-paint", "at": 1534.8}
+{"start": 1797544545765.5, "mark": "pdf-doc-open", "at": 1536.7}
+{"start": 1797544545765.5, "endpoint": "documents", "at": 1531.6, "ms": 6.8, "status": 200}
+{"start": 1797544545765.5, "mark": "viewer-confirmed", "at": 1539.3}
+{"start": 1797544545765.5, "mark": "pdf-sizes-ready", "at": 1543.8}
+{"start": 1797544545765.5, "mark": "pdf-page1-painted", "at": 1643.8}
+{"start": 1797544545765.5, "mark": "library-cache-paint", "at": 2422.1}
+{"start": 1797544545765.5, "mark": "library-network-paint", "at": 2448.9}
+{"start": 1797544545765.5, "event": "library", "at": 2412, "title": 13.8, "titles": 14.3, "covers": 14.4, "allRows": 42.4}
+{"start": 1797544545765.5, "mark": "viewer-mount", "at": 2588.7}
+{"start": 1797544545765.5, "endpoint": "scores", "at": 2565.7, "ms": 13.7, "status": 200}
+{"start": 1797544545765.5, "mark": "viewer-cache-paint", "at": 2591.6}
+{"start": 1797544545765.5, "mark": "pdf-doc-open", "at": 2592.7}
+{"start": 1797544545765.5, "endpoint": "documents", "at": 2589.3, "ms": 5.4, "status": 200}
+{"start": 1797544545765.5, "mark": "viewer-confirmed", "at": 2595.3}
+{"start": 1797544545765.5, "mark": "pdf-sizes-ready", "at": 2599.1}
+{"start": 1797544545765.5, "mark": "pdf-page1-painted", "at": 2873.5}
+{"start": 1797544545765.5, "mark": "library-cache-paint", "at": 3972.8}
+{"start": 1797544545765.5, "mark": "library-network-paint", "at": 4012.9}
+{"start": 1797544545765.5, "event": "library", "at": 3959, "title": 17.8, "titles": 18.4, "covers": 18.4, "allRows": 67}

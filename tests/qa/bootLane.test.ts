@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { type AddressInfo, createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,8 +34,13 @@ describe('scripts/qa/boot-lane.sh', () => {
     let lane: string;
     let envFile: string;
     let listener: ChildProcess | undefined;
+    let appPort: number;
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        const probe = createServer();
+        await new Promise<void>((ready) => probe.listen(0, '127.0.0.1', ready));
+        appPort = (probe.address() as AddressInfo).port;
+        await new Promise<void>((done) => probe.close(() => done()));
         dir = mkdtempSync(join(tmpdir(), 'boot-lane-'));
         lane = join(dir, 'lane');
         envFile = join(lane, 'supabase/functions/.env');
@@ -51,6 +57,7 @@ describe('scripts/qa/boot-lane.sh', () => {
         PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`,
         CLEFFY_QA_LANE_DIR: lane,
         CLEFFY_QA_SETTINGS_DOC: join(dir, 'doc.md'),
+        CLEFFY_QA_APP_PORT: String(appPort),
         STRIPE_SECRET_KEY_TEST: 'sk_test_fixture',
         RESEND_API_KEY: 're_fixture',
         ...env,
@@ -64,6 +71,10 @@ describe('scripts/qa/boot-lane.sh', () => {
         mkdirSync(join(dir, 'bin'), { recursive: true });
         writeFileSync(join(dir, 'bin/curl'), CURL_STUB);
         chmodSync(join(dir, 'bin/curl'), 0o755);
+        for (const tool of ['supabase', 'deno', 'stripe']) {
+            writeFileSync(join(dir, 'bin', tool), '#!/bin/sh\nexit 1\n');
+            chmodSync(join(dir, 'bin', tool), 0o755);
+        }
         writeFileSync(join(lane, 'start.json'), '{"env":{"API_URL":"http://127.0.0.1:54321"}}\n');
         writeFileSync(join(lane, 'functions.url'), 'http://127.0.0.1:54400\n');
         listener = spawn('sleep', ['300'], { stdio: 'ignore' });
@@ -79,8 +90,23 @@ describe('scripts/qa/boot-lane.sh', () => {
         const result = bash(['-c', MAIN_HARNESS, '_', BOOT]);
 
         expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout).toContain('READY http://127.0.0.1:5173 http://127.0.0.1:54321');
+        expect(result.stdout).toContain(`READY http://127.0.0.1:${appPort} http://127.0.0.1:54321`);
         expect(result.stdout).not.toContain('STEP ');
+    });
+
+    it('takes the fast path while another process answers on the default app port', { timeout: 60_000 }, async () => {
+        const occupant: Server = createServer();
+        await new Promise<void>((ready) => occupant.once('error', () => ready()).listen(5173, '127.0.0.1', ready));
+        try {
+            makeDoctorPassableLane(`RESEND_API_KEY=re_fixture\nSTRIPE_MODES=test\n${WHSEC}\n`);
+
+            const result = bash(['-c', MAIN_HARNESS, '_', BOOT]);
+
+            expect(result.status, result.stderr).toBe(0);
+            expect(result.stdout).not.toContain('STEP ');
+        } finally {
+            await new Promise<void>((done) => occupant.close(() => done()));
+        }
     });
 
     it.each([
@@ -164,4 +190,27 @@ describe('scripts/qa/boot-lane.sh', () => {
             expect(result.stdout + result.stderr).not.toContain('sk_live_y');
         },
     );
+
+    it.each([
+        ['passes', { LESSON_CALL_ENABLED: '1' }, 'LESSON_CALL_ENABLED=1'],
+        ['omits', {}, undefined],
+    ])('the root re-exec %s the lesson call switch the caller set', (_case, env, expected) => {
+        const reexec = [
+            'source "$1"',
+            'id() { echo 1000; }',
+            'chown() { :; }',
+            'blocked_parents() { :; }',
+            'getent() { echo "lane:x:1000:1000::/home/lane:/bin/sh"; }',
+            'runuser() { :; }',
+            `exec() { printf '%s\\n' "$@"; }`,
+            'reexec_as_lane_user',
+        ].join('\n');
+
+        const result = bash(['-c', reexec, '_', BOOT], env);
+
+        expect(result.status, result.stderr).toBe(0);
+        const args = result.stdout.split('\n');
+        expect(args).toContain(`CLEFFY_QA_LANE_DIR=${lane}`);
+        expect(args.find((arg) => arg.startsWith('LESSON_CALL_ENABLED='))).toBe(expected);
+    });
 });

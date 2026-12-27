@@ -223,4 +223,21 @@ describe('VideoTile', () => {
         rerender(<VideoTile stream={asStream(stream)} name="Ana Lopez" label="Ana" muted={false} />);
         expect(screen.queryByRole('img', { name: /muted/i })).not.toBeInTheDocument();
     });
+
+    it('renders a mic-not-coming-through badge instead of the muted badge', () => {
+        const stream = new FakeMediaStream([new FakeMediaStreamTrack({ kind: 'video' })]);
+        const { rerender } = render(
+            <VideoTile stream={asStream(stream)} name="Ana Lopez" label="Ana" micUnavailable />,
+        );
+
+        expect(screen.getByRole('img', { name: "Ana's mic isn't coming through" })).toBeInTheDocument();
+        expect(screen.queryByRole('img', { name: /muted/i })).not.toBeInTheDocument();
+
+        rerender(<VideoTile stream={asStream(stream)} name={null} micUnavailable />);
+        expect(screen.getByRole('img', { name: "Mic isn't coming through" })).toBeInTheDocument();
+
+        rerender(<VideoTile stream={asStream(stream)} name="Ana Lopez" muted micUnavailable />);
+        expect(screen.getByRole('img', { name: 'Ana Lopez is muted' })).toBeInTheDocument();
+        expect(screen.queryByRole('img', { name: /coming through/ })).not.toBeInTheDocument();
+    });
 });

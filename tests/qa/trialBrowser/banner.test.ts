@@ -7,6 +7,8 @@ const TRIAL_LATER = 'qa-trial-later@cleffy.test';
 const TRIAL_ENDING = 'qa-trial-ending@cleffy.test';
 const TRIAL_GBP = 'qa-trial-gbp@cleffy.test';
 const GIFT_ENDING = 'qa-gift-ending@cleffy.test';
+/** Vitest's default poll waits 1 s, about as long as the first Account page takes to load. */
+const SETTLE_MS = 20_000;
 
 type ReminderRegionChange = {
     label: string;
@@ -65,7 +67,9 @@ const reminderText = async (page: Page) =>
 async function settleLibrary(page: Page, email: string, plan: string) {
     await page.waitForURL(/\/library$/);
     await expect
-        .poll(() => page.getByRole('heading', { name: 'Library', exact: true, level: 1 }).isVisible())
+        .poll(() => page.getByRole('heading', { name: 'Library', exact: true, level: 1 }).isVisible(), {
+            timeout: SETTLE_MS,
+        })
         .toBe(true);
     await expectAccountPlan(page, email, plan);
 }
@@ -117,12 +121,16 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
             await reminders.getByRole('link', { name: 'Account', exact: true }).click();
             await page.waitForURL(/\/account$/);
             await expect
-                .poll(() => page.getByRole('heading', { name: 'Account', exact: true, level: 1 }).isVisible())
+                .poll(() => page.getByRole('heading', { name: 'Account', exact: true, level: 1 }).isVisible(), {
+                    timeout: SETTLE_MS,
+                })
                 .toBe(true);
             const profile = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Profile' }) });
-            await expect.poll(() => profile.getByText(TRIAL_NEAR).isVisible()).toBe(true);
+            await expect.poll(() => profile.getByText(TRIAL_NEAR).isVisible(), { timeout: SETTLE_MS }).toBe(true);
             await expect
-                .poll(() => page.getByText(`Your free trial ends on ${endDate}.`, { exact: false }).isVisible())
+                .poll(() => page.getByText(`Your free trial ends on ${endDate}.`, { exact: false }).isVisible(), {
+                    timeout: SETTLE_MS,
+                })
                 .toBe(true);
             outcome('reminder link opened the signed-in account with its trial notice');
 
@@ -132,7 +140,7 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
             outcome('reminder still shown after returning');
 
             await reminders.getByRole('button', { name: 'Dismiss' }).click();
-            await expect.poll(() => reminders.count()).toBe(0);
+            await expect.poll(() => reminders.count(), { timeout: SETTLE_MS }).toBe(0);
             outcome('reminder dismissed');
 
             await page.reload();
@@ -154,7 +162,7 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
                 const endDate = await seededTrialEnd(page);
                 expect(await page.evaluate(SEEDED_TRIAL_TERMS)).toEqual([fixture.stored]);
                 const sentence = `Your Teacher trial ends ${endDate}. Keep it and you’ll pay ${fixture.charge} then, or cancel from Account.`;
-                await expect.poll(() => reminderText(page)).toEqual([sentence]);
+                await expect.poll(() => reminderText(page), { timeout: SETTLE_MS }).toEqual([sentence]);
                 outcome('reminder names the agreed charge');
 
                 await trialReminders(page).getByRole('link', { name: 'Account', exact: true }).click();
@@ -173,7 +181,7 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
                 await page.waitForURL(/\/account$/);
                 await page.goto(new URL('/library', stack.base).href);
                 await settleLibrary(page, fixture.email, 'Teacher · trial');
-                await expect.poll(() => reminderText(page)).toEqual([sentence]);
+                await expect.poll(() => reminderText(page), { timeout: SETTLE_MS }).toEqual([sentence]);
                 expect((await trialReminders(page).textContent()) ?? '').not.toContain(fixture.browse.symbol);
                 expect(await page.evaluate(() => localStorage.getItem('cleffy.billingCountry'))).toBe(
                     fixture.browse.code,
@@ -181,7 +189,7 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
                 outcome(`reminder charge unchanged after reload with ${fixture.browse.code} stored`);
 
                 await trialReminders(page).getByRole('button', { name: 'Dismiss' }).click();
-                await expect.poll(() => trialReminders(page).count()).toBe(0);
+                await expect.poll(() => trialReminders(page).count(), { timeout: SETTLE_MS }).toBe(0);
                 await page.reload();
                 await settleLibrary(page, fixture.email, 'Teacher · trial');
                 expect(await trialReminders(page).count()).toBe(0);
@@ -236,7 +244,7 @@ describeTrialBrowser('Teacher trial reminder', (trial) => {
             await signIn(page, stack, GIFT_ENDING);
             await settleLibrary(page, GIFT_ENDING, 'Teacher');
             const grantNotice = page.getByRole('status').filter({ hasText: 'Your free Teacher access ends' });
-            await expect.poll(() => grantNotice.count()).toBe(1);
+            await expect.poll(() => grantNotice.count(), { timeout: SETTLE_MS }).toBe(1);
             outcome('grant notice shown');
 
             await expectNoTrialReminderAcrossReload(page, GIFT_ENDING, 'Teacher', outcome);

@@ -11,7 +11,7 @@
         "local:status": "bash .cursor/health-check.sh",
         "cloud:up": "bash scripts/cloud-up.sh",
         "cloud:down": "bash scripts/cloud-up.sh --down",
-        "qa:boot": "bash scripts/qa/boot-lane.sh",
+        "qa:boot": "bash scripts/qa/prepare-worktree.sh && bash scripts/qa/boot-lane.sh",
         "qa:doctor": "bash scripts/qa/doctor.sh",
         "qa:recover": "bash scripts/qa/recover.sh",
         "functions:serve": "bash scripts/supabase.sh functions serve --env-file supabase/functions/.env --no-verify-jwt",

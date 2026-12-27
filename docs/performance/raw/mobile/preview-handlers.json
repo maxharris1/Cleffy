@@ -1,0 +1,206 @@
+[
+    {
+        "time": "2026-12-18T01:15:38.459000",
+        "ms": 623.5,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 154,
+            "auth": 204.1,
+            "import_preflight": 77.1,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.4,
+            "db_doc_write": 128.9,
+            "url_sign": 54.1
+        }
+    },
+    {
+        "time": "2026-12-18T01:15:41.415000",
+        "ms": 353.2,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 62.9,
+            "auth": 31,
+            "import_preflight": 77.7,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 122,
+            "url_sign": 58.5
+        }
+    },
+    {
+        "time": "2026-12-18T01:15:45.849000",
+        "ms": 383.1,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 87.7,
+            "auth": 43.3,
+            "import_preflight": 77.2,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 125.4,
+            "url_sign": 48.5
+        }
+    },
+    {
+        "time": "2026-12-18T01:16:08.317000",
+        "ms": 435.1,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 105.1,
+            "auth": 58,
+            "import_preflight": 77.3,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 151.9,
+            "url_sign": 41.3
+        }
+    },
+    {
+        "time": "2026-12-18T01:16:11.210000",
+        "ms": 534,
+        "cold": true,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 140.2,
+            "auth": 71.9,
+            "import_preflight": 106.9,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.3,
+            "db_doc_write": 156.6,
+            "url_sign": 53.7
+        }
+    },
+    {
+        "time": "2026-12-18T01:16:14.726000",
+        "ms": 389.4,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 73.5,
+            "auth": 40.4,
+            "import_preflight": 112.3,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 121.6,
+            "url_sign": 40.6
+        }
+    },
+    {
+        "time": "2026-12-18T01:18:01.676000",
+        "ms": 522.3,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 160.7,
+            "auth": 91.7,
+            "import_preflight": 87.2,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 125.2,
+            "url_sign": 56.7
+        }
+    },
+    {
+        "time": "2026-12-18T01:18:05.320000",
+        "ms": 350.4,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 87.7,
+            "auth": 47.8,
+            "import_preflight": 69.9,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 107.5,
+            "url_sign": 36.6
+        }
+    },
+    {
+        "time": "2026-12-18T01:18:09.782000",
+        "ms": 560.2,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 84,
+            "auth": 151.2,
+            "import_preflight": 100.1,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 164,
+            "url_sign": 60
+        }
+    },
+    {
+        "time": "2026-12-18T01:18:13.185000",
+        "ms": 424.4,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 74.2,
+            "auth": 76.2,
+            "import_preflight": 110.3,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 124.4,
+            "url_sign": 38.5
+        }
+    },
+    {
+        "time": "2026-12-18T01:18:16.451000",
+        "ms": 385.8,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 96.6,
+            "auth": 48.8,
+            "import_preflight": 71.1,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 111.6,
+            "url_sign": 56.8
+        }
+    },
+    {
+        "time": "2026-12-18T01:18:20.552000",
+        "ms": 428.9,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 86.7,
+            "auth": 38.4,
+            "import_preflight": 67.1,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 134.7,
+            "url_sign": 101.2
+        }
+    }
+]

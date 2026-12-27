@@ -1,0 +1,27 @@
+action,before_n,after_n,before_low,before_high,after_low,after_high,after_first,same_ordered_text
+fill moonlight,23,37,2029,2081,1319,1361,"Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",False
+fill fur elise,25,5,1312,1454,1023,1053,"Für Elise, WoO 59 Beethoven, Ludwig van",False
+fill clair de lune,40,23,1219,1260,751,780,"Suite bergamasque, CD 82 Debussy, Claude",False
+fill gymnopedies,5,6,1119,1166,829,853,"3 Gymnopédies Satie, Erik",False
+fill Bach,48,50,1405,1445,929,969,"Bach Album Bach, Johann Sebastian",False
+fill Mozart,47,69,1216,1250,891,928,"Mozartiana Mozart, Wolfgang Amadeus",False
+fill Beethoven,49,91,928,966,830,868,"Beethoven-Album Beethoven, Ludwig van",False
+fill Chopin,50,100,723,757,803,848,"Chopin-Album Chopin, Frédéric",False
+fill nocturne,37,100,1119,1152,801,838,"Nocturne Shi, Jack",False
+fill sonata,45,48,1023,1061,931,963,"Sonata Naddei, Sergio",False
+fill Chopin nocturne,77,15,1359,1409,720,751,"Nocturnes, Op.9 Chopin, Frédéric",False
+fill Well-Tempered Clavier,84,2,1209,1256,788,819,"Das wohltemperierte Klavier I, BWV 846-869 Bach, Johann Sebastian",False
+fill BWV 846,37,38,1138,1173,1023,1057,"Prelude and Fugue in C major, BWV 846 Bach, Johann Sebastian",False
+fill clementi sonatina,69,69,1014,1072,1210,1249,"6 Piano Sonatinas, Op.36 Clementi, Muzio Sonatina in C major (No.1)",False
+fill liszt transcendental,55,55,981,1034,920,960,"Études d'exécution transcendante, S.139 Liszt, Franz Edition of 1837 version with corrections and revisions by Liszt",True
+fill Alkan esquisses,55,55,889,930,894,927,"Esquisses, Op.63 Alkan, Charles-Valentin Claudio Colombo, piano",True
+fill moonli,1,45,743,775,636,670,"Moonlight Shi, Jack",False
+fill beethovn,43,43,782,850,899,929,"Piano Sonata No.8, Op.13 Beethoven, Ludwig van",True
+fill Für Elise,32,5,2295,2348,753,778,"Für Elise, WoO 59 Beethoven, Ludwig van",False
+fill gymnopédies,9,6,1250,1288,625,654,"3 Gymnopédies Satie, Erik",False
+fill zxqvklmnost,0,0,856,886,441,469,,True
+type moonlight,23,37,0,529,0,501,"Piano Sonata No.14, Op.27 No.2 Beethoven, Ludwig van",False
+type fur elise,25,5,0,536,0,520,"Für Elise, WoO 59 Beethoven, Ludwig van",False
+fill Bach,48,50,0,42,0,44,"Bach Album Bach, Johann Sebastian",False
+filter Baroque,35,10,824,873,903,942,"Bach Album Bach, Johann Sebastian",False
+filter Violin,35,10,989,1028,903,935,"Bach Album Bach, Johann Sebastian",False

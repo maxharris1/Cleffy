@@ -2,13 +2,15 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { PDFDocument } from 'pdf-lib';
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LessonCallProvider } from '@/features/call/LessonCallProvider';
 import type * as DocumentsService from '@/features/library/documentsService';
 import * as LessonPagesService from '@/features/notes/lessonPagesService';
 import type * as CopyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
+import type * as RosterService from '@/features/roster/rosterService';
 import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
 import type * as Supabase from '@/lib/supabase';
@@ -18,6 +20,7 @@ import type { CallChannelOptions } from '@/sync/callChannel';
 import { getDb, ScribblerDb } from '@/sync/db';
 import { holdOps, resetInkRecoveryForTests } from '@/sync/inkRecovery';
 import type { PresencePeer } from '@/sync/wire';
+import { stubPeerConnections } from '@/test/stubPeerConnections';
 import type { DocumentRow, LessonPageRow } from '@/types/database';
 
 const fetchDocument = vi.fn();
@@ -62,11 +65,17 @@ const signOutKeepingChanges = vi.fn();
 const signOutDeletedAccount = vi.fn();
 const fetchSignInStillValid = vi.fn();
 const fetchAccountDeleted = vi.fn();
+const fetchMyRosterProfile = vi.fn();
+const findRosterStudent = vi.fn();
 
 const supabase = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock('@/lib/supabase', async (importOriginal) => {
     const actual = await importOriginal<typeof Supabase>();
-    return { ...actual, getSupabase: () => supabase.client ?? actual.getSupabase() };
+    return {
+        ...actual,
+        getSupabase: () => supabase.client ?? actual.getSupabase(),
+        isSupabaseConfigured: () => Boolean(supabase.client) || actual.isSupabaseConfigured(),
+    };
 });
 
 vi.mock('@/features/auth/session', () => ({
@@ -81,6 +90,12 @@ vi.mock('@/features/auth/session', () => ({
 vi.mock('@/features/student/studentApi', () => ({
     fetchSignInStillValid: (...args: unknown[]) => fetchSignInStillValid(...args),
     fetchAccountDeleted: (...args: unknown[]) => fetchAccountDeleted(...args),
+    fetchMyRosterProfile: () => fetchMyRosterProfile(),
+}));
+
+vi.mock('@/features/roster/rosterService', async (importOriginal) => ({
+    ...(await importOriginal<typeof RosterService>()),
+    findRosterStudent: (rosterId: string) => findRosterStudent(rosterId),
 }));
 
 /** The sync wiring the viewer last handed the viewport, for driving realtime callbacks. */
@@ -337,7 +352,7 @@ vi.mock('@/features/call/callIceApi', () => ({
     fetchCallIce: (...args: unknown[]) => fetchCallIce(...args),
 }));
 
-const callChannels = vi.hoisted(() => ({ opened: [] as CallChannelOptions[] }));
+const callChannels = vi.hoisted(() => ({ opened: [] as CallChannelOptions[], send: vi.fn(async () => true) }));
 vi.mock('@/sync/callChannel', () => ({
     CallChannel: class {
         constructor(options: CallChannelOptions) {
@@ -346,7 +361,7 @@ vi.mock('@/sync/callChannel', () => ({
         start = () => Promise.resolve();
         stop = () => undefined;
         setPresence = () => undefined;
-        send = () => Promise.resolve(true);
+        send = callChannels.send;
     },
 }));
 
@@ -467,14 +482,16 @@ const renderViewer = (entry = `/doc/${DOC_ID}`) =>
     render(
         <MemoryRouter initialEntries={[entry]}>
             <RouterPath />
-            <Routes>
-                <Route path="/doc/:documentId" element={<ViewerPage />} />
-                <Route path="/" element={<div>home</div>} />
-                <Route path="/library" element={<div>library</div>} />
-                <Route path="/students" element={<div>roster</div>} />
-                <Route path="/students/:studentId" element={<div>student</div>} />
-                <Route path="/student" element={<StudentLoginStub />} />
-            </Routes>
+            <LessonCallProvider>
+                <Routes>
+                    <Route path="/doc/:documentId" element={<ViewerPage />} />
+                    <Route path="/" element={<div>home</div>} />
+                    <Route path="/library" element={<div>library</div>} />
+                    <Route path="/students" element={<div>roster</div>} />
+                    <Route path="/students/:studentId" element={<Link to={`/doc/${DOC_ID}`}>Open score</Link>} />
+                    <Route path="/student" element={<StudentLoginStub />} />
+                </Routes>
+            </LessonCallProvider>
         </MemoryRouter>,
     );
 
@@ -510,6 +527,17 @@ beforeEach(() => {
     signOutDeletedAccount.mockResolvedValue(2);
     fetchSignInStillValid.mockResolvedValue(true);
     fetchAccountDeleted.mockResolvedValue(false);
+    fetchMyRosterProfile.mockResolvedValue({
+        id: 'r-self',
+        teacher_id: 'owner',
+        student_user_id: SESSION.user.id,
+        archived_at: null,
+    });
+    findRosterStudent.mockImplementation(async (id: string) =>
+        id === 'r-leo'
+            ? { id, teacher_id: SESSION.user.id, student_user_id: 'u-leo', display_name: 'Leo Park', archived_at: null }
+            : null,
+    );
     flags.playalong = false;
     flags.smartImport = false;
     flags.lessonCall = false;
@@ -2201,7 +2229,7 @@ describe('CloudViewer lesson call button', () => {
         fetchDocument.mockResolvedValue(serverDoc({ owner_id: 'owner' }));
         fetchMyRole.mockResolvedValue('editor');
         renderViewer();
-        await screen.findByRole('button', { name: 'Sharing' });
+        await screen.findByTestId('pdf-viewport');
     };
 
     const scoreActions = () => within(screen.getByRole('navigation', { name: 'Score' }));
@@ -2237,36 +2265,48 @@ describe('CloudViewer lesson call button', () => {
         ['Ana Silva', 'Ana'],
         ['', 'Your teacher'],
         ['ana@example.com', 'Your teacher'],
-        ['Collaborator', 'Your teacher'],
     ])('shows the picked member a call from "%s" only while the teacher is calling', async (name, label) => {
         flags.lessonCall = true;
+        sessionKind.userType = 'student';
         await openSharedScore();
         await waitFor(() =>
-            expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: SESSION.user.id }]),
+            expect(callChannels.opened).toMatchObject([{ rosterId: 'r-self', studentId: SESSION.user.id }]),
         );
         const { onPeers } = callChannels.opened[0]!;
-        act(() =>
-            viewportSync.current?.onPeers?.([{ userId: 'owner', name, color: '#000', page: 0, isAnonymous: false }]),
-        );
         expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
         expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
 
-        const teacher = { userId: 'owner', role: 'teacher', muted: false, cameraOff: false } as const;
-        act(() => onPeers([{ ...teacher, inCall: true }]));
+        const teacher = { userId: 'owner', role: 'teacher', name, muted: false, cameraOff: false } as const;
+        act(() => onPeers([{ ...teacher, inCall: true }], true));
         expect(scoreActions().getByRole('button', { name: 'Join call' })).toHaveClass('min-h-11', 'bg-ink-cta');
         expect(screen.getByText(`${label} started a lesson call`)).toBeInTheDocument();
 
-        act(() => onPeers([{ ...teacher, inCall: false }]));
+        act(() => onPeers([{ ...teacher, inCall: false }], true));
         expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
         expect(screen.queryByText(/started a lesson call/)).not.toBeInTheDocument();
     });
 
-    it('shows a Teacher owner Lesson call and opens the call channel to the copy’s student with lesson calls on', async () => {
+    it('uses the calling teacher’s name when they are absent from score presence', async () => {
+        flags.lessonCall = true;
+        sessionKind.userType = 'student';
+        await openSharedScore();
+        await waitFor(() => expect(callChannels.opened).toHaveLength(1));
+        act(() =>
+            callChannels.opened[0]!.onPeers(
+                [{ userId: 'owner', role: 'teacher', name: 'Ana Silva', inCall: true, muted: false, cameraOff: false }],
+                true,
+            ),
+        );
+        expect(screen.getByText('Ana started a lesson call')).toBeInTheDocument();
+    });
+
+    it('shows the owner who they can call without opening the channel', async () => {
         flags.lessonCall = true;
         await openLeosCopy();
 
-        expect(await screen.findByRole('button', { name: 'Lesson call' })).toBeInTheDocument();
-        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        await userEvent.click(await screen.findByRole('button', { name: 'Lesson call' }));
+        expect(await screen.findByRole('button', { name: 'Call Leo' })).toBeDisabled();
+        expect(callChannels.opened).toHaveLength(0);
     });
 });
 
@@ -2289,6 +2329,13 @@ describe('CloudViewer call window', () => {
             getVideoTracks: () => tracks.filter((track) => track.kind === 'video'),
         }) as unknown as MediaStream;
 
+    const confirmPreview = async (action: string) => {
+        const sheet = within(await screen.findByRole('dialog'));
+        await userEvent.click(await sheet.findByRole('button', { name: 'Allow camera and microphone' }));
+        await sheet.findByText('You · mirrored');
+        await userEvent.click(sheet.getByRole('button', { name: action }));
+    };
+
     const studentCopyIndex = (studentName = 'Leo Park') =>
         buildCopyIndex(
             [{ document_id: DOC_ID, student_user_id: 'u-leo' }],
@@ -2296,7 +2343,7 @@ describe('CloudViewer call window', () => {
             [{ id: 'r-leo', student_user_id: 'u-leo', display_name: studentName }],
         );
 
-    let replaceTrack: ReturnType<typeof vi.fn>;
+    let peers: ReturnType<typeof stubPeerConnections>;
     const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
 
     const stubMediaDevices = (getUserMedia: () => Promise<MediaStream>) => {
@@ -2308,7 +2355,7 @@ describe('CloudViewer call window', () => {
 
     beforeEach(() => {
         loadDocumentOffline.mockResolvedValue(null);
-        replaceTrack = vi.fn(async () => undefined);
+        peers = stubPeerConnections();
         supabase.client = {
             auth: {
                 onAuthStateChange: (listener: (event: string, session: unknown) => void) => {
@@ -2317,22 +2364,6 @@ describe('CloudViewer call window', () => {
                 },
             },
         };
-        vi.stubGlobal(
-            'RTCPeerConnection',
-            class {
-                signalingState = 'stable';
-                connectionState = 'new';
-                iceConnectionState = 'new';
-                localDescription: RTCSessionDescriptionInit | null = null;
-                remoteDescription: RTCSessionDescriptionInit | null = null;
-                addTransceiver = () => ({ sender: { replaceTrack } });
-                setLocalDescription = async () => {
-                    this.localDescription = { type: 'offer', sdp: 'v=0\r\n' };
-                };
-                setConfiguration = () => undefined;
-                close = () => undefined;
-            },
-        );
         vi.stubGlobal('matchMedia', (query: string) => ({
             matches: 1440 >= Number(/min-width: (\d+)px/.exec(query)?.[1] ?? Infinity),
             addEventListener: () => undefined,
@@ -2364,22 +2395,23 @@ describe('CloudViewer call window', () => {
         fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
 
         renderViewer();
-        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
+        await screen.findByRole('button', { name: 'Whose copy: Leo’s copy. Switch copy' });
         expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
         expect(publishedDock()).toBe('');
 
         await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
-        await userEvent.click(await screen.findByRole('button', { name: 'Call Leo Park' }));
+        await confirmPreview('Call Leo');
 
         const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
+        expect(callChannels.opened).toMatchObject([{ rosterId: 'r-leo', studentId: 'u-leo' }]);
         expect(screen.getByRole('main')).toContainElement(callRegion);
         expect(callRegion).toHaveClass('top-4', 'right-4');
         expect(callRegion).toHaveStyle({ width: '320px' });
         expect(within(callRegion).getByRole('status')).toHaveTextContent('Waiting for Leo Park to join');
         expect(within(callRegion).getByText('Ringing')).toBeInTheDocument();
         expect(publishedDock()).toBe('336px');
-        await waitFor(() => expect(replaceTrack).toHaveBeenCalledWith(mic));
-        expect(replaceTrack).toHaveBeenCalledWith(camera);
+        await waitFor(() => expect(peers[0]!.replaceTrack).toHaveBeenCalledWith(mic));
+        expect(peers[0]!.replaceTrack).toHaveBeenCalledWith(camera);
 
         await userEvent.click(within(callRegion).getByRole('button', { name: 'Mute' }));
         expect(mic.enabled).toBe(false);
@@ -2392,28 +2424,102 @@ describe('CloudViewer call window', () => {
         expect(camera.enabled).toBe(true);
 
         await userEvent.click(within(callRegion).getByRole('button', { name: 'Leave' }));
+        expect(callRegion).toBeVisible();
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Leave call' }));
         expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
         expect(publishedDock()).toBe('');
         expect(mic.stop).toHaveBeenCalled();
         expect(camera.stop).toHaveBeenCalled();
     });
 
+    it('keeps a connected call and its media while the window floats on the student page and re-docks on return', async () => {
+        flags.lessonCall = true;
+        const mic = fakeTrack('audio');
+        const camera = fakeTrack('video');
+        const getUserMedia = vi.fn(async () => fakeStream([mic, camera]));
+        stubMediaDevices(getUserMedia);
+        fetchCopyIndex.mockResolvedValue(studentCopyIndex());
+        fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
+        renderViewer();
+        await screen.findByRole('link', { name: 'Back to Leo Park' });
+        await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
+        await confirmPreview('Call Leo');
+        await screen.findByRole('region', { name: 'Lesson call' });
+        await waitFor(() => expect(peers[0]!.replaceTrack).toHaveBeenCalledWith(camera));
+
+        await act(async () => {
+            callChannels.opened[0]!.onMessage?.({
+                event: 'call:offer',
+                payload: { from: 'u-leo', callId: 'lesson-1', sdp: 'v=0\r\n' },
+            });
+        });
+        expect(callChannels.send).toHaveBeenCalledWith(expect.objectContaining({ event: 'call:answer' }));
+        act(() => peers[0]!.connect());
+
+        const connectedWindow = () => {
+            const region = screen.getByRole('region', { name: 'Lesson call' });
+            expect(within(region).getByText('Good')).toBeInTheDocument();
+            expect(callChannels.opened).toHaveLength(1);
+            expect(callChannels.send).toHaveBeenCalledTimes(1);
+            expect(peers).toHaveLength(1);
+            expect(peers[0]!.close).not.toHaveBeenCalled();
+            expect(getUserMedia).toHaveBeenCalledTimes(1);
+            expect(mic.stop).not.toHaveBeenCalled();
+            expect(camera.stop).not.toHaveBeenCalled();
+            return region;
+        };
+        const expectDocked = () => {
+            const region = connectedWindow();
+            expect(screen.getByRole('main')).toContainElement(region);
+            expect(region).toHaveClass('absolute', 'top-4', 'right-4');
+            expect(publishedDock()).toBe('336px');
+        };
+        expectDocked();
+
+        await userEvent.click(screen.getByRole('link', { name: 'Back to Leo Park' }));
+        expect(screen.getByTestId('pathname')).toHaveTextContent('/students/r-leo');
+        const floating = connectedWindow();
+        expect(floating.parentElement).toBe(document.body);
+        expect(floating).toHaveClass('fixed', 'right-6', 'bottom-6');
+        expect(publishedDock()).toBe('');
+
+        await userEvent.click(screen.getByRole('link', { name: 'Open score' }));
+        await screen.findByRole('button', { name: 'In call · 2' });
+        expect(screen.getByTestId('pathname')).toHaveTextContent(`/doc/${DOC_ID}`);
+        expectDocked();
+        await userEvent.click(screen.getByRole('button', { name: 'Leave' }));
+        expectDocked();
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'End call for both' }));
+        expect(screen.queryByRole('region', { name: 'Lesson call' })).toBeNull();
+        expect(callChannels.send).toHaveBeenCalledWith({
+            event: 'call:hangup',
+            payload: expect.objectContaining({ callId: 'lesson-1', reason: 'ended' }),
+        });
+        expect(mic.stop).toHaveBeenCalled();
+        expect(camera.stop).toHaveBeenCalled();
+    });
+
     it('mounts CallWindow for an invited student on Join call and clears on Leave', async () => {
         flags.lessonCall = true;
+        sessionKind.userType = 'student';
+        const getUserMedia = vi.fn(async () => fakeStream([fakeTrack('audio'), fakeTrack('video')]));
+        stubMediaDevices(getUserMedia);
         fetchDocument.mockResolvedValue(serverDoc({ owner_id: 'owner' }));
         fetchMyRole.mockResolvedValue('editor');
 
         renderViewer();
+        await screen.findByTestId('pdf-viewport');
         await waitFor(() =>
-            expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: SESSION.user.id }]),
+            expect(callChannels.opened).toMatchObject([{ rosterId: 'r-self', studentId: SESSION.user.id }]),
         );
         act(() => {
             viewportSync.current?.onPeers?.([
                 { userId: 'owner', name: 'Ana Silva', color: '#000', page: 0, isAnonymous: false },
             ]);
-            callChannels.opened[0]!.onPeers([
-                { userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false },
-            ]);
+            callChannels.opened[0]!.onPeers(
+                [{ userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false }],
+                true,
+            );
         });
         expect(screen.queryByRole('region', { name: 'Lesson call' })).not.toBeInTheDocument();
         expect(publishedDock()).toBe('');
@@ -2421,8 +2527,11 @@ describe('CloudViewer call window', () => {
         await userEvent.click(
             within(screen.getByRole('navigation', { name: 'Score' })).getByRole('button', { name: 'Join call' }),
         );
+        expect(await screen.findByRole('dialog', { name: "Join Ana's call" })).toBeVisible();
+        await confirmPreview('Join call');
 
         const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
+        expect(getUserMedia).toHaveBeenCalledOnce();
         expect(within(callRegion).getByRole('status')).toHaveTextContent('Connecting…');
         expect(publishedDock()).toBe('336px');
         expect(screen.queryByRole('button', { name: 'Join call' })).not.toBeInTheDocument();
@@ -2446,13 +2555,20 @@ describe('CloudViewer call window', () => {
 
     it('falls back to "your student" when a student copy name is blank', async () => {
         flags.lessonCall = true;
+        stubMediaDevices(async () => fakeStream([fakeTrack('audio'), fakeTrack('video')]));
         fetchCopyIndex.mockResolvedValue(studentCopyIndex('   '));
         fetchDocument.mockResolvedValue(serverDoc({ copy_kind: 'student', copy_of: 'orig-1' }));
 
+        findRosterStudent.mockResolvedValue({
+            id: 'r-leo',
+            teacher_id: SESSION.user.id,
+            student_user_id: 'u-leo',
+            display_name: '   ',
+            archived_at: null,
+        });
         renderViewer();
-        await waitFor(() => expect(callChannels.opened).toMatchObject([{ scoreId: DOC_ID, studentId: 'u-leo' }]));
-        await userEvent.click(screen.getByRole('button', { name: 'Lesson call' }));
-        await userEvent.click(await screen.findByRole('button', { name: 'Call your student' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Lesson call' }));
+        await confirmPreview('Call your student');
 
         const callRegion = await screen.findByRole('region', { name: 'Lesson call' });
         expect(within(callRegion).getByRole('status')).toHaveTextContent('Waiting for your student to join');
@@ -2684,6 +2800,7 @@ describe('CloudViewer lesson page beside the score', () => {
                 in: () => chain,
                 order: () => chain,
                 limit: () => chain,
+                range: () => chain,
                 insert: () => {
                     inserts.push(table);
                     return chain;

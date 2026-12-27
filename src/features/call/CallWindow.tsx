@@ -11,35 +11,33 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { callErrorFor, type CallStopReason } from '@/features/call/callErrors';
+import { CallMenu } from '@/features/call/CallMenu';
 import { CallPill } from '@/features/call/CallPill';
+import { CallSettingsSheet } from '@/features/call/CallSettingsSheet';
+import { useCallSurface } from '@/features/call/callSurface';
 import type { CallRole, CallState } from '@/features/call/peerConnection';
-import { loadMediaPreferences } from '@/features/call/localMedia';
 import { useRightDock } from '@/features/call/rightDock';
+import { isTrackPaused, useCallMedia } from '@/features/call/useCallMedia';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { useTrackSnapshot } from '@/features/call/useTrackSnapshot';
 import { useWindowPlacement } from '@/features/call/useWindowPlacement';
 import { VideoTile } from '@/features/call/VideoTile';
 import { useBottomDockHeight } from '@/features/viewer/bottomDock';
 import { useStandSurface } from '@/features/viewer/stand/standMode';
+import { ViewerNotice } from '@/features/viewer/ViewerNotice';
 import { useMediaQuery } from '@/lib/useMediaQuery';
-import { ChevronDownIcon, MicIcon, MicOffIcon, PhoneOffIcon, SettingsIcon, VideoIcon, VideoOffIcon } from '@/ui/icons';
+import { Button } from '@/ui/Button';
+import { ChevronDownIcon, MicIcon, MicOffIcon, SettingsIcon, VideoIcon, VideoOffIcon } from '@/ui/icons';
 
-type OpenStatus = 'starting' | 'ringing' | 'connecting' | 'connected' | 'reconnecting';
-
-const OPEN: ReadonlySet<CallState['status']> = new Set<OpenStatus>([
-    'starting',
-    'ringing',
-    'connecting',
-    'connected',
-    'reconnecting',
-]);
+type OpenStatus = Exclude<CallState['status'], 'idle' | 'failed' | 'ended'>;
 
 const CONNECTION: Record<OpenStatus, { dot: string; label: string }> = {
     starting: { dot: 'bg-amber-400', label: 'Connecting' },
     ringing: { dot: 'bg-amber-400', label: 'Ringing' },
     connecting: { dot: 'bg-amber-400', label: 'Connecting' },
     connected: { dot: 'bg-green-400', label: 'Good' },
-    reconnecting: { dot: 'bg-red-400', label: 'Reconnecting' },
+    reconnecting: { dot: 'bg-amber-400', label: 'Reconnecting' },
 };
 
 export interface CallWindowProps {
@@ -48,72 +46,24 @@ export interface CallWindowProps {
     remoteName: string | null;
     remoteMuted?: boolean;
     remoteCameraOff?: boolean;
+    initialStream?: MediaStream | null;
+    /** Student: where the teacher is while their scores differ. */
+    follow?: { teacherName: string; title: string; onGo: () => void } | undefined;
 }
 
-export const CallWindow = (props: CallWindowProps) =>
-    OPEN.has(props.call.state.status) ? (
-        <OpenCallWindow {...props} status={props.call.state.status as OpenStatus} />
-    ) : null;
-
-type TrackKind = 'audio' | 'video';
-
-const setKindEnabled = (stream: MediaStream | null, kind: TrackKind, enabled: boolean) => {
-    stream?.getTracks().forEach((track) => {
-        if (track.kind === kind) {
-            track.enabled = enabled;
-        }
-    });
-};
-
-const useLocalMedia = (setLocalStream: UseLessonCallResult['setLocalStream']) => {
-    const [stream, setStream] = useState<MediaStream | null>(null);
-    const [off, setOff] = useState<Record<TrackKind, boolean>>({ audio: false, video: false });
-    const choices = useRef(off);
-    const acquired = useRef<MediaStream | null>(null);
-
-    useEffect(() => {
-        const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
-        if (!media?.getUserMedia) {
-            return;
-        }
-        let cancelled = false;
-        const { cameraId, microphoneId } = loadMediaPreferences();
-        media
-            .getUserMedia({
-                audio: microphoneId ? { deviceId: { exact: microphoneId } } : true,
-                video: cameraId ? { deviceId: { exact: cameraId } } : true,
-            })
-            .then((granted) => {
-                if (cancelled) {
-                    granted.getTracks().forEach((track) => track.stop());
-                    return;
-                }
-                acquired.current = granted;
-                setKindEnabled(granted, 'audio', !choices.current.audio);
-                setKindEnabled(granted, 'video', !choices.current.video);
-                setStream(granted);
-                void setLocalStream(granted);
-            })
-            .catch(() => undefined);
-        return () => {
-            cancelled = true;
-            acquired.current?.getTracks().forEach((track) => track.stop());
-            acquired.current = null;
-        };
-    }, [setLocalStream]);
-
-    const toggle = (kind: TrackKind) => {
-        const next = { ...choices.current, [kind]: !choices.current[kind] };
-        choices.current = next;
-        setKindEnabled(acquired.current, kind, !next[kind]);
-        setOff(next);
-    };
-
-    return { stream, muted: off.audio, cameraOff: off.video, toggle };
+export const CallWindow = (props: CallWindowProps) => {
+    const { state } = props.call;
+    if (state.status === 'idle') return null;
+    if (state.status === 'failed') return <StoppedCallWindow {...props} reason={state.reason} />;
+    if (state.status === 'ended')
+        return props.role === 'teacher' ? null : <StoppedCallWindow {...props} reason="ended" />;
+    return <OpenCallWindow {...props} status={state.status} />;
 };
 
 const allMuted = (tracks: MediaStreamTrack[]) =>
     tracks.length > 0 && tracks.every((track) => track.muted || !track.enabled);
+
+const FRAME = 'z-30 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10';
 
 type Corner = 'br' | 'bl' | 'tr' | 'tl';
 
@@ -181,6 +131,118 @@ const usePhoneTile = () => {
     return { style, handleProps };
 };
 
+const useWindowFrame = ({
+    hidden = false,
+    fitContent,
+    phoneWidth,
+}: {
+    hidden?: boolean;
+    fitContent?: boolean;
+    phoneWidth: string;
+}) => {
+    const wide = useMediaQuery('(min-width: 1024px)');
+    const phone = !useMediaQuery('(min-width: 640px)');
+    const tile = usePhoneTile();
+    const surface = useCallSurface();
+    const standSurface = useStandSurface();
+    const dockRef = useRightDock();
+    const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement({ fitContent });
+    const docked = !phone && placement.mode === 'docked';
+    const reservesDock = !!surface && wide && docked && !hidden && !standSurface;
+    const ref = useCallback(
+        (node: HTMLElement | null) => {
+            const unmeasure = measureRef(node);
+            const undock = reservesDock ? dockRef(node) : undefined;
+            return () => {
+                unmeasure?.();
+                undock?.();
+            };
+        },
+        [measureRef, dockRef, reservesDock],
+    );
+    const floating: CSSProperties =
+        surface && placement.mode === 'floating' ? { left: placement.x, top: placement.y } : {};
+    return {
+        phone,
+        surface,
+        standSurface,
+        docked,
+        handleProps: phone ? tile.handleProps : handleProps,
+        resizeProps,
+        frame: {
+            ref,
+            'data-ui-overlay': true,
+            'aria-label': 'Lesson call',
+            style: phone ? (surface ? tile.style : undefined) : { width: placement.width, ...floating },
+            className: [
+                FRAME,
+                surface ? 'absolute' : 'fixed right-6 bottom-6',
+                phone ? phoneWidth : surface && docked ? (wide ? 'top-4 right-4' : 'right-4 bottom-4') : '',
+            ].join(' '),
+        },
+    };
+};
+
+const SCROLL_TO_FIT: CSSProperties = { maxHeight: 'calc(100% - 2rem - var(--safe-top))', overflowY: 'auto' };
+
+const StoppedCallWindow = ({ call, role, remoteName, reason }: CallWindowProps & { reason: CallStopReason }) => {
+    const { surface, standSurface, frame } = useWindowFrame({ fitContent: true, phoneWidth: 'w-64' });
+    const [closed, setClosed] = useState(false);
+    const [retried, setRetried] = useState(false);
+    if (closed) return null;
+    const { message, action } = callErrorFor(reason, role, {
+        teacherName: remoteName,
+        teacherGone: role === 'student' && retried && !call.teacherInCall,
+    });
+    const retry = () => {
+        setRetried(true);
+        void (role === 'teacher' ? call.start() : call.join());
+    };
+    const standFrame = {
+        className: `${FRAME} absolute top-[calc(1rem+var(--safe-top))] right-4 w-80 max-w-[calc(100%-2rem)]`,
+    };
+    return createPortal(
+        <section
+            {...frame}
+            {...(standSurface && standFrame)}
+            style={{ ...(!standSurface && frame.style), ...SCROLL_TO_FIT }}
+        >
+            <div className="flex h-8 items-center gap-2 px-2.5 text-xs font-semibold text-white select-none">
+                Lesson call
+                {reason !== 'ended' && (
+                    <span
+                        role="img"
+                        title="Failed"
+                        aria-label="Failed"
+                        className="size-[7px] shrink-0 rounded-full bg-red-400"
+                    />
+                )}
+            </div>
+            <div className="px-2 pb-2">
+                <ViewerNotice role="alert">
+                    <p className="basis-full [overflow-wrap:anywhere]">{message}</p>
+                    <div className="sticky bottom-0 basis-full bg-paper">
+                        {action === 'plans' ? (
+                            <a href="/pricing" className="font-semibold text-accent underline">
+                                View plans
+                            </a>
+                        ) : action === 'retry' ? (
+                            <Button size="sm" onClick={retry}>
+                                Try again
+                            </Button>
+                        ) : (
+                            <Button size="sm" variant="secondary" onClick={() => setClosed(true)}>
+                                Close
+                            </Button>
+                        )}
+                    </div>
+                </ViewerNotice>
+            </div>
+        </section>,
+        standSurface ?? surface ?? document.body,
+    );
+};
+
 const CollapseButton = ({ onClick }: { onClick: () => void }) => (
     <button
         type="button"
@@ -224,37 +286,65 @@ const OpenCallWindow = ({
     role,
     remoteName,
     remoteMuted,
-    remoteCameraOff = false,
+    remoteCameraOff,
+    initialStream = null,
+    follow,
     status,
 }: CallWindowProps & { status: OpenStatus }) => {
-    const wide = useMediaQuery('(min-width: 1024px)');
-    const phone = !useMediaQuery('(min-width: 640px)');
-    const tile = usePhoneTile();
-    const standSurface = useStandSurface();
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [mirrored, setMirrored] = useState(true);
     const [collapsed, setCollapsed] = useState(false);
     const [connectedAt, setConnectedAt] = useState<number | null>(null);
     if (status === 'connected' && connectedAt === null) {
         setConnectedAt(Date.now);
     }
-    const dockRef = useRightDock();
-    const { placement, measureRef, handleProps, resizeProps } = useWindowPlacement();
-    const docked = !phone && placement.mode === 'docked';
-    const reservesDock = wide && docked && !collapsed && !standSurface;
-    const windowRef = useCallback(
-        (node: HTMLElement | null) => {
-            const unmeasure = measureRef(node);
-            const undock = reservesDock ? dockRef(node) : undefined;
-            return () => {
-                unmeasure?.();
-                undock?.();
-            };
-        },
-        [measureRef, dockRef, reservesDock],
-    );
-    const { stream: localStream, muted, cameraOff, toggle } = useLocalMedia(call.setLocalStream);
+    const {
+        stream: localStream,
+        muted,
+        cameraOff,
+        toggle,
+        restartAudio,
+        endSession,
+        preferences,
+        speakerFailed,
+        change,
+        lowData,
+        changeQuality,
+        busy,
+        issue,
+    } = useCallMedia(call.setLocalStream, initialStream);
+    const [seenIssue, setSeenIssue] = useState(issue);
+    if (issue !== seenIssue) {
+        setSeenIssue(issue);
+        if (issue) setCollapsed(false);
+    }
+    const { phone, surface, standSurface, docked, handleProps, resizeProps, frame } = useWindowFrame({
+        hidden: collapsed,
+        fitContent: !!issue,
+        phoneWidth: 'w-40',
+    });
     const remoteMicMuted = useTrackSnapshot(call.remoteStream, 'audio', allMuted);
+    const localAudioPaused = useTrackSnapshot(localStream, 'audio', isTrackPaused);
+    const localVideoPaused = useTrackSnapshot(localStream, 'video', isTrackPaused);
+    const micPaused = !muted && localAudioPaused;
+    const reportedMuted = !localStream || muted || localAudioPaused;
+    const reportedCameraOff = !localStream || cameraOff || localVideoPaused;
+    const remotePresenceMuted = remoteMuted ?? call.remoteMuted;
+    const remoteCameraHidden = remoteCameraOff ?? call.remoteCameraOff ?? false;
+    const { setMediaState } = call;
+    useEffect(() => {
+        setMediaState({ muted: reportedMuted, cameraOff: reportedCameraOff });
+    }, [setMediaState, reportedMuted, reportedCameraOff]);
     const waiting = role === 'teacher' && (status === 'starting' || status === 'ringing');
-    const connection = CONNECTION[status];
+    const connection = {
+        ...CONNECTION[status],
+        title:
+            status === 'connected'
+                ? call.relay
+                    ? 'Connected through a relay'
+                    : 'Connected directly'
+                : CONNECTION[status].label,
+    };
     const overlay = waiting
         ? `Waiting for ${remoteName ?? 'your student'} to join`
         : status === 'reconnecting'
@@ -263,126 +353,168 @@ const OpenCallWindow = ({
             ? null
             : 'Connecting…';
 
+    const micLabel = micPaused ? 'Mic paused, tap to restart' : muted ? 'Unmute' : 'Mute';
+    const handleMicClick = micPaused ? restartAudio : () => toggle('audio');
+    const hangUp = (action: () => void) => () => {
+        endSession();
+        action();
+    };
+
     const pillProps = {
         stream: call.remoteStream,
         remoteName,
-        cameraOff: remoteCameraOff,
+        cameraOff: remoteCameraHidden,
         connection,
         connectedAt,
         muted,
-        onMute: () => toggle('audio'),
+        micPaused,
+        onMute: handleMicClick,
     };
+
+    const error = issue && (
+        <ViewerNotice role="alert" overlay>
+            <p className="flex-1">{issue.message}</p>
+            <Button size="sm" disabled={busy} onClick={issue.retry}>
+                Try again
+            </Button>
+        </ViewerNotice>
+    );
 
     const callWindow = (
         <section
-            data-ui-overlay
+            {...frame}
+            style={{ ...frame.style, ...(issue && SCROLL_TO_FIT) }}
             hidden={collapsed || !!standSurface}
-            ref={windowRef}
-            aria-label="Lesson call"
-            style={
-                phone
-                    ? tile.style
-                    : placement.mode === 'floating'
-                      ? { width: placement.width, left: placement.x, top: placement.y }
-                      : { width: placement.width }
-            }
-            className={[
-                'absolute z-30 overflow-hidden rounded-xl bg-stone-900 shadow-xl ring-1 ring-stone-900/10',
-                phone ? 'w-40' : docked ? (wide ? 'top-4 right-4' : 'right-4 bottom-4') : '',
-            ].join(' ')}
         >
             <div className="flex items-center">
                 <div
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Call window, ${docked ? 'docked' : 'floating'}`}
-                    {...(phone ? tile.handleProps : handleProps)}
-                    className="flex h-8 min-w-0 flex-1 cursor-grab touch-none items-center gap-1.5 px-2.5 text-xs text-stone-300 select-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white active:cursor-grabbing"
+                    {...(surface && {
+                        role: 'button',
+                        tabIndex: 0,
+                        'aria-label': `Call window, ${docked ? 'docked' : 'floating'}`,
+                        ...handleProps,
+                    })}
+                    className={[
+                        'flex h-8 min-w-0 flex-1 items-center gap-1.5 px-2.5 text-xs text-stone-300 select-none',
+                        surface
+                            ? 'cursor-grab touch-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white active:cursor-grabbing'
+                            : '',
+                    ].join(' ')}
                 >
                     <span className="font-semibold text-white">
                         {phone && status === 'connected' ? 'In call · 2' : 'Lesson call'}
                     </span>
                     <span className="ml-1 inline-flex items-center gap-1">
-                        <span aria-hidden="true" className={`h-[7px] w-[7px] rounded-full ${connection.dot}`} />
+                        <span
+                            role="img"
+                            title={connection.title}
+                            aria-label={connection.title}
+                            className={`size-[7px] shrink-0 rounded-full ${connection.dot}`}
+                        />
                         {!phone && connection.label}
                     </span>
                 </div>
                 <CollapseButton onClick={() => setCollapsed(true)} />
             </div>
-            <div className={phone ? 'relative aspect-[4/3]' : 'relative aspect-video'}>
-                {waiting ? (
-                    <VideoTile
-                        stream={localStream}
-                        name="You"
-                        mirrored
-                        muteAudio
-                        cameraOff={cameraOff}
-                        className="h-full w-full"
-                    />
-                ) : (
-                    <>
+            {!settingsOpen && !standSurface && error}
+            <div className="relative">
+                <div className={phone ? 'relative aspect-[4/3]' : 'relative aspect-video'}>
+                    {waiting ? (
                         <VideoTile
-                            stream={call.remoteStream}
-                            name={remoteName}
-                            label={remoteName}
-                            muted={remoteMuted ?? remoteMicMuted}
-                            cameraOff={remoteCameraOff}
+                            stream={localStream}
+                            name="You"
+                            mirrored={mirrored}
+                            muteAudio
+                            cameraOff={cameraOff}
                             className="h-full w-full"
                         />
-                        <div
-                            className={phone ? 'absolute right-1 bottom-1 h-7 w-9' : 'absolute top-2 right-2 h-12 w-16'}
-                        >
+                    ) : (
+                        <>
                             <VideoTile
-                                stream={localStream}
-                                name="You"
-                                mirrored
-                                muteAudio
-                                cameraOff={cameraOff}
-                                size="pip"
-                                className="h-full w-full rounded-md ring-2 ring-white/85"
+                                stream={call.remoteStream}
+                                speakerId={preferences.speakerId}
+                                onSpeakerError={speakerFailed}
+                                name={remoteName}
+                                label={remoteName}
+                                muted={remotePresenceMuted ?? remoteMicMuted}
+                                micUnavailable={
+                                    remotePresenceMuted === false && status === 'connected' && remoteMicMuted
+                                }
+                                cameraOff={remoteCameraHidden}
+                                className="h-full w-full"
                             />
+                            <div
+                                className={
+                                    phone ? 'absolute right-1 bottom-1 h-7 w-9' : 'absolute top-2 right-2 h-12 w-16'
+                                }
+                            >
+                                <VideoTile
+                                    stream={localStream}
+                                    name="You"
+                                    mirrored={mirrored}
+                                    muteAudio
+                                    cameraOff={cameraOff}
+                                    size="pip"
+                                    className="h-full w-full rounded-md ring-2 ring-white/85"
+                                />
+                            </div>
+                        </>
+                    )}
+                    {overlay ? (
+                        <div
+                            role="status"
+                            className="absolute inset-x-0 top-1/2 -translate-y-1/2 px-4 text-center text-sm font-medium text-white [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]"
+                        >
+                            {overlay}
                         </div>
-                    </>
-                )}
-                {overlay ? (
-                    <div
-                        role="status"
-                        className="absolute inset-x-0 top-1/2 -translate-y-1/2 px-4 text-center text-sm font-medium text-white [text-shadow:0_1px_3px_rgb(0_0_0/0.6)]"
+                    ) : null}
+                </div>
+                <div
+                    className={
+                        phone
+                            ? 'flex items-center justify-center gap-1 py-1'
+                            : 'absolute inset-x-0 bottom-0 flex h-[52px] items-center justify-center gap-2 bg-gradient-to-b from-transparent to-black/55'
+                    }
+                >
+                    <ControlButton
+                        label={micLabel}
+                        tone={micPaused ? 'warning' : muted ? 'active' : 'default'}
+                        onClick={handleMicClick}
                     >
-                        {overlay}
-                    </div>
-                ) : null}
+                        {micPaused || muted ? <MicOffIcon size={18} /> : <MicIcon size={18} />}
+                    </ControlButton>
+                    <ControlButton
+                        label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
+                        tone={cameraOff ? 'active' : 'default'}
+                        onClick={() => toggle('video')}
+                    >
+                        {cameraOff ? <VideoOffIcon size={18} /> : <VideoIcon size={18} />}
+                    </ControlButton>
+                    <ControlButton label="Call settings" onClick={() => setSettingsOpen(true)}>
+                        <SettingsIcon size={18} />
+                    </ControlButton>
+                    <CallMenu
+                        phone={phone}
+                        onLeave={hangUp(call.leave)}
+                        onEnd={role === 'teacher' ? hangUp(call.end) : undefined}
+                    />
+                </div>
             </div>
-            <div
-                className={
-                    phone
-                        ? 'flex items-center justify-center gap-1 py-1'
-                        : 'absolute inset-x-0 bottom-0 flex h-[52px] items-center justify-center gap-2 bg-gradient-to-b from-transparent to-black/55'
-                }
-            >
-                <ControlButton label={muted ? 'Unmute' : 'Mute'} active={muted} onClick={() => toggle('audio')}>
-                    {muted ? <MicOffIcon size={18} /> : <MicIcon size={18} />}
-                </ControlButton>
-                <ControlButton
-                    label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
-                    active={cameraOff}
-                    onClick={() => toggle('video')}
-                >
-                    {cameraOff ? <VideoOffIcon size={18} /> : <VideoIcon size={18} />}
-                </ControlButton>
-                <ControlButton label="Call settings">
-                    <SettingsIcon size={18} />
-                </ControlButton>
-                <button
-                    type="button"
-                    onClick={() => (role === 'teacher' ? call.end() : call.leave())}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-red-700 text-[13px] font-semibold text-white hover:bg-red-800 ${phone ? 'w-9' : 'px-3'}`}
-                >
-                    <PhoneOffIcon size={16} />
-                    <span className={phone ? 'sr-only' : undefined}>Leave</span>
-                </button>
-            </div>
-            {!phone && (
+            {follow ? (
+                <div className="flex items-center gap-2 border-t border-white/10 px-3 py-2 text-[13px] text-white">
+                    <p className="min-w-0 flex-1 truncate">
+                        {follow.teacherName} is on <span className="font-semibold">{follow.title}</span>
+                    </p>
+                    <button
+                        type="button"
+                        onClick={follow.onGo}
+                        className="shrink-0 rounded-full bg-white px-3 py-1 text-[13px] font-semibold text-stone-900 hover:bg-white/90"
+                    >
+                        Go there
+                    </button>
+                </div>
+            ) : null}
+            {surface && !phone && (
                 <div
                     aria-hidden="true"
                     {...resizeProps}
@@ -398,25 +530,63 @@ const OpenCallWindow = ({
 
     return (
         <>
-            {callWindow}
-            {standSurface ? (
-                createPortal(<StandCall {...pillProps} />, standSurface)
-            ) : collapsed ? (
-                <CallPill {...pillProps} onExpand={() => setCollapsed(false)} />
-            ) : null}
+            {createPortal(
+                <>
+                    {callWindow}
+                    {collapsed && !standSurface ? (
+                        <CallPill {...pillProps} offScore={!surface} onExpand={() => setCollapsed(false)} />
+                    ) : null}
+                </>,
+                surface ?? document.body,
+            )}
+            {settingsOpen && (
+                <CallSettingsSheet
+                    name={remoteName ?? (role === 'teacher' ? 'your student' : 'your teacher')}
+                    stream={localStream}
+                    preferences={preferences}
+                    onChange={change}
+                    mirrored={mirrored}
+                    onMirror={setMirrored}
+                    lowData={lowData}
+                    onLowData={changeQuality}
+                    busy={busy || !localStream}
+                    onClose={() => setSettingsOpen(false)}
+                >
+                    {error}
+                </CallSettingsSheet>
+            )}
+            {standSurface
+                ? createPortal(
+                      <>
+                          <StandCall {...pillProps} />
+                          {!settingsOpen && error && (
+                              <div className="absolute inset-x-4 bottom-[calc(5rem+var(--safe-bottom))] z-30">
+                                  {error}
+                              </div>
+                          )}
+                      </>,
+                      standSurface,
+                  )
+                : null}
         </>
     );
 };
 
+const CONTROL_TONES = {
+    default: 'bg-white/15 hover:bg-white/25',
+    active: 'bg-red-600 hover:bg-red-700',
+    warning: 'bg-amber-600 hover:bg-amber-700',
+} as const;
+
 const ControlButton = ({
     label,
-    active = false,
+    tone = 'default',
     onClick,
     children,
 }: {
     label: string;
-    active?: boolean;
-    onClick?: () => void;
+    tone?: keyof typeof CONTROL_TONES;
+    onClick: () => void;
     children: ReactNode;
 }) => (
     <button
@@ -424,10 +594,7 @@ const ControlButton = ({
         aria-label={label}
         title={label}
         onClick={onClick}
-        className={[
-            'inline-flex h-9 w-9 items-center justify-center rounded-full text-white',
-            active ? 'bg-red-600 hover:bg-red-700' : 'bg-white/15 hover:bg-white/25',
-        ].join(' ')}
+        className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-white ${CONTROL_TONES[tone]}`}
     >
         {children}
     </button>

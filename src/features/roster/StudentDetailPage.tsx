@@ -5,6 +5,7 @@ import { initialsOf } from '@/features/account/initials';
 import { isUnlimited } from '@/features/billing/entitlementsService';
 import { LimitReachedNotice } from '@/features/billing/LimitReachedNotice';
 import { isLimitReachedError, type LimitReachedError } from '@/features/billing/limitErrors';
+import { StudentCallButton } from '@/features/call/StudentCallButton';
 import { countryName } from '@/features/legal/countries';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
 import { formatUpdated } from '@/features/library/libraryFormat';
@@ -502,7 +503,8 @@ const StudentDetail = ({
                         </p>
                     </div>
                 </div>
-                <div className="flex flex-wrap gap-2.5">
+                <div className="flex min-w-0 flex-wrap gap-2.5">
+                    <StudentCallButton student={student} entitlements={entitlements} />
                     <Link to={`/library?assign=${student.id}`} className={buttonClassName('primary')}>
                         <PlusIcon size={17} strokeWidth={1.7} />
                         Assign a score

@@ -8,6 +8,12 @@ import {
 export type MediaPermissionState = 'prompt' | 'granted' | 'denied' | 'no-device' | 'in-use';
 export type MediaFailureState = Extract<MediaPermissionState, 'denied' | 'no-device' | 'in-use'>;
 
+export const FAILURE_MESSAGES: Record<MediaFailureState, string> = {
+    denied: 'Your browser is blocking the camera. Allow it in the site settings, then try again.',
+    'no-device': 'No camera or microphone found. Connect one, then try again.',
+    'in-use': 'Another app is using your camera or microphone. Close it, then try again.',
+};
+
 const FAILURE_BY_ERROR_NAME: Record<string, MediaFailureState> = {
     NotAllowedError: 'denied',
     SecurityError: 'denied',
@@ -208,6 +214,7 @@ export type SwitchLocalMediaTrackOptions = LocalMediaTarget & {
     settings?: MusicAudioSettings;
     mediaDevices?: LocalMediaDevices | null;
     createMediaStream?: LocalMediaStreamFactory;
+    ownsStream?: () => boolean;
 };
 
 export type SwitchLocalMediaTrackResult =
@@ -241,7 +248,7 @@ const stopTracks = (tracks: readonly MediaStreamTrack[]): void => {
     }
 };
 
-function buildAudioTrackConstraints(
+export function buildAudioTrackConstraints(
     settings: MusicAudioSettings,
     microphoneId: string | null,
 ): MediaTrackConstraints | true {
@@ -252,7 +259,7 @@ function buildAudioTrackConstraints(
     return Object.keys(constraints).length > 0 ? constraints : true;
 }
 
-function buildVideoTrackConstraints(cameraId: string | null): MediaTrackConstraints | true {
+export function buildVideoTrackConstraints(cameraId: string | null): MediaTrackConstraints | true {
     return cameraId ? { deviceId: { exact: cameraId } } : true;
 }
 
@@ -343,6 +350,10 @@ export async function switchLocalMediaTrack(
     const fallback = deviceId ? buildSingleTrackConstraints(options.kind, settings, null) : null;
 
     return serializeMedia<SwitchLocalMediaTrackResult>(mediaDevices, async (streams) => {
+        if (options.ownsStream && !options.ownsStream()) {
+            const error = new DOMException('The local stream changed owner', 'AbortError');
+            return { ok: false, failure: mapMediaError(error), stream: null, error };
+        }
         const requested = readStream();
         const key = options.callKey ?? requested;
         const currentStream = key && streams.has(key) ? streams.get(key) : requested;

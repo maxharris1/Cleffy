@@ -24,8 +24,8 @@ const chain = (result: Promise<unknown>) => {
         not: () => query,
         is: () => query,
         eq: () => query,
-        then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
-            result.then(resolve, reject),
+        order: () => query,
+        range: () => result,
     };
     return query;
 };

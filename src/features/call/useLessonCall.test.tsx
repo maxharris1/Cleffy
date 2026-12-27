@@ -1,7 +1,9 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, render, renderHook, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { CallIceResult } from '@/features/call/callIceApi';
+import { CallWindow } from '@/features/call/CallWindow';
 import type * as PeerConnectionModule from '@/features/call/peerConnection';
 import type {
     CallPeerEngineOptions,
@@ -12,11 +14,12 @@ import type {
 } from '@/features/call/peerConnection';
 import type { CallMessage } from '@/sync/wire';
 
-import { useLessonCall, type UseLessonCallOptions } from './useLessonCall';
+import { useLessonCall, type LessonCallSeat, type UseLessonCallOptions } from './useLessonCall';
 
 const flags = vi.hoisted(() => ({ lessonCall: true }));
 const getSupabase = vi.hoisted(() => vi.fn());
-const fetchDocument = vi.hoisted(() => vi.fn());
+const findRosterStudent = vi.hoisted(() => vi.fn());
+const fetchMyRosterProfile = vi.hoisted(() => vi.fn());
 const fetchCallIce = vi.hoisted(() => vi.fn());
 const engineSpyState = vi.hoisted(() => ({
     instances: [] as Array<{
@@ -30,7 +33,8 @@ const engineSpyState = vi.hoisted(() => ({
 
 vi.mock('@/lib/features', () => ({ features: flags }));
 vi.mock('@/lib/supabase', () => ({ getSupabase }));
-vi.mock('@/features/library/documentsService', () => ({ fetchDocument }));
+vi.mock('@/features/roster/rosterService', () => ({ findRosterStudent }));
+vi.mock('@/features/student/studentApi', () => ({ fetchMyRosterProfile }));
 vi.mock('@/features/call/callIceApi', () => ({ fetchCallIce }));
 vi.mock('./peerConnection', async (importOriginal) => {
     const actual = await importOriginal<typeof PeerConnectionModule>();
@@ -67,12 +71,19 @@ const IDLE = {
     remoteStream: null,
     relay: false,
     teacherInCall: false,
+    remoteMuted: null,
+    remoteCameraOff: null,
     start: expect.any(Function),
     join: expect.any(Function),
     leave: expect.any(Function),
     end: expect.any(Function),
     setLocalStream: expect.any(Function),
+    setMediaState: expect.any(Function),
 } as const;
+
+const TEACHER: LessonCallSeat = { role: 'teacher', rosterId: 'roster-1' };
+const STUDENT: LessonCallSeat = { role: 'student' };
+const ROW = { id: 'roster-1', teacher_id: 'owner', student_user_id: 'student', archived_at: null };
 
 const localStream = () => {
     const audio = { kind: 'audio', stop: vi.fn() };
@@ -89,7 +100,6 @@ const expectStopped = (stream: MediaStream) => {
 };
 
 const teacherPresence = { userId: 'owner', role: 'teacher', inCall: true, muted: false, cameraOff: false };
-const openEpoch = (epoch: number) => ({ data: { status: 'open', epoch }, error: null });
 
 class FakeChannel {
     sync?: () => void;
@@ -123,10 +133,9 @@ class FakeChannel {
     }
 }
 
-function setup(initialProps: UseLessonCallOptions = { scoreId: 'score', studentId: 'student', role: 'teacher' }) {
+function setup(initialProps: UseLessonCallOptions = { seat: TEACHER }) {
     const unsubscribe = vi.fn();
     const auth = { onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe } } }) };
-    const rpc = vi.fn().mockResolvedValue(openEpoch(0));
     const channels: FakeChannel[] = [];
     const channel = vi.fn(() => {
         const fake = new FakeChannel();
@@ -134,7 +143,7 @@ function setup(initialProps: UseLessonCallOptions = { scoreId: 'score', studentI
         return fake;
     });
     const removeChannel = vi.fn(async () => 'ok');
-    getSupabase.mockReturnValue({ auth, rpc, channel, removeChannel });
+    getSupabase.mockReturnValue({ auth, channel, removeChannel });
 
     const view = renderHook((props: UseLessonCallOptions) => useLessonCall(props), { initialProps });
     const identify = async (id: string | null) => {
@@ -144,13 +153,14 @@ function setup(initialProps: UseLessonCallOptions = { scoreId: 'score', studentI
             listener(id ? 'INITIAL_SESSION' : 'SIGNED_OUT', id ? { user: { id } } : null);
         });
     };
-    return { ...view, auth, rpc, channel, channels, removeChannel, unsubscribe, identify };
+    return { ...view, auth, channel, channels, removeChannel, unsubscribe, identify };
 }
 
 beforeEach(() => {
     flags.lessonCall = true;
     getSupabase.mockReset();
-    fetchDocument.mockReset().mockResolvedValue({ owner_id: 'owner' });
+    findRosterStudent.mockReset().mockResolvedValue(ROW);
+    fetchMyRosterProfile.mockReset().mockResolvedValue(ROW);
     fetchCallIce.mockReset().mockResolvedValue({ ok: false, reason: 'plan' } satisfies CallIceResult);
     engineSpyState.instances.length = 0;
     engineSpyState.onLeave = null;
@@ -164,13 +174,13 @@ afterEach(() => {
 
 it('does nothing while features.lessonCall is off', async () => {
     flags.lessonCall = false;
-    const { result, rerender, rpc, channel } = setup();
-    rerender({ scoreId: 'score-2', studentId: 'student-2', role: 'student' });
+    const { result, rerender, channel } = setup();
+    rerender({ seat: STUDENT });
 
     expect(result.current).toEqual(IDLE);
     expect(getSupabase).not.toHaveBeenCalled();
-    expect(fetchDocument).not.toHaveBeenCalled();
-    expect(rpc).not.toHaveBeenCalled();
+    expect(findRosterStudent).not.toHaveBeenCalled();
+    expect(fetchMyRosterProfile).not.toHaveBeenCalled();
     expect(channel).not.toHaveBeenCalled();
     expect(engineSpyState.instances).toHaveLength(0);
 });
@@ -182,7 +192,7 @@ it('tracks the auth session and tears the call down on sign-out', async () => {
 
     await identify('owner');
     expect(channel).toHaveBeenCalledTimes(1);
-    expect(channel).toHaveBeenCalledWith('call:score:0:student', expect.anything());
+    expect(channel).toHaveBeenCalledWith('lesson:roster-1', expect.anything());
     expect(engineSpyState.instances).toHaveLength(1);
 
     const first = channels[0]!;
@@ -241,7 +251,7 @@ it('releases replaced and cleared streams before connection', async () => {
 
 it('teacher end() releases buffered tracks while student end() keeps them', async () => {
     const teacher = setup();
-    const student = setup({ scoreId: 'score', studentId: 'student', role: 'student' });
+    const student = setup({ seat: STUDENT });
     const teacherStream = localStream();
     const studentStream = localStream();
     await teacher.result.current.setLocalStream(teacherStream);
@@ -254,86 +264,94 @@ it('teacher end() releases buffered tracks while student end() keeps them', asyn
     expectStopped(studentStream);
 });
 
-it('retries the owner lookup after a transient error', async () => {
+it('retries the roster lookup after a transient error', async () => {
     vi.useFakeTimers();
 
-    fetchDocument.mockRejectedValueOnce(new Error('Could not load document: Failed to fetch'));
+    findRosterStudent.mockRejectedValueOnce(new Error('Could not load this student: Failed to fetch'));
     const recovered = setup();
     await recovered.identify('owner');
     expect(recovered.channel).not.toHaveBeenCalled();
     expect(engineSpyState.instances).toHaveLength(0);
     await act(() => vi.runAllTimersAsync());
     expect(recovered.channel).toHaveBeenCalledTimes(1);
-    expect(recovered.channel).toHaveBeenCalledWith('call:score:0:student', expect.anything());
+    expect(recovered.channel).toHaveBeenCalledWith('lesson:roster-1', expect.anything());
     expect(engineSpyState.instances).toHaveLength(1);
     recovered.unmount();
 
     engineSpyState.instances.length = 0;
-    fetchDocument.mockReset().mockRejectedValueOnce(new Error('Not found'));
+    findRosterStudent.mockReset().mockRejectedValueOnce(new Error('Not found'));
     const permanent = setup();
     await permanent.identify('owner');
     await act(() => vi.runAllTimersAsync());
-    expect(fetchDocument).toHaveBeenCalledTimes(1);
+    expect(findRosterStudent).toHaveBeenCalledTimes(1);
     expect(permanent.channel).not.toHaveBeenCalled();
     expect(engineSpyState.instances).toHaveLength(0);
     permanent.unmount();
 
     engineSpyState.instances.length = 0;
-    fetchDocument.mockReset().mockRejectedValueOnce(new Error('Too many requests'));
+    findRosterStudent.mockReset().mockRejectedValueOnce(new Error('Too many requests'));
     const cancelled = setup();
     await cancelled.identify('owner');
     cancelled.unmount();
     await act(() => vi.runAllTimersAsync());
-    expect(fetchDocument).toHaveBeenCalledTimes(1);
+    expect(findRosterStudent).toHaveBeenCalledTimes(1);
     expect(cancelled.channel).not.toHaveBeenCalled();
     expect(engineSpyState.instances).toHaveLength(0);
 });
 
-it('opens nothing when role and owner do not match', async () => {
-    const wrongTeacher = setup({ scoreId: 'score', studentId: 'student', role: 'teacher' });
-    await wrongTeacher.identify('other');
-    expect(wrongTeacher.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(wrongTeacher.result.current).toEqual(IDLE);
-    wrongTeacher.unmount();
+it("opens only for the row's teacher or student", async () => {
+    const open = async (seat: LessonCallSeat | null, userId: string, row: object | null = ROW) => {
+        engineSpyState.instances.length = 0;
+        findRosterStudent.mockReset().mockResolvedValue(row);
+        fetchMyRosterProfile.mockReset().mockResolvedValue(row);
+        const view = setup({ seat });
+        await view.identify(userId);
+        const topics = view.channel.mock.calls.map(([topic]: unknown[]) => topic);
+        expect(engineSpyState.instances).toHaveLength(topics.length);
+        expect(view.result.current).toEqual(IDLE);
+        view.unmount();
+        return topics;
+    };
+    const archived = { ...ROW, archived_at: '2026-12-01T00:00:00Z' };
 
-    const wrongStudent = setup({ scoreId: 'score', studentId: 'student', role: 'student' });
-    await wrongStudent.identify('owner');
-    expect(wrongStudent.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(wrongStudent.result.current).toEqual(IDLE);
-    wrongStudent.unmount();
+    expect(await open(TEACHER, 'owner')).toEqual(['lesson:roster-1']);
+    expect(findRosterStudent).toHaveBeenCalledExactlyOnceWith('roster-1');
+    expect(fetchMyRosterProfile).not.toHaveBeenCalled();
 
-    fetchDocument.mockResolvedValueOnce({ owner_id: 'student' });
-    const selfOwned = setup({ scoreId: 'score', studentId: 'student', role: 'teacher' });
-    await selfOwned.identify('student');
-    expect(selfOwned.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(selfOwned.result.current).toEqual(IDLE);
-    selfOwned.unmount();
+    expect(await open(STUDENT, 'student')).toEqual(['lesson:roster-1']);
+    expect(engineSpyState.instances[0]?.options.rosterId).toBe(ROW.id);
+    expect(fetchMyRosterProfile).toHaveBeenCalledExactlyOnceWith();
+    expect(findRosterStudent).not.toHaveBeenCalled();
 
-    const emptyStudent = setup({ scoreId: 'score', studentId: '', role: 'teacher' });
-    expect(emptyStudent.auth.onAuthStateChange).not.toHaveBeenCalled();
-    expect(emptyStudent.channel).not.toHaveBeenCalled();
-    expect(engineSpyState.instances).toHaveLength(0);
-    expect(emptyStudent.result.current).toEqual(IDLE);
-    emptyStudent.rerender({ scoreId: 'score', studentId: null, role: 'teacher' });
-    expect(emptyStudent.auth.onAuthStateChange).not.toHaveBeenCalled();
-    expect(emptyStudent.channel).not.toHaveBeenCalled();
-    expect(emptyStudent.result.current).toEqual(IDLE);
-    emptyStudent.unmount();
+    for (const [seat, userId] of [
+        [TEACHER, 'owner'],
+        [STUDENT, 'student'],
+    ] as const) {
+        expect(await open(seat, userId, null)).toEqual([]);
+        expect(await open(seat, userId, archived)).toEqual([]);
+        expect(await open(seat, 'other')).toEqual([]);
+    }
+    expect(await open(TEACHER, 'student')).toEqual([]);
+    expect(await open(STUDENT, 'owner')).toEqual([]);
+    expect(await open(TEACHER, 'student', { ...ROW, teacher_id: 'student' })).toEqual([]);
+
+    for (const seat of [null, { role: 'teacher', rosterId: '' } as const]) {
+        const view = setup({ seat });
+        expect(view.auth.onAuthStateChange).not.toHaveBeenCalled();
+        expect(view.channel).not.toHaveBeenCalled();
+        expect(view.result.current).toEqual(IDLE);
+        view.unmount();
+    }
 });
 
 it('opens a single CallChannel and reports teacherInCall from presence', async () => {
     const { result, identify, channel, channels } = setup({
-        scoreId: 'score',
-        studentId: 'student',
-        role: 'student',
+        seat: STUDENT,
     });
 
     await identify('student');
     expect(channel).toHaveBeenCalledTimes(1);
-    expect(channel).toHaveBeenCalledWith('call:score:0:student', {
+    expect(channel).toHaveBeenCalledWith('lesson:roster-1', {
         config: { private: true, presence: { key: 'student' } },
     });
 
@@ -362,9 +380,7 @@ it('binds one CallPeerEngine and forwards channel messages to it', async () => {
     fetchCallIce.mockReturnValueOnce(ice.promise);
 
     const { result, identify, channels } = setup({
-        scoreId: 'score',
-        studentId: 'student',
-        role: 'teacher',
+        seat: TEACHER,
     });
 
     await identify('owner');
@@ -373,7 +389,7 @@ it('binds one CallPeerEngine and forwards channel messages to it', async () => {
     expect(recorded.options).toMatchObject({
         role: 'teacher',
         selfId: 'owner',
-        scoreId: 'score',
+        rosterId: ROW.id,
         studentId: 'student',
     });
 
@@ -404,19 +420,18 @@ it('binds one CallPeerEngine and forwards channel messages to it', async () => {
     expect(result.current.state).toEqual({ status: 'failed', reason: 'plan' });
 });
 
-it('leaves the engine before stopping the channel on unmount and score switch', async () => {
+it('leaves the engine before stopping the channel on unmount and seat switch', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const events: string[] = [];
     engineSpyState.onLeave = () => events.push('leave');
+    findRosterStudent.mockImplementation(async (id: string) => ({ ...ROW, id }));
 
     const firstIce = Promise.withResolvers<CallIceResult>();
     const thirdIce = Promise.withResolvers<CallIceResult>();
     fetchCallIce.mockReturnValueOnce(firstIce.promise).mockReturnValueOnce(thirdIce.promise);
 
     const { result, identify, rerender, unmount, channels, removeChannel } = setup({
-        scoreId: 'score-1',
-        studentId: 'student',
-        role: 'teacher',
+        seat: TEACHER,
     });
     removeChannel.mockImplementation(async () => {
         events.push('removeChannel');
@@ -436,7 +451,7 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     expect(result.current.teacherInCall).toBe(true);
 
     await act(async () => {
-        rerender({ scoreId: 'score-2', studentId: 'student', role: 'teacher' });
+        rerender({ seat: { role: 'teacher', rosterId: 'roster-2' } });
     });
     expect(events).toEqual(['leave', 'removeChannel']);
     expect(removeChannel).toHaveBeenCalledWith(firstChannel);
@@ -446,7 +461,7 @@ it('leaves the engine before stopping the channel on unmount and score switch', 
     expect(engineSpyState.instances).toHaveLength(2);
 
     await act(async () => {
-        rerender({ scoreId: 'score-1', studentId: 'student', role: 'teacher' });
+        rerender({ seat: TEACHER });
     });
     expect(result.current).toEqual(IDLE);
     expect(channels).toHaveLength(3);
@@ -740,7 +755,7 @@ async function setupLinkedCall() {
     const auth = {
         onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
     };
-    getSupabase.mockReturnValue({ auth, rpc: vi.fn().mockResolvedValue(openEpoch(0)), ...bus.client });
+    getSupabase.mockReturnValue({ auth, ...bus.client });
 
     const settle = async () => {
         for (let turn = 0; turn < 200; turn += 1) {
@@ -750,10 +765,10 @@ async function setupLinkedCall() {
         throw new Error('linked call did not settle');
     };
 
-    const renderSide = async (role: UseLessonCallOptions['role'], userId: string) => {
+    const renderSide = async (seat: LessonCallSeat, userId: string) => {
         const history: string[] = [];
         const view = renderHook(() => {
-            const call = useLessonCall({ scoreId: 'score', studentId: 'student', role });
+            const call = useLessonCall({ seat });
             if (history.at(-1) !== call.state.status) history.push(call.state.status);
             return call;
         });
@@ -762,8 +777,8 @@ async function setupLinkedCall() {
         return { ...view, history };
     };
 
-    const teacher = await renderSide('teacher', 'owner');
-    const student = await renderSide('student', 'student');
+    const teacher = await renderSide(TEACHER, 'owner');
+    const student = await renderSide(STUDENT, 'student');
     await settle();
 
     const run = async (action: () => Promise<void>) => {
@@ -796,15 +811,68 @@ async function connectedCall() {
     return call;
 }
 
-it('teacher end() moves both sides to ended and clears teacher presence', async () => {
+it.each(['start', 'leave', 'end'] as const)('handles pending media presence before teacher %s', async (action) => {
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+    fetchCallIce.mockResolvedValue({ ok: true, iceServers: [], ttlSeconds: 600, relay: false } satisfies CallIceResult);
+    const { result, identify, channels, unmount } = setup();
+    result.current.setMediaState({ muted: false, cameraOff: false });
+    if (action !== 'start') result.current[action]();
+    await identify('owner');
+    const channel = channels[0]!;
+    channel.status?.('SUBSCRIBED');
+    await act(() => result.current.start());
+
+    expect(channel.track).toHaveBeenLastCalledWith({
+        ...teacherPresence,
+        muted: action !== 'start',
+        cameraOff: action !== 'start',
+    });
+    unmount();
+});
+
+it('shares media presence in both directions and clears remote flags when the peer leaves', async () => {
+    const { teacher, student, run, settle, teardown } = await setupLinkedCall();
+    teacher.result.current.setMediaState({ muted: false, cameraOff: true });
+    await run(() => teacher.result.current.start());
+    expect(teacher.result.current).toMatchObject({ remoteMuted: null, remoteCameraOff: null });
+    expect(student.result.current).toMatchObject({ remoteMuted: false, remoteCameraOff: true });
+
+    student.result.current.setMediaState({ muted: true, cameraOff: false });
+    await run(() => student.result.current.join());
+    expect(teacher.result.current).toMatchObject({ remoteMuted: true, remoteCameraOff: false });
+
+    student.result.current.setMediaState({ muted: false, cameraOff: false });
+    await settle();
+    expect(teacher.result.current).toMatchObject({ remoteMuted: false, remoteCameraOff: false });
+    act(() => student.result.current.leave());
+    await settle();
+    expect(teacher.result.current).toMatchObject({ remoteMuted: null, remoteCameraOff: null });
+    await teardown();
+});
+
+it('End call for both closes the teacher window, tells the student and clears teacher presence', async () => {
     const { bus, teacher, student, settle, teardown } = await connectedCall();
     const teacherStream = localStream();
     const studentStream = localStream();
-    await teacher.result.current.setLocalStream(teacherStream);
-    await student.result.current.setLocalStream(studentStream);
-    expect(student.result.current.teacherInCall).toBe(true);
-    act(() => teacher.result.current.end());
+    const windows = () => (
+        <>
+            <CallWindow role="teacher" call={teacher.result.current} remoteName="Ana" initialStream={teacherStream} />
+            <CallWindow role="student" call={student.result.current} remoteName="Clara" initialStream={studentStream} />
+        </>
+    );
+    const view = render(windows());
     await settle();
+    expect(student.result.current.teacherInCall).toBe(true);
+    const teacherWindow = screen.getByText('Ana').closest('section')!;
+    await userEvent.click(within(teacherWindow).getByRole('button', { name: 'Leave' }));
+    expect(screen.getAllByRole('region', { name: 'Lesson call' })).toHaveLength(2);
+    expect(await screen.findByRole('menuitem', { name: 'Leave call' })).toBeVisible();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'End call for both' }));
+    await settle();
+    view.rerender(windows());
+    const remaining = within(screen.getByRole('region', { name: 'Lesson call' }));
+    expect(remaining.getByRole('alert')).toHaveTextContent('Clara ended the call.');
+    expect(remaining.getAllByRole('button')).toHaveLength(1);
 
     expect(teacher.result.current.state).toEqual({ status: 'ended' });
     expect(student.result.current.state).toEqual({ status: 'ended' });
@@ -931,4 +999,54 @@ it('offer collision through useLessonCall still reaches connected on both sides'
     }
     expect(bus.sent.map((message) => message.event)).not.toContain('call:hangup');
     await teardown();
+});
+
+it('announces a cleaned teacher name in presence and omits emails or student names', async () => {
+    const teacher = setup({ seat: TEACHER });
+    const listener = teacher.auth.onAuthStateChange.mock.lastCall?.[0];
+    await act(async () => {
+        listener('INITIAL_SESSION', { user: { id: 'owner', user_metadata: { display_name: '  Ms. Clara  ' } } });
+    });
+    teacher.channels[0]!.status?.('SUBSCRIBED');
+    expect(teacher.channels[0]!.track).toHaveBeenCalledWith({
+        userId: 'owner',
+        role: 'teacher',
+        inCall: false,
+        muted: true,
+        cameraOff: true,
+        name: 'Ms. Clara',
+    });
+    teacher.unmount();
+
+    const emailTeacher = setup({ seat: TEACHER });
+    const emailListener = emailTeacher.auth.onAuthStateChange.mock.lastCall?.[0];
+    await act(async () => {
+        emailListener('INITIAL_SESSION', {
+            user: { id: 'owner', user_metadata: { display_name: 'clara@school.edu' } },
+        });
+    });
+    emailTeacher.channels[0]!.status?.('SUBSCRIBED');
+    expect(emailTeacher.channels[0]!.track).toHaveBeenCalledWith({
+        userId: 'owner',
+        role: 'teacher',
+        inCall: false,
+        muted: true,
+        cameraOff: true,
+    });
+    emailTeacher.unmount();
+
+    const student = setup({ seat: STUDENT });
+    const studentListener = student.auth.onAuthStateChange.mock.lastCall?.[0];
+    await act(async () => {
+        studentListener('INITIAL_SESSION', { user: { id: 'student', user_metadata: { display_name: 'Ana' } } });
+    });
+    student.channels[0]!.status?.('SUBSCRIBED');
+    expect(student.channels[0]!.track).toHaveBeenCalledWith({
+        userId: 'student',
+        role: 'student',
+        inCall: false,
+        muted: true,
+        cameraOff: true,
+    });
+    student.unmount();
 });

@@ -1,3 +1,5 @@
+import { documentIdBatches } from '@/features/roster/rosterService';
+import { readAllRows } from '@/lib/readAllRows';
 import { getSupabase } from '@/lib/supabase';
 import type { PracticeNoteRow, PracticeNoteUpdate } from '@/types/database';
 
@@ -30,16 +32,17 @@ export const todayIsoDate = (): string => {
 
 /** Notes on a score, newest lesson day first, newest note within the day first. */
 export const listNotes = async (documentId: string): Promise<PracticeNoteRow[]> => {
-    const { data, error } = await getSupabase()
-        .from('practice_notes')
-        .select('*')
-        .eq('document_id', documentId)
-        .order('noted_on', { ascending: false })
-        .order('created_at', { ascending: false });
-    if (error) {
-        throw new Error(`Could not load practice notes: ${error.message}`);
-    }
-    return data;
+    return readAllRows(
+        () =>
+            getSupabase()
+                .from('practice_notes')
+                .select('*')
+                .eq('document_id', documentId)
+                .order('noted_on', { ascending: false })
+                .order('created_at', { ascending: false })
+                .order('id'),
+        'Could not load practice notes',
+    );
 };
 
 /**
@@ -115,25 +118,26 @@ export interface NoteRecipient {
  */
 export const listNoteRecipients = async (documentId: string): Promise<NoteRecipient[]> => {
     const supabase = getSupabase();
-    const { data: assignments, error } = await supabase.from('assignments').select('*').eq('document_id', documentId);
-    if (error) {
-        throw new Error(`Could not load who this score is assigned to: ${error.message}`);
-    }
-    if (assignments.length === 0) {
-        return [];
-    }
-
-    const studentIds = [...new Set(assignments.map((assignment) => assignment.student_user_id))];
-    const { data: roster, error: rosterError } = await supabase
-        .from('managed_students')
-        .select('student_user_id, display_name, archived_at')
-        .in('student_user_id', studentIds);
-    if (rosterError) {
-        throw new Error(`Could not load who this score is assigned to: ${rosterError.message}`);
-    }
+    const assignments = await readAllRows(
+        () => supabase.from('assignments').select('*').eq('document_id', documentId).order('id'),
+        'Could not load who this score is assigned to',
+    );
+    const rosterBatches = await Promise.all(
+        documentIdBatches(assignments.map((assignment) => assignment.student_user_id)).map(async (ids) => {
+            const { data, error } = await supabase
+                .from('managed_students')
+                .select('student_user_id, display_name, archived_at')
+                .in('student_user_id', ids);
+            if (error) {
+                throw new Error(`Could not load who this score is assigned to: ${error.message}`);
+            }
+            return data;
+        }),
+    );
 
     // Archived students keep their history but are no longer someone to write to.
-    return roster
+    return rosterBatches
+        .flat()
         .filter((student) => student.archived_at === null)
         .map((student) => ({ studentUserId: student.student_user_id, displayName: student.display_name }));
 };

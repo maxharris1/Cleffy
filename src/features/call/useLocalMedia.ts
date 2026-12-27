@@ -54,6 +54,7 @@ export type UseLocalMediaResult = {
     level: number;
     start: () => Promise<MediaStream | null>;
     stop: () => void;
+    release: () => MediaStream | null;
     switchCamera: (deviceId: string | null) => Promise<boolean>;
     switchMicrophone: (deviceId: string | null) => Promise<boolean>;
     selectSpeaker: (deviceId: string | null) => void;
@@ -124,6 +125,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
     const mountedRef = useRef(true);
     const meterRef = useRef<AudioLevelMeter | null>(null);
     const meterTrackRef = useRef<MediaStreamTrack | null>(null);
+    const releasedTracksRef = useRef(new WeakSet<MediaStreamTrack>());
 
     useLayoutEffect(() => {
         optionsRef.current = options;
@@ -202,16 +204,24 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
         }
     }, []);
 
+    const stopOwnedTracks = useCallback((stream: MediaStream | null) => {
+        for (const track of stream?.getTracks() ?? []) {
+            if (!releasedTracksRef.current.has(track)) {
+                track.stop();
+            }
+        }
+    }, []);
+
     const makeGuardedSetter = useCallback(
         (epoch: number): LocalMediaStreamSetter =>
             async (nextStream) => {
                 if (!mountedRef.current || epoch !== sessionEpochRef.current) {
-                    stopStreamTracks(nextStream);
+                    stopOwnedTracks(nextStream);
                     return;
                 }
                 await optionsRef.current.setLocalStream?.(nextStream);
             },
-        [],
+        [stopOwnedTracks],
     );
 
     const clearEngineStream = useCallback(() => {
@@ -238,6 +248,22 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
             clearEngineStream();
         }
     }, [clearEngineStream, syncLevelMeter]);
+
+    const release = useCallback((): MediaStream | null => {
+        const released = streamRef.current;
+        for (const track of released?.getTracks() ?? []) {
+            releasedTracksRef.current.add(track);
+        }
+        sessionEpochRef.current += 1;
+        callKeyRef.current = {};
+        startPromiseRef.current = null;
+        syncLevelMeter(null);
+        streamRef.current = null;
+        if (mountedRef.current) {
+            setStream(null);
+        }
+        return released;
+    }, [syncLevelMeter]);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -379,10 +405,11 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
                 createMediaStream: opts.createMediaStream,
                 callKey,
                 setLocalStream: makeGuardedSetter(epoch),
+                ownsStream: () => mountedRef.current && epoch === sessionEpochRef.current,
             });
 
             if (!mountedRef.current || epoch !== sessionEpochRef.current) {
-                stopStreamTracks(result.stream);
+                stopOwnedTracks(result.stream);
                 return false;
             }
 
@@ -405,7 +432,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
             }
             return true;
         },
-        [makeGuardedSetter, syncLevelMeter, updatePermissionState, updatePreferences],
+        [makeGuardedSetter, stopOwnedTracks, syncLevelMeter, updatePermissionState, updatePreferences],
     );
 
     const switchCamera = useCallback(
@@ -488,6 +515,7 @@ export function useLocalMedia(options: UseLocalMediaOptions = {}): UseLocalMedia
         level,
         start,
         stop,
+        release,
         switchCamera,
         switchMicrophone,
         selectSpeaker,

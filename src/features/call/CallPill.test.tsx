@@ -1,10 +1,15 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderWithoutSurface, screen, within } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { registerCallSurface } from '@/features/call/callSurface';
 import { CallWindow } from '@/features/call/CallWindow';
 import type { UseLessonCallResult } from '@/features/call/useLessonCall';
 import { setStandTarget } from '@/features/viewer/stand/standMode';
 import { useViewerStore } from '@/state/store';
+
+const Surface = ({ children }: { children: ReactNode }) => <div ref={registerCallSurface}>{children}</div>;
+const render = (ui: ReactElement) => renderWithoutSurface(ui, { wrapper: Surface });
 
 const inset = () => document.documentElement.style.getPropertyValue('--viewer-right-dock');
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -19,15 +24,19 @@ const connectedCall = (): UseLessonCallResult => ({
     }) as unknown as MediaStream,
     relay: false,
     teacherInCall: true,
+    remoteMuted: null,
+    remoteCameraOff: null,
     start: vi.fn(),
     join: vi.fn(),
     leave: vi.fn(),
     end: vi.fn(),
     setLocalStream: vi.fn(),
+    setMediaState: vi.fn(),
 });
 
 beforeEach(() => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise(() => undefined) } });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         return DOMRect.fromRect({ width: parseFloat(this.style.width) || 1440, height: 900 });
     });

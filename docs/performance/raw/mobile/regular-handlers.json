@@ -1,0 +1,104 @@
+[
+    {
+        "time": "2026-12-18T01:00:17.333000",
+        "ms": 636,
+        "cold": true,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 156.3,
+            "auth": 143.5,
+            "import_preflight": 109.4,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.4,
+            "db_doc_write": 152.6,
+            "url_sign": 67.9
+        }
+    },
+    {
+        "time": "2026-12-18T01:00:20.744000",
+        "ms": 577.3,
+        "cold": true,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 122.4,
+            "auth": 88.6,
+            "import_preflight": 130.7,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.3,
+            "db_doc_write": 162.4,
+            "url_sign": 68.7
+        }
+    },
+    {
+        "time": "2026-12-18T01:00:24.411000",
+        "ms": 458,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 109.7,
+            "auth": 70.9,
+            "import_preflight": 81.3,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 136,
+            "url_sign": 59
+        }
+    },
+    {
+        "time": "2026-12-18T01:00:31.526000",
+        "ms": 434,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 84.3,
+            "auth": 42.8,
+            "import_preflight": 99.7,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 137.2,
+            "url_sign": 68.9
+        }
+    },
+    {
+        "time": "2026-12-18T01:00:33.594000",
+        "ms": 500.8,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 161.6,
+            "auth": 52.5,
+            "import_preflight": 77.3,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 133.8,
+            "url_sign": 74.4
+        }
+    },
+    {
+        "time": "2026-12-18T01:00:35.826000",
+        "ms": 434,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 64.9,
+            "auth": 50,
+            "import_preflight": 88.1,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 189.8,
+            "url_sign": 40.3
+        }
+    }
+]

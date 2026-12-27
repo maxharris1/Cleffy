@@ -39,7 +39,7 @@ vi.mock('@/lib/supabase', () => ({
     requireSupabaseConfig: () => ({ url: 'https://project.test', anonKey: 'anon-key' }),
 }));
 
-const request = { scoreId: 'score-1', studentId: 'student-1' };
+const request = { rosterId: 'roster-1' };
 
 const jsonResponse = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -78,7 +78,7 @@ describe('fetchCallIce', () => {
         session.token = 'tok-abc';
     });
 
-    it('posts the score and student to call-ice and returns a valid TURN answer', async () => {
+    it('posts the roster id to call-ice and returns a valid TURN answer', async () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
 
         await expect(fetchCallIce(request)).resolves.toEqual({ ok: true, ...turnAnswer });
@@ -524,8 +524,8 @@ const createEngine = (role: CallRole, fetchIce?: FetchCallIceFn) => {
     const engine = new CallPeerEngine({
         role,
         selfId: role === 'teacher' ? 'teacher-1' : 'student-1',
-        scoreId: request.scoreId,
-        studentId: request.studentId,
+        rosterId: request.rosterId,
+        studentId: wireIds.studentId,
         channel,
         createPeerConnection,
         createMediaStream,
@@ -556,8 +556,21 @@ const createFakeCallChannelHarness = () => {
     };
 
     const channels: FakeRealtimeChannel[] = [];
+    const activeRow = {
+        id: request.rosterId,
+        teacher_id: 'teacher-1',
+        student_user_id: 'student-1',
+        archived_at: null,
+    };
     const supabase = {
-        rpc: vi.fn().mockResolvedValue({ data: { status: 'open', epoch: 0 }, error: null }),
+        from: vi.fn(() => ({
+            select: vi.fn(() => ({
+                eq: vi.fn(() => ({
+                    maybeSingle: vi.fn().mockResolvedValue({ data: activeRow, error: null }),
+                })),
+            })),
+        })),
+        rpc: vi.fn().mockResolvedValue({ data: false, error: null }),
         channel: vi.fn(() => {
             const ch: FakeRealtimeChannel = {
                 status: () => undefined,
@@ -586,7 +599,7 @@ const createFakeCallChannelHarness = () => {
     };
     const callChannel = new CallChannel({
         supabase: supabase as unknown as TypedSupabaseClient,
-        scoreId: request.scoreId,
+        rosterId: request.rosterId,
         ownerId: 'teacher-1',
         studentId: 'student-1',
         self: selfPresence,
@@ -738,6 +751,47 @@ describe('CallPeerEngine', () => {
         },
     );
 
+    it('publishes media presence on join and changes, then resets both flags on leave', async () => {
+        const { engine, presences } = createEngine('student', async () => ({ ok: true, ...turnAnswer }));
+        engine.setMediaState({ muted: false, cameraOff: true });
+        expect(presences).toEqual([]);
+
+        await engine.join();
+        engine.setMediaState({ muted: false, cameraOff: false });
+        engine.setMediaState({ muted: false, cameraOff: false });
+        engine.leave();
+        await engine.join();
+        expect(presences).toEqual([
+            { inCall: true, muted: false, cameraOff: true },
+            { inCall: true, muted: false, cameraOff: false },
+            { inCall: false, muted: true, cameraOff: true },
+            { inCall: true, muted: true, cameraOff: true },
+        ]);
+        engine.leave();
+    });
+
+    it('keeps teacher media presence live after rearm between offers', async () => {
+        const { engine, presences } = createEngine('teacher', async () => ({ ok: true, ...turnAnswer }));
+        engine.setMediaState({ muted: false, cameraOff: false });
+        await engine.start();
+        await engine.handleMessage({
+            event: 'call:offer',
+            payload: { from: 'student-1', callId: 'call-1', sdp: 'v=0\r\noffer' },
+        });
+        await engine.handleMessage({
+            event: 'call:hangup',
+            payload: { from: 'student-1', callId: 'call-1', reason: 'left' },
+        });
+
+        expect(engine.getSnapshot().state.status).toBe('ringing');
+        engine.setMediaState({ muted: true, cameraOff: false });
+        expect(presences).toEqual([
+            { inCall: true, muted: false, cameraOff: false },
+            { inCall: true, muted: true, cameraOff: false },
+        ]);
+        engine.end();
+    });
+
     it('treats wrong-role start() and join() calls as no-ops', async () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(turnAnswer));
         const teacher = createEngine('teacher');
@@ -822,7 +876,7 @@ describe('CallPeerEngine', () => {
         expect(snapshots.map((s) => s.state)).toEqual([{ status: 'starting' }]);
     });
 
-    it('passes scoreId, studentId, and signal to an injected fetchIce and ignores late resolution after abort', async () => {
+    it('passes rosterId and signal to an injected fetchIce and ignores late resolution after abort', async () => {
         let resolveIce!: (result: Awaited<ReturnType<typeof fetchCallIce>>) => void;
         const fetchIce = vi.fn<FetchCallIceFn>(
             () =>
@@ -836,8 +890,8 @@ describe('CallPeerEngine', () => {
         const engine = new CallPeerEngine({
             role: 'teacher',
             selfId: 'teacher-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel,
             createPeerConnection,
             fetchIce,
@@ -1392,8 +1446,8 @@ describe('CallPeerEngine', () => {
         const engine = new CallPeerEngine({
             role: 'student',
             selfId: 'student-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: callChannel,
             createPeerConnection,
         });
@@ -1463,8 +1517,8 @@ describe('CallPeerEngine', () => {
         const engine = new CallPeerEngine({
             role: 'student',
             selfId: 'student-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel,
             createPeerConnection,
             onChange: (snapshot) => snapshots.push(snapshot),
@@ -1525,8 +1579,8 @@ describe('CallPeerEngine', () => {
         const teacher = new CallPeerEngine({
             role: 'teacher',
             selfId: 'teacher-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: teacherChannel,
             createPeerConnection: teacherPcFactory.createPeerConnection,
         });
@@ -1561,8 +1615,8 @@ describe('CallPeerEngine', () => {
         const student = new CallPeerEngine({
             role: 'student',
             selfId: 'student-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: studentChannel,
             createPeerConnection: studentPcFactory.createPeerConnection,
         });
@@ -1598,8 +1652,8 @@ describe('CallPeerEngine', () => {
         const engine = new CallPeerEngine({
             role: 'student',
             selfId: 'student-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: callChannel,
             createPeerConnection,
         });
@@ -1655,8 +1709,8 @@ describe('CallPeerEngine', () => {
         const student = new CallPeerEngine({
             role: 'student',
             selfId: 'student-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: {
                 send: studentSend,
                 setPresence: (presence) => presences.push(presence),
@@ -1689,8 +1743,8 @@ describe('CallPeerEngine', () => {
         const teacher = new CallPeerEngine({
             role: 'teacher',
             selfId: 'teacher-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: {
                 send: async (message) => {
                     if (message.event === 'call:answer' && failAnswer) {
@@ -1735,8 +1789,8 @@ describe('CallPeerEngine', () => {
         const cancelStudent = new CallPeerEngine({
             role: 'student',
             selfId: 'student-1',
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: { send: cancelSpySend, setPresence: () => undefined },
             createPeerConnection: cancelPcFactory.createPeerConnection,
         });
@@ -2519,6 +2573,7 @@ describe('CallPeerEngine ICE credential refresh', () => {
 
         await vi.advanceTimersByTimeAsync(539_999);
         expect(fetchIce).toHaveBeenCalledTimes(1);
+        expect(fetchIce).toHaveBeenCalledWith(request, { signal: expect.any(AbortSignal) });
         expect(conn.configurations).toEqual([]);
 
         await vi.advanceTimersByTimeAsync(1);
@@ -2956,8 +3011,8 @@ const createLinkedCall = () => {
         new CallPeerEngine({
             role,
             selfId: role === 'teacher' ? wireIds.ownerId : wireIds.studentId,
-            scoreId: request.scoreId,
-            studentId: request.studentId,
+            rosterId: request.rosterId,
+            studentId: wireIds.studentId,
             channel: bus[role],
             fetchIce,
             createPeerConnection: () => {
