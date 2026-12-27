@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 
-import { attest16Gate } from '@/features/auth/ageCheck';
 import { AuthCredentialsForm } from '@/features/auth/AuthCredentialsForm';
 import { type AuthNextPath, loginPathWithNext, parseAuthNext } from '@/features/auth/authRedirect';
 import { clearGoogleAuthNext, rememberGoogleAuthNext } from '@/features/auth/googleSignIn';
@@ -13,7 +12,6 @@ import { ResendConfirmation } from '@/features/auth/ResendConfirmation';
 import { requestEmailSignUpCode, signUpWithPassword, verifyEmailSignUpCode } from '@/features/auth/session';
 import { TurnstileField } from '@/features/auth/TurnstileField';
 import { useTurnstileToken } from '@/features/auth/useTurnstileToken';
-import { AgreementNote } from '@/features/legal/AgreementNote';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
@@ -104,7 +102,6 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                     captchaAction="signup"
                     footer={
                         <>
-                            <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
                             <GoogleSignInButton next={next} />
                             <p className={`mt-6 ${formNoteClassName}`}>
                                 Prefer a code?{' '}
@@ -116,7 +113,7 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                         </>
                     }
                     onSubmit={async ({ email: nextEmail, password, captchaToken }) => {
-                        const result = await signUpWithPassword(nextEmail, password, captchaToken, attest16Gate());
+                        const result = await signUpWithPassword(nextEmail, password, captchaToken);
                         if (result.needsEmailConfirmation) {
                             rememberGoogleAuthNext(next, nextEmail);
                             setEmail(nextEmail);
@@ -136,7 +133,6 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                     captchaAction="signup"
                     footer={
                         <>
-                            <AgreementNote variant="attest16" tone="form-note" className="mt-4" />
                             <GoogleSignInButton next={next} />
                             <p className={`mt-6 ${formNoteClassName}`}>
                                 <button
@@ -151,7 +147,7 @@ const RegisterForm = ({ next, loginPath }: { next: AuthNextPath; loginPath: stri
                         </>
                     }
                     onSubmit={async ({ email: nextEmail, captchaToken }) => {
-                        const result = await requestEmailSignUpCode(nextEmail, captchaToken, attest16Gate());
+                        const result = await requestEmailSignUpCode(nextEmail, captchaToken);
                         if (result.sessionReady) {
                             navigate(next, { replace: true });
                             return;
@@ -213,7 +209,7 @@ const EmailCodeStep = ({
             return;
         }
         try {
-            const result = await requestEmailSignUpCode(email, wait.token, attest16Gate());
+            const result = await requestEmailSignUpCode(email, wait.token);
             if (result.sessionReady) {
                 onVerified();
                 return;

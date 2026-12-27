@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { attest16Gate } from '@/features/auth/ageCheck';
 import { requestEmailSignUpCode, verifyEmailSignUpCode } from '@/features/auth/session';
 import { captureAttribution, readAttribution, resetAttributionForTests } from '@/lib/attribution';
 
@@ -14,7 +13,6 @@ vi.mock('@/lib/supabase', () => ({
 
 vi.mock('@/lib/webEvents', () => ({ track: h.track }));
 
-const gate = attest16Gate(new Date('2026-12-13T20:00:00.000Z'));
 const NOW = Date.parse('2026-12-13T20:00:00.000Z');
 
 const freshUser = {
@@ -55,11 +53,11 @@ const otpCall = () =>
     };
 
 describe('requestEmailSignUpCode', () => {
-    it('mails a code with the same age gate and attribution a password sign-up sends', async () => {
+    it('mails a code with attribution and no age_gate', async () => {
         captureAttribution({ pathname: '/try', search: '?utm_campaign=launch_v1&utm_content=hero_a' });
         h.signInWithOtp.mockResolvedValue({ data: { user: null, session: null }, error: null });
 
-        await expect(requestEmailSignUpCode('Teacher@Example.com', null, gate)).resolves.toEqual({
+        await expect(requestEmailSignUpCode('Teacher@Example.com', null)).resolves.toEqual({
             sessionReady: false,
         });
 
@@ -67,7 +65,8 @@ describe('requestEmailSignUpCode', () => {
         expect(otpCall().options.shouldCreateUser).toBe(true);
         expect(otpCall().options.emailRedirectTo).toBe(`${window.location.origin}/auth/callback`);
         expect(otpCall().options).not.toHaveProperty('captchaToken');
-        expect(otpCall().options.data).toEqual({ age_gate: gate, attribution: readAttribution() });
+        expect(otpCall().options.data).toEqual({ attribution: readAttribution() });
+        expect(otpCall().options.data).not.toHaveProperty('age_gate');
         expect(otpCall().options.data['attribution']).toEqual(
             expect.objectContaining({ utm_campaign: 'launch_v1', utm_content: 'hero_a', landing_path: '/try' }),
         );
@@ -76,14 +75,14 @@ describe('requestEmailSignUpCode', () => {
 
     it('sends a captcha token when the form has one, and omits attribution when there is none', async () => {
         h.signInWithOtp.mockResolvedValue({ data: { user: null, session: null }, error: null });
-        await requestEmailSignUpCode('a@example.com', 'cf-token', gate);
+        await requestEmailSignUpCode('a@example.com', 'cf-token');
         expect(otpCall().options.captchaToken).toBe('cf-token');
-        expect(JSON.parse(JSON.stringify(otpCall().options.data))).toEqual({ age_gate: gate });
+        expect(otpCall().options.data).toBeUndefined();
     });
 
     it('does not count a sign-up when the code cannot be sent', async () => {
         h.signInWithOtp.mockResolvedValue({ data: { user: null, session: null }, error: new Error('rate') });
-        await expect(requestEmailSignUpCode('a@example.com', null, gate)).rejects.toThrow('rate');
+        await expect(requestEmailSignUpCode('a@example.com', null)).rejects.toThrow('rate');
         expect(h.track).not.toHaveBeenCalled();
     });
 
@@ -92,7 +91,7 @@ describe('requestEmailSignUpCode', () => {
             data: { user: freshUser, session: { access_token: 'token' } },
             error: null,
         });
-        await expect(requestEmailSignUpCode('a@example.com', null, gate)).resolves.toEqual({ sessionReady: true });
+        await expect(requestEmailSignUpCode('a@example.com', null)).resolves.toEqual({ sessionReady: true });
         expect(h.track).toHaveBeenCalledExactlyOnceWith('signup_completed');
     });
 });
