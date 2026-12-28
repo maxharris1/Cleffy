@@ -210,6 +210,18 @@ describe('check-migration-order on the pre-review path', () => {
         const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> };
         expect(pkg.scripts['migrations:order']).toBe('node scripts/check-migration-order.mjs');
     });
+
+    it('CI fast-checks runs migrations:order against the pull request base', () => {
+        const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+        const job = /^ {4}fast-checks:\n([\s\S]*?)(?=^ {4}[a-z0-9-]+:\s*$)/m.exec(ci)?.[1] ?? '';
+        expect(job, 'Keep the migrations:order step in the fast-checks job.').not.toBe('');
+        expect(job).toContain('fetch-depth: 0');
+        expect(
+            job,
+            'Run npm run migrations:order in CI so a new migration that is stale or shares a version with the base fails before merge. Compare against origin/${{ github.base_ref }} on pull requests.',
+        ).toMatch(/npm run migrations:order -- --base/);
+        expect(job).toContain('github.base_ref');
+    });
 });
 
 describe('check-migration-order on paths Git would quote', () => {

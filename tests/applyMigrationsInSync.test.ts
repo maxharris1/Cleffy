@@ -54,8 +54,18 @@ const statements = (sql: string): string =>
         .join('\n');
 
 it('gives every Supabase migration a unique version', () => {
-    const versions = migrationFiles.map((name) => name.split('_')[0]);
-    expect(versions.filter((version, index) => versions.indexOf(version) !== index)).toEqual([]);
+    const filesByVersion = new Map<string, string[]>();
+    for (const name of migrationFiles) {
+        const version = name.split('_')[0] ?? name;
+        filesByVersion.set(version, [...(filesByVersion.get(version) ?? []), name]);
+    }
+    const collisions = [...filesByVersion.entries()]
+        .filter(([, files]) => files.length > 1)
+        .map(([version, files]) => `${version}: ${files.join(', ')}`);
+    expect(
+        collisions,
+        'Rename each colliding migration to a unique 14-digit version after the newest file, then run npm run migrations:order.',
+    ).toEqual([]);
 });
 
 describe('scripts/apply-migrations.sql', () => {
