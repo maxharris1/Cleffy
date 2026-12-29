@@ -187,10 +187,17 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             expect((await user.storage.from('scores').download(pdfPath(id))).data).toBeNull();
         };
 
-        const holders = async (copyId: string) => {
-            const { data, error } = await admin.from('assignments').select('student_user_id').eq('document_id', copyId);
-            expect(error).toBeNull();
-            return data!.map((row) => row.student_user_id);
+        const expectHolders = async (copyId: string, ids: string[]) => {
+            const assigned = await admin.from('assignments').select('student_user_id').eq('document_id', copyId);
+            expect(assigned.error).toBeNull();
+            expect(assigned.data!.map((row) => row.student_user_id)).toEqual(ids);
+            const members = await admin
+                .from('document_members')
+                .select('user_id')
+                .eq('document_id', copyId)
+                .neq('role', 'owner');
+            expect(members.error).toBeNull();
+            expect(members.data!.map((row) => row.user_id)).toEqual(ids);
         };
 
         const createGroupCopy = async () => {
@@ -410,12 +417,12 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
         });
 
         it('group copy controls: unassign and archive with the original present keep the copy', async () => {
-            const { a, b, original, copyId, attached, detached } = await createGroupCopy();
+            const { a, b, original, copyId, attached } = await createGroupCopy();
 
             await unassignScore(copyId, a.id);
             await sweep();
             expect(await documentRow(copyId)).toEqual(attached);
-            expect(await holders(copyId)).toEqual([b.id]);
+            await expectHolders(copyId, [b.id]);
             await expectRefused(a.user, original.id);
             await expectReads(b.user, original.id, ORIGINAL_PDF);
             expect(await usage()).toBe(764);
@@ -423,7 +430,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             await setArchived(b.id, true);
             await sweep();
             expect(await documentRow(copyId)).toEqual(attached);
-            expect(await holders(copyId)).toEqual([b.id]);
+            await expectHolders(copyId, [b.id]);
             await expectRefused(b.user, original.id);
             await expectReads(teacher, original.id, ORIGINAL_PDF);
             expect(await usage()).toBe(764);
@@ -431,12 +438,15 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             await setArchived(b.id, false);
             await expectReads(b.user, original.id, ORIGINAL_PDF);
 
-            await deleteOriginal(original);
+            await unassignScore(copyId, b.id);
             await sweep();
-            expect(await documentRow(copyId)).toEqual(detached);
-            await expectReads(b.user, original.id, ORIGINAL_PDF);
+            await expectHolders(copyId, []);
+            expect(await documentRow(copyId)).toEqual(attached);
+            await expectRefused(b.user, original.id);
+            await expectReads(teacher, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(764);
 
-            await deleteStudent(b.id);
+            await deleteOriginal(original);
             expect(await documentRow(copyId)).toBeNull();
             await sweep();
             await expectNothingLeft(original.id, copyId);
