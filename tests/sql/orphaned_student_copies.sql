@@ -11,8 +11,8 @@
 --     bash scripts/ci/sql-proof.sh "$DB_URL" tests/sql/orphaned_student_copies.sql
 --
 -- Proves 20270109120000_delete_orphaned_student_copies.sql. The migration is
--- included twice: once up front (and again, so a rerun is the same), and once
--- after the fixtures that stand in for copies already left behind.
+-- included twice up front, and twice more over orphans and live holders built
+-- without its triggers.
 --
 -- Every row should read `t`; the last line is `failures | total`.
 \set ON_ERROR_STOP on
@@ -261,47 +261,189 @@ select pg_temp.chk('18b deleting an original drops unheld copies, and clients ca
     from pg_proc p
     where p.oid = 'public.delete_unheld_copies_of_original()'::regprocedure$q$);
 
--- Copies already left behind. Inserted as the table owner: a client cannot
--- insert a copy, and cannot clear copy_of. The cleanup runs when the
--- migration is applied again.
+-- With the upgrade's triggers in place no orphan forms, and its cleanup would
+-- have nothing to find.
 select pg_temp.as_server();
-insert into public.documents (id, owner_id, title, storage_path) values
-(pg_temp.u(70), pg_temp.u(1), 'Gone', pg_temp.u(70)::text || '/original.pdf'),
-(pg_temp.u(80), pg_temp.u(1), 'Kept', pg_temp.u(80)::text || '/original.pdf'),
-(pg_temp.u(90), pg_temp.u(1), 'Still', pg_temp.u(90)::text || '/original.pdf');
-insert into public.documents (id, owner_id, title, storage_path, copy_of, copy_kind) values
-(pg_temp.u(71), pg_temp.u(1), 'Gone', 'ignored', pg_temp.u(70), 'student'),
-(pg_temp.u(81), pg_temp.u(1), 'Kept', 'ignored', pg_temp.u(80), 'student'),
-(pg_temp.u(91), pg_temp.u(1), 'Still', 'ignored', pg_temp.u(90), 'student');
-insert into public.document_members (document_id, user_id, role) values
-(pg_temp.u(81), pg_temp.u(6), 'editor');
-delete from public.documents where id in (pg_temp.u(70), pg_temp.u(80));
+create temp table t_triggers as
+select t.tgname, pg_get_triggerdef(t.oid) as def
+from pg_trigger t
+where t.tgname in ('users_delete_orphan_copies', 'documents_note_unheld_copies', 'documents_delete_unheld_copies');
+drop trigger users_delete_orphan_copies on auth.users;
+drop trigger documents_note_unheld_copies on public.documents;
+drop trigger documents_delete_unheld_copies on public.documents;
+
+create function pg_temp.label(p uuid) returns text language sql as $f$ select name from t_ids where id = p $f$;
+-- An object's removal is observed as its storage.objects row going, not as the
+-- storage backend's bytes going.
+create function pg_temp.state_text(p_documents text, p_holders text, p_queued text, p_held text, p_objects text)
+returns text language sql as $f$
+select format('documents [%s] holders [%s] queued [%s] held [%s] objects [%s]',
+              p_documents, p_holders, p_queued, p_held, p_objects) $f$;
+create function pg_temp.replay_state() returns text language sql as $f$
+select pg_temp.state_text(
+    (select string_agg(pg_temp.label(d.id) || coalesce('>' || pg_temp.label(d.copy_of), ''), ' ' order by pg_temp.label(d.id) collate "C")
+     from public.documents d where pg_temp.label(d.id) ~ '^[HO]\d'),
+    (select string_agg(h.holder, ' ' order by h.holder collate "C")
+     from (
+         select pg_temp.label(a.document_id) || ':assigned:' || right(a.student_user_id::text, 3) as holder
+         from public.assignments a where pg_temp.label(a.document_id) ~ '^[HO]\d'
+         union all
+         select pg_temp.label(m.document_id) || ':member:' || right(m.user_id::text, 3)
+         from public.document_members m where pg_temp.label(m.document_id) ~ '^[HO]\d' and m.role <> 'owner'
+     ) h),
+    (select string_agg(pg_temp.label(c.document_id), ' ' order by pg_temp.label(c.document_id) collate "C")
+     from public.document_storage_cleanup c where pg_temp.label(c.document_id) ~ '^[HO]\d' and not c.held_by_copies),
+    (select string_agg(pg_temp.label(c.document_id), ' ' order by pg_temp.label(c.document_id) collate "C")
+     from public.document_storage_cleanup c where pg_temp.label(c.document_id) ~ '^[HO]\d' and c.held_by_copies),
+    (select string_agg(t.name, ' ' order by t.name collate "C")
+     from t_ids t join storage.objects o on o.bucket_id = 'scores' and o.name = t.id::text || '/original.pdf'
+     where t.name ~ '^[HO]\d')) $f$;
+create function pg_temp.report(p_name text, p_actual text, p_expected text) returns void language sql as $f$
+insert into t_results
+values (p_name, p_actual is not distinct from p_expected,
+        p_actual || case when p_actual is distinct from p_expected then ' EXPECTED ' || p_expected else '' end) $f$;
+create function pg_temp.all_rows() returns table (source text, doc uuid, line jsonb) language sql as $f$
+select 'document', id, to_jsonb(d) from public.documents d
+union all select 'assignment', document_id, to_jsonb(a) from public.assignments a
+union all select 'member', document_id, to_jsonb(m) from public.document_members m
+union all select 'queue', document_id, to_jsonb(c) from public.document_storage_cleanup c
+union all select 'object', null, to_jsonb(o) from storage.objects o $f$;
+create function pg_temp.sweep_as_owner() returns text language plpgsql as $f$
+declare
+    v_folder uuid;
+    v_removed text[] := '{}';
+    v_no_object text[] := '{}';
+    v_unfinished text[] := '{}';
+begin
+    for v_folder in
+        select document_id from public.document_storage_cleanup order by pg_temp.label(document_id) collate "C"
+    loop
+        delete from storage.objects where bucket_id = 'scores' and name = v_folder::text || '/original.pdf';
+        if found then
+            v_removed := v_removed || pg_temp.label(v_folder);
+        else
+            v_no_object := v_no_object || pg_temp.label(v_folder);
+        end if;
+        if not public.finish_document_storage_cleanup(v_folder) then
+            v_unfinished := v_unfinished || pg_temp.label(v_folder);
+        end if;
+    end loop;
+    return format('removed [%s] nothing removed [%s] unfinished [%s]', array_to_string(v_removed, ' '),
+                  array_to_string(v_no_object, ' '), array_to_string(v_unfinished, ' '));
+end $f$;
+grant execute on all functions in schema pg_temp to authenticated;
+
+insert into auth.users (id, aud, role, email)
+values (pg_temp.u(200), 'authenticated', 'authenticated', 'replay-teacher@copies.test'),
+       (pg_temp.u(201), 'authenticated', 'authenticated', 'replay-other@copies.test');
+insert into auth.users (id, aud, role, email, raw_app_meta_data)
+select pg_temp.u(n), 'authenticated', 'authenticated', 'replay-' || n || '@students.cleffy.app', '{"user_type":"student"}'::jsonb
+from generate_series(221, 230) n;
+insert into public.managed_students (id, teacher_id, student_user_id, display_name, login_code_hash, auth_method, username, claimed_at)
+select pg_temp.u(100 + n), case when n = 230 then pg_temp.u(201) else pg_temp.u(200) end, pg_temp.u(n),
+       'Student ' || n, null, 'code', 'replay_student_' || n, now()
+from generate_series(221, 230) n;
+insert into public.subscriptions (stripe_subscription_id, user_id, tier, status, current_period_end, mode, collection_method)
+values ('sub_replay_1', pg_temp.u(200), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically'),
+       ('sub_replay_2', pg_temp.u(201), 'teacher', 'active', now() + interval '30 days', 'live', 'charge_automatically');
+
+-- O1-O5 become orphans; H1-H6 keep a legitimate reference.
+insert into t_ids
+select v.name, pg_temp.u(v.n)
+from (values ('O1', 211), ('O2', 212), ('O3', 213), ('O4', 214), ('O5', 215),
+             ('H1', 241), ('H2', 242), ('H3', 243), ('H4', 244), ('H5', 245), ('H6', 246)) v (name, n);
+insert into public.documents (id, owner_id, title, storage_path)
+select id, case when name = 'H4' then pg_temp.u(201) else pg_temp.u(200) end, 'Replay ' || name, id::text || '/original.pdf'
+from t_ids where name ~ '^[HO]\d$';
+
+select pg_temp.as_user(200);
+insert into t_ids select 'O1-copy', c from public.assign_copies(pg_temp.id('O1'), array[pg_temp.u(221)]) c;
+insert into t_ids select 'O2-copy', c from public.assign_copies(pg_temp.id('O2'), array[pg_temp.u(222)]) c;
+insert into t_ids select 'O3-copy', c from public.assign_copies(pg_temp.id('O3'), array[pg_temp.u(223)]) c;
+insert into t_ids select 'O4-copy', c from public.assign_copies(pg_temp.id('O4'), array[pg_temp.u(224)]) c;
+insert into t_ids select 'O5-copy', c from public.assign_copies(pg_temp.id('O5'), array[pg_temp.u(225), pg_temp.u(226)], 'group') c;
+insert into t_ids select 'H1-copy', c from public.assign_copies(pg_temp.id('H1'), array[pg_temp.u(227)]) c;
+insert into t_ids select 'H2-copy', c from public.assign_copies(pg_temp.id('H2'), array[pg_temp.u(228), pg_temp.u(229)], 'group') c;
+insert into t_ids select 'H3-copy', c from public.assign_copies(pg_temp.id('H3'), array[pg_temp.u(224)]) c;
+insert into t_ids select 'H5-copy', c from public.assign_copies(pg_temp.id('H5'), array[pg_temp.u(227)]) c;
+insert into t_ids select 'H6-copy', c from public.assign_copies(pg_temp.id('H6'), array[pg_temp.u(227)]) c;
+select pg_temp.as_user(201);
+insert into t_ids select 'H4-copy', c from public.assign_copies(pg_temp.id('H4'), array[pg_temp.u(230)]) c;
+
+select pg_temp.as_server();
+insert into storage.objects (bucket_id, name, owner, metadata)
+select 'scores', id::text || '/original.pdf', case when name = 'H4' then pg_temp.u(201) else pg_temp.u(200) end,
+       '{"size": 100, "mimetype": "application/pdf"}'
+from t_ids where name ~ '^[HO]\d$' or name = 'O3-copy';
+-- H1 is held by membership alone, H6 by assignment alone, so each of the
+-- cleanup's two holder guards has a row only it protects.
+delete from public.assignments where document_id = pg_temp.id('H1-copy');
+delete from public.document_members where document_id = pg_temp.id('H6-copy') and role <> 'owner';
+
+select pg_temp.as_user(200);
+select pg_temp.repoint('O3-copy');
+select public.unassign_score(pg_temp.id('O4-copy'), pg_temp.u(224));
+select public.unassign_score(pg_temp.id('H3-copy'), pg_temp.u(224));
+-- O2 loses its score before its student, O1 its student before its score.
+delete from public.documents where id = pg_temp.id('O2');
+select pg_temp.as_server();
+delete from auth.users where id in (select pg_temp.u(n) from generate_series(221, 228) n where n not in (224, 227));
+select pg_temp.as_user(200);
+delete from public.documents where id in (select id from t_ids where name in ('O1', 'O3', 'O4', 'O5', 'H1', 'H2', 'H6'));
+select pg_temp.sweep_as_owner();
+
+\set live 'H1-copy H2-copy H3 H3-copy>H3 H4 H4-copy>H4 H5 H5-copy>H5 H6-copy'
+\set holders 'H1-copy:member:227 H2-copy:assigned:229 H2-copy:member:229 H4-copy:assigned:230 H4-copy:member:230 H5-copy:assigned:227 H5-copy:member:227 H6-copy:assigned:227'
+\set queued 'O1 O1-copy O2 O2-copy O3-copy O4 O4-copy O5 O5-copy'
+\set all_objects 'H1 H2 H3 H4 H5 H6 O1 O2 O3-copy O4 O5'
+select pg_temp.as_server();
+select pg_temp.report('19 before the upgrade: five orphans are stranded and a sweep cannot free their PDFs',
+    pg_temp.replay_state(),
+    pg_temp.state_text(:'live' || ' O1-copy O2-copy O3-copy O4-copy O5-copy', :'holders', '', 'H1 H2 H6 O1 O2 O4 O5', :'all_objects'));
+create temp table t_before as select * from pg_temp.all_rows();
 
 set local client_min_messages = warning;
 \ir ../../supabase/migrations/20270109120000_delete_orphaned_student_copies.sql
 reset client_min_messages;
+create temp table t_pass1 as select * from pg_temp.all_rows();
+select pg_temp.report('20 upgrade pass 1: the orphans are gone, their PDFs are queued, and every object is still there',
+    pg_temp.replay_state(),
+    pg_temp.state_text(:'live', :'holders', :'queued', 'H1 H2 H6', :'all_objects'));
+select pg_temp.report('20b pass 1 loses no document, holder or object except the five orphans', (
+    select coalesce(string_agg(l.source || ' ' || coalesce(pg_temp.label(l.doc), l.line::text), ', '), 'none')
+    from (select * from t_before where source <> 'queue' except select * from t_pass1) l
+    where coalesce(pg_temp.label(l.doc), '') !~ '^O\d-copy$'), 'none');
 
-select pg_temp.chk('19 cleanup removes a copy whose original is gone and that nobody holds', $q$
-    select not exists (select 1 from public.documents where id = pg_temp.u(71))$q$);
-select pg_temp.chk('20 cleanup keeps a copy a student can still open after the original is gone', $q$
-    select exists (
-        select 1 from public.documents
-        where id = pg_temp.u(81) and copy_of is null and copy_kind = 'student'
+set local client_min_messages = warning;
+\ir ../../supabase/migrations/20270109120000_delete_orphaned_student_copies.sql
+reset client_min_messages;
+create temp table t_pass2 as select * from pg_temp.all_rows();
+select pg_temp.report('21 upgrade pass 2: what remains is the same as after pass 1',
+    pg_temp.replay_state(),
+    pg_temp.state_text(:'live', :'holders', :'queued', 'H1 H2 H6', :'all_objects'));
+select pg_temp.report('21b pass 2 changes no document, holder, queue row or object', (
+    select coalesce(string_agg(c.source || ' ' || coalesce(pg_temp.label(c.doc), c.line::text), ', '), 'none')
+    from ((select * from t_pass1 except select * from t_pass2)
+          union all (select * from t_pass2 except select * from t_pass1)) c), 'none');
+select pg_temp.chk('21c the upgrade puts back exactly one of each trigger', $q$
+    select count(*) = 3 and count(distinct t.tgname) = 3 and bool_and(pg_get_triggerdef(t.oid) = w.def)
+    from t_triggers w join pg_trigger t on t.tgname = w.tgname$q$);
+
+select pg_temp.as_user(200);
+select pg_temp.report('22 the sweep removes each queued PDF once and none that a copy still reads',
+    pg_temp.sweep_as_owner(),
+    'removed [O1 O2 O3-copy O4 O5] nothing removed [H1 H2 H6 O1-copy O2-copy O4-copy O5-copy] unfinished []');
+select pg_temp.chk('22b the owner cannot delete a live original''s PDF while a copy reads it', $q$
+    with gone as (
+        delete from storage.objects
+        where bucket_id = 'scores' and name = pg_temp.id('H5')::text || '/original.pdf'
+        returning 1
     )
-    and exists (
-        select 1 from public.document_members
-        where document_id = pg_temp.u(81) and user_id = pg_temp.u(6) and role = 'editor'
-    )$q$);
-select pg_temp.chk('21 cleanup keeps a memberless copy whose original still exists', $q$
-    select exists (
-        select 1 from public.documents
-        where id = pg_temp.u(91) and copy_of = pg_temp.u(90) and copy_kind = 'student'
-    )
-    and exists (select 1 from public.documents where id = pg_temp.u(90) and copy_kind is null)$q$);
-select pg_temp.chk('22 cleanup removes the withdrawn copy once its original is gone', $q$
-    select not exists (select 1 from public.documents where id = pg_temp.id('s4-sonata'))$q$);
-select pg_temp.chk('23 the other teacher''s copy is still there after cleanup', $q$
-    select exists (select 1 from public.documents where id = pg_temp.id('other-prelude') and copy_of = pg_temp.u(40))$q$);
+    select count(*) = 0 from gone$q$);
+select pg_temp.as_server();
+select pg_temp.report('23 after the sweep: only the orphans'' PDFs are gone, and no queued row is left',
+    pg_temp.replay_state(),
+    pg_temp.state_text(:'live', :'holders', '', 'H1 H2 H6', 'H1 H2 H3 H4 H5 H6'));
 
 -- Account deletion cascades every document the teacher owns in one command.
 -- A before-row delete of an unheld copy that the same command also deletes
