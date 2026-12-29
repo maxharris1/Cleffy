@@ -327,14 +327,15 @@ jobs:
             # Storage accounting and the thumbnail lifecycle through the real
             # Storage API (its policy test, then its service-path write), which
             # the SQL proofs can only imitate (20261022100900, 20261022101000).
-            - name: Storage API test (storageLifecycle.test.ts against the local stack)
+            # One file at a time: storageLifecycle.test.ts lowers the stack's quota.
+            - name: Storage API tests (tests/storage against the local stack)
               run: |
                   eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
                   CLEFFY_REQUIRE_LOCAL_DB=1 \
                   CLEFFY_LOCAL_SUPABASE_URL="$API_URL" \
                   CLEFFY_LOCAL_ANON_KEY="$ANON_KEY" \
                   CLEFFY_LOCAL_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
-                      npx vitest run tests/storage/storageLifecycle.test.ts
+                      npx vitest run --no-file-parallelism tests/storage/
             # Admin createUser skips before_user_created; this is the HTTP path
             # the 2026-11-11 prod smoke test used. The SQL proof covers the
             # trigger; this covers GoTrue actually hitting it.
