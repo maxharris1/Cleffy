@@ -4,8 +4,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 /**
- * Proof for #1472 that the repair in 20270109120000 leaves no copy or file
- * behind, through GoTrue, the app's own cleanup and the Storage API.
+ * Proof for #1472 and #1473 that the repair in 20270109120000 leaves no copy
+ * or file behind, through GoTrue, the app's own cleanup and the Storage API.
  *
  * Needs the local stack: run it with the settings storageLifecycle.test.ts
  * lists, but not beside that file, which lowers the stack's storage quota.
@@ -24,6 +24,7 @@ import {
     resetStorageCleanupSweep,
     sweepPendingStorageCleanup,
 } from '@/features/library/documentsService';
+import { unassignScore } from '@/features/roster/rosterService';
 import type { DocumentRow } from '@/types/database';
 
 const ORIGINAL_PDF = new Uint8Array(700).fill(1);
@@ -99,10 +100,11 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             return published.data as DocumentRow;
         };
 
-        const assignCopy = async (originalId: string, studentId: string) => {
+        const assignCopy = async (originalId: string, studentIds: string[], kind = 'student') => {
             const { data, error } = await teacher.rpc('assign_copies', {
                 p_document: originalId,
-                p_students: [studentId],
+                p_students: studentIds,
+                p_kind: kind,
             });
             expect(error).toBeNull();
             expect(data).toHaveLength(1);
@@ -114,6 +116,20 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
         const giveCopyPrivatePdf = async (copyId: string) => {
             await uploadPdf(copyId, PRIVATE_PDF);
             expect((await teacher.rpc('repoint_copy_pdf', { p_copy: copyId })).error).toBeNull();
+        };
+
+        // Only the archived_at and ban writes of student-provision/index.ts, since CI's
+        // storage step has no functions server.
+        const setArchived = async (id: string, archived: boolean) => {
+            const { data, error } = await admin
+                .from('managed_students')
+                .update({ archived_at: archived ? new Date().toISOString() : null })
+                .eq('student_user_id', id)
+                .select('id');
+            expect(error).toBeNull();
+            expect(data).toHaveLength(1);
+            const ban = await admin.auth.admin.updateUserById(id, { ban_duration: archived ? '876000h' : 'none' });
+            expect(ban.error).toBeNull();
         };
 
         const deleteStudent = async (id: string) => {
@@ -165,6 +181,28 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             const { data, error } = await user.storage.from('scores').download(pdfPath(id));
             expect(error).toBeNull();
             expect(new Uint8Array(await data!.arrayBuffer())).toEqual(bytes);
+        };
+
+        const expectRefused = async (user: SupabaseClient, id: string) => {
+            expect((await user.storage.from('scores').download(pdfPath(id))).data).toBeNull();
+        };
+
+        const holders = async (copyId: string) => {
+            const { data, error } = await admin.from('assignments').select('student_user_id').eq('document_id', copyId);
+            expect(error).toBeNull();
+            return data!.map((row) => row.student_user_id);
+        };
+
+        const createGroupCopy = async () => {
+            const a = await createStudent();
+            const b = await createStudent();
+            const original = await createOriginal();
+            const copyId = await assignCopy(original.id, [a.id, b.id], 'group');
+            await expectReads(a.user, original.id, ORIGINAL_PDF);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(764);
+            const attached = { copy_of: original.id, copy_source: original.id, storage_path: pdfPath(original.id) };
+            return { a, b, original, copyId, attached, detached: { ...attached, copy_of: null } };
         };
 
         const expectNothingLeft = async (originalId: string, copyId: string) => {
@@ -225,7 +263,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
         it('shared PDF: student deleted first, then the original', async () => {
             const student = await createStudent();
             const original = await createOriginal();
-            const copyId = await assignCopy(original.id, student.id);
+            const copyId = await assignCopy(original.id, [student.id]);
             await expectReads(student.user, original.id, ORIGINAL_PDF);
             expect(await usage()).toBe(764);
 
@@ -242,7 +280,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
         it('shared PDF: original deleted first, then the student', async () => {
             const student = await createStudent();
             const original = await createOriginal();
-            const copyId = await assignCopy(original.id, student.id);
+            const copyId = await assignCopy(original.id, [student.id]);
 
             await deleteOriginal(original);
             expect(await documentRow(original.id)).toBeNull();
@@ -266,7 +304,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
         it('private PDF: student deleted first, then the original', async () => {
             const student = await createStudent();
             const original = await createOriginal();
-            const copyId = await assignCopy(original.id, student.id);
+            const copyId = await assignCopy(original.id, [student.id]);
             await giveCopyPrivatePdf(copyId);
             await expectReads(student.user, copyId, PRIVATE_PDF);
             expect(await usage()).toBe(1664);
@@ -286,7 +324,7 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
         it('private PDF: original deleted first, then the student', async () => {
             const student = await createStudent();
             const original = await createOriginal();
-            const copyId = await assignCopy(original.id, student.id);
+            const copyId = await assignCopy(original.id, [student.id]);
             await giveCopyPrivatePdf(copyId);
 
             await deleteOriginal(original);
@@ -304,6 +342,102 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             await deleteStudent(student.id);
             expect(await documentRow(copyId)).toBeNull();
             expect(await pendingCleanups()).toEqual({ [copyId]: false });
+            await sweep();
+            await expectNothingLeft(original.id, copyId);
+        });
+
+        it('group copy: original deleted first, then each student', async () => {
+            const { a, b, original, copyId, detached } = await createGroupCopy();
+
+            await deleteOriginal(original);
+            expect(await documentRow(original.id)).toBeNull();
+            expect(await documentRow(copyId)).toEqual(detached);
+            expect(await pendingCleanups()).toEqual({ [original.id]: true });
+            await sweep();
+            await expectReads(a.user, original.id, ORIGINAL_PDF);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(700);
+
+            await deleteStudent(a.id);
+            await sweep();
+            expect(await documentRow(copyId)).toEqual(detached);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+
+            await deleteStudent(b.id);
+            expect(await documentRow(copyId)).toBeNull();
+            expect(await pendingCleanups()).toEqual({ [original.id]: false, [copyId]: false });
+            await sweep();
+            await expectNothingLeft(original.id, copyId);
+        });
+
+        it('group copy: original deleted between the students', async () => {
+            const { a, b, original, copyId, attached, detached } = await createGroupCopy();
+
+            await deleteStudent(a.id);
+            expect(await documentRow(copyId)).toEqual(attached);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(764);
+
+            await deleteOriginal(original);
+            expect(await documentRow(original.id)).toBeNull();
+            expect(await documentRow(copyId)).toEqual(detached);
+            expect(await pendingCleanups()).toEqual({ [original.id]: true });
+            await sweep();
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(700);
+
+            await deleteStudent(b.id);
+            expect(await documentRow(copyId)).toBeNull();
+            await sweep();
+            await expectNothingLeft(original.id, copyId);
+        });
+
+        it('group copy: original deleted last', async () => {
+            const { a, b, original, copyId, attached } = await createGroupCopy();
+
+            await deleteStudent(a.id);
+            expect(await documentRow(copyId)).toEqual(attached);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+
+            await deleteStudent(b.id);
+            expect(await documentRow(copyId)).toBeNull();
+            await expectReads(teacher, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(764);
+
+            await deleteOriginal(original);
+            await sweep();
+            await expectNothingLeft(original.id, copyId);
+        });
+
+        it('group copy controls: unassign and archive with the original present keep the copy', async () => {
+            const { a, b, original, copyId, attached, detached } = await createGroupCopy();
+
+            await unassignScore(copyId, a.id);
+            await sweep();
+            expect(await documentRow(copyId)).toEqual(attached);
+            expect(await holders(copyId)).toEqual([b.id]);
+            await expectRefused(a.user, original.id);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(764);
+
+            await setArchived(b.id, true);
+            await sweep();
+            expect(await documentRow(copyId)).toEqual(attached);
+            expect(await holders(copyId)).toEqual([b.id]);
+            await expectRefused(b.user, original.id);
+            await expectReads(teacher, original.id, ORIGINAL_PDF);
+            expect(await usage()).toBe(764);
+
+            await setArchived(b.id, false);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+
+            await deleteOriginal(original);
+            await sweep();
+            expect(await documentRow(copyId)).toEqual(detached);
+            await expectReads(b.user, original.id, ORIGINAL_PDF);
+
+            await deleteStudent(b.id);
+            expect(await documentRow(copyId)).toBeNull();
             await sweep();
             await expectNothingLeft(original.id, copyId);
         });
