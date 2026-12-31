@@ -76,6 +76,7 @@ class MockContext implements AudioContextLike {
     readonly sources: MockSource[] = [];
     readonly oscillators: MockOscillator[] = [];
     onstatechange: (() => void) | null = null;
+    resumeImpl: (() => Promise<void>) | null = null;
     createGain(): MockGain {
         const gain = new MockGain();
         this.gains.push(gain);
@@ -94,9 +95,23 @@ class MockContext implements AudioContextLike {
     async decodeAudioData(): Promise<AudioBuffer> {
         return {} as AudioBuffer;
     }
-    async resume(): Promise<void> {}
+    async resume(): Promise<void> {
+        if (this.resumeImpl) {
+            return this.resumeImpl();
+        }
+    }
     async close(): Promise<void> {}
 }
+
+const deferred = <T = void>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+};
 
 const fakeBuffers = (attackLagSec = 0) =>
     new Map(
@@ -112,18 +127,27 @@ const makeEngine = (overrides?: {
     score?: typeof tinyScore;
     attackLagSec?: number;
     buffers?: PianoBuffers;
+    loadBuffers?: (ctx: AudioContextLike) => Promise<PianoBuffers>;
+    resume?: () => Promise<void>;
+    onWarning?: (code: string) => void;
 }) => {
     const ctx = new MockContext();
+    if (overrides?.resume) {
+        ctx.resumeImpl = overrides.resume;
+    }
     const statuses: PlaybackStatus[] = [];
     const engine = new PlaybackEngine({
         score: overrides?.score ?? tinyScore,
         bpm: overrides?.bpm ?? 120,
         onStatus: (status) => statuses.push(status),
+        onWarning: overrides?.onWarning,
         createContext: () => ctx,
-        loadBuffers: async () =>
-            overrides?.score?.notes.length === 0
-                ? new Map()
-                : (overrides?.buffers ?? fakeBuffers(overrides?.attackLagSec)),
+        loadBuffers:
+            overrides?.loadBuffers ??
+            (async () =>
+                overrides?.score?.notes.length === 0
+                    ? new Map()
+                    : (overrides?.buffers ?? fakeBuffers(overrides?.attackLagSec))),
     });
     return { ctx, engine, statuses };
 };
@@ -863,5 +887,284 @@ describe('tempo map', () => {
         engine.setBpm(60); // practise the whole thing at half speed
         expect(engine.getBpmAt(0)).toBe(60);
         expect(engine.getBpmAt(6000)).toBe(30);
+    });
+});
+
+describe('cancelled pending play', () => {
+    type WaitPhase = 'loadBuffers (cold)' | 'resume (cold)' | 'resume (cached)';
+
+    const setupPending = async (
+        wait: WaitPhase,
+        options?: {
+            countIn?: boolean;
+            loop?: { startTick: number; endTick: number } | null;
+            seekTick?: number;
+            onWarning?: (code: string) => void;
+        },
+    ) => {
+        const buffersGate = deferred<PianoBuffers>();
+        const resumeGate = deferred<void>();
+        const loadBuffers = vi.fn(() =>
+            wait === 'loadBuffers (cold)' ? buffersGate.promise : Promise.resolve(fakeBuffers(0)),
+        );
+        const { ctx, engine, statuses } = makeEngine({
+            bpm: 120,
+            attackLagSec: 0,
+            loadBuffers,
+            onWarning: options?.onWarning,
+        });
+
+        if (wait === 'resume (cached)') {
+            await engine.play();
+            await advance(ctx, 1);
+            engine.pause();
+            if (options?.loop) {
+                engine.setLoop(options.loop);
+            }
+            if (options?.seekTick !== undefined) {
+                engine.seek(options.seekTick);
+            }
+            ctx.resumeImpl = () => resumeGate.promise;
+        } else {
+            if (options?.loop) {
+                engine.setLoop(options.loop);
+            }
+            if (options?.seekTick !== undefined) {
+                engine.seek(options.seekTick);
+            }
+            if (wait === 'resume (cold)') {
+                ctx.resumeImpl = () => resumeGate.promise;
+            }
+        }
+
+        const before = {
+            sources: ctx.sources.length,
+            oscillators: ctx.oscillators.length,
+            statuses: statuses.length,
+            position: engine.getPositionTicks(),
+            status: engine.getStatus(),
+        };
+
+        const playPromise = engine.play({ countIn: options?.countIn });
+        await advance(ctx, 0.5);
+
+        const resolvePending = () => {
+            if (wait === 'loadBuffers (cold)') {
+                buffersGate.resolve(fakeBuffers(0));
+            } else {
+                resumeGate.resolve();
+            }
+        };
+
+        const rejectPending = (err: Error) => {
+            if (wait === 'loadBuffers (cold)') {
+                buffersGate.reject(err);
+            } else {
+                resumeGate.reject(err);
+            }
+        };
+
+        return { ctx, engine, statuses, loadBuffers, before, playPromise, resolvePending, rejectPending };
+    };
+
+    const WAIT_PHASES: WaitPhase[] = ['loadBuffers (cold)', 'resume (cold)', 'resume (cached)'];
+
+    it.each(WAIT_PHASES.flatMap((wait) => [true, false].map((countIn) => ({ wait, countIn }))))(
+        'pause during $wait leaves the engine silent (count-in $countIn)',
+        async ({ wait, countIn }) => {
+            const { ctx, engine, statuses, loadBuffers, before, playPromise, resolvePending } = await setupPending(
+                wait,
+                {
+                    countIn,
+                    seekTick: wait === 'resume (cached)' ? undefined : 480,
+                },
+            );
+
+            engine.pause();
+            resolvePending();
+            await playPromise;
+            await advance(ctx, 5);
+
+            expect(ctx.sources.slice(before.sources)).toHaveLength(0);
+            expect(ctx.oscillators.slice(before.oscillators)).toHaveLength(0);
+            const emitted = statuses.slice(before.statuses);
+            expect(emitted).not.toContain('counting');
+            expect(emitted).not.toContain('playing');
+            expect(engine.getPositionTicks()).toBe(before.position);
+            expect(engine.getStatus()).toBe(before.status);
+            if (wait === 'resume (cold)') {
+                expect(loadBuffers).not.toHaveBeenCalled();
+            }
+        },
+    );
+
+    it.each(
+        WAIT_PHASES.flatMap((wait) => [
+            { wait, loop: null, label: 'no loop', seekTick: 960, expectedTick: 0 },
+            {
+                wait,
+                loop: { startTick: 2400, endTick: 4320 },
+                label: 'loop from bar 2',
+                seekTick: 2880,
+                expectedTick: 2400,
+            },
+        ]),
+    )('stop during $wait rewinds silently ($label)', async ({ wait, loop, seekTick, expectedTick }) => {
+        const { ctx, engine, statuses, before, playPromise, resolvePending } = await setupPending(wait, {
+            loop,
+            seekTick,
+        });
+
+        engine.stop();
+        resolvePending();
+        await playPromise;
+        await advance(ctx, 5);
+
+        expect(ctx.sources.slice(before.sources)).toHaveLength(0);
+        expect(ctx.oscillators.slice(before.oscillators)).toHaveLength(0);
+        const emitted = statuses.slice(before.statuses);
+        expect(emitted).not.toContain('counting');
+        expect(emitted).not.toContain('playing');
+        expect(engine.getPositionTicks()).toBe(expectedTick);
+        expect(engine.getStatus()).toBe(before.status === 'idle' ? 'idle' : 'paused');
+    });
+
+    it.each(WAIT_PHASES)('destroy during %s stays idle without audio or unhandled rejections', async (wait) => {
+        const onWarning = vi.fn();
+        const onUnhandled = vi.fn();
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            const { ctx, engine, statuses, before, playPromise, resolvePending } = await setupPending(wait, {
+                onWarning,
+            });
+
+            engine.destroy();
+            const statusesAfterDestroy = statuses.length;
+            resolvePending();
+            await advance(ctx, 5);
+
+            expect(onUnhandled).not.toHaveBeenCalled();
+            await expect(playPromise).resolves.toBeUndefined();
+            expect(engine.getStatus()).toBe('idle');
+            expect(statuses.slice(statusesAfterDestroy)).toEqual([]);
+            expect(ctx.sources.slice(before.sources)).toHaveLength(0);
+            expect(ctx.oscillators.slice(before.oscillators)).toHaveLength(0);
+            expect(onWarning).not.toHaveBeenCalled();
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
+    it('destroy during loading suppresses late load rejection warnings and rejections', async () => {
+        const onWarning = vi.fn();
+        const onUnhandled = vi.fn();
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            const { ctx, engine, statuses, before, playPromise, rejectPending } = await setupPending(
+                'loadBuffers (cold)',
+                { onWarning },
+            );
+
+            engine.destroy();
+            const statusesAfterDestroy = statuses.length;
+            rejectPending(new Error('network abort'));
+            await advance(ctx, 1);
+
+            expect(onUnhandled).not.toHaveBeenCalled();
+            await expect(playPromise).resolves.toBeUndefined();
+            expect(engine.getStatus()).toBe('idle');
+            expect(statuses.slice(statusesAfterDestroy)).toEqual([]);
+            expect(ctx.sources.slice(before.sources)).toHaveLength(0);
+            expect(onWarning).not.toHaveBeenCalled();
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
+    it('a fresh Play after cancellation starts exactly once at the expected position', async () => {
+        const buffersGate = deferred<PianoBuffers>();
+        const loadBuffers = vi.fn(() => buffersGate.promise);
+        const { ctx, engine, statuses } = makeEngine({ bpm: 120, attackLagSec: 0, loadBuffers });
+
+        const first = engine.play();
+        await advance(ctx, 0.5);
+        expect(engine.getStatus()).toBe('loading');
+        engine.pause();
+        expect(engine.getStatus()).toBe('idle');
+
+        await advance(ctx, 0.5);
+        const second = engine.play();
+        buffersGate.resolve(fakeBuffers(0));
+        await Promise.all([first, second]);
+        await advance(ctx, 16);
+
+        expect(loadBuffers).toHaveBeenCalledTimes(1);
+        expect(ctx.sources).toHaveLength(tinyScore.notes.length);
+        const earliest = Math.min(...ctx.sources.map((s) => s.startedAt ?? Infinity));
+        expect(earliest).toBeCloseTo(1.08, 3);
+        expect(statuses.filter((s) => s === 'playing')).toHaveLength(1);
+        expect(engine.getStatus()).toBe('ended');
+    });
+
+    it('a late completion from a cancelled Play cannot restart or interrupt a newer Play', async () => {
+        const resume1 = deferred<void>();
+        const resume2 = deferred<void>();
+        const resumes = [resume1.promise, resume2.promise];
+        const { ctx, engine, statuses } = makeEngine({
+            bpm: 120,
+            attackLagSec: 0,
+            resume: () => resumes.shift() ?? Promise.resolve(),
+        });
+
+        const first = engine.play();
+        await advance(ctx, 0.5);
+        engine.pause();
+
+        await advance(ctx, 0.5);
+        const second = engine.play();
+        resume2.resolve();
+        await second;
+        await advance(ctx, 1);
+
+        const sourcesBefore = ctx.sources.slice();
+        const stoppedBefore = sourcesBefore.map((s) => s.stoppedAt);
+        const statusesBefore = statuses.length;
+
+        resume1.resolve();
+        await first;
+
+        expect(engine.getStatus()).toBe('playing');
+        expect(ctx.sources).toHaveLength(sourcesBefore.length);
+        expect(sourcesBefore.map((s) => s.stoppedAt)).toEqual(stoppedBefore);
+        expect(statuses.slice(statusesBefore)).toEqual([]);
+
+        await advance(ctx, 15);
+        expect(ctx.sources).toHaveLength(tinyScore.notes.length);
+        expect(engine.getStatus()).toBe('ended');
+    });
+
+    it('retries sample loading cleanly after a cancelled load rejects', async () => {
+        const firstGate = deferred<PianoBuffers>();
+        const loadBuffers = vi
+            .fn<() => Promise<PianoBuffers>>()
+            .mockImplementationOnce(() => firstGate.promise)
+            .mockImplementationOnce(async () => fakeBuffers(0));
+        const onWarning = vi.fn();
+        const { ctx, engine } = makeEngine({ bpm: 120, attackLagSec: 0, loadBuffers, onWarning });
+
+        const cancelled = engine.play();
+        await advance(ctx, 0.5);
+        engine.pause();
+        firstGate.reject(new Error('network error'));
+        await cancelled;
+
+        expect(onWarning).not.toHaveBeenCalled();
+        expect(engine.getStatus()).toBe('idle');
+
+        await engine.play();
+        await advance(ctx, 16);
+        expect(loadBuffers).toHaveBeenCalledTimes(2);
+        expect(ctx.sources).toHaveLength(tinyScore.notes.length);
+        expect(engine.getStatus()).toBe('ended');
     });
 });
