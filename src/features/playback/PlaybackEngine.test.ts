@@ -8,7 +8,10 @@ import type { PlaybackStatus } from '@/state/store';
 
 class MockParam implements AudioParamLike {
     value = 0;
-    readonly targets: Array<{ target: number; time: number }> = [];
+    targets: Array<{ target: number; time: number }> = [];
+    cancelScheduledValues(time: number): void {
+        this.targets = this.targets.filter((event) => event.time < time);
+    }
     setValueAtTime(value: number, time: number): void {
         this.targets.push({ target: value, time });
     }
@@ -19,8 +22,11 @@ class MockParam implements AudioParamLike {
 
 class MockGain {
     gain = new MockParam();
+    disconnected = false;
     connect(): void {}
-    disconnect(): void {}
+    disconnect(): void {
+        this.disconnected = true;
+    }
 }
 
 class MockSource {
@@ -41,11 +47,21 @@ class MockSource {
 class MockOscillator {
     frequency = new MockParam();
     startedAt: number | null = null;
-    connect(): void {}
+    readonly stopTimes: number[] = [];
+    onended: (() => void) | null = null;
+    output?: MockGain;
+    connect(gain: MockGain): void {
+        this.output = gain;
+    }
     start(when = 0): void {
         this.startedAt = when;
     }
-    stop(): void {}
+    stop(when = 0): void {
+        this.stopTimes.push(when);
+    }
+    get stoppedAt(): number {
+        return this.stopTimes.at(-1) ?? Infinity;
+    }
 }
 
 class MockContext implements AudioContextLike {
@@ -93,7 +109,8 @@ const makeEngine = (overrides?: { bpm?: number; score?: typeof tinyScore; attack
         bpm: overrides?.bpm ?? 120,
         onStatus: (status) => statuses.push(status),
         createContext: () => ctx,
-        loadBuffers: async () => fakeBuffers(overrides?.attackLagSec),
+        loadBuffers: async () =>
+            overrides?.score?.notes.length === 0 ? new Map() : fakeBuffers(overrides?.attackLagSec),
     });
     return { ctx, engine, statuses };
 };
@@ -103,6 +120,11 @@ const advance = async (ctx: MockContext, seconds: number) => {
     const steps = Math.ceil(seconds / 0.025);
     for (let i = 0; i < steps; i++) {
         ctx.currentTime += seconds / steps;
+        for (const osc of ctx.oscillators) {
+            if (osc.stoppedAt <= ctx.currentTime) {
+                osc.onended?.();
+            }
+        }
         await vi.advanceTimersByTimeAsync(25);
     }
 };
@@ -267,6 +289,175 @@ describe('PlaybackEngine', () => {
         ctx.state = 'suspended';
         ctx.onstatechange?.();
         expect(engine.getStatus()).toBe('paused');
+    });
+});
+
+describe('metronome', () => {
+    const silentScore = (bars: number): typeof tinyScore => ({
+        ...tinyScore,
+        defaultBpm: 120,
+        timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+        totalTicks: bars * 1920,
+        measures: Array.from({ length: bars }, (_, i) => ({
+            n: i + 1,
+            tick: i * 1920,
+            dTicks: 1920,
+            page: 0,
+            sys: 0,
+            x0: i / bars,
+            x1: (i + 1) / bars,
+        })),
+        notes: [],
+    });
+
+    const expectBars = (ctx: MockContext, bars: number) => {
+        expect(ctx.oscillators).toHaveLength(bars * 4);
+        ctx.oscillators.forEach((osc, i) => {
+            expect(osc.startedAt).toBeCloseTo(0.08 + i * 0.5, 3);
+            expect(osc.frequency.value).toBe(i % 4 === 0 ? 1800 : 1300);
+        });
+    };
+
+    it.each([true, false])('ends a silent bar without repeating beats (click %s)', async (on) => {
+        const { ctx, engine, statuses } = makeEngine({ score: silentScore(1) });
+        engine.setMetronome(on);
+        await engine.play();
+        await advance(ctx, 2.1);
+        expectBars(ctx, on ? 1 : 0);
+        expect(engine.getStatus()).toBe('ended');
+        const ended = [...statuses];
+        await advance(ctx, 2);
+        expectBars(ctx, on ? 1 : 0);
+        expect(statuses).toEqual(ended);
+    });
+
+    it('queues only the upcoming beat on enable and cancels it on mute', async () => {
+        const { ctx, engine } = makeEngine({ score: silentScore(2) });
+        await engine.play();
+        await advance(ctx, 1);
+        expect(ctx.oscillators).toHaveLength(0);
+        engine.setMetronome(true);
+        await advance(ctx, 0.025);
+        expect(ctx.oscillators).toHaveLength(1);
+        const [click] = ctx.oscillators;
+        expect(click?.startedAt).toBeCloseTo(1.08, 3);
+        expect(click?.frequency.value).toBe(1300);
+        engine.setMetronome(true);
+        await advance(ctx, 0.025);
+        engine.setMetronome(false);
+        expect(click?.stoppedAt).toBeLessThanOrEqual(ctx.currentTime);
+        expect(click?.output?.gain.targets).toEqual([{ target: 0, time: ctx.currentTime }]);
+        expect(click?.output?.disconnected).toBe(true);
+        await advance(ctx, 4);
+        expect(ctx.oscillators).toHaveLength(1);
+    });
+
+    it('skips the arrival beat when enabled during a fermata', async () => {
+        const score = { ...silentScore(1), holds: [{ tick: 480, beats: 2 }] };
+        const { ctx, engine } = makeEngine({ score });
+        await engine.play();
+        await advance(ctx, 1);
+        engine.setMetronome(true);
+        await advance(ctx, 1);
+        expect(ctx.oscillators).toHaveLength(1);
+        expect(ctx.oscillators[0]?.startedAt).toBeCloseTo(2.08, 3);
+    });
+
+    it('preserves the full count-in when the continuous click is muted', async () => {
+        const { ctx, engine } = makeEngine({ score: silentScore(1) });
+        engine.setMetronome(true);
+        await engine.play({ countIn: true });
+        await advance(ctx, 0.1);
+        engine.setMetronome(false);
+        expectBars(ctx, 1);
+        for (const [i, osc] of ctx.oscillators.entries()) {
+            expect(osc.stoppedAt).toBeCloseTo(0.08 + i * 0.5 + 0.09, 3);
+            expect(osc.output?.disconnected).toBe(false);
+        }
+        await advance(ctx, 4.1);
+        expectBars(ctx, 1);
+    });
+
+    it.each(['pause', 'stop', 'seek', 'destroy'] as const)('%s cancels all pending count-in beats', async (action) => {
+        const { ctx, engine } = makeEngine({ score: silentScore(1) });
+        await engine.play({ countIn: true });
+        await advance(ctx, 0.1);
+        expectBars(ctx, 1);
+        if (action === 'seek') {
+            engine.seek(480);
+        } else {
+            engine[action]();
+        }
+        for (const osc of ctx.oscillators.slice(1)) {
+            expect(osc.stoppedAt).toBeLessThanOrEqual(0.1);
+            expect(osc.output?.disconnected).toBe(true);
+            expect(osc.onended).toBeNull();
+        }
+        if (action === 'pause' || action === 'stop') {
+            await engine.play();
+        }
+        await advance(ctx, 2.1);
+        expect(ctx.oscillators).toHaveLength(4);
+        expect(engine.getStatus()).toBe(action === 'destroy' ? 'idle' : 'ended');
+    });
+
+    it('releases ended clicks before transport cleanup', async () => {
+        const { ctx, engine } = makeEngine({ score: silentScore(1) });
+        engine.setMetronome(true);
+        await engine.play();
+        const [click] = ctx.oscillators;
+        expect(click?.onended).toBeTypeOf('function');
+        await advance(ctx, 0.2);
+        expect(click?.onended).toBeNull();
+        expect(click?.output?.disconnected).toBe(true);
+        engine.pause();
+        engine.destroy();
+        expect(click?.stopTimes).toHaveLength(1);
+    });
+
+    it('plays eight evenly spaced beats with one accent per loop pass', async () => {
+        const { ctx, engine } = makeEngine({ score: silentScore(2) });
+        engine.setLoop({ startTick: 0, endTick: 1920 });
+        engine.setMetronome(true);
+        await engine.play();
+        await advance(ctx, 3.95);
+        expectBars(ctx, 2);
+    });
+
+    it.each([
+        { action: 'clearing', time: 1.5, before: 1300, after: 1800 },
+        { action: 'setting', time: 2, before: 1800, after: 1300 },
+    ])('replaces the queued beat when $action a loop near a barline', async ({ action, time, before, after }) => {
+        const { ctx, engine } = makeEngine({ score: silentScore(2) });
+        const loop = { startTick: 480, endTick: 1920 };
+        if (action === 'clearing') {
+            engine.setLoop(loop);
+        }
+        engine.setMetronome(true);
+        await engine.play();
+        await advance(ctx, time);
+        const queued = ctx.oscillators.at(-1);
+        expect(queued?.startedAt).toBeCloseTo(time + 0.08, 3);
+        expect(queued?.frequency.value).toBe(before);
+        engine.setLoop(action === 'clearing' ? null : loop);
+        expect(queued?.stoppedAt).toBeLessThanOrEqual(ctx.currentTime);
+        await advance(ctx, 0.025);
+        expect(ctx.oscillators.at(-1)?.startedAt).toBeCloseTo(time + 0.08, 3);
+        expect(ctx.oscillators.at(-1)?.frequency.value).toBe(after);
+    });
+
+    it('replaces a queued beat when the practice tempo changes', async () => {
+        const { ctx, engine } = makeEngine({ score: silentScore(2) });
+        engine.setMetronome(true);
+        await engine.play();
+        await advance(ctx, 1);
+        const queued = ctx.oscillators.at(-1);
+        expect(queued?.startedAt).toBeCloseTo(1.08, 3);
+        engine.setBpm(60);
+        expect(queued?.stoppedAt).toBeLessThanOrEqual(ctx.currentTime);
+        await advance(ctx, 0.2);
+        expect(ctx.oscillators).toHaveLength(4);
+        expect(ctx.oscillators.at(-1)?.startedAt).toBeCloseTo(1.16, 3);
     });
 });
 
