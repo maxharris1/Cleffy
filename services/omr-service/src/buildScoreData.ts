@@ -1,4 +1,5 @@
 import { ERROR_CODES, JobError } from './errors.js';
+import { dropUnreachedGraces } from './musicxml.js';
 import type { MusicalScore } from './musicxml.js';
 import type { OmrGeometry } from './omrGeometry.js';
 import { planRepeats, unrollRepeats } from './repeats.js';
@@ -101,6 +102,11 @@ export const buildScoreData = (
         warnings.delete('repeats_ignored');
         warnings.add('repeats_unrolled');
     }
+    const reached =
+        performsRepeats && musical.measureTies ? dropUnreachedGraces(musical.measureTies, plan.order) : undefined;
+    if (reached && !reached.skipped) {
+        warnings.delete('grace_notes_skipped');
+    }
 
     const linearScore = {
         timeSignatures: musical.timeSignatures,
@@ -112,7 +118,10 @@ export const buildScoreData = (
         measures,
         totalTicks: Math.max(1, musical.totalTicks),
     };
-    const performed = performsRepeats && plan ? unrollRepeats(linearScore, plan.order) : linearScore;
+    const performed =
+        performsRepeats && plan
+            ? unrollRepeats(linearScore, plan.order, reached?.measureTies, plan.passes)
+            : linearScore;
 
     const candidate: ScoreData = {
         version: SCORE_DATA_VERSION,

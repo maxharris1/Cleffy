@@ -1,4 +1,5 @@
-import type { MeasureRepeatMarks } from './musicxml.js';
+import { emitTiedNotes } from './musicxml.js';
+import type { MeasureRepeatMarks, MeasureTieData, TieSegment } from './musicxml.js';
 
 /**
  * Turn engraved repeat structure into the order the measures are actually
@@ -18,6 +19,8 @@ import type { MeasureRepeatMarks } from './musicxml.js';
 export interface RepeatPlan {
     /** Measure indices in performance order. */
     order: number[];
+    /** Which time through its repeat each entry of `order` is, from 1; absent when the order is linear. */
+    passes?: number[];
     /** True when the structure could not be resolved and this is just linear. */
     degraded: boolean;
 }
@@ -70,6 +73,8 @@ export const planRepeats = (
     let lastForward = Math.min(firstReal, n - 1);
     const passOf = new Map<number, number>();
     const order: number[] = [];
+    const passes: number[] = [];
+    let inRepeat = true;
     let i = 0;
     const guard = 4 * n + 64;
 
@@ -87,6 +92,9 @@ export const planRepeats = (
             break;
         }
 
+        if (mark.repeatForward || mark.endingStart) {
+            inRepeat = true;
+        }
         if (mark.repeatForward) {
             lastForward = i;
             if (!passOf.has(i)) {
@@ -105,11 +113,15 @@ export const planRepeats = (
         }
 
         order.push(i);
+        passes.push(inRepeat ? pass : 1);
 
         if (mark.repeatBackward && pass < mark.repeatTimes) {
             passOf.set(lastForward, pass + 1);
             i = lastForward;
             continue;
+        }
+        if (mark.repeatBackward || mark.endingStop) {
+            inRepeat = false;
         }
         i += 1;
     }
@@ -121,7 +133,7 @@ export const planRepeats = (
     // structure we did not understand, not a performance decision.
     const played = new Set(order);
     const unplayed = marks.some((_, index) => !played.has(index));
-    return { order, degraded: unplayed };
+    return { order, passes, degraded: unplayed };
 };
 
 /** The tick-keyed content unrolling has to remap, alongside measures. */
@@ -136,16 +148,9 @@ export interface UnrollableScore {
     totalTicks: number;
 }
 
-interface Segment {
-    /** Index of the printed measure this segment performs. */
-    src: number;
+interface Segment extends TieSegment {
     /** Where the printed bar sits in the original timeline. */
     srcTick: number;
-    dTicks: number;
-    /** Where it sits in the performed timeline. */
-    destTick: number;
-    /** True when the PREVIOUS segment is not this one's printed predecessor. */
-    seamBefore: boolean;
 }
 
 /**
@@ -189,17 +194,52 @@ const remapStateEvents = <T extends { tick: number }>(events: readonly T[], segm
     return out;
 };
 
+const cloneNotes = <N extends { t: number; d: number }>(notes: readonly N[], segments: readonly Segment[]): N[] => {
+    const out: N[] = [];
+    for (let s = 0; s < segments.length; s++) {
+        const seg = segments[s]!;
+        const next = segments[s + 1];
+        for (const note of notes) {
+            if (note.t < seg.srcTick || note.t >= seg.srcTick + seg.dTicks) {
+                continue;
+            }
+            const offset = note.t - seg.srcTick;
+            let d = note.d;
+            // A note held past this bar only keeps its tail when the next
+            // segment really is what follows it on the page. Clipping every
+            // seam would truncate legitimately long ties inside a run.
+            if (next && next.seamBefore) {
+                d = Math.min(d, seg.dTicks - offset);
+            }
+            out.push({ ...note, t: seg.destTick + offset, d: Math.max(1, d) });
+        }
+    }
+    return out.sort((a, b) => a.t - b.t);
+};
+
 /**
  * Rebuild a score in performance order. Measures are cloned with their geometry
  * intact and given new ticks, which is what makes the playhead sweep the same
  * printed bar twice for free.
+ *
+ * `score.notes` has its ties merged in printed order, where only one ending can
+ * follow the bar before the brackets. Pass `measureTies` to merge them in
+ * performed order instead; without it, notes are cloned and cut at each jump.
+ * `passes` says which time through its repeat each bar is, for ties that apply
+ * only on some of them.
  */
-export const unrollRepeats = <S extends UnrollableScore>(score: S, order: readonly number[]): S => {
+export const unrollRepeats = <S extends UnrollableScore>(
+    score: S,
+    order: readonly number[],
+    measureTies?: readonly MeasureTieData[],
+    passes?: readonly number[],
+): S => {
     const segments: Segment[] = [];
     // The performance starts where the score starts, which is not necessarily
     // where its first PERFORMED bar sat (and preserves the tick offset that
     // concatenated movements rely on).
-    let destTick = score.measures[0]?.tick ?? 0;
+    const startTick = score.measures[0]?.tick ?? 0;
+    let destTick = startTick;
     for (let s = 0; s < order.length; s++) {
         const src = order[s]!;
         const measure = score.measures[src];
@@ -212,36 +252,22 @@ export const unrollRepeats = <S extends UnrollableScore>(score: S, order: readon
             dTicks: measure.dTicks,
             destTick,
             seamBefore: s > 0 && order[s - 1] !== src - 1,
+            pass: passes?.[s] ?? 1,
         });
         destTick += measure.dTicks;
     }
-    const totalTicks = Math.max(1, destTick);
-
     const measures = segments.map((seg) => ({
         ...score.measures[seg.src]!,
         tick: seg.destTick,
         srcIndex: score.measures[seg.src]!.srcIndex ?? seg.src,
     }));
 
-    const notes: S['notes'] = [];
-    for (let s = 0; s < segments.length; s++) {
-        const seg = segments[s]!;
-        const next = segments[s + 1];
-        for (const note of score.notes) {
-            if (note.t < seg.srcTick || note.t >= seg.srcTick + seg.dTicks) {
-                continue;
-            }
-            const offset = note.t - seg.srcTick;
-            let d = note.d;
-            // A note held past this bar only keeps its tail when the next
-            // segment really is what follows it on the page. Clipping every
-            // seam would truncate legitimately long ties inside a run.
-            if (next && next.seamBefore) {
-                d = Math.min(d, seg.dTicks - offset);
-            }
-            notes.push({ ...note, t: seg.destTick + offset, d: Math.max(1, d) });
-        }
-    }
+    const notes: UnrollableScore['notes'] =
+        measureTies?.length === score.measures.length
+            ? emitTiedNotes(measureTies, segments, startTick).sort((a, b) => a.t - b.t || a.h - b.h || a.p - b.p)
+            : cloneNotes(score.notes, segments);
+    // A note can ring past the final barline, and playback stops at totalTicks.
+    const totalTicks = notes.reduce((end, note) => Math.max(end, note.t + note.d), Math.max(1, destTick));
 
     const point = <T extends { tick: number }>(events: readonly T[] | undefined): T[] | undefined => {
         if (!events) {
@@ -261,7 +287,7 @@ export const unrollRepeats = <S extends UnrollableScore>(score: S, order: readon
     return {
         ...score,
         measures,
-        notes: notes.sort((a, b) => a.t - b.t),
+        notes,
         timeSignatures: remapStateEvents(score.timeSignatures, segments),
         ...(score.keySignatures ? { keySignatures: remapStateEvents(score.keySignatures, segments) } : {}),
         ...(score.clefs ? { clefs: remapStateEvents(score.clefs, segments) } : {}),
