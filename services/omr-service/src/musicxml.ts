@@ -232,6 +232,8 @@ export interface TieAtom {
     rel: number;
     /** Set on a grace note whose main note is in a later bar: how far ahead of that note it sounds. */
     lead?: number;
+    /** Set on a grace note; `unattached` when no main note follows it in print. */
+    grace?: 'attached' | 'unattached';
     /** Written length, before articulation shortens it. */
     dur: number;
     p: number;
@@ -406,6 +408,34 @@ const createTieMerger = (minTick: number) => {
             return unresolved.length;
         },
     };
+};
+
+/**
+ * Leaves out each unattached grace note unless `order` jumps back from it to a
+ * main note of its part, and says whether any was left out.
+ */
+export const dropUnreachedGraces = (
+    measureTies: readonly MeasureTieData[],
+    order: readonly number[],
+): { measureTies: MeasureTieData[]; skipped: boolean } => {
+    const leadsBack = (grace: TieAtom, writtenIn: number): boolean =>
+        order
+            .slice(order.indexOf(writtenIn) + 1)
+            .some(
+                (src) =>
+                    src <= writtenIn &&
+                    measureTies[src]?.atoms.some((atom) => atom.grace === undefined && atom.part === grace.part),
+            );
+    let skipped = false;
+    const kept = measureTies.map(({ atoms, pads }, src) => ({
+        atoms: atoms.filter((atom) => {
+            const plays = atom.grace !== 'unattached' || leadsBack(atom, src);
+            skipped ||= !plays;
+            return plays;
+        }),
+        pads,
+    }));
+    return { measureTies: kept, skipped };
 };
 
 /** Notes for the bars in performed order, one attack per tie chain on every pass. */
@@ -1844,6 +1874,8 @@ const resolveDynamics = (
 };
 
 interface PendingGrace {
+    /** Where it is written, in ticks from the barline. */
+    rel: number;
     midi: number;
     hand: 0 | 1;
     staff: number;
@@ -1876,6 +1908,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         main: { staff: number; voice: string },
     ): TieAtom => ({
         rel,
+        grace: 'attached',
         dur: GRACE_TICKS,
         p: grace.midi,
         h: grace.hand,
@@ -1971,6 +2004,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     // Buffer graces; they crush in just before their principal.
                     if (pendingGraces.length < 8) {
                         pendingGraces.push({
+                            rel: ev.rel,
                             midi: ev.midi,
                             hand: ev.staff >= 2 ? 1 : ctx.fallbackHand,
                             staff: ev.staff,
@@ -2053,12 +2087,17 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     if (pendingGraces.length > 0) {
         // Graces with no principal note to attach to (OMR tail damage).
         ctx.warnings.add('grace_notes_skipped');
-        // A repeat can still jump back to one, so there they sound at the end of their bar.
+        // A repeat can still jump from one back to a main note. It then sounds where it
+        // is written, so that a rest after it stays silent.
         pendingGraces.forEach((grace, i) => {
             const { tick, dTicks, atoms } = grace.writtenIn;
-            const rel = dTicks - GRACE_TICKS * (pendingGraces.length - i);
+            const together = pendingGraces
+                .slice(i)
+                .filter((other) => other.writtenIn === grace.writtenIn && other.rel === grace.rel);
+            const rel = Math.min(grace.rel, dTicks) - GRACE_TICKS * together.length;
             const sustained = velocityAt(curveFor(grace.staff), tick + rel);
-            atoms.push(crush(grace, rel, sustained, { staff: grace.staff, voice: '1' }));
+            const main = { staff: grace.staff, voice: '1' };
+            atoms.push({ ...crush(grace, rel, sustained, main), grace: 'unattached' });
         });
     }
 

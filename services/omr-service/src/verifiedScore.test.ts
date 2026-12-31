@@ -262,6 +262,46 @@ describe('buildVerifiedScoreData', () => {
             expect(warningsOf(...bars)).toContain('grace_notes_skipped');
         });
 
+        const restAfterGrace = played('E', 1) + grace('D') + rest(3);
+
+        it.each([
+            ['an earlier bar repeats', [FORWARD + played('C', 4) + backward(), restAfterGrace]],
+            [
+                'it closes the final ending',
+                [
+                    FORWARD + played('C', 4),
+                    endingStart(1) + played('G', 4) + endingStop(1, REPEAT_BACK),
+                    endingStart(2) + restAfterGrace + endingStop(2),
+                ],
+            ],
+            [
+                'the repeat it sits in has no main note to go back to',
+                [played('C', 4), FORWARD + rest(1) + grace('D') + rest(3) + backward()],
+            ],
+        ])('leaves out a grace note with no main note after it when %s', (_, bars) => {
+            expect(attacks(D4, ...bars)).toEqual([]);
+            expect(warningsOf(...bars)).toContain('grace_notes_skipped');
+        });
+
+        it('keeps a written rest silent after a grace note that a repeat does lead on from', () => {
+            const bars = [FORWARD + played('C', 4), restAfterGrace + backward()];
+            expect(attacks(D4, ...bars)).toEqual([
+                [2290, 110],
+                [6130, 110],
+            ]);
+            expect(warningsOf(...bars)).not.toContain('grace_notes_skipped');
+        });
+
+        it('warns about a skipped grace note even when a repeat plays another one', () => {
+            const bars = [FORWARD + played('C', 4) + grace('F') + backward(), rest(1) + grace('D') + rest(3)];
+            expect(attacks(F4, ...bars)).toEqual([
+                [1810, 110],
+                [3730, 110],
+            ]);
+            expect(attacks(D4, ...bars)).toEqual([]);
+            expect(warningsOf(...bars)).toContain('grace_notes_skipped');
+        });
+
         it('plays grace notes before the brackets in order on the way into each ending', () => {
             const bars = [
                 FORWARD + played('C', 4) + grace('D') + grace('F'),
