@@ -84,6 +84,26 @@ const textOf = (parent: Element, name: string): string | null => {
     return field?.textContent?.trim() ?? null;
 };
 
+/** Marks the parser finds by presence or attribute, each allowed once in its parent. */
+const SINGLE_MARKS: Record<string, string[]> = {
+    'score-partwise': ['part-list'],
+    'score-part': ['part-name'],
+    note: ['grace', 'cue', 'chord', 'voice'],
+    direction: ['sound'],
+    'direction-type': ['metronome', 'wedge'],
+    barline: ['repeat', 'ending'],
+};
+
+const checkSingleMarks = (doc: Document): void => {
+    for (const [parentName, names] of Object.entries(SINGLE_MARKS)) {
+        for (const parent of Array.from(doc.getElementsByTagName(parentName))) {
+            for (const name of names) {
+                textOf(parent, name);
+            }
+        }
+    }
+};
+
 const checkText = (parent: Element, name: string, pattern: RegExp): void => {
     const text = textOf(parent, name) ?? '';
     if (!pattern.test(text)) {
@@ -151,15 +171,29 @@ const checkTime = (time: Element): void => {
     }
 };
 
+/** Several time or key signatures at once must each name a different staff. */
+const checkOnePerStaff = (attributes: Element, name: 'time' | 'key'): void => {
+    const staves = childrenOf(attributes, name).map((field) => field.getAttribute('number'));
+    if (staves.length > 1 && (staves.includes(null) || new Set(staves).size < staves.length)) {
+        throw malformed(`More than one <${name}> for the same staff`);
+    }
+};
+
 const checkAttributes = (attributes: Element, staves: number): void => {
+    checkOnePerStaff(attributes, 'time');
+    checkOnePerStaff(attributes, 'key');
     for (const time of childrenOf(attributes, 'time')) {
         if (childrenOf(time, 'senza-misura').length === 0) {
             checkTime(time);
+        } else if (childrenOf(time, 'beats', 'beat-type').length > 0) {
+            throw malformed('A <time> cannot be both measured and <senza-misura>');
         }
     }
     for (const key of childrenOf(attributes, 'key')) {
         if (childrenOf(key, 'key-step').length === 0) {
             checkText(key, 'fifths', /^[+-]?\d+$/);
+        } else if (childrenOf(key, 'fifths').length > 0) {
+            throw malformed('A <key> cannot have both <fifths> and <key-step>');
         }
     }
     for (const clef of childrenOf(attributes, 'clef')) {
@@ -222,6 +256,8 @@ const silenceCue = (note: Element, doc: Document): void => {
 const checkMeasure = (measure: Element, part: { divisions: number; staves: number }): void => {
     let quarters = 0;
     let previous: 'grace' | 'timed' | null = null;
+    /** Length of the note that chord notes join. */
+    let joined = 0;
     for (const child of childrenOf(measure, 'attributes', 'direction', 'note', 'backup', 'forward')) {
         if (child.nodeName === 'attributes') {
             for (const name of ['divisions', 'staves'] as const) {
@@ -236,11 +272,15 @@ const checkMeasure = (measure: Element, part: { divisions: number; staves: numbe
         if (child.nodeName === 'note') {
             checkNote(child, part.divisions);
             const kind = childrenOf(child, 'grace').length > 0 ? 'grace' : 'timed';
+            const length = kind === 'timed' ? positiveInteger(child, 'duration') / part.divisions : 0;
             if (childrenOf(child, 'chord').length === 0) {
                 previous = kind;
-                quarters += kind === 'timed' ? positiveInteger(child, 'duration') / part.divisions : 0;
+                joined = length;
+                quarters += length;
             } else if (previous !== kind) {
                 throw malformed('A <chord/> note has no note to join');
+            } else if (length > joined) {
+                throw malformed('A <chord/> note is longer than the note it joins');
             }
         } else if (child.nodeName !== 'direction') {
             const length = positiveInteger(child, 'duration') / part.divisions;
@@ -260,6 +300,7 @@ const checkMeasure = (measure: Element, part: { divisions: number; staves: numbe
  */
 const checkScoreXml = (xml: string): string => {
     const doc = parseStrictXml(xml);
+    checkSingleMarks(doc);
     for (const part of doc.documentElement ? childrenOf(doc.documentElement, 'part') : []) {
         checkMarks(part);
         const state = { divisions: 1, staves: 1 };

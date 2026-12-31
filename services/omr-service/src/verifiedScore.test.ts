@@ -40,6 +40,17 @@ const mxlOf = (xml: string): Buffer =>
 const wholeNote = (step: string): string =>
     `<note><pitch><step>${step}</step><octave>4</octave></pitch><duration>4</duration></note>`;
 
+const metronome = (perMinute: number): string =>
+    `<metronome><beat-unit>quarter</beat-unit><per-minute>${perMinute}</per-minute></metronome>`;
+
+const STAFF_SIGNATURES = [1, 2]
+    .map((staff) => `<key number="${staff}"><fifths>0</fifths></key>`)
+    .concat([1, 2].map((staff) => `<time number="${staff}"><beats>4</beats><beat-type>4</beat-type></time>`))
+    .join('');
+
+const chordTone = (duration: number): string =>
+    `<note><chord/><pitch><step>B</step><octave>5</octave></pitch><duration>${duration}</duration></note>`;
+
 const REPEAT_XML = `<score-partwise version="4.0">
   <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
   <part id="P1">
@@ -140,6 +151,7 @@ describe('buildVerifiedScoreData', () => {
         ],
         ['a decimal tempo', tinyXml.replace('tempo="96"', 'tempo=" 96.0 "')],
         ['a tempo range beside the exact tempo', tinyXml.replace('>96</per-minute>', '>c. 92-96</per-minute>')],
+        ['one time and key signature per staff', tinyXml.replace(/<key>.*?<\/time>/s, STAFF_SIGNATURES)],
         ['a third staff', tinyXml.replace('<staves>2<', '<staves>3<').replaceAll('<staff>2<', '<staff>3<')],
     ])('still plays every note with %s', (_name, xml) => {
         expect(buildVerifiedScoreData({ format: 'musicxml', xml })).toEqual(
@@ -172,6 +184,26 @@ describe('buildVerifiedScoreData', () => {
 
         const notes = buildVerifiedScoreData({ format: 'musicxml', xml }).notes;
         expect(notes.map((note) => note.p).sort()).toEqual([60, 69, 69, 71, 74, 77]);
+    });
+
+    it.each([4, 7, 8])('plays a chord note of duration %i with a note of duration 8', (duration) => {
+        const xml = tinyXml.replace(/(<chord\/>.*?<\/note>)/, `$1${chordTone(duration)}`);
+
+        const notes = buildVerifiedScoreData({ format: 'musicxml', xml }).notes;
+        const base = notes.find((note) => note.p === 76 && note.t === TICKS_PER_QUARTER);
+        const joined = notes.find((note) => note.p === 83 && note.t === TICKS_PER_QUARTER);
+        expect(joined?.d).toBe(((base?.d ?? 0) * duration) / 8);
+    });
+
+    it('plays marks that repeat in separate directions', () => {
+        const direction = (mark: string): string => `<direction>${mark}</direction>`;
+        const type = (mark: string): string => direction(`<direction-type>${mark}</direction-type>`);
+        const xml = REPEAT_XML.replace(wholeNote('A'), `${direction('<sound tempo="42"/>')}${wholeNote('A')}`).replace(
+            wholeNote('C'),
+            `${type(metronome(96))}${type('<wedge type="crescendo"/>')}${wholeNote('C')}${type('<wedge type="stop"/>')}`,
+        );
+
+        expect(buildVerifiedScoreData({ format: 'musicxml', xml }).tempos?.map((tempo) => tempo.bpm)).toEqual([42, 96]);
     });
 
     it('converts a dotted metronome mark when no exact tempo is given', () => {
@@ -316,17 +348,45 @@ describe('buildVerifiedScoreData', () => {
                 ['a grace note with a bad duration', /<note>(.*?)<duration>4</, '<note><grace/>$1<duration>oops<'],
                 ['a chord note with nothing to join', '<note>', '<note><chord/>'],
                 ['a chord note after a backup', /<\/backup>\s*<note>/, '</backup><note><chord/>'],
+                ['a chord note longer than the note it joins', /(?<=<chord\/>.*?<duration>)8/, '9'],
+                ['a second longer chord note', /(<chord\/>.*?<\/note>)/, `$1${chordTone(9)}`],
+                ['a repeated cue marker', '<note>', '<note><cue/><cue/>'],
+                [
+                    'a repeated grace marker',
+                    '<note>',
+                    '<note><grace/><grace/><pitch><step>D</step><octave>5</octave></pitch></note><note>',
+                ],
+                ['a repeated chord marker', '<chord/>', '<chord/><chord/>'],
+                ['a repeated voice', '</voice>', '</voice><voice>2</voice>'],
                 ['a bad tie', '<tie type="start"/>', '<tie type="oops"/>'],
                 ['a partly numeric tempo', 'tempo="96"', 'tempo="42oops"'],
                 ['a wordy tempo', 'tempo="96"', 'tempo="fast"'],
                 ['an empty tempo', 'tempo="96"', 'tempo=""'],
                 ['a zero tempo', 'tempo="96"', 'tempo="0"'],
                 ['a negative tempo', 'tempo="96"', 'tempo="-96"'],
+                ['two sounds with different tempos', '<sound tempo="96"/>', '<sound tempo="42"/><sound tempo="96"/>'],
+                [
+                    'a sound hiding the tempo after it',
+                    '<sound tempo="96"/>',
+                    '<sound dynamics="50"/><sound tempo="96"/>',
+                ],
+                ['two metronomes in one mark', '<metronome>', `${metronome(42)}<metronome>`],
+                [
+                    'two wedges in one mark',
+                    /<metronome>.*?<\/metronome>/,
+                    '<wedge type="crescendo"/><wedge type="stop"/>',
+                ],
                 ['a partly numeric metronome mark', '>96</per-minute>', '>42oops</per-minute>'],
                 ['a metronome mark without a number', '>96</per-minute>', '>oops</per-minute>'],
                 ['an unknown beat unit', '<beat-unit>quarter<', '<beat-unit>oops<'],
                 ['a backup past the start of the bar', /<backup>\s*<duration>\d+/, '<backup><duration>99'],
                 ['a second bad beat type', '</beat-type>', '</beat-type><beats>2</beats><beat-type>x</beat-type>'],
+                ['two time signatures', '<time>', '<time><beats>2</beats><beat-type>4</beat-type></time><time>'],
+                ['a staff with two time signatures', /(<time)(>.*?<\/time>)/, '$1 number="1"$2$1$2'],
+                ['a time signature that is also unmeasured', '<time>', '<time><senza-misura/>'],
+                ['two key signatures', '<key>', '<key><fifths>3</fifths></key><key>'],
+                ['a key signature of both kinds', '<key>', '<key><key-step>F</key-step><key-alter>1</key-alter>'],
+                ['a repeated part name', '<part-name>', '<part-name>Voice</part-name><part-name>'],
                 ['a bad pickup flag', 'implicit="yes"', 'implicit="maybe"'],
                 ['a bad key signature', '<fifths>0<', '<fifths>oops<'],
                 ['a bad clef', '<sign>G<', '<sign>Q<'],
@@ -344,6 +404,21 @@ describe('buildVerifiedScoreData', () => {
                 ['a bad repeat count', 'direction="backward"', 'direction="backward" times="3oops"'],
                 ['a repeat count the plan cannot perform', 'direction="backward"', 'direction="backward" times="99"'],
                 ['a bad ending number', 'number="2" type="start"', 'number="2oops" type="start"'],
+                [
+                    'a chord note longer than its cue',
+                    '<note><pitch><step>B<',
+                    `${wholeNote('B').replace('<note>', '<note><cue/>')}${chordTone(5)}<note><pitch><step>B<`,
+                ],
+                [
+                    'a repeated repeat',
+                    '<repeat direction="backward"/>',
+                    '<repeat direction="forward"/><repeat direction="backward"/>',
+                ],
+                [
+                    'a repeated ending',
+                    '<ending number="2" type="start"/>',
+                    '<ending number="1" type="start"/><ending number="2" type="start"/>',
+                ],
                 ['a bad ending type', 'number="2" type="start"', 'number="2" type="oops"'],
             ] as Array<[string, string, string]>
         ).map(([name, from, to]): [string, VerifiedScoreInput, string] => {
