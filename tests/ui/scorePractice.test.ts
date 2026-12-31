@@ -45,12 +45,19 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
 
     const measureLabel = (page: Page, n: number) => page.getByText(`m. ${n} / 14`, { exact: true });
 
-    const inkedPixels = (page: Page, pageIndex: number) =>
-        page.locator(`canvas[data-page-index="${pageIndex}"]`).evaluate((el) => {
-            const canvas = el as HTMLCanvasElement;
-            const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
-            return data.filter((value, i) => i % 4 === 0 && value < 128 && data[i + 3]! > 128).length;
-        });
+    const waitForNotation = (page: Page, pageIndex: number) =>
+        page.waitForFunction(
+            (index) => {
+                const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-page-index="${index}"]`);
+                if (!canvas?.width || !canvas.height) {
+                    return false;
+                }
+                const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+                return data.filter((value, i) => i % 4 === 0 && value < 128 && data[i + 3]! > 128).length > 1000;
+            },
+            pageIndex,
+            { polling: 250, timeout: 20_000 },
+        );
 
     const playheadOnPage = async (page: Page, pageIndex: number) => {
         const line = (await page.locator('[data-render-scale] > .bg-accent\\/70').boundingBox())!;
@@ -83,7 +90,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         try {
             await page.goto(`${origin.href}tests/ui/fixtures/scorePractice.html${query}`);
             await measureLabel(page, 0).waitFor();
-            await expect.poll(() => inkedPixels(page, 0), { timeout: 20_000 }).toBeGreaterThan(1000);
+            await waitForNotation(page, 0);
             await drive(page);
             expect(problems).toEqual([]);
             expect([...hosts]).toEqual([origin.host]);
@@ -111,7 +118,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await next.click();
                 await measureLabel(page, n).waitFor();
             }
-            await expect.poll(() => inkedPixels(page, 1), { timeout: 20_000 }).toBeGreaterThan(1000);
+            await waitForNotation(page, 1);
             const playhead = await playheadOnPage(page, 1);
             expect(playhead.x).toBeCloseTo(0.0894, 2);
             expect(playhead.top).toBeCloseTo(0.0715, 2);
