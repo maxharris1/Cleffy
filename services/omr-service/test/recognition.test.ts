@@ -72,6 +72,9 @@ const bar = (n: number, eighths: number, timeXml = '', directions = ''): string 
         eighths,
     )}</measure>`;
 
+const thirtySecondsBar = (n: number, timeXml = ''): string =>
+    bar(n, 12, timeXml).replace('<divisions>2</divisions>', '<divisions>8</divisions>');
+
 const doc = (...parts: string[][]): string =>
     `<score-partwise version="4.0"><part-list>${parts.map((_, i) => `<score-part id="P${i + 1}"/>`).join('')}</part-list>${parts
         .map((bars, i) => `<part id="P${i + 1}">${bars.join('')}</part>`)
@@ -150,6 +153,49 @@ describe('opening meter', () => {
         expect(threeEight.measures.map((m) => m.dTicks)).toEqual([720, 720, 720]);
     });
 
+    it('keeps a genuine 6/8 opening clean', () => {
+        const sixEight = scoreOf(doc([bar(1, 6, time('6', '8')), bar(2, 6)]));
+        expect(sixEight.warnings).not.toContain('meter_suspect');
+        expect(sixEight.measures.map((m) => m.dTicks)).toEqual([1440, 1440]);
+    });
+
+    it('keeps a genuine 12/32 opening clean', () => {
+        const parsed = parseMusicXmlString(doc([thirtySecondsBar(1, time('12', '32')), thirtySecondsBar(2)]));
+        const score = buildScoreData(parsed, null);
+        expect(score.ticksPerQuarter).toBe(480);
+        expect(score.timeSignatures).toEqual([{ tick: 0, num: 12, den: 32 }]);
+        expect(score.notes.map((n) => n.t)).toEqual(Array.from({ length: 24 }, (_, i) => i * 60));
+        expect(score.measures.map(({ tick, dTicks }) => ({ tick, dTicks }))).toEqual([
+            { tick: 0, dTicks: 720 },
+            { tick: 720, dTicks: 720 },
+        ]);
+        expect(score.totalTicks).toBe(1440);
+        expect(score.warnings).not.toContain('meter_suspect');
+
+        const unverified = buildScoreData({ ...parsed, openingMeterUnverified: true }, null);
+        expect(withoutWarnings(unverified)).toEqual(withoutWarnings(score));
+        expect(unverified.warnings.filter((w) => w !== 'meter_suspect')).toEqual(score.warnings);
+    });
+
+    it.each([
+        ['12/32?', time('12', '32?')],
+        ['12?/32', time('12?', '32')],
+    ])('flags a partly read %s opening and keeps its timings', (_name, partial) => {
+        const flagged = scoreOf(doc([thirtySecondsBar(1, partial), thirtySecondsBar(2)]));
+        const clean = scoreOf(doc([thirtySecondsBar(1, time('12', '32')), thirtySecondsBar(2)]));
+        expect(flagged.warnings).toContain('meter_suspect');
+        expect(withoutWarnings(flagged)).toEqual(withoutWarnings(clean));
+    });
+
+    it('does not correct a meter to a denominator of 32', () => {
+        const score = scoreOf(
+            doc(Array.from({ length: 12 }, (_, i) => bar(i + 1, 6, i === 0 ? time('24', '64') : ''))),
+        );
+        expect(score.warnings).toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+        expect(score.timeSignatures).toEqual([{ tick: 0, num: 24, den: 64 }]);
+    });
+
     it.each([
         ['lead missing, secondary declares 3/8', '', time('3', '8'), true],
         ['lead damaged, secondary declares 4/4', time('4?', '4'), time('4', '4'), true],
@@ -193,6 +239,38 @@ describe('opening meter', () => {
         const { score, timings } = await analyze(4);
         expect(timings?.parallelPath).toBe('merged');
         expect(score.warnings.includes('meter_suspect')).toBe(flagged);
+    });
+
+    it.each([
+        ['missing', '', time('4', '4'), true],
+        ['4/7', time('4', '7'), time('4', '7'), true],
+        ['12/32?', time('12', '32?'), time('12', '32'), true],
+        ['12?/32', time('12?', '32'), time('12', '32'), true],
+        ['12/32', time('12', '32'), time('12', '32'), false],
+    ])('in a parallel run, judges a %s signature on the opening shard', async (_name, opening, later, flagged) => {
+        engine.mxlForSheets = (from) =>
+            mxlOf(doc([thirtySecondsBar(1, from === 1 ? opening : later), thirtySecondsBar(2)]));
+        const { score, timings } = await analyze(4);
+        expect(timings?.parallelPath).toBe('merged');
+        expect(score.warnings.includes('meter_suspect')).toBe(flagged);
+    });
+
+    it.each([
+        ['missing', '', time('4', '4'), 'merged'],
+        ['4/7', time('4', '7'), time('12', '32'), 'serial_fallback'],
+        ['12/32?', time('12', '32?'), time('12', '32'), 'merged'],
+        ['12?/32', time('12?', '32'), time('12', '32'), 'merged'],
+        ['12/32', time('12', '32'), time('12', '32'), 'merged'],
+    ])('in a parallel run, ignores a %s signature on a later shard', async (_name, later, opening, path) => {
+        const shard = doc([thirtySecondsBar(1, later), thirtySecondsBar(2)]);
+        expect(buildScoreData(parseMusicXmlString(shard), null, { scoreOpening: false }).warnings).not.toContain(
+            'meter_suspect',
+        );
+        engine.mxlForSheets = (from) =>
+            mxlOf(from === 1 ? doc([thirtySecondsBar(1, opening), thirtySecondsBar(2)]) : shard);
+        const { score, timings } = await analyze(4);
+        expect(timings?.parallelPath).toBe(path);
+        expect(score.warnings).not.toContain('meter_suspect');
     });
 });
 

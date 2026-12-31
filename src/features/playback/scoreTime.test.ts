@@ -398,6 +398,39 @@ describe('measureIndexAtPagePoint with repeats', () => {
         expect(repeated.measures[first]?.tick).toBe(inM1.tick);
     });
 
+    it('stays on the pass being played late in a bar that repeats straight away', () => {
+        const last = tinyScore.measures[8]!;
+        const vamp: ScoreData = {
+            ...tinyScore,
+            measures: [...tinyScore.measures, { ...last, srcIndex: 8, tick: last.tick + last.dTicks }],
+        };
+        const tap = (tick: number) => measureIndexAtPagePoint(vamp, 1, 0.7, 0.5, tick);
+        expect([12480, 13199, 13201, 13919].map(tap)).toEqual([8, 8, 8, 8]);
+        expect([13920, 15359].map(tap)).toEqual([9, 9]);
+    });
+
+    it('stays on the pass being played when another bar of it is tapped', () => {
+        const srcIndices = [0, 1, 2, 3, 1, 2, 4, 5];
+        let tick = 0;
+        const measures = srcIndices.map((srcIndex) => {
+            const measure = { ...tinyScore.measures[srcIndex]!, srcIndex, tick };
+            tick += measure.dTicks;
+            return measure;
+        });
+        const endings: ScoreData = { ...tinyScore, totalTicks: tick, measures };
+        const tapBar = (srcIndex: number, during: number) => {
+            const { page, sys, x0, x1 } = tinyScore.measures[srcIndex]!;
+            const { y0, y1 } = tinyScore.systems[sys]!;
+            const { tick: start, dTicks } = measures[during]!;
+            return measureIndexAtPagePoint(endings, page, (x0 + x1) / 2, (y0 + y1) / 2, start + dTicks - 1);
+        };
+        expect(tapBar(1, 3)).toBe(1);
+        expect(tapBar(2, 4)).toBe(5);
+        expect(tapBar(1, 6)).toBe(4);
+        expect(tapBar(3, 6)).toBe(3);
+        expect(tapBar(4, 2)).toBe(6);
+    });
+
     it('still misses cleanly off any system', () => {
         expect(measureIndexAtPagePoint(repeated, inM1.page, nx, 0.999, 0)).toBe(-1);
     });
