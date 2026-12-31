@@ -12,16 +12,25 @@ import { parseOmrGeometry } from '../src/omrGeometry.js';
 import type { ScoreData } from '../src/scoreData.js';
 import type { JobTimings } from '../src/timings.js';
 
-const engine = vi.hoisted(() => ({ mxlForSheets: (_from: number): Buffer => Buffer.alloc(0) }));
+const engine = vi.hoisted(() => ({
+    mxlForSheets: (_from: number, _to: number): Buffer => Buffer.alloc(0),
+    omrForSheets: (_from: number, _to: number): Buffer | null => null,
+}));
 
 vi.mock(import('../src/audiveris.js'), async (original) => ({
     ...(await original()),
     runAudiveris: async (_pdf: string, outDir: string, options: AudiverisOptions): Promise<AudiverisResult> => {
+        const { from, to } = options.sheets ?? { from: 1, to: Infinity };
         const path = join(outDir, 'movement.mxl');
-        await writeFile(path, engine.mxlForSheets(options.sheets?.from ?? 1));
+        await writeFile(path, engine.mxlForSheets(from, to));
+        const omr = engine.omrForSheets(from, to);
+        const omrPath = omr && join(outDir, 'book.omr');
+        if (omr && omrPath) {
+            await writeFile(omrPath, omr);
+        }
         return {
             mxlPaths: [path],
-            omrPath: null,
+            omrPath,
             jvmStartToFirstSheetMs: null,
             perSheetMs: [],
             stepCounts: {},
@@ -31,7 +40,27 @@ vi.mock(import('../src/audiveris.js'), async (original) => ({
     },
 }));
 
-afterEach(() => vi.unstubAllGlobals());
+const stubs = { ...engine };
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.assign(engine, stubs);
+});
+
+const analyze = async (pageCount: number): Promise<{ score: ScoreData; timings: JobTimings | undefined }> => {
+    vi.stubGlobal('fetch', async () => new Response('%PDF-1.4'));
+    const ready: Array<{ score: ScoreData; timings: JobTimings | undefined }> = [];
+    await runJob(
+        { documentId: 'shard-test', pdfSignedUrl: 'https://example.test/a.pdf', pageCount },
+        {
+            processing: async () => {},
+            ready: async (_id, score, _version, timings) => void ready.push({ score, timings }),
+            failed: async (_id, code) => expect.unreachable(code),
+        },
+    );
+    expect(ready).toHaveLength(1);
+    return ready[0]!;
+};
 
 const fixture = (name: string): Buffer => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 
@@ -161,18 +190,9 @@ describe('opening meter', () => {
     ])('in a parallel run, %s', async (_name, undeclaredFrom, flagged) => {
         engine.mxlForSheets = (from) =>
             mxlOf(doc([bar(1, 8, from === undeclaredFrom ? '' : time('4', '4')), bar(2, 8)]));
-        vi.stubGlobal('fetch', async () => new Response('%PDF-1.4'));
-        const ready: Array<{ score: ScoreData; timings: JobTimings | undefined }> = [];
-        await runJob(
-            { documentId: 'shard-test', pdfSignedUrl: 'https://example.test/a.pdf', pageCount: 4 },
-            {
-                processing: async () => {},
-                ready: async (_id, score, _version, timings) => void ready.push({ score, timings }),
-                failed: async (_id, code) => expect.unreachable(code),
-            },
-        );
-        expect(ready[0]?.timings?.parallelPath).toBe('merged');
-        expect(ready[0]?.score.warnings.includes('meter_suspect')).toBe(flagged);
+        const { score, timings } = await analyze(4);
+        expect(timings?.parallelPath).toBe('merged');
+        expect(score.warnings.includes('meter_suspect')).toBe(flagged);
     });
 });
 
@@ -209,7 +229,9 @@ const OPENING_X = 371;
 const PICKUP_HEAD: Box = { x: 359, y: 197, w: 24, h: 20 };
 const METRONOME_OVER_HEAD: Box = { x: 355, y: 185, w: 160, h: 36 };
 
-const omrOf = (scale: number, inters: Array<{ open: string; name: string; box: Box }>): Buffer => {
+type Inter = { open: string; name: string; box: Box };
+
+const musicalSheet = (scale: number, inters: Inter[]): string => {
     const px = (value: number): number => Math.round(value * scale);
     const staff = (id: number, top: number): string =>
         `<staff id="${id}"><lines>${[0, 1, 2, 3, 4]
@@ -218,7 +240,7 @@ const omrOf = (scale: number, inters: Array<{ open: string; name: string; box: B
                     `<line><point x="${px(240)}" y="${px(top + i * INTERLINE)}"/><point x="${px(1245)}" y="${px(top + i * INTERLINE)}"/></line>`,
             )
             .join('')}</lines></staff>`;
-    const xml = `<sheet><picture width="${px(2482)}" height="${px(1300)}"/><page id="1"><system id="1">
+    return `<sheet><picture width="${px(2482)}" height="${px(1300)}"/><page id="1"><system id="1">
         <stack id="1" left="${px(239)}" right="${px(615)}"><slot x-offset="${px(OPENING_X - 239)}" time-offset="0"/><slot x-offset="${px(198)}" time-offset="1/4"/></stack>
         <stack id="2" left="${px(615)}" right="${px(1245)}"><slot x-offset="${px(66)}" time-offset="0"/></stack>
         <part id="1">${staff(1, TOP_STAFF_Y)}${staff(2, 430)}</part>
@@ -229,10 +251,18 @@ const omrOf = (scale: number, inters: Array<{ open: string; name: string; box: B
             )
             .join('')}</inters></sig>
     </system></page></sheet>`;
+};
+
+const omrOfSheets = (sheets: string[], firstSheet = 1): Buffer => {
     const zip = new AdmZip();
-    zip.addFile('sheet#1/sheet#1.xml', Buffer.from(xml));
+    sheets.forEach((xml, i) => {
+        const name = `sheet#${firstSheet + i}`;
+        zip.addFile(`${name}/${name}.xml`, Buffer.from(xml));
+    });
     return zip.toBuffer();
 };
+
+const omrOf = (scale: number, inters: Inter[]): Buffer => omrOfSheets([musicalSheet(scale, inters)]);
 
 const head = (pitch: number, box: Box, staff = 1) => ({
     open: `head pitch="${pitch}" staff="${staff}"`,
@@ -249,7 +279,7 @@ const musicalWith = (directions: string) =>
 
 describe.each([0.5, 1, 2])('opening pickup at scale %s', (scale) => {
     const mistaken = [head(-5, PICKUP_HEAD), metronome(METRONOME_OVER_HEAD)];
-    const flagged = (inters: Parameters<typeof omrOf>[1], directions = NUMERIC_TEMPO): boolean =>
+    const flagged = (inters: Inter[], directions = NUMERIC_TEMPO): boolean =>
         buildScoreData(musicalWith(directions), parseOmrGeometry(omrOf(scale, inters))).warnings.includes(
             'check_pickup',
         );
@@ -294,6 +324,85 @@ describe.each([0.5, 1, 2])('opening pickup at scale %s', (scale) => {
         expect(buildScoreData(musicalWith(''), geometry, { scoreOpening: false }).warnings).not.toContain(
             'check_pickup',
         );
+    });
+});
+
+describe('opening pickup after picture-only covers', () => {
+    const PICTURE = '<picture width="2482" height="1300"/>';
+    const BARE_COVER = `<sheet>${PICTURE}</sheet>`;
+    const EMPTY_PAGE_COVER = `<sheet>${PICTURE}<page id="1"/></sheet>`;
+    const COVERS = [BARE_COVER, EMPTY_PAGE_COVER];
+
+    const IN_STAFF_HEAD = head(-2, { ...PICKUP_HEAD, y: 229 });
+    const suspect = musicalSheet(1, [head(-5, PICKUP_HEAD), metronome(METRONOME_OVER_HEAD)]);
+    const suspectControl = musicalSheet(1, [head(-5, PICKUP_HEAD)]);
+    const inStaff = musicalSheet(1, [IN_STAFF_HEAD, metronome({ ...METRONOME_OVER_HEAD, h: 60 })]);
+    const inStaffControl = musicalSheet(1, [IN_STAFF_HEAD]);
+
+    const controlFor = (sheets: string[]): string[] =>
+        sheets.map((sheet) => (sheet === suspect ? suspectControl : sheet === inStaff ? inStaffControl : sheet));
+
+    const xmlFor = (sheets: string[], opensScore: boolean): string => {
+        const bars = sheets.filter((sheet) => !COVERS.includes(sheet)).length * 2;
+        return doc(
+            Array.from({ length: bars }, (_, i) =>
+                bar(i + 1, 8, i === 0 ? time('4', '4') : '', i === 0 && opensScore ? NUMERIC_TEMPO : ''),
+            ),
+        );
+    };
+
+    const analyzeBook = (sheets: string[]) => {
+        engine.mxlForSheets = (from, to) => mxlOf(xmlFor(sheets.slice(from - 1, to), from === 1));
+        engine.omrForSheets = (from, to) => omrOfSheets(sheets.slice(from - 1, to), from);
+        return analyze(sheets.length);
+    };
+
+    it.each([
+        ['serial, no cover', [suspect], undefined, [0]],
+        ['serial, one bare cover', [BARE_COVER, suspect], undefined, [1]],
+        ['serial, one cover with an empty page', [EMPTY_PAGE_COVER, suspect], undefined, [1]],
+        ['serial, two covers', [...COVERS, suspect], undefined, [2]],
+        ['merged, one cover', [BARE_COVER, suspect, inStaff, inStaff], 'merged', null],
+    ])('flags a suspect first attack once: %s', async (_name, sheets, parallelPath, pages) => {
+        const { score, timings } = await analyzeBook(sheets);
+        const { score: control } = await analyzeBook(controlFor(sheets));
+        expect(timings?.parallelPath).toBe(parallelPath);
+        expect(score.warnings.filter((w) => w === 'check_pickup')).toHaveLength(1);
+        expect(score.warnings.filter((w) => w !== 'check_pickup')).toEqual(control.warnings);
+        expect(score.defaultBpm).toBe(190);
+        expect(withoutWarnings(score)).toEqual(withoutWarnings(control));
+        if (pages) {
+            expect(score.systems.map((s) => s.page)).toEqual(pages);
+        }
+    });
+
+    it.each([
+        ['serial, one cover', [BARE_COVER, inStaff], undefined],
+        ['serial, two covers', [...COVERS, inStaff], undefined],
+        ['serial, suspect on a later sheet', [BARE_COVER, inStaff, suspect], undefined],
+        ['merged, suspect in the later shard', [BARE_COVER, inStaff, suspect, inStaff], 'merged'],
+    ])('stays clear for an in-staff first attack: %s', async (_name, sheets, parallelPath) => {
+        const { score, timings } = await analyzeBook(sheets);
+        expect(timings?.parallelPath).toBe(parallelPath);
+        expect(score.warnings).not.toContain('check_pickup');
+        expect(score).toEqual((await analyzeBook(controlFor(sheets))).score);
+    });
+
+    it('stays clear after two covers when a later sheet is suspect', () => {
+        expect(parseOmrGeometry(omrOfSheets([...COVERS, inStaff, suspect]))?.openingPickupSuspect).toBe(false);
+    });
+
+    it('stays clear for a document of only covers', () => {
+        const geometry = parseOmrGeometry(omrOfSheets(COVERS));
+        expect(geometry?.sheets.map(({ pageIndex, systems }) => ({ pageIndex, systems }))).toEqual([
+            { pageIndex: 0, systems: [] },
+            { pageIndex: 1, systems: [] },
+        ]);
+        expect(geometry?.openingPickupSuspect).toBe(false);
+        expect(buildScoreData(musicalWith(NUMERIC_TEMPO), geometry).warnings).toEqual([
+            'single_staff_all_rh',
+            'measure_geometry_mismatch',
+        ]);
     });
 });
 
