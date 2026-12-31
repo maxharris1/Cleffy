@@ -43,10 +43,14 @@ const wholeNote = (step: string): string =>
 const metronome = (perMinute: number): string =>
     `<metronome><beat-unit>quarter</beat-unit><per-minute>${perMinute}</per-minute></metronome>`;
 
-const STAFF_SIGNATURES = [1, 2]
-    .map((staff) => `<key number="${staff}"><fifths>0</fifths></key>`)
-    .concat([1, 2].map((staff) => `<time number="${staff}"><beats>4</beats><beat-type>4</beat-type></time>`))
-    .join('');
+const timeSignature = (beats: string, staff?: string, beatType = '4'): string =>
+    `<time${staff === undefined ? '' : ` number="${staff}"`}><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`;
+
+const staffSignatures = (...staves: string[]): string =>
+    staves
+        .map((staff) => `<key number="${staff}"><fifths>0</fifths></key>`)
+        .concat(staves.map((staff) => timeSignature('4', staff)))
+        .join('');
 
 const chordTone = (duration: number): string =>
     `<note><chord/><pitch><step>B</step><octave>5</octave></pitch><duration>${duration}</duration></note>`;
@@ -151,7 +155,18 @@ describe('buildVerifiedScoreData', () => {
         ],
         ['a decimal tempo', tinyXml.replace('tempo="96"', 'tempo=" 96.0 "')],
         ['a tempo range beside the exact tempo', tinyXml.replace('>96</per-minute>', '>c. 92-96</per-minute>')],
-        ['one time and key signature per staff', tinyXml.replace(/<key>.*?<\/time>/s, STAFF_SIGNATURES)],
+        ['one time and key signature per staff', tinyXml.replace(/<key>.*?<\/time>/s, staffSignatures('1', '2'))],
+        ['staff numbers with leading zeros', tinyXml.replace(/<key>.*?<\/time>/s, staffSignatures('01', '02'))],
+        ['a clef number with a leading zero', tinyXml.replace('<clef number="2">', '<clef number="02">')],
+        [
+            'staves whose meters fill the same bar',
+            tinyXml.replace('</time>', `</time>${timeSignature('2', '2', '2')}`).replace('<time>', '<time number="1">'),
+        ],
+        ['an additive meter', tinyXml.replace('<beats>4<', '<beats>3+1<')],
+        [
+            'a meter restated after the notes',
+            tinyXml.replace('</measure>', `<attributes>${timeSignature('4')}</attributes></measure>`),
+        ],
         ['a third staff', tinyXml.replace('<staves>2<', '<staves>3<').replaceAll('<staff>2<', '<staff>3<')],
     ])('still plays every note with %s', (_name, xml) => {
         expect(buildVerifiedScoreData({ format: 'musicxml', xml })).toEqual(
@@ -383,6 +398,36 @@ describe('buildVerifiedScoreData', () => {
                 ['a second bad beat type', '</beat-type>', '</beat-type><beats>2</beats><beat-type>x</beat-type>'],
                 ['two time signatures', '<time>', '<time><beats>2</beats><beat-type>4</beat-type></time><time>'],
                 ['a staff with two time signatures', /(<time)(>.*?<\/time>)/, '$1 number="1"$2$1$2'],
+                ['a time signature on staff 0', '<time>', `${timeSignature('5', '0')}<time number="1">`],
+                [
+                    'a time signature on a staff that is not a number',
+                    '<time>',
+                    `${timeSignature('5', 'x')}<time number="1">`,
+                ],
+                ['a time signature on an empty staff', '<time>', `${timeSignature('5', '')}<time number="1">`],
+                ['a time signature on an undeclared staff', '<time>', `${timeSignature('5', '3')}<time number="1">`],
+                ['one staff numbered two ways', '<time>', `${timeSignature('5', '01')}<time number="1">`],
+                ['a lone time signature on staff 0', '<time>', '<time number="0">'],
+                ['a key signature on staff 0', '<key>', '<key number="0"><fifths>3</fifths></key><key number="1">'],
+                ['a clef on staff 0', '<clef number="1">', '<clef number="0">'],
+                ['staves in meters of different lengths', '<time>', `${timeSignature('5', '1')}<time number="2">`],
+                [
+                    'a meter change on only one staff',
+                    '<measure number="1">',
+                    `<measure number="1"><attributes>${timeSignature('5', '2')}</attributes>`,
+                ],
+                [
+                    'two meters at the start of a bar',
+                    '</attributes>',
+                    `</attributes><attributes>${timeSignature('5')}</attributes>`,
+                ],
+                [
+                    'a meter change after the notes',
+                    '</measure>',
+                    `<attributes>${timeSignature('5')}</attributes></measure>`,
+                ],
+                ['a meter in two parts', '</beat-type>', '</beat-type><beats>1</beats><beat-type>4</beat-type>'],
+                ['a beat type that is not a note value', '<beat-type>4<', '<beat-type>3<'],
                 ['a time signature that is also unmeasured', '<time>', '<time><senza-misura/>'],
                 ['two key signatures', '<key>', '<key><fifths>3</fifths></key><key>'],
                 ['a key signature of both kinds', '<key>', '<key><key-step>F</key-step><key-alter>1</key-alter>'],

@@ -158,33 +158,61 @@ const checkNote = (note: Element, divisions: number): void => {
     }
 };
 
-const checkTime = (time: Element): void => {
-    const beats = childrenOf(time, 'beats').map((field) => field.textContent?.trim() ?? '');
-    const beatTypes = childrenOf(time, 'beat-type').map((field) => field.textContent?.trim() ?? '');
-    if (
-        beats.length === 0 ||
-        beats.length !== beatTypes.length ||
-        !beats.every((text) => /^[1-9]\d*(\s*\+\s*[1-9]\d*)*$/.test(text)) ||
-        !beatTypes.every((text) => POSITIVE_INTEGER.test(text))
-    ) {
-        throw malformed(`Invalid <time>: '${beats.join(', ')}' over '${beatTypes.join(', ')}'`);
+/** Null when the mark names no staff. */
+const staffNumber = (mark: Element, staves: number): number | null => {
+    const text = mark.getAttribute('number');
+    if (text !== null && (!/^\s*\+?0*[1-9]\d*\s*$/.test(text) || Number(text) > staves)) {
+        throw malformed(`<${mark.nodeName}> is on staff '${text}' of ${staves}`);
     }
+    return text === null ? null : Number(text);
 };
 
 /** Several time or key signatures at once must each name a different staff. */
-const checkOnePerStaff = (attributes: Element, name: 'time' | 'key'): void => {
-    const staves = childrenOf(attributes, name).map((field) => field.getAttribute('number'));
-    if (staves.length > 1 && (staves.includes(null) || new Set(staves).size < staves.length)) {
+const checkOnePerStaff = (attributes: Element, name: 'time' | 'key', staves: number): void => {
+    const numbers = childrenOf(attributes, name).map((field) => staffNumber(field, staves));
+    if (numbers.length > 1 && (numbers.includes(null) || new Set(numbers).size < numbers.length)) {
         throw malformed(`More than one <${name}> for the same staff`);
     }
 };
 
-const checkAttributes = (attributes: Element, staves: number): void => {
-    checkOnePerStaff(attributes, 'time');
-    checkOnePerStaff(attributes, 'key');
+/** Returns the bar length in whole notes. */
+const readMeter = (time: Element): number => {
+    checkText(time, 'beats', /^[1-9]\d*(\s*\+\s*[1-9]\d*)*$/);
+    checkText(time, 'beat-type', /^(1|2|4|8|16|32|64|128)$/);
+    const beats = (textOf(time, 'beats') ?? '').split('+').reduce((sum, group) => sum + Number(group), 0);
+    for (const field of childrenOf(time, 'beats')) {
+        // The parser would read "3+2" as 3.
+        field.textContent = String(beats);
+    }
+    return beats / Number(textOf(time, 'beat-type'));
+};
+
+interface PartState {
+    divisions: number;
+    staves: number;
+    /** Bar length in force on each staff, in whole notes. */
+    meters: Array<number | undefined>;
+}
+
+/** The parser gives a whole bar one meter, so a staff's meter can change only once, at the start. */
+const changeMeter = (time: Element, part: PartState, changed: Set<number>, atBarStart: boolean): void => {
+    const meter = readMeter(time);
+    const number = staffNumber(time, part.staves);
+    for (let staff = number ?? 1; staff <= (number ?? part.staves); staff++) {
+        if (part.meters[staff - 1] !== meter && (!atBarStart || changed.has(staff))) {
+            throw malformed('A <time> changes the meter inside a measure');
+        }
+        part.meters[staff - 1] = meter;
+        changed.add(staff);
+    }
+};
+
+const checkAttributes = (attributes: Element, part: PartState, changed: Set<number>, atBarStart: boolean): void => {
+    checkOnePerStaff(attributes, 'time', part.staves);
+    checkOnePerStaff(attributes, 'key', part.staves);
     for (const time of childrenOf(attributes, 'time')) {
         if (childrenOf(time, 'senza-misura').length === 0) {
-            checkTime(time);
+            changeMeter(time, part, changed, atBarStart);
         } else if (childrenOf(time, 'beats', 'beat-type').length > 0) {
             throw malformed('A <time> cannot be both measured and <senza-misura>');
         }
@@ -201,9 +229,7 @@ const checkAttributes = (attributes: Element, staves: number): void => {
         if (childrenOf(clef, 'line').length > 0) {
             checkText(clef, 'line', /^[+-]?\d+$/);
         }
-        if (Number(clef.getAttribute('number') ?? 1) > staves) {
-            throw malformed(`<clef> is on staff ${clef.getAttribute('number')} of ${staves}`);
-        }
+        staffNumber(clef, part.staves);
     }
 };
 
@@ -214,7 +240,6 @@ const ATTRIBUTE_RULES: Array<[element: string, attribute: string, pattern: RegEx
     ['sound', 'dynamics', /^\s*\+?(\d+(\.\d*)?|\.\d+)\s*$/],
     ['wedge', 'type', /^(crescendo|diminuendo|stop|continue)$/, 'required'],
     ['wedge', 'number', /^\d+$/],
-    ['clef', 'number', /^[1-9]\d*$/],
     ['tie', 'type', /^(start|stop)$/, 'required'],
     ['slur', 'type', /^(start|stop|continue)$/, 'required'],
     ['repeat', 'direction', /^(forward|backward)$/, 'required'],
@@ -253,11 +278,12 @@ const silenceCue = (note: Element, doc: Document): void => {
     }
 };
 
-const checkMeasure = (measure: Element, part: { divisions: number; staves: number }): void => {
+const checkMeasure = (measure: Element, part: PartState): void => {
     let quarters = 0;
     let previous: 'grace' | 'timed' | null = null;
     /** Length of the note that chord notes join. */
     let joined = 0;
+    const changedMeters = new Set<number>();
     for (const child of childrenOf(measure, 'attributes', 'direction', 'note', 'backup', 'forward')) {
         if (child.nodeName === 'attributes') {
             for (const name of ['divisions', 'staves'] as const) {
@@ -265,7 +291,8 @@ const checkMeasure = (measure: Element, part: { divisions: number; staves: numbe
                     part[name] = positiveInteger(child, name);
                 }
             }
-            checkAttributes(child, part.staves);
+            part.meters = part.meters.slice(0, part.staves);
+            checkAttributes(child, part, changedMeters, Math.abs(quarters) < 1e-6);
             continue;
         }
         checkStaff(child, part.staves);
@@ -291,6 +318,9 @@ const checkMeasure = (measure: Element, part: { divisions: number; staves: numbe
             }
         }
     }
+    if (new Set(part.meters.filter((meter) => meter !== undefined)).size > 1) {
+        throw malformed('Staves in meters of different lengths cannot be played together');
+    }
 };
 
 /**
@@ -303,7 +333,7 @@ const checkScoreXml = (xml: string): string => {
     checkSingleMarks(doc);
     for (const part of doc.documentElement ? childrenOf(doc.documentElement, 'part') : []) {
         checkMarks(part);
-        const state = { divisions: 1, staves: 1 };
+        const state: PartState = { divisions: 1, staves: 1, meters: [] };
         for (const measure of childrenOf(part, 'measure')) {
             checkMeasure(measure, state);
         }
