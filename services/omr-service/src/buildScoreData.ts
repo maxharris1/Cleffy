@@ -112,7 +112,8 @@ export const buildScoreData = (
         measures,
         totalTicks: Math.max(1, musical.totalTicks),
     };
-    const performed = performsRepeats && plan ? unrollRepeats(linearScore, plan.order) : linearScore;
+    const performed =
+        performsRepeats && plan ? unrollRepeats(linearScore, plan.order, musical.measureTies) : linearScore;
 
     const candidate: ScoreData = {
         version: SCORE_DATA_VERSION,

@@ -183,6 +183,26 @@ interface Box {
     h: number;
 }
 
+describe('movements', () => {
+    it('does not continue a tie from one movement into a repeat in the next', () => {
+        const tiedBar = (type: string, repeats = ''): Buffer =>
+            mxlOf(
+                doc([
+                    `<measure number="1"><attributes><divisions>1</divisions>${time('4', '4')}</attributes>${repeats}<note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><tie type="${type}"/><voice>1</voice></note></measure>`,
+                ]),
+            );
+        const repeated =
+            '<barline location="left"><repeat direction="forward"/></barline><barline location="right"><repeat direction="backward"/></barline>';
+        const score = buildScoreData(parseMxlFiles([tiedBar('start'), tiedBar('stop', repeated)]), null);
+        expect(score.measures.map((m) => m.srcIndex)).toEqual([0, 1, 1]);
+        expect(score.notes.map((n) => [n.t, n.d])).toEqual([
+            [0, 1728],
+            [1920, 1728],
+            [3840, 1728],
+        ]);
+    });
+});
+
 const INTERLINE = 21;
 const TOP_STAFF_Y = 218;
 const OPENING_X = 371;

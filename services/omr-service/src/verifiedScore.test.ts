@@ -97,6 +97,44 @@ const REPEAT_XML = `<score-partwise version="4.0">
   </part>
 </score-partwise>`;
 
+const tiedNote = (pitch: string, duration: number, staff: 1 | 2, ...ties: Array<'start' | 'stop'>): string =>
+    `<note><pitch><step>${pitch[0]}</step><octave>${pitch[1]}</octave></pitch><duration>${duration}</duration>${ties
+        .map((type) => `<tie type="${type}"/>`)
+        .join('')}<voice>${staff}</voice><staff>${staff}</staff></note>`;
+
+const grandStaffBar = (number: number, right: string, left: string, open = '', close = ''): string =>
+    `<measure number="${number}">${open}${right}<backup><duration>4</duration></backup>${left}${close}</measure>`;
+
+/** |: 1 | 2 |1. 3 :|2. 4 | 5 |, where bar 2 ties both hands into each ending and ending 2 ties the left on. */
+const TIED_ENDINGS_XML = `<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    ${grandStaffBar(
+        1,
+        tiedNote('C5', 4, 1),
+        tiedNote('C3', 4, 2),
+        `<attributes><divisions>1</divisions>${timeSignature('4')}<staves>2</staves></attributes>
+         <barline location="left"><repeat direction="forward"/></barline>`,
+    )}
+    ${grandStaffBar(2, tiedNote('D5', 2, 1) + tiedNote('E5', 2, 1, 'start'), tiedNote('G2', 4, 2, 'start'))}
+    ${grandStaffBar(
+        3,
+        tiedNote('E5', 2, 1, 'stop') + tiedNote('F5', 2, 1),
+        tiedNote('G2', 2, 2, 'stop') + tiedNote('C3', 2, 2),
+        '<barline location="left"><ending number="1" type="start"/></barline>',
+        '<barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline>',
+    )}
+    ${grandStaffBar(
+        4,
+        tiedNote('E5', 1, 1, 'stop') + tiedNote('G5', 3, 1),
+        tiedNote('G2', 4, 2, 'stop', 'start'),
+        '<barline location="left"><ending number="2" type="start"/></barline>',
+        '<barline location="right"><ending number="2" type="stop"/></barline>',
+    )}
+    ${grandStaffBar(5, tiedNote('C5', 4, 1), tiedNote('G2', 2, 2, 'stop') + tiedNote('C3', 2, 2))}
+  </part>
+</score-partwise>`;
+
 afterEach(() => {
     vi.clearAllMocks();
 });
@@ -125,6 +163,34 @@ describe('buildVerifiedScoreData', () => {
         expect(score.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 0, 2]);
         expect(score.notes.map((note) => note.p)).toEqual([69, 71, 69, 60]);
         expect(score.warnings).toContain('repeats_unrolled');
+    });
+
+    it('attacks each tie chain once per pass when it crosses into alternate endings', () => {
+        const score = buildVerifiedScoreData({ format: 'musicxml', xml: TIED_ENDINGS_XML });
+
+        expect(scoreDataSchema.safeParse(score).success).toBe(true);
+        expect(score.warnings).toContain('repeats_unrolled');
+        expect(score.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 2, 0, 1, 3, 4]);
+        expect(score.totalTicks).toBe(7 * 1920);
+        // Worked out by hand: a bar is 1920 ticks and an unslurred note or chain sounds for 90% of its written length.
+        expect(score.notes).toEqual([
+            { t: 0, d: 1728, p: 72, h: 0 },
+            { t: 0, d: 1728, p: 48, h: 1 },
+            { t: 1920, d: 864, p: 74, h: 0 },
+            { t: 1920, d: 2592, p: 43, h: 1 }, // G2: whole + half
+            { t: 2880, d: 1728, p: 76, h: 0 }, // E5: half + half
+            { t: 4800, d: 864, p: 77, h: 0 },
+            { t: 4800, d: 864, p: 48, h: 1 },
+            { t: 5760, d: 1728, p: 72, h: 0 },
+            { t: 5760, d: 1728, p: 48, h: 1 },
+            { t: 7680, d: 864, p: 74, h: 0 },
+            { t: 7680, d: 4320, p: 43, h: 1 }, // G2: whole + whole + half
+            { t: 8640, d: 1296, p: 76, h: 0 }, // E5: half + quarter
+            { t: 10080, d: 1296, p: 79, h: 0 },
+            { t: 11520, d: 1728, p: 72, h: 0 },
+            { t: 12480, d: 864, p: 48, h: 1 },
+        ]);
+        expect(buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(TIED_ENDINGS_XML) })).toEqual(score);
     });
 
     it('leaves every bar unanchored even beside a same-length edition', () => {
