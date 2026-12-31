@@ -1,11 +1,20 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
-import { TransportBar } from '@/features/playback/TransportBar';
+import {
+    buildMeasureLabeler,
+    clampLoopEdge,
+    defaultLoopRange,
+    ReviewBeforePlay,
+    reviewBeforePlayReason,
+    TransportBar,
+    WARNING_COPY,
+} from '@/features/playback/TransportBar';
 import type { TransportBarProps } from '@/features/playback/TransportBar';
 import { useViewerStore } from '@/state/store';
 
@@ -371,17 +380,17 @@ describe('tempo disclosure and stale analyses', () => {
     });
 });
 
-describe('repeated bars in the measure counter', () => {
-    const shift = tinyScore.totalTicks;
-    const repeated = {
-        ...tinyScore,
-        measures: [
-            ...tinyScore.measures.map((m, i) => ({ ...m, srcIndex: i })),
-            ...tinyScore.measures.slice(0, 3).map((m, i) => ({ ...m, srcIndex: i, tick: m.tick + shift })),
-        ].sort((a, b) => a.tick - b.tick),
-        totalTicks: shift * 2,
-    };
+const shift = tinyScore.totalTicks;
+const repeated = {
+    ...tinyScore,
+    measures: [
+        ...tinyScore.measures.map((m, i) => ({ ...m, srcIndex: i })),
+        ...tinyScore.measures.slice(0, 3).map((m, i) => ({ ...m, srcIndex: i, tick: m.tick + shift })),
+    ].sort((a, b) => a.tick - b.tick),
+    totalTicks: shift * 2,
+};
 
+describe('repeated bars in the measure counter', () => {
     const renderWith = (score: typeof tinyScore) =>
         renderBar({
             state: { kind: 'ready', score, bpmDefault: 90, bpmOverride: null, engineVersion: CURRENT_ENGINE },
@@ -527,4 +536,94 @@ describe('review before playing an uncertain score', () => {
             expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
         },
     );
+});
+
+describe('review consent held by the parent', () => {
+    const state: TransportBarProps['state'] = {
+        kind: 'ready',
+        score: { ...tinyScore, warnings: ['meter_suspect'] },
+        bpmDefault: 90,
+        bpmOverride: null,
+        engineVersion: CURRENT_ENGINE,
+    };
+
+    it('keeps Play blocked until the parent approves', async () => {
+        const onApproveReview = vi.fn();
+        const { engine, props, rerender } = renderBar({ state, reviewApproved: false, onApproveReview });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(onApproveReview).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        rerender(<TransportBar {...props} reviewApproved />);
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        rerender(<TransportBar {...props} reviewApproved={false} />);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('reports approval while keeping its own consent when uncontrolled', async () => {
+        const onApproveReview = vi.fn();
+        renderBar({ state, onApproveReview });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(onApproveReview).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+    });
+
+    it('offers Studio only when it can open, even while review is pending', async () => {
+        renderBar({ state });
+        expect(screen.queryByRole('button', { name: 'Studio' })).toBeNull();
+        cleanup();
+
+        const onOpenStudio = vi.fn();
+        const studioButtonRef = createRef<HTMLButtonElement>();
+        renderBar({ state, onOpenStudio, studioButtonRef });
+        const studio = screen.getByRole('button', { name: 'Studio' });
+        expect(studioButtonRef.current).toBe(studio);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+        await userEvent.click(studio);
+        expect(onOpenStudio).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('shared playback helpers', () => {
+    it('picks the most misleading reason that needs review', () => {
+        expect(reviewBeforePlayReason(['measure_geometry_mismatch', 'repeats_unrolled', 'meter_suspect'])).toMatch(
+            /don't match their time signature/i,
+        );
+        expect(reviewBeforePlayReason(['repeats_unrolled', 'unknown_code'])).toBeNull();
+    });
+
+    it('renders a reason with its approval', async () => {
+        const onPreview = vi.fn();
+        render(<ReviewBeforePlay reason="The meter is unclear." onPreview={onPreview} />);
+        expect(screen.getByRole('status')).toHaveTextContent('The meter is unclear.');
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(onPreview).toHaveBeenCalledTimes(1);
+    });
+
+    it('shares the copy for playback warnings', () => {
+        expect(WARNING_COPY['samples_unavailable']).toMatch(/piano sounds could not be loaded/i);
+    });
+
+    it('labels each pass of a repeated bar and leaves other bars plain', () => {
+        const label = buildMeasureLabeler(repeated);
+        expect([0, 2, 3, 8, 9, 11].map(label)).toEqual(['0 (1st)', '2 (1st)', '3', '8', '0 (2nd)', '2 (2nd)']);
+        expect([null, -1, 12].map(label)).toEqual(['–', '–', '–']);
+    });
+
+    it('opens a loop of up to four bars that stops at a repeat seam', () => {
+        expect(defaultLoopRange(repeated, null)).toEqual({ a: 0, b: 3 });
+        expect(defaultLoopRange(repeated, 7)).toEqual({ a: 7, b: 8 });
+        expect(defaultLoopRange(repeated, 99)).toEqual({ a: 11, b: 11 });
+        expect(defaultLoopRange({ ...tinyScore, measures: [] }, 0)).toBeNull();
+    });
+
+    it('keeps a moved loop edge in the score and carries the other edge along', () => {
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'a', 6, 8)).toEqual({ a: 6, b: 6 });
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'b', 1, 8)).toEqual({ a: 1, b: 1 });
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'a', -1, 8)).toEqual({ a: 0, b: 4 });
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'b', 99, 8)).toEqual({ a: 2, b: 8 });
+    });
 });
