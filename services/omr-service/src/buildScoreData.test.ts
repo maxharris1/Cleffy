@@ -24,6 +24,7 @@ const musical: MusicalScore = {
     totalTicks: 3840,
     warnings: ['repeats_ignored'],
     openTiesAtEnd: 0,
+    openingMeterUnverified: false,
 };
 
 const geometry: OmrGeometry = {
@@ -48,6 +49,7 @@ const geometry: OmrGeometry = {
             ],
         },
     ],
+    openingPickupSuspect: false,
 };
 
 describe('buildScoreData', () => {
@@ -90,6 +92,7 @@ describe('buildScoreData', () => {
                     systems: [{ y0: 0.1, y1: 0.3, staves: [], stacks: [{ x0: 0.1, x1: 0.5, slots: [] }] }],
                 },
             ],
+            openingPickupSuspect: false,
         };
         const score = buildScoreData(musical, short);
         expect(score.measures[0]?.sys).toBe(0);

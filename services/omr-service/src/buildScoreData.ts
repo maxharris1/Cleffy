@@ -12,12 +12,23 @@ import type { ScoreData, ScoreMeasure, ScoreSystem } from './scoreData.js';
  * they don't, the tail degrades to geometry-less measures (audio still plays,
  * the playhead hides there) rather than risking wrong positions.
  */
-export const buildScoreData = (musical: MusicalScore, geometry: OmrGeometry | null): ScoreData => {
+export const buildScoreData = (
+    musical: MusicalScore,
+    geometry: OmrGeometry | null,
+    /** False for a later shard of a parallel run, which legitimately opens without a signature. */
+    { scoreOpening = true }: { scoreOpening?: boolean } = {},
+): ScoreData => {
     if (musical.notes.length === 0 || musical.measures.length === 0) {
         throw new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized');
     }
 
     const warnings = new Set(musical.warnings);
+    if (scoreOpening && musical.openingMeterUnverified) {
+        warnings.add('meter_suspect');
+    }
+    if (scoreOpening && geometry?.openingPickupSuspect) {
+        warnings.add('check_pickup');
+    }
     const systems: ScoreSystem[] = [];
     const stacks: Array<{ page: number; sys: number; x0: number; x1: number; slots: Array<{ x: number; t: number }> }> =
         [];

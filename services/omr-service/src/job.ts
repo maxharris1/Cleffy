@@ -38,7 +38,7 @@ import type { ScoreData } from './scoreData.js';
  * comparing that integer: naming this svc-3 would make every production-analyzed
  * document look NEWER than the current engine and never offer to regenerate.
  */
-export const ENGINE_VERSION = 'audiveris-5.6.1+svc-6';
+export const ENGINE_VERSION = 'audiveris-5.6.1+svc-7';
 
 const MAX_PDF_BYTES = 60 * 1024 * 1024;
 export const MAX_PAGES = 60;
@@ -375,7 +375,7 @@ const transcribeRangeDetailed = async (
     const mxlBuffers = await Promise.all(result.mxlPaths.map((path) => readFile(path)));
     const musical = parseMxlFiles(mxlBuffers);
     const geometry = result.omrPath ? parseOmrGeometry(await readFile(result.omrPath)) : null;
-    const score = buildScoreData(musical, geometry);
+    const score = buildScoreData(musical, geometry, { scoreOpening: !sheets || sheets.from === 1 });
     if (aggregateTimings) {
         timings.parseMs = Date.now() - tParse;
     } else {

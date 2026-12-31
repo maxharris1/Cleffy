@@ -22,6 +22,8 @@ export interface MusicalScore {
     warnings: string[];
     /** Unresolved tie-starts still open at end of the lead part (shard seam risk). */
     openTiesAtEnd: number;
+    /** The lead part's first measure declares no usable time signature, so its meter is the 4/4 fallback. */
+    openingMeterUnverified: boolean;
 }
 
 const STEP_SEMITONES: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -395,6 +397,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         totalTicks,
         warnings: [...warnings],
         openTiesAtEnd: leadResult.openTiesAtEnd,
+        openingMeterUnverified: leadResult.openingMeterUnverified,
     };
 };
 
@@ -527,6 +530,7 @@ interface PartResult {
     repeats: MeasureRepeatMarks[];
     defaultBpm: number | null;
     openTiesAtEnd: number;
+    openingMeterUnverified: boolean;
 }
 
 /**
@@ -926,6 +930,11 @@ const METER_RATIOS: ReadonlyArray<readonly [number, number]> = [
 
 const MAX_METER_NUM = 32;
 const VALID_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
+
+const declaresUsableMeter = (raw: RawMeasure | undefined): boolean =>
+    raw?.events.some(
+        (ev) => ev.k === 'time' && ev.num > 0 && ev.num <= MAX_METER_NUM && VALID_DENOMINATORS.has(ev.den),
+    ) ?? false;
 
 /** Apply a ratio to a signature, preferring to move the numerator. */
 const resignature = (
@@ -1584,6 +1593,7 @@ const resolveDynamics = (
  * (tick, staff) lookup without touching the scanner again.
  */
 const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult => {
+    const openingMeterUnverified = !declaresUsableMeter(raws[0]);
     const notes: ScoreNote[] = [];
     const measures: Array<{ n: number; tick: number; dTicks: number }> = [];
     const timeSignatures: ScoreTimeSig[] = [];
@@ -1841,6 +1851,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         repeats: raws.map((raw) => raw.repeat),
         defaultBpm: tempos[0]?.bpm ?? null,
         openTiesAtEnd: openTies.size,
+        openingMeterUnverified,
     };
 };
 
@@ -1896,9 +1907,10 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         totalTicks: 0,
         warnings: [],
         openTiesAtEnd: 0,
+        openingMeterUnverified: false,
     };
     const warnings = new Set<string>();
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
         const parsed = parseMusicXmlString(extractMxl(file), combined.totalTicks);
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
@@ -1913,6 +1925,9 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         combined.defaultBpm = combined.defaultBpm ?? parsed.defaultBpm;
         combined.totalTicks = parsed.totalTicks;
         combined.openTiesAtEnd = parsed.openTiesAtEnd;
+        if (index === 0) {
+            combined.openingMeterUnverified = parsed.openingMeterUnverified;
+        }
         parsed.warnings.forEach((warning) => warnings.add(warning));
     }
     if (files.length > 1) {
