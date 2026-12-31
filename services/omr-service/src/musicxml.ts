@@ -22,6 +22,8 @@ export interface MusicalScore {
     warnings: string[];
     /** Unresolved tie-starts still open at end of the lead part (shard seam risk). */
     openTiesAtEnd: number;
+    /** The lead part does not open with a fully readable time signature, so its first meter is a guess. */
+    openingMeterUnverified: boolean;
 }
 
 const STEP_SEMITONES: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -249,6 +251,8 @@ const childInt = (parent: Elem, name: string): number | null => {
     return Number.isFinite(value) ? value : null;
 };
 
+const isWholeNumber = (text: string | null): boolean => text !== null && /^\d+$/.test(text);
+
 /** MIDI pitch from a <pitch> element (null for unpitched). */
 const midiFromPitch = (pitch: Elem): number | null => {
     const step = childText(pitch, 'step');
@@ -395,6 +399,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         totalTicks,
         warnings: [...warnings],
         openTiesAtEnd: leadResult.openTiesAtEnd,
+        openingMeterUnverified: leadResult.openingMeterUnverified,
     };
 };
 
@@ -430,9 +435,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
     const rank = (a: PartCandidate, b: PartCandidate): number =>
         b.pitchedNotes - a.pitchedNotes || b.nameScore - a.nameScore || b.staves - a.staves || a.index - b.index;
 
-    const grands = candidates
-        .filter((c) => c.staves >= 2 || (c.nameScore > 0 && !isNoise(c)))
-        .sort(rank);
+    const grands = candidates.filter((c) => c.staves >= 2 || (c.nameScore > 0 && !isNoise(c))).sort(rank);
 
     let selected: PartCandidate[];
     if (grands[0]) {
@@ -527,6 +530,7 @@ interface PartResult {
     repeats: MeasureRepeatMarks[];
     defaultBpm: number | null;
     openTiesAtEnd: number;
+    openingMeterUnverified: boolean;
 }
 
 /**
@@ -563,7 +567,8 @@ type RawEvent =
     | { k: 'wedge'; rel: number; staff: EventStaff; dir: 'crescendo' | 'diminuendo' | 'stop'; num: number }
     | { k: 'tempo'; rel: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
     | { k: 'gradual'; rel: number; kind: 'rit' | 'accel' | 'atempo' }
-    | { k: 'time'; rel: number; num: number; den: number }
+    /** `exact` is false when `num` or `den` is only the leading digits of a damaged field, such as `4?`. */
+    | { k: 'time'; rel: number; num: number; den: number; exact: boolean }
     | { k: 'key'; rel: number; fifths: number }
     | { k: 'clef'; rel: number; staff: 0 | 1; sign: 'G' | 'F' | 'C'; line: number };
 
@@ -651,7 +656,9 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         const den = childInt(time, 'beat-type');
                         if (num && den) {
                             currentSig = { num, den };
-                            events.push({ k: 'time', rel: cursor, num, den });
+                            const exact =
+                                isWholeNumber(childText(time, 'beats')) && isWholeNumber(childText(time, 'beat-type'));
+                            events.push({ k: 'time', rel: cursor, num, den, exact });
                         }
                     }
                     const key = firstChild(child, 'key');
@@ -927,6 +934,17 @@ const METER_RATIOS: ReadonlyArray<readonly [number, number]> = [
 const MAX_METER_NUM = 32;
 const VALID_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
 
+const opensWithUsableMeter = (raw: RawMeasure | undefined): boolean =>
+    raw?.events.some(
+        (ev) =>
+            ev.k === 'time' &&
+            ev.rel === 0 &&
+            ev.exact &&
+            ev.num > 0 &&
+            ev.num <= MAX_METER_NUM &&
+            VALID_DENOMINATORS.has(ev.den),
+    ) ?? false;
+
 /** Apply a ratio to a signature, preferring to move the numerator. */
 const resignature = (
     sig: { num: number; den: number },
@@ -977,12 +995,7 @@ const MIN_OVER_MODAL_COUNT = 6;
  * bar, so a genuinely correct signature is seldom exceeded; a wrong one is
  * exceeded constantly, and those excesses cluster at the true bar length.
  */
-const judgeSpan = (
-    raws: readonly RawMeasure[],
-    from: number,
-    to: number,
-    warnings: Set<string>,
-): MeterVerdict => {
+const judgeSpan = (raws: readonly RawMeasure[], from: number, to: number, warnings: Set<string>): MeterVerdict => {
     const declared = raws[from]?.sig ?? { num: 4, den: 4 };
     const fallback: MeterVerdict = { from, to, sig: declared, corrected: false };
     const expected = barTicksOf(declared);
@@ -1333,9 +1346,7 @@ const buildRamps = (
         } else {
             const grown = vFrom * (span.dir === 'crescendo' ? HAIRPIN_GROWTH : HAIRPIN_DECAY);
             vTo = roundVelocity(
-                span.dir === 'crescendo'
-                    ? clampVelocity(grown)
-                    : Math.max(HAIRPIN_FLOOR, clampVelocity(grown)),
+                span.dir === 'crescendo' ? clampVelocity(grown) : Math.max(HAIRPIN_FLOOR, clampVelocity(grown)),
             );
             // Materialise the arrival, so the very next note holds it instead of
             // snapping back to where the hairpin started.
@@ -1497,7 +1508,7 @@ const resolveDynamics = (
     /** Staves that have been given a dynamic of their own, and keep it. */
     const independent = new Set<number>();
 
-    for (let i = 0; i < marks.length; ) {
+    for (let i = 0; i < marks.length;) {
         const first = marks[i];
         if (!first) {
             break;
@@ -1584,6 +1595,7 @@ const resolveDynamics = (
  * (tick, staff) lookup without touching the scanner again.
  */
 const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult => {
+    const openingMeterUnverified = !opensWithUsableMeter(raws[0]);
     const notes: ScoreNote[] = [];
     const measures: Array<{ n: number; tick: number; dTicks: number }> = [];
     const timeSignatures: ScoreTimeSig[] = [];
@@ -1747,9 +1759,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     // LARGER boost, never the sum — stacking them overshoots.
                     const boost = Math.max(accents.has(`${ev.staff}:${start}`) ? 0.2 : 0, ev.arts.boost);
                     const velocity =
-                        boost > 0
-                            ? roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) + boost))
-                            : sustained;
+                        boost > 0 ? roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) + boost)) : sustained;
                     const note: ScoreNote = {
                         t: start,
                         // Held notes are gated when their chain closes, not here.
@@ -1841,6 +1851,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         repeats: raws.map((raw) => raw.repeat),
         defaultBpm: tempos[0]?.bpm ?? null,
         openTiesAtEnd: openTies.size,
+        openingMeterUnverified,
     };
 };
 
@@ -1896,9 +1907,10 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         totalTicks: 0,
         warnings: [],
         openTiesAtEnd: 0,
+        openingMeterUnverified: false,
     };
     const warnings = new Set<string>();
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
         const parsed = parseMusicXmlString(extractMxl(file), combined.totalTicks);
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
@@ -1913,6 +1925,9 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         combined.defaultBpm = combined.defaultBpm ?? parsed.defaultBpm;
         combined.totalTicks = parsed.totalTicks;
         combined.openTiesAtEnd = parsed.openTiesAtEnd;
+        if (index === 0) {
+            combined.openingMeterUnverified = parsed.openingMeterUnverified;
+        }
         parsed.warnings.forEach((warning) => warnings.add(warning));
     }
     if (files.length > 1) {
