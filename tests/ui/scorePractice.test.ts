@@ -59,15 +59,17 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             { polling: 250, timeout: 20_000 },
         );
 
-    const playheadOnPage = async (page: Page, pageIndex: number) => {
-        const line = (await page.locator('[data-render-scale] > .bg-accent\\/70').boundingBox())!;
-        const sheet = (await page.locator(`canvas[data-page-index="${pageIndex}"]`).boundingBox())!;
-        return {
-            x: (line.x + line.width / 2 - sheet.x) / sheet.width,
-            top: (line.y - sheet.y) / sheet.height,
-            bottom: (line.y + line.height - sheet.y) / sheet.height,
-        };
-    };
+    // One in-page read: the follow glide moves the page between two boundingBox() calls.
+    const playheadOnPage = (page: Page, pageIndex: number) =>
+        page.locator(`canvas[data-page-index="${pageIndex}"]`).evaluate((canvas) => {
+            const line = document.querySelector('[data-render-scale] > .bg-accent\\/70')!.getBoundingClientRect();
+            const sheet = canvas.getBoundingClientRect();
+            return {
+                x: (line.x + line.width / 2 - sheet.x) / sheet.width,
+                top: (line.y - sheet.y) / sheet.height,
+                bottom: (line.y + line.height - sheet.y) / sheet.height,
+            };
+        });
 
     const withFixture = async (query: string, drive: (page: Page) => Promise<void>) => {
         const page = await browser!.newPage({ viewport: { width: 1280, height: 800 } });
@@ -130,6 +132,23 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             const leftHand = page.getByRole('button', { name: /mute left hand/i });
             expect(await leftHand.getAttribute('aria-pressed')).toBe('true');
             expect(await tempo.inputValue()).toBe('108');
+        });
+    }, 60_000);
+
+    it('measures the playhead against its page while the view moves', async () => {
+        await withFixture('', async (page) => {
+            await page.getByRole('region', { name: 'Score' }).evaluate((score) => {
+                score.animate([{ transform: 'none' }, { transform: 'translateY(-2000px)' }], {
+                    duration: 1000,
+                    iterations: Infinity,
+                });
+            });
+            for (let sample = 0; sample < 30; sample++) {
+                const playhead = await playheadOnPage(page, 0);
+                expect(playhead.x).toBeCloseTo(0.1761, 2);
+                expect(playhead.top).toBeCloseTo(0.1023, 2);
+                expect(playhead.bottom).toBeCloseTo(0.4615, 2);
+            }
         });
     }, 60_000);
 
