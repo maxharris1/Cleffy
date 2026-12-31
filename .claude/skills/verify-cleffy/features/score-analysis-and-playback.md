@@ -40,8 +40,9 @@ done
 
 | URL | State |
 | --- | --- |
-| `/tests/ui/fixtures/scorePractice.html` or `?state=ready` | A ready analysis: 15 bars (`m. 0` to `m. 14`), both hands, 96 BPM. Page 1 holds `m. 0` to `m. 7` and page 2 holds `m. 8` to `m. 14`. No notice shows above the transport. |
+| `/tests/ui/fixtures/scorePractice.html` or `?state=ready` | A ready analysis: 15 printed bars (`m. 0` to `m. 14`), both hands, 96 BPM. Page 1 holds `m. 0` to `m. 7` and page 2 holds `m. 8` to `m. 14`. `m. 14` is performed twice, so the last two labels read `m. 14 (1st) / 14` and `m. 14 (2nd) / 14`. No notice shows above the transport. |
 | `?state=meter_suspect` | The same score with a suspect meter. Above the transport, a review notice explains `Some bars don't match their time signature. Rhythms in that section may be off.`, disables `Play`, and offers `Preview anyway` while keeping `1 thing to know about this play-along` collapsed below it. |
+| `?state=missing_anchor` | The same score with no bar tied to a page position. It plays without a review, and no playhead shows on the page. |
 
 Any other `state` value opens the ready state.
 
@@ -49,7 +50,8 @@ Any other `state` value opens the ready state.
 2. Click `Mute left hand`. Fill `Tempo in beats per minute` with `108` and press Enter.
 3. Click `Next measure` eight times. The label reads `m. 8 / 14`, and the view follows the playhead to the first bar of page 2. Capture `stepped.png`.
 4. Click `Rewind to start`. The label reads `m. 0 / 14`. `Mute left hand` still has `aria-pressed="true"` and the tempo still reads `108`. Capture `after.png`.
-5. In a new context with a 390x844 phone viewport, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html?state=meter_suspect`. Wait for the first page's notation to render (`canvas[data-page-index="0"]`) and for `m. 0 / 14`. Check that the PDF remains visible, the reason (`Some bars don't match their time signature.`) is readable, `Play` is disabled (cannot sound), `Preview anyway` is visible, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-before.png`. Click `Preview anyway`, check that the review notice disappears, `Play` becomes enabled and can start playback, `1 thing to know about this play-along` remains discoverable, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-after.png`.
+5. Check that the transport bar shows a `Studio` button. In this fixture it opens nothing. Click `Next measure` through to the end. The label reads `m. 1 / 14` to `m. 13 / 14` in turn, then `m. 14 (1st) / 14`, then `m. 14 (2nd) / 14`. Capture `repeated.png`.
+6. In a new context with a 390x844 phone viewport, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html?state=meter_suspect`. Wait for the first page's notation to render (`canvas[data-page-index="0"]`) and for `m. 0 / 14`. Check that the PDF remains visible, the reason (`Some bars don't match their time signature.`) is readable, `Play` is disabled (cannot sound), `Preview anyway` is visible, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-before.png`. Click `Preview anyway`, check that the review notice disappears, `Play` becomes enabled and can start playback, `1 thing to know about this play-along` remains discoverable, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-after.png`.
 
 In this scenario's `result.json`, save the hand's `aria-pressed` and the tempo before the change and after the rewind, the stepped and rewound measure labels, the phone review checks (`Play` disabled/enabled before and after `Preview anyway`, `scrollWidth <= innerWidth` before and after), and any page errors. The same path runs in `tests/ui/scorePractice.test.ts` when `CLEFFY_UI_CHROMIUM` names a Chromium binary.
 

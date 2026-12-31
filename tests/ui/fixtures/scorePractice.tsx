@@ -17,6 +17,7 @@ const DOC_ID = 'score-practice-fixture';
 
 // Notes come from tiny.musicxml, which tiny.pdf was engraved from. Bar and system boxes come from tiny.omr,
 // except that m. 0 starts on its C5: Audiveris read the metronome mark as an earlier note.
+// m. 14 is performed twice, though the page prints no repeat sign.
 const SCORE: ScoreData = {
     version: 3,
     ticksPerQuarter: 480,
@@ -26,7 +27,7 @@ const SCORE: ScoreData = {
         { tick: 0, num: 4, den: 4 },
         { tick: 6240, num: 3, den: 4 },
     ],
-    totalTicks: 22080,
+    totalTicks: 23520,
     systems: [
         { page: 0, y0: 0.1023, y1: 0.4615 },
         { page: 0, y0: 0.4612, y1: 0.8219 },
@@ -48,7 +49,28 @@ const SCORE: ScoreData = {
         { n: 11, tick: 16320, dTicks: 1440, page: 1, sys: 3, x0: 0.0242, x1: 0.1644, sl: [{ x: 0.0709, t: 0 }] },
         { n: 12, tick: 17760, dTicks: 1440, page: 1, sys: 3, x0: 0.1644, x1: 0.272, sl: [{ x: 0.1785, t: 0 }] },
         { n: 13, tick: 19200, dTicks: 1440, page: 1, sys: 3, x0: 0.272, x1: 0.3799, sl: [{ x: 0.2865, t: 0 }] },
-        { n: 14, tick: 20640, dTicks: 1440, page: 1, sys: 3, x0: 0.3799, x1: 0.4589, sl: [{ x: 0.3944, t: 0 }] },
+        {
+            n: 14,
+            srcIndex: 14,
+            tick: 20640,
+            dTicks: 1440,
+            page: 1,
+            sys: 3,
+            x0: 0.3799,
+            x1: 0.4589,
+            sl: [{ x: 0.3944, t: 0 }],
+        },
+        {
+            n: 14,
+            srcIndex: 14,
+            tick: 22080,
+            dTicks: 1440,
+            page: 1,
+            sys: 3,
+            x0: 0.3799,
+            x1: 0.4589,
+            sl: [{ x: 0.3944, t: 0 }],
+        },
     ],
     notes: [
         { t: 0, d: 432, p: 72, h: 0 },
@@ -104,25 +126,26 @@ const SCORE: ScoreData = {
         { t: 20160, d: 432, p: 36, h: 1 },
         { t: 20640, d: 1296, p: 72, h: 0 },
         { t: 20640, d: 1296, p: 36, h: 1 },
+        { t: 22080, d: 1296, p: 72, h: 0 },
+        { t: 22080, d: 1296, p: 36, h: 1 },
     ],
     warnings: [],
 };
 
-const readyWith = (warnings: string[]): ScoreAnalysisState => ({
+const readyWith = (changes: Partial<ScoreData>): ScoreAnalysisState => ({
     kind: 'ready',
-    score: { ...SCORE, warnings },
+    score: { ...SCORE, ...changes },
     bpmDefault: SCORE.defaultBpm,
     bpmOverride: null,
     engineVersion: `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`,
 });
 
-const STATES = {
-    ready: readyWith([]),
-    meter_suspect: readyWith(['meter_suspect']),
-};
+const STATES = new Map([
+    ['meter_suspect', readyWith({ warnings: ['meter_suspect'] })],
+    ['missing_anchor', readyWith({ measures: SCORE.measures.map((m) => ({ ...m, page: -1, sys: -1 })) })],
+]);
 
-const analysis =
-    new URLSearchParams(location.search).get('state') === 'meter_suspect' ? STATES.meter_suspect : STATES.ready;
+const analysis = STATES.get(new URLSearchParams(location.search).get('state') ?? '') ?? readyWith({});
 
 export const Fixture = () => {
     const [pdf, setPdf] = useState<ArrayBuffer | null>(null);
@@ -151,6 +174,7 @@ export const Fixture = () => {
                 pageCount={2}
                 warning={warning}
                 onDismissWarning={dismissWarning}
+                onOpenStudio={() => undefined}
             />
         </main>
     );
