@@ -692,6 +692,92 @@ describe('loop boundary note edits', () => {
         expect(live).toHaveLength(1);
         expect(live[0]?.output?.disconnected).toBe(false);
     });
+
+    it.each(EDITS)('keeps a note due at the exact moment of a $name edit', async ({ edit }) => {
+        const { ctx, engine } = makeEngine({ score: beatScore(), bpm: 90 });
+        const audioBlock = 128 / 48000;
+        ctx.currentTime = 74 * audioBlock;
+        await engine.play();
+        await advance(ctx, 1.4);
+        ctx.currentTime = 604 * audioBlock;
+        edit(engine);
+        await advance(ctx, 0.1);
+        expect(ctx.sources.filter((s) => pitchOf(s) === 62 && !s.output?.disconnected)).toHaveLength(1);
+    });
+
+    describe('held note resumed with count-in', () => {
+        const TRIALS = [
+            { name: 'no', edit: () => undefined },
+            { name: 'tempo', edit: (engine: PlaybackEngine) => engine.setBpm(121) },
+            { name: 'loop', edit: (engine: PlaybackEngine) => engine.setLoop(LOOP) },
+        ];
+
+        it.each([0.58, 0.5805, 0.58125, 0.59].flatMap((pauseAt) => TRIALS.map((trial) => ({ ...trial, pauseAt }))))(
+            'sounds once after a pause at $pauseAt s and $name edit',
+            async ({ edit, pauseAt }) => {
+                const score = { ...silentScore(4), notes: [{ p: 60, t: 480, d: 960, h: 0 as const }] };
+                const { ctx, engine } = await playTo(pauseAt, { score, loop: null });
+                engine.pause();
+                const beforeResume = ctx.sources.length;
+                await engine.play({ countIn: true });
+                await advance(ctx, 0.1);
+                edit(engine);
+                await advance(ctx, 3.5);
+
+                const connected = ctx.sources.slice(beforeResume).filter((s) => !s.output?.disconnected);
+                expect(connected).toHaveLength(1);
+                expect(connected[0]?.startedAt).toBeLessThan(ctx.currentTime);
+                expect(connected[0]?.stoppedAt).toBeGreaterThan((connected[0]?.startedAt ?? 0) + 0.9);
+                expect(engine.getStatus()).toBe('playing');
+            },
+        );
+    });
+
+    describe('early wrapped downbeat', () => {
+        const playToEarlyWrap = async () => {
+            const notes = [
+                { p: 60, t: 0, d: 48, h: 0 as const },
+                { p: 64, t: 1920, d: 48, h: 0 as const },
+            ];
+            const made = await playTo(2.065, { score: { ...silentScore(4), notes }, attackLagSec: 0.02 });
+            const wrapped = made.ctx.sources.filter((s) => pitchOf(s) === 60).at(-1);
+            expect(wrapped?.startedAt).toBeCloseTo(2.06, 4);
+            return { ...made, wrapped };
+        };
+
+        it.each(EDITS.filter(({ next }) => next === 64))(
+            'fades without a gain reset after a $name edit',
+            async ({ edit }) => {
+                const { ctx, engine, wrapped } = await playToEarlyWrap();
+                edit(engine);
+                await advance(ctx, 0.235);
+
+                expect(wrapped?.output?.gain.targets).toEqual([{ target: 0, time: 2.065 }]);
+                expect(wrapped?.stoppedAt).toBeCloseTo(2.145, 4);
+                const replacements = ctx.sources.filter((s) => pitchOf(s) === 64);
+                expect(replacements).toHaveLength(1);
+                expect(replacements[0]?.startedAt).toBeCloseTo(2.065, 4);
+            },
+        );
+
+        it.each([{ name: 'no', edit: () => undefined }, ...EDITS.filter(({ next }) => next === 60)])(
+            'keeps its normal envelope after $name edit',
+            async ({ edit }) => {
+                const { ctx, engine, wrapped } = await playToEarlyWrap();
+                const envelope = structuredClone(wrapped?.output?.gain.targets);
+                expect(envelope?.map(({ target }) => target)).toEqual([wrapped?.output?.gain.value, 0]);
+                for (const event of envelope ?? []) {
+                    expect(event.time).toBeCloseTo(2.11, 4);
+                }
+                edit(engine);
+                await advance(ctx, 0.235);
+
+                expect(wrapped?.output?.gain.targets).toEqual(envelope);
+                expect(wrapped?.stoppedAt).toBeCloseTo(2.46, 4);
+                expect(ctx.sources.filter((s) => (s.startedAt ?? 0) >= 2)).toEqual([wrapped]);
+            },
+        );
+    });
 });
 
 describe('tempo map', () => {
