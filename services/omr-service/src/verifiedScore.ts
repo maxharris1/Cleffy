@@ -211,11 +211,11 @@ const checkAttributes = (attributes: Element, part: PartState, changed: Set<numb
     checkOnePerStaff(attributes, 'time', part.staves);
     checkOnePerStaff(attributes, 'key', part.staves);
     for (const time of childrenOf(attributes, 'time')) {
-        if (childrenOf(time, 'senza-misura').length === 0) {
-            changeMeter(time, part, changed, atBarStart);
-        } else if (childrenOf(time, 'beats', 'beat-type').length > 0) {
-            throw malformed('A <time> cannot be both measured and <senza-misura>');
+        if (childrenOf(time, 'senza-misura').length > 0) {
+            // The parser would keep the previous meter and pad the bar to fill it.
+            throw malformed('Unmeasured time (<senza-misura>) is not supported');
         }
+        changeMeter(time, part, changed, atBarStart);
     }
     for (const key of childrenOf(attributes, 'key')) {
         if (childrenOf(key, 'key-step').length === 0) {
@@ -278,7 +278,8 @@ const silenceCue = (note: Element, doc: Document): void => {
     }
 };
 
-const checkMeasure = (measure: Element, part: PartState): void => {
+/** Returns the bar length in whole notes. */
+const checkMeasure = (measure: Element, part: PartState): number => {
     let quarters = 0;
     let previous: 'grace' | 'timed' | null = null;
     /** Length of the note that chord notes join. */
@@ -318,9 +319,15 @@ const checkMeasure = (measure: Element, part: PartState): void => {
             }
         }
     }
-    if (new Set(part.meters.filter((meter) => meter !== undefined)).size > 1) {
+    const [meter, ...others] = new Set(part.meters.filter((length) => length !== undefined));
+    if (meter === undefined) {
+        // The parser would assume 4/4.
+        throw malformed('A measure has no time signature in force');
+    }
+    if (others.length > 0) {
         throw malformed('Staves in meters of different lengths cannot be played together');
     }
+    return meter;
 };
 
 /**
@@ -331,11 +338,17 @@ const checkMeasure = (measure: Element, part: PartState): void => {
 const checkScoreXml = (xml: string): string => {
     const doc = parseStrictXml(xml);
     checkSingleMarks(doc);
+    /** The parser lays paired parts on one timeline, so each bar needs one length across parts. */
+    const barLengths: number[] = [];
     for (const part of doc.documentElement ? childrenOf(doc.documentElement, 'part') : []) {
         checkMarks(part);
         const state: PartState = { divisions: 1, staves: 1, meters: [] };
-        for (const measure of childrenOf(part, 'measure')) {
-            checkMeasure(measure, state);
+        for (const [index, measure] of childrenOf(part, 'measure').entries()) {
+            const length = checkMeasure(measure, state);
+            barLengths[index] ??= length;
+            if (barLengths[index] !== length) {
+                throw malformed('Parts in meters of different lengths cannot be played together');
+            }
         }
         for (const cue of Array.from(part.getElementsByTagName('cue'))) {
             silenceCue(cue.parentNode as Element, doc);

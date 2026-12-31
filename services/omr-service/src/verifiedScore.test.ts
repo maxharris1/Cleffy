@@ -46,6 +46,27 @@ const metronome = (perMinute: number): string =>
 const timeSignature = (beats: string, staff?: string, beatType = '4'): string =>
     `<time${staff === undefined ? '' : ` number="${staff}"`}><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`;
 
+const unmeasured = (marker = '<senza-misura/>'): string => `<attributes><time>${marker}</time></attributes>`;
+
+/** A 5/4 pickup bar, then `opening` in bar 1, then 4/4 from bar 2. */
+const afterFiveFour = (opening: string): string =>
+    tinyXml
+        .replace('<beats>4<', '<beats>3+2<')
+        .replace('<measure number="1">', `$&${opening}`)
+        .replace('<measure number="2">', `$&<attributes>${timeSignature('4')}</attributes>`);
+
+/** Two one-bar parts, which the parser plays as two hands. */
+const twoParts = (first: string, second: string): string =>
+    `<score-partwise><part-list><score-part id="P1"><part-name>Right hand</part-name></score-part><score-part id="P2"><part-name>Left hand</part-name></score-part></part-list>${[
+        first,
+        second,
+    ]
+        .map(
+            (time, index) =>
+                `<part id="P${index + 1}"><measure number="1"><attributes>${time}</attributes>${wholeNote(index === 0 ? 'A' : 'C')}</measure></part>`,
+        )
+        .join('')}</score-partwise>`;
+
 const staffSignatures = (...staves: string[]): string =>
     staves
         .map((staff) => `<key number="${staff}"><fifths>0</fifths></key>`)
@@ -172,6 +193,26 @@ describe('buildVerifiedScoreData', () => {
         expect(buildVerifiedScoreData({ format: 'musicxml', xml })).toEqual(
             buildVerifiedScoreData({ format: 'musicxml', xml: tinyXml }),
         );
+    });
+
+    it('sums an additive meter before the next one starts', () => {
+        const score = buildVerifiedScoreData({
+            format: 'musicxml',
+            xml: afterFiveFour(`<attributes>${timeSignature('4')}</attributes>`),
+        });
+
+        expect(score.timeSignatures.map(({ num, den }) => [num, den])).toEqual([
+            [5, 4],
+            [4, 4],
+            [3, 4],
+        ]);
+        expect(score.notes.find((note) => note.p === 81)?.t).toBe(5 * TICKS_PER_QUARTER);
+    });
+
+    it('plays parts together when their meters fill the same bar', () => {
+        const xml = twoParts(timeSignature('4'), timeSignature('2', undefined, '2'));
+
+        expect(buildVerifiedScoreData({ format: 'musicxml', xml }).notes.map((note) => note.t)).toEqual([0, 0]);
     });
 
     it('reads altered pitches at the edge of the MIDI range', () => {
@@ -471,6 +512,28 @@ describe('buildVerifiedScoreData', () => {
             expect(xml).not.toBe(REPEAT_XML);
             return [name, { format: 'musicxml', xml }, PARSE_FAILED];
         }),
+        ...(
+            [
+                ['an unmeasured bar after an additive meter', afterFiveFour(unmeasured())],
+                ['an unmeasured bar marked twice', afterFiveFour(unmeasured('<senza-misura/><senza-misura/>'))],
+                ['an unmeasured bar with a symbol', afterFiveFour(unmeasured('<senza-misura>X</senza-misura>'))],
+                ['one unmeasured staff', afterFiveFour(unmeasured().replace('<time>', '<time number="1">'))],
+                ['an unmeasured mark after the notes', tinyXml.replace('</measure>', `${unmeasured()}</measure>`)],
+                ['an unmeasured second part', twoParts(timeSignature('4'), '<time><senza-misura/></time>')],
+                ['no time signature', REPEAT_XML.replace(/<time>.*?<\/time>/, '')],
+                [
+                    'a first time signature after the first bar',
+                    REPEAT_XML.replace(/<time>.*?<\/time>/, '').replace(
+                        '<measure number="2">',
+                        `$&<attributes>${timeSignature('4')}</attributes>`,
+                    ),
+                ],
+                ['parts in meters of different lengths', twoParts(timeSignature('4'), timeSignature('5'))],
+            ] as Array<[string, string]>
+        ).flatMap(([name, xml]): Array<[string, VerifiedScoreInput, string]> => [
+            [name, { format: 'musicxml', xml }, PARSE_FAILED],
+            [`${name}, in an archive`, { format: 'mxl', bytes: mxlOf(xml) }, PARSE_FAILED],
+        ]),
         [
             'a score of cues',
             { format: 'musicxml', xml: REPEAT_XML.replaceAll('<note>', '<note><cue/>') },
