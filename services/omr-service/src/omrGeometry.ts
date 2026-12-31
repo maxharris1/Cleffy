@@ -330,9 +330,12 @@ export const parseOmrGeometry = (omrBytes: Buffer): OmrGeometry | null => {
         }
     }
     parsed.sort((a, b) => a.sheet.pageIndex - b.sheet.pageIndex);
-    const [first] = parsed;
-    if (!first) {
+    if (parsed.length === 0) {
         return null;
     }
-    return { sheets: parsed.map(({ sheet }) => sheet), openingPickupSuspect: first.openingPickupSuspect };
+    const opening = parsed.find(({ sheet }) => sheet.systems.length > 0);
+    return {
+        sheets: parsed.map(({ sheet }) => sheet),
+        openingPickupSuspect: opening?.openingPickupSuspect ?? false,
+    };
 };
