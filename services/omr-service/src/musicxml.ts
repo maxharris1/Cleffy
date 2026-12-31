@@ -433,9 +433,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
     const rank = (a: PartCandidate, b: PartCandidate): number =>
         b.pitchedNotes - a.pitchedNotes || b.nameScore - a.nameScore || b.staves - a.staves || a.index - b.index;
 
-    const grands = candidates
-        .filter((c) => c.staves >= 2 || (c.nameScore > 0 && !isNoise(c)))
-        .sort(rank);
+    const grands = candidates.filter((c) => c.staves >= 2 || (c.nameScore > 0 && !isNoise(c))).sort(rank);
 
     let selected: PartCandidate[];
     if (grands[0]) {
@@ -986,12 +984,7 @@ const MIN_OVER_MODAL_COUNT = 6;
  * bar, so a genuinely correct signature is seldom exceeded; a wrong one is
  * exceeded constantly, and those excesses cluster at the true bar length.
  */
-const judgeSpan = (
-    raws: readonly RawMeasure[],
-    from: number,
-    to: number,
-    warnings: Set<string>,
-): MeterVerdict => {
+const judgeSpan = (raws: readonly RawMeasure[], from: number, to: number, warnings: Set<string>): MeterVerdict => {
     const declared = raws[from]?.sig ?? { num: 4, den: 4 };
     const fallback: MeterVerdict = { from, to, sig: declared, corrected: false };
     const expected = barTicksOf(declared);
@@ -1342,9 +1335,7 @@ const buildRamps = (
         } else {
             const grown = vFrom * (span.dir === 'crescendo' ? HAIRPIN_GROWTH : HAIRPIN_DECAY);
             vTo = roundVelocity(
-                span.dir === 'crescendo'
-                    ? clampVelocity(grown)
-                    : Math.max(HAIRPIN_FLOOR, clampVelocity(grown)),
+                span.dir === 'crescendo' ? clampVelocity(grown) : Math.max(HAIRPIN_FLOOR, clampVelocity(grown)),
             );
             // Materialise the arrival, so the very next note holds it instead of
             // snapping back to where the hairpin started.
@@ -1506,7 +1497,7 @@ const resolveDynamics = (
     /** Staves that have been given a dynamic of their own, and keep it. */
     const independent = new Set<number>();
 
-    for (let i = 0; i < marks.length; ) {
+    for (let i = 0; i < marks.length;) {
         const first = marks[i];
         if (!first) {
             break;
@@ -1757,9 +1748,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     // LARGER boost, never the sum — stacking them overshoots.
                     const boost = Math.max(accents.has(`${ev.staff}:${start}`) ? 0.2 : 0, ev.arts.boost);
                     const velocity =
-                        boost > 0
-                            ? roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) + boost))
-                            : sustained;
+                        boost > 0 ? roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) + boost)) : sustained;
                     const note: ScoreNote = {
                         t: start,
                         // Held notes are gated when their chain closes, not here.

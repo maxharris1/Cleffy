@@ -44,7 +44,13 @@ export const buildScoreData = (
                     ...((system.staves?.length ?? 0) > 0 ? { staves: system.staves } : {}),
                 });
                 for (const stack of system.stacks) {
-                    stacks.push({ page: sheet.pageIndex, sys: sysIndex, x0: stack.x0, x1: stack.x1, slots: stack.slots });
+                    stacks.push({
+                        page: sheet.pageIndex,
+                        sys: sysIndex,
+                        x0: stack.x0,
+                        x1: stack.x1,
+                        slots: stack.slots,
+                    });
                 }
             }
         }

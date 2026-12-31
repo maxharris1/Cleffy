@@ -191,13 +191,19 @@ const runPipeline = async (adapters: PipelineAdapters): Promise<boolean> => {
             return false;
         }
 
-        const score = await transcribe(pdfPath, workDir, timings, (sheet) => {
-            const now = Date.now();
-            if (now - lastBeat >= HEARTBEAT_MIN_INTERVAL_MS) {
-                lastBeat = now;
-                void adapters.onProcessing(sheet).catch(() => undefined);
-            }
-        }, adapters.registerKill);
+        const score = await transcribe(
+            pdfPath,
+            workDir,
+            timings,
+            (sheet) => {
+                const now = Date.now();
+                if (now - lastBeat >= HEARTBEAT_MIN_INTERVAL_MS) {
+                    lastBeat = now;
+                    void adapters.onProcessing(sheet).catch(() => undefined);
+                }
+            },
+            adapters.registerKill,
+        );
 
         if (adapters.isAbandoned?.()) {
             return false;
@@ -270,11 +276,7 @@ const transcribeParallel = async (
     onSheet: (sheet: number) => void,
     registerKill?: (kill: KillJvm) => void,
 ): Promise<ScoreData> => {
-    const ranges = splitSheetRangesOverlapping(
-        timings.pageCount ?? 0,
-        PARALLEL_SHEET_SHARDS,
-        PARALLEL_SHEET_OVERLAP,
-    );
+    const ranges = splitSheetRangesOverlapping(timings.pageCount ?? 0, PARALLEL_SHEET_SHARDS, PARALLEL_SHEET_OVERLAP);
     const kills: KillJvm[] = [];
     registerKill?.(() => {
         for (const kill of kills) {

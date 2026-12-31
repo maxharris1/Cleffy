@@ -79,10 +79,7 @@ const resolveBase = (candidate) => {
 
 const baseArg = process.argv.find((a) => a.startsWith('--base='));
 const requested =
-    baseArg?.slice('--base='.length) ||
-    process.env.GITHUB_BASE_REF ||
-    process.env.ENGINE_VERSION_BASE ||
-    'origin/main';
+    baseArg?.slice('--base='.length) || process.env.GITHUB_BASE_REF || process.env.ENGINE_VERSION_BASE || 'origin/main';
 const base = resolveBase(requested);
 
 if (base === null) {

@@ -55,7 +55,16 @@ const geometry: OmrGeometry = {
 describe('buildScoreData', () => {
     it('zips measures with geometry and carries warnings/bpm through', () => {
         const score = buildScoreData(musical, geometry);
-        expect(score.measures[0]).toEqual({ n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0.1, x1: 0.5, srcIndex: 0 });
+        expect(score.measures[0]).toEqual({
+            n: 1,
+            tick: 0,
+            dTicks: 1920,
+            page: 0,
+            sys: 0,
+            x0: 0.1,
+            x1: 0.5,
+            srcIndex: 0,
+        });
         // Trivially the index while scores are linear; repeats will make several
         // entries share one.
         expect(score.measures.map((m) => m.srcIndex)).toEqual([0, 1]);
@@ -106,13 +115,22 @@ describe('buildScoreData', () => {
 });
 
 describe('buildScoreData repeats', () => {
-    const plainMarks = { repeatForward: false, repeatBackward: false, repeatTimes: 2, endingStart: null, endingStop: false };
+    const plainMarks = {
+        repeatForward: false,
+        repeatBackward: false,
+        repeatTimes: 2,
+        endingStart: null,
+        endingStop: false,
+    };
 
     it('unrolls a repeat into performed measures that reuse the printed geometry', () => {
         const score = buildScoreData(
             {
                 ...musical,
-                repeats: [{ ...plainMarks, repeatForward: true }, { ...plainMarks, repeatBackward: true }],
+                repeats: [
+                    { ...plainMarks, repeatForward: true },
+                    { ...plainMarks, repeatBackward: true },
+                ],
             },
             geometry,
         );
