@@ -166,6 +166,89 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         });
     }, 60_000);
 
+    const waitForStrip = (page: Page, pageIndex: number) =>
+        page.waitForFunction(
+            (index) => {
+                const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-strip-page="${index}"]`);
+                if (!canvas?.width || getComputedStyle(canvas).visibility !== 'visible') {
+                    return false;
+                }
+                const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+                return data.filter((value, i) => i % 4 === 0 && value < 128 && data[i + 3]! > 128).length > 1000;
+            },
+            pageIndex,
+            { polling: 250, timeout: 20_000 },
+        );
+
+    it('follows the music from page 1 to page 2 in the Studio strip, then hands back to the score', async () => {
+        await withFixture('', async (page) => {
+            const studio = page.getByRole('button', { name: 'Studio', exact: true });
+            const next = page.getByRole('button', { name: 'Next measure' });
+            const host = page.getByRole('region', { name: 'Studio strip host' });
+            const stripMarks = () =>
+                page.locator('canvas[data-strip-page]').evaluate((canvas) => {
+                    const rect = (element: Element) => element.getBoundingClientRect();
+                    const sheet = rect(canvas);
+                    const frame = rect(canvas.closest('[data-strip-frame]')!);
+                    const line = rect(document.querySelector('[data-strip-playhead]')!);
+                    const bar = rect(document.querySelector('[data-strip-highlight]')!);
+                    const room = rect(document.querySelector('[aria-label="Studio strip host"]')!);
+                    const inside = (inner: DOMRect, outer: DOMRect) =>
+                        inner.left >= outer.left - 1 &&
+                        inner.right <= outer.right + 1 &&
+                        inner.top >= outer.top - 1 &&
+                        inner.bottom <= outer.bottom + 1;
+                    return {
+                        x: (line.x + line.width / 2 - sheet.x) / sheet.width,
+                        x0: (bar.left - sheet.x) / sheet.width,
+                        x1: (bar.right - sheet.x) / sheet.width,
+                        top: (bar.top - sheet.y) / sheet.height,
+                        bottom: (bar.bottom - sheet.y) / sheet.height,
+                        fits: inside(frame, room) && inside(bar, frame) && inside(line, frame),
+                    };
+                });
+
+            await studio.click();
+            await waitForStrip(page, 0);
+            const first = await stripMarks();
+            expect(first.x).toBeCloseTo(0.1761, 2);
+            expect(first.fits).toBe(true);
+
+            for (let n = 1; n <= 8; n++) {
+                await next.click();
+                await measureLabel(page, n).waitFor();
+            }
+            await waitForStrip(page, 1);
+            const turned = await stripMarks();
+            expect(turned.x).toBeCloseTo(0.0894, 2);
+            expect(turned.x0).toBeCloseTo(0.0242, 2);
+            expect(turned.x1).toBeCloseTo(0.2889, 2);
+            expect(turned.top).toBeCloseTo(0.0715, 2);
+            expect(turned.bottom).toBeCloseTo(0.4315, 2);
+            expect(turned.fits).toBe(true);
+
+            const sheet = (await page.locator('canvas[data-strip-page="1"]').boundingBox())!;
+            await page.mouse.click(sheet.x + 0.8 * sheet.width, sheet.y + 0.25 * sheet.height);
+            await measureLabel(page, 10).waitFor();
+
+            await page.keyboard.press('Escape');
+            expect(await host.count()).toBe(0);
+            expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
+            await waitForNotation(page, 1);
+            await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(0.6648, 2);
+        });
+    }, 60_000);
+
+    it('marks nothing on the Studio strip in the missing_anchor state', async () => {
+        await withFixture('?state=missing_anchor', async (page) => {
+            await page.getByRole('button', { name: 'Studio', exact: true }).click();
+            await waitForStrip(page, 0);
+            await page.getByRole('button', { name: 'Next measure' }).click();
+            await measureLabel(page, 1).waitFor();
+            expect(await page.locator('[data-strip-playhead], [data-strip-highlight]').count()).toBe(0);
+        });
+    }, 60_000);
+
     it('measures the playhead against its page while the view moves', async () => {
         await withFixture('', async (page) => {
             await page.getByRole('region', { name: 'Score' }).evaluate((score) => {

@@ -1217,7 +1217,8 @@ const METER_RATIOS: ReadonlyArray<readonly [number, number]> = [
 ];
 
 const MAX_METER_NUM = 32;
-const VALID_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
+const OPENING_METER_DENOMINATORS = new Set([1, 2, 4, 8, 16, 32]);
+const CORRECTION_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
 
 const opensWithUsableMeter = (raw: RawMeasure | undefined): boolean =>
     raw?.events.some(
@@ -1227,7 +1228,7 @@ const opensWithUsableMeter = (raw: RawMeasure | undefined): boolean =>
             ev.exact &&
             ev.num > 0 &&
             ev.num <= MAX_METER_NUM &&
-            VALID_DENOMINATORS.has(ev.den),
+            OPENING_METER_DENOMINATORS.has(ev.den),
     ) ?? false;
 
 /** Apply a ratio to a signature, preferring to move the numerator. */
@@ -1244,7 +1245,7 @@ const resignature = (
     }
     if ((sig.den * rd) % rn === 0) {
         const den = (sig.den * rd) / rn;
-        if (VALID_DENOMINATORS.has(den)) {
+        if (CORRECTION_DENOMINATORS.has(den)) {
             return { num: sig.num, den };
         }
     }
