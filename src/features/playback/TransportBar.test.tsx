@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -293,14 +293,22 @@ describe('analysis warnings', () => {
         withWarnings(['repeats_ignored']);
         const toggle = screen.getByRole('button', { name: /1 thing to know/i });
         expect(toggle).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.queryByText(/first and second endings/i)).toBeNull();
+        expect(screen.queryByRole('list')).toBeNull();
+    });
+
+    it('keeps informational warning text collapsed until asked', () => {
+        withWarnings(['measure_underfull']);
+        const toggle = screen.getByRole('button', { name: /1 thing to know/i });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText(/padded, so notes there may fall early/i)).toBeNull();
     });
 
     it('explains each warning once expanded', async () => {
         withWarnings(['repeats_ignored', 'measure_underfull']);
         await userEvent.click(screen.getByRole('button', { name: /2 things to know/i }));
-        expect(screen.getByText(/first and second endings/i)).toBeInTheDocument();
-        expect(screen.getByText(/padded, so notes there may fall early/i)).toBeInTheDocument();
+        const list = screen.getByRole('list');
+        expect(within(list).getByText(/first and second endings/i)).toBeInTheDocument();
+        expect(within(list).getByText(/padded, so notes there may fall early/i)).toBeInTheDocument();
     });
 
     it('ranks the most misleading warning first', async () => {
@@ -391,4 +399,132 @@ describe('repeated bars in the measure counter', () => {
         act(() => useViewerStore.getState().setLoopRange({ a: 0, b: 2 }));
         expect(document.body.textContent).not.toMatch(/\(1st\)|\(2nd\)/);
     });
+});
+
+describe('review before playing an uncertain score', () => {
+    const readyState = (
+        warnings: string[],
+        engineVersion: string | null = CURRENT_ENGINE,
+    ): TransportBarProps['state'] => ({
+        kind: 'ready',
+        score: { ...tinyScore, warnings },
+        bpmDefault: 90,
+        bpmOverride: null,
+        engineVersion,
+    });
+
+    it.each([
+        ['meter_suspect', /don't match their time signature/i],
+        ['check_pickup', /pickup/i],
+        ['repeats_ignored', /first and second endings/i],
+        ['measure_geometry_mismatch', /stopped lining up with the page/i],
+    ])('blocks Play for %s until Preview anyway is chosen', async (code, reasonPattern) => {
+        const { engine } = renderBar({ state: readyState([code]) });
+
+        expect(screen.getByText(/playback waits until you choose to preview it/i)).toBeInTheDocument();
+        expect(screen.getByText(reasonPattern)).toBeInTheDocument();
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+
+        await userEvent.click(play);
+        fireEvent.click(play);
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.keyDown(play, { key: ' ' });
+        expect(engine.play).not.toHaveBeenCalled();
+
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        expect(screen.getByRole('button', { name: /1 thing to know/i })).toHaveAttribute('aria-expanded', 'false');
+        expect(play).toBeEnabled();
+
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the top-ranked high-risk reason and keeps every warning discoverable', async () => {
+        renderBar({
+            state: readyState(['repeats_unrolled', 'measure_geometry_mismatch', 'meter_suspect', 'measure_underfull']),
+        });
+
+        expect(screen.getByText(/don't match their time signature/i)).toBeInTheDocument();
+        expect(screen.queryByText(/stopped lining up with the page/i)).toBeNull();
+
+        const toggle = screen.getByRole('button', { name: /4 things to know/i });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await userEvent.click(toggle);
+
+        const list = screen.getByRole('list');
+        expect(within(list).getAllByRole('listitem')).toHaveLength(4);
+        expect(within(list).getByText(/stopped lining up with the page/i)).toBeInTheDocument();
+    });
+
+    it('clears consent when the analysis is replaced with a new score object', async () => {
+        const { props, rerender } = renderBar({ state: readyState(['meter_suspect']) });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<TransportBar {...props} state={readyState(['meter_suspect'])} />);
+        expect(screen.getByRole('button', { name: /preview anyway/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('clears consent across a regeneration cycle', async () => {
+        const initial = readyState(['meter_suspect']);
+        const { props, rerender } = renderBar({ state: initial });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<TransportBar {...props} state={{ kind: 'pending' }} />);
+        rerender(<TransportBar {...props} state={initial} />);
+        expect(screen.getByRole('button', { name: /preview anyway/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('clears consent when switching documents', async () => {
+        const { props, rerender } = renderBar({ state: readyState(['meter_suspect']) });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<TransportBar {...props} state={{ kind: 'none' }} />);
+        rerender(<TransportBar {...props} state={readyState(['check_pickup'])} />);
+        expect(screen.getByRole('button', { name: /preview anyway/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it.each([
+        ['clean analysis', []],
+        ['informational repeats_unrolled only', ['repeats_unrolled']],
+    ])('keeps %s directly playable without review', async (_label, warnings) => {
+        const { engine } = renderBar({ state: readyState(warnings) });
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([['viewer' as const], [null]])(
+        'lets role %s preview and play without gaining generation controls',
+        async (role) => {
+            const { engine, props, rerender } = renderBar({
+                role,
+                state: readyState(['meter_suspect'], 'audiveris-5.6.1+svc-2'),
+            });
+
+            expect(screen.queryByRole('button', { name: /regenerate it/i })).toBeNull();
+            expect(screen.queryByRole('button', { name: /generate play-along/i })).toBeNull();
+            expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+
+            await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+            await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+            expect(engine.play).toHaveBeenCalledTimes(1);
+
+            rerender(<TransportBar {...props} state={{ kind: 'none' }} />);
+            expect(screen.queryByRole('button', { name: /generate play-along/i })).toBeNull();
+
+            rerender(<TransportBar {...props} state={{ kind: 'failed', code: 'internal' }} />);
+            expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+        },
+    );
 });
