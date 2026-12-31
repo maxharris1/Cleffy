@@ -510,8 +510,7 @@ describe('tempo map', () => {
         await engine.play();
         await advance(ctx, 24);
 
-        const loopSeconds =
-            (5760 - 3840) * SPT_120 + (7680 - 5760) * SPT_120 * 2; // 2 s at 120, then 4 s at 60
+        const loopSeconds = (5760 - 3840) * SPT_120 + (7680 - 5760) * SPT_120 * 2; // 2 s at 120, then 4 s at 60
         const onsets = ctx.sources.map((s) => s.startedAt ?? -1).sort((a, b) => a - b);
         expect(onsets.length).toBeGreaterThan(0);
 

@@ -168,7 +168,13 @@ export class PlaybackEngine {
 
     /** Current musical position in ticks (drives the playhead each frame). */
     getPositionTicks(): number {
-        if (!this.ctx || this.status === 'idle' || this.status === 'paused' || this.status === 'ended' || this.status === 'loading') {
+        if (
+            !this.ctx ||
+            this.status === 'idle' ||
+            this.status === 'paused' ||
+            this.status === 'ended' ||
+            this.status === 'loading'
+        ) {
             return this.pausedTick;
         }
         this.promotePendingAnchor(this.ctx.currentTime);
