@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
+import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
 import { TransportBar } from '@/features/playback/TransportBar';
 import type { TransportBarProps } from '@/features/playback/TransportBar';
 import { useViewerStore } from '@/state/store';
+
+const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 
 const makeEngine = () => {
     return {
@@ -26,7 +29,7 @@ const renderBar = (overrides: Partial<TransportBarProps> = {}) => {
             score: tinyScore,
             bpmDefault: 90,
             bpmOverride: null,
-            engineVersion: 'audiveris-5.6.1+svc-5',
+            engineVersion: CURRENT_ENGINE,
         },
         role: 'owner',
         onGenerate: vi.fn(),
@@ -127,7 +130,7 @@ describe('TransportBar ready controls', () => {
                 score: shifting,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByLabelText('Time signature 4/4')).toBeInTheDocument();
@@ -140,7 +143,7 @@ describe('TransportBar ready controls', () => {
                 score: shifting,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByLabelText('Time signature 3/8')).toBeInTheDocument();
@@ -193,7 +196,7 @@ describe('TransportBar ready controls', () => {
                 score: rhOnly,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByRole('button', { name: /mute left hand/i })).toBeDisabled();
@@ -250,7 +253,7 @@ describe('TransportBar ready controls', () => {
                 score: compound,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByText(/♩· = 60/)).toBeInTheDocument();
@@ -277,7 +280,7 @@ describe('analysis warnings', () => {
                 score: { ...tinyScore, warnings },
                 bpmDefault: 90,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
 
@@ -318,7 +321,7 @@ describe('tempo disclosure and stale analyses', () => {
     const ready = (
         over: Partial<Parameters<typeof renderBar>[0]> = {},
         score = tinyScore,
-        engine: string | null = 'audiveris-5.6.1+svc-5',
+        engine: string | null = CURRENT_ENGINE,
     ) =>
         renderBar({
             state: { kind: 'ready', score, bpmDefault: 90, bpmOverride: null, engineVersion: engine },
@@ -373,7 +376,7 @@ describe('repeated bars in the measure counter', () => {
 
     const renderWith = (score: typeof tinyScore) =>
         renderBar({
-            state: { kind: 'ready', score, bpmDefault: 90, bpmOverride: null, engineVersion: 'audiveris-5.6.1+svc-5' },
+            state: { kind: 'ready', score, bpmDefault: 90, bpmOverride: null, engineVersion: CURRENT_ENGINE },
         });
 
     it('marks which pass of a repeated bar the loop range names', async () => {
