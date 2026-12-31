@@ -105,6 +105,7 @@ interface ActiveNote {
     source: AudioBufferSourceLike;
     gain: GainNodeLike;
     noteIndex: number;
+    loopPass: number;
     soundAt: number;
     beatAt: number;
     endTick: number;
@@ -144,6 +145,7 @@ export class PlaybackEngine {
     private bpmValue: number;
     private anchor: Anchor = { tick: 0, ctxTime: 0, baseSeconds: 0 };
     private pendingAnchor: Anchor | null = null;
+    private loopPass = 0;
     private pausedTick = 0;
     private nextNoteIndex = 0;
     private nextBeat: BeatTick | null = null;
@@ -531,7 +533,12 @@ export class PlaybackEngine {
         if (this.pendingAnchor && now >= this.pendingAnchor.ctxTime) {
             this.anchor = this.pendingAnchor;
             this.pendingAnchor = null;
+            this.loopPass += 1;
         }
+    }
+
+    private get schedulingPass(): number {
+        return this.pendingAnchor ? this.loopPass + 1 : this.loopPass;
     }
 
     /** Time a tick will sound, against the anchor scheduling currently targets. */
@@ -775,12 +782,26 @@ export class PlaybackEngine {
         source.start(at, voice.onsetSec);
         source.stop(endAt + RELEASE_STOP_S);
 
-        const entry: ActiveNote = { source, gain, noteIndex, soundAt: at, beatAt, endTick, leadSec, gainValue, endAt };
+        const entry: ActiveNote = {
+            source,
+            gain,
+            noteIndex,
+            loopPass: this.schedulingPass,
+            soundAt: at,
+            beatAt,
+            endTick,
+            leadSec,
+            gainValue,
+            endAt,
+        };
         this.active.add(entry);
         source.onended = () => this.releaseNote(entry);
     }
 
     private retimeRelease(entry: ActiveNote, now: number): void {
+        if (entry.loopPass !== this.schedulingPass) {
+            return;
+        }
         const note = this.score.notes[entry.noteIndex];
         if (entry.endAt <= now || !note || entry.endTick !== note.t + note.d) {
             return;

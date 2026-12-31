@@ -909,6 +909,47 @@ describe('tempo edit during a held note', () => {
         expectRelease(ctx.sources[0], 0.13, 0.48);
     });
 
+    describe('tempo edits after a loop wrap', () => {
+        const loop = { startTick: 0, endTick: 1920 };
+
+        it('keeps the previous pass’s 50 ms note from stretching across the loop', async () => {
+            const last = { ...note, t: 1860, d: 60 };
+            const { ctx, engine } = makeEngine({ score: { ...score, notes: [last] }, bpm: 240 });
+            engine.setLoop(loop);
+            await engine.play();
+            await advance(ctx, 1.075);
+            ctx.currentTime = 1.085;
+            engine.setBpm(120);
+
+            expect(ctx.sources[0]?.stopTimes).toEqual([expect.closeTo(1.44875, 3)]);
+            expectRelease(ctx.sources[0], 1.09875, 1.44875);
+        });
+
+        it('leaves a two-bar note started before looping and its truncated repeat alone', async () => {
+            const { ctx, engine } = makeEngine({ score: { ...silentScore(2), notes: [{ ...note, d: 3840 }] } });
+            await engine.play();
+            await advance(ctx, 0.58);
+            engine.setLoop(loop);
+            await advance(ctx, 2);
+            engine.setBpm(121);
+
+            expect(ctx.sources[0]?.stopTimes).toEqual([expect.closeTo(4.43, 3)]);
+            expectRelease(ctx.sources[0], 4.08, 4.43);
+            expectRelease(ctx.sources[1], 4.08, 4.43);
+        });
+
+        it('retimes the current downbeat queued before the wrap', async () => {
+            const { ctx, engine } = makeEngine({ score });
+            engine.setLoop(loop);
+            await engine.play();
+            await advance(ctx, 2.58);
+            engine.setBpm(60);
+
+            expect(ctx.sources).toHaveLength(2);
+            expectRelease(ctx.sources[1], 4.58, 4.93);
+        });
+    });
+
     it('retimes a sample already sounding in the attack lead before its beat', async () => {
         const { ctx, engine } = makeEngine({ score: { ...score, notes: [{ ...note, t: 480 }] }, attackLagSec: 0.02 });
         await engine.play();
