@@ -363,6 +363,17 @@ describe('metronome', () => {
         expect(ctx.oscillators[0]?.startedAt).toBeCloseTo(2.08, 3);
     });
 
+    it('does not replay the arrival beat when the tempo changes during a fermata', async () => {
+        const score = { ...silentScore(1), holds: [{ tick: 480, beats: 2 }] };
+        const { ctx, engine } = makeEngine({ score });
+        engine.setMetronome(true);
+        await engine.play();
+        await advance(ctx, 1);
+        engine.setBpm(121);
+        await advance(ctx, 0.2);
+        expect(ctx.oscillators).toHaveLength(2);
+    });
+
     it('preserves the full count-in when the continuous click is muted', async () => {
         const { ctx, engine } = makeEngine({ score: silentScore(1) });
         engine.setMetronome(true);
@@ -445,6 +456,48 @@ describe('metronome', () => {
         expect(ctx.oscillators.at(-1)?.startedAt).toBeCloseTo(time + 0.08, 3);
         expect(ctx.oscillators.at(-1)?.frequency.value).toBe(after);
     });
+
+    it('keeps the entry downbeat when the tempo changes during count-in', async () => {
+        const { ctx, engine } = makeEngine({ score: silentScore(2) });
+        engine.setMetronome(true);
+        await engine.play({ countIn: true });
+        await advance(ctx, 0.3);
+        const changeAt = ctx.currentTime;
+        engine.setBpm(121);
+        await advance(ctx, 0.2);
+
+        const entry = ctx.oscillators.filter((osc) => osc.stoppedAt > changeAt);
+        expect(entry).toHaveLength(1);
+        expect(entry[0]?.startedAt).toBeCloseTo(0.3, 3);
+        expect(entry[0]?.frequency.value).toBe(1800);
+    });
+
+    it.each(['tempo', 'set loop', 'clear loop', 'enable click'])(
+        'keeps one downbeat when controls change just before the barline (%s)',
+        async (action) => {
+            const { ctx, engine } = makeEngine({ score: silentScore(2) });
+            const loop = { startTick: 0, endTick: 1920 };
+            if (action === 'clear loop') {
+                engine.setLoop(loop);
+            }
+            engine.setMetronome(action !== 'enable click');
+            await engine.play();
+            await advance(ctx, 2.075);
+            if (action === 'tempo') {
+                engine.setBpm(121);
+            } else if (action === 'enable click') {
+                engine.setMetronome(true);
+            } else {
+                engine.setLoop(action === 'set loop' ? loop : null);
+            }
+            await advance(ctx, 0.1);
+
+            const heard = ctx.oscillators.filter((osc) => osc.stoppedAt > 2.08);
+            expect(heard).toHaveLength(1);
+            expect(heard[0]?.startedAt).toBeCloseTo(2.08, 3);
+            expect(heard[0]?.frequency.value).toBe(1800);
+        },
+    );
 
     it('replaces a queued beat when the practice tempo changes', async () => {
         const { ctx, engine } = makeEngine({ score: silentScore(2) });

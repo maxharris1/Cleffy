@@ -288,12 +288,17 @@ export class PlaybackEngine {
         if (wasPlaying && this.ctx) {
             // Read the position on the OLD map before rebuilding, then re-anchor
             // on the new one, or the playhead jumps when the tempo changes.
+            const now = this.ctx.currentTime;
             const positionNow = this.getPositionTicks();
             this.cancelClicks();
-            this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
-            this.anchor = this.anchorAt(positionNow, this.ctx.currentTime);
             this.pendingAnchor = null;
-            this.nextBeat = this.metronome ? this.firstBeatAtOrAfter(positionNow) : null;
+            // A fermata holds the playhead on a beat that already sounded on the old map.
+            const beatFrom = this.timeOfTick(positionNow) < now ? Math.floor(positionNow) + 1 : positionNow;
+            this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
+            this.anchor = this.anchorAt(positionNow, now);
+            if (this.metronome) {
+                this.rescheduleBeats(now, beatFrom);
+            }
         } else {
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
         }
@@ -339,7 +344,7 @@ export class PlaybackEngine {
             this.cancelClicks('metronome');
             this.nextBeat = null;
         } else if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
-            this.syncBeatCursor();
+            this.rescheduleBeats(this.ctx.currentTime);
         }
     }
 
@@ -353,7 +358,7 @@ export class PlaybackEngine {
             this.pendingAnchor = null;
             if (this.metronome && wrapInHorizon) {
                 this.cancelClicks('metronome');
-                this.syncBeatCursor();
+                this.rescheduleBeats(now);
             }
         } else if (this.loop) {
             // Snap a paused transport into the loop so Play starts inside it.
@@ -492,18 +497,17 @@ export class PlaybackEngine {
         this.nextBeat = this.metronome ? this.firstBeatAtOrAfter(tick) : null;
     }
 
-    private syncBeatCursor(): void {
-        const position = this.getPositionTicks();
+    private rescheduleBeats(now: number, position = this.getPositionTicks()): void {
         const tick = this.pendingAnchor?.tick ?? Math.max(this.anchor.tick, Math.floor(position));
         this.nextBeat = this.firstBeatAtOrAfter(tick);
+        // A beat due before the next timer tick would be skipped as past.
+        this.schedulerTick(now);
     }
 
-    private schedulerTick(): void {
-        const ctx = this.ctx;
-        if (!ctx || (this.status !== 'playing' && this.status !== 'counting')) {
+    private schedulerTick(now = this.ctx?.currentTime): void {
+        if (now === undefined || (this.status !== 'playing' && this.status !== 'counting')) {
             return;
         }
-        const now = ctx.currentTime;
         this.promotePendingAnchor(now);
         if (this.status === 'counting' && now >= this.anchor.ctxTime) {
             this.setStatus('playing');
