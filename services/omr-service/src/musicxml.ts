@@ -293,6 +293,13 @@ interface OpenTie {
     jumpedAt?: number;
 }
 
+/** Where a note began, or where a grace note began or led to. */
+interface Onset {
+    tick: number;
+    main: number;
+    runEnd: number;
+}
+
 const TIE_SLACK_TICKS = 2;
 
 const tieKey = (atom: TieStop): string => `${atom.part}:${atom.staff}:${atom.voice}:${atom.p}`;
@@ -302,7 +309,7 @@ const createTieMerger = (minTick: number) => {
     const notes: ScoreNote[] = [];
     const openTies = new Map<string, OpenTie>();
     /** Where each voice's notes began and its grace notes led to, which later grace notes must not come before. */
-    const onsets = new Map<string, number[]>();
+    const onsets = new Map<string, Onset[]>();
     let bar: PerformedBar = {
         tick: minTick,
         pass: 1,
@@ -323,11 +330,14 @@ const createTieMerger = (minTick: number) => {
         // The jump can come before the main note; the grace note then leads into the jump instead.
         const main = Math.min(barTick + atom.rel, bar.runEnd);
         const played = onsets.get(voiceKey(atom)) ?? [];
+        // Grace notes on either side of a jump can share a main note's tick, but not a run of bars.
+        const comesBefore = (onset: Onset): boolean =>
+            onset.tick < barTick + at && !(onset.main === main && onset.runEnd === bar.runEnd);
         let last = played.length - 1;
-        while (last >= 0 && played[last]! >= barTick + at) {
+        while (last >= 0 && !comesBefore(played[last]!)) {
             last -= 1;
         }
-        const room = main - (played[last] ?? -Infinity);
+        const room = main - (played[last]?.tick ?? -Infinity);
         const length = room > atom.dur * count ? atom.dur : Math.max(1, Math.floor(room / (count + 1)));
         return { start: main - length * place, length, main };
     };
@@ -427,12 +437,9 @@ const createTieMerger = (minTick: number) => {
                 ...(atom.v !== undefined ? { v: atom.v } : {}),
             };
             notes.push(note);
-            const played = onsets.get(voiceKey(atom));
-            if (played) {
-                played.push(main);
-            } else {
-                onsets.set(voiceKey(atom), [main]);
-            }
+            const played = onsets.get(voiceKey(atom)) ?? [];
+            played.push({ tick: start, main, runEnd: bar.runEnd }, { tick: main, main, runEnd: bar.runEnd });
+            onsets.set(voiceKey(atom), played);
             if (!atom.grace) {
                 leaveOpenOrGate(atom, note);
             }

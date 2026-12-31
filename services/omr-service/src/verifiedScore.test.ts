@@ -366,6 +366,35 @@ describe('buildVerifiedScoreData', () => {
             ]);
         });
 
+        it.each([
+            [
+                'the bar it returns to opens with its main note',
+                played('C', 16),
+                [
+                    [D4, 3730],
+                    [F4, 3768],
+                    [G4, 3804],
+                    [C4, 3840],
+                ],
+            ],
+            [
+                'a short rest comes first there',
+                rest(1) + played('C', 15),
+                [
+                    [D4, 3730],
+                    [F4, 3740],
+                    [G4, 3850],
+                    [C4, 3960],
+                ],
+            ],
+        ])('plays grace notes closing a repeat before those it returns to when %s', (_, opening, expected) => {
+            const bars = [
+                FORWARD + SIXTEENTHS + grace('F') + grace('G') + opening,
+                played('E', 16) + grace('D') + backward(),
+            ];
+            expect(sounding(...bars).filter(([, tick]) => tick >= 3700 && tick < 4000)).toEqual(expected);
+        });
+
         it('ends each fitted grace note where the next note starts', () => {
             const bars = [SIXTEENTHS + sixteenthWithGraces + played('G', 15)];
             expect(attacks(D4, ...bars)).toEqual([[40, 40]]);
