@@ -152,6 +152,17 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         });
     }, 60_000);
 
+    // Chrome logs a missing icon as a console error; Playwright's headless shell never requests one.
+    it('names an icon the dev server serves', async () => {
+        await withFixture('', async (page) => {
+            const type = await page.evaluate(async () => {
+                const icon = document.querySelector<HTMLLinkElement>('link[rel~="icon"]')?.href ?? '/favicon.ico';
+                return (await fetch(icon)).headers.get('content-type') ?? '';
+            });
+            expect(type).toMatch(/^image\//);
+        });
+    }, 60_000);
+
     it('explains suspect meters in the meter_suspect state', async () => {
         await withFixture('?state=meter_suspect', async (page) => {
             const explanation = page.getByText("Some bars don't match their time signature.");
