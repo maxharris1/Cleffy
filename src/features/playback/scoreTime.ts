@@ -399,7 +399,7 @@ export const buildTempoMap = (score: ScoreData, scale: number, fallbackBpm: numb
             at.push(0);
         } else {
             const prev = i - 1;
-            at.push((at[prev] ?? 0) + (hold[prev] ?? 0) + ((tick - (ticks[prev] ?? 0)) * (spt[prev] ?? 0)));
+            at.push((at[prev] ?? 0) + (hold[prev] ?? 0) + (tick - (ticks[prev] ?? 0)) * (spt[prev] ?? 0));
         }
     }
     return { ticks, spt, at, hold };
