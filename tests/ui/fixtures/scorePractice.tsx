@@ -1,11 +1,12 @@
 import '@/index.css';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
 import { ScoreStrip } from '@/features/playback/studio/ScoreStrip';
+import { StudioBar } from '@/features/playback/studio/StudioBar';
 import { studioSnapshotAt } from '@/features/playback/studio/timeline';
 import { TransportBar } from '@/features/playback/TransportBar';
 import { usePlayback } from '@/features/playback/usePlayback';
@@ -156,10 +157,18 @@ const analysis = STATES.get(new URLSearchParams(location.search).get('state') ??
 const StudioStripHost = ({
     score,
     getEngine,
+    warning,
+    onDismissWarning,
+    reviewApproved,
+    onApproveReview,
     onClose,
 }: {
     score: ScoreData;
     getEngine: () => PlaybackEngine | null;
+    warning: string | null;
+    onDismissWarning: () => void;
+    reviewApproved: boolean;
+    onApproveReview: () => void;
     onClose: () => void;
 }) => {
     const loopRange = useViewerStore((s) => s.loopRange);
@@ -231,6 +240,15 @@ const StudioStripHost = ({
                 onSeek={(tick) => getEngine()?.seek(tick)}
                 className="m-3 min-h-0 flex-1"
             />
+            <StudioBar
+                score={score}
+                tick={snapshot.tick}
+                getEngine={getEngine}
+                warning={warning}
+                onDismissWarning={onDismissWarning}
+                reviewApproved={reviewApproved}
+                onApproveReview={onApproveReview}
+            />
         </section>
     );
 };
@@ -238,7 +256,9 @@ const StudioStripHost = ({
 export const Fixture = () => {
     const [pdf, setPdf] = useState<ArrayBuffer | null>(null);
     const [stripOpen, setStripOpen] = useState(false);
+    const [reviewApproved, setReviewApproved] = useState(false);
     const studioButtonRef = useRef<HTMLButtonElement | null>(null);
+    const wasOpenRef = useRef(false);
     const { playbackFeature, getEngine, warning, dismissWarning } = usePlayback(DOC_ID, analysis);
 
     useEffect(() => {
@@ -247,9 +267,19 @@ export const Fixture = () => {
             .then(setPdf);
     }, []);
 
+    useLayoutEffect(() => {
+        if (wasOpenRef.current && !stripOpen) {
+            studioButtonRef.current?.focus();
+        }
+        wasOpenRef.current = stripOpen;
+    }, [stripOpen]);
+
     const closeStrip = useCallback(() => {
         setStripOpen(false);
-        studioButtonRef.current?.focus();
+    }, []);
+
+    const approveReview = useCallback(() => {
+        setReviewApproved(true);
     }, []);
 
     return (
@@ -261,22 +291,34 @@ export const Fixture = () => {
                             <PdfViewport docId={DOC_ID} readOnly playback={stripOpen ? undefined : playbackFeature} />
                         </section>
                         {stripOpen && playbackFeature?.score ? (
-                            <StudioStripHost score={playbackFeature.score} getEngine={getEngine} onClose={closeStrip} />
+                            <StudioStripHost
+                                score={playbackFeature.score}
+                                getEngine={getEngine}
+                                warning={warning}
+                                onDismissWarning={dismissWarning}
+                                reviewApproved={reviewApproved}
+                                onApproveReview={approveReview}
+                                onClose={closeStrip}
+                            />
                         ) : null}
                     </PdfProvider>
                 ) : null}
             </div>
-            <TransportBar
-                state={analysis}
-                role="owner"
-                onGenerate={() => undefined}
-                getEngine={getEngine}
-                pageCount={2}
-                warning={warning}
-                onDismissWarning={dismissWarning}
-                onOpenStudio={() => setStripOpen(true)}
-                studioButtonRef={studioButtonRef}
-            />
+            {stripOpen ? null : (
+                <TransportBar
+                    state={analysis}
+                    role="owner"
+                    onGenerate={() => undefined}
+                    getEngine={getEngine}
+                    pageCount={2}
+                    warning={warning}
+                    onDismissWarning={dismissWarning}
+                    reviewApproved={reviewApproved}
+                    onApproveReview={approveReview}
+                    onOpenStudio={() => setStripOpen(true)}
+                    studioButtonRef={studioButtonRef}
+                />
+            )}
         </main>
     );
 };
