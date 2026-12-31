@@ -292,6 +292,119 @@ describe('buildVerifiedScoreData', () => {
             expect(warningsOf(...bars)).not.toContain('grace_notes_skipped');
         });
 
+        /** Every attack in the order it sounds. */
+        const sounding = (...bars: string[]): Array<[number, number]> => {
+            const { notes } = perform(bars);
+            return notes.map((note): [number, number] => [note.p, note.t]).sort((a, b) => a[1] - b[1]);
+        };
+        // The bars' <divisions> make a duration of 1 a quarter, so a sixteenth redefines them for the rest of the part.
+        const SIXTEENTHS = '<attributes><divisions>4</divisions></attributes>';
+        const E4 = 64;
+        const G4 = 67;
+        const sixteenthWithGraces = played('E', 1) + grace('D') + grace('F');
+
+        it.each([
+            [
+                'a rest follows and a repeat leads on',
+                [FORWARD + SIXTEENTHS + played('C', 16), sixteenthWithGraces + rest(15) + backward()],
+                [
+                    [E4, 1920],
+                    [D4, 1960],
+                    [F4, 2000],
+                    [E4, 5760],
+                    [D4, 5800],
+                    [F4, 5840],
+                ],
+            ],
+            [
+                'the main note follows in the bar',
+                [SIXTEENTHS + played('C', 16), sixteenthWithGraces + played('G', 15)],
+                [
+                    [E4, 1920],
+                    [D4, 1960],
+                    [F4, 2000],
+                    [G4, 2040],
+                ],
+            ],
+            [
+                'the main note is over the barline',
+                [SIXTEENTHS + rest(15) + sixteenthWithGraces, played('G', 16)],
+                [
+                    [E4, 1800],
+                    [D4, 1840],
+                    [F4, 1880],
+                    [G4, 1920],
+                ],
+            ],
+            [
+                'a repeat jumps before the main note, which a rest precedes on the last pass',
+                [FORWARD + SIXTEENTHS + rest(15) + sixteenthWithGraces + backward(), rest(4) + played('G', 12)],
+                [
+                    [E4, 1800],
+                    [D4, 1840],
+                    [F4, 1880],
+                    [E4, 3720],
+                    [D4, 4100],
+                    [F4, 4210],
+                    [G4, 4320],
+                ],
+            ],
+        ])('fits grace notes inside the short note before them when %s', (_, bars, expected) => {
+            expect(sounding(...bars).filter(([pitch]) => pitch !== C4)).toEqual(expected);
+        });
+
+        it('keeps grace notes after a rest behind the grace notes before it', () => {
+            const groups = played('E', 4) + grace('D') + rest(2) + grace('F') + grace('G') + grace('A') + rest(10);
+            const bars = [FORWARD + SIXTEENTHS + played('C', 16), groups + backward()];
+            expect(sounding(...bars).slice(0, 6)).toEqual([
+                [C4, 0],
+                [E4, 1920],
+                [D4, 2290],
+                [F4, 2460],
+                [G4, 2520],
+                [69, 2580],
+            ]);
+        });
+
+        it('ends each fitted grace note where the next note starts', () => {
+            const bars = [SIXTEENTHS + sixteenthWithGraces + played('G', 15)];
+            expect(attacks(D4, ...bars)).toEqual([[40, 40]]);
+            expect(attacks(F4, ...bars)).toEqual([[80, 40]]);
+        });
+
+        it.each([
+            ['one grace note after a sixteenth', played('E', 1) + grace('D') + played('G', 15), [[10, 110]]],
+            [
+                'two grace notes after an eighth',
+                played('E', 2) + grace('D') + grace('F') + played('G', 14),
+                [[20, 110]],
+            ],
+        ])('keeps the usual length of %s, which already fit', (_, bar, expected) => {
+            expect(attacks(D4, SIXTEENTHS + bar)).toEqual(expected);
+        });
+
+        it('fits grace notes that open a bar inside the note performed before them', () => {
+            const bars = [
+                FORWARD + SIXTEENTHS + rest(15) + played('E', 1),
+                endingStart(1) + played('C', 16) + endingStop(1, REPEAT_BACK),
+                endingStart(2) + grace('D') + grace('F') + played('G', 16) + endingStop(2),
+            ];
+            expect(attacks(D4, ...bars)).toEqual([[5680, 40]]);
+            expect(attacks(F4, ...bars)).toEqual([[5720, 40]]);
+        });
+
+        it.each([
+            ['the next bar holds its main note', [played('G', 4)], [3730]],
+            ['nothing follows it', [], []],
+        ])(
+            'does not lead a closing grace note into the other hand at the start of its bar when %s',
+            (_, after, onsets) => {
+                const otherHand = move('backup', 4) + played('A', 2, '', 5) + played('B', 2, '', 5);
+                const bars = [played('C', 4), played('E', 4) + grace('D') + otherHand, ...after];
+                expect(attacks(D4, ...bars).map(([onset]) => onset)).toEqual(onsets);
+            },
+        );
+
         it('warns about a skipped grace note even when a repeat plays another one', () => {
             const bars = [FORWARD + played('C', 4) + grace('F') + backward(), rest(1) + grace('D') + rest(3)];
             expect(attacks(F4, ...bars)).toEqual([
