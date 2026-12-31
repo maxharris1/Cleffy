@@ -72,6 +72,8 @@ describe('opening meter', () => {
         ['zero beat type', time('4', '0')],
         ['impossible beat type', time('4', '7')],
         ['senza misura', '<time><senza-misura/></time>'],
+        ['damaged beats', time('4?', '4')],
+        ['damaged beat type', time('4', '4?')],
     ])('flags a %s opening signature even though a later 3/8 is valid', (_name, opening) => {
         const score = scoreOf(doc(laterMeter(opening)));
         expect(score.warnings).toContain('meter_suspect');
@@ -89,6 +91,29 @@ describe('opening meter', () => {
         expect(missing.timeSignatures).toEqual([{ tick: 3840, num: 3, den: 8 }]);
     });
 
+    it.each([
+        ['4?/4', time('4?', '4'), time('4', '4')],
+        ['4/4?', time('4', '4?'), time('4', '4')],
+        ['3+2/8', time('3+2', '8'), time('3', '8')],
+    ])('flags a partly read %s opening and keeps its timings', (_name, partial, clean) => {
+        const flagged = scoreOf(doc(laterMeter(partial)));
+        expect(flagged.warnings).toContain('meter_suspect');
+        expect(withoutWarnings(flagged)).toEqual(withoutWarnings(scoreOf(doc(laterMeter(clean)))));
+    });
+
+    it.each([
+        ['missing', ''],
+        ['damaged', time('4?', '4')],
+    ])('flags a %s opening signature when a valid one follows inside the first bar', (_name, opening) => {
+        const midBar = `<attributes>${time('4', '4')}</attributes></measure>`;
+        const score = scoreOf(doc([bar(1, 8, opening).replace('</measure>', midBar), bar(2, 8)]));
+        expect(score.warnings).toContain('meter_suspect');
+    });
+
+    it('keeps a padded 4/4 opening clean', () => {
+        expect(scoreOf(doc([bar(1, 8, time(' 4 ', '\n4\n')), bar(2, 8)])).warnings).not.toContain('meter_suspect');
+    });
+
     it('keeps genuine 4/4 and 3/8 openings clean', () => {
         expect(scoreOf(doc([bar(1, 8, time('4', '4')), bar(2, 8)])).warnings).not.toContain('meter_suspect');
         const threeEight = scoreOf(doc([bar(1, 3, time('3', '8')), bar(2, 3), bar(3, 3)]));
@@ -98,6 +123,8 @@ describe('opening meter', () => {
 
     it.each([
         ['lead missing, secondary declares 3/8', '', time('3', '8'), true],
+        ['lead damaged, secondary declares 4/4', time('4?', '4'), time('4', '4'), true],
+        ['lead 4/4, secondary damaged', time('4', '4'), time('4?', '4'), false],
         ['lead 4/4, secondary missing', time('4', '4'), '', false],
         ['both declared', time('4', '4'), time('4', '4'), false],
     ])('judges only the timing-authority part: %s', (_name, lead, secondary, flagged) => {

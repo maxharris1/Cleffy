@@ -22,7 +22,7 @@ export interface MusicalScore {
     warnings: string[];
     /** Unresolved tie-starts still open at end of the lead part (shard seam risk). */
     openTiesAtEnd: number;
-    /** The lead part's first measure declares no usable time signature, so its meter is the 4/4 fallback. */
+    /** The lead part does not open with a fully readable time signature, so its first meter is a guess. */
     openingMeterUnverified: boolean;
 }
 
@@ -250,6 +250,8 @@ const childInt = (parent: Elem, name: string): number | null => {
     const value = Number.parseInt(text, 10);
     return Number.isFinite(value) ? value : null;
 };
+
+const isWholeNumber = (text: string | null): boolean => text !== null && /^\d+$/.test(text);
 
 /** MIDI pitch from a <pitch> element (null for unpitched). */
 const midiFromPitch = (pitch: Elem): number | null => {
@@ -565,7 +567,8 @@ type RawEvent =
     | { k: 'wedge'; rel: number; staff: EventStaff; dir: 'crescendo' | 'diminuendo' | 'stop'; num: number }
     | { k: 'tempo'; rel: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
     | { k: 'gradual'; rel: number; kind: 'rit' | 'accel' | 'atempo' }
-    | { k: 'time'; rel: number; num: number; den: number }
+    /** `exact` is false when `num` or `den` is only the leading digits of a damaged field, such as `4?`. */
+    | { k: 'time'; rel: number; num: number; den: number; exact: boolean }
     | { k: 'key'; rel: number; fifths: number }
     | { k: 'clef'; rel: number; staff: 0 | 1; sign: 'G' | 'F' | 'C'; line: number };
 
@@ -653,7 +656,9 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         const den = childInt(time, 'beat-type');
                         if (num && den) {
                             currentSig = { num, den };
-                            events.push({ k: 'time', rel: cursor, num, den });
+                            const exact =
+                                isWholeNumber(childText(time, 'beats')) && isWholeNumber(childText(time, 'beat-type'));
+                            events.push({ k: 'time', rel: cursor, num, den, exact });
                         }
                     }
                     const key = firstChild(child, 'key');
@@ -929,9 +934,15 @@ const METER_RATIOS: ReadonlyArray<readonly [number, number]> = [
 const MAX_METER_NUM = 32;
 const VALID_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
 
-const declaresUsableMeter = (raw: RawMeasure | undefined): boolean =>
+const opensWithUsableMeter = (raw: RawMeasure | undefined): boolean =>
     raw?.events.some(
-        (ev) => ev.k === 'time' && ev.num > 0 && ev.num <= MAX_METER_NUM && VALID_DENOMINATORS.has(ev.den),
+        (ev) =>
+            ev.k === 'time' &&
+            ev.rel === 0 &&
+            ev.exact &&
+            ev.num > 0 &&
+            ev.num <= MAX_METER_NUM &&
+            VALID_DENOMINATORS.has(ev.den),
     ) ?? false;
 
 /** Apply a ratio to a signature, preferring to move the numerator. */
@@ -1584,7 +1595,7 @@ const resolveDynamics = (
  * (tick, staff) lookup without touching the scanner again.
  */
 const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult => {
-    const openingMeterUnverified = !declaresUsableMeter(raws[0]);
+    const openingMeterUnverified = !opensWithUsableMeter(raws[0]);
     const notes: ScoreNote[] = [];
     const measures: Array<{ n: number; tick: number; dTicks: number }> = [];
     const timeSignatures: ScoreTimeSig[] = [];
