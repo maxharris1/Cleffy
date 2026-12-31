@@ -18,6 +18,7 @@ import {
 import type { TransportBarProps } from '@/features/playback/TransportBar';
 import { useViewerStore } from '@/state/store';
 
+const PICKUP_REASON = 'The metronome mark may have been read as a note. Check the pickup and tempo against the score.';
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 
 const makeEngine = () => {
@@ -424,7 +425,7 @@ describe('review before playing an uncertain score', () => {
 
     it.each([
         ['meter_suspect', /don't match their time signature/i],
-        ['check_pickup', /pickup/i],
+        ['check_pickup', PICKUP_REASON],
         ['repeats_ignored', /first and second endings/i],
         ['measure_geometry_mismatch', /stopped lining up with the page/i],
     ])('blocks Play for %s until Preview anyway is chosen', async (code, reasonPattern) => {
@@ -449,6 +450,39 @@ describe('review before playing an uncertain score', () => {
 
         await userEvent.click(play);
         expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['a numeric opening tempo', 90],
+        ['no opening tempo', null],
+    ])('gives the same pickup and tempo advice before and after preview with %s', async (_label, bpm) => {
+        renderBar({
+            state: {
+                kind: 'ready',
+                score: { ...tinyScore, defaultBpm: bpm, tempos: undefined, warnings: ['check_pickup'] },
+                bpmDefault: bpm,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+        });
+        expect(screen.getByText(PICKUP_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.queryByText(PICKUP_REASON)).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: /1 thing to know/i }));
+        expect(within(screen.getByRole('list')).getByText(PICKUP_REASON)).toBeInTheDocument();
+    });
+
+    it('leads with the meter reason and lists the pickup advice when both are flagged', async () => {
+        renderBar({ state: readyState(['check_pickup', 'meter_suspect']) });
+        expect(screen.getByText(/don't match their time signature/i)).toBeInTheDocument();
+        expect(screen.queryByText(PICKUP_REASON)).toBeNull();
+
+        await userEvent.click(screen.getByRole('button', { name: /2 things to know/i }));
+        const list = screen.getByRole('list');
+        expect(within(list).getByText(/don't match their time signature/i)).toBeInTheDocument();
+        expect(within(list).getByText(PICKUP_REASON)).toBeInTheDocument();
     });
 
     it('shows the top-ranked high-risk reason and keeps every warning discoverable', async () => {
@@ -593,6 +627,22 @@ describe('shared playback helpers', () => {
             /don't match their time signature/i,
         );
         expect(reviewBeforePlayReason(['repeats_unrolled', 'unknown_code'])).toBeNull();
+    });
+
+    it.each([
+        [['check_pickup', 'meter_suspect'], /don't match their time signature/i],
+        [['check_pickup', 'meter_suspect', 'repeats_ignored'], /first and second endings/i],
+        [['measure_geometry_mismatch', 'check_pickup'], PICKUP_REASON],
+    ])('ranks the pickup reason among %j', (warnings, reason) => {
+        expect(reviewBeforePlayReason(warnings)).toMatch(reason);
+        expect(reviewBeforePlayReason([...warnings].reverse())).toMatch(reason);
+    });
+
+    it('leaves warning-free and meter-only scores without the pickup advice', () => {
+        expect(reviewBeforePlayReason([])).toBeNull();
+        expect(reviewBeforePlayReason(['meter_suspect'])).toBe(
+            "Some bars don't match their time signature. Rhythms in that section may be off.",
+        );
     });
 
     it('renders a reason with its approval', async () => {

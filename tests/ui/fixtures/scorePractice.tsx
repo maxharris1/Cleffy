@@ -149,6 +149,7 @@ const readyWith = (changes: Partial<ScoreData>): ScoreAnalysisState => ({
 
 const STATES = new Map([
     ['meter_suspect', readyWith({ warnings: ['meter_suspect'] })],
+    ['check_pickup', readyWith({ warnings: ['check_pickup'] })],
     ['missing_anchor', readyWith({ measures: SCORE.measures.map((m) => ({ ...m, page: -1, sys: -1 })) })],
 ]);
 
