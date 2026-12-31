@@ -1,0 +1,341 @@
+import AdmZip from 'adm-zip';
+import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { AudiverisOptions, AudiverisResult } from '../src/audiveris.js';
+import { buildScoreData } from '../src/buildScoreData.js';
+import { runJob } from '../src/job.js';
+import { parseMusicXmlString, parseMxlFiles } from '../src/musicxml.js';
+import { parseOmrGeometry } from '../src/omrGeometry.js';
+import type { ScoreData } from '../src/scoreData.js';
+import type { JobTimings } from '../src/timings.js';
+
+const engine = vi.hoisted(() => ({ mxlForSheets: (_from: number): Buffer => Buffer.alloc(0) }));
+
+vi.mock(import('../src/audiveris.js'), async (original) => ({
+    ...(await original()),
+    runAudiveris: async (_pdf: string, outDir: string, options: AudiverisOptions): Promise<AudiverisResult> => {
+        const path = join(outDir, 'movement.mxl');
+        await writeFile(path, engine.mxlForSheets(options.sheets?.from ?? 1));
+        return {
+            mxlPaths: [path],
+            omrPath: null,
+            jvmStartToFirstSheetMs: null,
+            perSheetMs: [],
+            stepCounts: {},
+            stepDurationsMs: {},
+            audiverisTotalMs: 0,
+        };
+    },
+}));
+
+afterEach(() => vi.unstubAllGlobals());
+
+const fixture = (name: string): Buffer => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+
+const time = (beats: string, beatType: string): string =>
+    `<time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`;
+
+const bar = (n: number, eighths: number, timeXml = '', directions = ''): string =>
+    `<measure number="${n}"><attributes><divisions>2</divisions>${timeXml}</attributes>${directions}${'<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>'.repeat(
+        eighths,
+    )}</measure>`;
+
+const doc = (...parts: string[][]): string =>
+    `<score-partwise version="4.0"><part-list>${parts.map((_, i) => `<score-part id="P${i + 1}"/>`).join('')}</part-list>${parts
+        .map((bars, i) => `<part id="P${i + 1}">${bars.join('')}</part>`)
+        .join('')}</score-partwise>`;
+
+const mxlOf = (xml: string): Buffer => {
+    const zip = new AdmZip();
+    zip.addFile('score.xml', Buffer.from(xml));
+    return zip.toBuffer();
+};
+
+const scoreOf = (xml: string): ScoreData => buildScoreData(parseMusicXmlString(xml), null);
+
+const withoutWarnings = (score: ScoreData): ScoreData => ({ ...score, warnings: [] });
+
+const laterMeter = (openingTime: string): string[] => [
+    bar(1, 8, openingTime),
+    bar(2, 8),
+    bar(3, 3, time('3', '8')),
+    bar(4, 3),
+];
+
+describe('opening meter', () => {
+    it.each([
+        ['missing', ''],
+        ['unparseable beats', time('?', '4')],
+        ['zero beat type', time('4', '0')],
+        ['impossible beat type', time('4', '7')],
+        ['senza misura', '<time><senza-misura/></time>'],
+        ['damaged beats', time('4?', '4')],
+        ['damaged beat type', time('4', '4?')],
+    ])('flags a %s opening signature even though a later 3/8 is valid', (_name, opening) => {
+        const score = scoreOf(doc(laterMeter(opening)));
+        expect(score.warnings).toContain('meter_suspect');
+        expect(score.timeSignatures).toContainEqual({ tick: 3840, num: 3, den: 8 });
+    });
+
+    it('leaves the 4/4 fallback timings alone', () => {
+        const missing = scoreOf(doc(laterMeter('')));
+        const explicit = scoreOf(doc(laterMeter(time('4', '4'))));
+        expect(explicit.warnings).not.toContain('meter_suspect');
+        expect(missing.notes).toEqual(explicit.notes);
+        expect(missing.measures).toEqual(explicit.measures);
+        expect(missing.measures.map((m) => m.dTicks)).toEqual([1920, 1920, 720, 720]);
+        expect(missing.totalTicks).toBe(explicit.totalTicks);
+        expect(missing.timeSignatures).toEqual([{ tick: 3840, num: 3, den: 8 }]);
+    });
+
+    it.each([
+        ['4?/4', time('4?', '4'), time('4', '4')],
+        ['4/4?', time('4', '4?'), time('4', '4')],
+        ['3+2/8', time('3+2', '8'), time('3', '8')],
+    ])('flags a partly read %s opening and keeps its timings', (_name, partial, clean) => {
+        const flagged = scoreOf(doc(laterMeter(partial)));
+        expect(flagged.warnings).toContain('meter_suspect');
+        expect(withoutWarnings(flagged)).toEqual(withoutWarnings(scoreOf(doc(laterMeter(clean)))));
+    });
+
+    it.each([
+        ['missing', ''],
+        ['damaged', time('4?', '4')],
+    ])('flags a %s opening signature when a valid one follows inside the first bar', (_name, opening) => {
+        const midBar = `<attributes>${time('4', '4')}</attributes></measure>`;
+        const score = scoreOf(doc([bar(1, 8, opening).replace('</measure>', midBar), bar(2, 8)]));
+        expect(score.warnings).toContain('meter_suspect');
+    });
+
+    it('keeps a padded 4/4 opening clean', () => {
+        expect(scoreOf(doc([bar(1, 8, time(' 4 ', '\n4\n')), bar(2, 8)])).warnings).not.toContain('meter_suspect');
+    });
+
+    it('keeps genuine 4/4 and 3/8 openings clean', () => {
+        expect(scoreOf(doc([bar(1, 8, time('4', '4')), bar(2, 8)])).warnings).not.toContain('meter_suspect');
+        const threeEight = scoreOf(doc([bar(1, 3, time('3', '8')), bar(2, 3), bar(3, 3)]));
+        expect(threeEight.warnings).not.toContain('meter_suspect');
+        expect(threeEight.measures.map((m) => m.dTicks)).toEqual([720, 720, 720]);
+    });
+
+    it.each([
+        ['lead missing, secondary declares 3/8', '', time('3', '8'), true],
+        ['lead damaged, secondary declares 4/4', time('4?', '4'), time('4', '4'), true],
+        ['lead 4/4, secondary damaged', time('4', '4'), time('4?', '4'), false],
+        ['lead 4/4, secondary missing', time('4', '4'), '', false],
+        ['both declared', time('4', '4'), time('4', '4'), false],
+    ])('judges only the timing-authority part: %s', (_name, lead, secondary, flagged) => {
+        const score = scoreOf(doc([bar(1, 8, lead), bar(2, 8)], [bar(1, 3, secondary), bar(2, 3)]));
+        expect(score.notes.some((n) => n.h === 1)).toBe(true);
+        expect(score.warnings.includes('meter_suspect')).toBe(flagged);
+    });
+
+    it('judges only the first movement', () => {
+        const declared = mxlOf(doc([bar(1, 8, time('4', '4'))]));
+        const undeclared = mxlOf(doc([bar(1, 8)]));
+        expect(buildScoreData(parseMxlFiles([declared, undeclared]), null).warnings).not.toContain('meter_suspect');
+        expect(buildScoreData(parseMxlFiles([undeclared, declared]), null).warnings).toContain('meter_suspect');
+    });
+
+    it('opening meter changes only warnings', () => {
+        const xml = fixture('tiny.musicxml').toString('utf8');
+        const dropped = parseMusicXmlString(xml.replace(time('4', '4'), ''));
+        const flagged = buildScoreData(dropped, null);
+        expect(flagged.warnings).toContain('meter_suspect');
+        expect(withoutWarnings(flagged)).toEqual(
+            withoutWarnings(buildScoreData(dropped, null, { scoreOpening: false })),
+        );
+        // The published signature list already lacked the dropped 4/4; nothing else moves.
+        expect(withoutWarnings(flagged)).toEqual({
+            ...withoutWarnings(scoreOf(xml)),
+            timeSignatures: [{ tick: 6240, num: 3, den: 4 }],
+        });
+    });
+
+    it.each([
+        ['a later shard that opens without a signature', 2, false],
+        ['the first shard opening without a signature', 1, true],
+    ])('in a parallel run, %s', async (_name, undeclaredFrom, flagged) => {
+        engine.mxlForSheets = (from) =>
+            mxlOf(doc([bar(1, 8, from === undeclaredFrom ? '' : time('4', '4')), bar(2, 8)]));
+        vi.stubGlobal('fetch', async () => new Response('%PDF-1.4'));
+        const ready: Array<{ score: ScoreData; timings: JobTimings | undefined }> = [];
+        await runJob(
+            { documentId: 'shard-test', pdfSignedUrl: 'https://example.test/a.pdf', pageCount: 4 },
+            {
+                processing: async () => {},
+                ready: async (_id, score, _version, timings) => void ready.push({ score, timings }),
+                failed: async (_id, code) => expect.unreachable(code),
+            },
+        );
+        expect(ready[0]?.timings?.parallelPath).toBe('merged');
+        expect(ready[0]?.score.warnings.includes('meter_suspect')).toBe(flagged);
+    });
+});
+
+interface Box {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+}
+
+const INTERLINE = 21;
+const TOP_STAFF_Y = 218;
+const OPENING_X = 371;
+const PICKUP_HEAD: Box = { x: 359, y: 197, w: 24, h: 20 };
+const METRONOME_OVER_HEAD: Box = { x: 355, y: 185, w: 160, h: 36 };
+
+const omrOf = (scale: number, inters: Array<{ open: string; name: string; box: Box }>): Buffer => {
+    const px = (value: number): number => Math.round(value * scale);
+    const staff = (id: number, top: number): string =>
+        `<staff id="${id}"><lines>${[0, 1, 2, 3, 4]
+            .map(
+                (i) =>
+                    `<line><point x="${px(240)}" y="${px(top + i * INTERLINE)}"/><point x="${px(1245)}" y="${px(top + i * INTERLINE)}"/></line>`,
+            )
+            .join('')}</lines></staff>`;
+    const xml = `<sheet><picture width="${px(2482)}" height="${px(1300)}"/><page id="1"><system id="1">
+        <stack id="1" left="${px(239)}" right="${px(615)}"><slot x-offset="${px(OPENING_X - 239)}" time-offset="0"/><slot x-offset="${px(198)}" time-offset="1/4"/></stack>
+        <stack id="2" left="${px(615)}" right="${px(1245)}"><slot x-offset="${px(66)}" time-offset="0"/></stack>
+        <part id="1">${staff(1, TOP_STAFF_Y)}${staff(2, 430)}</part>
+        <sig><inters>${inters
+            .map(
+                ({ open, name, box }) =>
+                    `<${open}><bounds x="${px(box.x)}" y="${px(box.y)}" w="${px(box.w)}" h="${px(box.h)}"/></${name}>`,
+            )
+            .join('')}</inters></sig>
+    </system></page></sheet>`;
+    const zip = new AdmZip();
+    zip.addFile('sheet#1/sheet#1.xml', Buffer.from(xml));
+    return zip.toBuffer();
+};
+
+const head = (pitch: number, box: Box, staff = 1) => ({
+    open: `head pitch="${pitch}" staff="${staff}"`,
+    name: 'head',
+    box,
+});
+const metronome = (box: Box) => ({ open: 'metronome staff="1"', name: 'metronome', box });
+const sentence = (role: string, box: Box) => ({ open: `sentence role="${role}"`, name: 'sentence', box });
+
+const NUMERIC_TEMPO =
+    '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>190</per-minute></metronome></direction-type></direction>';
+const musicalWith = (directions: string) =>
+    parseMusicXmlString(doc([bar(1, 8, time('4', '4'), directions), bar(2, 8)]));
+
+describe.each([0.5, 1, 2])('opening pickup at scale %s', (scale) => {
+    const mistaken = [head(-5, PICKUP_HEAD), metronome(METRONOME_OVER_HEAD)];
+    const flagged = (inters: Parameters<typeof omrOf>[1], directions = NUMERIC_TEMPO): boolean =>
+        buildScoreData(musicalWith(directions), parseOmrGeometry(omrOf(scale, inters))).warnings.includes(
+            'check_pickup',
+        );
+
+    it.each([
+        ['with a numeric tempo', NUMERIC_TEMPO, 190],
+        ['without a tempo', '', null],
+    ])('flags a metronome over an isolated above-staff opening head %s', (_name, directions, bpm) => {
+        const musical = musicalWith(directions);
+        const score = buildScoreData(musical, parseOmrGeometry(omrOf(scale, mistaken)));
+        expect(score.warnings).toContain('check_pickup');
+        expect(score.defaultBpm).toBe(bpm);
+        expect(score.notes).toHaveLength(16);
+        expect(withoutWarnings(score)).toEqual(
+            withoutWarnings(buildScoreData(musical, parseOmrGeometry(omrOf(scale, [mistaken[0]!])))),
+        );
+    });
+
+    it('accepts a metronome sentence as the same evidence', () => {
+        expect(flagged([head(-5, PICKUP_HEAD), sentence('Metronome', METRONOME_OVER_HEAD)])).toBe(true);
+    });
+
+    it.each([
+        ['an in-staff head', [head(-2, { ...PICKUP_HEAD, y: 229 }), metronome({ ...METRONOME_OVER_HEAD, h: 60 })]],
+        ['a head on the top line', [head(-4, { ...PICKUP_HEAD, y: 208 }), metronome(METRONOME_OVER_HEAD)]],
+        ['an unrelated direction', [head(-5, PICKUP_HEAD), sentence('Direction', METRONOME_OVER_HEAD)]],
+        ['a metronome two interlines clear', [head(-5, PICKUP_HEAD), metronome({ ...METRONOME_OVER_HEAD, y: 119 })]],
+        ['another head in the slot', [...mistaken, head(1, { ...PICKUP_HEAD, y: 472 }, 2)]],
+        ['a head in the second slot', [head(-5, { ...PICKUP_HEAD, x: 425 }), metronome(METRONOME_OVER_HEAD)]],
+        [
+            'a head in the second stack',
+            [head(-5, { ...PICKUP_HEAD, x: 669 }), metronome({ ...METRONOME_OVER_HEAD, x: 665 })],
+        ],
+        ['a lower-staff head', [head(-5, PICKUP_HEAD, 2), metronome(METRONOME_OVER_HEAD)]],
+        ['no metronome', [head(-5, PICKUP_HEAD)]],
+    ])('stays clean for %s', (_name, inters) => {
+        expect(flagged(inters)).toBe(false);
+    });
+
+    it('is not raised for a shard that does not open the score', () => {
+        const geometry = parseOmrGeometry(omrOf(scale, mistaken));
+        expect(buildScoreData(musicalWith(''), geometry, { scoreOpening: false }).warnings).not.toContain(
+            'check_pickup',
+        );
+    });
+});
+
+interface Attack {
+    pitch: number;
+    onset: number;
+    staff: 0 | 1;
+    duration: number;
+    barStart: number;
+}
+
+const attacksOf = (score: ScoreData): Attack[] =>
+    score.notes.map((note) => ({
+        pitch: note.p,
+        onset: note.t,
+        staff: note.h,
+        duration: note.d,
+        barStart: score.measures.filter((m) => m.tick <= note.t).at(-1)?.tick ?? -1,
+    }));
+
+const barRelative = (attacks: Attack[]) =>
+    attacks.map(({ barStart, onset, ...rest }) => ({ ...rest, onset: onset - barStart }));
+
+describe('authored vs saved', () => {
+    const authoredXml = fixture('tiny.musicxml').toString('utf8');
+    const authored = scoreOf(authoredXml);
+    const musical = parseMxlFiles([fixture('tiny.mxl')]);
+    const saved = buildScoreData(musical, parseOmrGeometry(fixture('tiny.omr')));
+
+    it('exposes the one-beat pickup offset that bar-relative comparison hides', () => {
+        const fromBarOne = (score: ScoreData): Attack[] =>
+            attacksOf(score).filter((a) => a.barStart >= score.measures[1]!.tick);
+
+        expect(attacksOf(authored).filter((a) => a.barStart === 0)).toEqual([
+            { pitch: 72, onset: 0, staff: 0, duration: 432, barStart: 0 },
+        ]);
+        expect(attacksOf(saved).filter((a) => a.barStart === 0)).toEqual([
+            { pitch: 79, onset: 0, staff: 0, duration: 432, barStart: 0 },
+            { pitch: 72, onset: 480, staff: 0, duration: 432, barStart: 0 },
+        ]);
+        expect(barRelative(fromBarOne(saved))).toEqual(barRelative(fromBarOne(authored)));
+        expect(fromBarOne(saved)).toEqual(
+            fromBarOne(authored).map((a) => ({ ...a, onset: a.onset + 480, barStart: a.barStart + 480 })),
+        );
+        expect(saved.measures.map((m) => m.tick)).toEqual(
+            authored.measures.map((m, i) => (i === 0 ? m.tick : m.tick + 480)),
+        );
+    });
+
+    it('pickup check changes only warnings', () => {
+        const zip = new AdmZip(fixture('tiny.omr'));
+        const sheet = zip.getEntry('sheet#1/sheet#1.xml')!;
+        const xml = sheet.getData().toString('utf8');
+        const injected = xml.replace(
+            '<inters>',
+            '<inters><metronome staff="1" id="9001"><bounds x="359" y="195" w="25" h="19"/></metronome>',
+        );
+        expect(injected).not.toBe(xml);
+        zip.updateFile(sheet, Buffer.from(injected));
+        const flagged = buildScoreData(musical, parseOmrGeometry(zip.toBuffer()));
+        expect(saved.warnings).toEqual([]);
+        expect(flagged.warnings).toEqual(['check_pickup']);
+        expect(withoutWarnings(flagged)).toEqual(saved);
+    });
+});

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * CI guard: PRs that touch OMR parser/geometry/contract/flags must change
- * the ENGINE_VERSION string in job.ts (not merely touch the file).
+ * the ENGINE_VERSION string in job.ts (not merely touch the file). The app's
+ * CURRENT_ENGINE_GENERATION must name the same svc-<n>, whatever the PR touches.
  *
  * Usage: node scripts/check-engine-version.mjs [--base REF]
  */
@@ -29,6 +30,30 @@ const WATCHED = [
 
 const ENGINE_FILE = 'src/job.ts';
 const VERSION_RE = /export const ENGINE_VERSION = '(audiveris-\d+\.\d+\.\d+\+svc-\d+)'/;
+const APP_FILE = 'src/features/playback/scoreAnalysisService.ts';
+const APP_GENERATION_RE = /export const CURRENT_ENGINE_GENERATION = (\d+);/;
+
+const extractVersion = (src) => {
+    const m = src.match(VERSION_RE);
+    return m?.[1] ?? null;
+};
+
+const headVer = extractVersion(readFileSync(join(ROOT, ENGINE_FILE), 'utf8'));
+if (!headVer) {
+    console.error('[engine-version] FAIL: ENGINE_VERSION constant missing or malformed in job.ts');
+    process.exit(1);
+}
+
+const workerGeneration = headVer.split('+svc-')[1];
+const appGeneration = readFileSync(join(ROOT, '../..', APP_FILE), 'utf8').match(APP_GENERATION_RE)?.[1] ?? '(missing)';
+if (appGeneration !== workerGeneration) {
+    console.error(
+        `[engine-version] FAIL: the worker is svc-${workerGeneration} but CURRENT_ENGINE_GENERATION is ${appGeneration}.\n` +
+            `Set it to ${workerGeneration} in ${APP_FILE}.`,
+    );
+    process.exit(1);
+}
+console.log(`[engine-version] ok: app and worker both expect svc-${workerGeneration}`);
 
 const revExists = (ref) => {
     try {
@@ -54,10 +79,7 @@ const resolveBase = (candidate) => {
 
 const baseArg = process.argv.find((a) => a.startsWith('--base='));
 const requested =
-    baseArg?.slice('--base='.length) ||
-    process.env.GITHUB_BASE_REF ||
-    process.env.ENGINE_VERSION_BASE ||
-    'origin/main';
+    baseArg?.slice('--base='.length) || process.env.GITHUB_BASE_REF || process.env.ENGINE_VERSION_BASE || 'origin/main';
 const base = resolveBase(requested);
 
 if (base === null) {
@@ -65,11 +87,6 @@ if (base === null) {
     console.log(`::warning::[engine-version] SKIPPED — no such ref '${requested}'. Guard did not run.`);
     process.exit(0);
 }
-
-const extractVersion = (src) => {
-    const m = src.match(VERSION_RE);
-    return m?.[1] ?? null;
-};
 
 let diff = '';
 try {
@@ -113,13 +130,6 @@ const hit = WATCHED.filter((f) => changed.has(f) && !importOnly(f));
 if (hit.length === 0) {
     console.log('[engine-version] ok: no watched parser files changed');
     process.exit(0);
-}
-
-const headSrc = readFileSync(join(ROOT, ENGINE_FILE), 'utf8');
-const headVer = extractVersion(headSrc);
-if (!headVer) {
-    console.error('[engine-version] FAIL: ENGINE_VERSION constant missing or malformed in job.ts');
-    process.exit(1);
 }
 
 let baseVer = null;

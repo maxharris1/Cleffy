@@ -34,10 +34,29 @@ for name in analyze-annotations analyze-notes score-analyze; do
 done
 ```
 
+#### Local practice fixture
+
+`/tests/ui/fixtures/scorePractice.html` puts the real PDF viewer, playback engine and transport bar over a two-page synthetic score with a fixed analysis. It needs no sign-in or upload. Only the Vite dev server serves it, and it makes no hosted calls. It covers the player's controls, not recognition.
+
+| URL | State |
+| --- | --- |
+| `/tests/ui/fixtures/scorePractice.html` or `?state=ready` | A ready analysis: 15 bars (`m. 0` to `m. 14`), both hands, 96 BPM. Page 1 holds `m. 0` to `m. 7` and page 2 holds `m. 8` to `m. 14`. No notice shows above the transport. |
+| `?state=meter_suspect` | The same score with a suspect meter. Above the transport, a review notice explains `Some bars don't match their time signature. Rhythms in that section may be off.`, disables `Play`, and offers `Preview anyway` while keeping `1 thing to know about this play-along` collapsed below it. |
+
+Any other `state` value opens the ready state.
+
+1. In a new context with a 1280x800 viewport, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html`. Wait for the first page's notation to render and for `m. 0 / 14`. Check that `Tempo in beats per minute` reads `96` and `Mute left hand` has `aria-pressed="false"`. Capture `before.png`.
+2. Click `Mute left hand`. Fill `Tempo in beats per minute` with `108` and press Enter.
+3. Click `Next measure` eight times. The label reads `m. 8 / 14`, and the view follows the playhead to the first bar of page 2. Capture `stepped.png`.
+4. Click `Rewind to start`. The label reads `m. 0 / 14`. `Mute left hand` still has `aria-pressed="true"` and the tempo still reads `108`. Capture `after.png`.
+5. In a new context with a 390x844 phone viewport, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html?state=meter_suspect`. Wait for the first page's notation to render (`canvas[data-page-index="0"]`) and for `m. 0 / 14`. Check that the PDF remains visible, the reason (`Some bars don't match their time signature.`) is readable, `Play` is disabled (cannot sound), `Preview anyway` is visible, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-before.png`. Click `Preview anyway`, check that the review notice disappears, `Play` becomes enabled and can start playback, `1 thing to know about this play-along` remains discoverable, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-after.png`.
+
+In this scenario's `result.json`, save the hand's `aria-pressed` and the tempo before the change and after the rewind, the stepped and rewound measure labels, the phone review checks (`Play` disabled/enabled before and after `Preview anyway`, `scrollWidth <= innerWidth` before and after), and any page errors. The same path runs in `tests/ui/scorePractice.test.ts` when `CLEFFY_UI_CHROMIUM` names a Chromium binary.
+
 ### Proof
 
-Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the viewer before capturing `before.png` and `after.png`. Record the upload on video and close the context to finish recording. Save the document URL, whether the page rendered, and the three probe statuses in `result.json`.
+Use the [skill’s evidence convention](../SKILL.md#evidence). For the upload, settle the viewer before capturing `before.png` and `after.png`. Record the upload on video and close the context to finish recording. Save the document URL, whether the page rendered, and the three probe statuses in `result.json`.
 
 ## Gotchas
 
-The lane build leaves smart import, fingering and play-along off, and it runs no OMR service, so the app offers no scan. Scanning, fingering suggestions and playback that read scanned notes need a human check on `dev.cleffy.io`. `analyze-annotations` calls Anthropic on a scanned page, and `analyze-notes` needs a scanned score. Those calls need a human check. The probes only show that each handler answers preflight.
+The lane build leaves smart import, fingering and play-along off, and it runs no OMR service, so the app offers no scan. Scanning, fingering suggestions and playback that read scanned notes need a human check on `dev.cleffy.io`. The practice fixture's analysis is fixed data, so it proves nothing about a scan. `analyze-annotations` calls Anthropic on a scanned page, and `analyze-notes` needs a scanned score. Those calls need a human check. The probes only show that each handler answers preflight.

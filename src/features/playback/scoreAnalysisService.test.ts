@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import {
+    CURRENT_ENGINE_GENERATION,
+    analysisIsStale,
     fetchScoreAnalysisFull,
     fetchScoreAnalysisStatus,
     isProcessingStale,
@@ -114,6 +116,21 @@ describe('fetchScoreAnalysisFull', () => {
         const cached = await fetchScoreAnalysisFull(DOC);
         expect(cached?.status).toBe('ready');
         expect(cached?.score).toBeNull();
+    });
+});
+
+describe('engine generation', () => {
+    it('offers a re-run for anything older than the current engine', () => {
+        expect(analysisIsStale(`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`)).toBe(false);
+        expect(analysisIsStale(`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION - 1}`)).toBe(true);
+        expect(analysisIsStale(null)).toBe(true);
+    });
+
+    it('still reads an svc-6 score and keeps it eligible for reanalysis', async () => {
+        fake.row = { ...readyRow, engine_version: 'audiveris-5.6.1+svc-6' };
+        const cached = await fetchScoreAnalysisFull(DOC);
+        expect(cached?.score).toEqual(tinyScore);
+        expect(analysisIsStale(cached?.engineVersion ?? null)).toBe(true);
     });
 });
 

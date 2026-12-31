@@ -38,7 +38,7 @@ import type { ScoreData } from './scoreData.js';
  * comparing that integer: naming this svc-3 would make every production-analyzed
  * document look NEWER than the current engine and never offer to regenerate.
  */
-export const ENGINE_VERSION = 'audiveris-5.6.1+svc-6';
+export const ENGINE_VERSION = 'audiveris-5.6.1+svc-7';
 
 const MAX_PDF_BYTES = 60 * 1024 * 1024;
 export const MAX_PAGES = 60;
@@ -191,13 +191,19 @@ const runPipeline = async (adapters: PipelineAdapters): Promise<boolean> => {
             return false;
         }
 
-        const score = await transcribe(pdfPath, workDir, timings, (sheet) => {
-            const now = Date.now();
-            if (now - lastBeat >= HEARTBEAT_MIN_INTERVAL_MS) {
-                lastBeat = now;
-                void adapters.onProcessing(sheet).catch(() => undefined);
-            }
-        }, adapters.registerKill);
+        const score = await transcribe(
+            pdfPath,
+            workDir,
+            timings,
+            (sheet) => {
+                const now = Date.now();
+                if (now - lastBeat >= HEARTBEAT_MIN_INTERVAL_MS) {
+                    lastBeat = now;
+                    void adapters.onProcessing(sheet).catch(() => undefined);
+                }
+            },
+            adapters.registerKill,
+        );
 
         if (adapters.isAbandoned?.()) {
             return false;
@@ -270,11 +276,7 @@ const transcribeParallel = async (
     onSheet: (sheet: number) => void,
     registerKill?: (kill: KillJvm) => void,
 ): Promise<ScoreData> => {
-    const ranges = splitSheetRangesOverlapping(
-        timings.pageCount ?? 0,
-        PARALLEL_SHEET_SHARDS,
-        PARALLEL_SHEET_OVERLAP,
-    );
+    const ranges = splitSheetRangesOverlapping(timings.pageCount ?? 0, PARALLEL_SHEET_SHARDS, PARALLEL_SHEET_OVERLAP);
     const kills: KillJvm[] = [];
     registerKill?.(() => {
         for (const kill of kills) {
@@ -375,7 +377,7 @@ const transcribeRangeDetailed = async (
     const mxlBuffers = await Promise.all(result.mxlPaths.map((path) => readFile(path)));
     const musical = parseMxlFiles(mxlBuffers);
     const geometry = result.omrPath ? parseOmrGeometry(await readFile(result.omrPath)) : null;
-    const score = buildScoreData(musical, geometry);
+    const score = buildScoreData(musical, geometry, { scoreOpening: !sheets || sheets.from === 1 });
     if (aggregateTimings) {
         timings.parseMs = Date.now() - tParse;
     } else {
