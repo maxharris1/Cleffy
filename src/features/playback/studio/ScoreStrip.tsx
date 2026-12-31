@@ -1,0 +1,246 @@
+import { RenderingCancelledException, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+
+import { measureIndexAtPagePoint, measureStartTick } from '@/features/playback/scoreTime';
+import type { StudioSnapshot } from '@/features/playback/studio/timeline';
+import { bitmapDims } from '@/features/viewer/geometry';
+import { usePdf } from '@/features/viewer/pdf/pdfContext';
+import { prefersReducedMotion } from '@/lib/motion';
+import type { LoopRange } from '@/state/store';
+import type { PageSize } from '@/types/models';
+import type { ScoreData } from '@/types/scoreData';
+
+export interface ScoreStripProps {
+    readonly score: ScoreData;
+    readonly snapshot: StudioSnapshot;
+    readonly loopRange?: LoopRange | null;
+    /** Called with the start tick of a tapped bar. */
+    readonly onSeek?: (tick: number) => void;
+    /** Defaults to the system's reduced-motion setting. */
+    readonly reducedMotion?: boolean;
+    readonly className?: string;
+}
+
+type System = ScoreData['systems'][number];
+
+interface Raster {
+    readonly doc: PDFDocumentProxy;
+    readonly pageIndex: number;
+    readonly failed: boolean;
+}
+
+const SYSTEM_PAD = 0.025;
+const MAX_DPR = 2;
+const TOP_OF_FIRST_PAGE: System = { page: 0, y0: 0, y1: 0.38 };
+
+const tallestSystemOnPage = (systems: readonly System[], pageIndex: number) =>
+    Math.max(...systems.filter(({ page }) => page === pageIndex).map(({ y0, y1 }) => y1 - y0));
+
+const fitStrip = (box: PageSize, page: PageSize, system: System, systems: readonly System[]) => {
+    const viewHeight = Math.min(1, tallestSystemOnPage([system, ...systems], system.page) + 2 * SYSTEM_PAD);
+    const middle = (system.y0 + system.y1) / 2;
+    const scale = Math.min(box.width / page.width, box.height / (viewHeight * page.height));
+    return {
+        scale,
+        viewTop: Math.min(1 - viewHeight, Math.max(0, middle - viewHeight / 2)),
+        width: page.width * scale,
+        height: page.height * scale,
+        frameHeight: viewHeight * page.height * scale,
+    };
+};
+
+const percent = (fraction: number) => `${fraction * 100}%`;
+
+const barStyle = (measure: ScoreData['measures'][number], system: System) => ({
+    left: percent(measure.x0),
+    top: percent(system.y0),
+    width: percent(measure.x1 - measure.x0),
+    height: percent(system.y1 - system.y0),
+});
+
+const freeCanvas = (canvas: HTMLCanvasElement) => {
+    canvas.width = 0;
+    canvas.height = 0;
+};
+
+export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, className = '' }: ScoreStripProps) => {
+    const { doc, pageSizes, status, error } = usePdf();
+    const boxRef = useRef<HTMLDivElement | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const [box, setBox] = useState<PageSize>({ width: 0, height: 0 });
+    const [raster, setRaster] = useState<Raster | null>(null);
+
+    const anchor = snapshot.pageAnchor;
+    const [held, setHeld] = useState({ score, systemIndex: 0 });
+    const systemIndex = anchor?.systemIndex ?? (held.score === score ? held.systemIndex : 0);
+    if (held.score !== score || held.systemIndex !== systemIndex) {
+        setHeld({ score, systemIndex });
+    }
+    const system = score.systems[systemIndex] ?? TOP_OF_FIRST_PAGE;
+    const pageIndex = system.page;
+    const pageSize = pageSizes[pageIndex];
+    const strip =
+        doc && pageSize && box.width > 0 && box.height > 0 ? fitStrip(box, pageSize, system, score.systems) : null;
+
+    useEffect(() => {
+        const observer = new ResizeObserver(([entry]) => {
+            if (entry) {
+                setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
+            }
+        });
+        observer.observe(boxRef.current!);
+        return () => observer.disconnect();
+    }, []);
+
+    const attachCanvas = useCallback((canvas: HTMLCanvasElement) => {
+        canvasRef.current = canvas;
+        return () => {
+            canvasRef.current = null;
+            freeCanvas(canvas);
+        };
+    }, []);
+
+    const pageWidth = pageSize?.width ?? 0;
+    const pageHeight = pageSize?.height ?? 0;
+    const renderScale = strip ? Math.max(0.01, Math.round(strip.scale * 100) / 100) : 0;
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!doc || !canvas || renderScale === 0) {
+            return;
+        }
+        let cancelled = false;
+        let renderTask: RenderTask | null = null;
+        const buffer = document.createElement('canvas');
+
+        const draw = async () => {
+            try {
+                const page = await doc.getPage(pageIndex + 1);
+                if (cancelled) {
+                    return;
+                }
+                const { pxPerBase } = bitmapDims(
+                    { width: pageWidth, height: pageHeight },
+                    renderScale,
+                    Math.min(window.devicePixelRatio || 1, MAX_DPR),
+                );
+                const viewport = page.getViewport({ scale: pxPerBase });
+                buffer.width = Math.floor(viewport.width);
+                buffer.height = Math.floor(viewport.height);
+                renderTask = page.render({ canvas: buffer, viewport, background: 'rgba(255,255,255,1)' });
+                await renderTask.promise;
+                if (cancelled) {
+                    return;
+                }
+                canvas.width = buffer.width;
+                canvas.height = buffer.height;
+                canvas.getContext('2d')?.drawImage(buffer, 0, 0);
+                setRaster({ doc, pageIndex, failed: false });
+            } catch (err) {
+                if (!cancelled && !(err instanceof RenderingCancelledException)) {
+                    console.warn(`PDF page ${pageIndex + 1} failed to render`, err);
+                    setRaster({ doc, pageIndex, failed: true });
+                }
+            } finally {
+                freeCanvas(buffer);
+            }
+        };
+        void draw();
+
+        return () => {
+            cancelled = true;
+            renderTask?.cancel();
+            freeCanvas(buffer);
+        };
+    }, [doc, pageIndex, pageWidth, pageHeight, renderScale]);
+
+    const settled = raster?.doc === doc && raster?.pageIndex === pageIndex ? raster : null;
+    const drawn = settled !== null && !settled.failed;
+    const glides = drawn && !(reducedMotion ?? prefersReducedMotion());
+
+    const seekToTap = (event: MouseEvent<HTMLDivElement>) => {
+        const sheet = event.currentTarget.getBoundingClientRect();
+        const index = measureIndexAtPagePoint(
+            score,
+            pageIndex,
+            (event.clientX - sheet.left) / sheet.width,
+            (event.clientY - sheet.top) / sheet.height,
+            snapshot.tick,
+        );
+        if (index >= 0) {
+            onSeek?.(measureStartTick(score.measures, index));
+        }
+    };
+
+    const current = anchor ? score.measures[snapshot.performedIndex] : undefined;
+    const looped = loopRange
+        ? score.measures
+              .map((measure, index) => ({ measure, index, system: score.systems[measure.sys] }))
+              .slice(loopRange.a, loopRange.b + 1)
+        : [];
+
+    return (
+        <div ref={boxRef} className={`relative flex items-center justify-center overflow-hidden bg-paper ${className}`}>
+            {strip ? (
+                <div
+                    data-strip-frame
+                    className="relative flex-none overflow-hidden rounded-lg bg-white shadow-sm ring-1 ring-hairline"
+                    style={{ width: strip.width, height: strip.frameHeight }}
+                >
+                    <div
+                        onClick={onSeek ? seekToTap : undefined}
+                        className={`absolute left-0 top-0 ${onSeek ? 'cursor-pointer' : ''} ${
+                            glides ? 'transition-transform duration-200 ease-out' : 'transition-none'
+                        }`}
+                        style={{
+                            width: strip.width,
+                            height: strip.height,
+                            transform: `translateY(${-strip.viewTop * 100}%)`,
+                        }}
+                    >
+                        <canvas
+                            ref={attachCanvas}
+                            data-strip-page={pageIndex}
+                            className="block h-full w-full"
+                            style={{ visibility: drawn ? 'visible' : 'hidden' }}
+                        />
+                        {looped.map(({ measure, index, system: loopSystem }) =>
+                            loopSystem?.page === pageIndex ? (
+                                <div
+                                    key={index}
+                                    data-strip-loop={index}
+                                    className={`pointer-events-none absolute bg-amber-400/15 ${
+                                        index === loopRange?.a ? 'rounded-l-sm border-l-2 border-amber-500' : ''
+                                    } ${index === loopRange?.b ? 'rounded-r-sm border-r-2 border-amber-500' : ''}`}
+                                    style={barStyle(measure, loopSystem)}
+                                />
+                            ) : null,
+                        )}
+                        {anchor && current ? (
+                            <>
+                                <div
+                                    data-strip-highlight
+                                    className="pointer-events-none absolute rounded-[2px] bg-accent/10"
+                                    style={barStyle(current, system)}
+                                />
+                                <div
+                                    data-strip-playhead
+                                    className="pointer-events-none absolute w-[2px] -translate-x-1/2 rounded-full bg-accent/70"
+                                    style={{
+                                        left: percent(anchor.x),
+                                        top: percent(system.y0),
+                                        height: percent(system.y1 - system.y0),
+                                    }}
+                                />
+                            </>
+                        ) : null}
+                    </div>
+                </div>
+            ) : null}
+            {status === 'error' || settled?.failed ? (
+                <p role="alert" className="absolute inset-x-0 text-center text-sm text-red-700">
+                    {status === 'error' ? error : `Page ${pageIndex + 1} couldn't render`}
+                </p>
+            ) : null}
+        </div>
+    );
+};
