@@ -18,6 +18,8 @@ const fixture = (name: string): Buffer => readFileSync(new URL(`../test/fixtures
 
 const tinyXml = fixture('tiny.musicxml').toString('utf8');
 
+const TITLE = 'Cleffy Test Piece';
+
 const zipOf = (entries: Record<string, string>): Buffer => {
     const zip = new AdmZip();
     for (const [name, content] of Object.entries(entries)) {
@@ -128,6 +130,17 @@ describe('buildVerifiedScoreData', () => {
         ['a trailing comment', `${tinyXml}\n<!-- end -->\n`],
         ['a badly decoded title', tinyXml.replace('Cleffy Test Piece', 'Pr\uFFFDlude')],
         ['whole durations written as decimals', tinyXml.replaceAll('<duration>4<', '<duration>4.0<')],
+        ['a byte order mark', `\uFEFF${tinyXml}`],
+        [
+            'escaped, quoted and commented ampersands',
+            tinyXml.replace(
+                'Cleffy Test Piece',
+                'A &amp; B &#38; &#x1D11E;<![CDATA[ & <!-- <? ]]>]]&gt;<!-- C & D --><?e F & G?>',
+            ),
+        ],
+        ['a decimal tempo', tinyXml.replace('tempo="96"', 'tempo=" 96.0 "')],
+        ['a tempo range beside the exact tempo', tinyXml.replace('>96</per-minute>', '>c. 92-96</per-minute>')],
+        ['a third staff', tinyXml.replace('<staves>2<', '<staves>3<').replaceAll('<staff>2<', '<staff>3<')],
     ])('still plays every note with %s', (_name, xml) => {
         expect(buildVerifiedScoreData({ format: 'musicxml', xml })).toEqual(
             buildVerifiedScoreData({ format: 'musicxml', xml: tinyXml }),
@@ -143,6 +156,40 @@ describe('buildVerifiedScoreData', () => {
         expect(buildVerifiedScoreData({ format: 'musicxml', xml }).notes.map((note) => note.p)).toEqual([
             127, 70, 127, 60,
         ]);
+    });
+
+    it('plays a grace note and its chord before the beat', () => {
+        const grace = (step: string, chord = ''): string =>
+            `<note><grace/>${chord}<pitch><step>${step}</step><octave>5</octave></pitch></note>`;
+        const half = (note: string): string => note.replace('<duration>4<', '<duration>2<');
+        const xml = REPEAT_XML.replace(
+            wholeNote('B'),
+            half('<note><rest/><duration>4</duration></note>') +
+                grace('D') +
+                grace('F', '<chord/>') +
+                half(wholeNote('B')),
+        );
+
+        const notes = buildVerifiedScoreData({ format: 'musicxml', xml }).notes;
+        expect(notes.map((note) => note.p).sort()).toEqual([60, 69, 69, 71, 74, 77]);
+    });
+
+    it('converts a dotted metronome mark when no exact tempo is given', () => {
+        const xml = tinyXml
+            .replace('<sound tempo="96"/>', '')
+            .replace('<beat-unit>quarter</beat-unit>', '<beat-unit>quarter</beat-unit><beat-unit-dot/>');
+
+        expect(buildVerifiedScoreData({ format: 'musicxml', xml }).defaultBpm).toBe(144);
+    });
+
+    it('returns to the start of a bar whose durations do not divide evenly', () => {
+        const seventeenth = '<note><rest/><duration>1</duration></note>'.repeat(17);
+        const xml = REPEAT_XML.replace('<divisions>1<', '<divisions>17<').replace(
+            wholeNote('A'),
+            `${seventeenth}<backup><duration>17</duration></backup>${wholeNote('A')}`,
+        );
+
+        expect(buildVerifiedScoreData({ format: 'musicxml', xml }).notes[0]).toMatchObject({ p: 69, t: 0 });
     });
 
     it('keeps cues silent while the notes after them stay on time', () => {
@@ -245,10 +292,63 @@ describe('buildVerifiedScoreData', () => {
                 ['a bad staff count', '<staves>2<', '<staves>two<'],
                 ['a bad time signature', '<beats>4<', '<beats>four<'],
                 ['a bad backup', /<backup>\s*<duration>\d+/, '<backup><duration>oops'],
+                ['a bare ampersand', TITLE, 'Cleffy & Friends'],
+                ['an unfinished reference', TITLE, 'Cleffy &#; Friends'],
+                ['a bare ampersand in an attribute', 'implicit="yes"', 'implicit="yes" text="A & B"'],
+                ['a control character', TITLE, 'Cleffy\u0001'],
+                ['a reference to a control character', TITLE, 'Cleffy&#1;'],
+                ['a reference beyond Unicode', TITLE, 'Cleffy&#x110000;'],
+                ['a stray CDATA end', TITLE, 'Cleffy ]]> Friends'],
+                ['a CDATA section after the root', /$/, '<![CDATA[x]]>'],
+                ['a space inside a tag end', '<rest/>', '<rest/ >'],
+                ['a comment that is never closed', '<voice>', '<!--voice>'],
+                ['an end tag cut off by a line break', '</voice>', '</voice\n'],
+                ['a staff beyond the declared staves', '<staff>1</staff>', '<staff>3</staff>'],
+                ['a second staff nobody declared', '<staves>2</staves>', ''],
+                ['a direction on an undeclared staff', '</direction>', '<staff>3</staff></direction>'],
+                ['a repeated step', '<step>C</step>', '<step>C</step><step>Q</step>'],
+                ['a repeated octave', '</octave>', '</octave><octave>x</octave>'],
+                ['a repeated duration', '</duration>', '</duration><duration>oops</duration>'],
+                ['a repeated staff', '</staff>', '</staff><staff>2</staff>'],
+                ['repeated divisions', '</divisions>', '</divisions><divisions>oops</divisions>'],
+                ['a repeated backup duration', /(<backup>.*?)(<\/backup>)/, '$1<duration>1</duration>$2'],
+                ['a grace note with a duration', '<note>', '<note><grace/>'],
+                ['a grace note with a bad duration', /<note>(.*?)<duration>4</, '<note><grace/>$1<duration>oops<'],
+                ['a chord note with nothing to join', '<note>', '<note><chord/>'],
+                ['a chord note after a backup', /<\/backup>\s*<note>/, '</backup><note><chord/>'],
+                ['a bad tie', '<tie type="start"/>', '<tie type="oops"/>'],
+                ['a partly numeric tempo', 'tempo="96"', 'tempo="42oops"'],
+                ['a wordy tempo', 'tempo="96"', 'tempo="fast"'],
+                ['an empty tempo', 'tempo="96"', 'tempo=""'],
+                ['a zero tempo', 'tempo="96"', 'tempo="0"'],
+                ['a negative tempo', 'tempo="96"', 'tempo="-96"'],
+                ['a partly numeric metronome mark', '>96</per-minute>', '>42oops</per-minute>'],
+                ['a metronome mark without a number', '>96</per-minute>', '>oops</per-minute>'],
+                ['an unknown beat unit', '<beat-unit>quarter<', '<beat-unit>oops<'],
+                ['a backup past the start of the bar', /<backup>\s*<duration>\d+/, '<backup><duration>99'],
+                ['a second bad beat type', '</beat-type>', '</beat-type><beats>2</beats><beat-type>x</beat-type>'],
+                ['a bad pickup flag', 'implicit="yes"', 'implicit="maybe"'],
+                ['a bad key signature', '<fifths>0<', '<fifths>oops<'],
+                ['a bad clef', '<sign>G<', '<sign>Q<'],
+                ['a clef on an undeclared staff', '<clef number="2">', '<clef number="3">'],
+                ['a bad sound level', 'tempo="96"', 'tempo="96" dynamics="50oops"'],
             ] as Array<[string, string | RegExp, string]>
         ).map(([name, from, to]): [string, VerifiedScoreInput, string] => {
             const xml = tinyXml.replace(from, to);
             expect(xml).not.toBe(tinyXml);
+            return [name, { format: 'musicxml', xml }, PARSE_FAILED];
+        }),
+        ...(
+            [
+                ['a bad repeat direction', 'direction="backward"', 'direction="oops"'],
+                ['a bad repeat count', 'direction="backward"', 'direction="backward" times="3oops"'],
+                ['a repeat count the plan cannot perform', 'direction="backward"', 'direction="backward" times="99"'],
+                ['a bad ending number', 'number="2" type="start"', 'number="2oops" type="start"'],
+                ['a bad ending type', 'number="2" type="start"', 'number="2" type="oops"'],
+            ] as Array<[string, string, string]>
+        ).map(([name, from, to]): [string, VerifiedScoreInput, string] => {
+            const xml = REPEAT_XML.replace(from, to);
+            expect(xml).not.toBe(REPEAT_XML);
             return [name, { format: 'musicxml', xml }, PARSE_FAILED];
         }),
         [
