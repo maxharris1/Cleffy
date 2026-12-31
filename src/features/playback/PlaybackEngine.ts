@@ -555,7 +555,7 @@ export class PlaybackEngine {
 
     private withdrawUpcomingNotes(now: number, position: number): void {
         const notes = this.score.notes;
-        let next = firstNoteIndexAtOrAfter(notes, Math.floor(position));
+        let next = firstNoteIndexAtOrAfter(notes, Math.max(this.anchor.tick, Math.floor(position)));
         for (let note = notes[next]; note && this.timeOfTick(note.t) <= now; note = notes[next]) {
             next += 1;
         }
@@ -783,6 +783,7 @@ export class PlaybackEngine {
 
     private fadeNote(entry: ActiveNote, now: number): void {
         this.active.delete(entry);
+        entry.gain.gain.cancelScheduledValues?.(now);
         entry.gain.gain.setTargetAtTime(0, now, 0.02); // declick
         try {
             entry.source.stop(now + 0.08);
