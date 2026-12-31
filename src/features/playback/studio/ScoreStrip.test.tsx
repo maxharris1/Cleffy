@@ -204,14 +204,16 @@ describe('ScoreStrip', () => {
         const view = await mount(fakePdf().value, { ...at(12480, repeated), onSeek });
         tap(view, 0.3, 0.5);
         tap(view, 0.7, 0.5);
+        await view.show({ ...at(13440, repeated), onSeek });
+        tap(view, 0.7, 0.5);
         await view.show({ ...at(14000, repeated), onSeek });
         tap(view, 0.7, 0.5);
         tap(view, 0.7, 0.35);
-        expect(onSeek.mock.calls).toEqual([[11040], [12480], [13920]]);
+        expect(onSeek.mock.calls).toEqual([[11040], [12480], [12480], [13920]]);
 
         await view.show({ ...at(0, unanchored), onSeek });
         tap(view, 0.3, 0.2);
-        expect(onSeek).toHaveBeenCalledTimes(3);
+        expect(onSeek).toHaveBeenCalledTimes(4);
     });
 
     it('glides between systems but snaps on a page turn and under reduced motion', async () => {

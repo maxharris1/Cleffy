@@ -269,6 +269,24 @@ export const measureEndTick = (measures: readonly ScoreMeasure[], index: number)
 };
 
 /**
+ * Index range of the pass being performed at `tick`: the bars around it whose
+ * printed order keeps rising. A repeat or a D.C. steps back and starts the next.
+ */
+const passAtTick = (measures: readonly ScoreMeasure[], tick: number) => {
+    const rises = (index: number) =>
+        (measures[index - 1]?.srcIndex ?? index - 1) < (measures[index]?.srcIndex ?? index);
+    let first = measureIndexAtTick(measures, tick);
+    let last = first;
+    while (first > 0 && rises(first)) {
+        first--;
+    }
+    while (last < measures.length - 1 && rises(last + 1)) {
+        last++;
+    }
+    return { first, last };
+};
+
+/**
  * Measure under a normalized point on a page (tap-to-seek). Matches the
  * system whose y-band contains the point, then the measure whose x-range
  * contains it. Returns the measure index, or -1.
@@ -280,12 +298,15 @@ export const measureIndexAtPagePoint = (
     ny: number,
     /**
      * Where playback currently is. A printed bar inside a repeat is performed
-     * more than once, and tapping it should seek to the pass being played, not
-     * always back to the first. Omit for the plain first-match behaviour.
+     * more than once, and tapping it should seek to the pass being played, or to
+     * the nearest performance when that pass skips it. Omit for the plain
+     * first-match behaviour.
      */
     nearTick?: number,
 ): number => {
+    const pass = passAtTick(score.measures, nearTick ?? 0);
     let best = -1;
+    let bestInPass = false;
     for (let sysIndex = 0; sysIndex < score.systems.length; sysIndex++) {
         const system = score.systems[sysIndex];
         if (!system || system.page !== pageIndex || ny < system.y0 || ny > system.y1) {
@@ -299,12 +320,12 @@ export const measureIndexAtPagePoint = (
             if (nearTick === undefined) {
                 return i;
             }
-            const bestMeasure = best >= 0 ? score.measures[best] : undefined;
-            if (
-                !bestMeasure ||
-                Math.abs(measure.tick - nearTick) < Math.abs(bestMeasure.tick - nearTick)
-            ) {
+            const inPass = i >= pass.first && i <= pass.last;
+            const bestMeasure = score.measures[best];
+            const nearer = !bestMeasure || Math.abs(measure.tick - nearTick) < Math.abs(bestMeasure.tick - nearTick);
+            if (inPass === bestInPass ? nearer : inPass) {
                 best = i;
+                bestInPass = inPass;
             }
         }
     }
