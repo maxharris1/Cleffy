@@ -58,8 +58,8 @@ describe('mergeScoreDataParts', () => {
             timeSignatures: [],
         });
         const merged = mergeScoreDataParts([
-            { score: a, sheets: { from: 1, to: 2 } },
-            { score: b, sheets: { from: 3, to: 4 } },
+            { pages: 'shard', score: a, sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: b, sheets: { from: 3, to: 4 } },
         ]);
         expect(merged.totalTicks).toBe(3840);
         expect(merged.notes.map((n) => n.t)).toEqual([0, 1920]);
@@ -68,6 +68,20 @@ describe('mergeScoreDataParts', () => {
         expect(merged.systems.map((s) => s.page)).toEqual([0, 2]);
         expect(merged.timeSignatures[0]).toEqual({ tick: 0, num: 4, den: 4 });
         expect(merged.warnings).toContain('merged_inherited_time_signature');
+    });
+
+    it('keeps a shard-local gap when the shared sheet is blank', () => {
+        const later = basePart({
+            systems: [{ page: 1, y0: 0.2, y1: 0.4 }],
+            measures: [{ n: 1, tick: 0, dTicks: 1920, page: 1, sys: 0, x0: 0, x1: 1 }],
+        });
+        const merged = mergeScoreDataParts([
+            { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: later, sheets: { from: 2, to: 3 } },
+        ]);
+        expect(merged.systems.map((s) => s.page)).toEqual([0, 2]);
+        expect(merged.measures.map((m) => m.page)).toEqual([0, 2]);
+        expect(merged.notes.map((n) => n.t)).toEqual([0, 1920]);
     });
 
     it('drops overlap page from the later part and inherits meter', () => {
@@ -104,23 +118,53 @@ describe('mergeScoreDataParts', () => {
             ],
         });
         const merged = mergeScoreDataParts([
-            { score: a, sheets: { from: 1, to: 2 } },
-            { score: b, sheets: { from: 2, to: 3 } },
+            { pages: 'shard', score: a, sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: b, sheets: { from: 2, to: 3 } },
         ]);
         expect(merged.warnings).toContain('merged_dropped_overlap_page');
         expect(merged.warnings).toContain('merged_inherited_time_signature');
-        // Page 0+1 from A, page 2 from B (B's page 1 after drop/rebase)
-        expect(merged.measures.map((m) => m.page).sort()).toEqual([0, 1, 2]);
-        expect(merged.notes).toHaveLength(3);
+        expect(merged.measures.map((m) => m.page)).toEqual([0, 1, 2]);
+        expect(merged.notes.map((n) => n.p)).toEqual([60, 61, 62]);
         expect(merged.timeSignatures.some((s) => s.num === 3 && s.den === 4)).toBe(true);
+    });
+
+    it('reindexes both retained systems and leaves unanchored measures alone', () => {
+        const earlier = basePart({
+            systems: [{ page: 1, y0: 0.1, y1: 0.3 }],
+            measures: [{ n: 1, tick: 0, dTicks: 1920, page: 1, sys: 0, x0: 0, x1: 1 }],
+        });
+        const later = basePart({
+            systems: [
+                { page: 0, y0: 0.1, y1: 0.3 },
+                { page: 1, y0: 0.1, y1: 0.3 },
+                { page: 1, y0: 0.5, y1: 0.7 },
+            ],
+            measures: [
+                { n: 1, tick: 0, dTicks: 480, page: 0, sys: 0, x0: 0, x1: 1 },
+                { n: 2, tick: 480, dTicks: 480, page: 1, sys: 1, x0: 0, x1: 1 },
+                { n: 3, tick: 960, dTicks: 480, page: 1, sys: 2, x0: 0, x1: 1 },
+                { n: 4, tick: 1440, dTicks: 480, page: -1, sys: -1, x0: 0, x1: 0 },
+            ],
+        });
+        const merged = mergeScoreDataParts([
+            { pages: 'shard', score: earlier, sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: later, sheets: { from: 2, to: 3 } },
+        ]);
+        expect(merged.systems.map((s) => s.y0)).toEqual([0.1, 0.1, 0.5]);
+        expect(merged.measures.map(({ page, sys }) => [page, sys])).toEqual([
+            [1, 0],
+            [2, 1],
+            [2, 2],
+            [-1, -1],
+        ]);
     });
 });
 
 describe('seamIsUnsafe', () => {
     it('flags open ties on the earlier part', () => {
         const result = seamIsUnsafe([
-            { score: basePart({}), sheets: { from: 1, to: 2 }, openTiesAtEnd: 1 },
-            { score: basePart({}), sheets: { from: 2, to: 4 }, openTiesAtEnd: 0 },
+            { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 2 }, openTiesAtEnd: 1 },
+            { pages: 'shard', score: basePart({}), sheets: { from: 2, to: 4 }, openTiesAtEnd: 0 },
         ]);
         expect(result.unsafe).toBe(true);
         expect(result.reasons.some((r) => r.startsWith('open_ties'))).toBe(true);
@@ -129,10 +173,12 @@ describe('seamIsUnsafe', () => {
     it('flags explicit meter disagreement at the seam', () => {
         const result = seamIsUnsafe([
             {
+                pages: 'shard',
                 score: basePart({ timeSignatures: [{ tick: 0, num: 3, den: 4 }] }),
                 sheets: { from: 1, to: 2 },
             },
             {
+                pages: 'shard',
                 score: basePart({ timeSignatures: [{ tick: 0, num: 4, den: 4 }] }),
                 sheets: { from: 2, to: 4 },
             },
