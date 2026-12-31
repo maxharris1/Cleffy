@@ -142,6 +142,30 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         });
     }, 60_000);
 
+    it('offers Studio and names both passes of the repeated last bar', async () => {
+        await withFixture('', async (page) => {
+            await page.getByRole('button', { name: 'Studio', exact: true }).waitFor();
+            const next = page.getByRole('button', { name: 'Next measure' });
+            for (let n = 1; n <= 13; n++) {
+                await next.click();
+                await measureLabel(page, n).waitFor();
+            }
+            await next.click();
+            await page.getByText('m. 14 (1st) / 14', { exact: true }).waitFor();
+            await next.click();
+            await page.getByText('m. 14 (2nd) / 14', { exact: true }).waitFor();
+        });
+    }, 60_000);
+
+    it('plays without a page position or a review in the missing_anchor state', async () => {
+        await withFixture('?state=missing_anchor', async (page) => {
+            expect(await page.getByRole('button', { name: 'Play', exact: true }).isDisabled()).toBe(false);
+            await page.getByRole('button', { name: 'Next measure' }).click();
+            await measureLabel(page, 1).waitFor();
+            expect(await page.locator('[data-render-scale] > .bg-accent\\/70').isVisible()).toBe(false);
+        });
+    }, 60_000);
+
     it('measures the playhead against its page while the view moves', async () => {
         await withFixture('', async (page) => {
             await page.getByRole('region', { name: 'Score' }).evaluate((score) => {
