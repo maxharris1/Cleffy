@@ -26,10 +26,12 @@ const zipOf = (entries: Record<string, string>): Buffer => {
     return zip.toBuffer();
 };
 
+const containerFor = (path: string): string =>
+    `<container><rootfiles><rootfile full-path="${path}"/></rootfiles></container>`;
+
 const mxlOf = (xml: string): Buffer =>
     zipOf({
-        'META-INF/container.xml':
-            '<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>',
+        'META-INF/container.xml': containerFor('score.musicxml'),
         'score.musicxml': xml,
     });
 
@@ -109,6 +111,51 @@ describe('buildVerifiedScoreData', () => {
         expect(score.warnings).toContain('no_geometry');
     });
 
+    it('plays an MXL whose container also lists a rendition after the score', () => {
+        const bytes = zipOf({
+            'META-INF/container.xml':
+                '<container><rootfiles><rootfile full-path="score.musicxml"/><rootfile full-path="score.pdf" media-type="application/pdf"/></rootfiles></container>',
+            'excerpt.xml': REPEAT_XML,
+            'score.musicxml': tinyXml,
+        });
+
+        expect(buildVerifiedScoreData({ format: 'mxl', bytes })).toEqual(
+            buildVerifiedScoreData({ format: 'musicxml', xml: tinyXml }),
+        );
+    });
+
+    it.each([
+        ['a trailing comment', `${tinyXml}\n<!-- end -->\n`],
+        ['a badly decoded title', tinyXml.replace('Cleffy Test Piece', 'Pr\uFFFDlude')],
+        ['whole durations written as decimals', tinyXml.replaceAll('<duration>4<', '<duration>4.0<')],
+    ])('still plays every note with %s', (_name, xml) => {
+        expect(buildVerifiedScoreData({ format: 'musicxml', xml })).toEqual(
+            buildVerifiedScoreData({ format: 'musicxml', xml: tinyXml }),
+        );
+    });
+
+    it('reads altered pitches at the edge of the MIDI range', () => {
+        const xml = REPEAT_XML.replace('<step>A</step><octave>4</octave>', '<step>G</step><octave>9</octave>').replace(
+            '<step>B</step>',
+            '<step>B</step><alter>-1</alter>',
+        );
+
+        expect(buildVerifiedScoreData({ format: 'musicxml', xml }).notes.map((note) => note.p)).toEqual([
+            127, 70, 127, 60,
+        ]);
+    });
+
+    it('keeps cues silent while the notes after them stay on time', () => {
+        const cue = wholeNote('B').replace('</note>', '<notations><slur type="start"/></notations></note>');
+        const graceCue = '<note><grace/><cue/><pitch><step>D</step><octave>5</octave></pitch></note>';
+        const withRest = REPEAT_XML.replace(wholeNote('B'), '<note><rest/><duration>4</duration></note>');
+        const withCue = REPEAT_XML.replace(wholeNote('B'), graceCue + cue.replace('<note>', '<note><cue/>'));
+
+        const score = buildVerifiedScoreData({ format: 'musicxml', xml: withCue });
+        expect(score.notes.map((note) => note.p)).toEqual([69, 69, 60]);
+        expect(score).toEqual(buildVerifiedScoreData({ format: 'musicxml', xml: withRest }));
+    });
+
     const PARSE_FAILED = ERROR_CODES.musicXmlParseFailed;
     it.each<[string, VerifiedScoreInput, string]>([
         [
@@ -129,6 +176,86 @@ describe('buildVerifiedScoreData', () => {
         ['an empty archive buffer', { format: 'mxl', bytes: Buffer.alloc(0) }, PARSE_FAILED],
         ['PDF bytes as an archive', { format: 'mxl', bytes: fixture('tiny.pdf') }, PARSE_FAILED],
         ['an archive with no score', { format: 'mxl', bytes: zipOf({ 'readme.txt': 'no score' }) }, PARSE_FAILED],
+        ['content after the root element', { format: 'musicxml', xml: `${tinyXml}bad` }, PARSE_FAILED],
+        [
+            'content after the root element in an archive',
+            { format: 'mxl', bytes: mxlOf(`${tinyXml}bad`) },
+            PARSE_FAILED,
+        ],
+        [
+            'an undefined entity',
+            { format: 'musicxml', xml: tinyXml.replace('Cleffy Test Piece', '&nope;') },
+            PARSE_FAILED,
+        ],
+        [
+            'an unquoted attribute',
+            { format: 'musicxml', xml: tinyXml.replace('implicit="yes"', 'implicit=yes') },
+            PARSE_FAILED,
+        ],
+        [
+            'a declared root missing from the archive',
+            {
+                format: 'mxl',
+                bytes: zipOf({ 'META-INF/container.xml': containerFor('original.xml'), 'excerpt.xml': tinyXml }),
+            },
+            PARSE_FAILED,
+        ],
+        [
+            'a container that declares no root',
+            {
+                format: 'mxl',
+                bytes: zipOf({
+                    'META-INF/container.xml': '<container><rootfiles/></container>',
+                    'excerpt.xml': tinyXml,
+                }),
+            },
+            PARSE_FAILED,
+        ],
+        [
+            'a malformed container',
+            {
+                format: 'mxl',
+                bytes: zipOf({
+                    'META-INF/container.xml': `${containerFor('score.xml')}bad`,
+                    'score.xml': tinyXml,
+                }),
+            },
+            PARSE_FAILED,
+        ],
+        ['an archive without a container', { format: 'mxl', bytes: zipOf({ 'excerpt.xml': tinyXml }) }, PARSE_FAILED],
+        ...(
+            [
+                ['an unknown step', '<step>C</step>', '<step>Q</step>'],
+                ['a missing step', '<step>C</step>', ''],
+                ['a bad octave', /<octave>\d<\/octave>/, '<octave>4x</octave>'],
+                ['a bad alter', '<step>C</step>', '<step>C</step><alter>sharp</alter>'],
+                ['a pitch above the MIDI range', /<step>C<\/step>\s*<octave>\d/, '<step>B</step><octave>9'],
+                ['a note without a pitch', /<pitch>.*?<\/pitch>/, ''],
+                ['a note that is both rest and pitch', '<pitch>', '<rest/><pitch>'],
+                ['a grace note with a bad pitch', '<note>', '<note><grace/><pitch><step>Q</step></pitch></note><note>'],
+                ['a bad duration', '<duration>4</duration>', '<duration>oops</duration>'],
+                ['a partly numeric duration', '<duration>4</duration>', '<duration>4oops</duration>'],
+                ['a missing duration', '<duration>4</duration>', ''],
+                ['a zero duration', '<duration>4</duration>', '<duration>0</duration>'],
+                ['a negative duration', '<duration>4</duration>', '<duration>-4</duration>'],
+                ['a fractional duration', '<duration>4</duration>', '<duration>0.5</duration>'],
+                ['a note too short to play', '<divisions>4<', '<divisions>99999<'],
+                ['a bad staff', '<staff>2</staff>', '<staff>left</staff>'],
+                ['bad divisions', '<divisions>4<', '<divisions>oops<'],
+                ['a bad staff count', '<staves>2<', '<staves>two<'],
+                ['a bad time signature', '<beats>4<', '<beats>four<'],
+                ['a bad backup', /<backup>\s*<duration>\d+/, '<backup><duration>oops'],
+            ] as Array<[string, string | RegExp, string]>
+        ).map(([name, from, to]): [string, VerifiedScoreInput, string] => {
+            const xml = tinyXml.replace(from, to);
+            expect(xml).not.toBe(tinyXml);
+            return [name, { format: 'musicxml', xml }, PARSE_FAILED];
+        }),
+        [
+            'a score of cues',
+            { format: 'musicxml', xml: REPEAT_XML.replaceAll('<note>', '<note><cue/>') },
+            ERROR_CODES.noStavesFound,
+        ],
         [
             'a score of rests',
             { format: 'musicxml', xml: tinyXml.replace(/<pitch>.*?<\/pitch>/g, '<rest/>') },
