@@ -90,6 +90,10 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: "Some bars don't match their time signature. Rhythms in that section may be off.",
     },
     {
+        code: 'check_pickup',
+        text: 'The opening bar may be a pickup that was misread, so the first notes can come in at the wrong time.',
+    },
+    {
         code: 'measure_overfull',
         text: 'Some bars came out longer than their time signature — usually a misread rhythm.',
     },
@@ -117,6 +121,23 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: 'Bars stopped lining up with the page partway through; the playhead hides there.',
     },
 ];
+
+const REVIEW_BEFORE_PLAY = new Set(['meter_suspect', 'check_pickup', 'repeats_ignored', 'measure_geometry_mismatch']);
+
+const ReviewBeforePlay = (props: { reason: string; onPreview: () => void }) => (
+    <div
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-amber-300/70 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-900"
+        role="status"
+    >
+        <div className="min-w-0 flex-1 basis-56 break-words">
+            <p className="font-medium">This reading may be off, so playback waits until you choose to preview it.</p>
+            <p className="mt-0.5 text-amber-900/90">{props.reason}</p>
+        </div>
+        <button type="button" onClick={props.onPreview} className={`${pillButton(false, true)} shrink-0`}>
+            Preview anyway
+        </button>
+    </div>
+);
 
 /**
  * Offer a re-run when the stored analysis predates the current engine. Nothing
@@ -250,6 +271,21 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
         useViewerStore.getState();
 
     const [expanded, setExpanded] = useState(false);
+    const [previewed, setPreviewed] = useState(false);
+    const [consentScore, setConsentScore] = useState(score);
+    if (consentScore !== score) {
+        setConsentScore(score);
+        setPreviewed(false);
+    }
+
+    const topReviewReason = useMemo(
+        () =>
+            SCORE_WARNING_COPY.find(
+                (entry) => REVIEW_BEFORE_PLAY.has(entry.code) && score.warnings.includes(entry.code),
+            ) ?? null,
+        [score.warnings],
+    );
+    const blocked = topReviewReason !== null && !previewed;
 
     const running = playbackStatus === 'playing' || playbackStatus === 'counting';
     const loading = playbackStatus === 'loading';
@@ -258,6 +294,9 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
     const lastIndex = score.measures.length - 1;
 
     const play = () => {
+        if (blocked) {
+            return;
+        }
         const engine = getEngine();
         if (engine && !running) {
             void engine.play({ countIn: countInOn });
@@ -370,6 +409,7 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                 canManage={props.role === 'owner' || props.role === 'editor'}
                 onGenerate={props.onGenerate}
             />
+            {blocked ? <ReviewBeforePlay reason={topReviewReason.text} onPreview={() => setPreviewed(true)} /> : null}
             <ScoreWarnings warnings={score.warnings} />
 
             {loopRange ? (
@@ -425,11 +465,17 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                     <button
                         type="button"
                         aria-label="Play"
-                        title={countInOn ? 'Play (with count-in)' : 'Play'}
-                        disabled={loading}
+                        title={
+                            blocked
+                                ? 'Review the warning above and choose Preview anyway to play'
+                                : countInOn
+                                  ? 'Play (with count-in)'
+                                  : 'Play'
+                        }
+                        disabled={loading || blocked}
                         aria-pressed={running}
                         onClick={play}
-                        className={roundButton(!running)}
+                        className={`${roundButton(!running && !blocked)}${loading ? ' animate-pulse' : ''}`}
                     >
                         <PlayIcon size={18} className="translate-x-[1px]" />
                     </button>
@@ -754,7 +800,7 @@ const squareButton = (active: boolean): string =>
  */
 const roundButton = (primary: boolean): string =>
     [
-        'flex h-10 w-10 items-center justify-center rounded-full transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] disabled:animate-pulse disabled:active:scale-100 pointer-coarse:hit-44',
+        'flex h-10 w-10 items-center justify-center rounded-full transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 pointer-coarse:hit-44',
         primary
             ? 'bg-accent text-white shadow-sm hover:opacity-90'
             : 'border border-stone-200 text-stone-600 hover:bg-ink/5',
