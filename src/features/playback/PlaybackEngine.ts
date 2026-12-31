@@ -28,6 +28,7 @@ const SCHEDULER_INTERVAL_MS = 25;
 const HORIZON_S = 0.12;
 const START_DELAY_S = 0.08;
 const CLICK_STOP_S = 0.09;
+const MIN_NOTE_S = 0.05;
 const RELEASE_TAU_S = 0.06;
 const RELEASE_STOP_S = 0.35;
 const MAX_ACTIVE_SOURCES = 64;
@@ -106,6 +107,10 @@ interface ActiveNote {
     noteIndex: number;
     soundAt: number;
     beatAt: number;
+    endTick: number;
+    leadSec: number;
+    gainValue: number;
+    endAt: number;
 }
 
 type ClickKind = 'metronome' | 'count-in';
@@ -336,6 +341,11 @@ export class PlaybackEngine {
             this.withdrawUpcomingNotes(now, positionNow);
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
             this.anchor = this.anchorAt(positionNow, now);
+            for (const entry of this.active) {
+                if (entry.beatAt <= now) {
+                    this.retimeRelease(entry, now);
+                }
+            }
             this.requeueUpcomingNotes(now, beforeEntry, this.metronome ? beatFrom : undefined);
         } else {
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
@@ -650,7 +660,7 @@ export class PlaybackEngine {
             // Durations convert through the map, so a note sounding across a
             // fermata rings through the hold instead of being cut at it.
             const endTick = Math.min(note.t + note.d, regionEnd);
-            this.scheduleNote(noteIndex, note, startAt, this.timeOfTick(endTick) - startAt);
+            this.scheduleNote(noteIndex, note, startAt, endTick);
         }
     }
 
@@ -675,7 +685,7 @@ export class PlaybackEngine {
             if (noteEnd <= tick) {
                 continue;
             }
-            this.scheduleNote(noteIndex, note, startAt, this.timeOfTick(noteEnd) - startAt);
+            this.scheduleNote(noteIndex, note, startAt, noteEnd);
         }
     }
 
@@ -711,17 +721,20 @@ export class PlaybackEngine {
         return null;
     }
 
-    private scheduleNote(noteIndex: number, note: ScoreNote, beatAt: number, durationSec: number): void {
-        const early = this.soundingEarly.get(noteIndex);
-        if (early) {
-            early.beatAt = beatAt;
-            this.soundingEarly.delete(noteIndex);
-            return;
-        }
+    private scheduleNote(noteIndex: number, note: ScoreNote, beatAt: number, endTick: number): void {
         const ctx = this.ctx;
         const buffers = this.buffers;
         const bus = this.handBuses?.[note.h];
         if (!ctx || !buffers || !bus) {
+            return;
+        }
+        const early = this.soundingEarly.get(noteIndex);
+        if (early) {
+            early.beatAt = beatAt;
+            if (early.endTick === endTick) {
+                this.retimeRelease(early, ctx.currentTime);
+            }
+            this.soundingEarly.delete(noteIndex);
             return;
         }
         if (this.active.size >= MAX_ACTIVE_SOURCES) {
@@ -753,7 +766,8 @@ export class PlaybackEngine {
         gain.connect(bus);
 
         // The whole envelope shifts with the attack, so note lengths stay exact.
-        const endAt = at + Math.max(0.05, durationSec);
+        const leadSec = beatAt - at;
+        const endAt = Math.max(at + MIN_NOTE_S, this.timeOfTick(endTick) - leadSec);
         gain.gain.setValueAtTime(gainValue, endAt);
         gain.gain.setTargetAtTime(0, endAt, RELEASE_TAU_S);
         // Start from the measured onset so no codec padding is heard —
@@ -761,9 +775,26 @@ export class PlaybackEngine {
         source.start(at, voice.onsetSec);
         source.stop(endAt + RELEASE_STOP_S);
 
-        const entry: ActiveNote = { source, gain, noteIndex, soundAt: at, beatAt };
+        const entry: ActiveNote = { source, gain, noteIndex, soundAt: at, beatAt, endTick, leadSec, gainValue, endAt };
         this.active.add(entry);
         source.onended = () => this.releaseNote(entry);
+    }
+
+    private retimeRelease(entry: ActiveNote, now: number): void {
+        const note = this.score.notes[entry.noteIndex];
+        if (entry.endAt <= now || !note || entry.endTick !== note.t + note.d) {
+            return;
+        }
+        const endAt = Math.max(now, entry.soundAt + MIN_NOTE_S, this.timeOfTick(entry.endTick) - entry.leadSec);
+        if (Math.abs(endAt - entry.endAt) < 1e-6) {
+            return;
+        }
+        const param = entry.gain.gain;
+        param.cancelScheduledValues?.(now);
+        param.setValueAtTime(entry.gainValue, endAt);
+        param.setTargetAtTime(0, endAt, RELEASE_TAU_S);
+        entry.endAt = endAt;
+        this.replaceStop(entry.source, endAt + RELEASE_STOP_S);
     }
 
     private releaseNote(entry: ActiveNote): void {
@@ -830,8 +861,12 @@ export class PlaybackEngine {
         this.active.delete(entry);
         entry.gain.gain.cancelScheduledValues?.(now);
         entry.gain.gain.setTargetAtTime(0, now, 0.02); // declick
+        this.replaceStop(entry.source, now + 0.08);
+    }
+
+    private replaceStop(source: AudioBufferSourceLike, at: number): void {
         try {
-            entry.source.stop(now + 0.08);
+            source.stop(at);
         } catch {
             // never started / already stopped
         }
