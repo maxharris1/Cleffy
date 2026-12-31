@@ -127,6 +127,8 @@ export class PlaybackEngine {
 
     private ctx: AudioContextLike | null = null;
     private buffers: PianoBuffers | null = null;
+    private pendingPlay: { restore: PlaybackStatus } | null = null;
+    private bufferLoad: Promise<PianoBuffers> | null = null;
     private master: GainNodeLike | null = null;
     private handBuses: [GainNodeLike, GainNodeLike] | null = null;
     private clickBus: GainNodeLike | null = null;
@@ -189,31 +191,54 @@ export class PlaybackEngine {
     }
 
     async play(options?: { countIn?: boolean }): Promise<void> {
-        if (this.destroyed || this.status === 'playing' || this.status === 'counting' || this.status === 'loading') {
+        if (this.destroyed || this.pendingPlay || this.status === 'playing' || this.status === 'counting') {
             return;
         }
+        const request = { restore: this.status };
+        this.pendingPlay = request;
         if (!this.ctx) {
             this.ctx = this.createContext();
             this.buildGraph(this.ctx);
             this.watchStateChanges(this.ctx);
         }
-        await this.ctx.resume().catch(() => undefined);
+        const ctx = this.ctx;
+        await ctx.resume().catch(() => undefined);
+        if (this.pendingPlay !== request) {
+            return;
+        }
         if (!this.buffers) {
             this.setStatus('loading');
             try {
-                this.buffers = await this.loadBuffers(this.ctx);
+                this.bufferLoad ??= this.loadBuffers(ctx).then(
+                    (buffers) => {
+                        if (!this.destroyed) {
+                            this.buffers = buffers;
+                        }
+                        this.bufferLoad = null;
+                        return buffers;
+                    },
+                    (error: unknown) => {
+                        this.bufferLoad = null;
+                        throw error;
+                    },
+                );
+                await this.bufferLoad;
             } catch {
-                this.setStatus('idle');
-                this.onWarning?.('samples_unavailable');
+                if (this.pendingPlay === request) {
+                    this.pendingPlay = null;
+                    this.setStatus('idle');
+                    this.onWarning?.('samples_unavailable');
+                }
                 return;
             }
-            if (this.destroyed) {
+            if (this.pendingPlay !== request) {
                 return;
             }
         }
+        this.pendingPlay = null;
 
-        const startTick = this.status === 'ended' ? (this.loop ? this.loop.startTick : 0) : this.pausedTick;
-        const now = this.ctx.currentTime;
+        const startTick = request.restore === 'ended' ? (this.loop ? this.loop.startTick : 0) : this.pausedTick;
+        const now = ctx.currentTime;
         const startAt = now + START_DELAY_S;
 
         if (options?.countIn) {
@@ -242,6 +267,9 @@ export class PlaybackEngine {
     }
 
     pause(): void {
+        if (this.cancelPendingPlay()) {
+            return;
+        }
         if (this.status !== 'playing' && this.status !== 'counting') {
             return;
         }
@@ -254,6 +282,9 @@ export class PlaybackEngine {
 
     /** Stop = rewind to the start (of the loop when one is active) and hold. */
     stop(): void {
+        if (this.pendingPlay) {
+            this.cancelPendingPlay(this.pendingPlay.restore === 'idle' ? 'idle' : 'paused');
+        }
         const target = this.loop ? this.loop.startTick : 0;
         this.seek(target);
         if (this.status === 'playing' || this.status === 'counting') {
@@ -281,6 +312,9 @@ export class PlaybackEngine {
             this.pausedTick = clamped;
             if (this.status === 'ended') {
                 this.setStatus('paused');
+            }
+            if (this.pendingPlay?.restore === 'ended') {
+                this.pendingPlay.restore = 'paused';
             }
         }
         this.onPositionJump?.();
@@ -381,6 +415,7 @@ export class PlaybackEngine {
 
     destroy(): void {
         this.destroyed = true;
+        this.pendingPlay = null;
         this.stopScheduler();
         this.cancelActiveNotes();
         this.cancelClicks();
@@ -391,6 +426,16 @@ export class PlaybackEngine {
     }
 
     // ----- internals -------------------------------------------------------
+
+    private cancelPendingPlay(status?: PlaybackStatus): boolean {
+        const pending = this.pendingPlay;
+        if (!pending) {
+            return false;
+        }
+        this.pendingPlay = null;
+        this.setStatus(status ?? pending.restore);
+        return true;
+    }
 
     private setStatus(status: PlaybackStatus): void {
         if (this.status !== status) {
@@ -555,7 +600,7 @@ export class PlaybackEngine {
 
     private withdrawUpcomingNotes(now: number, position: number): void {
         const notes = this.score.notes;
-        let next = firstNoteIndexAtOrAfter(notes, Math.floor(position));
+        let next = firstNoteIndexAtOrAfter(notes, Math.max(this.anchor.tick, Math.floor(position)));
         for (let note = notes[next]; note && this.timeOfTick(note.t) <= now; note = notes[next]) {
             next += 1;
         }
@@ -783,6 +828,7 @@ export class PlaybackEngine {
 
     private fadeNote(entry: ActiveNote, now: number): void {
         this.active.delete(entry);
+        entry.gain.gain.cancelScheduledValues?.(now);
         entry.gain.gain.setTargetAtTime(0, now, 0.02); // declick
         try {
             entry.source.stop(now + 0.08);
