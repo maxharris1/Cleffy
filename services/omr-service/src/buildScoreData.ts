@@ -99,6 +99,8 @@ export const buildScoreData = (
     const performsRepeats = plan !== null && !plan.degraded && plan.order.length > measures.length;
     if (performsRepeats) {
         warnings.delete('repeats_ignored');
+        // Performed order gives every grace note a place, even one with no main note after it in print.
+        warnings.delete('grace_notes_skipped');
         warnings.add('repeats_unrolled');
     }
 
@@ -113,7 +115,9 @@ export const buildScoreData = (
         totalTicks: Math.max(1, musical.totalTicks),
     };
     const performed =
-        performsRepeats && plan ? unrollRepeats(linearScore, plan.order, musical.measureTies) : linearScore;
+        performsRepeats && plan
+            ? unrollRepeats(linearScore, plan.order, musical.measureTies, plan.passes)
+            : linearScore;
 
     const candidate: ScoreData = {
         version: SCORE_DATA_VERSION,

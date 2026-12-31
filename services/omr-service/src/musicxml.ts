@@ -221,18 +221,25 @@ const gateDuration = (dur: number, gate: number): number =>
 /** Crushed grace-note length (≈115 ms at 120 bpm) — acciaccatura feel. */
 const GRACE_TICKS = 110;
 
+/** The passes of a repeat that a tie applies on, from its `time-only`; true when it applies on all of them. */
+export type TiePasses = boolean | readonly number[];
+
+const appliesOn = (ties: TiePasses, pass: number): boolean => (typeof ties === 'boolean' ? ties : ties.includes(pass));
+
 /** One written note, placed within its bar and not yet joined to the notes it is tied to. */
 export interface TieAtom {
     /** Ticks from the barline; negative for a grace note crushed into the bar before. */
     rel: number;
+    /** Set on a grace note whose main note is in a later bar: how far ahead of that note it sounds. */
+    lead?: number;
     /** Written length, before articulation shortens it. */
     dur: number;
     p: number;
     h: 0 | 1;
     v?: number;
     gate: number;
-    tieStart: boolean;
-    tieStop: boolean;
+    tieStart: TiePasses;
+    tieStop: TiePasses;
     part: string;
     staff: number;
     voice: string;
@@ -250,6 +257,20 @@ export interface TieSegment {
     destTick: number;
     /** True when the performance jumps here from a bar that is not the printed predecessor. */
     seamBefore: boolean;
+    /** Which time through its repeat this is, from 1. */
+    pass: number;
+}
+
+type TieStop = Pick<TieAtom, 'rel' | 'p' | 'tieStop' | 'part' | 'staff' | 'voice'>;
+
+interface PerformedBar {
+    tick: number;
+    pass: number;
+    seamBefore: boolean;
+    /** Where the performance next leaves the page's order; nothing may ring past it. */
+    nextJump: number;
+    /** The bar's tie stops, known up front so that one voice cannot take the tie another is about to stop. */
+    stops: readonly TieStop[];
 }
 
 interface OpenTie {
@@ -262,15 +283,13 @@ interface OpenTie {
 
 const TIE_SLACK_TICKS = 2;
 
-const tieKey = (atom: TieAtom): string => `${atom.part}:${atom.staff}:${atom.voice}:${atom.p}`;
+const tieKey = (atom: TieStop): string => `${atom.part}:${atom.staff}:${atom.voice}:${atom.p}`;
 
 /** Joins tied notes into single attacks, fed bar by bar in the order the bars sound. */
 const createTieMerger = (minTick: number) => {
     const notes: ScoreNote[] = [];
     const openTies = new Map<string, OpenTie>();
-    let barStart = minTick;
-    /** Where the performance next leaves the page's order; nothing may ring past it. */
-    let nextJump = Infinity;
+    let bar: PerformedBar = { tick: minTick, pass: 1, seamBefore: false, nextJump: Infinity, stops: [] };
 
     const gateNote = (note: ScoreNote, gate: number, cutAt: number): void => {
         note.d = Math.max(1, Math.min(gateDuration(note.d, gate), cutAt - note.t));
@@ -278,30 +297,38 @@ const createTieMerger = (minTick: number) => {
 
     const closeUnresolved = (tie: OpenTie): void => {
         openTies.delete(tieKey(tie.link));
-        gateNote(tie.note, GATE_DEFAULT, Math.min(nextJump, tie.jumpedAt ?? Infinity));
+        gateNote(tie.note, GATE_DEFAULT, Math.min(bar.nextJump, tie.jumpedAt ?? Infinity));
     };
 
     // A tie chain is one sounding event: gate it once, from the marking that
     // closes it. Gating each link would also corrupt findOpenTie, which matches
     // on where an open note ENDS.
     const leaveOpenOrGate = (atom: TieAtom, note: ScoreNote): void => {
-        if (atom.tieStart) {
+        if (appliesOn(atom.tieStart, bar.pass)) {
             const replaced = openTies.get(tieKey(atom));
             if (replaced) {
                 closeUnresolved(replaced);
             }
             openTies.set(tieKey(atom), { note, link: atom });
         } else {
-            gateNote(note, atom.gate, nextJump);
+            gateNote(note, atom.gate, bar.nextJump);
         }
     };
 
     const endsAt = (tie: OpenTie, tick: number): boolean => Math.abs(tie.note.t + tie.note.d - tick) <= TIE_SLACK_TICKS;
 
+    const hasExactStop = (tie: OpenTie): boolean =>
+        bar.stops.some(
+            (stop) =>
+                appliesOn(stop.tieStop, bar.pass) &&
+                tieKey(stop) === tieKey(tie.link) &&
+                endsAt(tie, bar.tick + stop.rel),
+        );
+
     // A tie-stop must continue a note of the same pitch that ends exactly where
     // this one starts. Match by key first, but fall back on that musical
     // adjacency — Audiveris renumbers voices across system breaks, and a missed
-    // merge re-attacks a held note.
+    // merge re-attacks a held note. A tie whose own voice stops it here is taken.
     const findOpenTie = (atom: TieAtom, start: number): OpenTie | undefined => {
         const sameKey = openTies.get(tieKey(atom));
         if (sameKey && (sameKey.jumpedAt === undefined || endsAt(sameKey, start))) {
@@ -309,7 +336,7 @@ const createTieMerger = (minTick: number) => {
         }
         let crossStaff: OpenTie | undefined;
         for (const tie of openTies.values()) {
-            if (tie.link.part !== atom.part || tie.link.p !== atom.p || !endsAt(tie, start)) {
+            if (tie.link.part !== atom.part || tie.link.p !== atom.p || !endsAt(tie, start) || hasExactStop(tie)) {
                 continue;
             }
             if (tie.link.staff === atom.staff) {
@@ -322,22 +349,21 @@ const createTieMerger = (minTick: number) => {
 
     return {
         notes,
-        startBar: (destTick: number, seamBefore: boolean, upcomingJump: number): void => {
-            if (seamBefore) {
+        startBar: (next: PerformedBar): void => {
+            if (next.seamBefore) {
                 for (const tie of [...openTies.values()]) {
-                    if (endsAt(tie, destTick)) {
-                        tie.jumpedAt = destTick;
+                    if (endsAt(tie, next.tick)) {
+                        tie.jumpedAt = next.tick;
                     } else {
                         closeUnresolved(tie);
                     }
                 }
             }
-            barStart = destTick;
-            nextJump = upcomingJump;
+            bar = next;
         },
         /** Lengthens the note this one is tied to; false when it needs an attack of its own. */
         continueTie: (atom: TieAtom): boolean => {
-            const tie = atom.tieStop ? findOpenTie(atom, barStart + atom.rel) : undefined;
+            const tie = appliesOn(atom.tieStop, bar.pass) ? findOpenTie(atom, bar.tick + atom.rel) : undefined;
             if (!tie) {
                 return false;
             }
@@ -348,7 +374,7 @@ const createTieMerger = (minTick: number) => {
         },
         attack: (atom: TieAtom): void => {
             const note: ScoreNote = {
-                t: Math.max(minTick, barStart + atom.rel),
+                t: Math.max(minTick, bar.tick + atom.rel),
                 d: atom.dur,
                 p: atom.p,
                 h: atom.h,
@@ -389,14 +415,32 @@ export const emitTiedNotes = (
     minTick: number,
 ): ScoreNote[] => {
     const merger = createTieMerger(minTick);
+    /** Where the unbroken run of printed bars around each segment ends. */
+    const runEnds: number[] = [];
+    for (let i = segments.length - 1; i >= 0; i--) {
+        const seg = segments[i]!;
+        const next = segments[i + 1];
+        runEnds[i] = next && !next.seamBefore ? runEnds[i + 1]! : seg.destTick + seg.dTicks;
+    }
     for (const [index, seg] of segments.entries()) {
         const ties = measureTies[seg.src];
         if (!ties) {
             continue;
         }
         const jumps = segments[index + 1]?.seamBefore ?? false;
-        merger.startBar(seg.destTick, seg.seamBefore, jumps ? seg.destTick + seg.dTicks : Infinity);
-        for (const atom of ties.atoms) {
+        merger.startBar({
+            tick: seg.destTick,
+            pass: seg.pass,
+            seamBefore: seg.seamBefore,
+            nextJump: jumps ? seg.destTick + seg.dTicks : Infinity,
+            stops: ties.atoms,
+        });
+        for (const written of ties.atoms) {
+            // The jump can come before the main note; the grace note then leads into the jump instead.
+            const atom =
+                written.lead === undefined
+                    ? written
+                    : { ...written, rel: Math.min(written.rel, runEnds[index]! - seg.destTick - written.lead) };
             // A secondary part can overrun the lead's barline; a jump leaves before that is heard.
             if (jumps && atom.rel >= seg.dTicks) {
                 continue;
@@ -444,6 +488,20 @@ const childInt = (parent: Elem, name: string): number | null => {
 };
 
 const isWholeNumber = (text: string | null): boolean => text !== null && /^\d+$/.test(text);
+
+/** "1, 2" or "1,3" — the passes of a repeat that an ending or a tie covers. */
+const passNumbers = (text: string | null): number[] =>
+    (text ?? '')
+        .split(',')
+        .map((pass) => Number.parseInt(pass.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n > 0);
+
+const tiePasses = (noteEl: Elem, type: 'start' | 'stop'): TiePasses => {
+    const passes = childElements(noteEl, 'tie')
+        .filter((tie) => tie.getAttribute('type') === type)
+        .map((tie) => passNumbers(tie.getAttribute('time-only')));
+    return passes.some((only) => only.length === 0) || (passes.length > 0 && passes.flat());
+};
 
 /** MIDI pitch from a <pitch> element (null for unpitched). */
 const midiFromPitch = (pitch: Elem): number | null => {
@@ -758,8 +816,8 @@ type RawEvent =
           staff: number;
           voice: string;
           chord: boolean;
-          tieStart: boolean;
-          tieStop: boolean;
+          tieStart: TiePasses;
+          tieStop: TiePasses;
           arts: ArtSet;
           fermata: boolean;
       }
@@ -1013,11 +1071,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     if (endingEl) {
                         const type = (endingEl.getAttribute('type') ?? '').toLowerCase();
                         if (type === 'start') {
-                            // "1, 2" or "1,3" — the passes this bracket covers.
-                            const passes = (endingEl.getAttribute('number') ?? '')
-                                .split(',')
-                                .map((part) => Number.parseInt(part.trim(), 10))
-                                .filter((n) => Number.isFinite(n) && n > 0);
+                            const passes = passNumbers(endingEl.getAttribute('number'));
                             repeat.endingStart = passes.length > 0 ? passes : [1];
                         } else if (type === 'stop' || type === 'discontinue') {
                             // "discontinue" is an open-ended bracket; for playback
@@ -1066,7 +1120,6 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         const pitch = firstChild(child, 'pitch');
                         const midi = pitch ? midiFromPitch(pitch) : null;
                         if (midi !== null) {
-                            const tieTypes = childElements(child, 'tie').map((tie) => tie.getAttribute('type'));
                             events.push({
                                 k: 'note',
                                 rel: start,
@@ -1075,8 +1128,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 staff: noteStaff,
                                 voice: childText(child, 'voice') ?? '1',
                                 chord: isChord,
-                                tieStart: tieTypes.includes('start'),
-                                tieStop: tieTypes.includes('stop'),
+                                tieStart: tiePasses(child, 'start'),
+                                tieStop: tiePasses(child, 'stop'),
                                 arts,
                                 fermata: child.getElementsByTagName('fermata').length > 0,
                             });
@@ -1790,6 +1843,13 @@ const resolveDynamics = (
     return { curves, accents };
 };
 
+interface PendingGrace {
+    midi: number;
+    hand: 0 | 1;
+    staff: number;
+    writtenIn: { tick: number; dTicks: number; atoms: TieAtom[] };
+}
+
 /**
  * Pass 2 — assign absolute ticks, merge ties, pad, and resolve velocities.
  * Events are walked in document order, which is what dynamics currently key off;
@@ -1808,7 +1868,25 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     const holds: ScoreHold[] = [];
 
     /** Grace notes buffered until their principal note arrives. */
-    let pendingGraces: Array<{ midi: number; hand: 0 | 1 }> = [];
+    let pendingGraces: PendingGrace[] = [];
+    const crush = (
+        grace: PendingGrace,
+        rel: number,
+        sustained: number | undefined,
+        main: { staff: number; voice: string },
+    ): TieAtom => ({
+        rel,
+        dur: GRACE_TICKS,
+        p: grace.midi,
+        h: grace.hand,
+        v: roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) * 0.8)),
+        gate: GATE_LEGATO,
+        tieStart: false,
+        tieStop: false,
+        part: ctx.partId,
+        staff: main.staff,
+        voice: main.voice,
+    });
 
     // Secondary parts take their barlines from the lead, so only the lead's
     // signatures are worth second-guessing.
@@ -1835,7 +1913,14 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         const sig = sigs[pos] ?? raw.sig;
         const measureStart = place.tick;
         const atoms: TieAtom[] = [];
-        merger.startBar(measureStart, false, Infinity);
+        const written = { tick: measureStart, dTicks: place.dTicks, atoms };
+        merger.startBar({
+            tick: measureStart,
+            pass: 1,
+            seamBefore: false,
+            nextJump: Infinity,
+            stops: raw.events.flatMap((ev) => (ev.k === 'note' ? [{ ...ev, p: ev.midi, part: ctx.partId }] : [])),
+        });
 
         for (const ev of raw.events) {
             switch (ev.k) {
@@ -1888,6 +1973,8 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                         pendingGraces.push({
                             midi: ev.midi,
                             hand: ev.staff >= 2 ? 1 : ctx.fallbackHand,
+                            staff: ev.staff,
+                            writtenIn: written,
                         });
                     }
                     break;
@@ -1927,20 +2014,17 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                         // the barline — that's correct).
                         const count = pendingGraces.length;
                         pendingGraces.forEach((grace, i) => {
-                            const graceAtom: TieAtom = {
-                                rel: Math.max(ctx.tickOffset - measureStart, ev.rel - GRACE_TICKS * (count - i)),
-                                dur: GRACE_TICKS,
-                                p: grace.midi,
-                                h: grace.hand,
-                                v: roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) * 0.8)),
-                                gate: GATE_LEGATO,
-                                tieStart: false,
-                                tieStop: false,
-                                part: ctx.partId,
-                                staff: ev.staff,
-                                voice: ev.voice,
-                            };
-                            atoms.push(graceAtom);
+                            const lead = GRACE_TICKS * (count - i);
+                            const rel = Math.max(ctx.tickOffset - measureStart, ev.rel - lead);
+                            const graceAtom = crush(grace, rel, sustained, ev);
+                            // A grace note repeats with the bar it is written in, which a jump
+                            // can part from the bar its main note is in.
+                            const home = grace.writtenIn;
+                            home.atoms.push(
+                                home === written
+                                    ? graceAtom
+                                    : { ...graceAtom, rel: graceAtom.rel + measureStart - home.tick, lead },
+                            );
                             merger.attack(graceAtom);
                         });
                         pendingGraces = [];
@@ -1969,6 +2053,13 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     if (pendingGraces.length > 0) {
         // Graces with no principal note to attach to (OMR tail damage).
         ctx.warnings.add('grace_notes_skipped');
+        // A repeat can still jump back to one, so there they sound at the end of their bar.
+        pendingGraces.forEach((grace, i) => {
+            const { tick, dTicks, atoms } = grace.writtenIn;
+            const rel = dTicks - GRACE_TICKS * (pendingGraces.length - i);
+            const sustained = velocityAt(curveFor(grace.staff), tick + rel);
+            atoms.push(crush(grace, rel, sustained, { staff: grace.staff, voice: '1' }));
+        });
     }
 
     if (timeSignatures.length === 0 && !ctx.timeline) {

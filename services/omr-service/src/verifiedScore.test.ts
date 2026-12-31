@@ -193,6 +193,185 @@ describe('buildVerifiedScoreData', () => {
         expect(buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(TIED_ENDINGS_XML) })).toEqual(score);
     });
 
+    describe('ties and grace notes on each pass of a repeat', () => {
+        const FORWARD = '<barline location="left"><repeat direction="forward"/></barline>';
+        const backward = (times = 2): string =>
+            `<barline location="right"><repeat direction="backward" times="${times}"/></barline>`;
+        const endingStart = (number: number): string =>
+            `<barline location="left"><ending number="${number}" type="start"/></barline>`;
+        const endingStop = (number: number, repeat = ''): string =>
+            `<barline location="right"><ending number="${number}" type="stop"/>${repeat}</barline>`;
+        const REPEAT_BACK = '<repeat direction="backward"/>';
+        const move = (kind: 'backup' | 'forward', duration: number): string =>
+            `<${kind}><duration>${duration}</duration></${kind}>`;
+        const grace = (step: string): string =>
+            `<note><grace/><pitch><step>${step}</step><octave>4</octave></pitch></note>`;
+        const rest = (duration: number): string => `<note><rest/><duration>${duration}</duration></note>`;
+        const tie = (type: 'start' | 'stop', timeOnly?: string): string =>
+            `<tie type="${type}"${timeOnly === undefined ? '' : ` time-only="${timeOnly}"`}/>`;
+        const played = (step: string, duration: number, ties = '', voice = 1, mark = 'tenuto'): string =>
+            `<note><pitch><step>${step}</step><octave>4</octave></pitch><duration>${duration}</duration>${ties}<voice>${voice}</voice><notations><articulations><${mark}/></articulations></notations></note>`;
+
+        /** Performs 4/4 bars of 1920 ticks. */
+        const perform = (bars: string[]) => {
+            const measures = bars.map(
+                (content, index) =>
+                    `<measure number="${index + 1}">${index === 0 ? `<attributes><divisions>1</divisions>${timeSignature('4')}</attributes>` : ''}${content}</measure>`,
+            );
+            const xml = `<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${measures.join('')}</part></score-partwise>`;
+            return buildVerifiedScoreData({ format: 'musicxml', xml });
+        };
+        /** Every attack on `pitch` as [onset, duration]. */
+        const attacks = (pitch: number, ...bars: string[]): Array<[number, number]> =>
+            perform(bars)
+                .notes.filter((note) => note.p === pitch)
+                .map((note) => [note.t, note.d]);
+        const warningsOf = (...bars: string[]): string[] => perform(bars).warnings;
+        const C4 = 60;
+        const D4 = 62;
+        const F4 = 65;
+
+        it.each([
+            ['at the start of the next bar', [played('E', 4)], [1810, 3730]],
+            ['after a rest in the next bar', [rest(2) + played('E', 2)], [1810, 4690]],
+            ['two bars later', [rest(4), played('E', 4)], [1810, 5650]],
+        ])(
+            'plays a grace note before the backward repeat on each pass when its main note is %s',
+            (_, after, onsets) => {
+                const bars = [FORWARD + played('C', 4) + grace('D') + backward(), ...after];
+                expect(attacks(D4, ...bars)).toEqual(onsets.map((onset) => [onset, 110]));
+            },
+        );
+
+        it('plays grace notes before a final backward repeat, where only the jump leads to a main note', () => {
+            const bars = [FORWARD + played('C', 4), played('E', 4) + grace('D') + grace('F') + backward()];
+            expect(attacks(D4, ...bars)).toEqual([
+                [3620, 110],
+                [7460, 110],
+            ]);
+            expect(attacks(F4, ...bars)).toEqual([
+                [3730, 110],
+                [7570, 110],
+            ]);
+            expect(warningsOf(...bars)).not.toContain('grace_notes_skipped');
+        });
+
+        it('still leaves out a grace note with no main note when nothing repeats', () => {
+            const bars = [played('C', 4), played('E', 4) + grace('D')];
+            expect(attacks(D4, ...bars)).toEqual([]);
+            expect(warningsOf(...bars)).toContain('grace_notes_skipped');
+        });
+
+        it('plays grace notes before the brackets in order on the way into each ending', () => {
+            const bars = [
+                FORWARD + played('C', 4) + grace('D') + grace('F'),
+                endingStart(1) + played('E', 4) + endingStop(1, REPEAT_BACK),
+                endingStart(2) + played('G', 4) + endingStop(2),
+            ];
+            expect(attacks(D4, ...bars)).toEqual([
+                [1700, 110],
+                [5540, 110],
+            ]);
+            expect(attacks(F4, ...bars)).toEqual([
+                [1810, 110],
+                [5650, 110],
+            ]);
+        });
+
+        it('plays a grace note that opens the first ending only on the way into that ending', () => {
+            const bars = [
+                FORWARD + played('C', 4),
+                endingStart(1) + grace('D') + played('E', 4) + endingStop(1, REPEAT_BACK),
+                endingStart(2) + played('G', 4) + endingStop(2),
+            ];
+            expect(attacks(D4, ...bars)).toEqual([[1810, 110]]);
+        });
+
+        it.each([
+            ['both ends', '3', '2', [0, 1920, 3840, 5760, 9600]],
+            ['only the end that starts it', undefined, '2', [0, 1920, 3840, 5760, 9600]],
+            ['only the end that stops it', '3', undefined, [0, 1920, 3840, 5760, 9600]],
+            ['a list of passes', '2, 3', '1,2', [0, 1920, 5760, 9600]],
+            ['neither end', undefined, undefined, [0, 1920, 5760, 9600]],
+        ])('joins a tie across the backward repeat on the passes named by %s', (_, stop, start, onsets) => {
+            const bars = [
+                FORWARD + played('C', 4, tie('stop', stop)),
+                played('C', 4, tie('start', start)) + backward(3),
+            ];
+            expect(attacks(C4, ...bars).map(([onset]) => onset)).toEqual(onsets);
+        });
+
+        it('counts passes, not visits, for a time-only tie inside the second ending', () => {
+            const bars = [
+                FORWARD + played('C', 4, tie('start', '2')),
+                endingStart(1) + played('C', 4, tie('stop')) + endingStop(1, REPEAT_BACK),
+                endingStart(2) + played('C', 4, tie('stop', '2') + tie('start', '2')),
+                played('C', 4, tie('stop', '2')) + endingStop(2),
+            ];
+            expect(attacks(C4, ...bars)).toEqual([
+                [0, 1920],
+                [1920, 1920],
+                [3840, 5760],
+            ]);
+        });
+
+        it('starts counting passes again for a bar after the repeat', () => {
+            const bars = [
+                FORWARD + played('E', 4) + backward(),
+                played('C', 4, tie('start', '1')),
+                played('C', 4, tie('stop', '1')),
+            ];
+            expect(attacks(C4, ...bars)).toEqual([[3840, 3840]]);
+        });
+
+        it('plays the first pass of a time-only tie when nothing repeats', () => {
+            const tied = (pass: string): string[] => [
+                played('C', 4, tie('start', pass)),
+                played('C', 4, tie('stop', pass)),
+            ];
+            expect(attacks(C4, ...tied('1'))).toEqual([[0, 3840]]);
+            expect(attacks(C4, ...tied('2'))).toEqual([
+                [0, 1920],
+                [1920, 1920],
+            ]);
+        });
+
+        // Voice 1 holds a whole note while voice 2, renumbered to 3 in the next bar, ties a quarter into a short stop.
+        const shortStop = played('C', 1, tie('stop'), 3, 'staccato');
+        const longStop = played('C', 4, tie('stop'));
+        const twoTies =
+            played('C', 4, tie('start')) + move('backup', 4) + move('forward', 3) + played('C', 1, tie('start'), 2);
+        const stopOrders: Array<[string, string]> = [
+            ['renumbered', shortStop + move('backup', 1) + longStop],
+            ['exact', longStop + move('backup', 4) + shortStop],
+        ];
+
+        it.each(stopOrders)('keeps each voice its own tie at a jump when the %s stop is written first', (_, stops) => {
+            const onSecondPass = attacks(C4, FORWARD + stops, twoTies + backward()).filter(
+                ([onset]) => onset >= 1920 && onset < 3840,
+            );
+            expect(onSecondPass).toEqual([
+                [1920, 3840],
+                [3360, 480],
+            ]);
+        });
+
+        it.each(stopOrders)(
+            'keeps each voice its own tie with no repeat when the %s stop is written first',
+            (_, stops) => {
+                expect(attacks(C4, twoTies, stops)).toEqual([
+                    [0, 3840],
+                    [1440, 480],
+                ]);
+            },
+        );
+
+        it('still joins a renumbered voice when no exact stop needs the tie', () => {
+            const bars = [FORWARD + played('C', 4, tie('stop'), 3), played('C', 4, tie('start')) + backward()];
+            expect(attacks(C4, ...bars).map(([onset]) => onset)).toEqual([0, 1920, 5760]);
+        });
+    });
+
     it('leaves every bar unanchored even beside a same-length edition', () => {
         const geometry = parseOmrGeometry(fixture('tiny.omr'));
         const anchoredControl = buildScoreData(parseMusicXmlString(tinyXml), geometry);

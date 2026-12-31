@@ -19,6 +19,8 @@ import type { MeasureRepeatMarks, MeasureTieData, TieSegment } from './musicxml.
 export interface RepeatPlan {
     /** Measure indices in performance order. */
     order: number[];
+    /** Which time through its repeat each entry of `order` is, from 1; absent when the order is linear. */
+    passes?: number[];
     /** True when the structure could not be resolved and this is just linear. */
     degraded: boolean;
 }
@@ -71,6 +73,8 @@ export const planRepeats = (
     let lastForward = Math.min(firstReal, n - 1);
     const passOf = new Map<number, number>();
     const order: number[] = [];
+    const passes: number[] = [];
+    let inRepeat = true;
     let i = 0;
     const guard = 4 * n + 64;
 
@@ -88,6 +92,9 @@ export const planRepeats = (
             break;
         }
 
+        if (mark.repeatForward || mark.endingStart) {
+            inRepeat = true;
+        }
         if (mark.repeatForward) {
             lastForward = i;
             if (!passOf.has(i)) {
@@ -106,11 +113,15 @@ export const planRepeats = (
         }
 
         order.push(i);
+        passes.push(inRepeat ? pass : 1);
 
         if (mark.repeatBackward && pass < mark.repeatTimes) {
             passOf.set(lastForward, pass + 1);
             i = lastForward;
             continue;
+        }
+        if (mark.repeatBackward || mark.endingStop) {
+            inRepeat = false;
         }
         i += 1;
     }
@@ -122,7 +133,7 @@ export const planRepeats = (
     // structure we did not understand, not a performance decision.
     const played = new Set(order);
     const unplayed = marks.some((_, index) => !played.has(index));
-    return { order, degraded: unplayed };
+    return { order, passes, degraded: unplayed };
 };
 
 /** The tick-keyed content unrolling has to remap, alongside measures. */
@@ -214,11 +225,14 @@ const cloneNotes = <N extends { t: number; d: number }>(notes: readonly N[], seg
  * `score.notes` has its ties merged in printed order, where only one ending can
  * follow the bar before the brackets. Pass `measureTies` to merge them in
  * performed order instead; without it, notes are cloned and cut at each jump.
+ * `passes` says which time through its repeat each bar is, for ties that apply
+ * only on some of them.
  */
 export const unrollRepeats = <S extends UnrollableScore>(
     score: S,
     order: readonly number[],
     measureTies?: readonly MeasureTieData[],
+    passes?: readonly number[],
 ): S => {
     const segments: Segment[] = [];
     // The performance starts where the score starts, which is not necessarily
@@ -238,6 +252,7 @@ export const unrollRepeats = <S extends UnrollableScore>(
             dTicks: measure.dTicks,
             destTick,
             seamBefore: s > 0 && order[s - 1] !== src - 1,
+            pass: passes?.[s] ?? 1,
         });
         destTick += measure.dTicks;
     }
