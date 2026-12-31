@@ -171,10 +171,7 @@ export const splitSheetRangesOverlapping = (
 };
 
 /** Split 1-based page count into up to `n` contiguous sheet ranges (no overlap). */
-export const splitSheetRanges = (
-    pageCount: number,
-    n: number,
-): Array<{ from: number; to: number }> => {
+export const splitSheetRanges = (pageCount: number, n: number): Array<{ from: number; to: number }> => {
     if (pageCount < 1 || n < 1) {
         return [];
     }
@@ -202,20 +199,12 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
         if ((earlier.openTiesAtEnd ?? 0) > 0) {
             reasons.push(`open_ties_at_end sheets=${earlier.sheets.from}-${earlier.sheets.to}`);
         }
-        const earlierSig = activeTimeSigAt(
-            earlier.score.timeSignatures,
-            Math.max(0, earlier.score.totalTicks - 1),
-        );
-        const laterSig =
-            activeTimeSigAt(later.score.timeSignatures, 0) ??
-            later.score.timeSignatures[0] ??
-            null;
+        const earlierSig = activeTimeSigAt(earlier.score.timeSignatures, Math.max(0, earlier.score.totalTicks - 1));
+        const laterSig = activeTimeSigAt(later.score.timeSignatures, 0) ?? later.score.timeSignatures[0] ?? null;
         if (earlierSig && laterSig && (earlierSig.num !== laterSig.num || earlierSig.den !== laterSig.den)) {
             // Inherit may fix empty later; disagreement with an explicit later sig is unsafe.
             if (later.score.timeSignatures.some((s) => s.tick === 0)) {
-                reasons.push(
-                    `meter_seam ${earlierSig.num}/${earlierSig.den} vs ${laterSig.num}/${laterSig.den}`,
-                );
+                reasons.push(`meter_seam ${earlierSig.num}/${earlierSig.den} vs ${laterSig.num}/${laterSig.den}`);
             }
         }
     }
@@ -244,11 +233,7 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
     const timeSignatures = score.timeSignatures.filter((s) => !inDropped(s.tick));
     const keySignatures = (score.keySignatures ?? []).filter((s) => !inDropped(s.tick));
     const clefs = (score.clefs ?? []).filter((s) => !inDropped(s.tick));
-    const minTick = Math.min(
-        ...measures.map((m) => m.tick),
-        ...(notes.length > 0 ? notes.map((n) => n.t) : [0]),
-        0,
-    );
+    const minTick = Math.min(...measures.map((m) => m.tick), ...(notes.length > 0 ? notes.map((n) => n.t) : [0]), 0);
     const shift = minTick > 0 ? minTick : 0;
 
     const rebasedMeasures = measures.map((m) => ({
@@ -270,9 +255,7 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
         ...(keySignatures.length > 0
             ? { keySignatures: keySignatures.map((s) => ({ ...s, tick: s.tick - shift })) }
             : { keySignatures: undefined }),
-        ...(clefs.length > 0
-            ? { clefs: clefs.map((s) => ({ ...s, tick: s.tick - shift })) }
-            : { clefs: undefined }),
+        ...(clefs.length > 0 ? { clefs: clefs.map((s) => ({ ...s, tick: s.tick - shift })) } : { clefs: undefined }),
         totalTicks,
     };
 };
@@ -308,7 +291,10 @@ const maybeInheritAttributes = (
     const existingStaff = new Set((score.clefs ?? []).filter((c) => c.tick === 0).map((c) => c.staff));
     for (const [, c] of lastClefsByStaff) {
         if (!existingStaff.has(c.staff)) {
-            clefs = [{ tick: 0, staff: c.staff, sign: c.sign, ...(c.line !== undefined ? { line: c.line } : {}) }, ...clefs];
+            clefs = [
+                { tick: 0, staff: c.staff, sign: c.sign, ...(c.line !== undefined ? { line: c.line } : {}) },
+                ...clefs,
+            ];
             warnings.push('merged_inherited_clef');
         }
     }

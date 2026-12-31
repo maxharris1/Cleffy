@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-    mergeScoreDataParts,
-    seamIsUnsafe,
-    splitSheetRanges,
-    splitSheetRangesOverlapping,
-} from './mergeScoreData.js';
+import { mergeScoreDataParts, seamIsUnsafe, splitSheetRanges, splitSheetRangesOverlapping } from './mergeScoreData.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreData } from './scoreData.js';
 

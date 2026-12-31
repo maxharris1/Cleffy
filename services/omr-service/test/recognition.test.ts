@@ -447,7 +447,12 @@ describe('opening pickup after picture-only covers', () => {
         expect(score.systems.map((s) => s.page)).toEqual(pages);
         expect(score.systems).toEqual(serial.systems);
         const anchors = (book: ScoreData) => book.measures.map(({ page, sys }) => [page, sys]);
-        expect(anchors(score)).toEqual(pages.flatMap((page, sys) => [[page, sys], [page, sys]]));
+        expect(anchors(score)).toEqual(
+            pages.flatMap((page, sys) => [
+                [page, sys],
+                [page, sys],
+            ]),
+        );
         expect(anchors(score)).toEqual(anchors(serial));
         for (const measure of score.measures) {
             expect(score.systems[measure.sys]?.page).toBe(measure.page);
@@ -476,9 +481,7 @@ describe('opening pickup after picture-only covers', () => {
 
     const attacksByBar = (book: ScoreData) =>
         book.measures.map(({ tick, dTicks }) =>
-            book.notes
-                .filter(({ t }) => t >= tick && t < tick + dTicks)
-                .map(({ t, p, d, h }) => [t - tick, p, d, h]),
+            book.notes.filter(({ t }) => t >= tick && t < tick + dTicks).map(({ t, p, d, h }) => [t - tick, p, d, h]),
         );
 
     it.each([
