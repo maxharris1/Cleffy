@@ -1,10 +1,13 @@
+/* eslint-disable react-refresh/only-export-components -- Studio shares these helpers (#1501); the rule only guards dev hot reload. */
 import { useMemo, useState } from 'react';
+import type { Ref } from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { stepMeasure, timeSigAt } from '@/features/playback/scoreTime';
 import { analysisIsStale } from '@/features/playback/scoreAnalysisService';
 import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import { BPM_MAX, BPM_MIN, useViewerStore } from '@/state/store';
+import type { LoopRange } from '@/state/store';
 import type { MemberRole } from '@/types/database';
 import { hasLeftHand, tempoIsInferred } from '@/types/scoreData';
 import type { ScoreData } from '@/types/scoreData';
@@ -37,6 +40,12 @@ export interface TransportBarProps {
     pageCount: number | null;
     warning: string | null;
     onDismissWarning: () => void;
+    /** Review consent held by the parent. Omit it and the bar keeps its own, cleared with each new score. */
+    reviewApproved?: boolean;
+    onApproveReview?: () => void;
+    /** Shows the Studio button. */
+    onOpenStudio?: () => void;
+    studioButtonRef?: Ref<HTMLButtonElement>;
 }
 
 const ERROR_COPY: Record<string, string> = {
@@ -59,7 +68,7 @@ const ERROR_COPY: Record<string, string> = {
 /** Pass markers for a bar performed more than once (a repeat). */
 const ORDINAL: Record<number, string> = { 1: ' (1st)', 2: ' (2nd)', 3: ' (3rd)', 4: ' (4th)' };
 
-const WARNING_COPY: Record<string, string> = {
+export const WARNING_COPY: Record<string, string> = {
     samples_unavailable: 'Piano sounds could not be loaded — check your connection and press play again.',
     too_many_voices: 'Very dense passage: some notes were skipped to protect audio performance.',
 };
@@ -90,6 +99,10 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: "Some bars don't match their time signature. Rhythms in that section may be off.",
     },
     {
+        code: 'check_pickup',
+        text: 'The opening bar may be a pickup that was misread, so the first notes can come in at the wrong time.',
+    },
+    {
         code: 'measure_overfull',
         text: 'Some bars came out longer than their time signature — usually a misread rhythm.',
     },
@@ -117,6 +130,82 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: 'Bars stopped lining up with the page partway through; the playhead hides there.',
     },
 ];
+
+const REVIEW_BEFORE_PLAY = new Set(['meter_suspect', 'check_pickup', 'repeats_ignored', 'measure_geometry_mismatch']);
+
+/** Why playback should wait for a review, worst reason first, or null when it need not. */
+export const reviewBeforePlayReason = (warnings: readonly string[]): string | null =>
+    SCORE_WARNING_COPY.find((entry) => REVIEW_BEFORE_PLAY.has(entry.code) && warnings.includes(entry.code))?.text ??
+    null;
+
+export const ReviewBeforePlay = (props: { reason: string; onPreview: () => void }) => (
+    <div
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-amber-300/70 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-900"
+        role="status"
+    >
+        <div className="min-w-0 flex-1 basis-56 break-words">
+            <p className="font-medium">This reading may be off, so playback waits until you choose to preview it.</p>
+            <p className="mt-0.5 text-amber-900/90">{props.reason}</p>
+        </div>
+        <button type="button" onClick={props.onPreview} className={`${pillButton(false, true)} shrink-0`}>
+            Preview anyway
+        </button>
+    </div>
+);
+
+/**
+ * A printed bar inside a repeat is performed more than once, and its number
+ * alone then names two different places in the playthrough. The label says
+ * which pass an index is.
+ */
+export const buildMeasureLabeler = (score: ScoreData): ((index: number | null) => string) => {
+    const passes = new Map<number, number>();
+    const performed = score.measures.map((measure, i) => {
+        const printed = measure.srcIndex ?? i;
+        const pass = (passes.get(printed) ?? 0) + 1;
+        passes.set(printed, pass);
+        return { n: measure.n, printed, pass };
+    });
+    return (index) => {
+        const bar = index !== null ? performed[index] : undefined;
+        if (!bar) {
+            return '–';
+        }
+        return passes.get(bar.printed) === 1 ? `${bar.n}` : `${bar.n}${ORDINAL[bar.pass] ?? ''}`;
+    };
+};
+
+/** Bars a fresh loop covers — a short phrase you can hear round without editing. */
+const DEFAULT_LOOP_BARS = 4;
+
+export const defaultLoopRange = (score: ScoreData, currentMeasureIndex: number | null): LoopRange | null => {
+    const lastIndex = score.measures.length - 1;
+    if (lastIndex < 0) {
+        return null;
+    }
+    const a = Math.min(lastIndex, Math.max(0, currentMeasureIndex ?? 0));
+    const b = Math.min(lastIndex, a + DEFAULT_LOOP_BARS - 1);
+    // Stop at a repeat seam. A default span that runs across one produces a
+    // range like "m. 8 – m. 2", which reads as nonsense even though the
+    // ticks are contiguous. Deliberate ranges may still straddle a seam —
+    // this only shapes the one we choose on the user's behalf.
+    for (let i = a; i < b; i++) {
+        const here = score.measures[i]?.srcIndex ?? i;
+        const next = score.measures[i + 1]?.srcIndex ?? i + 1;
+        if (next <= here) {
+            return { a, b: i };
+        }
+    }
+    return { a, b };
+};
+
+/** Move one loop edge, kept inside the score; the other edge follows rather than cross it. */
+export const clampLoopEdge = (current: LoopRange, edge: 'a' | 'b', to: number, lastIndex: number): LoopRange => {
+    const clamped = Math.min(Math.max(0, lastIndex), Math.max(0, to));
+    return edge === 'a'
+        ? { a: clamped, b: Math.max(clamped, current.b) }
+        : { a: Math.min(clamped, current.a), b: clamped };
+};
 
 /**
  * Offer a re-run when the stored analysis predates the current engine. Nothing
@@ -234,7 +323,16 @@ const StatusRow = ({ state, role, onGenerate, pageCount }: TransportBarProps) =>
 };
 
 const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
-    const { score, getEngine, warning, onDismissWarning } = props;
+    const {
+        score,
+        getEngine,
+        warning,
+        onDismissWarning,
+        reviewApproved,
+        onApproveReview,
+        onOpenStudio,
+        studioButtonRef,
+    } = props;
     const playbackStatus = useViewerStore((s) => s.playbackStatus);
     const bpm = useViewerStore((s) => s.bpm);
     const currentMeasureIndex = useViewerStore((s) => s.currentMeasureIndex);
@@ -250,14 +348,32 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
         useViewerStore.getState();
 
     const [expanded, setExpanded] = useState(false);
+    const [previewed, setPreviewed] = useState(false);
+    const [consentScore, setConsentScore] = useState(score);
+    if (consentScore !== score) {
+        setConsentScore(score);
+        setPreviewed(false);
+    }
+
+    const reviewReason = reviewBeforePlayReason(score.warnings);
+    const blocked = reviewReason !== null && !(reviewApproved ?? previewed);
+
+    const approveReview = () => {
+        if (reviewApproved === undefined) {
+            setPreviewed(true);
+        }
+        onApproveReview?.();
+    };
 
     const running = playbackStatus === 'playing' || playbackStatus === 'counting';
     const loading = playbackStatus === 'loading';
     const lhAvailable = hasLeftHand(score);
     const lastMeasure = score.measures[score.measures.length - 1];
-    const lastIndex = score.measures.length - 1;
 
     const play = () => {
+        if (blocked) {
+            return;
+        }
         const engine = getEngine();
         if (engine && !running) {
             void engine.play({ countIn: countInOn });
@@ -278,72 +394,15 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
      * a real loop you can hear immediately — and the range editor below tunes
      * the ends. No arming, no hidden half-set state.
      */
-    const toggleLoop = () => {
-        if (loopRange) {
-            setLoopRange(null);
-            return;
-        }
-        const a = Math.min(lastIndex, Math.max(0, currentMeasureIndex ?? 0));
-        let b = Math.min(lastIndex, a + DEFAULT_LOOP_BARS - 1);
-        // Stop at a repeat seam. A default span that runs across one produces a
-        // range like "m. 8 – m. 2", which reads as nonsense even though the
-        // ticks are contiguous. Deliberate ranges may still straddle a seam —
-        // this only shapes the one we choose on the user's behalf.
-        for (let i = a; i < b; i++) {
-            const here = score.measures[i]?.srcIndex ?? i;
-            const next = score.measures[i + 1]?.srcIndex ?? i + 1;
-            if (next <= here) {
-                b = i;
-                break;
-            }
-        }
-        setLoopRange({ a, b });
-    };
+    const toggleLoop = () => setLoopRange(loopRange ? null : defaultLoopRange(score, currentMeasureIndex));
 
     const moveLoopEdge = (edge: 'a' | 'b', to: number) => {
-        if (!loopRange) {
-            return;
+        if (loopRange) {
+            setLoopRange(clampLoopEdge(loopRange, edge, to, score.measures.length - 1));
         }
-        const clamped = Math.min(lastIndex, Math.max(0, to));
-        const next =
-            edge === 'a'
-                ? { a: clamped, b: Math.max(clamped, loopRange.b) }
-                : { a: Math.min(clamped, loopRange.a), b: clamped };
-        setLoopRange(next);
     };
 
-    // A printed bar inside a repeat is performed more than once, and its number
-    // alone then names two different places in the playthrough. Count the passes
-    // once per score so the label can say which one you are on.
-    const passOrdinals = useMemo(() => {
-        const seen = new Map<number, number>();
-        return score.measures.map((m, i) => {
-            const printed = m.srcIndex ?? i;
-            const nth = (seen.get(printed) ?? 0) + 1;
-            seen.set(printed, nth);
-            return nth;
-        });
-    }, [score]);
-    const repeatedPrinted = useMemo(() => {
-        const counts = new Map<number, number>();
-        score.measures.forEach((m, i) => {
-            const printed = m.srcIndex ?? i;
-            counts.set(printed, (counts.get(printed) ?? 0) + 1);
-        });
-        return counts;
-    }, [score]);
-
-    const measureLabel = (index: number | null) => {
-        const measure = index !== null ? score.measures[index] : undefined;
-        if (!measure) {
-            return '–';
-        }
-        const printed = measure.srcIndex ?? index!;
-        if ((repeatedPrinted.get(printed) ?? 1) < 2) {
-            return `${measure.n}`;
-        }
-        return `${measure.n}${ORDINAL[passOrdinals[index!] ?? 1] ?? ''}`;
-    };
+    const measureLabel = useMemo(() => buildMeasureLabeler(score), [score]);
 
     const currentTick = score.measures[currentMeasureIndex ?? 0]?.tick ?? 0;
     const sig = timeSigAt(score.timeSignatures, currentTick);
@@ -370,6 +429,7 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                 canManage={props.role === 'owner' || props.role === 'editor'}
                 onGenerate={props.onGenerate}
             />
+            {blocked ? <ReviewBeforePlay reason={reviewReason} onPreview={approveReview} /> : null}
             <ScoreWarnings warnings={score.warnings} />
 
             {loopRange ? (
@@ -425,11 +485,17 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                     <button
                         type="button"
                         aria-label="Play"
-                        title={countInOn ? 'Play (with count-in)' : 'Play'}
-                        disabled={loading}
+                        title={
+                            blocked
+                                ? 'Review the warning above and choose Preview anyway to play'
+                                : countInOn
+                                  ? 'Play (with count-in)'
+                                  : 'Play'
+                        }
+                        disabled={loading || blocked}
                         aria-pressed={running}
                         onClick={play}
-                        className={roundButton(!running)}
+                        className={`${roundButton(!running && !blocked)}${loading ? ' animate-pulse' : ''}`}
                     >
                         <PlayIcon size={18} className="translate-x-[1px]" />
                     </button>
@@ -475,6 +541,19 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                     <span>{sig.num}</span>
                     <span>{sig.den}</span>
                 </span>
+
+                {onOpenStudio ? (
+                    <button
+                        ref={studioButtonRef}
+                        type="button"
+                        title="Open Studio"
+                        onClick={onOpenStudio}
+                        className={pillButton(false)}
+                    >
+                        <MusicIcon size={14} />
+                        <span>Studio</span>
+                    </button>
+                ) : null}
 
                 <button
                     type="button"
@@ -575,9 +654,6 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
         </div>
     );
 };
-
-/** Bars a fresh loop covers — a short phrase you can hear round without editing. */
-const DEFAULT_LOOP_BARS = 4;
 
 const LoopEdge = ({
     edge,
@@ -754,7 +830,7 @@ const squareButton = (active: boolean): string =>
  */
 const roundButton = (primary: boolean): string =>
     [
-        'flex h-10 w-10 items-center justify-center rounded-full transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] disabled:animate-pulse disabled:active:scale-100 pointer-coarse:hit-44',
+        'flex h-10 w-10 items-center justify-center rounded-full transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 pointer-coarse:hit-44',
         primary
             ? 'bg-accent text-white shadow-sm hover:opacity-90'
             : 'border border-stone-200 text-stone-600 hover:bg-ink/5',

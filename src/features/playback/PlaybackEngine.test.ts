@@ -4,6 +4,7 @@ import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import type { AudioContextLike, AudioParamLike } from '@/features/playback/PlaybackEngine';
 import { PIANO_ANCHORS } from '@/features/playback/pianoSampler';
+import type { PianoBuffers } from '@/features/playback/pianoSampler';
 import type { PlaybackStatus } from '@/state/store';
 
 class MockParam implements AudioParamLike {
@@ -35,7 +36,10 @@ class MockSource {
     startedAt: number | null = null;
     stoppedAt: number | null = null;
     onended: (() => void) | null = null;
-    connect(): void {}
+    output?: MockGain;
+    connect(gain: MockGain): void {
+        this.output = gain;
+    }
     start(when = 0): void {
         this.startedAt = when;
     }
@@ -95,13 +99,20 @@ class MockContext implements AudioContextLike {
 }
 
 const fakeBuffers = (attackLagSec = 0) =>
-    new Map(PIANO_ANCHORS.map((midi) => [midi, { buffer: {} as AudioBuffer, onsetSec: 0, attackLagSec }]));
+    new Map(
+        PIANO_ANCHORS.map((midi) => [midi, { buffer: { midi } as unknown as AudioBuffer, onsetSec: 0, attackLagSec }]),
+    );
 
 // Graph construction order in buildGraph(): master, RH bus, LH bus, click bus.
 const BUS_RH = 1;
 const BUS_LH = 2;
 
-const makeEngine = (overrides?: { bpm?: number; score?: typeof tinyScore; attackLagSec?: number }) => {
+const makeEngine = (overrides?: {
+    bpm?: number;
+    score?: typeof tinyScore;
+    attackLagSec?: number;
+    buffers?: PianoBuffers;
+}) => {
     const ctx = new MockContext();
     const statuses: PlaybackStatus[] = [];
     const engine = new PlaybackEngine({
@@ -110,7 +121,9 @@ const makeEngine = (overrides?: { bpm?: number; score?: typeof tinyScore; attack
         onStatus: (status) => statuses.push(status),
         createContext: () => ctx,
         loadBuffers: async () =>
-            overrides?.score?.notes.length === 0 ? new Map() : fakeBuffers(overrides?.attackLagSec),
+            overrides?.score?.notes.length === 0
+                ? new Map()
+                : (overrides?.buffers ?? fakeBuffers(overrides?.attackLagSec)),
     });
     return { ctx, engine, statuses };
 };
@@ -132,6 +145,23 @@ const advance = async (ctx: MockContext, seconds: number) => {
 // At 120 bpm a quarter (480 ticks) lasts 0.5 s, so tinyScore's 13920 ticks
 // run for 14.5 s.
 const SPT_120 = 60 / (120 * 480);
+
+const silentScore = (bars: number): typeof tinyScore => ({
+    ...tinyScore,
+    defaultBpm: 120,
+    timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+    totalTicks: bars * 1920,
+    measures: Array.from({ length: bars }, (_, i) => ({
+        n: i + 1,
+        tick: i * 1920,
+        dTicks: 1920,
+        page: 0,
+        sys: 0,
+        x0: i / bars,
+        x1: (i + 1) / bars,
+    })),
+    notes: [],
+});
 
 beforeEach(() => {
     vi.useFakeTimers();
@@ -293,23 +323,6 @@ describe('PlaybackEngine', () => {
 });
 
 describe('metronome', () => {
-    const silentScore = (bars: number): typeof tinyScore => ({
-        ...tinyScore,
-        defaultBpm: 120,
-        timeSignatures: [{ tick: 0, num: 4, den: 4 }],
-        totalTicks: bars * 1920,
-        measures: Array.from({ length: bars }, (_, i) => ({
-            n: i + 1,
-            tick: i * 1920,
-            dTicks: 1920,
-            page: 0,
-            sys: 0,
-            x0: i / bars,
-            x1: (i + 1) / bars,
-        })),
-        notes: [],
-    });
-
     const expectBars = (ctx: MockContext, bars: number) => {
         expect(ctx.oscillators).toHaveLength(bars * 4);
         ctx.oscillators.forEach((osc, i) => {
@@ -511,6 +524,173 @@ describe('metronome', () => {
         await advance(ctx, 0.2);
         expect(ctx.oscillators).toHaveLength(4);
         expect(ctx.oscillators.at(-1)?.startedAt).toBeCloseTo(1.16, 3);
+    });
+});
+
+describe('loop boundary note edits', () => {
+    const LOOP = { startTick: 0, endTick: 1920 };
+    const BAR_ONE = [
+        [60, 0.08],
+        [61, 0.58],
+        [62, 1.08],
+        [63, 1.58],
+    ] as const;
+    const EDITS = [
+        { name: 'tempo', edit: (engine: PlaybackEngine) => engine.setBpm(121), next: 60, rate: 120 / 121 },
+        { name: 'clear loop', edit: (engine: PlaybackEngine) => engine.setLoop(null), next: 64, rate: 1 },
+        {
+            name: 'extend loop',
+            edit: (engine: PlaybackEngine) => engine.setLoop({ startTick: 0, endTick: 3840 }),
+            next: 64,
+            rate: 1,
+        },
+    ];
+
+    const beatScore = (): typeof tinyScore => ({
+        ...silentScore(4),
+        notes: Array.from({ length: 16 }, (_, i) => ({ p: 60 + i, t: i * 480, d: 120, h: 0 as const })),
+    });
+
+    const pitchOf = (source: MockSource) =>
+        (source.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(source.playbackRate.value));
+
+    const heardNotes = (ctx: MockContext) =>
+        ctx.sources
+            .filter((s) => (s.startedAt ?? Infinity) < Math.min(s.stoppedAt ?? Infinity, 2.3))
+            .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+
+    const expectHeard = (ctx: MockContext, expected: ReadonlyArray<readonly [number, number]>) => {
+        const heard = heardNotes(ctx);
+        expect(heard.map(pitchOf)).toEqual(expected.map(([pitch]) => pitch));
+        heard.forEach((source, i) => expect(source.startedAt).toBeCloseTo(expected[i]?.[1] ?? -1, 4));
+    };
+
+    const expectClicks = (ctx: MockContext, times: number[]) => {
+        const heard = ctx.oscillators.filter((osc) => (osc.startedAt ?? Infinity) < Math.min(osc.stoppedAt, 2.3));
+        expect(heard).toHaveLength(times.length);
+        heard.forEach((osc, i) => {
+            expect(osc.startedAt).toBeCloseTo(times[i] ?? -1, 4);
+            expect(osc.frequency.value).toBe(i % 4 === 0 ? 1800 : 1300);
+        });
+    };
+
+    const playTo = async (
+        time: number,
+        options?: Parameters<typeof makeEngine>[0] & { loop?: null; click?: boolean },
+    ) => {
+        const made = makeEngine({ score: beatScore(), ...options });
+        made.engine.setLoop(options?.loop === null ? null : LOOP);
+        made.engine.setMetronome(options?.click ?? false);
+        await made.engine.play();
+        await advance(made.ctx, Math.floor(time / 0.025) * 0.025);
+        made.ctx.currentTime = time;
+        return made;
+    };
+
+    describe.each([false, true])('with the metronome %s', (click) => {
+        it.each(EDITS.flatMap((edit) => [2.03, 1.88].map((time) => ({ ...edit, time }))))(
+            'plays only the next due note after a $name edit at $time s',
+            async ({ edit, next, rate, time }) => {
+                const { ctx, engine } = await playTo(time, { click });
+                const position = engine.getPositionTicks();
+                edit(engine);
+                expect(engine.getPositionTicks()).toBeCloseTo(position, 6);
+                await advance(ctx, 2.3 - time);
+
+                const nextAt = time + (2.08 - time) * rate;
+                expectHeard(ctx, [...BAR_ONE, [next, nextAt]]);
+                expectClicks(ctx, click ? [...BAR_ONE.map(([, at]) => at), nextAt] : []);
+                for (const source of ctx.sources.filter(
+                    (s) => !heardNotes(ctx).includes(s) && (s.startedAt ?? 0) < 2.3,
+                )) {
+                    expect(source.stoppedAt).toBe(time);
+                    expect(source.output?.disconnected).toBe(true);
+                }
+            },
+        );
+
+        it('repeats the first beat once when nothing changes', async () => {
+            const { ctx } = await playTo(2.3, { click });
+            expectHeard(ctx, [...BAR_ONE, [60, 2.08]]);
+            expectClicks(ctx, click ? [...BAR_ONE.map(([, at]) => at), 2.08] : []);
+        });
+
+        it('replaces the queued bar-two note when a loop is set just before its end', async () => {
+            const { ctx, engine } = await playTo(2.03, { click, loop: null });
+            engine.setLoop(LOOP);
+            await advance(ctx, 0.27);
+            expectHeard(ctx, [...BAR_ONE, [60, 2.08]]);
+            expectClicks(ctx, click ? [...BAR_ONE.map(([, at]) => at), 2.08] : []);
+        });
+    });
+
+    it.each(EDITS)('leaves a sounding note ringing through a $name edit', async ({ edit }) => {
+        const score = beatScore();
+        score.notes = score.notes.map((note) => (note.p === 63 ? { ...note, d: 960 } : note));
+        const { ctx, engine } = await playTo(2.03, { score });
+        const ringing = ctx.sources.find((s) => pitchOf(s) === 63);
+        const stopsAt = ringing?.stoppedAt;
+        expect(stopsAt).toBeGreaterThan(2.08);
+        edit(engine);
+        await advance(ctx, 0.27);
+        expect(ctx.sources.filter((s) => pitchOf(s) === 63)).toEqual([ringing]);
+        expect(ringing?.stoppedAt).toBe(stopsAt);
+        expect(ringing?.output?.disconnected).toBe(false);
+    });
+
+    it('does not restrike a downbeat already sounding ahead of its beat when the tempo changes', async () => {
+        const { ctx, engine } = await playTo(2.065, { attackLagSec: 0.02 });
+        engine.setBpm(121);
+        ctx.currentTime = 2.07;
+        engine.setBpm(122);
+        await advance(ctx, 0.23);
+        expectHeard(ctx, [...BAR_ONE.map(([pitch, at]) => [pitch, at - 0.02] as const), [60, 2.06]]);
+        expect(heardNotes(ctx).at(-1)?.stoppedAt).toBeGreaterThan(2.3);
+    });
+
+    it('fades a downbeat already sounding ahead of a return that no longer happens', async () => {
+        const { ctx, engine } = await playTo(2.065, { attackLagSec: 0.02 });
+        engine.setLoop(null);
+        await advance(ctx, 0.235);
+        const [stale, next] = heardNotes(ctx).slice(-2);
+        expect(heardNotes(ctx)).toHaveLength(6);
+        expect(stale && pitchOf(stale)).toBe(60);
+        expect(stale?.stoppedAt).toBeLessThan(2.15);
+        expect(next && pitchOf(next)).toBe(64);
+        expect(next?.startedAt).toBeCloseTo(2.065, 4);
+    });
+
+    it('keeps other notes of a chord when one already sounds ahead of the beat', async () => {
+        const score = beatScore();
+        score.notes = [{ p: 60, t: 0, d: 120, h: 0 }, { p: 84, t: 0, d: 120, h: 0 }, ...score.notes.slice(1)];
+        const buffers = fakeBuffers();
+        const early = buffers.get(84);
+        expect(early).toBeDefined();
+        if (early) {
+            early.attackLagSec = 0.02;
+        }
+        const { ctx, engine } = await playTo(2.065, { score, buffers });
+        engine.setBpm(121);
+        await advance(ctx, 0.235);
+        expect(heardNotes(ctx).slice(-2).map(pitchOf)).toEqual([84, 60]);
+        expect(heardNotes(ctx)).toHaveLength(7);
+    });
+
+    it.each([
+        ...EDITS.map((edit) => ({ ...edit, countIn: false })),
+        ...EDITS.map((edit) => ({ ...edit, countIn: true })),
+    ])('keeps a held note when a $name edit lands before playback enters it (count-in $countIn)', async (options) => {
+        const score = beatScore();
+        score.notes = [{ p: 60, t: 0, d: 1920, h: 0 }];
+        const { ctx, engine } = makeEngine({ score });
+        engine.setLoop(LOOP);
+        engine.seek(960);
+        await engine.play({ countIn: options.countIn });
+        ctx.currentTime = 0.02;
+        options.edit(engine);
+        const live = ctx.sources.filter((s) => (s.stoppedAt ?? 0) > (s.startedAt ?? 0));
+        expect(live).toHaveLength(1);
+        expect(live[0]?.output?.disconnected).toBe(false);
     });
 });
 

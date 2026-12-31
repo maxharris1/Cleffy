@@ -71,8 +71,12 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             };
         });
 
-    const withFixture = async (query: string, drive: (page: Page) => Promise<void>) => {
-        const page = await browser!.newPage({ viewport: { width: 1280, height: 800 } });
+    const withFixture = async (
+        query: string,
+        drive: (page: Page) => Promise<void>,
+        options: { viewport?: { width: number; height: number }; beforeLoad?: (page: Page) => Promise<void> } = {},
+    ) => {
+        const page = await browser!.newPage({ viewport: options.viewport ?? { width: 1280, height: 800 } });
         const problems: string[] = [];
         const hosts = new Set<string>();
         const visit = (url: string) => {
@@ -90,6 +94,9 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         page.context().on('request', (request) => visit(request.url()));
         const origin = new URL(server!.resolvedUrls!.local[0]!);
         try {
+            if (options.beforeLoad) {
+                await options.beforeLoad(page);
+            }
             await page.goto(`${origin.href}tests/ui/fixtures/scorePractice.html${query}`);
             await measureLabel(page, 0).waitFor();
             await waitForNotation(page, 0);
@@ -135,6 +142,30 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         });
     }, 60_000);
 
+    it('offers Studio and names both passes of the repeated last bar', async () => {
+        await withFixture('', async (page) => {
+            await page.getByRole('button', { name: 'Studio', exact: true }).waitFor();
+            const next = page.getByRole('button', { name: 'Next measure' });
+            for (let n = 1; n <= 13; n++) {
+                await next.click();
+                await measureLabel(page, n).waitFor();
+            }
+            await next.click();
+            await page.getByText('m. 14 (1st) / 14', { exact: true }).waitFor();
+            await next.click();
+            await page.getByText('m. 14 (2nd) / 14', { exact: true }).waitFor();
+        });
+    }, 60_000);
+
+    it('plays without a page position or a review in the missing_anchor state', async () => {
+        await withFixture('?state=missing_anchor', async (page) => {
+            expect(await page.getByRole('button', { name: 'Play', exact: true }).isDisabled()).toBe(false);
+            await page.getByRole('button', { name: 'Next measure' }).click();
+            await measureLabel(page, 1).waitFor();
+            expect(await page.locator('[data-render-scale] > .bg-accent\\/70').isVisible()).toBe(false);
+        });
+    }, 60_000);
+
     it('measures the playhead against its page while the view moves', async () => {
         await withFixture('', async (page) => {
             await page.getByRole('region', { name: 'Score' }).evaluate((score) => {
@@ -166,10 +197,96 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
     it('explains suspect meters in the meter_suspect state', async () => {
         await withFixture('?state=meter_suspect', async (page) => {
             const explanation = page.getByText("Some bars don't match their time signature.");
-            expect(await explanation.count()).toBe(0);
-            await page.getByRole('button', { name: '1 thing to know about this play-along' }).click();
             await explanation.waitFor();
+            const toggle = page.getByRole('button', { name: '1 thing to know about this play-along' });
+            expect(await toggle.getAttribute('aria-expanded')).toBe('false');
+            expect(await page.getByRole('list').count()).toBe(0);
+            await toggle.click();
+            expect(await toggle.getAttribute('aria-expanded')).toBe('true');
+            await page.getByRole('list').getByText("Some bars don't match their time signature.").waitFor();
         });
+    }, 60_000);
+
+    it('holds Play for review on a phone until Preview anyway', async () => {
+        await withFixture(
+            '?state=meter_suspect',
+            async (page) => {
+                const audioContexts = () =>
+                    page.evaluate(
+                        () => (window as unknown as { __audioContextCount?: number }).__audioContextCount ?? 0,
+                    );
+                const hasOverflow = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+
+                const canvasBox = await page.locator('canvas[data-page-index="0"]').boundingBox();
+                expect(canvasBox?.width ?? 0).toBeGreaterThan(200);
+                expect(canvasBox?.height ?? 0).toBeGreaterThan(100);
+                expect(await page.locator('[role="dialog"], [role="alertdialog"]').count()).toBe(0);
+
+                const reason = page.getByText("Some bars don't match their time signature.");
+                const preview = page.getByRole('button', { name: 'Preview anyway' });
+                const play = page.getByRole('button', { name: 'Play', exact: true });
+                await reason.waitFor();
+                await preview.waitFor();
+                expect(await play.isDisabled()).toBe(true);
+                expect(await hasOverflow()).toBe(false);
+
+                const previewBox = await preview.boundingBox();
+                expect(previewBox).not.toBeNull();
+                expect(previewBox!.x).toBeGreaterThanOrEqual(0);
+                expect(previewBox!.x + previewBox!.width).toBeLessThanOrEqual(390);
+
+                await play.click({ force: true });
+                await play.dispatchEvent('keydown', { key: 'Enter' });
+                await play.dispatchEvent('keydown', { key: ' ' });
+                await page.keyboard.press('Space');
+                expect(await audioContexts()).toBe(0);
+                expect(await play.getAttribute('aria-pressed')).toBe('false');
+
+                await preview.click();
+                expect(await preview.count()).toBe(0);
+                expect(await play.isDisabled()).toBe(false);
+                expect(
+                    await page
+                        .getByRole('button', { name: '1 thing to know about this play-along' })
+                        .getAttribute('aria-expanded'),
+                ).toBe('false');
+                expect(await hasOverflow()).toBe(false);
+
+                await play.click();
+                await page.waitForFunction(
+                    () => ((window as unknown as { __audioContextCount?: number }).__audioContextCount ?? 0) > 0,
+                    undefined,
+                    { timeout: 10_000 },
+                );
+                await page.waitForFunction(
+                    () => document.querySelector('button[aria-label="Play"]')?.getAttribute('aria-pressed') === 'true',
+                    undefined,
+                    { timeout: 10_000 },
+                );
+                await page.getByRole('button', { name: 'Pause', exact: true }).click();
+            },
+            {
+                viewport: { width: 390, height: 844 },
+                beforeLoad: async (page) => {
+                    await page.addInitScript(() => {
+                        const win = window as unknown as {
+                            AudioContext?: typeof AudioContext;
+                            __audioContextCount?: number;
+                        };
+                        win.__audioContextCount = 0;
+                        const NativeAudioContext = win.AudioContext;
+                        if (NativeAudioContext) {
+                            win.AudioContext = class extends NativeAudioContext {
+                                constructor(options?: AudioContextOptions) {
+                                    super(options);
+                                    win.__audioContextCount = (win.__audioContextCount ?? 0) + 1;
+                                }
+                            };
+                        }
+                    });
+                },
+            },
+        );
     }, 60_000);
 
     it('opens the ready state for an unknown state name', async () => {
