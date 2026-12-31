@@ -27,6 +27,7 @@ import type { ScoreData } from '@/types/scoreData';
 const SCHEDULER_INTERVAL_MS = 25;
 const HORIZON_S = 0.12;
 const START_DELAY_S = 0.08;
+const CLICK_STOP_S = 0.09;
 const RELEASE_TAU_S = 0.06;
 const RELEASE_STOP_S = 0.35;
 const MAX_ACTIVE_SOURCES = 64;
@@ -47,6 +48,7 @@ export interface AudioContextLike {
 
 export interface AudioParamLike {
     value: number;
+    cancelScheduledValues?(cancelTime: number): unknown;
     setValueAtTime(value: number, time: number): unknown;
     setTargetAtTime(target: number, time: number, timeConstant: number): unknown;
 }
@@ -71,6 +73,7 @@ export interface OscillatorLike {
     connect(target: unknown): unknown;
     start(when?: number): void;
     stop(when?: number): void;
+    onended: (() => void) | null;
 }
 
 export interface LoopRegion {
@@ -102,6 +105,15 @@ interface ActiveNote {
     gain: GainNodeLike;
 }
 
+type ClickKind = 'metronome' | 'count-in';
+
+interface ActiveClick {
+    osc: OscillatorLike;
+    gain: GainNodeLike;
+    kind: ClickKind;
+    endAt: number;
+}
+
 export class PlaybackEngine {
     private readonly score: ScoreData;
     private readonly onStatus: (status: PlaybackStatus) => void;
@@ -131,6 +143,7 @@ export class PlaybackEngine {
     private metronome = false;
     private timer: ReturnType<typeof setInterval> | null = null;
     private readonly active = new Set<ActiveNote>();
+    private readonly activeClicks = new Set<ActiveClick>();
     private warnedSourceCap = false;
     private destroyed = false;
 
@@ -155,7 +168,13 @@ export class PlaybackEngine {
 
     /** Current musical position in ticks (drives the playhead each frame). */
     getPositionTicks(): number {
-        if (!this.ctx || this.status === 'idle' || this.status === 'paused' || this.status === 'ended' || this.status === 'loading') {
+        if (
+            !this.ctx ||
+            this.status === 'idle' ||
+            this.status === 'paused' ||
+            this.status === 'ended' ||
+            this.status === 'loading'
+        ) {
             return this.pausedTick;
         }
         this.promotePendingAnchor(this.ctx.currentTime);
@@ -200,10 +219,11 @@ export class PlaybackEngine {
             const lead = clicks[0]?.offsetTicks ?? 0;
             // Count-in ticks run BEFORE the entry point, so the map extrapolates
             // back past zero; counting into a slow coda then counts slowly.
-            const leadSeconds = secondsAtTick(this.map, startTick) - secondsAtTick(this.map, startTick - lead);
+            const leadStart = secondsAtTick(this.map, startTick - lead);
+            const leadSeconds = secondsAtTick(this.map, startTick) - leadStart;
             for (const click of clicks) {
                 const before = secondsAtTick(this.map, startTick - click.offsetTicks);
-                this.scheduleClick(startAt + (before - secondsAtTick(this.map, startTick - lead)), click.accent);
+                this.scheduleClick(startAt + (before - leadStart), click.accent, 'count-in');
             }
             this.anchor = this.anchorAt(startTick, startAt + leadSeconds);
             this.setStatus(leadSeconds > 0 ? 'counting' : 'playing');
@@ -212,8 +232,7 @@ export class PlaybackEngine {
             this.setStatus('playing');
         }
         this.pendingAnchor = null;
-        this.nextNoteIndex = firstNoteIndexAtOrAfter(this.score.notes, startTick);
-        this.nextBeat = null;
+        this.resetCursors(startTick);
         this.scheduleSustainingNotesAt(startTick);
         this.startScheduler();
     }
@@ -225,6 +244,7 @@ export class PlaybackEngine {
         this.pausedTick = this.getPositionTicks();
         this.stopScheduler();
         this.cancelActiveNotes();
+        this.cancelClicks();
         this.setStatus('paused');
     }
 
@@ -245,10 +265,10 @@ export class PlaybackEngine {
         const clamped = Math.max(0, Math.min(this.score.totalTicks, Math.round(tick)));
         if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
             this.cancelActiveNotes();
+            this.cancelClicks();
             this.anchor = this.anchorAt(clamped, this.ctx.currentTime + 0.05);
             this.pendingAnchor = null;
-            this.nextNoteIndex = firstNoteIndexAtOrAfter(this.score.notes, clamped);
-            this.nextBeat = null;
+            this.resetCursors(clamped);
             this.scheduleSustainingNotesAt(clamped);
             if (this.status === 'counting') {
                 this.setStatus('playing');
@@ -268,11 +288,17 @@ export class PlaybackEngine {
         if (wasPlaying && this.ctx) {
             // Read the position on the OLD map before rebuilding, then re-anchor
             // on the new one, or the playhead jumps when the tempo changes.
+            const now = this.ctx.currentTime;
             const positionNow = this.getPositionTicks();
-            this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
-            this.anchor = this.anchorAt(positionNow, this.ctx.currentTime);
+            this.cancelClicks();
             this.pendingAnchor = null;
-            this.nextBeat = null;
+            // A fermata holds the playhead on a beat that already sounded on the old map.
+            const beatFrom = this.timeOfTick(positionNow) < now ? Math.floor(positionNow) + 1 : positionNow;
+            this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
+            this.anchor = this.anchorAt(positionNow, now);
+            if (this.metronome) {
+                this.rescheduleBeats(now, beatFrom);
+            }
         } else {
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
         }
@@ -310,14 +336,31 @@ export class PlaybackEngine {
     }
 
     setMetronome(on: boolean): void {
+        if (this.metronome === on) {
+            return;
+        }
         this.metronome = on;
-        this.nextBeat = null;
+        if (!on) {
+            this.cancelClicks('metronome');
+            this.nextBeat = null;
+        } else if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
+            this.rescheduleBeats(this.ctx.currentTime);
+        }
     }
 
     setLoop(loop: LoopRegion | null): void {
         this.loop = loop && loop.endTick > loop.startTick ? loop : null;
-        this.pendingAnchor = null;
-        if (this.loop && this.status !== 'playing' && this.status !== 'counting') {
+        if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
+            const now = this.ctx.currentTime;
+            this.promotePendingAnchor(now);
+            const wrapInHorizon =
+                this.pendingAnchor || (this.loop && this.timeOfTick(this.loop.endTick) < now + HORIZON_S);
+            this.pendingAnchor = null;
+            if (this.metronome && wrapInHorizon) {
+                this.cancelClicks('metronome');
+                this.rescheduleBeats(now);
+            }
+        } else if (this.loop) {
             // Snap a paused transport into the loop so Play starts inside it.
             if (this.pausedTick < this.loop.startTick || this.pausedTick >= this.loop.endTick) {
                 this.seek(this.loop.startTick);
@@ -333,6 +376,7 @@ export class PlaybackEngine {
         this.destroyed = true;
         this.stopScheduler();
         this.cancelActiveNotes();
+        this.cancelClicks();
         this.teardownGraph();
         // Do not close the shared AudioContext — Hear / next PlaybackEngine reuse it.
         this.ctx = null;
@@ -448,12 +492,22 @@ export class PlaybackEngine {
         return nominal > 0 ? bpm / nominal : 1;
     }
 
-    private schedulerTick(): void {
-        const ctx = this.ctx;
-        if (!ctx || (this.status !== 'playing' && this.status !== 'counting')) {
+    private resetCursors(tick: number): void {
+        this.nextNoteIndex = firstNoteIndexAtOrAfter(this.score.notes, tick);
+        this.nextBeat = this.metronome ? this.firstBeatAtOrAfter(tick) : null;
+    }
+
+    private rescheduleBeats(now: number, position = this.getPositionTicks()): void {
+        const tick = this.pendingAnchor?.tick ?? Math.max(this.anchor.tick, Math.floor(position));
+        this.nextBeat = this.firstBeatAtOrAfter(tick);
+        // A beat due before the next timer tick would be skipped as past.
+        this.schedulerTick(now);
+    }
+
+    private schedulerTick(now = this.ctx?.currentTime): void {
+        if (now === undefined || (this.status !== 'playing' && this.status !== 'counting')) {
             return;
         }
-        const now = ctx.currentTime;
         this.promotePendingAnchor(now);
         if (this.status === 'counting' && now >= this.anchor.ctxTime) {
             this.setStatus('playing');
@@ -465,7 +519,7 @@ export class PlaybackEngine {
 
             this.scheduleNotesUpTo(regionEnd, horizon);
             if (this.metronome) {
-                this.scheduleBeatsUpTo(regionEnd, horizon);
+                this.scheduleBeatsUpTo(regionEnd, horizon, now);
             }
 
             if (this.loop && this.timeOfTick(this.loop.endTick) < horizon && !this.pendingAnchor) {
@@ -475,8 +529,7 @@ export class PlaybackEngine {
                     ctxTime: this.timeOfTick(this.loop.endTick),
                     baseSeconds: secondsAtTick(this.map, this.loop.startTick),
                 };
-                this.nextNoteIndex = firstNoteIndexAtOrAfter(this.score.notes, this.loop.startTick);
-                this.nextBeat = null;
+                this.resetCursors(this.loop.startTick);
                 // Do not scheduleSustainingNotesAt here — notes that began before the
                 // loop start would ghost-retrigger on every wrap.
                 continue;
@@ -537,26 +590,17 @@ export class PlaybackEngine {
         }
     }
 
-    private scheduleBeatsUpTo(regionEnd: number, horizon: number): void {
-        for (let guard = 0; guard < 128; guard++) {
-            if (this.nextBeat === null) {
-                this.nextBeat = this.firstBeatAtOrAfter(Math.max(this.schedulingPositionFloor(), 0));
-            }
-            if (this.nextBeat === null || this.nextBeat.tick >= regionEnd) {
-                return;
-            }
+    private scheduleBeatsUpTo(regionEnd: number, horizon: number, now: number): void {
+        while (this.nextBeat && this.nextBeat.tick < regionEnd) {
             const at = this.timeOfTick(this.nextBeat.tick);
             if (at >= horizon) {
                 return;
             }
-            this.scheduleClick(at, this.nextBeat.accent);
+            if (at >= now) {
+                this.scheduleClick(at, this.nextBeat.accent, 'metronome');
+            }
             this.nextBeat = this.firstBeatAtOrAfter(this.nextBeat.tick + 1);
         }
-    }
-
-    /** Where beat scheduling should begin: the scheduling anchor's tick. */
-    private schedulingPositionFloor(): number {
-        return (this.pendingAnchor ?? this.anchor).tick;
     }
 
     private firstBeatAtOrAfter(tick: number): BeatTick | null {
@@ -630,7 +674,7 @@ export class PlaybackEngine {
         };
     }
 
-    private scheduleClick(at: number, accent: boolean): void {
+    private scheduleClick(at: number, accent: boolean, kind: ClickKind): void {
         const ctx = this.ctx;
         const clickBus = this.clickBus;
         if (!ctx || !clickBus) {
@@ -644,8 +688,37 @@ export class PlaybackEngine {
         gain.gain.setTargetAtTime(0, at + 0.012, 0.015);
         osc.connect(gain);
         gain.connect(clickBus);
+        const entry = { osc, gain, kind, endAt: at + CLICK_STOP_S };
+        this.activeClicks.add(entry);
+        osc.onended = () => this.releaseClick(entry);
         osc.start(at);
-        osc.stop(at + 0.09);
+        osc.stop(entry.endAt);
+    }
+
+    private releaseClick(entry: ActiveClick): void {
+        this.activeClicks.delete(entry);
+        entry.osc.onended = null;
+        entry.gain.disconnect();
+    }
+
+    private cancelClicks(kind?: ClickKind): void {
+        const now = this.ctx?.currentTime ?? 0;
+        for (const entry of this.activeClicks) {
+            if (kind && entry.kind !== kind) {
+                continue;
+            }
+            this.releaseClick(entry);
+            if (entry.endAt <= now) {
+                continue;
+            }
+            entry.gain.gain.cancelScheduledValues?.(now);
+            entry.gain.gain.setValueAtTime(0, now);
+            try {
+                entry.osc.stop(now);
+            } catch {
+                continue;
+            }
+        }
     }
 
     private cancelActiveNotes(): void {
