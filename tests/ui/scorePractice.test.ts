@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
 const ROOT = process.cwd();
 const PAST_TEMPO_SAVE_MS = 700;
+const SAME_STRIKE_S = 0.1;
 
 describe('the score practice fixture stays out of production', () => {
     it('is named by no app source, page entry or build config', () => {
@@ -209,27 +210,71 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
     const soundingNow = (page: Page, name: 'Left' | 'Right', pitch: string | RegExp) =>
         handGuide(page, name).getByRole('definition').first().getByText(pitch, { exact: true });
 
-    const countAudioContexts = async (page: Page) => {
+    type AudioLog = {
+        contexts: number;
+        destinationConnects: number;
+        starts: { buffer: number; rate: number; at: number }[];
+    };
+
+    const recordAudio = async (page: Page) => {
         await page.addInitScript(() => {
-            const win = window as unknown as {
-                AudioContext?: typeof AudioContext;
-                __audioContextCount?: number;
-            };
-            win.__audioContextCount = 0;
-            const NativeAudioContext = win.AudioContext;
-            if (NativeAudioContext) {
-                win.AudioContext = class extends NativeAudioContext {
-                    constructor(options?: AudioContextOptions) {
-                        super(options);
-                        win.__audioContextCount = (win.__audioContextCount ?? 0) + 1;
+            const log: AudioLog = { contexts: 0, destinationConnects: 0, starts: [] };
+            const buffers: (AudioBuffer | null)[] = [];
+            Object.assign(window, {
+                __audioLog: log,
+                AudioContext: new Proxy(AudioContext, {
+                    construct(target, args, newTarget) {
+                        log.contexts++;
+                        return Reflect.construct(target, args, newTarget) as AudioContext;
+                    },
+                }),
+            });
+            AudioNode.prototype.connect = new Proxy(AudioNode.prototype.connect, {
+                apply(target, node: AudioNode, args) {
+                    if (args[0] === node.context.destination) {
+                        log.destinationConnects++;
                     }
-                };
-            }
+                    return Reflect.apply(target, node, args) as unknown;
+                },
+            });
+            AudioBufferSourceNode.prototype.start = new Proxy(AudioBufferSourceNode.prototype.start, {
+                apply(target, source: AudioBufferSourceNode, args) {
+                    if (!buffers.includes(source.buffer)) {
+                        buffers.push(source.buffer);
+                    }
+                    log.starts.push({
+                        buffer: buffers.indexOf(source.buffer),
+                        rate: source.playbackRate.value,
+                        at: Number(args[0] ?? 0),
+                    });
+                    return Reflect.apply(target, source, args) as unknown;
+                },
+            });
         });
     };
 
-    const audioContexts = (page: Page) =>
-        page.evaluate(() => (window as unknown as { __audioContextCount?: number }).__audioContextCount ?? 0);
+    const probe = (page: Page) =>
+        page.evaluate(() => ({
+            ...(window as unknown as { __audioLog: AudioLog }).__audioLog,
+            docOpens: performance.getEntriesByName('cleffy:pdf-doc-open').length,
+        }));
+
+    const waitForNewStart = (page: Page, startsBefore: number) =>
+        page.waitForFunction(
+            (count) => (window as unknown as { __audioLog: AudioLog }).__audioLog.starts.length > count,
+            startsBefore,
+            { timeout: 10_000 },
+        );
+
+    const duplicateStarts = (starts: AudioLog['starts']) =>
+        starts.filter((a, i) =>
+            starts
+                .slice(i + 1)
+                .some((b) => a.buffer === b.buffer && a.rate === b.rate && Math.abs(a.at - b.at) < SAME_STRIKE_S),
+        );
+
+    const expectOneSession = async (page: Page) =>
+        expect(await probe(page)).toMatchObject({ contexts: 1, destinationConnects: 1, docOpens: 1 });
 
     it('keeps playing through the Studio page turn and returns paused on both Escape and Back', async () => {
         await withFixture(
@@ -242,6 +287,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 const play = page.getByRole('button', { name: 'Play', exact: true });
                 const pause = page.getByRole('button', { name: 'Pause', exact: true });
                 const next = page.getByRole('button', { name: 'Next measure' });
+                const previous = page.getByRole('button', { name: 'Previous measure' });
                 for (let n = 1; n <= 7; n++) {
                     await next.click();
                     await measureLabel(page, n).waitFor();
@@ -264,9 +310,10 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await page.evaluate(
                     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
                 );
-                const pausedLabel = await host.getByText(/^m\. \d+ \/ 14$/).innerText();
-                expect(pausedLabel).toBe('m. 8 / 14');
+                expect(await host.getByText('m. 8 / 14', { exact: true }).isVisible()).toBe(true);
                 const pausedTick = await seek.inputValue();
+                expect(Number(pausedTick)).toBeGreaterThanOrEqual(12000);
+                expect(Number(pausedTick)).toBeLessThan(13440);
                 const paused = await stripMarks(page);
                 expect(paused.fits).toBe(true);
                 expect(paused.x0).toBeCloseTo(0.0242, 2);
@@ -274,27 +321,53 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 expect(paused.x).toBeGreaterThanOrEqual(0.0894 - 0.001);
                 expect(paused.x).toBeLessThan(paused.x1);
 
-                const checkReturn = async () => {
+                const checkReturn = async (n: number, pageIndex: number, x: number) => {
                     await host.waitFor({ state: 'detached' });
                     expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
-                    expect(await page.getByText(pausedLabel, { exact: true }).isVisible()).toBe(true);
+                    expect(await measureLabel(page, n).isVisible()).toBe(true);
                     expect(await play.getAttribute('aria-pressed')).toBe('false');
                     expect(await pause.getAttribute('aria-pressed')).toBe('true');
-                    await waitForNotation(page, 1);
-                    await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(paused.x, 2);
-                    expect(await audioContexts(page)).toBe(1);
+                    await waitForNotation(page, pageIndex);
+                    await expect.poll(async () => (await playheadOnPage(page, pageIndex)).x).toBeCloseTo(x, 2);
+                    await expectOneSession(page);
+                    const { starts } = await probe(page);
+                    await page.waitForTimeout(500);
+                    expect((await probe(page)).starts).toHaveLength(starts.length);
                 };
                 await page.keyboard.press('Escape');
-                await checkReturn();
+                await checkReturn(8, 1, paused.x);
                 await studio.click();
                 await waitForStrip(page, 1);
-                expect(await host.getByText(pausedLabel, { exact: true }).isVisible()).toBe(true);
+                expect(await host.getByText('m. 8 / 14', { exact: true }).isVisible()).toBe(true);
                 expect(await seek.inputValue()).toBe(pausedTick);
                 expect(await play.getAttribute('aria-pressed')).toBe('false');
+
+                await next.click();
+                await measureLabel(page, 9).waitFor();
+                await previous.click();
+                await measureLabel(page, 8).waitFor();
+                await previous.click();
+                await measureLabel(page, 7).waitFor();
+                await waitForStrip(page, 0);
+                expect(await seek.inputValue()).toBe('10560');
+                expect(await play.getAttribute('aria-pressed')).toBe('false');
+                const turnedBack = await stripMarks(page);
+                expect(turnedBack.fits).toBe(true);
+                expect(turnedBack.x).toBeCloseTo(0.8046, 2);
+                expect(turnedBack.x0).toBeCloseTo(0.7808, 2);
+                expect(turnedBack.x1).toBeCloseTo(0.975, 2);
                 await back.click();
-                await checkReturn();
+                await checkReturn(7, 0, 0.8046);
+
+                const startsBeforeResume = (await probe(page)).starts.length;
+                expect(startsBeforeResume).toBeGreaterThan(0);
+                await play.click();
+                await waitForNewStart(page, startsBeforeResume);
+                await pause.click();
+                await expectOneSession(page);
+                expect(duplicateStarts((await probe(page)).starts)).toEqual([]);
             },
-            { beforeLoad: countAudioContexts },
+            { beforeLoad: recordAudio },
         );
     }, 60_000);
 
@@ -353,18 +426,30 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 const host = page.getByRole('region', { name: 'Studio', exact: true });
                 const next = page.getByRole('button', { name: 'Next measure' });
                 const muteLeft = page.getByRole('button', { name: 'Mute left hand' });
+                const rightLevel = page.getByLabel('Right hand volume');
                 const tempo = page.getByLabel('Tempo in beats per minute');
                 const loopEdges = page
                     .getByText('Looping bars')
                     .locator('..')
                     .getByText(/^m\. \d+$/);
                 const overflows = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+                const playBriefly = async () => {
+                    const { length } = (await probe(page)).starts;
+                    await page.getByRole('button', { name: 'Play', exact: true }).click();
+                    await waitForNewStart(page, length);
+                    await page.getByRole('button', { name: 'Pause', exact: true }).click();
+                };
 
                 await studio.click();
                 await waitForStrip(page, 0);
+                await playBriefly();
+                await page.getByRole('button', { name: 'Rewind to start' }).click();
+                await measureLabel(page, 0).waitFor();
                 await next.click();
                 await measureLabel(page, 1).waitFor();
                 await muteLeft.click();
+                await rightLevel.fill('40');
+                expect(await rightLevel.inputValue()).toBe('40');
                 await tempo.fill('72');
                 await tempo.press('Enter');
                 await page.getByRole('button', { name: 'Loop a few bars' }).click();
@@ -397,20 +482,47 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 expect(await loopEdges.allInnerTexts()).toEqual(loop);
                 await page.getByRole('button', { name: 'Show playback options' }).click();
                 expect(await muteLeft.getAttribute('aria-pressed')).toBe('true');
+                expect(await rightLevel.inputValue()).toBe('40');
                 expect(await tempo.inputValue()).toBe('72');
                 expect(await overflows()).toBe(false);
+
+                await studio.click();
+                await waitForStrip(page, 0);
+                await handGuide(page, 'Left').getByText('Muted', { exact: true }).waitFor();
+                await soundingNow(page, 'Left', 'C3').waitFor();
+                expect(await muteLeft.getAttribute('aria-pressed')).toBe('true');
+                expect(await rightLevel.inputValue()).toBe('40');
+                expect(await tempo.inputValue()).toBe('72');
+                expect(await loopEdges.allInnerTexts()).toEqual(loop);
+                await page.keyboard.press('Escape');
+                await host.waitFor({ state: 'detached' });
+                await playBriefly();
+                await expectOneSession(page);
             },
-            { viewport: { width: 390, height: 844 } },
+            { viewport: { width: 390, height: 844 }, beforeLoad: recordAudio },
         );
     }, 60_000);
 
     it('marks nothing on the Studio strip in the missing_anchor state', async () => {
         await withFixture('?state=missing_anchor', async (page) => {
+            const host = page.getByRole('region', { name: 'Studio', exact: true });
+            const marks = page.locator('[data-strip-playhead], [data-strip-highlight]');
             await page.getByRole('button', { name: 'Studio', exact: true }).click();
             await waitForStrip(page, 0);
-            await page.getByRole('button', { name: 'Next measure' }).click();
-            await measureLabel(page, 1).waitFor();
-            expect(await page.locator('[data-strip-playhead], [data-strip-highlight]').count()).toBe(0);
+            for (let n = 1; n <= 8; n++) {
+                await page.getByRole('button', { name: 'Next measure' }).click();
+                await measureLabel(page, n).waitFor();
+                expect(await marks.count()).toBe(0);
+            }
+            await page.getByRole('button', { name: 'Previous measure' }).click();
+            await measureLabel(page, 7).waitFor();
+            expect(await marks.count()).toBe(0);
+
+            await page.keyboard.press('Escape');
+            await host.waitFor({ state: 'detached' });
+            expect(await measureLabel(page, 7).isVisible()).toBe(true);
+            expect(await page.locator('[data-render-scale] > .bg-accent\\/70').isVisible()).toBe(false);
+            expect(await page.evaluate(() => performance.getEntriesByName('cleffy:pdf-doc-open').length)).toBe(1);
         });
     }, 60_000);
 
@@ -483,7 +595,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await play.dispatchEvent('keydown', { key: 'Enter' });
                 await play.dispatchEvent('keydown', { key: ' ' });
                 await page.keyboard.press('Space');
-                expect(await audioContexts(page)).toBe(0);
+                expect((await probe(page)).contexts).toBe(0);
                 expect(await play.getAttribute('aria-pressed')).toBe('false');
 
                 await preview.click();
@@ -498,7 +610,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
 
                 await play.click();
                 await page.waitForFunction(
-                    () => ((window as unknown as { __audioContextCount?: number }).__audioContextCount ?? 0) > 0,
+                    () => (window as unknown as { __audioLog: AudioLog }).__audioLog.contexts > 0,
                     undefined,
                     { timeout: 10_000 },
                 );
@@ -511,7 +623,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             },
             {
                 viewport: { width: 390, height: 844 },
-                beforeLoad: countAudioContexts,
+                beforeLoad: recordAudio,
             },
         );
     }, 60_000);
