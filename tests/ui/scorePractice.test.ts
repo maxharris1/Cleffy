@@ -203,6 +203,12 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             };
         });
 
+    const handGuide = (page: Page, name: 'Left' | 'Right') =>
+        page.getByRole('group', { name: `${name} hand guide`, exact: true });
+
+    const soundingNow = (page: Page, name: 'Left' | 'Right', pitch: string | RegExp) =>
+        handGuide(page, name).getByRole('definition').first().getByText(pitch, { exact: true });
+
     const countAudioContexts = async (page: Page) => {
         await page.addInitScript(() => {
             const win = window as unknown as {
@@ -248,8 +254,10 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 expect(await back.evaluate((button) => button === document.activeElement)).toBe(true);
                 expect(await host.getByText('m. 7 / 14', { exact: true }).isVisible()).toBe(true);
                 expect(await pause.getAttribute('aria-pressed')).toBe('true');
+                await soundingNow(page, 'Left', /^(C2|G2)$/).waitFor();
 
                 await host.getByText('m. 8 / 14', { exact: true }).waitFor();
+                await soundingNow(page, 'Left', 'C3').waitFor();
                 await waitForStrip(page, 1);
                 await pause.click();
                 await play.waitFor();
@@ -335,6 +343,65 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             expect(await host.count()).toBe(0);
             expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
         });
+    }, 60_000);
+
+    it('keeps a muted hand, slower tempo and loop from Studio on a phone', async () => {
+        await withFixture(
+            '',
+            async (page) => {
+                const studio = page.getByRole('button', { name: 'Studio', exact: true });
+                const host = page.getByRole('region', { name: 'Studio', exact: true });
+                const next = page.getByRole('button', { name: 'Next measure' });
+                const muteLeft = page.getByRole('button', { name: 'Mute left hand' });
+                const tempo = page.getByLabel('Tempo in beats per minute');
+                const loopEdges = page
+                    .getByText('Looping bars')
+                    .locator('..')
+                    .getByText(/^m\. \d+$/);
+                const overflows = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+
+                await studio.click();
+                await waitForStrip(page, 0);
+                await next.click();
+                await measureLabel(page, 1).waitFor();
+                await muteLeft.click();
+                await tempo.fill('72');
+                await tempo.press('Enter');
+                await page.getByRole('button', { name: 'Loop a few bars' }).click();
+                await page.getByRole('button', { name: 'Move loop end back one bar' }).click();
+                const loop = await loopEdges.allInnerTexts();
+                expect(loop).toHaveLength(2);
+
+                await handGuide(page, 'Left').getByText('Muted', { exact: true }).waitFor();
+                await soundingNow(page, 'Left', 'C3').waitFor();
+                await soundingNow(page, 'Right', 'E5 G5').waitFor();
+                expect(await overflows()).toBe(false);
+                expect((await stripMarks(page)).fits).toBe(true);
+                const outside = await host.evaluate((room) =>
+                    [...room.querySelectorAll('button, input, [data-studio-guide]')]
+                        .filter((element) => {
+                            const box = element.getBoundingClientRect();
+                            return (
+                                box.left < 0 ||
+                                box.top < 0 ||
+                                box.right > window.innerWidth ||
+                                box.bottom > window.innerHeight
+                            );
+                        })
+                        .map((element) => element.getAttribute('aria-label') ?? element.textContent),
+                );
+                expect(outside).toEqual([]);
+
+                await host.getByRole('button', { name: 'Back to score' }).click();
+                await host.waitFor({ state: 'detached' });
+                expect(await loopEdges.allInnerTexts()).toEqual(loop);
+                await page.getByRole('button', { name: 'Show playback options' }).click();
+                expect(await muteLeft.getAttribute('aria-pressed')).toBe('true');
+                expect(await tempo.inputValue()).toBe('72');
+                expect(await overflows()).toBe(false);
+            },
+            { viewport: { width: 390, height: 844 } },
+        );
     }, 60_000);
 
     it('marks nothing on the Studio strip in the missing_anchor state', async () => {
