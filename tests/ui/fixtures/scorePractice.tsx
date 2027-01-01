@@ -1,11 +1,11 @@
 import '@/index.css';
 
 import { PDFDocument } from 'pdf-lib';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
-import { Studio } from '@/features/playback/studio/Studio';
+import { Studio, type StudioGuideRenderer } from '@/features/playback/studio/Studio';
 import { TransportBar } from '@/features/playback/TransportBar';
 import { usePlayback } from '@/features/playback/usePlayback';
 import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
@@ -224,6 +224,11 @@ const STATES = new Map([
     ['missing_tempo', readyWith({ defaultBpm: null, tempos: undefined })],
 ]);
 
+const GUIDES = new Map<string, StudioGuideRenderer>([
+    ['guide_pending', lazy(() => new Promise<never>(() => undefined))],
+    ['guide_error', lazy(() => Promise.reject(new Error('Synthetic guide failed to load')))],
+]);
+
 const stateName = new URLSearchParams(location.search).get('state') ?? '';
 const analysis = STATES.get(stateName) ?? readyWith({});
 const loadPdf = stateName === 'five_lines' ? engraveFiveLines : fetchTinyPdf;
@@ -260,6 +265,7 @@ export const Fixture = () => {
                                 score={playbackFeature.score}
                                 title="Practice study"
                                 getEngine={getEngine}
+                                guide={GUIDES.get(stateName)}
                                 warning={warning}
                                 onDismissWarning={dismissWarning}
                                 reviewApproved={reviewApproved}
