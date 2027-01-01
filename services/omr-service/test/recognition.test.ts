@@ -1191,6 +1191,103 @@ describe('opening pickup after picture-only covers', () => {
             expect(score.defaultBpm).toBe(defaultBpm);
             expectSameClock(score, fullRead);
         });
+
+        const analyzeDivided = async (marks: BarMarks, newMovement: boolean) => {
+            engine.filesForSheets = (from, to) => {
+                const first = from === 1 ? 1 : 5;
+                const last = to === 3 ? 4 : 8;
+                const starts = newMovement && first === 1 && last === 8 ? [1, 5] : [first];
+                return [
+                    ...starts.map((start, i) => ({
+                        name: `divided.mvt${i + 1}.mxl`,
+                        content: waltzMovement(start, (starts[i + 1] ?? last + 1) - 1, marks, 4),
+                    })),
+                    { name: 'divided.omr', content: omrOfSheets(BLANK_THIRD.slice(from - 1, to), from) },
+                ];
+            };
+            const { score, timings } = await analyze(5);
+            const { score: fullRead } = await analyze(1);
+            return { score, timings, fullRead };
+        };
+
+        const DIVIDED: [string, BarMarks, { opens: number[][]; continues: number[][] }][] = [
+            [
+                'a closing rate before a repeat',
+                { 3: { opens: true }, 4: { closes: true, closing: quarter(90) }, 5: { directions: quarter(121) } },
+                { opens: [[11520, 121]], continues: [[11520, 121]] },
+            ],
+            [
+                'a closing rate with no repeat',
+                { 4: { closing: quarter(90) }, 5: { directions: quarter(121) } },
+                {
+                    opens: [
+                        [7680, 90],
+                        [7680, 121],
+                    ],
+                    continues: [[7680, 121]],
+                },
+            ],
+            [
+                'an equal rate with holds on both sides',
+                { 1: { directions: quarter(61) }, 4: { fermata: true }, 5: { directions: quarter(61), fermata: true } },
+                {
+                    opens: [
+                        [0, 61],
+                        [7680, 61],
+                    ],
+                    continues: [[0, 61]],
+                },
+            ],
+            [
+                'an equal rate printed later in the range',
+                { 1: { directions: quarter(61) }, 6: { directions: quarter(61) } },
+                {
+                    opens: [
+                        [0, 61],
+                        [9600, 61],
+                    ],
+                    continues: [[0, 61]],
+                },
+            ],
+        ];
+        it.each(
+            DIVIDED.flatMap(([name, marks, expected]): [string, string, BarMarks, boolean, number[][]][] => [
+                ['opens a movement', name, marks, true, expected.opens],
+                ['continues', name, marks, false, expected.continues],
+            ]),
+        )(
+            'reads the whole score when music after a blank shared sheet %s and the rate depends on it: %s',
+            async (_music, _name, marks, newMovement, expected) => {
+                const { score, timings, fullRead } = await analyzeDivided(marks, newMovement);
+                expect(clock(fullRead)).toEqual(expected);
+                expect(clock(score)).toEqual(expected);
+                expectSameClock(score, fullRead);
+                expect(timings?.parallelPath).toBe('serial_fallback');
+                expect(timings?.parallelFallbackReasons).toEqual(['tempo_movement_unclear sheet=3']);
+            },
+        );
+
+        const SETTLED: [string, BarMarks][] = [
+            ['no rate', {}],
+            ['one rate before it', { 1: { directions: quarter(61) } }],
+            ['one rate after it', { 5: { directions: quarter(121) } }],
+            ['a different rate after it', { 1: { directions: quarter(61) }, 5: { directions: quarter(121) } }],
+            [
+                'a slowdown that the next rate ends',
+                { 1: { directions: quarter(110) }, 4: { directions: words('rit.') }, 5: { directions: quarter(101) } },
+            ],
+        ];
+        it.each(
+            SETTLED.flatMap(([name, marks]): [string, string, BarMarks, boolean][] => [
+                [name, 'opens a movement', marks, true],
+                [name, 'continues', marks, false],
+            ]),
+        )('still merges across a blank shared sheet with %s when the music %s', async (_n, _m, marks, newMovement) => {
+            const { score, timings, fullRead } = await analyzeDivided(marks, newMovement);
+            expect(timings?.parallelPath).toBe('merged');
+            expect(score.notes).toEqual(fullRead.notes);
+            expectSameClock(score, fullRead);
+        });
     });
 
     it.each([

@@ -324,6 +324,20 @@ const orphanReturnPastOverlap = (earlier: ScoreDataPart, later: ScoreDataPart): 
 };
 
 /**
+ * Whether the rates differ when the later range continues the earlier one's last
+ * movement and when it opens a new one.
+ */
+const movementBreakChangesTempos = (earlier: readonly TempoBar[], later: readonly TempoBar[]): boolean => {
+    const outgoing = earlier.slice(Math.max(0, earlier.map((bar) => bar.opensMovement).lastIndexOf(true)));
+    const nextBreak = later.findIndex((bar, i) => i > 0 && bar.opensMovement);
+    const incoming = nextBreak < 0 ? later : later.slice(0, nextBreak);
+    const ratesOf = (bars: readonly TempoBar[], startTick: number) => resolveTempos(bars, startTick, new Set());
+    const before = ratesOf(outgoing, 0);
+    const apart = [...before.tempos, ...ratesOf(incoming, before.endTick).tempos];
+    return JSON.stringify(ratesOf([...outgoing, ...incoming], 0).tempos) !== JSON.stringify(apart);
+};
+
+/**
  * Tempo joins where the two ranges, read apart, cannot give the full read's clock:
  *
  * - `tempo_ramp_at_seam`: the full read spreads a rit. or accel. past the join; the
@@ -337,11 +351,13 @@ const orphanReturnPastOverlap = (earlier: ScoreDataPart, later: ScoreDataPart): 
  * - `tempo_ending_entry`: a repeat restores its opening rate, then skips to an ending right
  *   after the shared sheet. The full read goes back to the rate printed just before that
  *   ending; the later range may have no opening rate to compare it with.
+ * - `tempo_movement_unclear`: the later range has no music on the shared sheet, so it cannot
+ *   show whether its first bar opens a movement, and the rates depend on the answer.
  *
  * The first three need one movement to cross the join. They do not apply when the later
  * range shows a new movement starting right after the shared sheet, unless a mark past the
  * shared movement's last note sets the new one's rate. When the shared sheet has no music,
- * nothing shows a new movement, so it is read as a continuation.
+ * they read the later range as a continuation.
  */
 const tempoSeamReasons = (earlier: ScoreDataPart, later: ScoreDataPart): string[] => {
     const reasons: string[] = [];
@@ -397,6 +413,10 @@ const tempoSeamReasons = (earlier: ScoreDataPart, later: ScoreDataPart): string[
         if (printedRate?.bpm !== earlier.score.tempos?.at(-1)?.bpm) {
             reasons.push(`tempo_ending_entry sheet=${later.sheets.from}`);
         }
+    }
+
+    if (firstKept === 0 && movementBreakChangesTempos(earlier.tempoBars ?? [], later.tempoBars ?? [])) {
+        reasons.push(`tempo_movement_unclear sheet=${later.sheets.from}`);
     }
     return reasons;
 };
