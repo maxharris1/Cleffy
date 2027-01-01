@@ -102,6 +102,7 @@ const engineSnapshot = (score: ScoreData, engine: PlaybackEngine | null) =>
         engine?.getPositionTicks() ?? 0,
         score.ticksPerQuarter * LOOKAHEAD_QUARTERS,
         engine?.getLoop(),
+        engine?.getAudibleFromTick(),
     );
 
 export const Studio = ({

@@ -23,7 +23,8 @@ const inViewer = (props: Partial<StudioProps> = {}) => (
 
 const engineAt = (tick: number) => {
     const getPositionTicks = vi.fn(() => tick);
-    return { getPositionTicks, engine: { getPositionTicks, getLoop: () => null } as unknown as PlaybackEngine };
+    const engine = { getPositionTicks, getLoop: () => null, getAudibleFromTick: () => 0 } as unknown as PlaybackEngine;
+    return { getPositionTicks, engine };
 };
 
 const hand = (name: 'Left' | 'Right') => screen.getByRole('group', { name: `${name} hand guide` });
@@ -60,8 +61,7 @@ afterEach(() => {
 
 describe('Studio', () => {
     it('follows one engine position in the guide, PDF strip and seek rail using the supplied document', async () => {
-        const getPositionTicks = vi.fn(() => 2400);
-        const engine = { getPositionTicks, getLoop: () => null } as unknown as PlaybackEngine;
+        const { engine, getPositionTicks } = engineAt(2400);
         const page = { width: 600, height: 800 };
         const getPage = vi.fn(async () => ({
             getViewport: () => page,
@@ -118,6 +118,23 @@ describe('Studio', () => {
         const guide = container.querySelector('[data-studio-guide]')!;
         expect(guide).toContainElement(screen.getByRole('region', { name: 'Pitch and hand guide' }));
         expect(guide.querySelectorAll('canvas, svg, img')).toHaveLength(0);
+    });
+
+    it('reads out the pickup after a seek to before the loop, and drops its tails inside the loop', async () => {
+        const { PlaybackEngine: RealEngine } = await vi.importActual<{ PlaybackEngine: typeof PlaybackEngine }>(
+            '@/features/playback/PlaybackEngine',
+        );
+        const engine = new RealEngine({ score: tinyScore, bpm: 96, onStatus: vi.fn() });
+        engine.setLoop({ startTick: 4320, endTick: 8160 });
+        engine.seek(4800);
+        render(inViewer({ getEngine: () => engine }));
+        expect(pitches('Right')).toEqual(['—', 'D5']);
+        expect(pitches('Left')).toEqual(['C3', 'F2']);
+
+        engine.seek(0);
+        act(() => vi.advanceTimersToNextFrame());
+        expect(pitches('Right')).toEqual(['C5', 'E5 G5 F5']);
+        expect(pitches('Left')).toEqual(['—', 'C3']);
     });
 
     it('gives the guide area to a supplied renderer', () => {
