@@ -66,6 +66,15 @@ const lineOnScreen = (view: ViewState, page: PageLayout, rect: PlayheadRect) => 
     x: (page.left + rect.x * page.width) * view.scale - view.scrollX,
 });
 
+const pagesResized = (prev: DocumentLayout | null, next: DocumentLayout): boolean =>
+    prev !== null &&
+    prev !== next &&
+    prev.layouts.length === next.layouts.length &&
+    next.layouts.some(({ width, height }, index) => {
+        const before = prev.layouts[index]!;
+        return width !== before.width || height !== before.height;
+    });
+
 export interface PlayheadDeps {
     getEngine: () => PlaybackEngine | null;
     getScore: () => ScoreData | null;
@@ -107,6 +116,7 @@ export class PlayheadController {
     private lastScore: ScoreData | null = null;
     private lastLayout: DocumentLayout | null = null;
     private forceFollow = false;
+    private userFramed = false;
 
     private anim: {
         from: { x: number; y: number };
@@ -166,6 +176,7 @@ export class PlayheadController {
     /** Called from gesture callbacks — a real user pan/zoom suspends following. */
     notifyUserGesture(): void {
         this.anim = null;
+        this.userFramed = true;
         const { followMode, playbackStatus, setFollowMode } = useViewerStore.getState();
         if (followMode === 'on' && (playbackStatus === 'playing' || playbackStatus === 'counting')) {
             setFollowMode('suspended');
@@ -213,6 +224,10 @@ export class PlayheadController {
         ) {
             return;
         }
+        const previousLayout = this.lastLayout;
+        if (tickMoved || this.forceFollow) {
+            this.userFramed = false;
+        }
         this.lastTick = tick;
         this.lastRenderScale = renderScale;
         this.lastScore = score;
@@ -226,8 +241,12 @@ export class PlayheadController {
             useViewerStore.getState().setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
             this.lastMeasureIndex = measureIndex;
         }
-        if (rect && (followSystem || tickMoved) && useViewerStore.getState().followMode === 'on') {
-            this.followTo(rect, measureChanged, renderScale);
+        if (rect && useViewerStore.getState().followMode === 'on') {
+            if (followSystem || tickMoved) {
+                this.followTo(rect, measureChanged ? 'measure' : 'tick', renderScale);
+            } else if (!this.userFramed && pagesResized(previousLayout, layoutNow)) {
+                this.followTo(rect, 'resize', renderScale);
+            }
         }
         this.forceFollow = false;
 
@@ -261,7 +280,7 @@ export class PlayheadController {
         highlightEl.style.height = `${height}px`;
     }
 
-    private followTo(rect: PlayheadRect, measureChanged: boolean, renderScale: number): void {
+    private followTo(rect: PlayheadRect, reason: 'measure' | 'tick' | 'resize', renderScale: number): void {
         if (this.deps.isViewHeld?.()) {
             this.anim = null;
             return;
@@ -301,7 +320,7 @@ export class PlayheadController {
             );
         };
 
-        if (!measureChanged && !this.forceFollow) {
+        if (reason === 'tick' && !this.forceFollow) {
             const visible = inViewX(line.x);
             const afterX = this.anim ? line.x + view.scrollX - this.anim.to.x : line.x;
             // Re-follow can start far off screen. Keep its destination while it still shows both edges.
@@ -314,7 +333,7 @@ export class PlayheadController {
             return;
         }
 
-        const fits =
+        const comfortable =
             line.top >= bandTop + bandHeight * FOLLOW_TOP_FRAC &&
             line.bottom <= bandTop + bandHeight * FOLLOW_BOTTOM_FRAC &&
             inViewX(line.x, comfort);
@@ -326,13 +345,14 @@ export class PlayheadController {
         const viewAfterGlide = this.anim
             ? { scale: view.scale, scrollX: this.anim.to.x, scrollY: this.anim.to.y }
             : view;
+        const fits = reason === 'resize' ? showsLine(view) : comfortable;
         if (fits && showsLine(viewAfterGlide) && !this.forceFollow) {
             return;
         }
 
         const barline = targetAt(rect.x0);
         const target = inViewX(lineOnScreen(barline, pageLayout, rect).x) ? barline : targetAt(rect.x);
-        if (prefersReducedMotion() || (measureChanged && !showsLine(view) && showsLine(target))) {
+        if (prefersReducedMotion() || (reason !== 'tick' && !showsLine(view) && showsLine(target))) {
             this.anim = null;
             store.setView(target);
             return;

@@ -708,7 +708,7 @@ describe('opening pickup after picture-only covers', () => {
             expect(score).toEqual(serial);
             expect(timings?.parallelPath).toBe('serial_fallback');
             expect(timings?.parallelFallbackReasons).toContain(reason);
-            expect(engineVersion).toBe('audiveris-5.6.1+svc-19');
+            expect(engineVersion).toBe('audiveris-5.6.1+svc-20');
         },
     );
 
@@ -727,7 +727,178 @@ describe('opening pickup after picture-only covers', () => {
             serial.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex]),
         );
         expect(score.systems).toEqual(serial.systems);
-        expect(engineVersion).toBe('audiveris-5.6.1+svc-19');
+        expect(engineVersion).toBe('audiveris-5.6.1+svc-20');
+    });
+
+    describe('tempo context', () => {
+        type BarMarks = Record<number, { directions?: string; fermata?: true; opens?: true; closes?: true }>;
+
+        const words = (text: string): string =>
+            `<direction><direction-type><words>${text}</words></direction-type></direction>`;
+        const quarter = (bpm: number): string => NUMERIC_TEMPO.replace('190', String(bpm));
+        const repeatFiveToSeven = (marks: BarMarks): BarMarks => ({
+            ...marks,
+            5: { ...marks[5], opens: true },
+            7: { ...marks[7], closes: true },
+        });
+
+        const waltzMovement = (from: number, to: number, marks: BarMarks): Buffer => {
+            const bars: string[] = [];
+            for (let n = from; n <= to; n++) {
+                const { directions = '', fermata, opens, closes } = marks[n] ?? {};
+                const xml = bar(n - from + 1, 6, n === from ? time('3', '4') : '', directions, 'CDEFGAB'[n % 7]);
+                const left = '<barline location="left"><repeat direction="forward"/></barline>';
+                const right = '<barline location="right"><repeat direction="backward"/></barline>';
+                bars.push(
+                    xml
+                        .replace('</attributes>', `</attributes>${opens ? left : ''}`)
+                        .replace('</note>', `${fermata ? '<notations><fermata/></notations>' : ''}</note>`)
+                        .replace('</measure>', `${closes ? right : ''}</measure>`),
+                );
+            }
+            return mxlOf(doc(bars));
+        };
+
+        const waltzFiles = (from: number, to: number, marks: BarMarks, movementStarts: number[]): Buffer[] => {
+            const [first, last] = [from * 2 - 1, to * 2];
+            const starts = [first, ...movementStarts.filter((n) => n > first && n <= last)];
+            return starts.map((start, i) => waltzMovement(start, (starts[i + 1] ?? last + 1) - 1, marks));
+        };
+
+        const analyzeWaltz = async (marks: BarMarks, movementStarts: number[] = []) => {
+            const omr = (from: number, to: number) => omrOfSheets(FOUR_SHEETS.slice(from - 1, to), from);
+            engine.filesForSheets = (from, to) => [
+                ...waltzFiles(from, Math.min(to, 4), marks, movementStarts).map((content, i) => ({
+                    name: `waltz.mvt${i + 1}.mxl`,
+                    content,
+                })),
+                { name: 'waltz.omr', content: omr(from, to) },
+            ];
+            const { score, timings } = await analyze(4);
+            const fullRead = buildScoreData(
+                parseMxlFiles(waltzFiles(1, 4, marks, movementStarts)),
+                parseOmrGeometry(omr(1, 4)),
+            );
+            return { score, timings, fullRead };
+        };
+
+        const INHERITED_REPEAT = repeatFiveToSeven({
+            1: { directions: quarter(110) },
+            6: { directions: quarter(101) },
+        });
+        const clock = (score: ScoreData) => score.tempos?.map(({ tick, bpm }) => [tick, bpm]);
+
+        it.each([
+            ['without a fermata', INHERITED_REPEAT, undefined],
+            [
+                'with a fermata opening bar 5',
+                { ...INHERITED_REPEAT, 5: { ...INHERITED_REPEAT[5], fermata: true as const } },
+                [5760, 10080],
+            ],
+        ])('restores the rate inherited by a repeat after the join, %s', async (_name, marks, holdTicks) => {
+            const { score, timings, fullRead } = await analyzeWaltz(marks);
+            expect(clock(score)).toEqual([
+                [0, 110],
+                [7200, 101],
+                [10080, 110],
+                [11520, 101],
+            ]);
+            expect(score.holds?.map((h) => h.tick)).toEqual(holdTicks);
+            expect(score).toEqual(fullRead);
+            expect(timings?.parallelPath).toBe('serial_fallback');
+            expect(timings?.parallelFallbackReasons).toEqual(['tempo_repeat_entry sheet=2']);
+        });
+
+        it('carries a slowdown across the join and returns to the earlier rate at "a tempo"', async () => {
+            const { score, timings, fullRead } = await analyzeWaltz({
+                1: { directions: quarter(110) },
+                4: { directions: words('rit.') },
+                6: { directions: words('a tempo') },
+                7: { directions: quarter(101) },
+            });
+            const slowing = clock(score)!.filter(([tick]) => tick! > 4320 && tick! < 7200);
+            expect(slowing.some(([tick]) => tick! < 5760)).toBe(true);
+            expect(slowing.some(([tick]) => tick! >= 5760)).toBe(true);
+            expect(clock(score)!.slice(-2)).toEqual([
+                [7200, 110],
+                [8640, 101],
+            ]);
+            expect(score).toEqual(fullRead);
+            expect(timings?.parallelPath).toBe('serial_fallback');
+            expect(timings?.parallelFallbackReasons).toEqual([
+                'tempo_ramp_at_seam sheets=1-2',
+                'tempo_context_at_start sheet=2',
+            ]);
+        });
+
+        it.each<[string, BarMarks, number]>([
+            ['a word before the join', {}, 1],
+            ['a movement that opens inside the shared sheet', { 1: { directions: quarter(90) } }, 4],
+        ])('drops a word heading superseded by a number after the join: %s', async (_name, marks, wordBar) => {
+            const { score, timings, fullRead } = await analyzeWaltz(
+                { ...marks, [wordBar]: { directions: words('Allegro') }, 5: { directions: quarter(101) } },
+                wordBar === 1 ? [] : [wordBar],
+            );
+            expect(clock(score)).toEqual(
+                wordBar === 1
+                    ? [[5760, 101]]
+                    : [
+                          [0, 90],
+                          [5760, 101],
+                      ],
+            );
+            expect(score).toEqual(fullRead);
+            expect(timings?.parallelPath).toBe('serial_fallback');
+            expect(timings?.parallelFallbackReasons).toEqual(['tempo_word_vs_number sheet=2']);
+        });
+
+        it.each<[string, BarMarks, number[]?]>([
+            ['an unmarked linear book', {}],
+            ['a slowdown with no rate to bend', { 4: { directions: words('rit.') } }],
+            [
+                'a repeat that prints its own opening rate',
+                repeatFiveToSeven({ 1: { directions: quarter(110) }, 5: { directions: quarter(101) } }),
+            ],
+            [
+                'a repeat that prints its own opening rate after a slowdown settled on the shared sheet',
+                repeatFiveToSeven({
+                    1: { directions: quarter(110) },
+                    3: { directions: words('rit.') },
+                    4: { directions: words('a tempo') },
+                    5: { directions: quarter(101) },
+                }),
+            ],
+            [
+                'a repeat whose own opening rate ends a slowdown',
+                repeatFiveToSeven({
+                    1: { directions: quarter(110) },
+                    4: { directions: words('rit.') },
+                    5: { directions: quarter(101) },
+                }),
+            ],
+            [
+                'a repeat with its own rate that opens a new movement after a word heading',
+                repeatFiveToSeven({ 1: { directions: words('Allegro') }, 5: { directions: quarter(101) } }),
+                [5],
+            ],
+            [
+                'a repeat with its own rate that opens a new movement after an unfinished slowdown',
+                repeatFiveToSeven({
+                    1: { directions: quarter(110) },
+                    4: { directions: words('rit.') },
+                    5: { directions: words('Allegro') },
+                }),
+                [5],
+            ],
+        ])('keeps the two-range merge for %s', async (_name, marks, movementStarts) => {
+            const { score, timings, fullRead } = await analyzeWaltz(marks, movementStarts);
+            expect(timings?.parallelPath).toBe('merged');
+            expect(timings?.parallelFallbackReasons).toBeUndefined();
+            const positions = (book: ScoreData) =>
+                book.measures.map(({ tick, dTicks, page, sys, srcIndex }) => [tick, dTicks, page, sys, srcIndex]);
+            expect(score.notes).toEqual(fullRead.notes);
+            expect(positions(score)).toEqual(positions(fullRead));
+        });
     });
 
     it.each([
