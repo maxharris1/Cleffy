@@ -15,7 +15,7 @@ describe.skipIf(!chrome && !process.env.CI)('blocked camera preview in Chromium'
     let page: Page;
     beforeAll(async () => {
         browser = await chromium.launch({ channel: 'chromium', executablePath: chrome });
-    });
+    }, 60_000);
     afterAll(async () => browser?.close());
 
     beforeEach(async () => {

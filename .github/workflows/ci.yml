@@ -287,8 +287,9 @@ jobs:
                   "$CLEFFY_UI_CHROMIUM" --version || { echo "::error::${CLEFFY_UI_CHROMIUM} is missing or does not run; this job uses the runner's Chrome and never downloads one"; exit 1; }
             - name: Build the CSS the layout tests load
               run: npx vite build
+            # Chrome can stall for 5 to 10 s on a busy runner, past Vitest's 5 s default.
             - name: UI layout tests in Chromium (${{ matrix.group }})
-              run: npx vitest run --maxWorkers=2 --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/ui.json" ${{ matrix.files }}
+              run: npx vitest run --maxWorkers=2 --testTimeout=30000 --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/ui.json" ${{ matrix.files }}
             - name: No UI layout test was skipped
               run: |
                   jq -r '.testResults[] | select(any(.assertionResults[]; .status != "passed" and .status != "failed")) | .name' "$RUNNER_TEMP/ui.json" | while read -r file; do echo "::error file=${file#"$GITHUB_WORKSPACE/"}::tests skipped in this file"; done
