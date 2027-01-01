@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentType, type RefObject } from 'react';
+import {
+    Component,
+    Suspense,
+    useCallback,
+    useEffect,
+    useEffectEvent,
+    useRef,
+    useState,
+    type ComponentType,
+    type ReactNode,
+    type RefObject,
+} from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { ScoreStrip } from '@/features/playback/studio/ScoreStrip';
@@ -103,6 +114,36 @@ export const PitchHandReadout: StudioGuideRenderer = ({ snapshot, muteRH, muteLH
     </div>
 );
 
+interface GuideBoundaryProps {
+    readonly guide: StudioGuideRenderer;
+    readonly fallback: ReactNode;
+    readonly children: ReactNode;
+}
+
+interface GuideBoundaryState {
+    readonly guide: StudioGuideRenderer;
+    readonly failed: boolean;
+}
+
+class GuideBoundary extends Component<GuideBoundaryProps, GuideBoundaryState> {
+    state: GuideBoundaryState = { guide: this.props.guide, failed: false };
+
+    static getDerivedStateFromError(): Partial<GuideBoundaryState> {
+        return { failed: true };
+    }
+
+    static getDerivedStateFromProps(
+        { guide }: GuideBoundaryProps,
+        state: GuideBoundaryState,
+    ): GuideBoundaryState | null {
+        return guide === state.guide ? null : { guide, failed: false };
+    }
+
+    render(): ReactNode {
+        return this.state.failed ? this.props.fallback : this.props.children;
+    }
+}
+
 const engineSnapshot = (score: ScoreData, engine: PlaybackEngine | null) =>
     studioSnapshotAt(
         score,
@@ -129,7 +170,14 @@ export const Studio = ({
     const muteLH = useViewerStore((s) => s.muteLH);
     const reducedMotion = prefersReducedMotion();
     const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
-    const pitchRange = studioPitchRange(score);
+    const guideProps: StudioGuideProps = {
+        snapshot,
+        pitchRange: studioPitchRange(score),
+        muteRH,
+        muteLH,
+        reducedMotion,
+    };
+    const readout = <PitchHandReadout {...guideProps} />;
     const backRef = useRef<HTMLButtonElement>(null);
     const previousFocus = useRef<HTMLElement | null>(null);
     const closing = useRef(false);
@@ -231,13 +279,11 @@ export const Studio = ({
                 className="m-3 min-h-0 flex-1"
             />
             <div className="flex-none px-3 pb-2" data-studio-guide>
-                <Guide
-                    snapshot={snapshot}
-                    pitchRange={pitchRange}
-                    muteRH={muteRH}
-                    muteLH={muteLH}
-                    reducedMotion={reducedMotion}
-                />
+                <GuideBoundary guide={Guide} fallback={readout}>
+                    <Suspense fallback={readout}>
+                        <Guide {...guideProps} />
+                    </Suspense>
+                </GuideBoundary>
             </div>
             <StudioBar
                 score={score}
