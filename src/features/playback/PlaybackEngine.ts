@@ -354,7 +354,8 @@ export class PlaybackEngine {
 
     seek(tick: number): void {
         const clamped = Math.max(0, Math.min(this.score.totalTicks, Math.round(tick)));
-        if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
+        const live = Boolean(this.ctx && (this.status === 'playing' || this.status === 'counting'));
+        if (live && this.ctx) {
             this.cancelActiveNotes();
             this.cancelClicks();
             this.anchor = this.anchorAt(clamped, this.ctx.currentTime + 0.05);
@@ -376,6 +377,9 @@ export class PlaybackEngine {
             }
         }
         this.onPositionJump?.();
+        if (live) {
+            this.schedulerTick(this.ctx?.currentTime);
+        }
     }
 
     setBpm(bpm: number): void {
