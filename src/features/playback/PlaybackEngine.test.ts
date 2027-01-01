@@ -3802,22 +3802,42 @@ describe('short notes through brief timer stalls', () => {
 describe('dense passage with a full voice pool', () => {
     const PITCHES = [48, 51, 54, 57, 60, 63, 66, 69];
 
-    const advanceReleasingSources = async (ctx: MockContext, seconds: number) => {
+    const pitchOf = (source: MockSource) =>
+        (source.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(source.playbackRate.value));
+
+    const deliverEnded = (ctx: MockContext) => {
+        for (const source of ctx.sources) {
+            if (source.onended && source.stoppedAt <= ctx.currentTime) {
+                source.onended();
+            }
+        }
+        for (const osc of ctx.oscillators) {
+            if (osc.onended && osc.stoppedAt <= ctx.currentTime) {
+                osc.onended();
+            }
+        }
+    };
+
+    const stepClock = async (ctx: MockContext, stepSec: number, order: 'ends-first' | 'timer-first') => {
+        ctx.currentTime += stepSec;
+        if (order === 'ends-first') {
+            deliverEnded(ctx);
+            await vi.advanceTimersByTimeAsync(25);
+        } else {
+            await vi.advanceTimersByTimeAsync(25);
+            deliverEnded(ctx);
+        }
+    };
+
+    const advanceReleasingSources = async (
+        ctx: MockContext,
+        seconds: number,
+        order: 'ends-first' | 'timer-first' = 'ends-first',
+    ) => {
         const steps = Math.ceil(seconds / 0.025);
         let peakActive = 0;
         for (let i = 0; i < steps; i++) {
-            ctx.currentTime += seconds / steps;
-            for (const source of ctx.sources) {
-                if (source.onended && source.stoppedAt <= ctx.currentTime) {
-                    source.onended();
-                }
-            }
-            for (const osc of ctx.oscillators) {
-                if (osc.onended && osc.stoppedAt <= ctx.currentTime) {
-                    osc.onended();
-                }
-            }
-            await vi.advanceTimersByTimeAsync(25);
+            await stepClock(ctx, seconds / steps, order);
             const live = ctx.sources.filter((source) => source.onended !== null).length;
             peakActive = Math.max(peakActive, live);
         }
@@ -3829,46 +3849,127 @@ describe('dense passage with a full voice pool', () => {
             PITCHES.map((p, k) => ({ t: g * 120, d, p, h: (k < 4 ? 1 : 0) as 0 | 1 })),
         ).flat();
 
-    it('keeps all 256 starts without warning when voices free before the original window', async () => {
-        const onWarning = vi.fn();
-        const score = { ...silentScore(2), defaultBpm: 200, notes: denseNotes(32, 120) };
-        const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
-        await engine.play();
-        const peakActive = await advanceReleasingSources(ctx, 3.2);
+    it.each(['ends-first', 'timer-first'] as const)(
+        'keeps all 256 starts without warning when voices free before the original window (%s)',
+        async (order) => {
+            const onWarning = vi.fn();
+            const score = { ...silentScore(2), defaultBpm: 200, notes: denseNotes(32, 120) };
+            const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
+            await engine.play();
+            const peakActive = await advanceReleasingSources(ctx, 3.2, order);
 
-        expect(engine.getStatus()).toBe('ended');
-        expect(peakActive).toBe(64);
-        expect(onWarning).not.toHaveBeenCalled();
-        expect(ctx.sources).toHaveLength(256);
+            expect(engine.getStatus()).toBe('ended');
+            expect(peakActive).toBe(64);
+            expect(onWarning).not.toHaveBeenCalled();
+            expect(ctx.sources).toHaveLength(256);
 
-        const spt = 60 / (200 * 480);
-        for (let g = 0; g < 32; g++) {
-            const expectedBeat = 0.08 + g * 120 * spt;
-            const slice = ctx.sources.slice(g * 8, (g + 1) * 8);
-            const pitches = slice.map(
-                (s) =>
-                    (s.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(s.playbackRate.value)),
-            );
-            expect(pitches).toEqual(PITCHES);
-            for (const source of slice) {
-                expect(Math.abs((source.startedAt ?? NaN) + 0.02 - expectedBeat)).toBeLessThan(0.001);
+            const spt = 60 / (200 * 480);
+            for (let g = 0; g < 32; g++) {
+                const expectedBeat = 0.08 + g * 120 * spt;
+                const slice = ctx.sources.slice(g * 8, (g + 1) * 8);
+                expect(slice.map(pitchOf)).toEqual(PITCHES);
+                for (const source of slice) {
+                    expect(Math.abs((source.startedAt ?? NaN) + 0.02 - expectedBeat)).toBeLessThan(0.001);
+                }
             }
-        }
-    });
+        },
+    );
 
-    it('preserves the 64-source limit and single warning under sustained overload', async () => {
+    it.each(['timer-first', 'ends-first'] as const)(
+        'reconciles stopped sources before cap checks after a stall (%s)',
+        async (order) => {
+            const onWarning = vi.fn();
+            const notes = denseNotes(9, 120).map((note) => (note.t === 7 * 120 ? { ...note, d: 24 } : note));
+            const score = { ...silentScore(2), defaultBpm: 200, notes };
+            const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
+            await engine.play();
+
+            await advanceReleasingSources(ctx, 0.45, order);
+            expect(ctx.sources).toHaveLength(64);
+
+            ctx.currentTime = 0.65;
+            if (order === 'timer-first') {
+                await vi.advanceTimersByTimeAsync(25);
+                deliverEnded(ctx);
+            } else {
+                deliverEnded(ctx);
+                await vi.advanceTimersByTimeAsync(25);
+            }
+            const peakAfterRecovery = await advanceReleasingSources(ctx, 2.0, order);
+
+            expect(engine.getStatus()).toBe('ended');
+            expect(peakAfterRecovery).toBeLessThanOrEqual(64);
+            expect(onWarning).not.toHaveBeenCalled();
+            expect(ctx.sources).toHaveLength(72);
+
+            const finalBeatStarts = ctx.sources.filter(
+                (source) => source.startedAt !== null && Math.abs(source.startedAt - 0.66) < 0.001,
+            );
+            expect(finalBeatStarts).toHaveLength(8);
+            expect(finalBeatStarts.map(pitchOf)).toEqual(PITCHES);
+        },
+    );
+
+    it('rejects a chord inside the original window just before the first voices stop, without premature release', async () => {
         const onWarning = vi.fn();
-        const score = { ...silentScore(2), defaultBpm: 200, notes: denseNotes(24, 1920) };
+        const notes = [
+            ...denseNotes(8, 120),
+            ...PITCHES.map((p, k) => ({ t: 800, d: 120, p, h: (k < 4 ? 1 : 0) as 0 | 1 })),
+        ];
+        const score = { ...silentScore(2), defaultBpm: 200, notes };
         const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
         await engine.play();
-        const peakActive = await advanceReleasingSources(ctx, 3.2);
 
-        expect(engine.getStatus()).toBe('ended');
-        expect(peakActive).toBe(64);
+        for (let step = 1; step <= 19; step++) {
+            ctx.currentTime = step * 0.025;
+            await vi.advanceTimersByTimeAsync(25);
+        }
+
+        expect(ctx.currentTime).toBeCloseTo(0.475, 6);
+        expect(ctx.sources).toHaveLength(64);
         expect(onWarning).toHaveBeenCalledTimes(1);
         expect(onWarning).toHaveBeenCalledWith('too_many_voices');
-        expect(ctx.sources).toHaveLength(80);
     });
+
+    it('unblocks optional prefetch once stopped sources pass their stop time even before onended fires', async () => {
+        const onWarning = vi.fn();
+        const notes = [
+            ...denseNotes(8, 120),
+            ...PITCHES.map((p, k) => ({ t: 960, d: 120, p, h: (k < 4 ? 1 : 0) as 0 | 1 })),
+        ];
+        const score = { ...silentScore(2), defaultBpm: 200, notes };
+        const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
+        await engine.play();
+
+        for (let step = 1; step <= 19; step++) {
+            ctx.currentTime = step * 0.025;
+            await vi.advanceTimersByTimeAsync(25);
+        }
+        expect(ctx.sources).toHaveLength(64);
+        expect(onWarning).not.toHaveBeenCalled();
+
+        ctx.currentTime = 0.5;
+        await vi.advanceTimersByTimeAsync(25);
+        expect(ctx.sources).toHaveLength(72);
+        expect(onWarning).not.toHaveBeenCalled();
+    });
+
+    it.each(['ends-first', 'timer-first'] as const)(
+        'preserves the 64-source limit and single warning under sustained overload (%s)',
+        async (order) => {
+            const onWarning = vi.fn();
+            const score = { ...silentScore(2), defaultBpm: 200, notes: denseNotes(24, 1920) };
+            const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
+            await engine.play();
+            const peakActive = await advanceReleasingSources(ctx, 3.2, order);
+
+            expect(engine.getStatus()).toBe('ended');
+            expect(peakActive).toBe(64);
+            expect(onWarning).toHaveBeenCalledTimes(1);
+            expect(onWarning).toHaveBeenCalledWith('too_many_voices');
+            expect(ctx.sources).toHaveLength(80);
+        },
+    );
 });
 
 describe('controls 120 to 239 ms before a target attack', () => {
