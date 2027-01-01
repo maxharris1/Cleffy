@@ -66,6 +66,17 @@ const TWO_PAGES = {
     error: null,
 };
 
+const unplaced = (...indexes: number[]): ScoreData => ({
+    ...tinyScore,
+    measures: tinyScore.measures.map((measure, i) =>
+        indexes.includes(i) ? { ...measure, page: -1, sys: -1 } : measure,
+    ),
+});
+
+const staticPage = () => screen.queryByText('Static page');
+
+const headerStatuses = () => within(screen.getByRole('banner')).getAllByRole('status');
+
 class HostBoundary extends Component<{ children: ReactNode }> {
     state = { crashed: false };
     static getDerivedStateFromError() {
@@ -151,6 +162,7 @@ describe('Studio', () => {
             const line = container.querySelector<HTMLElement>('[data-strip-playhead]');
             expect(parseFloat(line!.style.left)).toBeCloseTo(snapshot.pageAnchor!.x * 100);
             expect(screen.getByRole('slider', { name: 'Seek position' })).toHaveValue(String(tick));
+            expect(staticPage()).toBeNull();
         };
         checkPosition(2400);
         fireEvent.click(screen.getByRole('button', { name: 'Mute left hand' }));
@@ -681,6 +693,92 @@ describe('Studio', () => {
         });
     });
 
+    describe('when the score page stops following', () => {
+        beforeEach(() => {
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        });
+
+        const marks = () => document.querySelectorAll('[data-strip-playhead], [data-strip-highlight]').length;
+
+        it('says so once per unplaced stretch and clears when the page is found again', async () => {
+            const { engine, getPositionTicks } = engineAt(2400);
+            act(() => useViewerStore.getState().setPlaybackStatus('playing'));
+            render(inHost({ score: unplaced(3, 4), getEngine: () => engine }));
+            await act(async () => undefined);
+            const status = headerStatuses()[0]!;
+            expect(status).toHaveAttribute('aria-live', 'polite');
+            expect(status).toBeEmptyDOMElement();
+            const onChange = vi.fn();
+            const observer = new MutationObserver(onChange);
+            observer.observe(status, { childList: true, characterData: true, subtree: true });
+
+            const visit = async (tick: number) => {
+                onChange.mockClear();
+                getPositionTicks.mockReturnValue(tick);
+                await act(async () => vi.advanceTimersToNextFrame());
+                expect(seekRail()).toHaveValue(String(tick));
+                expect(headerStatuses()).toEqual([status]);
+                expect(back()).toHaveFocus();
+                return {
+                    cue: status.textContent,
+                    announcements: onChange.mock.calls.length,
+                    page: shownStripPage(),
+                    marked: marks() > 0,
+                };
+            };
+            const message = 'Static page. The page cannot follow playback here.';
+            const placed = { cue: '', marked: true };
+            const missing = { cue: message, marked: false };
+
+            expect(await visit(2400)).toEqual({ ...placed, announcements: 0, page: '0' });
+            expect(await visit(4320)).toEqual({ ...missing, announcements: 1, page: '0' });
+            expect(await visit(4321)).toEqual({ ...missing, announcements: 0, page: '0' });
+            expect(await visit(4800)).toEqual({ ...missing, announcements: 0, page: '0' });
+            expect(await visit(6240)).toEqual({ ...missing, announcements: 0, page: '0' });
+            expect(await visit(8160)).toEqual({ ...placed, announcements: 1, page: '1' });
+            expect(await visit(6240)).toEqual({ ...missing, announcements: 1, page: '1' });
+            expect(await visit(4320)).toEqual({ ...missing, announcements: 0, page: '1' });
+            expect(await visit(480)).toEqual({ ...placed, announcements: 1, page: '0' });
+            observer.disconnect();
+        });
+
+        it('shows the cue over the first page when the score has no page geometry', async () => {
+            const { engine } = engineAt(8160);
+            render(inHost({ score: { ...tinyScore, systems: [] }, getEngine: () => engine }));
+            await act(async () => undefined);
+            expect(staticPage()).toBeVisible();
+            expect(shownStripPage()).toBe('0');
+            expect(marks()).toBe(0);
+        });
+
+        it('shows no cue when there is no current measure', async () => {
+            render(inHost({ score: { ...tinyScore, measures: [] } }));
+            await act(async () => undefined);
+            expect(headerStatuses()[0]).toBeEmptyDOMElement();
+        });
+
+        it('leaves the warning, the PDF error and the transport working beside the cue', () => {
+            const { engine } = engineAt(4320);
+            const transport = { play: vi.fn(), seek: vi.fn() };
+            render(
+                <PdfContext.Provider value={{ ...LOADING_VALUE, status: 'error', error: 'Synthetic PDF error' }}>
+                    {studio({
+                        score: unplaced(3),
+                        getEngine: () => Object.assign(engine, transport),
+                        warning: 'Synthetic warning',
+                    })}
+                </PdfContext.Provider>,
+            );
+            expect(staticPage()).toBeVisible();
+            expect(screen.getByRole('alert')).toHaveTextContent('Synthetic PDF error');
+            expect(screen.getByText('Synthetic warning')).toBeVisible();
+            fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+            expect(transport.play).toHaveBeenCalledTimes(1);
+            fireEvent.click(screen.getByRole('button', { name: 'Next measure' }));
+            expect(transport.seek.mock.calls).toEqual([[6240]]);
+        });
+    });
+
     describe('with a local piano', () => {
         beforeEach(() => {
             vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
@@ -723,7 +821,7 @@ describe('Studio', () => {
         const hands = () => screen.queryByRole('region', { name: 'Pitch and hand guide' });
         const setStatus = (status: PlaybackStatus) =>
             act(async () => useViewerStore.getState().setPlaybackStatus(status));
-        const announcement = () => within(screen.getByRole('banner')).getByRole('status');
+        const announcement = () => headerStatuses().at(-1)!;
 
         const expectHands = () => {
             expect(guideArea()).toContainElement(hands());
@@ -822,6 +920,45 @@ describe('Studio', () => {
                 expect(load).toHaveBeenCalledTimes(1);
             },
         );
+
+        it('keeps the title, Back to score and a queued piano usable beside the static page cue', async () => {
+            const { engine, getPositionTicks } = engineAt(2400);
+            const onClose = vi.fn();
+            fakePiano();
+            await openStudio({ score: unplaced(3), getEngine: () => engine, onClose });
+            await setStatus('playing');
+            const header = screen.getByRole('banner');
+            const slots = [...header.children];
+            const moveTo = async (tick: number) => {
+                getPositionTicks.mockReturnValue(tick);
+                await act(async () => vi.advanceTimersToNextFrame());
+            };
+
+            for (const label of ['Piano', 'Piano on pause', 'Piano']) {
+                expect(toggle()).toHaveTextContent(label);
+                expect(toggle()).toHaveAttribute('aria-pressed', String(label !== 'Piano'));
+                await moveTo(2400);
+                expect(staticPage()).toBeNull();
+                const announced = announcement().textContent;
+                await moveTo(4320);
+                expect(staticPage()).toBeVisible();
+                expect(announcement().textContent).toBe(announced);
+                expect(screen.getByRole('heading', { name: 'Study' })).toBeInTheDocument();
+                expect([...header.children]).toEqual(slots);
+                await press();
+            }
+            fireEvent.click(back());
+            expect(onClose).toHaveBeenCalledTimes(1);
+        });
+
+        it('shows the static page cue under reduced motion, without a piano toggle', async () => {
+            stubReducedMotion(true);
+            fakePiano();
+            const { engine } = engineAt(4320);
+            await openStudio({ score: unplaced(3), getEngine: () => engine });
+            expect(staticPage()).toBeVisible();
+            expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+        });
 
         it('shows the hands while the piano is suspended and lets the pianist back out', async () => {
             const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
