@@ -182,6 +182,262 @@ describe('PlayheadController follow scroll', () => {
     });
 });
 
+describe('PlayheadController first frame of a measure change', () => {
+    const frames: FrameRequestCallback[] = [];
+    const LAYOUT = computeDocumentLayout([
+        { width: 612, height: 792 },
+        { width: 612, height: 792 },
+    ]);
+    const PHONE_LANDSCAPE = { width: 896, height: 414 };
+    const DESKTOP = { width: 1280, height: 800 };
+    const RENDER_SCALE = 2;
+    const store = useViewerStore.getState;
+    const tickOf = (measure: number) => tinyScore.measures[measure]!.tick;
+    const topOfSystem = (system: number, scale = 1) => {
+        const { page, y0 } = tinyScore.systems[system]!;
+        return (LAYOUT.layouts[page]!.top + y0 * LAYOUT.layouts[page]!.height) * scale;
+    };
+
+    interface Setup {
+        measure: number;
+        viewport?: { width: number; height: number };
+        scale?: number;
+        obscured?: ObscuredEdges;
+        held?: boolean;
+    }
+
+    const open = ({
+        measure,
+        viewport = PHONE_LANDSCAPE,
+        scale = 1,
+        obscured = { top: 0, bottom: 0 },
+        held = false,
+    }: Setup) => {
+        let now = 0;
+        let tick = tickOf(measure);
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+        vi.stubGlobal('cancelAnimationFrame', () => {});
+        vi.spyOn(performance, 'now').mockImplementation(() => now);
+        store().setView({ scale, scrollX: 0, scrollY: 0 });
+        const lineEl = document.createElement('div');
+        const highlightEl = document.createElement('div');
+        const controller = new PlayheadController({
+            getEngine: () => ({ getPositionTicks: () => tick }) as unknown as PlaybackEngine,
+            getScore: () => tinyScore,
+            lineEl,
+            highlightEl,
+            getLayout: () => LAYOUT,
+            getRenderScale: () => RENDER_SCALE,
+            getViewportSize: () => viewport,
+            getObscured: () => obscured,
+            isViewHeld: () => held,
+        });
+        const advance = (ms: number) => {
+            now += ms;
+            for (const callback of frames.splice(0)) {
+                callback(now);
+            }
+        };
+        const settle = () => {
+            advance(0);
+            advance(10_000);
+        };
+        const onScreen = (el: HTMLElement, view = store().view) => {
+            const [x, y] = el.style.transform.match(/-?[\d.]+(?=px)/g)!.map(Number) as [number, number];
+            const toScreen = view.scale / RENDER_SCALE;
+            return {
+                x: x * toScreen - view.scrollX,
+                top: y * toScreen - view.scrollY,
+                bottom: (y + Number.parseFloat(el.style.height)) * toScreen - view.scrollY,
+            };
+        };
+        const lineShows = (view = store().view) => {
+            const { x, top, bottom } = onScreen(lineEl, view);
+            return x >= 0 && x <= viewport.width && top >= obscured.top && bottom <= viewport.height - obscured.bottom;
+        };
+        const step = (next: number) => {
+            tick = tickOf(next);
+            store().notePlayheadJump();
+            advance(0);
+        };
+        settle();
+        return { controller, lineEl, highlightEl, advance, settle, onScreen, lineShows, step };
+    };
+
+    afterEach(() => {
+        frames.length = 0;
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        store().resetPlayback();
+        store().setView({ scale: 1, scrollX: 0, scrollY: 0 });
+    });
+
+    it.each<Setup & { name: string; to: number; scroll?: { scrollX: number; scrollY: number } }>([
+        { name: 'below, across a page turn', measure: 4, to: 5 },
+        { name: 'above, back across a page turn', measure: 5, to: 4 },
+        { name: 'below, on a desktop viewport', measure: 4, to: 5, viewport: DESKTOP },
+        {
+            name: 'partly under a top toolbar',
+            measure: 3,
+            to: 2,
+            obscured: { top: 80, bottom: 0 },
+            scroll: { scrollX: -142, scrollY: topOfSystem(0) - 40 },
+        },
+        {
+            name: 'partly under a bottom toolbar',
+            measure: 2,
+            to: 3,
+            obscured: { top: 0, bottom: 80 },
+            scroll: { scrollX: -142, scrollY: topOfSystem(1) - 230 },
+        },
+        {
+            name: 'right of a zoomed view',
+            measure: 1,
+            to: 2,
+            scale: 2,
+            viewport: { width: 640, height: 414 },
+            scroll: { scrollX: 0, scrollY: topOfSystem(0, 2) - 50 },
+        },
+        {
+            name: 'left of a zoomed view',
+            measure: 2,
+            to: 1,
+            scale: 2,
+            viewport: { width: 640, height: 414 },
+            scroll: { scrollX: 400, scrollY: topOfSystem(0, 2) - 50 },
+        },
+    ])('shows a destination $name at its follow position', ({ to, scroll, ...setup }) => {
+        const player = open(setup);
+        if (scroll) {
+            store().setView({ scale: store().view.scale, ...scroll });
+        }
+        const before = store().view;
+        player.step(to);
+        expect(player.lineShows(before)).toBe(false);
+        expect(player.lineShows()).toBe(true);
+
+        const first = store().view;
+        player.settle();
+        expect(store().view).toEqual(first);
+        player.controller.destroy();
+    });
+
+    it('shows a system reached while playing', () => {
+        const player = open({ measure: 4 });
+        store().setPlaybackStatus('playing');
+        const before = store().view;
+        player.step(5);
+        expect(player.lineShows(before)).toBe(false);
+        expect(player.lineShows()).toBe(true);
+        player.controller.destroy();
+    });
+
+    it('stays on the measure stepped back to in the middle of a glide', () => {
+        const player = open({ measure: 2, viewport: DESKTOP });
+        store().setView({ scale: 1, scrollX: store().view.scrollX, scrollY: topOfSystem(0) - 400 });
+        player.step(3);
+        player.advance(20);
+        player.step(2);
+        for (let i = 0; i < 20; i++) {
+            expect(player.lineShows()).toBe(true);
+            player.advance(20);
+        }
+        player.controller.destroy();
+    });
+
+    it('glides to a visible destination outside the comfort band', () => {
+        const player = open({ measure: 2, viewport: DESKTOP });
+        const before = { scale: 1, scrollX: store().view.scrollX, scrollY: topOfSystem(1) - 650 };
+        store().setView(before);
+        player.step(3);
+        expect(player.lineShows(before)).toBe(true);
+        expect(store().view).toEqual(before);
+
+        player.advance(100);
+        expect(store().view.scrollY).toBeGreaterThan(before.scrollY);
+        expect(player.onScreen(player.lineEl).top).toBeGreaterThan(DESKTOP.height * 0.12);
+        player.settle();
+        expect(player.onScreen(player.lineEl).top).toBeCloseTo(DESKTOP.height * 0.12, 5);
+        player.controller.destroy();
+    });
+
+    it('glides to a system too tall for the viewport', () => {
+        const player = open({ measure: 4, viewport: { width: 896, height: 120 } });
+        const before = store().view;
+        player.step(5);
+        expect(store().view).toEqual(before);
+        player.settle();
+        expect(store().view.scrollY).toBeGreaterThan(before.scrollY);
+        player.controller.destroy();
+    });
+
+    it('still jumps to a visible destination with reduced motion', () => {
+        vi.stubGlobal('matchMedia', () => ({ matches: true }));
+        const player = open({ measure: 2, viewport: DESKTOP });
+        store().setView({ scale: 1, scrollX: store().view.scrollX, scrollY: topOfSystem(1) - 650 });
+        player.step(3);
+        expect(player.onScreen(player.lineEl).top).toBeCloseTo(DESKTOP.height * 0.12, 5);
+        player.controller.destroy();
+    });
+
+    it('leaves a comfortable destination where it is', () => {
+        const player = open({ measure: 3 });
+        const before = store().view;
+        player.step(4);
+        player.settle();
+        expect(store().view).toEqual(before);
+        player.controller.destroy();
+    });
+
+    it.each(['off', 'suspended', 'held'] as const)('leaves the view alone while following is %s', (mode) => {
+        const player = open({ measure: 4, held: mode === 'held' });
+        if (mode !== 'held') {
+            store().setFollowMode(mode);
+        }
+        const before = store().view;
+        player.step(5);
+        player.settle();
+        expect(player.lineShows()).toBe(false);
+        expect(store().view).toEqual(before);
+        player.controller.destroy();
+    });
+
+    it('glides back when following resumes on the same measure', () => {
+        const player = open({ measure: 4 });
+        store().setFollowMode('suspended');
+        player.settle();
+        const settled = store().view;
+        const panned = { ...settled, scrollY: settled.scrollY + 600 };
+        store().setView(panned);
+        store().setFollowMode('on');
+        player.advance(0);
+        expect(store().view).toEqual(panned);
+        player.settle();
+        expect(store().view.scrollY).toBeCloseTo(settled.scrollY, 5);
+        player.controller.destroy();
+    });
+
+    it('clamps a jump to the end of the score above a bottom toolbar', () => {
+        const player = open({ measure: 0, viewport: DESKTOP, obscured: { top: 0, bottom: 100 } });
+        player.step(8);
+        expect(store().view.scrollY).toBeCloseTo(LAYOUT.contentHeight - (DESKTOP.height - 100), 5);
+        expect(player.lineShows()).toBe(true);
+        player.controller.destroy();
+    });
+
+    it('keeps the line and highlight on the same spot of the page', () => {
+        const player = open({ measure: 4 });
+        player.step(5);
+        const line = player.onScreen(player.lineEl);
+        const highlight = player.onScreen(player.highlightEl);
+        expect(line.top).toBe(highlight.top);
+        expect(line.bottom).toBe(highlight.bottom);
+        expect(Math.abs(line.x - highlight.x)).toBeLessThanOrEqual(1);
+        expect(line.top + store().view.scrollY).toBeCloseTo(topOfSystem(2), 5);
+        player.controller.destroy();
+    });
+});
+
 describe('measureIndexAtPagePoint (tap-to-seek)', () => {
     it('hits the measure under the point', () => {
         // Inside m1: system 0 band y 0.1–0.28, x 0.24–0.58.
