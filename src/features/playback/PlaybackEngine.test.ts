@@ -1970,3 +1970,249 @@ describe('the Studio guide against the notes sounding around a loop', () => {
         expect(sounding(ctx)).toEqual([C3, A5]);
     });
 });
+
+describe('shortening a loop before the return', () => {
+    const LONG = { startTick: 480, endTick: 6240 };
+    const SHORT = { startTick: 480, endTick: 4320 };
+    const A5 = 81;
+    const G2 = 43;
+
+    const pitchOf = (source: MockSource) =>
+        (source.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(source.playbackRate.value));
+
+    const releaseOf = (source: MockSource | undefined) =>
+        source?.output?.gain.targets.findLast((event) => event.kind === 'set')?.time ?? 0;
+
+    const sounding = (ctx: MockContext) =>
+        ctx.sources
+            .filter(
+                (source) =>
+                    !source.output?.disconnected &&
+                    (source.startedAt ?? Infinity) <= ctx.currentTime &&
+                    ctx.currentTime < releaseOf(source),
+            )
+            .map(pitchOf)
+            .sort((a, b) => a - b);
+
+    const guided = (engine: PlaybackEngine) =>
+        studioSnapshotAt(tinyScore, engine.getPositionTicks(), 0, engine.getLoop(), engine.getAudibleFromTick())
+            .active.map((event) => event.pitch)
+            .sort((a, b) => a - b);
+
+    const only = (ctx: MockContext, pitch: number) => {
+        const struck = ctx.sources.filter((source) => pitchOf(source) === pitch);
+        expect(struck).toHaveLength(1);
+        return struck[0];
+    };
+
+    const timing = (source: MockSource | undefined) =>
+        structuredClone([source?.output?.gain.targets, source?.stopTimes]);
+
+    const expectRelease = (source: MockSource | undefined, release: number, stop = release + 0.35) => {
+        const time = expect.closeTo(release, 3);
+        expect(source?.output?.gain.targets).toEqual([
+            { kind: 'set', target: source?.output?.gain.value, time },
+            { kind: 'target', target: 0, time },
+        ]);
+        expect(Math.abs((source?.stoppedAt ?? 0) - stop)).toBeLessThan(0.001);
+    };
+
+    const playTo = async (
+        time: number,
+        options?: Parameters<typeof makeEngine>[0] & { loop?: typeof LONG | null; from?: number; click?: boolean },
+    ) => {
+        const made = makeEngine(options);
+        made.engine.setLoop(options?.loop === undefined ? LONG : options.loop);
+        made.engine.setMetronome(options?.click ?? false);
+        made.engine.seek(options?.from ?? 2400);
+        await made.engine.play();
+        await advance(made.ctx, time);
+        made.ctx.currentTime = time;
+        return made;
+    };
+
+    it('releases the held A5 at 2.080 s when B moves from 6240 to 4320', async () => {
+        const { ctx, engine } = await playTo(0.58, { click: true });
+        const a5 = only(ctx, A5);
+        expectRelease(a5, 4.08);
+        engine.setLoop(SHORT);
+
+        expectRelease(a5, 2.08, 2.43);
+        expect(a5?.stopTimes).toHaveLength(2);
+        expect(engine.getPositionTicks()).toBeCloseTo(2880, 6);
+        await advance(ctx, 2);
+        expect(ctx.currentTime).toBeCloseTo(2.58, 6);
+        expect(engine.getPositionTicks()).toBeCloseTo(960, 6);
+        expect(sounding(ctx)).toEqual([48, 76, 79]);
+        expect(guided(engine)).toEqual([48, 76, 79]);
+        expect(ctx.sources.map(pitchOf)).toEqual([A5, G2, 76, 79, 48]);
+        for (const source of ctx.sources.slice(2)) {
+            expect(source.startedAt).toBeCloseTo(2.08, 3);
+        }
+        const clicks = ctx.oscillators.filter((osc) => (osc.startedAt ?? Infinity) < ctx.currentTime + 0.01);
+        expect(clicks.map((osc) => osc.startedAt)).toEqual(
+            [0.08, 0.58, 1.08, 1.58, 2.08, 2.58].map((at) => expect.closeTo(at, 3)),
+        );
+        expect(clicks.map((osc) => osc.frequency.value)).toEqual([1800, 1300, 1300, 1300, 1800, 1300]);
+    });
+
+    describe('held notes', () => {
+        const RH = { t: 480, d: 5760, p: 60, h: 0 as const, v: 0.5 };
+        const LH = { t: 480, d: 5760, p: 48, h: 1 as const, v: 0.9 };
+        const heldScore = { ...silentScore(4), notes: [RH, LH] };
+
+        it('releases both hands on their own bus and velocity', async () => {
+            const { ctx, engine } = await playTo(0.58, { score: heldScore, from: 480 });
+            engine.setLoop(SHORT);
+            for (const [note, bus] of [
+                [RH, BUS_RH],
+                [LH, BUS_LH],
+            ] as const) {
+                const source = only(ctx, note.p);
+                expectRelease(source, 4.08);
+                expect(source?.output?.gain.value).toBeCloseTo(note.v ** 1.6, 6);
+                expect(source?.output?.output).toBe(ctx.gains[bus]);
+            }
+        });
+
+        it('includes a hold between the cursor and the new return', async () => {
+            const score = { ...heldScore, holds: [{ tick: 1920, beats: 2 }] };
+            const { ctx, engine } = await playTo(0.58, { score, from: 480 });
+            engine.setLoop(SHORT);
+            expectRelease(only(ctx, RH.p), 5.08);
+        });
+    });
+
+    it('releases a note revived by seek', async () => {
+        const { ctx, engine } = await playTo(0.3, { from: 480 });
+        engine.seek(2880);
+        const revived = only(ctx, A5);
+        const start = revived?.startedAt ?? 0;
+        ctx.currentTime = 0.6;
+        engine.setLoop(SHORT);
+        expectRelease(only(ctx, A5), start + 1440 * SPT_120);
+    });
+
+    it('releases at a return inside the scheduling horizon and strikes the next pass once', async () => {
+        const { ctx, engine } = await playTo(2.03);
+        engine.setLoop(SHORT);
+        expectRelease(only(ctx, A5), 2.08);
+        await advance(ctx, 0.3);
+        expect(ctx.sources.filter((s) => s.startedAt !== null && s.startedAt < s.stoppedAt).map(pitchOf)).toEqual([
+            A5,
+            G2,
+            76,
+            79,
+            48,
+        ]);
+        expect(sounding(ctx)).toEqual([48, 76, 79]);
+    });
+
+    it('follows a later tempo change to the new return', async () => {
+        const { ctx, engine } = await playTo(0.58);
+        engine.setLoop(SHORT);
+        engine.setBpm(60);
+        expectRelease(only(ctx, A5), 3.58);
+        expect(only(ctx, A5)?.stopTimes).toHaveLength(3);
+    });
+
+    it('keeps the sample lead', async () => {
+        const { ctx, engine } = await playTo(0.58, { attackLagSec: 0.02 });
+        engine.setLoop(SHORT);
+        expectRelease(only(ctx, A5), 2.06);
+    });
+
+    it('releases a note sounding in its lead ahead of its beat', async () => {
+        const { ctx, engine } = await playTo(1.07, { attackLagSec: 0.02, from: 1440 });
+        expect(only(ctx, A5)?.startedAt).toBeCloseTo(1.06, 3);
+        engine.setLoop(SHORT);
+        expectRelease(only(ctx, A5), 3.06);
+    });
+
+    it('keeps the 50 ms minimum length', async () => {
+        const { ctx, engine } = await playTo(0.09);
+        engine.setLoop({ startTick: 480, endTick: 2424 });
+        expectRelease(only(ctx, A5), 0.13);
+    });
+
+    it('moves the gain but not the stop for an edit under a render block', async () => {
+        const { ctx, engine } = await playTo(0.58);
+        engine.setLoop(SHORT);
+        const a5 = only(ctx, A5);
+        engine.setLoop({ startTick: 480, endTick: 4318 });
+        expect(releaseOf(a5)).toBeCloseTo(0.08 + 1918 * SPT_120, 6);
+        expect(a5?.stopTimes).toHaveLength(2);
+    });
+
+    describe('after a wrap', () => {
+        const wrapScore = { ...silentScore(4), notes: [{ t: 480, d: 5760, p: 60, h: 0 as const }] };
+        const loop = { startTick: 480, endTick: 2400 };
+
+        it('cuts the current pass and leaves the fading one alone', async () => {
+            const { ctx, engine } = await playTo(2.18, { score: wrapScore, loop, from: 480 });
+            const [fading, current] = ctx.sources;
+            expectRelease(current, 4.08);
+            const before = timing(fading);
+            engine.setLoop({ startTick: 480, endTick: 1440 });
+            expect(timing(fading)).toEqual(before);
+            expectRelease(current, 3.08);
+            expect(ctx.sources).toHaveLength(2);
+        });
+
+        it('leaves an early next-pass attack alone', async () => {
+            const { ctx, engine } = await playTo(2.065, { score: wrapScore, loop, from: 480, attackLagSec: 0.02 });
+            const [, early] = ctx.sources;
+            expect(early?.startedAt).toBeCloseTo(2.06, 3);
+            const before = timing(early);
+            engine.setLoop({ startTick: 480, endTick: 2394 });
+            expect(timing(early)).toEqual(before);
+            expect(ctx.sources).toHaveLength(2);
+        });
+    });
+
+    it.each([
+        {
+            name: 'held notes when the new end is behind the cursor',
+            time: 1.08,
+            pitch: A5,
+            loop: { startTick: 480, endTick: 2880 },
+        },
+        { name: 'a naturally shorter note', time: 0.58, pitch: G2, loop: { startTick: 480, endTick: 4800 } },
+    ])('leaves $name alone', async ({ time, pitch, loop }) => {
+        const { ctx, engine } = await playTo(time);
+        const source = only(ctx, pitch);
+        const before = timing(source);
+        engine.setLoop(loop);
+        expect(timing(source)).toEqual(before);
+    });
+
+    it('does not revive a note whose lead already started its release', async () => {
+        const { ctx, engine } = await playTo(2.065, { attackLagSec: 0.02 });
+        const g2 = only(ctx, G2);
+        expectRelease(g2, 2.06);
+        const before = timing(g2);
+        engine.setLoop({ startTick: 480, endTick: 4312 });
+        expect(timing(g2)).toEqual(before);
+        expectRelease(only(ctx, A5), 2.065);
+    });
+
+    it('lets a note struck before the first loop ring past a shortened one', async () => {
+        const { ctx, engine } = await playTo(0.58, { loop: null });
+        engine.setLoop({ startTick: 480, endTick: 4800 });
+        engine.setLoop(SHORT);
+        expectRelease(only(ctx, A5), 4.08);
+        expect(only(ctx, A5)?.stopTimes).toHaveLength(1);
+    });
+
+    it('clamps to the new end on resume after a paused edit', async () => {
+        const { ctx, engine } = await playTo(0.58);
+        engine.pause();
+        const paused = timing(only(ctx, A5));
+        engine.setLoop(SHORT);
+        expect(timing(only(ctx, A5))).toEqual(paused);
+        await engine.play();
+        const [, revived] = ctx.sources.filter((source) => pitchOf(source) === A5);
+        expect(revived?.startedAt).toBeCloseTo(0.66, 3);
+        expectRelease(revived, 2.16);
+    });
+});

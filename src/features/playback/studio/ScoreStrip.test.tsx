@@ -14,16 +14,19 @@ const SHORT_BOX = { width: 1200, height: 230 };
 
 let box = WIDE_BOX;
 const disconnect = vi.fn();
-const pageDrawnOn = new WeakMap<HTMLCanvasElement, number>();
-const pixelsOn = (canvas: HTMLCanvasElement) => (canvas.width > 0 ? pageDrawnOn.get(canvas) : undefined);
+const pageDrawnOn = new WeakMap<HTMLCanvasElement, { doc: PDFDocumentProxy; pageNumber: number }>();
+const bitmapOn = (canvas: HTMLCanvasElement) => (canvas.width > 0 ? pageDrawnOn.get(canvas) : undefined);
+const pixelsOn = (canvas: HTMLCanvasElement) => bitmapOn(canvas)?.pageNumber;
 const drawImage = vi.fn((target: HTMLCanvasElement, source: HTMLCanvasElement) => {
-    const page = pixelsOn(source);
-    if (page === undefined) {
+    const bitmap = bitmapOn(source);
+    if (bitmap === undefined) {
         pageDrawnOn.delete(target);
     } else {
-        pageDrawnOn.set(target, page);
+        pageDrawnOn.set(target, bitmap);
     }
+    return { page: bitmap?.pageNumber, width: source.width };
 });
+const paints = () => drawImage.mock.results.map(({ value }) => value);
 let resize: (size: typeof box) => Promise<void>;
 
 class FakeResizeObserver {
@@ -52,7 +55,7 @@ interface Raster {
 
 const fakePdf = (realHeights: Record<number, number> = {}) => {
     const rasters: Raster[] = [];
-    const doc = {
+    const doc: PDFDocumentProxy = {
         getPage: async (pageNumber: number) => ({
             getViewport: ({ scale }: { scale: number }) => ({
                 width: PAGE.width * scale,
@@ -66,7 +69,7 @@ const fakePdf = (realHeights: Record<number, number> = {}) => {
                     cancel: vi.fn(() => reject(new RenderingCancelledException('cancelled', 0))),
                     finish: () =>
                         act(async () => {
-                            pageDrawnOn.set(canvas, pageNumber);
+                            pageDrawnOn.set(canvas, { doc, pageNumber });
                             resolve();
                         }),
                     fail: (error) => act(async () => reject(error)),
@@ -81,20 +84,20 @@ const fakePdf = (realHeights: Record<number, number> = {}) => {
 
 const at = (tick: number, score: ScoreData = tinyScore) => ({ score, snapshot: studioSnapshotAt(score, tick, 960) });
 
-const mount = async (pdf: PdfContextValue, props: ScoreStripProps) => {
-    const strip = (next: ScoreStripProps) => (
-        <PdfContext.Provider value={pdf}>
+const mount = async (pdf: PdfContextValue, props: ScoreStripProps, { reactStrictMode = false } = {}) => {
+    const strip = (next: ScoreStripProps, value = pdf) => (
+        <PdfContext.Provider value={value}>
             <ScoreStrip {...next} />
         </PdfContext.Provider>
     );
-    const view = render(strip(props));
+    const view = render(strip(props), { reactStrictMode });
     await act(async () => undefined);
     const find = (selector: string) => view.container.querySelector<HTMLElement>(selector);
     return {
         ...view,
         find,
-        showNow: (next: ScoreStripProps) => view.rerender(strip(next)),
-        show: (next: ScoreStripProps) => act(async () => view.rerender(strip(next))),
+        showNow: (next: ScoreStripProps, value?: PdfContextValue) => view.rerender(strip(next, value)),
+        show: (next: ScoreStripProps, value?: PdfContextValue) => act(async () => view.rerender(strip(next, value))),
         canvas: () => view.container.querySelector<HTMLCanvasElement>('canvas')!,
         sheet: () => view.container.querySelector('canvas')!.parentElement!,
     };
@@ -120,6 +123,13 @@ const skipsPage2: ScoreData = {
     ...tinyScore,
     measures: tinyScore.measures.map((measure) => (measure.page === 1 ? { ...measure, page: 2 } : measure)),
     systems: tinyScore.systems.map((system) => (system.page === 1 ? { ...system, page: 2 } : system)),
+};
+
+const threePages: ScoreData = {
+    ...tinyScore,
+    totalTicks: 15360,
+    measures: [...tinyScore.measures, { ...tinyScore.measures[5]!, n: 9, tick: 13920, page: 2, sys: 4 }],
+    systems: [...tinyScore.systems, { page: 2, y0: 0.1, y1: 0.28 }],
 };
 
 const onOnePage = (...extents: [number, number][]): ScoreData => ({
@@ -350,26 +360,90 @@ describe('ScoreStrip', () => {
         expect(view.getByRole('alert')).toHaveTextContent("couldn't render");
     });
 
-    it.each([
-        ['forward', at(6240), at(8160), 1, 2],
-        ['back through a repeat', at(12480, repeatsToPage1), at(13920, repeatsToPage1), 2, 1],
-        ['past a skipped page', at(6240, skipsPage2), at(8160, skipsPage2), 1, 3],
-        ['around a loop', { ...at(8160), loopRange: { a: 3, b: 5 } }, { ...at(4320), loopRange: { a: 3, b: 5 } }, 2, 1],
-    ])('shows the prepared page at the first paint of a turn %s', async (_name, before, after, from, to) => {
-        const { rasters, value } = fakePdf();
-        const view = await mount(value, before);
-        await rasters[0]!.finish();
-        await rasters[1]?.finish();
-        expect(pixelsOn(view.canvas())).toBe(from);
-        expect(view.canvas().dataset.stripPage).toBe(String(from - 1));
-        const oldSheet = view.sheet();
+    describe.each([
+        ['ordinary mode', false],
+        ['StrictMode', true],
+    ])('in %s', (_mode, reactStrictMode) => {
+        const loopRange = { a: 3, b: 5 };
 
-        view.showNow(after);
-        expect(view.canvas()).toBeVisible();
-        expect(pixelsOn(view.canvas())).toBe(to);
-        expect(view.canvas().dataset.stripPage).toBe(String(to - 1));
-        expect(view.sheet()).not.toBe(oldSheet);
-        expect(rasters.map((raster) => raster.pageNumber)).toEqual([from, to]);
+        it.each([
+            ['forward', at(6240), at(8160), 1, 2],
+            ['back through a repeat', at(12480, repeatsToPage1), at(13920, repeatsToPage1), 2, 1],
+            ['past a skipped page', at(6240, skipsPage2), at(8160, skipsPage2), 1, 3],
+            ['around a loop', { ...at(8160), loopRange }, { ...at(4320), loopRange }, 2, 1],
+        ])('shows the prepared page at the first paint of a turn %s', async (_name, before, after, from, to) => {
+            const { rasters, value } = fakePdf();
+            const view = await mount(value, before, { reactStrictMode });
+            await rasters[0]!.finish();
+            await rasters[1]?.finish();
+            expect(pixelsOn(view.canvas())).toBe(from);
+            expect(view.canvas().dataset.stripPage).toBe(String(from - 1));
+            const oldSheet = view.sheet();
+            const oldCanvas = view.canvas();
+
+            view.showNow(after);
+            expect(view.canvas()).toBeVisible();
+            expect(size(view.canvas())).toEqual([1200, 1600]);
+            expect(pixelsOn(view.canvas())).toBe(to);
+            expect(view.canvas().dataset.stripPage).toBe(String(to - 1));
+            expect(view.sheet()).not.toBe(oldSheet);
+            expect(size(oldCanvas)).toEqual([0, 0]);
+            expect(rasters.map((raster) => raster.pageNumber)).toEqual([from, to]);
+        });
+
+        it('shows each prepared page at the first paint of a turn there and back', async () => {
+            const { rasters, value } = fakePdf();
+            const onPage1 = { ...at(6240), loopRange: { a: 4, b: 5 } };
+            const onPage2 = { ...at(8160), loopRange: { a: 4, b: 5 } };
+            const view = await mount(value, onPage1, { reactStrictMode });
+            await rasters[0]!.finish();
+            await rasters[1]!.finish();
+            const replaced = [view.canvas()];
+
+            view.showNow(onPage2);
+            expect(view.canvas()).toBeVisible();
+            expect(size(view.canvas())).toEqual([1200, 1600]);
+            expect(pixelsOn(view.canvas())).toBe(2);
+            replaced.push(view.canvas());
+            await act(async () => undefined);
+            await rasters[2]!.finish();
+
+            view.showNow(onPage1);
+            expect(view.canvas()).toBeVisible();
+            expect(size(view.canvas())).toEqual([1200, 1600]);
+            expect(pixelsOn(view.canvas())).toBe(1);
+            expect(replaced.map(size)).toEqual([
+                [0, 0],
+                [0, 0],
+            ]);
+            expect(rasters.map((raster) => raster.pageNumber).slice(0, 3)).toEqual([1, 2, 1]);
+        });
+
+        it.each([
+            ['the strip has no room', () => resize({ width: 0, height: 0 })],
+            [
+                'the document closes',
+                (view: Awaited<ReturnType<typeof mount>>) =>
+                    view.show(at(8160), { doc: null, pageSizes: [], status: 'loading', error: null }),
+            ],
+            ['it unmounts', async (view: Awaited<ReturnType<typeof mount>>) => view.unmount()],
+        ])('frees every canvas after a prepared turn when %s', async (_name, lose) => {
+            const { rasters, value } = fakePdf();
+            const view = await mount(value, at(6240), { reactStrictMode });
+            await rasters[0]!.finish();
+            await rasters[1]!.finish();
+            const firstPage = view.canvas();
+            await view.show(at(8160));
+            const secondPage = view.canvas();
+            expect(size(secondPage)).toEqual([1200, 1600]);
+
+            await lose(view);
+            await act(async () => undefined);
+            expect(view.container.querySelector('canvas')).toBeNull();
+            for (const freed of [firstPage, secondPage, ...rasters.map((raster) => raster.canvas)]) {
+                expect(size(freed)).toEqual([0, 0]);
+            }
+        });
     });
 
     it('finishes a page still being prepared when the turn comes, without starting over', async () => {
@@ -392,6 +466,7 @@ describe('ScoreStrip', () => {
         await rasters[0]!.finish();
         if (when === 'before') {
             await rasters[1]!.fail(new Error('preparation failed'));
+            expect(view.queryByRole('alert')).toBeNull();
             await view.show(at(6300));
             expect(rasters).toHaveLength(2);
             expect(view.canvas()).toBeVisible();
@@ -530,6 +605,153 @@ describe('ScoreStrip', () => {
         expect(view.canvas()).not.toBeVisible();
         await rasters[3]!.finish();
         expect(pixelsOn(view.canvas())).toBe(2);
+    });
+
+    it.each([
+        ['on the same page', 6240, 1],
+        ['while turning the page', 8160, 2],
+    ])('never shows a page prepared from the old document when a new one opens %s', async (_when, tick, page) => {
+        const old = fakePdf();
+        const opened = fakePdf();
+        const view = await mount(old.value, at(6240));
+        await old.rasters[0]!.finish();
+        await old.rasters[1]!.finish();
+
+        view.showNow(at(tick), opened.value);
+        expect(view.canvas()).not.toBeVisible();
+        expect(bitmapOn(view.canvas())).toBeUndefined();
+        expect(size(old.rasters[1]!.canvas)).toEqual([0, 0]);
+        await act(async () => undefined);
+        await opened.rasters[0]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(bitmapOn(view.canvas())).toEqual({ doc: opened.value.doc, pageNumber: page });
+
+        await opened.rasters[1]?.finish();
+        view.showNow(at(8160), opened.value);
+        expect(view.canvas()).toBeVisible();
+        expect(bitmapOn(view.canvas())).toEqual({ doc: opened.value.doc, pageNumber: 2 });
+        expect(old.rasters).toHaveLength(2);
+    });
+
+    it('draws the page on demand when the turn comes before a resize has settled', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        await rasters[1]!.finish();
+        await resize({ width: 900, height: 900 });
+        await view.show(at(8160));
+        expect(view.canvas()).not.toBeVisible();
+        expect(size(rasters[1]!.canvas)).toEqual([0, 0]);
+        expect(rasters[2]!.cancel).toHaveBeenCalledTimes(1);
+
+        await rasters[3]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(size(view.canvas())).toEqual([900, 1200]);
+        expect(paints()).toEqual([
+            { page: 1, width: 1200 },
+            { page: 2, width: 900 },
+        ]);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('draws the page on demand when the screen density changed since it was prepared', async () => {
+        vi.stubGlobal('devicePixelRatio', 1);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        await rasters[1]!.finish();
+        vi.stubGlobal('devicePixelRatio', 2);
+        await view.show(at(8160));
+        expect(view.canvas()).not.toBeVisible();
+        expect(size(rasters[1]!.canvas)).toEqual([0, 0]);
+
+        await rasters[2]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(paints()).toEqual([
+            { page: 1, width: 1200 },
+            { page: 2, width: 2400 },
+        ]);
+    });
+
+    it('draws the last page sought when seeks outrun the drawing', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240, threePages));
+        await rasters[0]!.finish();
+        await rasters[1]!.finish();
+        await view.show(at(13920, threePages));
+        expect(view.canvas()).not.toBeVisible();
+        expect(size(rasters[1]!.canvas)).toEqual([0, 0]);
+        await view.show(at(8160, threePages));
+        expect(view.canvas()).not.toBeVisible();
+        expect(rasters[2]!.cancel).toHaveBeenCalledTimes(1);
+
+        await rasters[3]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(rasters.map((raster) => raster.pageNumber)).toEqual([1, 2, 3, 2]);
+        expect(paints().map(({ page }) => page)).toEqual([1, 2]);
+        expect(view.queryByRole('alert')).toBeNull();
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('ignores a cancelled preparation that finishes after its page is drawn again', async () => {
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240, threePages));
+        await rasters[0]!.finish();
+        const stale = rasters[1]!;
+        stale.cancel.mockImplementation(() => undefined);
+        await view.show(at(13920, threePages));
+        await view.show(at(8160, threePages));
+        expect(stale.cancel).toHaveBeenCalledTimes(1);
+        await stale.finish();
+        expect(view.canvas()).not.toBeVisible();
+
+        await rasters[3]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(paints().map(({ page }) => page)).toEqual([1, 2]);
+    });
+
+    it.each(['resolves', 'rejects'])('ignores a cancelled page lookup that %s late', async (outcome) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { rasters, value } = fakePdf();
+        const page2 = await value.doc!.getPage(2);
+        const lookup = Promise.withResolvers<typeof page2>();
+        const view = await mount(value, at(6240, threePages));
+        vi.spyOn(value.doc!, 'getPage').mockReturnValueOnce(lookup.promise);
+        await rasters[0]!.finish();
+        await view.show(at(13920, threePages));
+        await view.show(at(8160, threePages));
+        await act(async () => (outcome === 'resolves' ? lookup.resolve(page2) : lookup.reject(new Error('closed'))));
+        expect(rasters.map((raster) => raster.pageNumber)).toEqual([1, 3, 2]);
+        expect(view.canvas()).not.toBeVisible();
+        expect(view.queryByRole('alert')).toBeNull();
+
+        await rasters[2]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('draws the page on demand after a seek cancelled its preparation, without a warning', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        await view.show(at(4320));
+        expect(rasters[1]!.cancel).toHaveBeenCalledTimes(1);
+        expect(size(rasters[1]!.canvas)).toEqual([0, 0]);
+        expect(pixelsOn(view.canvas())).toBe(1);
+        expect(view.canvas()).toBeVisible();
+        expect(view.queryByRole('alert')).toBeNull();
+
+        await view.show(at(8160));
+        expect(view.canvas()).not.toBeVisible();
+        await rasters[2]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(paints().map(({ page }) => page)).toEqual([1, 2]);
+        expect(view.queryByRole('alert')).toBeNull();
+        expect(warn).not.toHaveBeenCalled();
     });
 
     it('holds one prepared page at most and frees everything when it unmounts', async () => {
