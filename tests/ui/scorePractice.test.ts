@@ -180,6 +180,29 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             { polling: 250, timeout: 20_000 },
         );
 
+    const stripMarks = (page: Page) =>
+        page.locator('canvas[data-strip-page]').evaluate((canvas) => {
+            const rect = (element: Element) => element.getBoundingClientRect();
+            const sheet = rect(canvas);
+            const frame = rect(canvas.closest('[data-strip-frame]')!);
+            const line = rect(document.querySelector('[data-strip-playhead]')!);
+            const bar = rect(document.querySelector('[data-strip-highlight]')!);
+            const room = rect(document.querySelector('[aria-label="Studio"]')!);
+            const inside = (inner: DOMRect, outer: DOMRect) =>
+                inner.left >= outer.left - 1 &&
+                inner.right <= outer.right + 1 &&
+                inner.top >= outer.top - 1 &&
+                inner.bottom <= outer.bottom + 1;
+            return {
+                x: (line.x + line.width / 2 - sheet.x) / sheet.width,
+                x0: (bar.left - sheet.x) / sheet.width,
+                x1: (bar.right - sheet.x) / sheet.width,
+                top: (bar.top - sheet.y) / sheet.height,
+                bottom: (bar.bottom - sheet.y) / sheet.height,
+                fits: inside(frame, room) && inside(bar, frame) && inside(line, frame),
+            };
+        });
+
     const countAudioContexts = async (page: Page) => {
         await page.addInitScript(() => {
             const win = window as unknown as {
@@ -209,6 +232,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 const studio = page.getByRole('button', { name: 'Studio', exact: true });
                 const host = page.getByRole('region', { name: 'Studio', exact: true });
                 const back = host.getByRole('button', { name: 'Back to score' });
+                const seek = host.getByRole('slider', { name: 'Seek position' });
                 const play = page.getByRole('button', { name: 'Play', exact: true });
                 const pause = page.getByRole('button', { name: 'Pause', exact: true });
                 const next = page.getByRole('button', { name: 'Next measure' });
@@ -229,13 +253,18 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await waitForStrip(page, 1);
                 await pause.click();
                 await play.waitFor();
+                await page.evaluate(
+                    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+                );
                 const pausedLabel = await host.getByText(/^m\. \d+ \/ 14$/).innerText();
                 expect(pausedLabel).toBe('m. 8 / 14');
-                const pausedX = await host
-                    .locator('[data-strip-playhead]')
-                    .evaluate((line) => parseFloat((line as HTMLElement).style.left) / 100);
-                expect(pausedX).toBeGreaterThanOrEqual(0.0894);
-                expect(pausedX).toBeLessThan(0.2889);
+                const pausedTick = await seek.inputValue();
+                const paused = await stripMarks(page);
+                expect(paused.fits).toBe(true);
+                expect(paused.x0).toBeCloseTo(0.0242, 2);
+                expect(paused.x1).toBeCloseTo(0.2889, 2);
+                expect(paused.x).toBeGreaterThanOrEqual(0.0894 - 0.001);
+                expect(paused.x).toBeLessThan(paused.x1);
 
                 const checkReturn = async () => {
                     await host.waitFor({ state: 'detached' });
@@ -244,7 +273,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                     expect(await play.getAttribute('aria-pressed')).toBe('false');
                     expect(await pause.getAttribute('aria-pressed')).toBe('true');
                     await waitForNotation(page, 1);
-                    await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(pausedX, 2);
+                    await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(paused.x, 2);
                     expect(await audioContexts(page)).toBe(1);
                 };
                 await page.keyboard.press('Escape');
@@ -252,6 +281,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await studio.click();
                 await waitForStrip(page, 1);
                 expect(await host.getByText(pausedLabel, { exact: true }).isVisible()).toBe(true);
+                expect(await seek.inputValue()).toBe(pausedTick);
                 expect(await play.getAttribute('aria-pressed')).toBe('false');
                 await back.click();
                 await checkReturn();
@@ -266,34 +296,12 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             const next = page.getByRole('button', { name: 'Next measure' });
             const host = page.getByRole('region', { name: 'Studio', exact: true });
             const back = host.getByRole('button', { name: 'Back to score' });
-            const stripMarks = () =>
-                page.locator('canvas[data-strip-page]').evaluate((canvas) => {
-                    const rect = (element: Element) => element.getBoundingClientRect();
-                    const sheet = rect(canvas);
-                    const frame = rect(canvas.closest('[data-strip-frame]')!);
-                    const line = rect(document.querySelector('[data-strip-playhead]')!);
-                    const bar = rect(document.querySelector('[data-strip-highlight]')!);
-                    const room = rect(document.querySelector('[aria-label="Studio"]')!);
-                    const inside = (inner: DOMRect, outer: DOMRect) =>
-                        inner.left >= outer.left - 1 &&
-                        inner.right <= outer.right + 1 &&
-                        inner.top >= outer.top - 1 &&
-                        inner.bottom <= outer.bottom + 1;
-                    return {
-                        x: (line.x + line.width / 2 - sheet.x) / sheet.width,
-                        x0: (bar.left - sheet.x) / sheet.width,
-                        x1: (bar.right - sheet.x) / sheet.width,
-                        top: (bar.top - sheet.y) / sheet.height,
-                        bottom: (bar.bottom - sheet.y) / sheet.height,
-                        fits: inside(frame, room) && inside(bar, frame) && inside(line, frame),
-                    };
-                });
 
             await studio.click();
             await back.waitFor();
             await host.getByRole('heading', { name: 'Practice study' }).waitFor();
             await waitForStrip(page, 0);
-            const first = await stripMarks();
+            const first = await stripMarks(page);
             expect(first.x).toBeCloseTo(0.1761, 2);
             expect(first.fits).toBe(true);
 
@@ -303,7 +311,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             }
             await waitForStrip(page, 1);
             expect(await host.getByText('m. 8 / 14', { exact: true }).isVisible()).toBe(true);
-            const turned = await stripMarks();
+            const turned = await stripMarks(page);
             expect(turned.x).toBeCloseTo(0.0894, 2);
             expect(turned.x0).toBeCloseTo(0.0242, 2);
             expect(turned.x1).toBeCloseTo(0.2889, 2);
