@@ -184,7 +184,8 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         await withFixture('', async (page) => {
             const studio = page.getByRole('button', { name: 'Studio', exact: true });
             const next = page.getByRole('button', { name: 'Next measure' });
-            const host = page.getByRole('region', { name: 'Studio strip host' });
+            const host = page.getByRole('region', { name: 'Studio', exact: true });
+            const back = host.getByRole('button', { name: 'Back to score' });
             const stripMarks = () =>
                 page.locator('canvas[data-strip-page]').evaluate((canvas) => {
                     const rect = (element: Element) => element.getBoundingClientRect();
@@ -192,7 +193,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                     const frame = rect(canvas.closest('[data-strip-frame]')!);
                     const line = rect(document.querySelector('[data-strip-playhead]')!);
                     const bar = rect(document.querySelector('[data-strip-highlight]')!);
-                    const room = rect(document.querySelector('[aria-label="Studio strip host"]')!);
+                    const room = rect(document.querySelector('[aria-label="Studio"]')!);
                     const inside = (inner: DOMRect, outer: DOMRect) =>
                         inner.left >= outer.left - 1 &&
                         inner.right <= outer.right + 1 &&
@@ -209,6 +210,8 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 });
 
             await studio.click();
+            await back.waitFor();
+            await host.getByRole('heading', { name: 'Practice study' }).waitFor();
             await waitForStrip(page, 0);
             const first = await stripMarks();
             expect(first.x).toBeCloseTo(0.1761, 2);
@@ -219,6 +222,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await measureLabel(page, n).waitFor();
             }
             await waitForStrip(page, 1);
+            expect(await host.getByText('m. 8 / 14', { exact: true }).isVisible()).toBe(true);
             const turned = await stripMarks();
             expect(turned.x).toBeCloseTo(0.0894, 2);
             expect(turned.x0).toBeCloseTo(0.0242, 2);
@@ -236,6 +240,12 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
             await waitForNotation(page, 1);
             await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(0.6648, 2);
+
+            await studio.click();
+            await waitForStrip(page, 1);
+            await back.click();
+            expect(await host.count()).toBe(0);
+            expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
         });
     }, 60_000);
 

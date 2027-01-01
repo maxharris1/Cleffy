@@ -3,24 +3,18 @@ import '@/index.css';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
-import { ScoreStrip } from '@/features/playback/studio/ScoreStrip';
-import { StudioBar } from '@/features/playback/studio/StudioBar';
-import { studioSnapshotAt } from '@/features/playback/studio/timeline';
+import { Studio } from '@/features/playback/studio/Studio';
 import { TransportBar } from '@/features/playback/TransportBar';
 import { usePlayback } from '@/features/playback/usePlayback';
 import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import { PdfProvider } from '@/features/viewer/pdf/PdfProvider';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
-import { useViewerStore } from '@/state/store';
 import type { ScoreData } from '@/types/scoreData';
-import { ArrowLeftIcon } from '@/ui/icons';
 
 import pdfUrl from '../../../services/omr-service/test/fixtures/tiny.pdf?url';
 
 const DOC_ID = 'score-practice-fixture';
-const LOOKAHEAD_TICKS = 960;
 
 // Notes come from tiny.musicxml, which tiny.pdf was engraved from. Bar and system boxes come from tiny.omr,
 // except that m. 0 starts on its C5: Audiveris read the metronome mark as an earlier note.
@@ -155,105 +149,6 @@ const STATES = new Map([
 
 const analysis = STATES.get(new URLSearchParams(location.search).get('state') ?? '') ?? readyWith({});
 
-const StudioStripHost = ({
-    score,
-    getEngine,
-    warning,
-    onDismissWarning,
-    reviewApproved,
-    onApproveReview,
-    onClose,
-}: {
-    score: ScoreData;
-    getEngine: () => PlaybackEngine | null;
-    warning: string | null;
-    onDismissWarning: () => void;
-    reviewApproved: boolean;
-    onApproveReview: () => void;
-    onClose: () => void;
-}) => {
-    const loopRange = useViewerStore((s) => s.loopRange);
-    const [snapshot, setSnapshot] = useState(() => studioSnapshotAt(score, 0, LOOKAHEAD_TICKS));
-
-    useEffect(() => {
-        let frame: number | null = null;
-        const draw = () => {
-            frame = null;
-            const engine = getEngine();
-            const next = studioSnapshotAt(score, engine?.getPositionTicks() ?? 0, LOOKAHEAD_TICKS, engine?.getLoop());
-            setSnapshot(next);
-            const { currentMeasureIndex, playbackStatus, setCurrentMeasureIndex } = useViewerStore.getState();
-            const measureIndex = next.performedIndex >= 0 ? next.performedIndex : null;
-            if (measureIndex !== currentMeasureIndex) {
-                setCurrentMeasureIndex(measureIndex);
-            }
-            if (playbackStatus === 'playing' || playbackStatus === 'counting' || playbackStatus === 'loading') {
-                wake();
-            }
-        };
-        const wake = () => {
-            frame ??= requestAnimationFrame(draw);
-        };
-        wake();
-        const unsubscribe = useViewerStore.subscribe((state, prev) => {
-            if (
-                state.playbackStatus !== prev.playbackStatus ||
-                state.playheadEpoch !== prev.playheadEpoch ||
-                state.loopRange !== prev.loopRange
-            ) {
-                wake();
-            }
-        });
-        return () => {
-            unsubscribe();
-            if (frame !== null) {
-                cancelAnimationFrame(frame);
-            }
-        };
-    }, [score, getEngine]);
-
-    useEffect(() => {
-        const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                onClose();
-            }
-        };
-        window.addEventListener('keydown', closeOnEscape);
-        return () => window.removeEventListener('keydown', closeOnEscape);
-    }, [onClose]);
-
-    return (
-        <section aria-label="Studio strip host" className="absolute inset-0 z-10 flex flex-col bg-paper text-ink">
-            <header className="flex flex-none items-center border-b border-hairline px-2">
-                <button
-                    type="button"
-                    onClick={onClose}
-                    className="flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium hover:bg-ink/5"
-                >
-                    <ArrowLeftIcon size={16} />
-                    Back to score
-                </button>
-            </header>
-            <ScoreStrip
-                score={score}
-                snapshot={snapshot}
-                loopRange={loopRange}
-                onSeek={(tick) => getEngine()?.seek(tick)}
-                className="m-3 min-h-0 flex-1"
-            />
-            <StudioBar
-                score={score}
-                tick={snapshot.tick}
-                getEngine={getEngine}
-                warning={warning}
-                onDismissWarning={onDismissWarning}
-                reviewApproved={reviewApproved}
-                onApproveReview={onApproveReview}
-            />
-        </section>
-    );
-};
-
 export const Fixture = () => {
     const [pdf, setPdf] = useState<ArrayBuffer | null>(null);
     const [stripOpen, setStripOpen] = useState(false);
@@ -292,8 +187,9 @@ export const Fixture = () => {
                             <PdfViewport docId={DOC_ID} readOnly playback={stripOpen ? undefined : playbackFeature} />
                         </section>
                         {stripOpen && playbackFeature?.score ? (
-                            <StudioStripHost
+                            <Studio
                                 score={playbackFeature.score}
+                                title="Practice study"
                                 getEngine={getEngine}
                                 warning={warning}
                                 onDismissWarning={dismissWarning}
