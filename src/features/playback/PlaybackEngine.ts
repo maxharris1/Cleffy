@@ -196,7 +196,7 @@ export class PlaybackEngine {
         ) {
             return this.pausedTick;
         }
-        this.promotePendingAnchor(this.ctx.currentTime);
+        this.advanceAnchor(this.ctx.currentTime);
         const raw = tickAtSeconds(this.map, this.anchor.baseSeconds + (this.ctx.currentTime - this.anchor.ctxTime));
         // Never regress below the anchor (count-in and the 50 ms seek ramp sit
         // "before" it) and never overshoot the final barline.
@@ -346,6 +346,7 @@ export class PlaybackEngine {
             // on the new one, or the playhead jumps when the tempo changes.
             const now = this.ctx.currentTime;
             const positionNow = this.getPositionTicks();
+            this.strikeOverdueNotes(now);
             this.cancelClicks();
             this.pendingAnchor = null;
             // A fermata holds the playhead on a beat that already sounded on the old map.
@@ -412,14 +413,15 @@ export class PlaybackEngine {
 
     setLoop(loop: LoopRegion | null): void {
         const previous = this.loop;
-        this.loop = loop && loop.endTick > loop.startTick ? loop : null;
+        const next = loop && loop.endTick > loop.startTick ? loop : null;
         if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
             const now = this.ctx.currentTime;
-            this.promotePendingAnchor(now);
+            const positionNow = this.getPositionTicks();
+            this.strikeOverdueNotes(now);
+            this.loop = next;
             const wrapInHorizon =
                 this.pendingAnchor || (this.loop && this.timeOfTick(this.loop.endTick) < now + HORIZON_S);
             this.pendingAnchor = null;
-            const positionNow = this.getPositionTicks();
             const replaceBeats = this.metronome && wrapInHorizon;
             if (replaceBeats) {
                 this.cancelClicks('metronome');
@@ -430,6 +432,7 @@ export class PlaybackEngine {
             }
             this.requeueUpcomingNotes(now, now < this.anchor.ctxTime, replaceBeats ? positionNow : undefined);
         } else {
+            this.loop = next;
             // Snap a paused transport into the loop so Play starts inside it.
             if (this.loop && (this.pausedTick < this.loop.startTick || this.pausedTick >= this.loop.endTick)) {
                 this.seek(this.loop.startTick);
@@ -551,13 +554,32 @@ export class PlaybackEngine {
         }
     }
 
-    private promotePendingAnchor(now: number): void {
-        if (this.pendingAnchor && now >= this.pendingAnchor.ctxTime) {
+    private advanceAnchor(now: number): void {
+        const reached = now + END_ROUNDING_S;
+        if (this.pendingAnchor && reached >= this.pendingAnchor.ctxTime) {
             this.anchor = this.pendingAnchor;
             this.pendingAnchor = null;
             this.audibleFromTick = this.anchor.tick;
             this.loopPass += 1;
         }
+        if (!this.loop || this.pendingAnchor) {
+            return;
+        }
+        const { startTick, endTick } = this.loop;
+        const nextReturn = this.timeOfTick(endTick);
+        if (reached < nextReturn) {
+            return;
+        }
+        const passSeconds = secondsAtTick(this.map, endTick) - secondsAtTick(this.map, startTick);
+        const missedPasses = Math.floor((reached - nextReturn) / passSeconds);
+        this.anchor = this.anchorAt(startTick, nextReturn + missedPasses * passSeconds);
+        this.audibleFromTick = startTick;
+        this.loopPass += missedPasses + 1;
+        this.resetCursors(this.anchor);
+    }
+
+    private strikeOverdueNotes(now: number): void {
+        this.scheduleNotesUpTo(this.loop?.endTick ?? this.score.totalTicks, now + END_ROUNDING_S);
     }
 
     private get schedulingPass(): number {
@@ -621,7 +643,7 @@ export class PlaybackEngine {
         if (now === undefined || (this.status !== 'playing' && this.status !== 'counting')) {
             return;
         }
-        this.promotePendingAnchor(now);
+        this.advanceAnchor(now);
         if (this.status === 'counting' && now >= this.anchor.ctxTime) {
             this.setStatus('playing');
         }
