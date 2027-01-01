@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { measureIndexAtTick, stepMeasure } from '@/features/playback/scoreTime';
@@ -11,7 +11,8 @@ import {
     WARNING_COPY,
 } from '@/features/playback/TransportBar';
 import { BPM_MAX, BPM_MIN, useViewerStore } from '@/state/store';
-import { hasLeftHand, tempoIsInferred } from '@/types/scoreData';
+import type { TempoCue } from '@/state/store';
+import { hasLeftHand } from '@/types/scoreData';
 import type { ScoreData } from '@/types/scoreData';
 import { fieldClassName } from '@/ui/classNames';
 import { CloseButton } from '@/ui/CloseButton';
@@ -143,18 +144,37 @@ const HandLevelControl = ({
     </div>
 );
 
+const TEMPO_CUE_COPY: Record<TempoCue, { label: string; description: string; title: string }> = {
+    default: {
+        label: 'App default',
+        description: 'No starting tempo detected. Using the app default.',
+        title: 'Tempo (quarter note BPM) — no starting tempo detected; using the app default',
+    },
+    inferred: {
+        label: 'est. from marking',
+        description: 'Estimated from the tempo marking, which prints no number.',
+        title: 'Tempo (quarter note BPM) — estimated from the tempo marking, which prints no number',
+    },
+};
+
 const TempoControl = ({
     bpm,
     onBpm,
     compound,
-    inferred,
+    cue,
 }: {
     bpm: number;
     onBpm: (bpm: number) => void;
     compound: boolean;
-    inferred: boolean;
+    cue: TempoCue | null;
 }) => {
     const [draft, setDraft] = useState<string | null>(null);
+    const cueDescriptionId = useId();
+    const activeCue = draft === null && cue !== null ? TEMPO_CUE_COPY[cue] : null;
+    const [heldCue, setHeldCue] = useState(cue);
+    if (cue !== null && cue !== heldCue) {
+        setHeldCue(cue);
+    }
 
     const commit = (text: string) => {
         const parsed = Number.parseInt(text, 10);
@@ -166,12 +186,8 @@ const TempoControl = ({
 
     return (
         <div
-            className="flex items-center gap-0.5 pointer-coarse:gap-1.5"
-            title={
-                inferred
-                    ? 'Tempo (quarter note BPM) — estimated from the tempo marking, which prints no number'
-                    : 'Tempo (quarter note BPM)'
-            }
+            className="relative flex flex-wrap items-center gap-0.5 pointer-coarse:gap-1.5"
+            title={activeCue?.title ?? 'Tempo (quarter note BPM)'}
         >
             <span className="text-sm text-ink-muted">♩=</span>
             <button type="button" aria-label="Slower" onClick={() => onBpm(bpm - 1)} className={squareButton(false)}>
@@ -181,6 +197,7 @@ const TempoControl = ({
                 type="text"
                 inputMode="numeric"
                 aria-label="Tempo in beats per minute"
+                aria-describedby={activeCue ? cueDescriptionId : undefined}
                 min={BPM_MIN}
                 max={BPM_MAX}
                 value={draft ?? String(bpm)}
@@ -205,7 +222,20 @@ const TempoControl = ({
                 +
             </button>
             {compound ? <span className="ml-0.5 text-xs text-ink-muted">(♩· = {Math.round(bpm / 1.5)})</span> : null}
-            {inferred ? <span className="ml-0.5 text-xs text-ink-muted">est. from marking</span> : null}
+            {activeCue ? (
+                <>
+                    <span className="ml-0.5 text-xs text-ink-muted">{activeCue.label}</span>
+                    <span id={cueDescriptionId} className="sr-only">
+                        {activeCue.description}
+                    </span>
+                </>
+            ) : heldCue ? (
+                <span
+                    aria-hidden="true"
+                    data-held-cue={TEMPO_CUE_COPY[heldCue].label}
+                    className="invisible ml-0.5 text-xs before:content-[attr(data-held-cue)]"
+                />
+            ) : null}
         </div>
     );
 };
@@ -221,6 +251,7 @@ export const StudioBar = ({
 }: StudioBarProps) => {
     const playbackStatus = useViewerStore((s) => s.playbackStatus);
     const bpm = useViewerStore((s) => s.bpm);
+    const bpmCue = useViewerStore((s) => s.bpmCue);
     const currentMeasureIndex = useViewerStore((s) => s.currentMeasureIndex);
     const muteRH = useViewerStore((s) => s.muteRH);
     const muteLH = useViewerStore((s) => s.muteLH);
@@ -458,12 +489,7 @@ export const StudioBar = ({
                         aria-label="Tempo and practice controls"
                         className="order-3 flex min-w-0 flex-wrap items-center justify-center gap-2 lg:justify-end"
                     >
-                        <TempoControl
-                            bpm={bpm}
-                            onBpm={setBpm}
-                            compound={isCompoundMeter(score)}
-                            inferred={tempoIsInferred(score)}
-                        />
+                        <TempoControl bpm={bpm} onBpm={setBpm} compound={isCompoundMeter(score)} cue={bpmCue} />
                         <button
                             type="button"
                             aria-label="Count-in before playing"
