@@ -5,6 +5,7 @@ import { lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
+import { setLocalPiano } from '@/features/playback/studio/localPiano';
 import { Studio, type StudioGuideRenderer } from '@/features/playback/studio/Studio';
 import { TransportBar } from '@/features/playback/TransportBar';
 import { usePlayback } from '@/features/playback/usePlayback';
@@ -247,8 +248,19 @@ const GUIDES = new Map<string, StudioGuideRenderer>([
     ['guide_error', lazy(() => Promise.reject(new Error('Synthetic guide failed to load')))],
 ]);
 
+const SyntheticPiano: StudioGuideRenderer = ({ snapshot }) => (
+    <div
+        role="region"
+        aria-label="Piano study"
+        className="rounded-lg border border-hairline px-2 py-1.5 text-sm tabular-nums"
+    >
+        Tick {Math.round(snapshot.tick)}
+    </div>
+);
+
 const stateName = new URLSearchParams(location.search).get('state') ?? '';
 const analysis = STATES.get(stateName) ?? readyWith({});
+if (stateName === 'piano') setLocalPiano(SyntheticPiano);
 const loadPdf = stateName === 'five_lines' ? engraveFiveLines : fetchTinyPdf;
 
 export const Fixture = () => {

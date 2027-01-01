@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist';
-import { Component, createRef, lazy, StrictMode, Suspense, type ReactNode } from 'react';
+import { Component, createRef, lazy, StrictMode, Suspense, useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import { PlaybackEngine, type LoopRegion } from '@/features/playback/PlaybackEngine';
+import { setLocalPiano } from '@/features/playback/studio/localPiano';
 import {
     PitchHandReadout,
     Studio,
@@ -14,7 +15,7 @@ import {
 } from '@/features/playback/studio/Studio';
 import { studioPitchRange, studioSnapshotAt, type StudioKeyEvent } from '@/features/playback/studio/timeline';
 import { LOADING_VALUE, PdfContext } from '@/features/viewer/pdf/pdfContext';
-import { useViewerStore } from '@/state/store';
+import { useViewerStore, type PlaybackStatus } from '@/state/store';
 import { HAND_LH, HAND_RH, type ScoreData, type ScoreNote } from '@/types/scoreData';
 
 vi.mock('@/features/playback/PlaybackEngine', () => ({ PlaybackEngine: vi.fn() }));
@@ -23,6 +24,8 @@ vi.mock('pdfjs-dist', () => ({ getDocument: vi.fn(), RenderingCancelledException
 const studio = (props: Partial<StudioProps> = {}) => (
     <Studio score={tinyScore} title="Study" getEngine={() => null} onClose={vi.fn()} {...props} />
 );
+
+const LazyStudio = lazy(() => import('@/features/playback/studio/Studio').then((m) => ({ default: m.Studio })));
 
 const inViewer = (props: Partial<StudioProps> = {}) => (
     <PdfContext.Provider value={LOADING_VALUE}>{studio(props)}</PdfContext.Provider>
@@ -81,6 +84,20 @@ const inHost = (props: Partial<StudioProps>) => (
     </HostBoundary>
 );
 
+const stubReducedMotion = (matches: boolean) => {
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: matches && query === '(prefers-reduced-motion: reduce)',
+        addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    }));
+    return (next: boolean) =>
+        act(async () => {
+            matches = next;
+            listeners.forEach((listener) => listener());
+        });
+};
+
 beforeEach(() => {
     useViewerStore.getState().resetPlayback();
     vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
@@ -101,7 +118,9 @@ afterEach(() => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    setLocalPiano(null);
 });
 
 describe('Studio', () => {
@@ -114,7 +133,7 @@ describe('Studio', () => {
         }));
         const doc = { getPage } as unknown as PDFDocumentProxy;
         vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-        vi.stubGlobal('matchMedia', () => ({ matches: true }));
+        stubReducedMotion(true);
         const guide = vi.fn((_props: StudioGuideProps) => null);
         const { container } = render(
             <PdfContext.Provider value={{ doc, pageSizes: [page, page], status: 'ready', error: null }}>
@@ -539,7 +558,7 @@ describe('Studio', () => {
             const transport = { play: vi.fn(), pause: vi.fn(), seek: vi.fn() };
             const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
             const guide = vi.fn((_props: StudioGuideProps) => <p>Loaded guide</p>);
-            vi.stubGlobal('matchMedia', () => ({ matches: true }));
+            stubReducedMotion(true);
             act(() => useViewerStore.getState().setPlaybackStatus('playing'));
             render(inHost({ getEngine: () => Object.assign(engine, transport), guide: lazy(() => pending.promise) }));
             await act(async () => undefined);
@@ -659,6 +678,298 @@ describe('Studio', () => {
             broken = false;
             render(inHost({ getEngine, guide: flaky }));
             expect(guideArea()).toHaveTextContent(/^Recovered guide$/);
+        });
+    });
+
+    describe('with a local piano', () => {
+        beforeEach(() => {
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        });
+
+        const openStudio = async (props: Partial<StudioProps> = {}) => {
+            const view = render(
+                <HostBoundary>
+                    <Suspense fallback={null}>
+                        <PdfContext.Provider value={TWO_PAGES}>
+                            <LazyStudio
+                                score={tinyScore}
+                                title="Study"
+                                getEngine={() => null}
+                                onClose={vi.fn()}
+                                {...props}
+                            />
+                        </PdfContext.Provider>
+                    </Suspense>
+                </HostBoundary>,
+            );
+            await screen.findByRole('region', { name: 'Studio' });
+            return view;
+        };
+
+        const fakePiano = () => {
+            const Fake = vi.fn(({ snapshot }: StudioGuideProps) => (
+                <div role="region" aria-label="Fake piano">
+                    {snapshot.tick}
+                </div>
+            ));
+            const load = vi.fn(async () => ({ default: Fake as StudioGuideRenderer }));
+            setLocalPiano(lazy(load));
+            return { Fake, load };
+        };
+
+        const toggle = () => screen.getByRole('button', { name: 'Piano' });
+        const press = () => act(async () => fireEvent.click(toggle()));
+        const piano = () => screen.queryByRole('region', { name: 'Fake piano' });
+        const hands = () => screen.queryByRole('region', { name: 'Pitch and hand guide' });
+        const setStatus = (status: PlaybackStatus) =>
+            act(async () => useViewerStore.getState().setPlaybackStatus(status));
+        const announcement = () => within(screen.getByRole('banner')).getByRole('status');
+
+        const expectHands = () => {
+            expect(guideArea()).toContainElement(hands());
+            expect(piano()).toBeNull();
+            expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+            expect(toggle()).toHaveTextContent(/^Piano$/);
+            expect(announcement()).toBeEmptyDOMElement();
+        };
+
+        it('loads at rest on request, stays through playback and gives the hands back at once', async () => {
+            const { engine, getPositionTicks } = engineAt(2400);
+            const transport = { play: vi.fn(), pause: vi.fn(), seek: vi.fn() };
+            const { Fake, load } = fakePiano();
+            const view = await openStudio({ getEngine: () => Object.assign(engine, transport) });
+            expectHands();
+            expect(load).not.toHaveBeenCalled();
+
+            const rail = seekRail();
+            const muteLeft = screen.getByRole('button', { name: 'Mute left hand' });
+            fireEvent.click(muteLeft);
+            toggle().focus();
+            await press();
+            expect(piano()).toHaveTextContent(/^2400$/);
+            expect(hands()).toBeNull();
+            expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+            expect(Fake.mock.lastCall?.[0]).toEqual({
+                snapshot: studioSnapshotAt(tinyScore, 2400, 1920, null),
+                pitchRange: studioPitchRange(tinyScore),
+                muteLH: true,
+                muteRH: false,
+                reducedMotion: false,
+            });
+
+            act(() => vi.runOnlyPendingTimers());
+            const request = vi.spyOn(window, 'requestAnimationFrame');
+            await setStatus('playing');
+            for (const tick of [4800, 8160]) {
+                request.mockClear();
+                getPositionTicks.mockReturnValue(tick);
+                await act(async () => vi.advanceTimersToNextFrame());
+                expect(piano()).toHaveTextContent(String(tick));
+                expect(seekRail()).toHaveValue(String(tick));
+                expect(request).toHaveBeenCalledTimes(1);
+            }
+
+            await press();
+            expectHands();
+            expect(toggle()).toHaveFocus();
+            expect(useViewerStore.getState().playbackStatus).toBe('playing');
+            expect(seekRail()).toBe(rail);
+            expect(screen.getByRole('button', { name: 'Mute left hand' })).toBe(muteLeft);
+            expect(muteLeft).toHaveAttribute('aria-pressed', 'true');
+            for (const control of Object.values(transport)) expect(control).not.toHaveBeenCalled();
+            expect(PlaybackEngine).not.toHaveBeenCalled();
+
+            await setStatus('paused');
+            await press();
+            expect(piano()).toBeVisible();
+            view.unmount();
+            await openStudio();
+            expectHands();
+        });
+
+        it.each(['loading', 'counting', 'playing'] as const)(
+            'waits for a pause while %s, and a second press cancels',
+            async (status) => {
+                const { engine, getPositionTicks } = engineAt(480);
+                const { load } = fakePiano();
+                await openStudio({ getEngine: () => engine });
+                await setStatus(status);
+
+                await press();
+                expect(toggle()).toHaveTextContent(/^Piano on pause$/);
+                expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+                expect(announcement()).toHaveTextContent(/press piano again to cancel/i);
+                expect(announcement()).toHaveAttribute('aria-live', 'polite');
+                expect(hands()).toBeVisible();
+
+                await press();
+                expectHands();
+                await setStatus('paused');
+                expectHands();
+                expect(load).not.toHaveBeenCalled();
+
+                await setStatus(status);
+                await press();
+                getPositionTicks.mockReturnValue(8160);
+                await act(async () => vi.advanceTimersToNextFrame());
+                expect(hands()).toBeVisible();
+                expect(load).not.toHaveBeenCalled();
+                await setStatus('paused');
+                expect(piano()).toHaveTextContent(/^8160$/);
+                expect(toggle()).toHaveTextContent(/^Piano$/);
+                expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+                expect(announcement()).toBeEmptyDOMElement();
+                expect(load).toHaveBeenCalledTimes(1);
+            },
+        );
+
+        it('shows the hands while the piano is suspended and lets the pianist back out', async () => {
+            const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
+            setLocalPiano(lazy(() => pending.promise));
+            await openStudio();
+            await press();
+            expect(hands()).toBeVisible();
+            expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+
+            await press();
+            expectHands();
+            await act(async () => pending.resolve({ default: () => <div role="region" aria-label="Fake piano" /> }));
+            expectHands();
+            await press();
+            expect(piano()).toBeVisible();
+        });
+
+        it.each(['loading', 'counting', 'playing'] as const)(
+            'keeps a pending piano queued when playback resumes to %s, then mounts it at the next pause',
+            async (status) => {
+                const mountedAt: PlaybackStatus[] = [];
+                const Fake = () => {
+                    useLayoutEffect(() => {
+                        mountedAt.push(useViewerStore.getState().playbackStatus);
+                    }, []);
+                    return <div role="region" aria-label="Fake piano" />;
+                };
+                const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
+                setLocalPiano(lazy(() => pending.promise));
+                await openStudio();
+                await setStatus('playing');
+                await press();
+                await setStatus('paused');
+                expect(hands()).toBeVisible();
+                expect(toggle()).toHaveTextContent(/^Piano$/);
+
+                await setStatus(status);
+                expect(toggle()).toHaveTextContent(/^Piano on pause$/);
+                expect(announcement()).toHaveTextContent(/press piano again to cancel/i);
+                await act(async () => pending.resolve({ default: Fake }));
+                expect(hands()).toBeVisible();
+                expect(piano()).toBeNull();
+                expect(mountedAt).toEqual([]);
+
+                await setStatus('paused');
+                expect(piano()).toBeVisible();
+                await setStatus(status);
+                expect(piano()).toBeVisible();
+                expect(toggle()).toHaveTextContent(/^Piano$/);
+                expect(mountedAt).toEqual(['paused']);
+            },
+        );
+
+        const failure = () => {
+            throw new Error('Synthetic piano failure');
+        };
+
+        it.each<[string, () => StudioGuideRenderer]>([
+            ['its import rejects', () => lazy(async () => failure())],
+            ['it throws on mount', () => failure],
+            [
+                'it throws on a later frame',
+                () =>
+                    ({ snapshot }) =>
+                        snapshot.tick > 480 ? failure() : null,
+            ],
+        ])('returns to the hands and releases the toggle when %s', async (_case, makePiano) => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const { engine, getPositionTicks } = engineAt(480);
+            setLocalPiano(makePiano());
+            await openStudio({ getEngine: () => engine });
+            await press();
+            await setStatus('playing');
+            getPositionTicks.mockReturnValue(8160);
+            await act(async () => vi.advanceTimersToNextFrame());
+            expectHands();
+            expect(pitches('Right')).toEqual(['C6', 'B5 A5 G5']);
+            expect(screen.queryByText('Host crashed')).toBeNull();
+            expect(useViewerStore.getState().playbackStatus).toBe('playing');
+        });
+
+        it.each<[string, () => Partial<StudioProps>]>([
+            [
+                'no piano is installed',
+                () => {
+                    setLocalPiano(null);
+                    return {};
+                },
+            ],
+            [
+                'reduced motion is on',
+                () => {
+                    stubReducedMotion(true);
+                    return {};
+                },
+            ],
+            ['a guide is supplied', () => ({ guide: PitchHandReadout })],
+            [
+                'the build is not for development',
+                () => {
+                    vi.stubEnv('DEV', false);
+                    return {};
+                },
+            ],
+        ])('offers no toggle when %s', async (_case, arrange) => {
+            const { load } = fakePiano();
+            await openStudio(arrange());
+            expect(hands()).toBeVisible();
+            expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+            expect(load).not.toHaveBeenCalled();
+        });
+
+        it('drops an open piano when reduced motion turns on at rest', async () => {
+            const setReducedMotion = stubReducedMotion(false);
+            fakePiano();
+            await openStudio();
+            await press();
+            act(() => vi.runOnlyPendingTimers());
+            expect(piano()).toBeVisible();
+
+            await setReducedMotion(true);
+            expect(hands()).toBeVisible();
+            expect(piano()).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+
+            await setReducedMotion(false);
+            expectHands();
+        });
+
+        it.each<[string, PlaybackStatus]>([
+            ['queued', 'playing'],
+            ['pending', 'paused'],
+        ])('drops a %s piano when reduced motion turns on', async (_case, status) => {
+            const setReducedMotion = stubReducedMotion(false);
+            const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
+            const Fake = vi.fn(() => <div role="region" aria-label="Fake piano" />);
+            setLocalPiano(lazy(() => pending.promise));
+            await openStudio();
+            await setStatus(status);
+            await press();
+
+            await setReducedMotion(true);
+            expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+            await act(async () => pending.resolve({ default: Fake }));
+            await setStatus('paused');
+            await setReducedMotion(false);
+            expectHands();
+            expect(Fake).not.toHaveBeenCalled();
         });
     });
 });
