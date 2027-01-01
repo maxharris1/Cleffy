@@ -998,7 +998,12 @@ export class PlaybackEngine {
     private cancelActiveNotes(): void {
         const now = this.ctx?.currentTime ?? 0;
         for (const entry of this.active) {
-            this.fadeNote(entry, now);
+            if (entry.soundAt > now) {
+                this.releaseNote(entry);
+                this.replaceStop(entry.source, now);
+            } else {
+                this.fadeNote(entry, now);
+            }
         }
     }
 
