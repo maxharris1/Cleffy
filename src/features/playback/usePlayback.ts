@@ -6,6 +6,24 @@ import { measureEndTick, measureStartTick } from '@/features/playback/scoreTime'
 import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import type { PlaybackFeature } from '@/features/viewer/PdfViewport';
 import { BPM_MAX, BPM_MIN, DEFAULT_BPM, useViewerStore } from '@/state/store';
+import type { TempoCue } from '@/state/store';
+import { tempoIsInferred } from '@/types/scoreData';
+import type { ScoreData } from '@/types/scoreData';
+
+export const startingBpmCue = (
+    score: ScoreData,
+    bpmDefault: number | null,
+    bpmOverride: number | null,
+): TempoCue | null => {
+    if (bpmOverride !== null) {
+        return null;
+    }
+    if (bpmDefault !== null) {
+        return tempoIsInferred(score) ? 'inferred' : null;
+    }
+    const scoreHasOpeningTempo = score.defaultBpm !== null || score.tempos?.some((tempo) => tempo.tick === 0);
+    return scoreHasOpeningTempo ? null : 'default';
+};
 
 /**
  * Owns the PlaybackEngine for the viewer: created as soon as ScoreData is
@@ -37,7 +55,7 @@ export const usePlayback = (docId: string, analysis: ScoreAnalysisState) => {
             return;
         }
         const initialBpm = Math.min(BPM_MAX, Math.max(BPM_MIN, bpmOverride ?? bpmDefault ?? DEFAULT_BPM));
-        store.setBpm(initialBpm);
+        store.initBpm(initialBpm, startingBpmCue(score, bpmDefault, bpmOverride));
         const engine = new PlaybackEngine({
             score,
             bpm: initialBpm,

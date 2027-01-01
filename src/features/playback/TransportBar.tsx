@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- Studio shares these helpers (#1501); the rule only guards dev hot reload. */
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { Ref } from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
@@ -7,9 +7,9 @@ import { stepMeasure, timeSigAt } from '@/features/playback/scoreTime';
 import { analysisIsStale } from '@/features/playback/scoreAnalysisService';
 import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import { BPM_MAX, BPM_MIN, useViewerStore } from '@/state/store';
-import type { LoopRange } from '@/state/store';
+import type { LoopRange, TempoCue } from '@/state/store';
 import type { MemberRole } from '@/types/database';
-import { hasLeftHand, tempoIsInferred } from '@/types/scoreData';
+import { hasLeftHand } from '@/types/scoreData';
 import type { ScoreData, ScoreTimeSig } from '@/types/scoreData';
 import {
     ChevronDownIcon,
@@ -384,6 +384,7 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
     const countInOn = useViewerStore((s) => s.countInOn);
     const loopRange = useViewerStore((s) => s.loopRange);
     const followMode = useViewerStore((s) => s.followMode);
+    const bpmCue = useViewerStore((s) => s.bpmCue);
     const { setBpm, setHandMuted, setHandVolume, setMetronomeOn, setCountInOn, setLoopRange, setFollowMode } =
         useViewerStore.getState();
 
@@ -609,12 +610,7 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                 <div
                     className={`${expanded ? 'flex' : 'hidden'} flex-wrap items-center gap-x-2 gap-y-1 pointer-coarse:gap-y-3 sm:flex`}
                 >
-                    <TempoControl
-                        bpm={bpm}
-                        onBpm={setBpm}
-                        compound={isCompoundMeter(score)}
-                        inferred={tempoIsInferred(score)}
-                    />
+                    <TempoControl bpm={bpm} onBpm={setBpm} compound={isCompoundMeter(score)} cue={bpmCue} />
 
                     <div className="mx-0.5 hidden h-6 w-px bg-stone-200 sm:block" />
 
@@ -725,23 +721,35 @@ const LoopEdge = ({
     </div>
 );
 
+const TEMPO_CUE_COPY: Record<TempoCue, { label: string; description: string; title: string }> = {
+    default: {
+        label: 'App default',
+        description: 'No starting tempo detected. Using the app default.',
+        title: 'Tempo (quarter note BPM) — no starting tempo detected; using the app default',
+    },
+    inferred: {
+        label: 'est. from marking',
+        description: 'Estimated from the tempo marking, which prints no number.',
+        title: 'Tempo (quarter note BPM) — estimated from the tempo marking, which prints no number',
+    },
+};
+
+export interface TempoControlProps {
+    bpm: number;
+    onBpm: (bpm: number) => void;
+    compound: boolean;
+    cue: TempoCue | null;
+}
+
 /**
  * Tempo to the nearest BPM: −/+ step by one, and the number itself is typable
  * for a big jump. The draft state lets "1…0…5" exist mid-keystroke without the
  * clamp snapping it to 40 on the way.
  */
-const TempoControl = ({
-    bpm,
-    onBpm,
-    compound,
-    inferred,
-}: {
-    bpm: number;
-    onBpm: (bpm: number) => void;
-    compound: boolean;
-    inferred: boolean;
-}) => {
+export const TempoControl = ({ bpm, onBpm, compound, cue }: TempoControlProps) => {
     const [draft, setDraft] = useState<string | null>(null);
+    const cueDescriptionId = useId();
+    const activeCue = draft === null && cue !== null ? TEMPO_CUE_COPY[cue] : null;
 
     const commit = (text: string) => {
         const parsed = Number.parseInt(text, 10);
@@ -753,12 +761,8 @@ const TempoControl = ({
 
     return (
         <div
-            className="flex items-center gap-0.5 pointer-coarse:gap-1.5"
-            title={
-                inferred
-                    ? 'Tempo (quarter note BPM) — estimated from the tempo marking, which prints no number'
-                    : 'Tempo (quarter note BPM)'
-            }
+            className="relative flex flex-wrap items-center gap-0.5 pointer-coarse:gap-1.5"
+            title={activeCue?.title ?? 'Tempo (quarter note BPM)'}
         >
             <span className="text-sm text-stone-500">♩=</span>
             <button type="button" aria-label="Slower" onClick={() => onBpm(bpm - 1)} className={squareButton(false)}>
@@ -768,6 +772,7 @@ const TempoControl = ({
                 type="text"
                 inputMode="numeric"
                 aria-label="Tempo in beats per minute"
+                aria-describedby={activeCue ? cueDescriptionId : undefined}
                 min={BPM_MIN}
                 max={BPM_MAX}
                 value={draft ?? String(bpm)}
@@ -793,7 +798,14 @@ const TempoControl = ({
             </button>
             {compound ? <span className="ml-0.5 text-xs text-stone-400">(♩· = {Math.round(bpm / 1.5)})</span> : null}
             {/* Said inline, not in a tooltip, so touch sees why the number is a guess. */}
-            {inferred ? <span className="ml-0.5 text-xs text-stone-500">est. from marking</span> : null}
+            {activeCue ? (
+                <>
+                    <span className="ml-0.5 text-xs text-stone-500">{activeCue.label}</span>
+                    <span id={cueDescriptionId} className="sr-only">
+                        {activeCue.description}
+                    </span>
+                </>
+            ) : null}
         </div>
     );
 };
