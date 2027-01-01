@@ -339,9 +339,7 @@ describe('dynamics resolution', () => {
         // The headline regression: MusicXML writes [staff 1] <backup> [staff 2],
         // so the left hand's mark used to be the last one seen in the bar and
         // silently became the right hand's dynamic from the next bar onward.
-        const xml = wrap(
-            twoHandBar(`${GRAND}${dyn('f', 1)}`, dyn('p', 2)) + twoHandBar() + twoHandBar(),
-        );
+        const xml = wrap(twoHandBar(`${GRAND}${dyn('f', 1)}`, dyn('p', 2)) + twoHandBar() + twoHandBar());
         const score = parseMusicXmlString(xml);
         expect(at(score, 0, 0)).toEqual([0.82, 0.82, 0.82, 0.82]);
         expect(at(score, 1, 0)).toEqual([0.46]);
@@ -384,9 +382,7 @@ describe('dynamics resolution', () => {
     it('keeps an established left-hand dynamic when a later mark names only staff 1', () => {
         // Independence is sticky: a lone staff-1 ff in bar 3 must not silently
         // overwrite the p the left hand was given in bar 1.
-        const xml = wrap(
-            twoHandBar(`${GRAND}${dyn('f', 1)}`, dyn('p', 2)) + twoHandBar() + twoHandBar(dyn('ff', 1)),
-        );
+        const xml = wrap(twoHandBar(`${GRAND}${dyn('f', 1)}`, dyn('p', 2)) + twoHandBar() + twoHandBar(dyn('ff', 1)));
         const score = parseMusicXmlString(xml);
         expect(at(score, 0, 3840)).toEqual([0.92, 0.92, 0.92, 0.92]);
         expect(at(score, 1, 3840)).toEqual([0.46]);
@@ -395,9 +391,7 @@ describe('dynamics resolution', () => {
     it('re-unifies both hands on an unattributed dynamic after a split', () => {
         // In a file that attributes when it means to, a mark with no staff is a
         // whole-texture marking and overrides the separation.
-        const xml = wrap(
-            twoHandBar(`${GRAND}${dyn('f', 1)}`, dyn('p', 2)) + twoHandBar(dyn('pp')) + twoHandBar(),
-        );
+        const xml = wrap(twoHandBar(`${GRAND}${dyn('f', 1)}`, dyn('p', 2)) + twoHandBar(dyn('pp')) + twoHandBar());
         const score = parseMusicXmlString(xml);
         expect(at(score, 0, 3840)).toEqual([0.34, 0.34, 0.34, 0.34]);
         expect(at(score, 1, 3840)).toEqual([0.34]);
@@ -461,9 +455,7 @@ describe('dynamics resolution', () => {
             score.notes.filter((n) => n.h === 0).map((n) => n.v);
 
         it('interpolates between the dynamic before and the one after', () => {
-            const xml = wrap(
-                rhBar(`${GRAND}${dyn('p')}${wedge('crescendo')}`, wedge('stop')) + rhBar(dyn('f')),
-            );
+            const xml = wrap(rhBar(`${GRAND}${dyn('p')}${wedge('crescendo')}`, wedge('stop')) + rhBar(dyn('f')));
             const got = rh(parseMusicXmlString(xml));
             expect(got[0]).toBe(0.46); // p, at the wedge start
             expect(got[4]).toBe(0.82); // f, at the wedge end
@@ -686,7 +678,13 @@ describe('meter reconciliation', () => {
 
     it('corrects a signature the over-length bars outvote, and re-signs the timeline', () => {
         // 12 bars of true 9/8 (18 sixteenths = 2160 ticks) declared as 6/8.
-        const score = parseMusicXmlString(spanOf(6, 8, Array.from({ length: 12 }, () => 18)));
+        const score = parseMusicXmlString(
+            spanOf(
+                6,
+                8,
+                Array.from({ length: 12 }, () => 18),
+            ),
+        );
         expect(score.timeSignatures).toEqual([{ tick: 0, num: 9, den: 8 }]);
         expect(score.measures.every((m) => m.dTicks === 2160)).toBe(true);
         expect(score.warnings).toContain('meter_corrected');
@@ -714,7 +712,13 @@ describe('meter reconciliation', () => {
     });
 
     it('leaves a genuine signature alone when its bars agree', () => {
-        const score = parseMusicXmlString(spanOf(6, 8, Array.from({ length: 12 }, () => 12)));
+        const score = parseMusicXmlString(
+            spanOf(
+                6,
+                8,
+                Array.from({ length: 12 }, () => 12),
+            ),
+        );
         expect(score.timeSignatures).toEqual([{ tick: 0, num: 6, den: 8 }]);
         expect(score.warnings).not.toContain('meter_corrected');
         expect(score.warnings).not.toContain('meter_suspect');
@@ -729,7 +733,13 @@ describe('meter reconciliation', () => {
 
     it('warns but does not act when the disagreement is not a simple misread', () => {
         // 1800 vs 1440 is 5:4 — not a ratio a signature misread produces.
-        const score = parseMusicXmlString(spanOf(6, 8, Array.from({ length: 12 }, () => 15)));
+        const score = parseMusicXmlString(
+            spanOf(
+                6,
+                8,
+                Array.from({ length: 12 }, () => 15),
+            ),
+        );
         expect(score.timeSignatures).toEqual([{ tick: 0, num: 6, den: 8 }]);
         expect(score.warnings).toContain('meter_suspect');
         expect(score.warnings).not.toContain('meter_corrected');
@@ -748,7 +758,13 @@ describe('meter reconciliation', () => {
     });
 
     it('reads 4/4 misdeclared as 2/4', () => {
-        const score = parseMusicXmlString(spanOf(2, 4, Array.from({ length: 12 }, () => 16)));
+        const score = parseMusicXmlString(
+            spanOf(
+                2,
+                4,
+                Array.from({ length: 12 }, () => 16),
+            ),
+        );
         expect(score.timeSignatures).toEqual([{ tick: 0, num: 4, den: 4 }]);
         expect(score.warnings).toContain('meter_corrected');
     });
@@ -794,9 +810,7 @@ describe('tempo', () => {
     const bar = (lead = ''): string => `<measure>${lead}${note('C', 4, 16)}</measure>`;
 
     it('collects every tempo mark, not just the first', () => {
-        const score = parseMusicXmlString(
-            wrap(bar(`${ATTRS_44}${soundTempo(120)}`) + bar(soundTempo(60)) + bar()),
-        );
+        const score = parseMusicXmlString(wrap(bar(`${ATTRS_44}${soundTempo(120)}`) + bar(soundTempo(60)) + bar()));
         expect(score.tempos).toEqual([
             { tick: 0, bpm: 120, src: 'sound' },
             { tick: 1920, bpm: 60, src: 'sound' },
@@ -853,9 +867,7 @@ describe('tempo', () => {
     });
 
     it('lets a printed number anywhere beat a word everywhere', () => {
-        const score = parseMusicXmlString(
-            wrap(bar(`${ATTRS_44}${words('Adagio')}`) + bar(soundTempo(144)) + bar()),
-        );
+        const score = parseMusicXmlString(wrap(bar(`${ATTRS_44}${words('Adagio')}`) + bar(soundTempo(144)) + bar()));
         expect(score.tempos).toEqual([{ tick: 1920, bpm: 144, src: 'sound' }]);
         expect(score.warnings).not.toContain('tempo_inferred');
     });
