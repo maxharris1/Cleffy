@@ -7,6 +7,7 @@ import {
     loadCachedScoreAnalysis,
     requestScoreAnalysis,
 } from '@/features/playback/scoreAnalysisService';
+import type { CachedScoreAnalysis } from '@/sync/db';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
 import type { ScoreAnalysisStatus } from '@/types/database';
 import type { ScoreData } from '@/types/scoreData';
@@ -32,6 +33,8 @@ interface Visit {
     submission: { superseded: boolean } | null;
     /** Latest row `updated_at` seen, in epoch µs. 0 means no row, null means nothing heard yet. */
     latestRowAt: number | null;
+    /** The cached copy put on screen while the server could not be reached. */
+    offlineCopy: CachedScoreAnalysis | null;
 }
 
 /** Postgres stamps rows to the microsecond, which `Date.parse` cuts to the millisecond. */
@@ -53,6 +56,12 @@ const outranksGenerate = (visit: Visit, status: ScoreAnalysisStatus, updatedAt: 
     const latest = visit.latestRowAt ?? 0;
     visit.latestRowAt = Math.max(latest, at);
     return at > latest || (at === latest && isLive(status, updatedAt));
+};
+
+/** Compares what an analysis plays, not when it was fetched or the user's own tempo. */
+const isSameAnalysis = (a: CachedScoreAnalysis | null, b: CachedScoreAnalysis): boolean => {
+    const content = (row: CachedScoreAnalysis) => JSON.stringify([row.engineVersion, row.bpmDefault, row.score]);
+    return a !== null && content(a) === content(b);
 };
 
 /** Fallback poll while pending/processing — Realtime is primary. */
@@ -94,6 +103,10 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             } catch {
                 const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
                 if (cached?.status === 'ready' && cached.score) {
+                    visit.offlineCopy = cached;
+                    if (cached.serverUpdatedAt) {
+                        visit.latestRowAt ??= toMicros(cached.serverUpdatedAt);
+                    }
                     set({
                         kind: 'ready',
                         score: cached.score,
@@ -115,8 +128,10 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 set({ kind: 'none' });
                 return;
             }
-            // A finished job in the first row a visit reads may predate the click, so it only sets the baseline.
-            const canOutrank = visit.latestRowAt !== null || isLive(status.status, status.updatedAt);
+            // A finished job in the first row a visit reads may predate the click, so its version only
+            // sets the baseline. A score that differs from the known copy still outranks, below.
+            const isFirstRow = visit.latestRowAt === null;
+            const canOutrank = !isFirstRow || isLive(status.status, status.updatedAt);
             if (outranksGenerate(visit, status.status, status.updatedAt) && canOutrank && submissionAtRead) {
                 submissionAtRead.superseded = true;
             }
@@ -136,7 +151,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
 
             const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
+            const supersedeIfChanged = (delivered: CachedScoreAnalysis) => {
+                if (isFirstRow && submissionAtRead && !isSameAnalysis(visit.offlineCopy ?? cached, delivered)) {
+                    submissionAtRead.superseded = true;
+                }
+            };
             if (cached?.status === 'ready' && cached.score && cached.fetchedAt >= status.updatedAt) {
+                supersedeIfChanged(cached);
                 set({
                     kind: 'ready',
                     score: cached.score,
@@ -148,6 +169,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
             const full = await fetchScoreAnalysisFull(docIdNow).catch(() => null);
             if (full?.status === 'ready' && full.score) {
+                supersedeIfChanged(full);
                 set({
                     kind: 'ready',
                     score: full.score,
@@ -168,7 +190,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         if (!enabled) {
             return;
         }
-        visitRef.current = { docId, submission: null, latestRowAt: null };
+        visitRef.current = { docId, submission: null, latestRowAt: null, offlineCopy: null };
         void applyStatus(docId);
         return () => {
             visitRef.current = null;

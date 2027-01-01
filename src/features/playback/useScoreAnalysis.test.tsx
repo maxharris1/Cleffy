@@ -483,16 +483,19 @@ describe('what counts as newer than a Generate request', () => {
         act(() => void vi.advanceTimersByTime(30_000));
         await settle();
     };
-    const cacheScore = () =>
+    /** Yesterday's copy of what `readyRow()` holds, unless told otherwise. */
+    const cacheScore = (over: Partial<CachedScoreAnalysis> = {}) =>
         getDb().scoreCache.put({
             docId: DOC,
             status: 'ready',
             error: null,
             score: tinyScore,
             engineVersion: 'audiveris-test',
-            bpmDefault: 90,
-            fetchedAt: now(),
+            bpmDefault: 96,
+            fetchedAt: laterThan(readyRow(), -24 * 60 * 60_000),
+            ...over,
         });
+    const firstNote = tinyScore.notes[0];
     const generateFrom = async (row: Row) => {
         fake.row = row;
         const { result } = renderAnalysis();
@@ -573,6 +576,65 @@ describe('what counts as newer than a Generate request', () => {
 
         await release(refused('backlog_full'));
         expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it.each<[string, Partial<CachedScoreAnalysis>]>([
+        ['engine and tempo', { engineVersion: 'audiveris+svc-18', bpmDefault: 80 }],
+        ['tempo', { bpmDefault: 80 }],
+        ['notes', { score: { ...tinyScore, notes: firstNote ? [firstNote] : [] } }],
+    ])('keeps a score with different %s than the offline copy on screen', async (_name, old) => {
+        await cacheScore(old);
+        fake.fail = true;
+        const { result, release } = await generateFrom(null);
+        fake.fail = false;
+        fake.row = { ...readyRow(), updated_at: laterThan(readyRow(), 10_000) };
+        await poll();
+        const newer = { kind: 'ready', score: tinyScore, engineVersion: 'audiveris-test', bpmDefault: 96 };
+        expect(result.current.state).toMatchObject(newer);
+
+        await release({ data: null, error: { message: 'network error' } });
+        expect(result.current.state).toMatchObject(newer);
+    });
+
+    it('keeps a changed score that another tab had already cached', async () => {
+        await cacheScore({ bpmDefault: 80 });
+        fake.fail = true;
+        const { result, release } = await generateFrom(null);
+        fake.fail = false;
+        fake.row = readyRow();
+        await cacheScore({ fetchedAt: laterThan(fake.row) });
+        await poll();
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+    });
+
+    it('keeps the first score of a visit when a poll found it before the first read returned', async () => {
+        hold<Row>('status');
+        const { result } = renderAnalysis();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        fake.row = readyRow();
+        await poll();
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state.kind).toBe('ready');
+    });
+
+    it.each<[string, number, ScoreAnalysisState]>([
+        ['keeps a failure newer than', 1000, { kind: 'failed', code: 'internal' }],
+        ['shows backlog_full over a failure no newer than', 0, backlogFull],
+    ])('%s the offline copy on screen', async (_name, ms, expected) => {
+        const row = readyRow();
+        await cacheScore({ serverUpdatedAt: String(row?.updated_at) });
+        fake.fail = true;
+        const { result, release } = await generateFrom(null);
+        fake.fail = false;
+        fake.row = { status: 'failed', error: 'internal', progress: null, updated_at: laterThan(row, ms) };
+        await poll();
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(expected);
     });
 
     it('keeps progress a poll found, and keeps polling, when the first read has not returned', async () => {
