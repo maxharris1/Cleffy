@@ -17,15 +17,17 @@ import type { ScoreData, ScoreNote } from '@/types/scoreData';
 
 /**
  * Web Audio playback of a ScoreData: classic lookahead scheduler (25 ms tick,
- * 120 ms horizon) feeding sampled piano notes into per-hand gain buses, plus
- * a synthesized click bus for metronome and count-in, and an anchor-swap
- * mechanism that makes BPM changes, seeks, count-in, and seamless A-B loop
- * wraps all the same operation. DOM/React-free; the caller owns AudioContext
- * creation timing (iOS requires it inside the user's tap).
+ * 120 ms horizon, 240 ms for metronome clicks outside a loop) feeding sampled
+ * piano notes into per-hand gain buses, plus a synthesized click bus for
+ * metronome and count-in, and an anchor-swap mechanism that makes BPM changes,
+ * seeks, count-in, and seamless A-B loop wraps all the same operation.
+ * DOM/React-free; the caller owns AudioContext creation timing (iOS requires
+ * it inside the user's tap).
  */
 
 const SCHEDULER_INTERVAL_MS = 25;
 const HORIZON_S = 0.12;
+const LINEAR_CLICK_HORIZON_S = 0.24;
 const START_DELAY_S = 0.08;
 const CLICK_STOP_S = 0.09;
 const MIN_NOTE_S = 0.05;
@@ -135,6 +137,7 @@ interface ActiveClick {
     osc: OscillatorLike;
     gain: GainNodeLike;
     kind: ClickKind;
+    at: number;
     endAt: number;
 }
 
@@ -446,9 +449,9 @@ export class PlaybackEngine {
             const wrapInHorizon =
                 this.pendingAnchor || (this.loop && this.timeOfTick(this.loop.endTick) < now + HORIZON_S);
             this.pendingAnchor = null;
-            const replaceBeats = this.metronome && wrapInHorizon;
+            const replaceBeats = this.metronome && (wrapInHorizon || this.hasMetronomeClickFrom(now + HORIZON_S));
             if (replaceBeats) {
-                this.cancelClicks('metronome');
+                this.cancelClicks('metronome', now);
             }
             this.withdrawUpcomingNotes(now, positionNow);
             if (previous && this.loop && this.loop.endTick > positionNow) {
@@ -684,13 +687,14 @@ export class PlaybackEngine {
             this.setStatus('playing');
         }
         const horizon = now + HORIZON_S;
+        const clickHorizon = this.loop ? horizon : now + LINEAR_CLICK_HORIZON_S;
 
         for (let wraps = 0; wraps < 4; wraps++) {
             const regionEnd = this.loop ? this.loop.endTick : this.score.totalTicks;
 
             this.scheduleNotesUpTo(regionEnd, horizon);
             if (this.metronome) {
-                this.scheduleBeatsUpTo(regionEnd, horizon, now);
+                this.scheduleBeatsUpTo(regionEnd, clickHorizon, now);
             }
 
             if (this.loop && this.timeOfTick(this.loop.endTick) < horizon && !this.pendingAnchor) {
@@ -954,7 +958,7 @@ export class PlaybackEngine {
         gain.gain.setTargetAtTime(0, at + 0.012, 0.015);
         osc.connect(gain);
         gain.connect(clickBus);
-        const entry = { osc, gain, kind, endAt: at + CLICK_STOP_S };
+        const entry = { osc, gain, kind, at, endAt: at + CLICK_STOP_S };
         this.activeClicks.add(entry);
         osc.onended = () => this.releaseClick(entry);
         osc.start(at);
@@ -967,10 +971,14 @@ export class PlaybackEngine {
         entry.gain.disconnect();
     }
 
-    private cancelClicks(kind?: ClickKind): void {
+    private hasMetronomeClickFrom(time: number): boolean {
+        return [...this.activeClicks].some(({ kind, at }) => kind === 'metronome' && at >= time);
+    }
+
+    private cancelClicks(kind?: ClickKind, startingFrom = -Infinity): void {
         const now = this.ctx?.currentTime ?? 0;
         for (const entry of this.activeClicks) {
-            if (kind && entry.kind !== kind) {
+            if ((kind && entry.kind !== kind) || entry.at < startingFrom) {
                 continue;
             }
             this.releaseClick(entry);
@@ -990,7 +998,12 @@ export class PlaybackEngine {
     private cancelActiveNotes(): void {
         const now = this.ctx?.currentTime ?? 0;
         for (const entry of this.active) {
-            this.fadeNote(entry, now);
+            if (entry.soundAt > now) {
+                this.releaseNote(entry);
+                this.replaceStop(entry.source, now);
+            } else {
+                this.fadeNote(entry, now);
+            }
         }
     }
 
