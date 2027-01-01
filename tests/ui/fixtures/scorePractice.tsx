@@ -1,5 +1,6 @@
 import '@/index.css';
 
+import { PDFDocument } from 'pdf-lib';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -133,6 +134,54 @@ const SCORE: ScoreData = {
     warnings: [],
 };
 
+const FIVE_LINES = [
+    { page: 0, y0: 0.015, y1: 0.12 },
+    { page: 0, y0: 0.235, y1: 0.29 },
+    { page: 0, y0: 0.302, y1: 0.352 },
+    { page: 0, y0: 0.422, y1: 0.55 },
+    { page: 0, y0: 0.697, y1: 0.914 },
+];
+
+const FIVE_LINES_PERFORMED = [0, 1, 2, 3, 4, 1, 2, 3, 4];
+
+const FIVE_LINES_SCORE: Partial<ScoreData> = {
+    timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+    totalTicks: FIVE_LINES_PERFORMED.length * 1920,
+    systems: FIVE_LINES,
+    measures: FIVE_LINES_PERFORMED.map((line, i) => ({
+        n: line + 1,
+        srcIndex: line,
+        tick: i * 1920,
+        dTicks: 1920,
+        page: 0,
+        sys: line,
+        x0: 0.1,
+        x1: 0.9,
+        sl: [{ x: 0.15, t: 0 }],
+    })),
+    notes: FIVE_LINES_PERFORMED.map((line, i) => ({ t: i * 1920, d: 1728, p: 60 + line, h: 0 })),
+};
+
+const engraveFiveLines = async () => {
+    const pdf = await PDFDocument.create();
+    const width = 600;
+    const height = 800;
+    const sheet = pdf.addPage([width, height]);
+    for (const { y0, y1 } of FIVE_LINES) {
+        const tall = (y1 - y0) * height;
+        const bottom = (1 - y1) * height;
+        for (const x of [0.1, 0.9]) {
+            sheet.drawRectangle({ x: x * width - 2, y: bottom, width: 4, height: tall });
+        }
+        for (const staffLine of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+            sheet.drawRectangle({ x: 0.1 * width, y: bottom + staffLine * tall, width: 0.8 * width, height: 1 });
+        }
+    }
+    return (await pdf.save()).slice().buffer;
+};
+
+const fetchTinyPdf = async () => (await fetch(pdfUrl)).arrayBuffer();
+
 const readyWith = (changes: Partial<ScoreData>): ScoreAnalysisState => ({
     kind: 'ready',
     score: { ...SCORE, ...changes },
@@ -145,9 +194,12 @@ const STATES = new Map([
     ['meter_suspect', readyWith({ warnings: ['meter_suspect'] })],
     ['check_pickup', readyWith({ warnings: ['check_pickup'] })],
     ['missing_anchor', readyWith({ measures: SCORE.measures.map((m) => ({ ...m, page: -1, sys: -1 })) })],
+    ['five_lines', readyWith(FIVE_LINES_SCORE)],
 ]);
 
-const analysis = STATES.get(new URLSearchParams(location.search).get('state') ?? '') ?? readyWith({});
+const stateName = new URLSearchParams(location.search).get('state') ?? '';
+const analysis = STATES.get(stateName) ?? readyWith({});
+const loadPdf = stateName === 'five_lines' ? engraveFiveLines : fetchTinyPdf;
 
 export const Fixture = () => {
     const [pdf, setPdf] = useState<ArrayBuffer | null>(null);
@@ -157,9 +209,7 @@ export const Fixture = () => {
     const { playbackFeature, getEngine, warning, dismissWarning } = usePlayback(DOC_ID, analysis);
 
     useEffect(() => {
-        void fetch(pdfUrl)
-            .then((response) => response.arrayBuffer())
-            .then(setPdf);
+        void loadPdf().then(setPdf);
     }, []);
 
     const closeStrip = useCallback(() => {
