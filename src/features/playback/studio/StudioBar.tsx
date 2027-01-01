@@ -239,7 +239,7 @@ export const StudioBar = ({
         setPreviewed(false);
     }
 
-    const reviewReason = reviewBeforePlayReason(score.warnings);
+    const reviewReason = useMemo(() => reviewBeforePlayReason(score), [score]);
     const blocked = reviewReason !== null && !(reviewApproved ?? previewed);
 
     const approveReview = () => {

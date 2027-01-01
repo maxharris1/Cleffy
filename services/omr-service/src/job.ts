@@ -27,6 +27,7 @@ import {
     seamIsUnsafe,
     splitSheetRangesOverlapping,
 } from './mergeScoreData.js';
+import type { MovementTempoFacts } from './mergeScoreData.js';
 import { parseMxlFiles } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
 import { emptyTimings, type JobTimings } from './timings.js';
@@ -43,7 +44,7 @@ import type { ScoreData } from './scoreData.js';
  * comparing that integer: naming this svc-3 would make every production-analyzed
  * document look NEWER than the current engine and never offer to regenerate.
  */
-export const ENGINE_VERSION = 'audiveris-5.6.1+svc-19';
+export const ENGINE_VERSION = 'audiveris-5.6.1+svc-20';
 
 const MAX_PDF_BYTES = 60 * 1024 * 1024;
 export const MAX_PAGES = 60;
@@ -298,7 +299,7 @@ const transcribeParallel = async (
     const parts = await Promise.all(
         ranges.map(async (sheets, index) => {
             const outDir = join(workDir, `out-${sheets.from}-${sheets.to}`);
-            const { score, openTiesAtEnd, returnWithoutOpening } = await transcribeRangeDetailed(
+            const { score, openTiesAtEnd, returnWithoutOpening, movementTempos } = await transcribeRangeDetailed(
                 pdfPath,
                 outDir,
                 timings,
@@ -312,7 +313,7 @@ const transcribeParallel = async (
                 sheets,
                 /* aggregateTimings */ index === 0,
             );
-            return { score, sheets, pages: 'pdf' as const, openTiesAtEnd, returnWithoutOpening };
+            return { score, sheets, pages: 'pdf' as const, openTiesAtEnd, returnWithoutOpening, movementTempos };
         }),
     );
 
@@ -358,7 +359,12 @@ const transcribeRangeDetailed = async (
     registerKill: ((kill: KillJvm) => void) | undefined,
     sheets: { from: number; to: number } | undefined,
     aggregateTimings = true,
-): Promise<{ score: ScoreData; openTiesAtEnd: number; returnWithoutOpening?: number }> => {
+): Promise<{
+    score: ScoreData;
+    openTiesAtEnd: number;
+    returnWithoutOpening?: number;
+    movementTempos?: MovementTempoFacts[];
+}> => {
     await mkdir(outDir, { recursive: true });
     const result = await runAudiveris(pdfPath, outDir, {
         timeoutMs: timeoutForPages(timings.pageCount ?? null),
@@ -392,6 +398,7 @@ const transcribeRangeDetailed = async (
         score,
         openTiesAtEnd: musical.openTiesAtEnd,
         returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
+        movementTempos: musical.movementTempos,
     };
 };
 

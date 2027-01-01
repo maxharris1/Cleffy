@@ -7,6 +7,7 @@ import {
     splitSheetRanges,
     splitSheetRangesOverlapping,
 } from './mergeScoreData.js';
+import type { MovementTempoFacts } from './mergeScoreData.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreData } from './scoreData.js';
 
@@ -371,6 +372,214 @@ describe('seamIsUnsafe', () => {
             { pages: 'shard', score: onPages(0, 1), sheets: { from: 2, to: 4 } },
         ]);
         expect(result).toEqual({ unsafe: false, reasons: [] });
+    });
+
+    describe('tempo context', () => {
+        const facts = (overrides: Partial<MovementTempoFacts> = {}): MovementTempoFacts => ({
+            firstMeasure: 0,
+            printed: false,
+            worded: false,
+            lastRelativeBeforeRate: null,
+            markedDownbeats: [],
+            endsOnWord: false,
+            rampOpenAtEnd: false,
+            ...overrides,
+        });
+        const PRINTED = facts({ printed: true });
+        const WORDED = facts({ worded: true });
+        const RELATIVE = facts({ lastRelativeBeforeRate: 1 });
+        const OPEN_RAMP = facts({ printed: true, rampOpenAtEnd: true });
+        const reasonsFor = (
+            earlier: MovementTempoFacts[] | undefined,
+            later: MovementTempoFacts[] | undefined,
+            laterScore = onPages(0, 1, 2),
+        ): string[] =>
+            seamIsUnsafe([
+                { pages: 'shard', score: onPages(0, 1), sheets: { from: 1, to: 2 }, movementTempos: earlier },
+                { pages: 'shard', score: laterScore, sheets: { from: 2, to: 4 }, movementTempos: later },
+            ]).reasons;
+
+        it.each([
+            ['a gradual change open at the join', [OPEN_RAMP], [facts()], 'tempo_ramp_at_seam sheets=1-2'],
+            ['a relative mark after a number', [PRINTED], [RELATIVE], 'tempo_context_at_start sheet=2'],
+            ['a relative mark after a word', [WORDED], [RELATIVE], 'tempo_context_at_start sheet=2'],
+            ['a word then a number', [WORDED], [PRINTED], 'tempo_word_vs_number sheet=2'],
+            ['a number then a word', [PRINTED], [WORDED], 'tempo_word_vs_number sheet=2'],
+            [
+                'a relative mark past the shared sheet, before the later range has a rate',
+                [PRINTED],
+                [facts({ printed: true, lastRelativeBeforeRate: 1, markedDownbeats: [2] })],
+                'tempo_context_at_start sheet=2',
+            ],
+            [
+                'a gradual change that runs past the first bar after the join',
+                [OPEN_RAMP],
+                [facts({ printed: true, markedDownbeats: [0, 2] })],
+                'tempo_ramp_at_seam sheets=1-2',
+            ],
+            [
+                'an overruled word that ends the shared movement and sets the rate of the next one',
+                [PRINTED],
+                [facts({ worded: true, endsOnWord: true }), facts({ firstMeasure: 1 })],
+                'tempo_word_vs_number sheet=2',
+                { ...onPages(0, 1, 2), tempos: [{ tick: 1920, bpm: 132, src: 'word' as const }] },
+            ],
+            [
+                'an "a tempo" that ends the shared movement and sets the rate of the next one',
+                [PRINTED],
+                [facts({ lastRelativeBeforeRate: 1 }), facts({ firstMeasure: 1 })],
+                'tempo_context_at_start sheet=2',
+            ],
+            [
+                'a movement that may continue across a shared sheet with no music',
+                [WORDED],
+                [PRINTED],
+                'tempo_word_vs_number sheet=2',
+                onPages(1, 2),
+            ],
+            [
+                'a number in the movement that opens on the shared sheet',
+                [facts(), WORDED],
+                [facts(), facts({ printed: true, worded: true, firstMeasure: 1 })],
+                'tempo_word_vs_number sheet=2',
+                onPages(0, 0, 1, 2),
+            ],
+        ])('names %s', (_name, earlier, later, reason, laterScore?: ScoreData) => {
+            expect(reasonsFor(earlier, later, laterScore)).toEqual([reason]);
+        });
+
+        it.each([
+            ['an unmarked linear book', [facts()], [facts()]],
+            ['parts with no tempo facts', undefined, undefined],
+            ['a number on both sides', [PRINTED], [PRINTED]],
+            ['a word on both sides', [WORDED], [WORDED]],
+            ['a word both ranges see overruled', [facts({ printed: true, worded: true })], [PRINTED]],
+            ['a relative mark with no earlier rate', [facts()], [RELATIVE]],
+            ['a relative mark that opens the earlier range', [RELATIVE], [facts()]],
+            ['a gradual change open at the end of the later range', [PRINTED], [OPEN_RAMP]],
+            [
+                'a later movement',
+                [PRINTED],
+                [PRINTED, facts({ worded: true, lastRelativeBeforeRate: 2, firstMeasure: 2 })],
+            ],
+            [
+                'relative marks that stay on the shared sheet',
+                [PRINTED],
+                [facts({ printed: true, lastRelativeBeforeRate: 0, markedDownbeats: [0, 1] })],
+            ],
+            [
+                'a gradual change ended by a mark on the first bar after the join',
+                [OPEN_RAMP],
+                [facts({ printed: true, markedDownbeats: [1] })],
+            ],
+            [
+                'a number in a movement that starts right after the shared sheet',
+                [WORDED],
+                [WORDED, facts({ printed: true, firstMeasure: 1 })],
+            ],
+            [
+                'an "a tempo" that ends the shared movement when the next one prints its own rate',
+                [PRINTED],
+                [facts({ lastRelativeBeforeRate: 1 }), facts({ printed: true, firstMeasure: 1 })],
+                { ...onPages(0, 1, 2), tempos: [{ tick: 1920, bpm: 101, src: 'metronome' as const }] },
+            ],
+            [
+                'a word that ends the shared movement when the next one prints its own rate',
+                [PRINTED],
+                [facts({ worded: true, endsOnWord: true }), facts({ printed: true, firstMeasure: 1 })],
+                {
+                    ...onPages(0, 1, 2),
+                    tempos: [
+                        { tick: 1920, bpm: 132, src: 'word' as const },
+                        { tick: 1920, bpm: 101, src: 'metronome' as const },
+                    ],
+                },
+            ],
+            [
+                'a word that ends the shared movement when no number overrules it',
+                [WORDED],
+                [facts({ worded: true, endsOnWord: true }), facts({ firstMeasure: 1 })],
+                { ...onPages(0, 1, 2), tempos: [{ tick: 1920, bpm: 132, src: 'word' as const }] },
+            ],
+            [
+                'a word and a relative mark in a movement that starts right after the shared sheet',
+                [OPEN_RAMP],
+                [PRINTED, facts({ worded: true, lastRelativeBeforeRate: 1, firstMeasure: 1 })],
+            ],
+            [
+                'a movement dropped with the shared sheet',
+                [PRINTED],
+                [WORDED, facts({ printed: true, firstMeasure: 1 })],
+            ],
+            ['a later range with nothing past the shared sheet', [OPEN_RAMP], [WORDED], onPages(0, 0)],
+        ])('accepts %s', (_name, earlier, later, laterScore?: ScoreData) => {
+            expect(reasonsFor(earlier, later, laterScore)).toEqual([]);
+        });
+
+        const performed = (order: number[], pages: number[], rateTick?: number): ScoreData => {
+            const score = onPages(...order.map((printed) => pages[printed]!));
+            return {
+                ...score,
+                measures: score.measures.map((m, i) => ({ ...m, srcIndex: order[i]! })),
+                ...(rateTick === undefined ? {} : { tempos: [{ tick: rateTick, bpm: 101 }] }),
+            };
+        };
+        const repeatReasons = (later: ScoreData, earlierTempos?: ScoreData['tempos']): string[] =>
+            seamIsUnsafe([
+                {
+                    pages: 'shard',
+                    score: { ...onPages(0, 1), ...(earlierTempos ? { tempos: earlierTempos } : {}) },
+                    sheets: { from: 1, to: 2 },
+                },
+                { pages: 'shard', score: later, sheets: { from: 2, to: 4 } },
+            ]).reasons;
+        const EARLIER_RATE = [{ tick: 0, bpm: 110 }];
+
+        it.each([
+            ['from a later bar', 3840],
+            ['from inside the opening bar', 2400],
+        ])('names a repeat that re-enters before the only rate its range prints: %s', (_name, rateTick) => {
+            expect(repeatReasons(performed([0, 1, 2, 1, 2], [0, 1, 1], rateTick), EARLIER_RATE)).toEqual([
+                'tempo_repeat_entry sheet=2',
+            ]);
+        });
+
+        it('names a repeat that inherits a rate from a movement dropped with the shared sheet', () => {
+            const later = {
+                ...performed([0, 1, 2, 1, 2], [0, 1, 1]),
+                tempos: [
+                    { tick: 0, bpm: 132 },
+                    { tick: 3840, bpm: 101 },
+                ],
+            };
+            const reasons = (secondMovement: number): string[] =>
+                seamIsUnsafe([
+                    {
+                        pages: 'shard',
+                        score: { ...onPages(0, 1), tempos: EARLIER_RATE },
+                        sheets: { from: 1, to: 2 },
+                        movementTempos: [PRINTED],
+                    },
+                    {
+                        pages: 'shard',
+                        score: later,
+                        sheets: { from: 2, to: 4 },
+                        movementTempos: [PRINTED, facts({ printed: true, firstMeasure: secondMovement })],
+                    },
+                ]).reasons;
+            expect(reasons(1)).toEqual(['tempo_repeat_entry sheet=2']);
+            expect(reasons(3)).toEqual([]);
+        });
+
+        it.each([
+            ['prints its own opening rate', performed([0, 1, 2, 1, 2], [0, 1, 1], 1920), EARLIER_RATE],
+            ['ends before the first rate', performed([0, 1, 1, 2], [0, 1, 1], 5760), EARLIER_RATE],
+            ['stays on the shared sheet', performed([0, 1, 0, 1, 2], [0, 0, 1], 1920), EARLIER_RATE],
+            ['has no rate after the join', performed([0, 1, 2, 1, 2], [0, 1, 1]), EARLIER_RATE],
+            ['has no rate before the join', performed([0, 1, 2, 1, 2], [0, 1, 1], 3840), undefined],
+        ])('accepts a repeat that %s', (_name, later, earlierTempos) => {
+            expect(repeatReasons(later, earlierTempos)).toEqual([]);
+        });
     });
 });
 

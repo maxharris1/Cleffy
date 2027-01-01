@@ -4,8 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import type * as ScoreAnalysisService from '@/features/playback/scoreAnalysisService';
+import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis, type ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
+import { useViewerStore } from '@/state/store';
 import { getDb } from '@/sync/db';
+import type { CachedScoreAnalysis } from '@/sync/db';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
 
 interface FakeState {
@@ -257,6 +260,30 @@ describe('useScoreAnalysis', () => {
             throw new Error('expected ready');
         }
         expect(state.bpmOverride).toBe(60);
+    });
+
+    it.each([
+        ['offline', true],
+        ['online with a fresh cache', false],
+    ])('marks 100 as the app default for a cached row with no bpmDefault field, %s', async (_name, offline) => {
+        const row: Omit<CachedScoreAnalysis, 'bpmDefault'> = {
+            docId: DOC,
+            status: 'ready',
+            error: null,
+            score: { ...tinyScore, defaultBpm: null, tempos: [{ tick: 480, bpm: 80, src: 'metronome' }] },
+            engineVersion: 'audiveris-test',
+            fetchedAt: now(),
+        };
+        await getDb().scoreCache.put(row as CachedScoreAnalysis);
+        fake.row = { status: 'ready', error: null, progress: null, updated_at: '2026-01-01T00:00:00.000Z' };
+        fake.fail = offline;
+        const { result } = renderHook(() => {
+            const { state } = useScoreAnalysis(DOC, true);
+            usePlayback(DOC, state);
+            return state;
+        });
+        await waitFor(() => expect(result.current.kind).toBe('ready'));
+        expect(useViewerStore.getState()).toMatchObject({ bpm: 100, bpmCue: 'default' });
     });
 
     it('generate() goes pending, and failure codes surface', async () => {

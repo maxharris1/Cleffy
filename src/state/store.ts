@@ -47,9 +47,14 @@ export const BPM_MIN = 40;
 export const BPM_MAX = 240;
 export const DEFAULT_BPM = 100;
 
+export type TempoCue = 'default' | 'inferred';
+
+const clampBpm = (bpm: number): number => Math.min(BPM_MAX, Math.max(BPM_MIN, Math.round(bpm)));
+
 interface PlaybackSlice {
     playbackStatus: PlaybackStatus;
     bpm: number;
+    bpmCue: TempoCue | null;
     /** Index into ScoreData.measures (not the printed number), null before playback. */
     currentMeasureIndex: number | null;
     muteRH: boolean;
@@ -68,6 +73,7 @@ interface PlaybackSlice {
     playheadEpoch: number;
     notePlayheadJump: () => void;
     setPlaybackStatus: (playbackStatus: PlaybackStatus) => void;
+    initBpm: (bpm: number, cue: TempoCue | null) => void;
     setBpm: (bpm: number) => void;
     setCurrentMeasureIndex: (currentMeasureIndex: number | null) => void;
     setHandMuted: (hand: 0 | 1, muted: boolean) => void;
@@ -131,6 +137,7 @@ const INITIAL_VIEW: ViewState = { scale: 1, scrollX: 0, scrollY: 0 };
 const INITIAL_PLAYBACK = {
     playbackStatus: 'idle',
     bpm: DEFAULT_BPM,
+    bpmCue: null,
     currentMeasureIndex: null,
     muteRH: false,
     muteLH: false,
@@ -197,7 +204,12 @@ export const useViewerStore = create<ViewerStore>((set, get) => ({
     },
     ...INITIAL_PLAYBACK,
     setPlaybackStatus: (playbackStatus) => set({ playbackStatus }),
-    setBpm: (bpm) => set({ bpm: Math.min(BPM_MAX, Math.max(BPM_MIN, Math.round(bpm))) }),
+    initBpm: (bpm, bpmCue) => set({ bpm: clampBpm(bpm), bpmCue }),
+    setBpm: (bpm) =>
+        set((state) => {
+            const next = clampBpm(bpm);
+            return next === state.bpm ? state : { bpm: next, bpmCue: null };
+        }),
     setCurrentMeasureIndex: (currentMeasureIndex) => set({ currentMeasureIndex }),
     setHandMuted: (hand, muted) => set(hand === 0 ? { muteRH: muted } : { muteLH: muted }),
     setHandVolume: (hand, volume) => {

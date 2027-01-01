@@ -249,12 +249,22 @@ const ATTRIBUTE_RULES: Array<[element: string, attribute: string, pattern: RegEx
     ['ending', 'number', /^\s*([1-9]\d*(\s*,\s*[1-9]\d*)*\s*)?$/, 'required'],
 ];
 
+const PLAYBACK_JUMPS = ['dacapo', 'dalsegno', 'tocoda'] as const;
+
 const checkMarks = (part: Element): void => {
     for (const [element, attribute, pattern, use] of ATTRIBUTE_RULES) {
         for (const mark of Array.from(part.getElementsByTagName(element))) {
             const value = mark.getAttribute(attribute);
             if (value === null ? use === 'required' : !pattern.test(value)) {
                 throw malformed(`Invalid ${attribute} on <${element}>: '${value ?? 'missing'}'`);
+            }
+        }
+    }
+    for (const sound of Array.from(part.getElementsByTagName('sound'))) {
+        for (const attribute of PLAYBACK_JUMPS) {
+            const value = sound.getAttribute(attribute);
+            if (value !== null && !(attribute === 'dacapo' && value === 'no')) {
+                throw malformed(`Unsupported playback jump: ${attribute} on <sound>`);
             }
         }
     }
