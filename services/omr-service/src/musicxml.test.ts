@@ -1,6 +1,7 @@
 import AdmZip from 'adm-zip';
 import { describe, expect, it } from 'vitest';
 
+import { buildScoreData } from './buildScoreData.js';
 import { dropUnreachedGraces, emitTiedNotes, parseMusicXmlString, parseMxlFiles } from './musicxml.js';
 import type { MusicalScore, TieAtom } from './musicxml.js';
 
@@ -313,6 +314,111 @@ describe('parseMusicXmlString', () => {
     it('numbers unnumbered measures sequentially', () => {
         const xml = wrap(`<measure>${ATTRS_44}${note('C', 4, 16)}</measure><measure>${note('D', 4, 16)}</measure>`);
         expect(parseMusicXmlString(xml).measures.map((m) => m.n)).toEqual([1, 2]);
+    });
+});
+
+describe('voices sharing a key', () => {
+    const bar = (music: string, divisions = 1) =>
+        `<measure number="1"><attributes><divisions>${divisions}</divisions>
+            <time><beats>2</beats><beat-type>4</beat-type></time></attributes>${music}</measure>`;
+    const tone = (voice: number, dur: number, { step = 'C', staff = 1, tie = '', mark = '' } = {}) =>
+        `<note><pitch><step>${step}</step><octave>4</octave></pitch><duration>${dur}</duration>${tie}
+            <voice>${voice}</voice><staff>${staff}</staff>
+            ${mark && `<notations><articulations><${mark}/></articulations></notations>`}</note>`;
+    const repeat = (music: string) =>
+        `<barline location="left"><repeat direction="forward"/></barline>${music}
+         <barline location="right"><repeat direction="backward"/></barline>`;
+    const backup = '<backup><duration>2</duration></backup>';
+    const rest = '<note><rest/><duration>1</duration><voice>2</voice><staff>1</staff></note>';
+    const half = tone(1, 2);
+    const quarter = tone(2, 1) + rest;
+    const accentedQuarter = tone(2, 1, { mark: 'accent' }) + rest;
+    const quiet = '<direction><direction-type><dynamics><pp/></dynamics></direction-type></direction>';
+    const long = { t: 0, p: 60, h: 0, d: 864 };
+    const short = { ...long, d: 432 };
+
+    it.each([
+        ['plays one C4 for the longer duration', half, quarter, long],
+        ['also works with the short voice first', quarter, half, long],
+        ['combines equal lengths', half, tone(2, 2), long],
+        [
+            'compares sounding lengths after gating',
+            tone(1, 2, { mark: 'staccatissimo' }),
+            quarter,
+            { ...short, v: 0.8 },
+        ],
+        ['sustains the louder short voice for the full half note gate', half, accentedQuarter, { ...long, v: 0.9 }],
+        ['respects two explicit velocities below the default', quiet + accentedQuarter, half, { ...long, v: 0.49 }],
+    ] as const)('%s', (_, first, second, expected) => {
+        const score = parseMusicXmlString(wrap(bar(first + backup + second)));
+        expect(score.notes).toStrictEqual([expected]);
+        expect(buildScoreData(score, null).notes).toStrictEqual([expected]);
+    });
+
+    it('keeps both written voices and plays one attack on each visit', () => {
+        const score = parseMusicXmlString(wrap(bar(repeat(half + backup + quarter))));
+        expect(score.measureTies?.[0]?.atoms.map((a) => [a.voice, a.dur])).toEqual([
+            ['1', 960],
+            ['2', 480],
+        ]);
+        expect(score.notes).toStrictEqual([long]);
+        expect(buildScoreData(score, null).notes).toStrictEqual([long, { ...long, t: 960 }]);
+    });
+
+    const grace = '<note><grace/><pitch><step>C</step><octave>4</octave></pitch><voice>2</voice></note>';
+    const stagger = tone(1, 960) + '<backup><duration>959</duration></backup>' + tone(2, 480);
+    const start = tone(1, 2, { tie: '<tie type="start"/>' });
+    const stop = tone(1, 2, { tie: '<tie type="stop"/>' });
+
+    it.each([
+        ['opposite hands', wrap(bar(half + backup + tone(2, 1, { staff: 2 }) + rest)), [long, { ...short, h: 1 }]],
+        ['two parts', wrap(bar(half), `<part id="P2">${bar(quarter)}</part>`), [long, { ...short, h: 1 }]],
+        ['distinct pitches', wrap(bar(half + backup + tone(2, 1, { step: 'D' }) + rest)), [long, { ...short, p: 62 }]],
+        ['a one-tick offset', wrap(bar(stagger, 480)), [long, { ...short, t: 1 }]],
+        ['a grace at tick zero', wrap(bar(half + backup + grace + quarter)), [long, { ...long, d: 110, v: 0.6 }]],
+        ['a duplicate voice', wrap(bar(half + backup + tone(1, 1))), [long, short]],
+        ['a duplicate after two voices', wrap(bar(half + backup + quarter + backup + half)), [long, short, long]],
+        ['an unmatched tie stop', wrap(bar(stop + backup + quarter)), [long, short]],
+        [
+            'a tie across bars',
+            wrap(bar(start + backup + quarter) + `<measure number="2">${stop}</measure>`),
+            [{ ...long, d: 1728 }, short],
+        ],
+    ] as const)('keeps separate attacks for %s', (_, xml, expected) => {
+        const score = parseMusicXmlString(xml);
+        expect(score.notes).toStrictEqual(expected);
+        expect(buildScoreData(score, null).notes).toStrictEqual(expected);
+    });
+
+    it('protects the whole group even on a pass where the sound tie is inactive', () => {
+        const tied = tone(3, 2, { tie: '<tie type="start" time-only="1"/>' });
+        const score = parseMusicXmlString(wrap(bar(repeat(half + backup + quarter + backup + tied))));
+        const attacks = [long, short, long];
+        expect(score.notes).toStrictEqual(attacks);
+        expect(buildScoreData(score, null).notes).toStrictEqual([
+            ...attacks,
+            ...attacks.map((n) => ({ ...n, t: 960 })),
+        ]);
+    });
+
+    const perform = (second: Partial<TieAtom>) => {
+        const score = parseMusicXmlString(wrap(bar(half + backup + quarter)));
+        const [firstAtom, secondAtom] = score.measureTies![0]!.atoms;
+        return emitTiedNotes(
+            [{ atoms: [firstAtom!, { ...secondAtom!, ...second }], pads: [] }],
+            [{ src: 0, destTick: 0, dTicks: 960, seamBefore: false, pass: 1 }],
+            0,
+        );
+    };
+
+    it('compares a quiet voice with the default velocity', () => {
+        expect(perform({ v: 0.46 })).toStrictEqual([{ ...long, v: 0.75 }]);
+    });
+
+    it('checks part, staff and hand independently in performed order', () => {
+        expect(perform({ part: '1' })).toStrictEqual([long, short]);
+        expect(perform({ staff: 2 })).toStrictEqual([long, short]);
+        expect(perform({ h: 1 })).toStrictEqual([long, { ...short, h: 1 }]);
     });
 });
 
