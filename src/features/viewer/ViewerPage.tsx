@@ -99,12 +99,17 @@ import { ACTIVE_LABEL_ONLY, SwapLabel } from '@/ui/SwapLabel';
 import { buttonClassName, linkClassName } from '@/ui/classNames';
 import { INK_TEXT_ACTION } from '@/ui/onInk';
 
-/**
- * Play-along's transport loads on first open, and only in a build that ships
- * the feature — with VITE_FEATURE_PLAYALONG off the chunk is never requested.
- */
-const TransportBar = lazy(() => import('@/features/playback/TransportBar').then((m) => ({ default: m.TransportBar })));
-const Studio = lazy(() => import('@/features/playback/studio/Studio').then((m) => ({ default: m.Studio })));
+// Vite needs a static condition to drop both import trees. Tests switch features.playalong at runtime.
+const PLAYALONG_SHIPPED = !import.meta.env.PROD || import.meta.env.VITE_FEATURE_PLAYALONG === '1';
+const notShipped = () => Promise.reject(new Error('Play-along is not in this build'));
+const TransportBar = lazy(() =>
+    PLAYALONG_SHIPPED
+        ? import('@/features/playback/TransportBar').then((m) => ({ default: m.TransportBar }))
+        : notShipped(),
+);
+const Studio = lazy(() =>
+    PLAYALONG_SHIPPED ? import('@/features/playback/studio/Studio').then((m) => ({ default: m.Studio })) : notShipped(),
+);
 
 const PHONE = '(max-width: 39.99rem)';
 type PhonePane = 'score' | 'page';
