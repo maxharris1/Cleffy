@@ -1,4 +1,4 @@
-import { emitTiedNotes } from './musicxml.js';
+import { emitTiedNotes, isSupportedRepeatTimes } from './musicxml.js';
 import type { MeasureRepeatMarks, MeasureTieData, TieSegment } from './musicxml.js';
 import { remapStateEvents } from './timeline.js';
 
@@ -63,6 +63,9 @@ export const planRepeats = (
     if (!marks.some((m) => m.repeatForward || m.repeatBackward)) {
         return linear(n, false);
     }
+    if (marks.some((m) => m.repeatBackward && !isSupportedRepeatTimes(m.repeatTimes))) {
+        return linear(n, true);
+    }
 
     // A backward repeat with no forward one returns to the top — but not into a
     // pickup, which is played once on the way in and never again.
@@ -116,7 +119,7 @@ export const planRepeats = (
         order.push(i);
         passes.push(inRepeat ? pass : 1);
 
-        if (mark.repeatBackward && pass < mark.repeatTimes) {
+        if (mark.repeatBackward && mark.repeatTimes !== null && pass < mark.repeatTimes) {
             passOf.set(lastForward, pass + 1);
             i = lastForward;
             continue;

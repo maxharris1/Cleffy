@@ -57,6 +57,23 @@ describe('planRepeats', () => {
         expect(result.order).toEqual([0, 1, 0, 1, 0, 1]);
     });
 
+    it.each([null, 0, 1, 17, 2.5, Number.NaN, Number.POSITIVE_INFINITY])(
+        'stays linear for the whole plan when a backward repeat has count %s',
+        (repeatTimes) => {
+            const unsupported = [bar({ repeatForward: true }), bar({ repeatBackward: true, repeatTimes })];
+            const ordinary = [bar({ repeatForward: true }), bar({ repeatBackward: true })];
+            expect(plan(unsupported)).toEqual({ order: [0, 1], degraded: true });
+            expect(plan([...unsupported, ...ordinary])).toEqual({ order: [0, 1, 2, 3], degraded: true });
+            expect(plan([...ordinary, ...unsupported])).toEqual({ order: [0, 1, 2, 3], degraded: true });
+        },
+    );
+
+    it('performs sixteen passes of a single bar', () => {
+        const result = plan([bar({ repeatForward: true, repeatBackward: true, repeatTimes: 16 })]);
+        expect(result.order).toEqual(Array.from({ length: 16 }, () => 0));
+        expect(result.degraded).toBe(false);
+    });
+
     it('lets a second forward repeat take over as the return point', () => {
         // |: A |: B :|  — the nearer forward wins, which is the reading engravers mean.
         const result = plan([
