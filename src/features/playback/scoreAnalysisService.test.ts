@@ -130,6 +130,7 @@ describe('engine generation', () => {
 
     it.each([
         ['audiveris-5.6.1+svc-15', true],
+        ['audiveris-5.6.1+svc-16', true],
         [`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`, false],
     ])('reads a score from %s with stale=%s', async (engineVersion, stale) => {
         fake.row = { ...readyRow, engine_version: engineVersion };
