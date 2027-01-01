@@ -236,9 +236,22 @@ export class PlaybackEngine {
         const request = { restore: this.status };
         this.pendingPlay = request;
         if (!this.ctx) {
-            this.ctx = this.createContext();
-            this.buildGraph(this.ctx);
-            this.watchStateChanges(this.ctx);
+            let ctx: AudioContextLike;
+            try {
+                ctx = this.createContext();
+            } catch {
+                if (this.pendingPlay === request) {
+                    this.pendingPlay = null;
+                    this.onWarning?.('audio_context_unavailable');
+                }
+                return;
+            }
+            if (this.pendingPlay !== request) {
+                return;
+            }
+            this.ctx = ctx;
+            this.buildGraph(ctx);
+            this.watchStateChanges(ctx);
         }
         const ctx = this.ctx;
         await ctx.resume().catch(() => undefined);
