@@ -132,11 +132,39 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
 ];
 
 const REVIEW_BEFORE_PLAY = new Set(['meter_suspect', 'check_pickup', 'repeats_ignored', 'measure_geometry_mismatch']);
+const LONG_BAR_REVIEW_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
+
+const hasLongNonfinalMeasure = (score: ScoreData): boolean => {
+    const eighthTicks = score.ticksPerQuarter / 2;
+    for (let i = 0; i < score.measures.length - 1; i++) {
+        const measure = score.measures[i];
+        if (!measure) {
+            continue;
+        }
+        const sig = timeSigAt(score.timeSignatures, measure.tick);
+        const expectedTicks = (sig.num * score.ticksPerQuarter * 4) / sig.den;
+        if (measure.dTicks - expectedTicks >= eighthTicks) {
+            return true;
+        }
+    }
+    return false;
+};
 
 /** Why playback should wait for a review, worst reason first, or null when it need not. */
-export const reviewBeforePlayReason = (warnings: readonly string[]): string | null =>
-    SCORE_WARNING_COPY.find((entry) => REVIEW_BEFORE_PLAY.has(entry.code) && warnings.includes(entry.code))?.text ??
-    null;
+export const reviewBeforePlayReason = (score: ScoreData): string | null => {
+    for (const entry of SCORE_WARNING_COPY) {
+        if (!score.warnings.includes(entry.code)) {
+            continue;
+        }
+        if (REVIEW_BEFORE_PLAY.has(entry.code)) {
+            return entry.text;
+        }
+        if (entry.code === 'measure_overfull' && hasLongNonfinalMeasure(score)) {
+            return LONG_BAR_REVIEW_REASON;
+        }
+    }
+    return null;
+};
 
 export const ReviewBeforePlay = (props: { reason: string; onPreview: () => void }) => (
     <div
@@ -355,7 +383,7 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
         setPreviewed(false);
     }
 
-    const reviewReason = reviewBeforePlayReason(score.warnings);
+    const reviewReason = useMemo(() => reviewBeforePlayReason(score), [score]);
     const blocked = reviewReason !== null && !(reviewApproved ?? previewed);
 
     const approveReview = () => {

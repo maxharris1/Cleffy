@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
@@ -12,6 +13,20 @@ import { useViewerStore } from '@/state/store';
 import type { ScoreData } from '@/types/scoreData';
 
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
+const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
+
+const makeLongBarScore = (overrides: Partial<ScoreData> = {}): ScoreData => ({
+    ...tinyScore,
+    timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+    measures: [
+        { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0.1, x1: 0.4 },
+        { n: 2, tick: 1920, dTicks: 2400, page: 0, sys: 0, x0: 0.4, x1: 0.7 },
+        { n: 3, tick: 4320, dTicks: 1920, page: 0, sys: 0, x0: 0.7, x1: 0.9 },
+    ],
+    totalTicks: 6240,
+    warnings: ['measure_overfull'],
+    ...overrides,
+});
 
 const makeEngine = (positionTicks = 0) =>
     ({
@@ -344,5 +359,154 @@ describe('StudioBar review-before-play gate', () => {
         expect(play).toBeEnabled();
         await userEvent.click(play);
         expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks Play for long-bar measure_overfull, supports keyboard Preview anyway, and keeps final-only playable', async () => {
+        const { engine, props, rerender } = renderStudioBar({ score: makeLongBarScore() });
+
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+
+        await userEvent.click(play);
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.keyDown(play, { key: ' ' });
+        expect(engine.play).not.toHaveBeenCalled();
+
+        const preview = screen.getByRole('button', { name: 'Preview anyway' });
+        preview.focus();
+        await userEvent.keyboard(' ');
+
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        rerender(<StudioBar {...props} score={makeLongBarScore()} />);
+        expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        const finalOnly = makeLongBarScore({
+            measures: [
+                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0.1, x1: 0.5 },
+                { n: 2, tick: 1920, dTicks: 2400, page: 0, sys: 0, x0: 0.5, x1: 0.9 },
+            ],
+            totalTicks: 4320,
+        });
+        rerender(<StudioBar {...props} score={finalOnly} />);
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+    });
+
+    it('shares long-bar review consent from Studio back to Practice and resets on a new analysis', async () => {
+        const engine = makeEngine();
+        const firstScore = makeLongBarScore();
+        const secondScore = makeLongBarScore();
+
+        const Harness = () => {
+            const [score, setScore] = useState(firstScore);
+            const [studioOpen, setStudioOpen] = useState(false);
+            const [approvedScore, setApprovedScore] = useState<ScoreData | null>(null);
+            const reviewApproved = approvedScore === score;
+
+            return (
+                <div>
+                    <button type="button" onClick={() => setScore(secondScore)}>
+                        Replace analysis
+                    </button>
+                    {studioOpen ? (
+                        <>
+                            <button type="button" onClick={() => setStudioOpen(false)}>
+                                Back to score
+                            </button>
+                            <StudioBar
+                                score={score}
+                                tick={0}
+                                getEngine={() => engine}
+                                reviewApproved={reviewApproved}
+                                onApproveReview={() => setApprovedScore(score)}
+                            />
+                        </>
+                    ) : (
+                        <TransportBar
+                            state={{
+                                kind: 'ready',
+                                score,
+                                bpmDefault: 96,
+                                bpmOverride: null,
+                                engineVersion: CURRENT_ENGINE,
+                            }}
+                            role="owner"
+                            onGenerate={vi.fn()}
+                            getEngine={() => engine}
+                            pageCount={1}
+                            warning={null}
+                            onDismissWarning={vi.fn()}
+                            reviewApproved={reviewApproved}
+                            onApproveReview={() => setApprovedScore(score)}
+                            onOpenStudio={() => setStudioOpen(true)}
+                        />
+                    )}
+                </div>
+            );
+        };
+
+        render(<Harness />);
+
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Studio' }));
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Back to score' }));
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        const practicePlay = screen.getByRole('button', { name: 'Play' });
+        expect(practicePlay).toBeEnabled();
+        await userEvent.click(practicePlay);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Replace analysis' }));
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('memoizes long-bar review evaluation across per-frame tick updates and recomputes on a new score', () => {
+        const makeTrackedScore = () => {
+            let reads = 0;
+            const score = makeLongBarScore();
+            const secondBar = score.measures[1]!;
+            let value = secondBar.dTicks;
+            Object.defineProperty(secondBar, 'dTicks', {
+                configurable: true,
+                enumerable: true,
+                get: () => {
+                    reads += 1;
+                    return value;
+                },
+                set: (next: number) => {
+                    value = next;
+                },
+            });
+            return { score, getReads: () => reads };
+        };
+
+        const first = makeTrackedScore();
+        const { props, rerender } = renderStudioBar({ score: first.score, tick: 0 });
+        expect(first.getReads()).toBe(1);
+
+        for (const frameTick of [120, 240, 480, 960, 1440]) {
+            rerender(<StudioBar {...props} score={first.score} tick={frameTick} />);
+        }
+        expect(first.getReads()).toBe(1);
+
+        const second = makeTrackedScore();
+        rerender(<StudioBar {...props} score={second.score} tick={0} />);
+        expect(first.getReads()).toBe(1);
+        expect(second.getReads()).toBe(1);
     });
 });
