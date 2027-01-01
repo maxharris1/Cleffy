@@ -2716,8 +2716,9 @@ describe('a delayed scheduler callback', () => {
 
     it('strikes only the live notes of a backlog without a loop', async () => {
         const { ctx } = await playBacklog(null);
-        await advance(ctx, 1.4);
+        await advance(ctx, 1.3);
         const before = ctx.sources.length;
+        expect(struck(ctx).every((entry) => entry.start < 1.5)).toBe(true);
         await delayUntil(ctx, 2.3);
         expect(struck(ctx).slice(before)).toEqual([note(46, 2.3, 2.35), note(48, 2.3, 2.83), note(69, 2.31, 2.435)]);
     });
@@ -2735,13 +2736,11 @@ describe('a delayed scheduler callback', () => {
     });
 
     describe.each([
-        { end: 'natural', d: 120, loop: null },
-        { end: 'loop-clipped', d: 300, loop: { startTick: 0, endTick: 272 } },
-    ])('at the $end end of a missed note', ({ d, loop }) => {
-        const END = 0.352;
-
+        { end: 'natural', t: 270, d: 120, endTick: 390, endTime: 0.47, loop: null },
+        { end: 'loop-clipped', t: 152, d: 300, endTick: 272, endTime: 0.352, loop: { startTick: 0, endTick: 272 } },
+    ])('at the $end end of a missed note', ({ t, d, endTick, endTime, loop }) => {
         const wakeAt = async (time: number) => {
-            const score = { ...silentScore(1), defaultBpm: 125, notes: [{ t: 152, d, p: 60, h: 0 as const }] };
+            const score = { ...silentScore(1), defaultBpm: 125, notes: [{ t, d, p: 60, h: 0 as const }] };
             const { ctx, engine } = makeEngine({ score, bpm: 125 });
             engine.setLoop(loop);
             await engine.play();
@@ -2752,14 +2751,29 @@ describe('a delayed scheduler callback', () => {
         };
 
         it('stays silent at the floating-point boundary and after it', async () => {
-            expect(0.08 + 272 * (60 / (125 * 480))).toBeGreaterThan(END);
-            expect(await wakeAt(END)).toEqual([]);
-            expect(await wakeAt(END + 0.0001)).toEqual([]);
+            expect(0.08 + endTick * (60 / (125 * 480))).toBeGreaterThan(endTime);
+            expect(await wakeAt(endTime)).toEqual([]);
+            expect(await wakeAt(endTime + 0.0001)).toEqual([]);
         });
 
         it('sounds for the 50 ms minimum just before it', async () => {
-            expect(await wakeAt(END - 0.0001)).toEqual([note(60, 0.3519, 0.4019, 6)]);
+            expect(await wakeAt(endTime - 0.0001)).toEqual([note(60, endTime - 0.0001, endTime - 0.0001 + 0.05, 6)]);
         });
+    });
+
+    it('keeps an already submitted note on time through a delay', async () => {
+        const score = { ...silentScore(1), defaultBpm: 125, notes: [{ t: 152, d: 120, p: 60, h: 0 as const }] };
+        const { ctx, engine } = makeEngine({ score, bpm: 125, attackLagSec: LAG });
+        await engine.play();
+        await advance(ctx, 0.1);
+        expect(ctx.sources).toHaveLength(1);
+        const submitted = struck(ctx);
+        expect(submitted).toEqual([note(60, 0.232 - LAG, 0.352 - LAG, 6)]);
+
+        await delayUntil(ctx, 0.5);
+        await advance(ctx, 0.2);
+        expect(ctx.sources).toHaveLength(1);
+        expect(struck(ctx)).toEqual([note(60, 0.232 - LAG, 0.352 - LAG, 6)]);
     });
 
     it('sounds a note whose end is under a microsecond after the audio block', async () => {
@@ -3707,5 +3721,334 @@ describe('audio context creation failure recovery', () => {
         expect(engine.getStatus()).toBe('playing');
         expect(vi.getTimerCount()).toBe(1);
         engine.destroy();
+    });
+});
+
+describe('short notes through brief timer stalls', () => {
+    const STALL_BEATS = [6, 17, 28];
+    const ANCHOR_RH = 60;
+    const ANCHOR_LH = 48;
+
+    const pitchOf = (source: MockSource) =>
+        (source.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(source.playbackRate.value));
+
+    const releaseTimeOf = (source: MockSource) =>
+        source.output?.gain.targets.find((event) => event.kind === 'target' && event.target === 0)?.time ?? NaN;
+
+    const cases = [72, 98, 144].flatMap((bpm) =>
+        [0, 0.016, 0.03].flatMap((rise) =>
+            [24, 180].flatMap((d) =>
+                [false, true].map((stalled) => ({
+                    bpm,
+                    rise,
+                    d,
+                    stalled,
+                    label: `${bpm} BPM, ${rise * 1000} ms rise, ${d}-tick notes, ${stalled ? 'stalled' : 'steady'}`,
+                })),
+            ),
+        ),
+    );
+
+    it.each(cases)('lands all 32 attacks within 1 ms ($label)', async ({ bpm, rise, d, stalled }) => {
+        const notes = Array.from({ length: 32 }, (_, i) => ({
+            t: i * 480,
+            d,
+            p: i % 2 === 0 ? ANCHOR_RH : ANCHOR_LH,
+            h: (i % 2) as 0 | 1,
+        }));
+        const score = { ...silentScore(8), defaultBpm: bpm, notes };
+        const { ctx, engine } = makeEngine({ score, bpm, attackLagSec: rise });
+        await engine.play();
+
+        const beatSec = 60 / bpm;
+        const stalls = stalled
+            ? STALL_BEATS.map((beat) => {
+                  const at = 0.08 + beat * beatSec;
+                  return { from: at - 0.18, to: at + 0.04 };
+              })
+            : [];
+        const totalSteps = Math.ceil((0.08 + 32 * beatSec + 0.5) / 0.025);
+        for (let step = 1; step <= totalSteps; step++) {
+            const time = step * 0.025;
+            ctx.currentTime = time;
+            if (!stalls.some(({ from, to }) => time >= from && time <= to)) {
+                await vi.advanceTimersByTimeAsync(25);
+            }
+        }
+
+        expect(engine.getStatus()).toBe('ended');
+        expect(ctx.sources).toHaveLength(32);
+
+        const spt = 60 / (bpm * 480);
+        for (let i = 0; i < 32; i++) {
+            const source = ctx.sources[i];
+            if (!source) {
+                throw new Error(`missing source for beat ${i}`);
+            }
+            const beatAt = 0.08 + i * beatSec;
+            const startedAt = source.startedAt ?? NaN;
+            expect(Math.abs(startedAt + rise - beatAt)).toBeLessThan(0.001);
+            expect(source.stoppedAt).toBeGreaterThan(startedAt);
+            const expectedHand = (i % 2) as 0 | 1;
+            expect(source.output?.output).toBe(ctx.gains[expectedHand === 0 ? BUS_RH : BUS_LH]);
+            expect(pitchOf(source)).toBe(expectedHand === 0 ? ANCHOR_RH : ANCHOR_LH);
+            const expectedRelease = Math.max(startedAt + 0.05, beatAt + d * spt - rise);
+            expect(releaseTimeOf(source)).toBeCloseTo(expectedRelease, 4);
+            expect(source.stoppedAt).toBeCloseTo(expectedRelease + 0.35, 4);
+        }
+    });
+});
+
+describe('dense passage with a full voice pool', () => {
+    const PITCHES = [48, 51, 54, 57, 60, 63, 66, 69];
+
+    const advanceReleasingSources = async (ctx: MockContext, seconds: number) => {
+        const steps = Math.ceil(seconds / 0.025);
+        let peakActive = 0;
+        for (let i = 0; i < steps; i++) {
+            ctx.currentTime += seconds / steps;
+            for (const source of ctx.sources) {
+                if (source.onended && source.stoppedAt <= ctx.currentTime) {
+                    source.onended();
+                }
+            }
+            for (const osc of ctx.oscillators) {
+                if (osc.onended && osc.stoppedAt <= ctx.currentTime) {
+                    osc.onended();
+                }
+            }
+            await vi.advanceTimersByTimeAsync(25);
+            const live = ctx.sources.filter((source) => source.onended !== null).length;
+            peakActive = Math.max(peakActive, live);
+        }
+        return peakActive;
+    };
+
+    const denseNotes = (groups: number, d: number) =>
+        Array.from({ length: groups }, (_, g) =>
+            PITCHES.map((p, k) => ({ t: g * 120, d, p, h: (k < 4 ? 1 : 0) as 0 | 1 })),
+        ).flat();
+
+    it('keeps all 256 starts without warning when voices free before the original window', async () => {
+        const onWarning = vi.fn();
+        const score = { ...silentScore(2), defaultBpm: 200, notes: denseNotes(32, 120) };
+        const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
+        await engine.play();
+        const peakActive = await advanceReleasingSources(ctx, 3.2);
+
+        expect(engine.getStatus()).toBe('ended');
+        expect(peakActive).toBe(64);
+        expect(onWarning).not.toHaveBeenCalled();
+        expect(ctx.sources).toHaveLength(256);
+
+        const spt = 60 / (200 * 480);
+        for (let g = 0; g < 32; g++) {
+            const expectedBeat = 0.08 + g * 120 * spt;
+            const slice = ctx.sources.slice(g * 8, (g + 1) * 8);
+            const pitches = slice.map(
+                (s) =>
+                    (s.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(s.playbackRate.value)),
+            );
+            expect(pitches).toEqual(PITCHES);
+            for (const source of slice) {
+                expect(Math.abs((source.startedAt ?? NaN) + 0.02 - expectedBeat)).toBeLessThan(0.001);
+            }
+        }
+    });
+
+    it('preserves the 64-source limit and single warning under sustained overload', async () => {
+        const onWarning = vi.fn();
+        const score = { ...silentScore(2), defaultBpm: 200, notes: denseNotes(24, 1920) };
+        const { ctx, engine } = makeEngine({ score, bpm: 200, attackLagSec: 0.02, onWarning });
+        await engine.play();
+        const peakActive = await advanceReleasingSources(ctx, 3.2);
+
+        expect(engine.getStatus()).toBe('ended');
+        expect(peakActive).toBe(64);
+        expect(onWarning).toHaveBeenCalledTimes(1);
+        expect(onWarning).toHaveBeenCalledWith('too_many_voices');
+        expect(ctx.sources).toHaveLength(80);
+    });
+});
+
+describe('controls 120 to 239 ms before a target attack', () => {
+    const LAG = 0.016;
+    const TARGET_TICK = 1920;
+    const TARGET_BEAT = 2.08;
+
+    const linearScore = {
+        ...silentScore(4),
+        notes: Array.from({ length: 8 }, (_, i) => [
+            { t: i * 480, d: 120, p: i >= 4 ? 72 : 60, h: 0 as const },
+            { t: i * 480, d: 120, p: i >= 4 ? 55 : 48, h: 1 as const },
+        ]).flat(),
+    };
+
+    const pitchOf = (source: MockSource) =>
+        (source.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(source.playbackRate.value));
+
+    const audibleSources = (ctx: MockContext) =>
+        ctx.sources.filter((s) => s.startedAt !== null && s.startedAt < s.stoppedAt);
+
+    const advanceToTick = async (ctx: MockContext, time: number) => {
+        const pre = Math.floor((time - 0.025) / 0.025) * 0.025;
+        if (pre > ctx.currentTime) {
+            await advance(ctx, pre - ctx.currentTime);
+        }
+        ctx.currentTime = time;
+        await vi.advanceTimersByTimeAsync(25);
+    };
+
+    const playToOffset = async (offset: number, options?: { loop?: LoopRegion | null; metronome?: boolean }) => {
+        const { ctx, engine } = makeEngine({ score: linearScore, bpm: 120, attackLagSec: LAG });
+        if (options?.loop) {
+            engine.setLoop(options.loop);
+        }
+        if (options?.metronome) {
+            engine.setMetronome(true);
+        }
+        await engine.play();
+        const editAt = TARGET_BEAT - offset;
+        await advanceToTick(ctx, editAt);
+        const queuedTarget = ctx.sources.filter(
+            (s) => s.startedAt !== null && Math.abs(s.startedAt - (TARGET_BEAT - LAG)) < 1e-4 && s.stoppedAt > editAt,
+        );
+        return { ctx, engine, editAt, queuedTarget };
+    };
+
+    describe.each([0.119, 0.12, 0.18, 0.239])('at %s s before the bar-2 target', (offset) => {
+        it.each(['pause', 'stop', 'destroy'] as const)(
+            '%s silences the queued target with no audible attack',
+            async (action) => {
+                const { ctx, engine, editAt, queuedTarget } = await playToOffset(offset);
+                expect(queuedTarget).toHaveLength(2);
+
+                engine[action]();
+                for (const source of queuedTarget) {
+                    expect(source.stoppedAt).toBeLessThanOrEqual(editAt);
+                    expect(source.output?.disconnected).toBe(true);
+                    expect(source.onended).toBeNull();
+                }
+
+                await advance(ctx, 1);
+                expect(audibleSources(ctx).filter((s) => (s.startedAt ?? 0) > editAt)).toEqual([]);
+            },
+        );
+
+        it('seek cancels the queued target and replays cleanly without duplicate onsets', async () => {
+            const { ctx, engine, editAt, queuedTarget } = await playToOffset(offset);
+            expect(queuedTarget).toHaveLength(2);
+
+            engine.seek(480);
+            for (const source of queuedTarget) {
+                expect(source.stoppedAt).toBeLessThanOrEqual(editAt);
+                expect(source.output?.disconnected).toBe(true);
+            }
+
+            await advance(ctx, 2.5);
+            const afterSeek = audibleSources(ctx).filter((s) => (s.startedAt ?? 0) > editAt);
+            const targetStarts = afterSeek.filter((s) => pitchOf(s) === 72 || pitchOf(s) === 55);
+            const expectedTargetAt = editAt + 0.05 + (TARGET_TICK - 480) * SPT_120 - LAG;
+            const atTarget = targetStarts.filter((s) => Math.abs((s.startedAt ?? 0) - expectedTargetAt) < 1e-3);
+            expect(atTarget).toHaveLength(2);
+            expect(afterSeek.some((s) => Math.abs((s.startedAt ?? 0) - (TARGET_BEAT - LAG)) < 1e-3)).toBe(false);
+        });
+
+        it('setHandMuted attenuates the already-queued LH target before it sounds', async () => {
+            const { ctx, engine, queuedTarget } = await playToOffset(offset);
+            expect(queuedTarget).toHaveLength(2);
+
+            engine.setHandMuted(1, true);
+            const lhBus = ctx.gains[BUS_LH];
+            const rhBus = ctx.gains[BUS_RH];
+            const lhSource = queuedTarget.find((s) => s.output?.output === lhBus);
+            const rhSource = queuedTarget.find((s) => s.output?.output === rhBus);
+            if (!lhBus || !rhBus || !lhSource || !rhSource) {
+                throw new Error('expected queued RH and LH target sources');
+            }
+            expect(paramValueAt(lhBus.gain, lhSource.startedAt ?? NaN)).toBeLessThan(0.01);
+            expect(paramValueAt(rhBus.gain, rhSource.startedAt ?? NaN)).toBe(1);
+
+            await advance(ctx, 0.5);
+            const atTarget = audibleSources(ctx).filter(
+                (s) => Math.abs((s.startedAt ?? 0) - (TARGET_BEAT - LAG)) < 1e-3,
+            );
+            expect(atTarget).toHaveLength(2);
+        });
+
+        it('setBpm replaces the queued target once at the retimed beat', async () => {
+            const { ctx, engine, editAt, queuedTarget } = await playToOffset(offset);
+            expect(queuedTarget).toHaveLength(2);
+
+            engine.setBpm(60);
+            for (const source of queuedTarget) {
+                expect(source.stoppedAt).toBeLessThanOrEqual(editAt);
+                expect(source.output?.disconnected).toBe(true);
+            }
+
+            await advance(ctx, 1);
+            const afterEdit = audibleSources(ctx).filter((s) => (s.startedAt ?? 0) > editAt);
+            const retimedAt = editAt + offset * 2 - LAG;
+            const retimed = afterEdit.filter((s) => Math.abs((s.startedAt ?? 0) - retimedAt) < 1e-3);
+            expect(retimed).toHaveLength(2);
+            expect(afterEdit.some((s) => Math.abs((s.startedAt ?? 0) - (TARGET_BEAT - LAG)) < 1e-3)).toBe(false);
+        });
+
+        it('setLoop cancels out-of-loop queued content and wraps cleanly with metronome intact', async () => {
+            const { ctx, engine, editAt, queuedTarget } = await playToOffset(offset, { metronome: true });
+            expect(queuedTarget).toHaveLength(2);
+
+            engine.setLoop({ startTick: 0, endTick: TARGET_TICK });
+            for (const source of queuedTarget) {
+                expect(source.stoppedAt).toBeLessThanOrEqual(editAt);
+                expect(source.output?.disconnected).toBe(true);
+            }
+
+            await advance(ctx, 3.9 - ctx.currentTime);
+            const audible = audibleSources(ctx);
+            expect(audible.filter((s) => pitchOf(s) === 72 || pitchOf(s) === 55)).toEqual([]);
+            const wrapStarts = audible.filter((s) => Math.abs((s.startedAt ?? 0) - (TARGET_BEAT - LAG)) < 1e-3);
+            expect(wrapStarts).toHaveLength(2);
+            expect(wrapStarts.map(pitchOf).sort((a, b) => a - b)).toEqual([48, 60]);
+            expectHeard(ctx, grid(0.08, 0.5, 8));
+        });
+
+        it('clearing a loop schedules the linear target once with no stale wrap content', async () => {
+            const { ctx, engine, editAt } = await playToOffset(offset, {
+                loop: { startTick: 0, endTick: TARGET_TICK },
+                metronome: true,
+            });
+
+            engine.setLoop(null);
+            await advance(ctx, 2.8 - ctx.currentTime);
+
+            const afterEdit = audibleSources(ctx).filter((s) => (s.startedAt ?? 0) > editAt);
+            const atTarget = afterEdit.filter((s) => Math.abs((s.startedAt ?? 0) - (TARGET_BEAT - LAG)) < 1e-3);
+            expect(atTarget).toHaveLength(2);
+            expect(atTarget.map(pitchOf).sort((a, b) => a - b)).toEqual([55, 72]);
+            expectHeard(ctx, grid(0.08, 0.5, 6));
+        });
+
+        it('preserves count-in timing and cancels an early-window entry on pause', async () => {
+            const { ctx, engine } = makeEngine({ score: linearScore, bpm: 120, attackLagSec: LAG });
+            await engine.play({ countIn: true });
+            const editAt = TARGET_BEAT - offset;
+            await advanceToTick(ctx, editAt);
+            expect(engine.getStatus()).toBe('counting');
+            const queuedEntry = ctx.sources.filter(
+                (s) =>
+                    s.startedAt !== null && Math.abs(s.startedAt - (TARGET_BEAT - LAG)) < 1e-4 && s.stoppedAt > editAt,
+            );
+            expect(queuedEntry).toHaveLength(2);
+
+            engine.pause();
+            for (const source of queuedEntry) {
+                expect(source.stoppedAt).toBeLessThanOrEqual(editAt);
+                expect(source.output?.disconnected).toBe(true);
+            }
+            await advance(ctx, 0.5);
+            expect(audibleSources(ctx)).toEqual([]);
+            expectHeard(ctx, grid(0.08, 0.5, 4));
+        });
     });
 });
