@@ -15,22 +15,32 @@ vi.mock('@/features/playback/scoreTime', async (importOriginal) => {
     return { ...actual, secondsAtTick: vi.fn(actual.secondsAtTick) };
 });
 
+interface ParamEvent {
+    kind: 'set' | 'target';
+    target: number;
+    time: number;
+    timeConstant?: number;
+}
+
 class MockParam implements AudioParamLike {
-    value = 0;
-    targets: Array<{ kind: 'set' | 'target'; target: number; time: number }> = [];
+    events: ParamEvent[] = [];
+    constructor(public value = 0) {}
+    get targets(): Array<Omit<ParamEvent, 'timeConstant'>> {
+        return this.events.map(({ kind, target, time }) => ({ kind, target, time }));
+    }
     cancelScheduledValues(time: number): void {
-        this.targets = this.targets.filter((event) => event.time < time);
+        this.events = this.events.filter((event) => event.time < time);
     }
     setValueAtTime(value: number, time: number): void {
-        this.targets.push({ kind: 'set', target: value, time });
+        this.events.push({ kind: 'set', target: value, time });
     }
-    setTargetAtTime(target: number, time: number): void {
-        this.targets.push({ kind: 'target', target, time });
+    setTargetAtTime(target: number, time: number, timeConstant: number): void {
+        this.events.push({ kind: 'target', target, time, timeConstant });
     }
 }
 
 class MockGain {
-    gain = new MockParam();
+    gain = new MockParam(1);
     disconnected = false;
     output?: unknown;
     connect(target: unknown): void {
@@ -139,6 +149,26 @@ const fakeBuffers = (attackLagSec = 0) =>
 // Graph construction order in buildGraph(): master, RH bus, LH bus, click bus.
 const BUS_RH = 1;
 const BUS_LH = 2;
+
+const paramValueAt = (param: MockParam, time: number): number => {
+    let valueAt = (_: number): number => param.value;
+    for (const event of param.events.filter((e) => e.time <= time).sort((a, b) => a.time - b.time)) {
+        const from = valueAt(event.time);
+        const { kind, target, time: start, timeConstant = 0 } = event;
+        valueAt = (t) => (kind === 'set' ? target : target + (from - target) * Math.exp(-(t - start) / timeConstant));
+    }
+    return valueAt(time);
+};
+
+const RENDER_QUANTUM_FRAMES = 128;
+
+const paramValuesDuring = (param: MockParam, source: MockSource, sampleRate: number): number[] => {
+    const values = new Set<number>();
+    for (let t = source.startedAt ?? NaN; t <= source.stoppedAt; t += RENDER_QUANTUM_FRAMES / sampleRate) {
+        values.add(paramValueAt(param, t));
+    }
+    return [...values];
+};
 
 const makeEngine = (overrides?: {
     bpm?: number;
@@ -1476,6 +1506,198 @@ describe('loop boundary note edits', () => {
                 expect(ctx.sources.filter((s) => (s.startedAt ?? 0) >= 2)).toEqual([wrapped]);
             },
         );
+    });
+});
+
+describe('cancelling notes around their audio start', () => {
+    const REST = 480;
+    const SECOND_ATTACK = 960;
+    const BOTH_HANDS = [BUS_RH, BUS_LH];
+
+    interface Moment {
+        name: string;
+        time: number;
+        tick: number;
+        attackLagSec?: number;
+        loop?: LoopRegion;
+        countIn?: boolean;
+    }
+    const LOOP = { startTick: 0, endTick: 1920 };
+    const BEFORE_START: Moment[] = [
+        { name: 'the first attack', time: 0.045, tick: 0 },
+        { name: 'a zero-lead attack', time: 0.045, tick: 0, attackLagSec: 0 },
+        { name: 'a loop return', time: 2.045, tick: 1886.4, loop: LOOP },
+        { name: 'a count-in entry', time: 2.045, tick: 0, countIn: true },
+    ];
+    const AFTER_START: Moment[] = [
+        { name: 'exactly at the audio start', time: 0.06, tick: 0 },
+        { name: 'between the audio start and the beat', time: 0.07, tick: 0 },
+        { name: 'after the beat', time: 0.1, tick: 19.2 },
+        { name: 'in the lead of a loop return', time: 2.07, tick: 1910.4, loop: LOOP },
+        { name: 'in the lead of a count-in entry', time: 2.07, tick: 0, countIn: true },
+    ];
+
+    interface Action {
+        name: string;
+        act: (engine: PlaybackEngine, ctx: MockContext) => void;
+        status: PlaybackStatus;
+        tickFrom: (tick: number) => number;
+        replay?: (engine: PlaybackEngine, ctx: MockContext) => void | Promise<void>;
+    }
+    const ACTIONS: Action[] = [
+        {
+            name: 'pause',
+            act: (engine) => engine.pause(),
+            status: 'paused',
+            tickFrom: (tick) => tick,
+            replay: (engine) => engine.play(),
+        },
+        {
+            name: 'stop',
+            act: (engine) => engine.stop(),
+            status: 'paused',
+            tickFrom: () => 0,
+            replay: (engine) => engine.play(),
+        },
+        {
+            name: 'seek to a rest',
+            act: (engine) => engine.seek(REST),
+            status: 'playing',
+            tickFrom: () => REST,
+            replay: (engine) => engine.seek(0),
+        },
+        {
+            name: 'interruption',
+            act: (_engine, ctx) => {
+                ctx.state = 'suspended';
+                ctx.onstatechange?.();
+            },
+            status: 'paused',
+            tickFrom: (tick) => tick,
+            replay: (engine, ctx) => {
+                ctx.state = 'running';
+                return engine.play();
+            },
+        },
+        { name: 'destroy', act: (engine) => engine.destroy(), status: 'idle', tickFrom: () => 0 },
+    ];
+    const eachAction = (moments: Moment[]) =>
+        moments.flatMap((moment) => ACTIONS.map((action) => ({ moment, action, when: moment.name, by: action.name })));
+
+    const playTo = async (
+        { time, attackLagSec = 0.02, loop, countIn }: Omit<Moment, 'name' | 'tick'>,
+        lhLag?: number,
+    ) => {
+        const notes = [0, SECOND_ATTACK].flatMap((t) => [
+            { p: 60, t, d: 240, h: 0 as const },
+            { p: 48, t, d: 240, h: 1 as const },
+        ]);
+        const buffers = fakeBuffers(attackLagSec);
+        const lhVoice = buffers.get(48);
+        if (lhVoice && lhLag !== undefined) {
+            lhVoice.attackLagSec = lhLag;
+        }
+        const made = makeEngine({ score: { ...silentScore(4), notes }, buffers });
+        made.engine.setLoop(loop ?? null);
+        await made.engine.play({ countIn });
+        await advance(made.ctx, Math.floor(time / 0.025) * 0.025);
+        made.ctx.currentTime = time;
+        const latest = made.ctx.sources.slice(-2);
+        expect(busesOf(made.ctx, latest)).toEqual(BOTH_HANDS);
+        return { ...made, latest };
+    };
+
+    const busesOf = (ctx: MockContext, sources: MockSource[]) =>
+        sources.map((source) => ctx.gains.findIndex((gain) => gain === source.output?.output));
+
+    const attacksAfter = (ctx: MockContext, time: number) =>
+        ctx.sources.filter(
+            ({ startedAt, stoppedAt }) => startedAt !== null && startedAt > time && startedAt < stoppedAt,
+        );
+
+    const expectTransport = (engine: PlaybackEngine, action: Action, tick: number) => {
+        expect(engine.getStatus()).toBe(action.status);
+        expect(engine.getPositionTicks()).toBeCloseTo(action.tickFrom(tick), 6);
+    };
+
+    const expectSilenced = (source: MockSource | undefined, now: number) => {
+        expect(source?.startedAt).toBeGreaterThan(now);
+        expect(source?.stoppedAt).toBe(now);
+        expect(source?.output?.disconnected).toBe(true);
+        expect(source?.onended).toBeNull();
+    };
+
+    const expectFading = (source: MockSource | undefined, now: number) => {
+        expect(source?.startedAt).toBeLessThanOrEqual(now);
+        expect(source?.output?.gain.events).toEqual([{ kind: 'target', target: 0, time: now, timeConstant: 0.02 }]);
+        expect(source?.stoppedAt).toBeCloseTo(now + 0.08, 9);
+        expect(source?.output?.disconnected).toBe(false);
+        expect(source?.onended).toBeTypeOf('function');
+    };
+
+    const expectSoundsOnce = (ctx: MockContext, time: number) => {
+        const attacks = attacksAfter(ctx, time);
+        expect(busesOf(ctx, attacks)).toEqual(BOTH_HANDS);
+        for (const source of attacks) {
+            expect(source.stoppedAt).toBeGreaterThan((source.startedAt ?? 0) + 0.2);
+            expect(source.output?.disconnected).toBe(false);
+        }
+    };
+
+    it.each(eachAction(BEFORE_START))('silences $when queued before $by', async ({ moment, action }) => {
+        const { ctx, engine, latest } = await playTo(moment);
+        const staleCallbacks = latest.map(({ onended }) => onended);
+
+        action.act(engine, ctx);
+
+        latest.forEach((source) => expectSilenced(source, moment.time));
+        expectTransport(engine, action, moment.tick);
+        await advance(ctx, 0.1);
+        expect(attacksAfter(ctx, moment.time)).toEqual([]);
+
+        if (action.replay) {
+            await action.replay(engine, ctx);
+            await advance(ctx, 0.15);
+            staleCallbacks.forEach((callback) => callback?.());
+            await advance(ctx, 0.05);
+            expectSoundsOnce(ctx, moment.time);
+        }
+    });
+
+    it.each(eachAction(AFTER_START))('keeps the fade $when on $by', async ({ moment, action }) => {
+        const { ctx, engine, latest } = await playTo(moment);
+
+        action.act(engine, ctx);
+
+        latest.forEach((source) => expectFading(source, moment.time));
+        expectTransport(engine, action, moment.tick);
+
+        await action.replay?.(engine, ctx);
+        await advance(ctx, 0.1);
+        latest.forEach((source) => source.onended?.());
+        expect(latest.map(({ output }) => output?.disconnected)).toEqual([true, true]);
+        if (action.replay) {
+            await advance(ctx, 0.1);
+            expectSoundsOnce(ctx, moment.time);
+        }
+    });
+
+    it.each(ACTIONS)('fades the sounding hand and silences the queued one on $name', async (action) => {
+        const { ctx, engine, latest } = await playTo({ time: 0.07 }, 0);
+        action.act(engine, ctx);
+        expectFading(latest[0], 0.07);
+        expectSilenced(latest[1], 0.07);
+        expectTransport(engine, action, 0);
+    });
+
+    it.each([0.045, 0.07])('strikes a new attack once after a seek at %s s', async (time) => {
+        const { ctx, engine } = await playTo({ time });
+        engine.seek(SECOND_ATTACK);
+        await advance(ctx, 0.2);
+        expectSoundsOnce(ctx, time);
+        for (const source of attacksAfter(ctx, time)) {
+            expect(source.startedAt).toBeCloseTo(time + 0.03, 9);
+        }
     });
 });
 
@@ -2880,7 +3102,7 @@ describe('a delayed scheduler callback', () => {
             expect(engine.getStatus()).toBe('playing');
         });
 
-        it('fades only live notes when the missed sources report their end late', async () => {
+        it('cancels only live notes when the missed sources report their end late', async () => {
             const { ctx, engine, missed, missedClicks } = await recover();
             const ended = [...missed, ...missedClicks];
             const stops = ended.map((node) => [...node.stopTimes]);
@@ -2893,9 +3115,11 @@ describe('a delayed scheduler callback', () => {
             engine.pause();
             engine.destroy();
             expect(ended.map((node) => node.stopTimes)).toEqual(stops);
-            expect(ctx.sources.slice(missed.length).map((source) => source.stoppedAt)).toEqual(
-                Array.from({ length: 3 }, () => expect.closeTo(6.63, 6)),
-            );
+            expect(ctx.sources.slice(missed.length).map((source) => source.stoppedAt)).toEqual([
+                expect.closeTo(WAKE + 0.08, 6),
+                WAKE,
+                WAKE,
+            ]);
         });
     });
 });
@@ -3120,5 +3344,104 @@ describe('getPosition', () => {
             engine.seek(960);
             expect(engine.getPosition()).toEqual(closeTo(960, 1));
         });
+    });
+});
+
+describe.each([
+    { attack: 'beat-aligned', attackLagSec: 0 },
+    { attack: 'early', attackLagSec: 0.03 },
+])('hand levels from the first note of a fresh graph, $attack attack', ({ attackLagSec }) => {
+    const WARM_CONTEXT_TIME = 37.5;
+    const hands = [
+        { name: 'RH', hand: 0, other: 1 },
+        { name: 'LH', hand: 1, other: 0 },
+    ] as const;
+
+    const playFresh = async (configure: (engine: PlaybackEngine) => void) => {
+        const { ctx, engine } = makeEngine({
+            attackLagSec,
+            score: {
+                ...tinyScore,
+                notes: [
+                    { t: 0, d: 480, p: 72, h: 0 },
+                    { t: 0, d: 480, p: 48, h: 1 },
+                ],
+            },
+        });
+        ctx.currentTime = WARM_CONTEXT_TIME;
+        configure(engine);
+        await engine.play();
+        const hear = (hand: 0 | 1) => {
+            const bus = ctx.gains[hand === 0 ? BUS_RH : BUS_LH];
+            const source = ctx.sources.find((s) => s.output?.output === bus);
+            if (!bus || !source) {
+                throw new Error(`hand ${hand} scheduled no note`);
+            }
+            expect(source.startedAt).toBeCloseTo(WARM_CONTEXT_TIME + 0.08 - attackLagSec, 9);
+            return {
+                param: bus.gain,
+                atStart: paramValueAt(bus.gain, source.startedAt ?? NaN),
+                throughout: paramValuesDuring(bus.gain, source, ctx.sampleRate),
+            };
+        };
+        return { ctx, engine, hear };
+    };
+
+    describe.each(hands)('$name', ({ hand, other }) => {
+        it.each([
+            { setting: 'muted', configure: (engine: PlaybackEngine) => engine.setHandMuted(hand, true) },
+            { setting: 'at volume zero', configure: (engine: PlaybackEngine) => engine.setHandVolume(hand, 0) },
+        ])('passes no signal when $setting before play', async ({ configure }) => {
+            const { hear } = await playFresh(configure);
+            expect(hear(hand).atStart).toBe(0);
+            expect(hear(hand).throughout).toEqual([0]);
+            expect(hear(other).throughout).toEqual([1]);
+        });
+
+        it('starts at its selected partial volume', async () => {
+            const { hear } = await playFresh((engine) => engine.setHandVolume(hand, 0.4));
+            expect(hear(hand).atStart).toBeCloseTo(0.4, 9);
+            expect(hear(hand).throughout).toEqual([0.4]);
+            expect(hear(other).throughout).toEqual([1]);
+        });
+
+        it.each(['volume first', 'mute first'])('stays silent when muted with a saved volume, %s', async (order) => {
+            const { hear } = await playFresh((engine) => {
+                engine.setHandVolume(other, 0.6);
+                if (order === 'mute first') {
+                    engine.setHandMuted(hand, true);
+                }
+                engine.setHandVolume(hand, 0.4);
+                if (order === 'volume first') {
+                    engine.setHandMuted(hand, true);
+                }
+            });
+            expect(hear(hand).atStart).toBe(0);
+            expect(hear(hand).throughout).toEqual([0]);
+            expect(hear(other).throughout).toEqual([0.6]);
+        });
+
+        it('ramps to the saved volume on a live unmute', async () => {
+            const { ctx, engine, hear } = await playFresh((fresh) => {
+                fresh.setHandVolume(hand, 0.4);
+                fresh.setHandMuted(hand, true);
+            });
+            await advance(ctx, 0.5);
+            const unmutedAt = ctx.currentTime;
+            engine.setHandMuted(hand, false);
+            const { param } = hear(hand);
+            expect(param.events).toEqual([{ kind: 'target', target: 0.4, time: unmutedAt, timeConstant: 0.02 }]);
+            expect(paramValueAt(param, unmutedAt)).toBe(0);
+            expect(paramValueAt(param, unmutedAt + 0.02)).toBeCloseTo(0.4 * (1 - Math.exp(-1)), 9);
+            expect(paramValueAt(param, unmutedAt + 0.2)).toBeCloseTo(0.4, 4);
+            expect(hear(other).param.events).toEqual([]);
+        });
+    });
+
+    it('keeps the default mix', async () => {
+        const { ctx, hear } = await playFresh(() => {});
+        expect(ctx.gains.slice(0, 4).map(({ gain }) => gain.value)).toEqual([0.9, 1, 1, 0.5]);
+        expect(hear(0).throughout).toEqual([1]);
+        expect(hear(1).throughout).toEqual([1]);
     });
 });

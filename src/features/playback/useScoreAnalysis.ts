@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
     fetchScoreAnalysisFull,
@@ -25,6 +25,11 @@ export type ScoreAnalysisState =
       }
     | { kind: 'failed'; code: string };
 
+interface Visit {
+    docId: string;
+    submitting: boolean;
+}
+
 /** Fallback poll while pending/processing — Realtime is primary. */
 const POLL_MS = 30_000;
 
@@ -37,7 +42,7 @@ const POLL_MS = 30_000;
  */
 export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     const [state, setState] = useState<ScoreAnalysisState>({ kind: enabled ? 'none' : 'unavailable' });
-    const aliveRef = useRef(true);
+    const visitRef = useRef<Visit | null>(null);
 
     const [resetKey, setResetKey] = useState(`${docId}:${enabled}`);
     const key = `${docId}:${enabled}`;
@@ -48,8 +53,12 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
 
     const applyStatus = useCallback(
         async (docIdNow: string): Promise<void> => {
+            const visit = visitRef.current;
+            if (visit?.docId !== docIdNow) {
+                return;
+            }
             const set = (next: ScoreAnalysisState) => {
-                if (aliveRef.current) {
+                if (visitRef.current === visit) {
                     setState(next);
                 }
             };
@@ -57,6 +66,9 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             try {
                 status = await fetchScoreAnalysisStatus(docIdNow);
             } catch {
+                if (visitRef.current !== visit) {
+                    return;
+                }
                 const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
                 if (cached?.status === 'ready' && cached.score) {
                     set({
@@ -69,6 +81,9 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 } else {
                     set({ kind: 'unavailable' });
                 }
+                return;
+            }
+            if (visitRef.current !== visit) {
                 return;
             }
 
@@ -102,6 +117,9 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 });
                 return;
             }
+            if (visitRef.current !== visit) {
+                return;
+            }
             const full = await fetchScoreAnalysisFull(docIdNow).catch(() => null);
             if (full?.status === 'ready' && full.score) {
                 set({
@@ -118,13 +136,16 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         [setState],
     );
 
-    useEffect(() => {
-        aliveRef.current = true;
-        if (enabled) {
-            void applyStatus(docId);
+    // A layout effect, so the old visit ends with the commit. Passive cleanup can
+    // run later, and a reply landing in that gap would still pass as current.
+    useLayoutEffect(() => {
+        if (!enabled) {
+            return;
         }
+        visitRef.current = { docId, submitting: false };
+        void applyStatus(docId);
         return () => {
-            aliveRef.current = false;
+            visitRef.current = null;
         };
     }, [docId, enabled, applyStatus]);
 
@@ -142,14 +163,21 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     }, [inFlight, enabled, docId, applyStatus]);
 
     const generate = useCallback(async () => {
+        const visit = visitRef.current;
         // A disabled analysis (local doc, or play-along switched off for the
         // release) never asks for an OMR run, whoever calls this.
-        if (!enabled) {
+        if (!enabled || visit?.docId !== docId || visit.submitting) {
             return;
         }
+        visit.submitting = true;
         setState({ kind: 'pending' });
-        const result = await requestScoreAnalysis(docId);
-        if (!aliveRef.current) {
+        let result;
+        try {
+            result = await requestScoreAnalysis(docId);
+        } finally {
+            visit.submitting = false;
+        }
+        if (visitRef.current !== visit) {
             return;
         }
         if (!result.ok && result.code === 'already_running') {
@@ -174,7 +202,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     /** Apply trimmed realtime payload; only fetch full ScoreData on ready. */
     const applyBroadcast = useCallback(
         (msg: ScoreAnalysisBroadcast) => {
-            if (!enabled || msg.document_id !== docId || !aliveRef.current) {
+            if (!enabled || msg.document_id !== docId || visitRef.current?.docId !== docId) {
                 return;
             }
             switch (msg.status) {
