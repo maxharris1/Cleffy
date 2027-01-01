@@ -901,6 +901,47 @@ describe('buildVerifiedScoreData', () => {
             expect(expectTwins(xml, twin).tempos).toEqual(changesAt(...ticks));
         });
 
+        it.each([20_000_000_000_000, 15 * 2 ** 49])('keeps an exact one-beat offset at %d divisions', (divisions) => {
+            const xml = singlePart(bar(1, divisions, { 0: START + offsetBy(String(divisions)) }));
+            const twin = singlePart(bar(1, divisions, { 0: START, 1: placed }));
+            expect(expectTwins(xml, twin).tempos).toEqual(changesAt(480));
+        });
+
+        const declaring = (divisions: string, second: MarksBeforeBeat): string =>
+            threeBars(second).replace(/(?<=<measure number="2"><attributes>)<divisions>8<\/divisions>/, divisions);
+
+        it.each(['8.0', '+8', '08', ' \n8\t'])("moves by divisions declared as '%s'", (text) => {
+            const divisions = `<divisions>${text}</divisions>`;
+            const xml = declaring(divisions, { 1: offsetBy(' \n8\t') });
+            expect(expectTwins(xml, declaring(divisions, { 2: placed })).tempos).toEqual(changesAt(2880));
+        });
+
+        it.each([
+            '<divisions>8?</divisions>',
+            '<divisions>8.5</divisions>',
+            '<divisions>8 8</divisions>',
+            '<divisions>&#160;8</divisions>',
+            '<divisions><b>8</b></divisions>',
+            '<divisions>?</divisions>',
+            '<divisions>0</divisions>',
+            '<divisions>-8</divisions>',
+            '<divisions/>',
+            '<divisions>8</divisions><divisions>8</divisions>',
+        ])('leaves the tempo where it is written after %s, until divisions are declared again', (divisions) => {
+            expect(parsed(declaring(divisions, { 1: offsetBy('8') })).tempos).toEqual(changesAt(2400));
+
+            const restated = '<attributes><divisions>8</divisions></attributes>';
+            expect(parsed(declaring(divisions, { 1: restated + offsetBy('8') })).tempos).toEqual(changesAt(2880));
+        });
+
+        it('leaves the tempo where it is written in every bar that relies on damaged divisions', () => {
+            const xml = declaring('<divisions>8?</divisions>', {}).replace(
+                /(?<=<measure number="3"><attributes>)<divisions>8<\/divisions>(.*?<\/attributes>)/,
+                `$1${offsetBy('8')}`,
+            );
+            expect(parsed(xml).tempos).toEqual(changesAt(3840));
+        });
+
         it('moves only the tempo of a direction, and only the tempo of a score with page geometry', () => {
             const effects =
                 '<direction-type><words>rit.</words></direction-type><direction-type><dynamics><p/></dynamics></direction-type><direction-type><wedge type="crescendo"/></direction-type>';
@@ -933,6 +974,16 @@ describe('buildVerifiedScoreData', () => {
             ...['0', '+0', '-0', '16.5', '16.0', '.5', 'abc', '16px', '1e1', '', '9'.repeat(400)].map(
                 (text): [string, string, string] => [`the offset '${text.slice(0, 8)}'`, offsetBy(text), placed],
             ),
+            ...['&#160;8', '8&#160;', '&#x2003;8', '&#xFEFF;8'].map((text): [string, string, string] => [
+                `the offset '${text}', padded with a space XML does not allow`,
+                offsetBy(text),
+                placed,
+            ]),
+            [
+                'a tempo padded with a space XML does not allow',
+                offsetBy('8', '<sound tempo="&#160;60"/>'),
+                direction('<sound tempo="&#160;60"/>'),
+            ],
             ['an offset before the barline', offsetBy('-9'), placed],
             ['an offset onto the next downbeat', offsetBy('24'), placed],
             ['an offset past the next downbeat', offsetBy('25'), placed],

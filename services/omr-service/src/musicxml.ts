@@ -1088,25 +1088,48 @@ const standaloneSoundTempo = (sound: Elem): number | null => {
 };
 
 const SIGNED_INTEGER_RE = /^\s*[+-]?\d+\s*$/;
+const WHOLE_DECIMAL_RE = /^\s*\+?\d+(\.0*)?\s*$/;
+/** XML numbers may be padded only with these four; `\s` also matches no-break and other Unicode spaces. */
+const NON_XML_SPACE_RE = /[^\S \t\r\n]/;
+
+/** Null unless the element holds only a safe integer written as `pattern` allows. */
+const exactInteger = (element: Elem, pattern: RegExp): number | null => {
+    const text = element.textContent ?? '';
+    if (childElements(element).length > 0 || !pattern.test(text) || NON_XML_SPACE_RE.test(text)) {
+        return null;
+    }
+    const value = Number(text);
+    return Number.isSafeInteger(value) ? value : null;
+};
+
+/** Null when damaged: `childInt` still reads `8?` as 8 for notes, but an offset must not rely on it. */
+const exactDivisions = (declarations: readonly Elem[]): number | null => {
+    const [declared, ...rivals] = declarations;
+    return declared && rivals.length === 0 ? exactInteger(declared, WHOLE_DECIMAL_RE) || null : null;
+};
 
 /** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/offset/ */
-const directionTempoOffsetTicks = (direction: Elem, divisions: number): number | undefined => {
+const directionTempoOffsetTicks = (direction: Elem, divisions: number | null): number | undefined => {
     const [sound, ...otherSounds] = childElements(direction, 'sound');
     const [offset, ...otherOffsets] = childElements(direction, 'offset');
     if (!sound || !offset || otherSounds.length > 0 || otherOffsets.length > 0) {
         return undefined;
     }
-    const text = offset.textContent ?? '';
     if (
         standaloneSoundTempo(sound) === null ||
-        offset.getAttribute('sound') !== 'yes' ||
-        childElements(offset).length > 0 ||
-        !SIGNED_INTEGER_RE.test(text)
+        NON_XML_SPACE_RE.test(sound.getAttribute('tempo') ?? '') ||
+        offset.getAttribute('sound') !== 'yes'
     ) {
         return undefined;
     }
-    const scaled = Number(text) * TICKS_PER_QUARTER;
-    return Number.isSafeInteger(scaled) && scaled % divisions === 0 ? scaled / divisions : undefined;
+    const count = exactInteger(offset, SIGNED_INTEGER_RE);
+    if (count === null || divisions === null) {
+        return undefined;
+    }
+    // Reduced first: `count * TICKS_PER_QUARTER` can pass the safe integers when the result does not.
+    const shared = gcd(TICKS_PER_QUARTER, divisions);
+    const ticks = (count / (divisions / shared)) * (TICKS_PER_QUARTER / shared);
+    return count % (divisions / shared) === 0 && Number.isSafeInteger(ticks) ? ticks : undefined;
 };
 
 const readTime = (time: Elem, rel: number): TimeEvent | null => {
@@ -1154,6 +1177,7 @@ const declareMeters = (before: StaffMeters, times: readonly Elem[], rel: number)
 const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
     const raws: RawMeasure[] = [];
     let divisions = 1;
+    let offsetDivisions: number | null = divisions;
     let currentSig = { num: 4, den: 4 };
     let meters: StaffMeters = { shared: null, own: new Map() };
     let runningNumber: number | null = null;
@@ -1185,6 +1209,10 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     const declaredDivisions = childInt(child, 'divisions');
                     if (declaredDivisions && declaredDivisions > 0) {
                         divisions = declaredDivisions;
+                    }
+                    const declarations = childElements(child, 'divisions');
+                    if (declarations.length > 0) {
+                        offsetDivisions = exactDivisions(declarations);
                     }
                     const times = childElements(child, 'time');
                     const event = times[0] ? readTime(times[0], cursor) : null;
@@ -1236,7 +1264,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         }
                     }
                     if (qbpm !== null) {
-                        const offsetTicks = directionTempoOffsetTicks(child, divisions);
+                        const offsetTicks = directionTempoOffsetTicks(child, offsetDivisions);
                         events.push({ k: 'tempo', rel: cursor, offsetTicks, qbpm, src: tempoSrc });
                     }
 
