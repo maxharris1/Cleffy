@@ -631,6 +631,17 @@ describe('opening pickup after picture-only covers', () => {
 
     const FOUR_SHEETS = [inStaff, inStaff, inStaff, inStaff];
 
+    it('gives distinct printed bars distinct identities across the join', async () => {
+        const { score, timings } = await analyzeBook(FOUR_SHEETS);
+        const serial = serialBook(FOUR_SHEETS);
+        expect(timings?.parallelPath).toBe('merged');
+        expect(score.measures.map((m) => m.srcIndex)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+        expect(score.measures).toEqual(serial.measures);
+        expect(score.systems).toEqual(serial.systems);
+        expect(score.notes).toEqual(serial.notes);
+        expect(score.totalTicks).toBe(serial.totalTicks);
+    });
+
     it.each([
         ['opening on the shared sheet', repeatSheets(2, 3), 7680],
         ['opening on a shared sheet of rests', restOnSheet(2, repeatSheets(2, 3)), 7680],
@@ -651,6 +662,7 @@ describe('opening pickup after picture-only covers', () => {
         const { score, timings } = await analyzeBook(FOUR_SHEETS, edit);
         const serial = serialBook(FOUR_SHEETS, edit);
         expect(timings?.parallelPath).toBe('merged');
+        expect(score.measures.map((m) => m.srcIndex)).toEqual(serial.measures.map((m) => m.srcIndex));
         expect(score.measures.map(({ tick, page, sys }) => [tick, page, sys])).toEqual(
             serial.measures.map(({ tick, page, sys }) => [tick, page, sys]),
         );

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * CI guard: PRs that touch OMR parser/geometry/contract/flags must change
- * the ENGINE_VERSION string in job.ts (not merely touch the file). The app's
- * CURRENT_ENGINE_GENERATION must name the same svc-<n>, whatever the PR touches.
+ * CI guard: PRs that touch OMR parser/geometry/contract/flags, repeat expansion
+ * or page-range merging must change the ENGINE_VERSION string in job.ts (not
+ * merely touch the file). The app's CURRENT_ENGINE_GENERATION must name the same
+ * svc-<n>, whatever the PR touches.
  *
  * Usage: node scripts/check-engine-version.mjs [--base REF]
  */
@@ -25,6 +26,8 @@ const WATCHED = [
     'services/omr-service/src/buildScoreData.ts',
     'services/omr-service/src/scoreData.ts',
     'services/omr-service/src/audiveris.ts',
+    'services/omr-service/src/mergeScoreData.ts',
+    'services/omr-service/src/repeats.ts',
     'src/types/scoreData.ts',
 ];
 
