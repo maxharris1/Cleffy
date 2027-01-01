@@ -11,6 +11,7 @@ import { parseMusicXmlString, parseMxlFiles } from '../src/musicxml.js';
 import { parseOmrGeometry } from '../src/omrGeometry.js';
 import type { ScoreData } from '../src/scoreData.js';
 import type { JobTimings } from '../src/timings.js';
+import { buildVerifiedScoreData } from '../src/verifiedScore.js';
 
 const engine = vi.hoisted(() => ({
     mxlForSheets: (_from: number, _to: number): Buffer => Buffer.alloc(0),
@@ -64,16 +65,18 @@ const analyze = async (pageCount: number): Promise<{ score: ScoreData; timings: 
 
 const fixture = (name: string): Buffer => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 
-const time = (beats: string, beatType: string): string =>
-    `<time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`;
+const timeFields = (beats: string, beatType: string): string =>
+    `<beats>${beats}</beats><beat-type>${beatType}</beat-type>`;
+
+const time = (beats: string, beatType: string): string => `<time>${timeFields(beats, beatType)}</time>`;
 
 const bar = (n: number, eighths: number, timeXml = '', directions = '', step = 'C'): string => {
     const note = `<note><pitch><step>${step}</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>`;
     return `<measure number="${n}"><attributes><divisions>2</divisions>${timeXml}</attributes>${directions}${note.repeat(eighths)}</measure>`;
 };
 
-const thirtySecondsBar = (n: number, timeXml = ''): string =>
-    bar(n, 12, timeXml).replace('<divisions>2</divisions>', '<divisions>8</divisions>');
+const thirtySecondsBar = (n: number, timeXml = '', count = 12): string =>
+    bar(n, count, timeXml).replace('<divisions>2</divisions>', '<divisions>8</divisions>');
 
 const doc = (...parts: string[][]): string =>
     `<score-partwise version="4.0"><part-list>${parts.map((_, i) => `<score-part id="P${i + 1}"/>`).join('')}</part-list>${parts
@@ -98,6 +101,17 @@ const laterMeter = (openingTime: string): string[] => [
 ];
 
 describe('opening meter', () => {
+    const firstPair = timeFields('12', '32');
+    const composite = `<time>${firstPair}${timeFields('2', '8')}</time>`;
+    const repeatedBeats = `<time><beats>12</beats>${timeFields('3', '32')}</time>`;
+    const repeatedBeatType = `<time>${firstPair}<beat-type>8</beat-type></time>`;
+
+    const expectOnlyMeterWarningAdded = (flagged: ScoreData, baseline: ScoreData): void => {
+        expect(flagged.warnings.filter((w) => w === 'meter_suspect')).toHaveLength(1);
+        expect(flagged.warnings.filter((w) => w !== 'meter_suspect')).toEqual(baseline.warnings);
+        expect(withoutWarnings(flagged)).toEqual(withoutWarnings(baseline));
+    };
+
     it.each([
         ['missing', ''],
         ['unparseable beats', time('?', '4')],
@@ -187,6 +201,48 @@ describe('opening meter', () => {
         expect(withoutWarnings(flagged)).toEqual(withoutWarnings(clean));
     });
 
+    describe.each([
+        ['XML', scoreOf],
+        ['MXL', (xml: string) => buildScoreData(parseMxlFiles([mxlOf(xml)]), null)],
+    ] as const)('%s', (_format, readScore) => {
+        it.each([
+            ['damaged second pair', `<time>${firstPair}${timeFields('3?', '8')}</time>`],
+            ['repeated beats', repeatedBeats],
+            ['repeated beat-type', repeatedBeatType],
+        ])('warns once and preserves the score for 12/32 with %s', (_name, opening) => {
+            const bars = (signature: string) => doc([thirtySecondsBar(1, signature), thirtySecondsBar(2)]);
+            const flagged = readScore(bars(opening));
+            expectOnlyMeterWarningAdded(flagged, readScore(bars(time('12', '32'))));
+            expect(flagged.measures).toMatchObject([
+                { tick: 0, dTicks: 720 },
+                { tick: 720, dTicks: 720 },
+            ]);
+            expect(flagged.notes).toHaveLength(24);
+        });
+    });
+
+    it('flags a complete 12/32 + 2/8 opening once and keeps the first pair and overfull bars', () => {
+        const bars = (signature: string) => doc([thirtySecondsBar(1, signature, 20), thirtySecondsBar(2, '', 20)]);
+        const flagged = scoreOf(bars(composite));
+        expectOnlyMeterWarningAdded(flagged, scoreOf(bars(time('12', '32'))));
+        expect(flagged.warnings).toContain('measure_overfull');
+        expect(flagged.warnings).not.toContain('meter_corrected');
+        expect(flagged.timeSignatures).toEqual([{ tick: 0, num: 12, den: 32 }]);
+        expect(flagged.measures).toMatchObject([
+            { tick: 0, dTicks: 1200 },
+            { tick: 1200, dTicks: 1200 },
+        ]);
+        expect(flagged.notes).toHaveLength(40);
+    });
+
+    it.each([
+        ['beats', repeatedBeats],
+        ['beat-type', repeatedBeatType],
+    ])('still rejects repeated %s in verified input', (field, opening) => {
+        const xml = doc([thirtySecondsBar(1, opening), thirtySecondsBar(2)]);
+        expect(() => buildVerifiedScoreData({ format: 'musicxml', xml })).toThrow(`Repeated <${field}> in <time>`);
+    });
+
     it('does not correct a meter to a denominator of 32', () => {
         const score = scoreOf(
             doc(Array.from({ length: 12 }, (_, i) => bar(i + 1, 6, i === 0 ? time('24', '64') : ''))),
@@ -241,11 +297,19 @@ describe('opening meter', () => {
         expect(score.warnings.includes('meter_suspect')).toBe(flagged);
     });
 
+    it('flags a repeated pair at the start of a serial run', async () => {
+        engine.mxlForSheets = () => mxlOf(doc([thirtySecondsBar(1, composite), thirtySecondsBar(2)]));
+        const { score, timings } = await analyze(1);
+        expect(timings?.parallelPath).toBeUndefined();
+        expect(score.warnings.filter((w) => w === 'meter_suspect')).toHaveLength(1);
+    });
+
     it.each([
         ['missing', '', time('4', '4'), true],
         ['4/7', time('4', '7'), time('4', '7'), true],
         ['12/32?', time('12', '32?'), time('12', '32'), true],
         ['12?/32', time('12?', '32'), time('12', '32'), true],
+        ['12/32 + 2/8', composite, time('12', '32'), true],
         ['12/32', time('12', '32'), time('12', '32'), false],
     ])('in a parallel run, judges a %s signature on the opening shard', async (_name, opening, later, flagged) => {
         engine.mxlForSheets = (from) =>
@@ -260,6 +324,7 @@ describe('opening meter', () => {
         ['4/7', time('4', '7'), time('12', '32'), 'serial_fallback'],
         ['12/32?', time('12', '32?'), time('12', '32'), 'merged'],
         ['12?/32', time('12?', '32'), time('12', '32'), 'merged'],
+        ['12/32 + 2/8', composite, time('12', '32'), 'merged'],
         ['12/32', time('12', '32'), time('12', '32'), 'merged'],
     ])('in a parallel run, ignores a %s signature on a later shard', async (_name, later, opening, path) => {
         const shard = doc([thirtySecondsBar(1, later), thirtySecondsBar(2)]);
