@@ -160,7 +160,9 @@ interface ArtSet {
     boost: number;
 }
 
-const PLAIN_ART: ArtSet = { gate: GATE_DEFAULT, boost: 0 };
+interface ChordTone extends ArtSet {
+    hasExplicitGate: boolean;
+}
 
 const markNames = (noteEl: Elem, container: string): Set<string> => {
     const names = new Set<string>();
@@ -190,7 +192,7 @@ const slurTypesOf = (noteEl: Elem): string[] => {
 };
 
 /** Accents shape velocity only — a `>` on a staccato note stays short. */
-const articulationOf = (arts: Set<string>, underSlur: boolean): ArtSet => {
+const articulationOf = (arts: Set<string>, underSlur: boolean): ChordTone => {
     const short = arts.has('staccatissimo') || arts.has('spiccato');
     const gate = short
         ? GATE_STACCATISSIMO
@@ -200,9 +202,9 @@ const articulationOf = (arts: Set<string>, underSlur: boolean): ArtSet => {
               : GATE_STACCATO
           : arts.has('detached-legato')
             ? GATE_PORTATO
-            : arts.has('tenuto') || underSlur
+            : arts.has('tenuto')
               ? GATE_LEGATO
-              : GATE_DEFAULT;
+              : undefined;
     const boost = arts.has('strong-accent')
         ? 0.25
         : arts.has('accent')
@@ -212,7 +214,26 @@ const articulationOf = (arts: Set<string>, underSlur: boolean): ArtSet => {
             : arts.has('tenuto')
               ? 0.03
               : 0;
-    return { gate, boost };
+    return { gate: gate ?? (underSlur ? GATE_LEGATO : GATE_DEFAULT), hasExplicitGate: gate !== undefined, boost };
+};
+
+const resolveChordArticulations = (tones: ChordTone[]): void => {
+    if (tones.length < 2) {
+        return;
+    }
+    const gates = new Set<number>();
+    let boost = 0;
+    for (const tone of tones) {
+        if (tone.hasExplicitGate) {
+            gates.add(tone.gate);
+        }
+        boost = Math.max(boost, tone.boost);
+    }
+    const [sharedGate] = gates.size === 1 ? gates : [];
+    for (const tone of tones) {
+        tone.gate = sharedGate ?? tone.gate;
+        tone.boost = boost;
+    }
 };
 
 const gateDuration = (dur: number, gate: number): number =>
@@ -989,8 +1010,6 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
     let runningNumber: number | null = null;
     /** Open slurs per staff — phrasing runs across barlines. */
     const slurDepth = new Map<number, number>();
-    /** Last non-chord articulation per staff, for chord members to inherit. */
-    const lastArts = new Map<number, ArtSet>();
 
     const measureElems = childElements(part, 'measure');
     for (let index = 0; index < measureElems.length; index++) {
@@ -1003,6 +1022,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
         let cursor = 0;
         let maxCursor = 0;
         let lastNoteStart = 0;
+        const chord: ChordTone[] = [];
+        let underSlur = false;
 
         for (const child of childElements(measure)) {
             switch (child.nodeName) {
@@ -1213,25 +1234,25 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     const isRest = firstChild(child, 'rest') !== null;
 
                     const noteStaff = childInt(child, 'staff') ?? 1;
-                    let arts = lastArts.get(noteStaff) ?? PLAIN_ART;
                     if (!isChord) {
+                        resolveChordArticulations(chord);
+                        chord.length = 0;
                         // A slur's LAST note is its release, so it is not "under"
                         // the slur for gating — that is what lets a phrase end.
                         const slurs = slurTypesOf(child);
                         const starts = slurs.filter((t) => t === 'start').length;
                         const stops = slurs.filter((t) => t === 'stop').length;
                         const depth = slurDepth.get(noteStaff) ?? 0;
-                        const underSlur = (depth > 0 || starts > 0) && stops === 0;
+                        underSlur = (depth > 0 || starts > 0) && stops === 0;
                         slurDepth.set(noteStaff, Math.max(0, depth + starts - stops));
-                        arts = articulationOf(markNames(child, 'articulations'), underSlur);
-                        // Chord members carry the marking of the note they hang off.
-                        lastArts.set(noteStaff, arts);
                     }
 
-                    if (!isRest && durTicks > 0) {
+                    if (!isRest) {
+                        const arts = articulationOf(markNames(child, 'articulations'), underSlur);
+                        chord.push(arts);
                         const pitch = firstChild(child, 'pitch');
                         const midi = pitch ? midiFromPitch(pitch) : null;
-                        if (midi !== null) {
+                        if (midi !== null && durTicks > 0) {
                             events.push({
                                 k: 'note',
                                 rel: start,
@@ -1258,6 +1279,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     break;
             }
         }
+
+        resolveChordArticulations(chord);
 
         const numberAttr = measure.getAttribute('number');
         const parsedNumber = numberAttr ? Number.parseInt(numberAttr, 10) : NaN;

@@ -631,6 +631,123 @@ describe('articulation', () => {
         expect(durs(xml)).toEqual([240, 240, 240, plain(1440)]);
     });
 
+    describe('chord articulation', () => {
+        const attrs =
+            '<attributes><divisions>4</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>';
+        const play = (...bars: string[]) => {
+            const xml = bars
+                .map((bar, i) => `<measure number="${i + 1}">${i === 0 ? attrs : ''}${bar}</measure>`)
+                .join('');
+            const score = parseMusicXmlString(wrap(xml));
+            expect(score.totalTicks).toBe(960 * bars.length);
+            return score.notes;
+        };
+
+        type Tone = readonly [step: string, extra?: string];
+        const chord = (...tones: Tone[]) =>
+            tones
+                .map(([step, extra], i) => {
+                    const tone = note(step, 4, 8, extra);
+                    return i === 0 ? tone : tone.replace('<note>', '<note><chord/>');
+                })
+                .join('');
+
+        const c: Tone = ['C', arts('staccato')];
+        const e: Tone = ['E', arts('tenuto')];
+
+        it.each(['C', 'E'])('keeps distinct lengths with %s first', (lead) => {
+            expect(play(lead === 'C' ? chord(c, e) : chord(e, c))).toEqual([
+                { t: 0, p: 60, h: 0, d: 480, v: 0.78 },
+                { t: 0, p: 64, h: 0, d: 960, v: 0.78 },
+            ]);
+        });
+
+        it.each(['CEG', 'EGC', 'GCE'])('keeps the unmarked length and the accent independent in %s', (order) => {
+            const triad = (g: Tone) => chord(...Array.from(order, (step) => (step === 'C' ? c : step === 'E' ? e : g)));
+            const expected = (v: number) => [
+                { t: 0, p: 60, h: 0, d: 480, v },
+                { t: 0, p: 64, h: 0, d: 960, v },
+                { t: 0, p: 67, h: 0, d: 864, v },
+            ];
+            expect(play(triad(['G']))).toEqual(expected(0.78));
+            expect(play(triad(['G', arts('accent')]))).toEqual(expected(0.9));
+        });
+
+        it.each([1, 2])('ignores a previous bar’s staccatissimo on staff %i', (staff) => {
+            const markedStaff = `<staff>${staff}</staff>`;
+            const next = chord(['C', `<staff>${3 - staff}</staff>`], ['E', markedStaff]);
+            const secondBar = (mark: string) =>
+                play(note('G', 4, 8, markedStaff + mark), next).filter((n) => n.t === 960);
+            const control = secondBar('');
+            expect(control).toEqual(
+                [
+                    { t: 960, p: 60, h: 2 - staff, d: 864 },
+                    { t: 960, p: 64, h: staff - 1, d: 864 },
+                ].sort((a, b) => a.h - b.h),
+            );
+            expect(secondBar(arts('staccatissimo'))).toEqual(control);
+        });
+
+        it.each([
+            ['plain', '', '', 864, undefined],
+            ['lead dot', arts('staccato'), '', 480, undefined],
+            ['second dot', '', arts('staccato'), 480, undefined],
+            ['second tenuto', '', arts('tenuto'), 960, 0.78],
+            ['lead accent', arts('accent'), '', 864, 0.9],
+            ['second accent', '', arts('accent'), 864, 0.9],
+            ['stronger accent on the dot', arts('accent'), arts('strong-accent', 'staccato'), 480, 1],
+        ] as const)('shares an unambiguous length and velocity (%s)', (_, first, second, d, v) => {
+            expect(play(chord(['C', first], ['E', second]))).toEqual([
+                { t: 0, p: 60, h: 0, d, v },
+                { t: 0, p: 64, h: 0, d, v },
+            ]);
+        });
+
+        it('releases the dot before the chord repeats in the same measure', () => {
+            const xml = oneBar(chord(c, ['E']) + chord(['C'], ['E']));
+            const score = parseMusicXmlString(xml);
+            expect(score.totalTicks).toBe(1920);
+            expect(score.notes).toEqual([
+                { t: 0, p: 60, h: 0, d: 480 },
+                { t: 0, p: 64, h: 0, d: 480 },
+                { t: 960, p: 60, h: 0, d: 864 },
+                { t: 960, p: 64, h: 0, d: 864 },
+            ]);
+        });
+
+        it('gates both tied chains once at the closing chord', () => {
+            const start = '<tie type="start"/>';
+            const stop = '<tie type="stop"/>';
+            const opening = chord(['C', start], ['E', start]);
+            const closing = chord(['C', stop + arts('staccato')], ['E', stop]);
+            expect(play(opening, closing)).toEqual([
+                { t: 0, p: 60, h: 0, d: 960 },
+                { t: 0, p: 64, h: 0, d: 960 },
+            ]);
+        });
+
+        it('shares a lone dot as portato under a slur', () => {
+            const opening = chord(['C', slur('start')], ['E', arts('staccato')]);
+            expect(play(opening, note('G', 4, 8, slur('stop')))).toEqual([
+                { t: 0, p: 60, h: 0, d: 672 },
+                { t: 0, p: 64, h: 0, d: 672 },
+                { t: 960, p: 67, h: 0, d: 864 },
+            ]);
+        });
+
+        it('closes a staff slur in another voice and releases the following chord', () => {
+            const stop = chord(['D', slur('stop')], ['F']).replaceAll('<voice>1', '<voice>2');
+            expect(play(chord(['C', slur('start')], ['E']), stop, chord(['E'], ['G']))).toEqual([
+                { t: 0, p: 60, h: 0, d: 960 },
+                { t: 0, p: 64, h: 0, d: 960 },
+                { t: 960, p: 62, h: 0, d: 864 },
+                { t: 960, p: 65, h: 0, d: 864 },
+                { t: 1920, p: 64, h: 0, d: 864 },
+                { t: 1920, p: 67, h: 0, d: 864 },
+            ]);
+        });
+    });
+
     it('gates a tie chain once, from the marking that closes it', () => {
         const xml = wrap(
             `<measure number="1">${ATTRS_44}${note('C', 4, 8, '<tie type="start"/>')}${note('D', 4, 8)}</measure>` +
