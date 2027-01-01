@@ -241,7 +241,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                     await measureLabel(page, n).waitFor();
                 }
                 await play.click();
-                await expect.poll(() => play.getAttribute('aria-pressed'), { timeout: 10_000 }).toBe('true');
+                await page.getByRole('button', { name: 'Play', exact: true, pressed: true }).waitFor();
                 await studio.click();
                 await host.getByRole('heading', { name: 'Practice study' }).waitFor();
                 await waitForStrip(page, 0);
