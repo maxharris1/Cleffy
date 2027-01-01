@@ -3,7 +3,13 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type Componen
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { ScoreStrip } from '@/features/playback/studio/ScoreStrip';
 import { StudioBar } from '@/features/playback/studio/StudioBar';
-import { studioSnapshotAt, type StudioKeyEvent, type StudioSnapshot } from '@/features/playback/studio/timeline';
+import {
+    studioPitchRange,
+    studioSnapshotAt,
+    type StudioKeyEvent,
+    type StudioPitchRange,
+    type StudioSnapshot,
+} from '@/features/playback/studio/timeline';
 import { prefersReducedMotion } from '@/lib/motion';
 import { useViewerStore } from '@/state/store';
 import { HAND_LH, HAND_RH, type ScoreData } from '@/types/scoreData';
@@ -11,6 +17,7 @@ import { ArrowLeftIcon } from '@/ui/icons';
 
 export interface StudioGuideProps {
     readonly snapshot: StudioSnapshot;
+    readonly pitchRange: StudioPitchRange | null;
     readonly muteRH: boolean;
     readonly muteLH: boolean;
     readonly reducedMotion: boolean;
@@ -122,6 +129,7 @@ export const Studio = ({
     const muteLH = useViewerStore((s) => s.muteLH);
     const reducedMotion = prefersReducedMotion();
     const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
+    const pitchRange = studioPitchRange(score);
     const backRef = useRef<HTMLButtonElement>(null);
     const previousFocus = useRef<HTMLElement | null>(null);
     const closing = useRef(false);
@@ -223,7 +231,13 @@ export const Studio = ({
                 className="m-3 min-h-0 flex-1"
             />
             <div className="flex-none px-3 pb-2" data-studio-guide>
-                <Guide snapshot={snapshot} muteRH={muteRH} muteLH={muteLH} reducedMotion={reducedMotion} />
+                <Guide
+                    snapshot={snapshot}
+                    pitchRange={pitchRange}
+                    muteRH={muteRH}
+                    muteLH={muteLH}
+                    reducedMotion={reducedMotion}
+                />
             </div>
             <StudioBar
                 score={score}
