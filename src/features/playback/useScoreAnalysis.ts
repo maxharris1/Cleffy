@@ -7,6 +7,7 @@ import {
     loadCachedScoreAnalysis,
     requestScoreAnalysis,
 } from '@/features/playback/scoreAnalysisService';
+import type { CachedScoreAnalysis } from '@/sync/db';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
 import type { ScoreAnalysisStatus } from '@/types/database';
 import type { ScoreData } from '@/types/scoreData';
@@ -37,6 +38,7 @@ interface Visit {
     processing: { at: number; progress: number | null } | null;
     /** Latest row `updated_at` seen, in epoch µs. 0 means no row, null means nothing heard yet. */
     latestRowAt: number | null;
+    shownCopy: CachedScoreAnalysis | null;
 }
 
 /** Postgres stamps rows to the microsecond, which `Date.parse` cuts to the millisecond. */
@@ -61,6 +63,16 @@ const outranksGenerate = (visit: Visit, status: ScoreAnalysisStatus, updatedAt: 
     visit.latestRowAt = Math.max(latest, at);
     return isLive(status, updatedAt) ? at >= latest : at > latest && !isFirstRow;
 };
+
+/** Compares what an analysis plays, not when it was fetched or the user's own tempo. */
+const isSameAnalysis = (a: CachedScoreAnalysis, b: CachedScoreAnalysis): boolean => {
+    const content = (row: CachedScoreAnalysis) => JSON.stringify([row.engineVersion, row.bpmDefault, row.score]);
+    return content(a) === content(b);
+};
+
+/** For a score with no row version to go by: it differs from the known copy or, with none, was fetched after the click. */
+const isNewScore = (known: CachedScoreAnalysis | null, score: CachedScoreAnalysis, submission: Submission): boolean =>
+    known ? !isSameAnalysis(known, score) : score.fetchedAt >= submission.clickedAt;
 
 /** What to show for a row that has no score to play. */
 const stateWithoutScore = (row: {
@@ -136,12 +148,23 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                     submission.superseded = true;
                 }
             };
-            const set = (next: ScoreAnalysisState) => {
+            const canShow = () => {
                 // A newer row that arrived while this read was out is already on screen or being read.
                 const isOvertaken = visit.latestRowAt !== latestRowAtRead && (visit.latestRowAt ?? 0) > foundRowAt;
-                if (visitRef.current === visit && !isOvertaken) {
+                return visitRef.current === visit && !isOvertaken;
+            };
+            const set = (next: ScoreAnalysisState) => {
+                if (canShow()) {
                     setVisitState(visit, next, rowAt);
                 }
+            };
+            const show = (copy: CachedScoreAnalysis, score: ScoreData) => {
+                if (!canShow()) {
+                    return;
+                }
+                visit.shownCopy = copy;
+                const { bpmDefault, bpmOverride = null, engineVersion } = copy;
+                setVisitState(visit, { kind: 'ready', score, bpmDefault, bpmOverride, engineVersion }, rowAt);
             };
             let status;
             try {
@@ -152,13 +175,20 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 }
                 const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
                 if (cached?.status === 'ready' && cached.score) {
-                    set({
-                        kind: 'ready',
-                        score: cached.score,
-                        bpmDefault: cached.bpmDefault,
-                        bpmOverride: cached.bpmOverride ?? null,
-                        engineVersion: cached.engineVersion,
-                    });
+                    const { submission, latestRowAt } = visit;
+                    const cachedRowAt = cached.serverUpdatedAt ? toMicros(cached.serverUpdatedAt) : null;
+                    if (submission) {
+                        const isNewer =
+                            cachedRowAt && latestRowAt
+                                ? cachedRowAt > latestRowAt
+                                : isNewScore(visit.shownCopy, cached, submission);
+                        submission.superseded ||= isNewer;
+                    }
+                    if (cachedRowAt) {
+                        visit.latestRowAt = Math.max(latestRowAt ?? 0, cachedRowAt);
+                        foundRowAt = cachedRowAt;
+                    }
+                    show(cached, cached.score);
                 } else {
                     set({ kind: 'unavailable' });
                 }
@@ -173,12 +203,19 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 set({ kind: 'none' });
                 return;
             }
+            const isFirstRow = visit.latestRowAt === null;
             recordVersion(status.status, status.updatedAt, submissionAtRead);
             if (status.status !== 'ready') {
                 set(stateWithoutScore(status));
                 return;
             }
 
+            // The first row's version is only a baseline, so its score is judged by content instead.
+            const supersedeIfNew = (known: CachedScoreAnalysis | null, delivered: CachedScoreAnalysis) => {
+                if (isFirstRow && submissionAtRead && isNewScore(known, delivered, submissionAtRead)) {
+                    submissionAtRead.superseded = true;
+                }
+            };
             const submissionAtCacheRead = visit.submission;
             const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
             // An old row can be fetched before an update and cached after it, so its version has to match too.
@@ -190,13 +227,8 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 if (cached.serverUpdatedAt) {
                     recordVersion(cached.status, cached.serverUpdatedAt, submissionAtCacheRead);
                 }
-                set({
-                    kind: 'ready',
-                    score: cached.score,
-                    bpmDefault: cached.bpmDefault,
-                    bpmOverride: cached.bpmOverride ?? null,
-                    engineVersion: cached.engineVersion,
-                });
+                supersedeIfNew(visit.shownCopy, cached);
+                show(cached, cached.score);
                 return;
             }
             if (visitRef.current !== visit) {
@@ -210,13 +242,8 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 recordVersion(full.status, fullUpdatedAt, submissionAtFullRead);
             }
             if (full?.status === 'ready' && full.score) {
-                set({
-                    kind: 'ready',
-                    score: full.score,
-                    bpmDefault: full.bpmDefault,
-                    bpmOverride: full.bpmOverride ?? null,
-                    engineVersion: full.engineVersion,
-                });
+                supersedeIfNew(visit.shownCopy ?? cached, full);
+                show(full, full.score);
             } else {
                 set(
                     full
@@ -234,7 +261,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         if (!enabled) {
             return;
         }
-        visitRef.current = { docId, submission: null, latestRowAt: null, processing: null };
+        visitRef.current = { docId, submission: null, latestRowAt: null, processing: null, shownCopy: null };
         void applyStatus(docId);
         return () => {
             visitRef.current = null;
