@@ -121,9 +121,10 @@ describe('fetchScoreAnalysisFull', () => {
 
 describe('engine generation', () => {
     it('offers a re-run for anything older than the current engine', () => {
-        expect(CURRENT_ENGINE_GENERATION).toBe(19);
+        expect(CURRENT_ENGINE_GENERATION).toBe(20);
         expect(analysisIsStale(`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`)).toBe(false);
         expect(analysisIsStale(`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION - 1}`)).toBe(true);
+        expect(analysisIsStale('audiveris-5.6.1+svc-19')).toBe(true);
         expect(analysisIsStale('audiveris-5.6.1+svc-18')).toBe(true);
         expect(analysisIsStale('audiveris-5.6.1+svc-17')).toBe(true);
         expect(analysisIsStale('audiveris-5.6.1+svc-15')).toBe(true);
@@ -136,6 +137,7 @@ describe('engine generation', () => {
         ['audiveris-5.6.1+svc-16', true],
         ['audiveris-5.6.1+svc-17', true],
         ['audiveris-5.6.1+svc-18', true],
+        ['audiveris-5.6.1+svc-19', true],
         [`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`, false],
     ])('reads a score from %s with stale=%s', async (engineVersion, stale) => {
         fake.row = { ...readyRow, engine_version: engineVersion };
