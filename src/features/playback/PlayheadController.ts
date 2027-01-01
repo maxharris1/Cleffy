@@ -1,7 +1,7 @@
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { measureIndexAtTick, xAtTickInMeasure } from '@/features/playback/scoreTime';
 import { NO_OBSCURED, clampScroll, scrollForPagePoint, type ObscuredEdges } from '@/features/viewer/geometry';
-import type { DocumentLayout } from '@/features/viewer/geometry';
+import type { DocumentLayout, PageLayout } from '@/features/viewer/geometry';
 import { prefersReducedMotion } from '@/lib/motion';
 import { useViewerStore } from '@/state/store';
 import type { ViewState } from '@/types/models';
@@ -60,6 +60,12 @@ export const playheadRect = (score: ScoreData, tick: number): PlayheadRect | nul
     };
 };
 
+const lineOnScreen = (view: ViewState, page: PageLayout, rect: PlayheadRect) => ({
+    top: (page.top + rect.y0 * page.height) * view.scale - view.scrollY,
+    bottom: (page.top + rect.y1 * page.height) * view.scale - view.scrollY,
+    x: (page.left + rect.x * page.width) * view.scale - view.scrollX,
+});
+
 export interface PlayheadDeps {
     getEngine: () => PlaybackEngine | null;
     getScore: () => ScoreData | null;
@@ -84,6 +90,9 @@ const FOLLOW_BOTTOM_FRAC = 0.85;
 /** Where the system lands after a follow scroll. */
 const FOLLOW_ANCHOR_Y = 0.12;
 const FOLLOW_ANIM_MS = 280;
+
+/** In the wrapper's coordinates, so it stretches on screen until the render scale catches up with a zoom. */
+const LINE_HALF_WIDTH_PX = 1;
 
 export class PlayheadController {
     private readonly deps: PlayheadDeps;
@@ -202,11 +211,12 @@ export class PlayheadController {
 
         const rect = playheadRect(score, tick);
         const measureIndex = rect ? rect.measureIndex : measureIndexAtTick(score.measures, tick);
-        if (measureIndex !== this.lastMeasureIndex || this.forceFollow) {
+        const measureChanged = measureIndex !== this.lastMeasureIndex;
+        if (measureChanged || this.forceFollow) {
             const store = useViewerStore.getState();
             store.setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
             if (rect && store.followMode === 'on') {
-                this.followTo(rect);
+                this.followTo(rect, measureChanged, renderScale);
             }
             this.lastMeasureIndex = measureIndex;
             this.forceFollow = false;
@@ -234,7 +244,7 @@ export class PlayheadController {
         const top = (layout.top + rect.y0 * layout.height) * renderScale;
         const height = (rect.y1 - rect.y0) * layout.height * renderScale;
         lineEl.style.display = 'block';
-        lineEl.style.transform = `translate(${x - 1}px, ${top}px)`; // center the 2px line
+        lineEl.style.transform = `translate(${x - LINE_HALF_WIDTH_PX}px, ${top}px)`;
         lineEl.style.height = `${height}px`;
 
         highlightEl.style.display = 'block';
@@ -243,8 +253,8 @@ export class PlayheadController {
         highlightEl.style.height = `${height}px`;
     }
 
-    /** Glide the view so the playhead's system sits near the top of the viewport. */
-    private followTo(rect: PlayheadRect): void {
+    /** Bring the playhead's system near the top of the viewport, jumping if a new measure would start out of sight. */
+    private followTo(rect: PlayheadRect, measureChanged: boolean, renderScale: number): void {
         if (this.deps.isViewHeld?.()) {
             this.anim = null;
             return;
@@ -265,15 +275,27 @@ export class PlayheadController {
         const bandTop = Math.max(0, obscured.top);
         const bandHeight = Math.max(1, height - bandTop - Math.max(0, obscured.bottom));
 
-        const topPx = (pageLayout.top + rect.y0 * pageLayout.height) * view.scale - view.scrollY;
-        const bottomPx = (pageLayout.top + rect.y1 * pageLayout.height) * view.scale - view.scrollY;
-        const linePx = (pageLayout.left + rect.x * pageLayout.width) * view.scale - view.scrollX;
+        const line = lineOnScreen(view, pageLayout, rect);
         const fits =
-            topPx >= bandTop + bandHeight * FOLLOW_TOP_FRAC &&
-            bottomPx <= bandTop + bandHeight * FOLLOW_BOTTOM_FRAC &&
-            linePx >= width * 0.05 &&
-            linePx <= width * 0.95;
-        if (fits && !this.forceFollow) {
+            line.top >= bandTop + bandHeight * FOLLOW_TOP_FRAC &&
+            line.bottom <= bandTop + bandHeight * FOLLOW_BOTTOM_FRAC &&
+            line.x >= width * 0.05 &&
+            line.x <= width * 0.95;
+        const showsLine = (at: ViewState): boolean => {
+            const { top, bottom, x } = lineOnScreen(at, pageLayout, rect);
+            const halfWidth = (LINE_HALF_WIDTH_PX * at.scale) / renderScale;
+            return (
+                top >= bandTop &&
+                bottom <= height - Math.max(0, obscured.bottom) &&
+                x >= halfWidth &&
+                x <= width - halfWidth
+            );
+        };
+        // A glide still heading for the last measure can carry this one out of sight.
+        const viewAfterGlide = this.anim
+            ? { scale: view.scale, scrollX: this.anim.to.x, scrollY: this.anim.to.y }
+            : view;
+        if (fits && showsLine(viewAfterGlide) && !this.forceFollow) {
             return;
         }
 
@@ -285,8 +307,7 @@ export class PlayheadController {
             height,
             obscured,
         );
-        if (prefersReducedMotion()) {
-            // No glide: the view jumps straight to the playhead's system.
+        if (prefersReducedMotion() || (measureChanged && !showsLine(view) && showsLine(target))) {
             this.anim = null;
             store.setView({ scale: view.scale, scrollX: target.scrollX, scrollY: target.scrollY });
             return;

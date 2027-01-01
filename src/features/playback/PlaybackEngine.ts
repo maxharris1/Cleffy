@@ -151,6 +151,7 @@ export class PlaybackEngine {
     private loopPass = 0;
     private pausedTick = 0;
     private pausedHoldFraction = 0;
+    private audibleFromTick = 0;
     private nextNoteIndex = 0;
     private nextBeat: BeatTick | null = null;
     private loop: LoopRegion | null = null;
@@ -325,6 +326,7 @@ export class PlaybackEngine {
         } else {
             this.pausedTick = clamped;
             this.pausedHoldFraction = 0;
+            this.audibleFromTick = this.audibleFrom(clamped);
             if (this.status === 'ended') {
                 this.setStatus('paused');
             }
@@ -422,16 +424,22 @@ export class PlaybackEngine {
             }
             this.withdrawUpcomingNotes(now, positionNow);
             this.requeueUpcomingNotes(now, now < this.anchor.ctxTime, replaceBeats ? positionNow : undefined);
-        } else if (this.loop) {
+        } else {
             // Snap a paused transport into the loop so Play starts inside it.
-            if (this.pausedTick < this.loop.startTick || this.pausedTick >= this.loop.endTick) {
+            if (this.loop && (this.pausedTick < this.loop.startTick || this.pausedTick >= this.loop.endTick)) {
                 this.seek(this.loop.startTick);
             }
+            this.audibleFromTick = this.audibleFrom(this.pausedTick);
         }
     }
 
     getLoop(): LoopRegion | null {
         return this.loop;
+    }
+
+    /** Notes that began before this tick are silent, even while still held. */
+    getAudibleFromTick(): number {
+        return this.audibleFromTick;
     }
 
     destroy(): void {
@@ -542,6 +550,7 @@ export class PlaybackEngine {
         if (this.pendingAnchor && now >= this.pendingAnchor.ctxTime) {
             this.anchor = this.pendingAnchor;
             this.pendingAnchor = null;
+            this.audibleFromTick = this.anchor.tick;
             this.loopPass += 1;
         }
     }
@@ -580,6 +589,11 @@ export class PlaybackEngine {
     private scaleFor(bpm: number): number {
         const nominal = this.score.tempos?.[0]?.bpm ?? this.score.defaultBpm ?? bpm;
         return nominal > 0 ? bpm / nominal : 1;
+    }
+
+    /** Entering at a tick revives held notes, except those from before the loop. */
+    private audibleFrom(tick: number): number {
+        return Math.min(tick, this.loop?.startTick ?? 0);
     }
 
     private resetCursors(anchor: Anchor): void {
@@ -699,14 +713,14 @@ export class PlaybackEngine {
      * so play/seek at A does not revive pre-loop tails.
      */
     private scheduleSustainingNotesAt(anchor: Anchor): void {
-        const regionStart = this.loop ? this.loop.startTick : 0;
+        this.audibleFromTick = this.audibleFrom(anchor.tick);
         const regionEnd = this.loop ? this.loop.endTick : this.score.totalTicks;
         const firstUnplayed = this.firstUnplayedTick(anchor);
         for (const [noteIndex, note] of this.score.notes.entries()) {
             if (note.t >= firstUnplayed) {
                 break;
             }
-            if (note.t < regionStart) {
+            if (note.t < this.audibleFromTick) {
                 continue;
             }
             const noteEnd = Math.min(note.t + note.d, regionEnd);
