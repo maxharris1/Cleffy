@@ -1083,6 +1083,8 @@ describe('explicit ties across overfull bars', () => {
         `<forward><duration>${duration}</duration>${voice}</forward>`;
     const backup = (duration: number): string => `<backup><duration>${duration}</duration></backup>`;
     const time = (beats: string): string => `<time><beats>${beats}</beats><beat-type>4</beat-type></time>`;
+    const staffTime = (staff: number | string, beats: string): string =>
+        time(beats).replace('<time>', `<time number="${staff}">`);
     const meter = (beats: string): string =>
         `<attributes><divisions>480</divisions>${time(beats)}<staves>2</staves></attributes>`;
 
@@ -1122,6 +1124,9 @@ describe('explicit ties across overfull bars', () => {
     const parse = (over: Partial<Fixture> = {}, base = fixture()): MusicalScore =>
         parseMusicXmlString(wrap(measuresOf({ ...base, ...over })));
 
+    const oneStaff = (measures: string): string => measures.replaceAll(/<staff>2<\/staff>|<staves>2<\/staves>/g, '');
+    const partTwo = (measures: string): string => `<part id="P2">${measures}</part>`;
+
     const tiedNotes = (score: MusicalScore): Array<[number, number]> =>
         score.notes.filter((n) => n.p === A5 && n.h === 0).map((n) => [n.t, n.d]);
     const bridgedAtoms = (measureTies: MusicalScore['measureTies']): TieAtom[] =>
@@ -1158,6 +1163,40 @@ describe('explicit ties across overfull bars', () => {
         it('trusts a clean meter printed after a damaged one', () => {
             const before = `<measure>${meter('3?')}${tone('C', 4, 1440, 7)}</measure>`;
             expect(tiedNotes(parse({ before }))).toEqual([[1920, plain(1920)]]);
+        });
+
+        it('trusts the same meter declared for each staff', () => {
+            const opening = meter('3').replace(time('3'), staffTime(1, '3') + staffTime(2, '3'));
+            expect(tiedNotes(parse({ opening }))).toEqual([[480, plain(1920)]]);
+        });
+
+        it('trusts a shared meter printed after one for a single staff', () => {
+            const before = `<measure>${meter('4').replace('</time>', `</time>${staffTime(2, '3')}`)}${tone('C', 4, 1920, 7)}</measure>`;
+            expect(tiedNotes(parse({ before }))).toEqual([[2400, plain(1920)]]);
+        });
+
+        it.each([
+            ['after a gap', tone('G', 5, 240, 7) + tone('A', 5, 240, 7, START) + tone('A', 5, 240, 7, STOP), 2640, 480],
+            ['straight away', tone('A', 5, 240, 7, START) + tone('A', 5, 480, 7, STOP), 2400, 720],
+            [
+                'in another voice',
+                tone('G', 5, 720, 7) + backup(480) + tone('A', 5, 240, 6, START) + tone('A', 5, 240, 6, STOP),
+                2640,
+                480,
+            ],
+        ])('ignores a separate tie on its pitch that begins %s', (_when, later, at, notated) => {
+            expect(tiedNotes(parse({ next: tone('A', 5, 720, 7, STOP) + later }))).toEqual([
+                [480, plain(1920)],
+                [at, plain(notated)],
+            ]);
+        });
+
+        it('ignores a grace note of its pitch that sounds before it', () => {
+            const tied = tone('D', 5, 480, 7) + grace('A', 5, 7) + tone('A', 5, 960, 7, START);
+            expect(tiedNotes(parse({ tied }))).toEqual([
+                [370, 110],
+                [480, plain(1920)],
+            ]);
         });
     });
 
@@ -1214,6 +1253,12 @@ describe('explicit ties across overfull bars', () => {
             expect(perform({ delay: 100 }).find((n) => n.p === A5)).toMatchObject({ t: 480, d: plain(1680) });
         });
 
+        it('keeps the warnings of a second part after those of the lead', () => {
+            const second = `<measure>${meter('3')}${tone('C', 3, 1440, 7)}<barline><repeat direction="backward"/></barline></measure><measure>${tone('D', 3, 1440, 7)}</measure>`;
+            const { warnings } = parseMusicXmlString(wrap(oneStaff(measuresOf(fixture())), partTwo(oneStaff(second))));
+            expect(warnings).toEqual(['measure_overfull', 'repeats_ignored']);
+        });
+
         it('survives parseMxlFiles', () => {
             const zip = new AdmZip();
             zip.addFile('score.xml', Buffer.from(wrap(measuresOf(fixture())), 'utf8'));
@@ -1252,6 +1297,18 @@ describe('explicit ties across overfull bars', () => {
                 'an unreadable meter on the next bar',
                 { next: `<attributes><time><senza-misura/></time></attributes>${next}` },
             ],
+            [
+                'a meter for the other staff only',
+                {
+                    before: `<measure>${meter('4')}${tone('C', 4, 1920, 7)}</measure>`,
+                    opening: `<attributes>${staffTime(2, '3')}</attributes>`,
+                },
+            ],
+            [
+                'a different meter for each staff',
+                { opening: meter('3').replace(time('3'), staffTime(1, '3') + staffTime(2, '4')) },
+            ],
+            ['a meter for an unreadable staff', { opening: meter('3').replace('<time>', '<time number="?">') }],
             ['a suspect meter', { after: filler([1500, 1510, 1520, 1530, 1540, 1550, 1560, 1570]) }],
             ['a rest in its own voice', { tied: tied + rest(240, 7), tiedTicks: 1680 }],
             ['a named forward in its own voice', { tied: tied + forward(240, '<voice>7</voice>'), tiedTicks: 1680 }],
@@ -1270,11 +1327,29 @@ describe('explicit ties across overfull bars', () => {
                 'a grace note of its pitch as the stop ends',
                 { next: next.replace('</note>', `</note>${grace('A', 5, 7)}`) },
             ],
+            [
+                'a grace note of its pitch sounding as it begins',
+                { late: tone('F', 3, 500, 8) + grace('A', 5, 8) + tone('B', 3, 1180, 8) },
+            ],
+            [
+                'a grace note of its pitch crushed into the stop from a later beat',
+                { next: next + backup(1440) + tone('F', 4, 760, 8) + grace('A', 5, 8) + tone('E', 4, 680, 8) },
+            ],
+            [
+                'a grace note of its pitch crushed into the stop from the bar after',
+                {
+                    next: tone('A', 5, 1440, 7, STOP),
+                    after: `<measure>${grace('A', 5, 7)}${tone('C', 5, 1440, 7)}</measure>`,
+                },
+                2400,
+            ],
             ['a second stop', { next: tone('A', 5, 720, 7, STOP) + tone('A', 5, 720, 7, STOP) }],
             ['a stop that starts another tie', { next: next.replace(STOP, STOP + START) }],
             ['a start that stops another tie', { tied: tied.replace(START, STOP + START) }],
             ['a start for one pass', { tied: tied.replace(START, '<tie type="start" time-only="1"/>') }],
             ['a stop for one pass', { next: next.replace(STOP, '<tie type="stop" time-only="1"/>') }],
+            ['a start for unreadable passes', { tied: tied.replace(START, '<tie type="start" time-only="?"/>') }],
+            ['a stop for unreadable passes', { next: next.replace(STOP, '<tie type="stop" time-only="?"/>') }],
             ['a stop after the downbeat', { next: rest(240, 7) + next }],
             [
                 'a tie start that ends before the barline',
@@ -1311,9 +1386,6 @@ describe('explicit ties across overfull bars', () => {
             ]);
         });
 
-        const oneStaff = (measures: string): string =>
-            measures.replaceAll(/<staff>2<\/staff>|<staves>2<\/staves>/g, '');
-        const partTwo = (measures: string): string => `<part id="P2">${measures}</part>`;
         const beside = (pitch: [string, number]): MusicalScore =>
             parseMusicXmlString(
                 wrap(
@@ -1329,6 +1401,26 @@ describe('explicit ties across overfull bars', () => {
         it('with its pitch sounding in the other part', () => {
             expect(tiedNotes(beside(['C', 3]))).toEqual([[480, plain(1920)]]);
             expect(tiedNotes(beside(['A', 5]))).toEqual([[480, plain(1680)]]);
+        });
+
+        it.each([
+            ['held over from the bar before', tone('C', 3, 1440, 7) + tone('A', 5, 240, 7), 2160],
+            ['not sounding', tone('C', 3, 1440, 7) + tone('B', 5, 240, 7), 2400],
+        ])('with its pitch in the other part %s', (_where, spill, notated) => {
+            const lead = measuresOf({
+                ...fixture(),
+                before: `<measure>${meter('3')}${tone('C', 5, 1440, 7)}</measure>`,
+                tied: tone('A', 5, 1440, 7, START),
+            });
+            const other = `<measure>${meter('3')}${spill}</measure><measure>${tone('C', 3, 1440, 7)}</measure><measure>${tone('D', 3, 1440, 7)}</measure>`;
+            const score = parseMusicXmlString(wrap(oneStaff(lead), partTwo(oneStaff(other))));
+            expect(tiedNotes(score)).toEqual([[1440, plain(notated)]]);
+        });
+
+        it('with its pitch held by an unfinished tie in the other part', () => {
+            const other = `<measure>${meter('3')}${tone('A', 5, 480, 7, START)}</measure><measure>${tone('C', 3, 1440, 7)}</measure>`;
+            const score = parseMusicXmlString(wrap(oneStaff(measuresOf(fixture())), partTwo(oneStaff(other))));
+            expect(tiedNotes(score)).toEqual([[480, plain(1680)]]);
         });
 
         it('in a part that follows another part’s barlines', () => {
