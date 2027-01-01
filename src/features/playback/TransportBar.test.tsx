@@ -1,12 +1,25 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
-import { TransportBar } from '@/features/playback/TransportBar';
+import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
+import {
+    buildMeasureLabeler,
+    clampLoopEdge,
+    defaultLoopRange,
+    ReviewBeforePlay,
+    reviewBeforePlayReason,
+    TransportBar,
+    WARNING_COPY,
+} from '@/features/playback/TransportBar';
 import type { TransportBarProps } from '@/features/playback/TransportBar';
 import { useViewerStore } from '@/state/store';
+
+const PICKUP_REASON = 'The metronome mark may have been read as a note. Check the pickup and tempo against the score.';
+const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 
 const makeEngine = () => {
     return {
@@ -26,7 +39,7 @@ const renderBar = (overrides: Partial<TransportBarProps> = {}) => {
             score: tinyScore,
             bpmDefault: 90,
             bpmOverride: null,
-            engineVersion: 'audiveris-5.6.1+svc-5',
+            engineVersion: CURRENT_ENGINE,
         },
         role: 'owner',
         onGenerate: vi.fn(),
@@ -127,7 +140,7 @@ describe('TransportBar ready controls', () => {
                 score: shifting,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByLabelText('Time signature 4/4')).toBeInTheDocument();
@@ -140,7 +153,7 @@ describe('TransportBar ready controls', () => {
                 score: shifting,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByLabelText('Time signature 3/8')).toBeInTheDocument();
@@ -193,7 +206,7 @@ describe('TransportBar ready controls', () => {
                 score: rhOnly,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByRole('button', { name: /mute left hand/i })).toBeDisabled();
@@ -250,7 +263,7 @@ describe('TransportBar ready controls', () => {
                 score: compound,
                 bpmDefault: null,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
         expect(screen.getByText(/♩· = 60/)).toBeInTheDocument();
@@ -277,7 +290,7 @@ describe('analysis warnings', () => {
                 score: { ...tinyScore, warnings },
                 bpmDefault: 90,
                 bpmOverride: null,
-                engineVersion: 'audiveris-5.6.1+svc-5',
+                engineVersion: CURRENT_ENGINE,
             },
         });
 
@@ -290,14 +303,22 @@ describe('analysis warnings', () => {
         withWarnings(['repeats_ignored']);
         const toggle = screen.getByRole('button', { name: /1 thing to know/i });
         expect(toggle).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.queryByText(/first and second endings/i)).toBeNull();
+        expect(screen.queryByRole('list')).toBeNull();
+    });
+
+    it('keeps informational warning text collapsed until asked', () => {
+        withWarnings(['measure_underfull']);
+        const toggle = screen.getByRole('button', { name: /1 thing to know/i });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText(/padded, so notes there may fall early/i)).toBeNull();
     });
 
     it('explains each warning once expanded', async () => {
         withWarnings(['repeats_ignored', 'measure_underfull']);
         await userEvent.click(screen.getByRole('button', { name: /2 things to know/i }));
-        expect(screen.getByText(/first and second endings/i)).toBeInTheDocument();
-        expect(screen.getByText(/padded, so notes there may fall early/i)).toBeInTheDocument();
+        const list = screen.getByRole('list');
+        expect(within(list).getByText(/first and second endings/i)).toBeInTheDocument();
+        expect(within(list).getByText(/padded, so notes there may fall early/i)).toBeInTheDocument();
     });
 
     it('ranks the most misleading warning first', async () => {
@@ -318,7 +339,7 @@ describe('tempo disclosure and stale analyses', () => {
     const ready = (
         over: Partial<Parameters<typeof renderBar>[0]> = {},
         score = tinyScore,
-        engine: string | null = 'audiveris-5.6.1+svc-5',
+        engine: string | null = CURRENT_ENGINE,
     ) =>
         renderBar({
             state: { kind: 'ready', score, bpmDefault: 90, bpmOverride: null, engineVersion: engine },
@@ -360,20 +381,20 @@ describe('tempo disclosure and stale analyses', () => {
     });
 });
 
-describe('repeated bars in the measure counter', () => {
-    const shift = tinyScore.totalTicks;
-    const repeated = {
-        ...tinyScore,
-        measures: [
-            ...tinyScore.measures.map((m, i) => ({ ...m, srcIndex: i })),
-            ...tinyScore.measures.slice(0, 3).map((m, i) => ({ ...m, srcIndex: i, tick: m.tick + shift })),
-        ].sort((a, b) => a.tick - b.tick),
-        totalTicks: shift * 2,
-    };
+const shift = tinyScore.totalTicks;
+const repeated = {
+    ...tinyScore,
+    measures: [
+        ...tinyScore.measures.map((m, i) => ({ ...m, srcIndex: i })),
+        ...tinyScore.measures.slice(0, 3).map((m, i) => ({ ...m, srcIndex: i, tick: m.tick + shift })),
+    ].sort((a, b) => a.tick - b.tick),
+    totalTicks: shift * 2,
+};
 
+describe('repeated bars in the measure counter', () => {
     const renderWith = (score: typeof tinyScore) =>
         renderBar({
-            state: { kind: 'ready', score, bpmDefault: 90, bpmOverride: null, engineVersion: 'audiveris-5.6.1+svc-5' },
+            state: { kind: 'ready', score, bpmDefault: 90, bpmOverride: null, engineVersion: CURRENT_ENGINE },
         });
 
     it('marks which pass of a repeated bar the loop range names', async () => {
@@ -387,5 +408,272 @@ describe('repeated bars in the measure counter', () => {
         renderWith(tinyScore);
         act(() => useViewerStore.getState().setLoopRange({ a: 0, b: 2 }));
         expect(document.body.textContent).not.toMatch(/\(1st\)|\(2nd\)/);
+    });
+});
+
+describe('review before playing an uncertain score', () => {
+    const readyState = (
+        warnings: string[],
+        engineVersion: string | null = CURRENT_ENGINE,
+    ): TransportBarProps['state'] => ({
+        kind: 'ready',
+        score: { ...tinyScore, warnings },
+        bpmDefault: 90,
+        bpmOverride: null,
+        engineVersion,
+    });
+
+    it.each([
+        ['meter_suspect', /don't match their time signature/i],
+        ['check_pickup', PICKUP_REASON],
+        ['repeats_ignored', /first and second endings/i],
+        ['measure_geometry_mismatch', /stopped lining up with the page/i],
+    ])('blocks Play for %s until Preview anyway is chosen', async (code, reasonPattern) => {
+        const { engine } = renderBar({ state: readyState([code]) });
+
+        expect(screen.getByText(/playback waits until you choose to preview it/i)).toBeInTheDocument();
+        expect(screen.getByText(reasonPattern)).toBeInTheDocument();
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+
+        await userEvent.click(play);
+        fireEvent.click(play);
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.keyDown(play, { key: ' ' });
+        expect(engine.play).not.toHaveBeenCalled();
+
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        expect(screen.getByRole('button', { name: /1 thing to know/i })).toHaveAttribute('aria-expanded', 'false');
+        expect(play).toBeEnabled();
+
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['a numeric opening tempo', 90],
+        ['no opening tempo', null],
+    ])('gives the same pickup and tempo advice before and after preview with %s', async (_label, bpm) => {
+        renderBar({
+            state: {
+                kind: 'ready',
+                score: { ...tinyScore, defaultBpm: bpm, tempos: undefined, warnings: ['check_pickup'] },
+                bpmDefault: bpm,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+        });
+        expect(screen.getByText(PICKUP_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.queryByText(PICKUP_REASON)).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: /1 thing to know/i }));
+        expect(within(screen.getByRole('list')).getByText(PICKUP_REASON)).toBeInTheDocument();
+    });
+
+    it('leads with the meter reason and lists the pickup advice when both are flagged', async () => {
+        renderBar({ state: readyState(['check_pickup', 'meter_suspect']) });
+        expect(screen.getByText(/don't match their time signature/i)).toBeInTheDocument();
+        expect(screen.queryByText(PICKUP_REASON)).toBeNull();
+
+        await userEvent.click(screen.getByRole('button', { name: /2 things to know/i }));
+        const list = screen.getByRole('list');
+        expect(within(list).getByText(/don't match their time signature/i)).toBeInTheDocument();
+        expect(within(list).getByText(PICKUP_REASON)).toBeInTheDocument();
+    });
+
+    it('shows the top-ranked high-risk reason and keeps every warning discoverable', async () => {
+        renderBar({
+            state: readyState(['repeats_unrolled', 'measure_geometry_mismatch', 'meter_suspect', 'measure_underfull']),
+        });
+
+        expect(screen.getByText(/don't match their time signature/i)).toBeInTheDocument();
+        expect(screen.queryByText(/stopped lining up with the page/i)).toBeNull();
+
+        const toggle = screen.getByRole('button', { name: /4 things to know/i });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await userEvent.click(toggle);
+
+        const list = screen.getByRole('list');
+        expect(within(list).getAllByRole('listitem')).toHaveLength(4);
+        expect(within(list).getByText(/stopped lining up with the page/i)).toBeInTheDocument();
+    });
+
+    it('clears consent when the analysis is replaced with a new score object', async () => {
+        const { props, rerender } = renderBar({ state: readyState(['meter_suspect']) });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<TransportBar {...props} state={readyState(['meter_suspect'])} />);
+        expect(screen.getByRole('button', { name: /preview anyway/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('clears consent across a regeneration cycle', async () => {
+        const initial = readyState(['meter_suspect']);
+        const { props, rerender } = renderBar({ state: initial });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<TransportBar {...props} state={{ kind: 'pending' }} />);
+        rerender(<TransportBar {...props} state={initial} />);
+        expect(screen.getByRole('button', { name: /preview anyway/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('clears consent when switching documents', async () => {
+        const { props, rerender } = renderBar({ state: readyState(['meter_suspect']) });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<TransportBar {...props} state={{ kind: 'none' }} />);
+        rerender(<TransportBar {...props} state={readyState(['check_pickup'])} />);
+        expect(screen.getByRole('button', { name: /preview anyway/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it.each([
+        ['clean analysis', []],
+        ['informational repeats_unrolled only', ['repeats_unrolled']],
+    ])('keeps %s directly playable without review', async (_label, warnings) => {
+        const { engine } = renderBar({ state: readyState(warnings) });
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([['viewer' as const], [null]])(
+        'lets role %s preview and play without gaining generation controls',
+        async (role) => {
+            const { engine, props, rerender } = renderBar({
+                role,
+                state: readyState(['meter_suspect'], 'audiveris-5.6.1+svc-2'),
+            });
+
+            expect(screen.queryByRole('button', { name: /regenerate it/i })).toBeNull();
+            expect(screen.queryByRole('button', { name: /generate play-along/i })).toBeNull();
+            expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+
+            await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+            await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+            expect(engine.play).toHaveBeenCalledTimes(1);
+
+            rerender(<TransportBar {...props} state={{ kind: 'none' }} />);
+            expect(screen.queryByRole('button', { name: /generate play-along/i })).toBeNull();
+
+            rerender(<TransportBar {...props} state={{ kind: 'failed', code: 'internal' }} />);
+            expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+        },
+    );
+});
+
+describe('review consent held by the parent', () => {
+    const state: TransportBarProps['state'] = {
+        kind: 'ready',
+        score: { ...tinyScore, warnings: ['meter_suspect'] },
+        bpmDefault: 90,
+        bpmOverride: null,
+        engineVersion: CURRENT_ENGINE,
+    };
+
+    it('keeps Play blocked until the parent approves', async () => {
+        const onApproveReview = vi.fn();
+        const { engine, props, rerender } = renderBar({ state, reviewApproved: false, onApproveReview });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(onApproveReview).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        rerender(<TransportBar {...props} reviewApproved />);
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        rerender(<TransportBar {...props} reviewApproved={false} />);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('reports approval while keeping its own consent when uncontrolled', async () => {
+        const onApproveReview = vi.fn();
+        renderBar({ state, onApproveReview });
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(onApproveReview).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+    });
+
+    it('offers Studio only when it can open, even while review is pending', async () => {
+        renderBar({ state });
+        expect(screen.queryByRole('button', { name: 'Studio' })).toBeNull();
+        cleanup();
+
+        const onOpenStudio = vi.fn();
+        const studioButtonRef = createRef<HTMLButtonElement>();
+        renderBar({ state, onOpenStudio, studioButtonRef });
+        const studio = screen.getByRole('button', { name: 'Studio' });
+        expect(studioButtonRef.current).toBe(studio);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+        await userEvent.click(studio);
+        expect(onOpenStudio).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('shared playback helpers', () => {
+    it('picks the most misleading reason that needs review', () => {
+        expect(reviewBeforePlayReason(['measure_geometry_mismatch', 'repeats_unrolled', 'meter_suspect'])).toMatch(
+            /don't match their time signature/i,
+        );
+        expect(reviewBeforePlayReason(['repeats_unrolled', 'unknown_code'])).toBeNull();
+    });
+
+    it.each([
+        [['check_pickup', 'meter_suspect'], /don't match their time signature/i],
+        [['check_pickup', 'meter_suspect', 'repeats_ignored'], /first and second endings/i],
+        [['measure_geometry_mismatch', 'check_pickup'], PICKUP_REASON],
+    ])('ranks the pickup reason among %j', (warnings, reason) => {
+        expect(reviewBeforePlayReason(warnings)).toMatch(reason);
+        expect(reviewBeforePlayReason([...warnings].reverse())).toMatch(reason);
+    });
+
+    it('leaves warning-free and meter-only scores without the pickup advice', () => {
+        expect(reviewBeforePlayReason([])).toBeNull();
+        expect(reviewBeforePlayReason(['meter_suspect'])).toBe(
+            "Some bars don't match their time signature. Rhythms in that section may be off.",
+        );
+    });
+
+    it('renders a reason with its approval', async () => {
+        const onPreview = vi.fn();
+        render(<ReviewBeforePlay reason="The meter is unclear." onPreview={onPreview} />);
+        expect(screen.getByRole('status')).toHaveTextContent('The meter is unclear.');
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(onPreview).toHaveBeenCalledTimes(1);
+    });
+
+    it('shares the copy for playback warnings', () => {
+        expect(WARNING_COPY['samples_unavailable']).toMatch(/piano sounds could not be loaded/i);
+    });
+
+    it('labels each pass of a repeated bar and leaves other bars plain', () => {
+        const label = buildMeasureLabeler(repeated);
+        expect([0, 2, 3, 8, 9, 11].map(label)).toEqual(['0 (1st)', '2 (1st)', '3', '8', '0 (2nd)', '2 (2nd)']);
+        expect([null, -1, 12].map(label)).toEqual(['–', '–', '–']);
+    });
+
+    it('opens a loop of up to four bars that stops at a repeat seam', () => {
+        expect(defaultLoopRange(repeated, null)).toEqual({ a: 0, b: 3 });
+        expect(defaultLoopRange(repeated, 7)).toEqual({ a: 7, b: 8 });
+        expect(defaultLoopRange(repeated, 99)).toEqual({ a: 11, b: 11 });
+        expect(defaultLoopRange({ ...tinyScore, measures: [] }, 0)).toBeNull();
+    });
+
+    it('keeps a moved loop edge in the score and carries the other edge along', () => {
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'a', 6, 8)).toEqual({ a: 6, b: 6 });
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'b', 1, 8)).toEqual({ a: 1, b: 1 });
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'a', -1, 8)).toEqual({ a: 0, b: 4 });
+        expect(clampLoopEdge({ a: 2, b: 4 }, 'b', 99, 8)).toEqual({ a: 2, b: 8 });
     });
 });

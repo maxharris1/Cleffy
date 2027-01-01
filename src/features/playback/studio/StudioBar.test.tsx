@@ -1,0 +1,348 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { tinyScore } from '@/features/playback/fixtures/tinyScore';
+import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
+import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
+import { StudioBar } from '@/features/playback/studio/StudioBar';
+import type { StudioBarProps } from '@/features/playback/studio/StudioBar';
+import { TransportBar } from '@/features/playback/TransportBar';
+import { useViewerStore } from '@/state/store';
+import type { ScoreData } from '@/types/scoreData';
+
+const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
+
+const makeEngine = (positionTicks = 0) =>
+    ({
+        play: vi.fn(async () => {}),
+        pause: vi.fn(),
+        stop: vi.fn(),
+        seek: vi.fn(),
+        getPositionTicks: vi.fn(() => positionTicks),
+    }) as unknown as PlaybackEngine;
+
+const renderStudioBar = (overrides: Partial<StudioBarProps> = {}, positionTicks = 0) => {
+    const engine = makeEngine(positionTicks);
+    const props: StudioBarProps = {
+        score: tinyScore,
+        tick: positionTicks,
+        getEngine: () => engine,
+        ...overrides,
+    };
+    const utils = render(<StudioBar {...props} />);
+    return { engine, props, ...utils };
+};
+
+const shift = tinyScore.totalTicks;
+const repeatedScore: ScoreData = {
+    ...tinyScore,
+    measures: [
+        ...tinyScore.measures.map((m, i) => ({ ...m, srcIndex: i })),
+        ...tinyScore.measures.slice(0, 3).map((m, i) => ({ ...m, srcIndex: i, tick: m.tick + shift })),
+    ].sort((a, b) => a.tick - b.tick),
+    totalTicks: shift * 2,
+};
+
+beforeEach(() => {
+    act(() => useViewerStore.getState().resetPlayback());
+});
+
+afterEach(cleanup);
+
+const setStore = (mutate: () => void) => act(mutate);
+
+describe('StudioBar playback and practice bindings', () => {
+    it('binds the seek rail and displays repeat-aware measure numbers', () => {
+        const { engine, props, rerender } = renderStudioBar({ tick: 2400 }, 2400);
+        const rail = screen.getByRole('slider', { name: 'Seek position' });
+        expect(rail).toHaveAttribute('min', '0');
+        expect(rail).toHaveAttribute('max', String(tinyScore.totalTicks));
+        expect(rail).toHaveValue('2400');
+        expect(screen.getByText('m. 2 / 8')).toBeInTheDocument();
+
+        fireEvent.change(rail, { target: { value: '6240' } });
+        expect(engine.seek).toHaveBeenCalledWith(6240);
+
+        rerender(<StudioBar {...props} score={repeatedScore} tick={shift} />);
+        expect(screen.getByText('m. 0 (2nd) / 2')).toBeInTheDocument();
+    });
+
+    it('clamps out-of-range ticks on the seek rail and respects store currentMeasureIndex', () => {
+        setStore(() => useViewerStore.getState().setCurrentMeasureIndex(5));
+        renderStudioBar({ tick: tinyScore.totalTicks + 500 });
+        expect(screen.getByRole('slider', { name: 'Seek position' })).toHaveValue(String(tinyScore.totalTicks));
+        expect(screen.getByText('m. 5 / 8')).toBeInTheDocument();
+    });
+
+    it('wires rewind, previous, Play/Pause toggle, next, and loop controls to the engine and store', async () => {
+        const { engine } = renderStudioBar({}, 2400);
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toHaveAttribute('aria-pressed', 'false');
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledWith({ countIn: true });
+
+        setStore(() => useViewerStore.getState().setPlaybackStatus('playing'));
+        const pause = screen.getByRole('button', { name: 'Pause' });
+        expect(pause).toHaveAttribute('aria-pressed', 'true');
+        await userEvent.click(pause);
+        expect(engine.pause).toHaveBeenCalledTimes(1);
+
+        setStore(() => useViewerStore.getState().setPlaybackStatus('paused'));
+        await userEvent.click(screen.getByRole('button', { name: 'Rewind to start' }));
+        expect(engine.stop).toHaveBeenCalledTimes(1);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Previous measure' }));
+        expect(engine.seek).toHaveBeenCalledWith(480);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Next measure' }));
+        expect(engine.seek).toHaveBeenCalledWith(4320);
+
+        setStore(() => useViewerStore.getState().setPlaybackStatus('loading'));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('toggles loops and adjusts loop edges without crossing', async () => {
+        setStore(() => useViewerStore.getState().setCurrentMeasureIndex(2));
+        renderStudioBar();
+
+        const loopToggle = screen.getByRole('button', { name: 'Loop a few bars' });
+        expect(loopToggle).toHaveAttribute('aria-pressed', 'false');
+        await userEvent.click(loopToggle);
+        expect(useViewerStore.getState().loopRange).toEqual({ a: 2, b: 5 });
+        expect(screen.getByRole('button', { name: 'Stop looping' })).toHaveAttribute('aria-pressed', 'true');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Move loop end forward one bar' }));
+        expect(useViewerStore.getState().loopRange).toEqual({ a: 2, b: 6 });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Move loop start back one bar' }));
+        expect(useViewerStore.getState().loopRange).toEqual({ a: 1, b: 6 });
+
+        setStore(() => useViewerStore.getState().setCurrentMeasureIndex(4));
+        await userEvent.click(screen.getByRole('button', { name: 'Start here' }));
+        expect(useViewerStore.getState().loopRange).toEqual({ a: 4, b: 6 });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Turn off the loop' }));
+        expect(useViewerStore.getState().loopRange).toBeNull();
+    });
+
+    it('binds LH and RH mute toggles and volume sliders, disabling LH on single-staff scores', async () => {
+        renderStudioBar();
+
+        const muteLH = screen.getByRole('button', { name: 'Mute left hand' });
+        const muteRH = screen.getByRole('button', { name: 'Mute right hand' });
+        const volLH = screen.getByRole('slider', { name: 'Left hand volume' });
+        const volRH = screen.getByRole('slider', { name: 'Right hand volume' });
+
+        expect(volLH).toBeEnabled();
+        expect(volRH).toBeEnabled();
+
+        fireEvent.change(volLH, { target: { value: '65' } });
+        fireEvent.change(volRH, { target: { value: '80' } });
+        expect(useViewerStore.getState().volLH).toBeCloseTo(0.65);
+        expect(useViewerStore.getState().volRH).toBeCloseTo(0.8);
+
+        await userEvent.click(muteLH);
+        expect(useViewerStore.getState().muteLH).toBe(true);
+        expect(muteLH).toHaveAttribute('aria-pressed', 'true');
+        expect(volLH).toBeDisabled();
+
+        await userEvent.click(muteRH);
+        expect(useViewerStore.getState().muteRH).toBe(true);
+        expect(volRH).toBeDisabled();
+
+        cleanup();
+        const rhOnly: ScoreData = { ...tinyScore, notes: tinyScore.notes.filter((note) => note.h === 0) };
+        renderStudioBar({ score: rhOnly });
+        expect(screen.getByRole('button', { name: 'Mute left hand' })).toBeDisabled();
+        expect(screen.getByRole('slider', { name: 'Left hand volume' })).toBeDisabled();
+    });
+
+    it('binds tempo steppers, typed BPM, compound/inferred cues, count-in, and metronome click', async () => {
+        setStore(() => useViewerStore.getState().setBpm(96));
+        const { engine } = renderStudioBar({
+            score: {
+                ...tinyScore,
+                timeSignatures: [{ tick: 0, num: 6, den: 8 }],
+                tempos: [{ tick: 0, bpm: 96, src: 'word' }],
+            },
+        });
+
+        expect(screen.getByText('(♩· = 64)')).toBeInTheDocument();
+        expect(screen.getByText('est. from marking')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Faster' }));
+        expect(useViewerStore.getState().bpm).toBe(97);
+        await userEvent.click(screen.getByRole('button', { name: 'Slower' }));
+        expect(useViewerStore.getState().bpm).toBe(96);
+
+        const bpmField = screen.getByRole('textbox', { name: 'Tempo in beats per minute' });
+        await userEvent.clear(bpmField);
+        await userEvent.type(bpmField, '132{Enter}');
+        expect(useViewerStore.getState().bpm).toBe(132);
+
+        fireEvent.keyDown(bpmField, { key: 'ArrowUp' });
+        expect(useViewerStore.getState().bpm).toBe(133);
+        fireEvent.keyDown(bpmField, { key: 'ArrowDown' });
+        expect(useViewerStore.getState().bpm).toBe(132);
+
+        const countIn = screen.getByRole('button', { name: 'Count-in before playing' });
+        expect(countIn).toHaveAttribute('aria-pressed', 'true');
+        await userEvent.click(countIn);
+        expect(useViewerStore.getState().countInOn).toBe(false);
+        expect(countIn).toHaveAttribute('aria-pressed', 'false');
+
+        const click = screen.getByRole('button', { name: 'Metronome' });
+        expect(click).toHaveAttribute('aria-pressed', 'false');
+        await userEvent.click(click);
+        expect(useViewerStore.getState().metronomeOn).toBe(true);
+        expect(click).toHaveAttribute('aria-pressed', 'true');
+
+        await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+        expect(engine.play).toHaveBeenCalledWith({ countIn: false });
+    });
+
+    it('persists changes made in StudioBar when returning to TransportBar', async () => {
+        setStore(() => {
+            useViewerStore.getState().setBpm(96);
+            useViewerStore.getState().setCurrentMeasureIndex(2);
+        });
+        const { engine, unmount } = renderStudioBar();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Mute left hand' }));
+        fireEvent.change(screen.getByRole('slider', { name: 'Right hand volume' }), { target: { value: '75' } });
+        const bpmField = screen.getByRole('textbox', { name: 'Tempo in beats per minute' });
+        await userEvent.clear(bpmField);
+        await userEvent.type(bpmField, '112{Enter}');
+        await userEvent.click(screen.getByRole('button', { name: 'Count-in before playing' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Metronome' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Loop a few bars' }));
+
+        unmount();
+
+        render(
+            <TransportBar
+                state={{
+                    kind: 'ready',
+                    score: tinyScore,
+                    bpmDefault: 96,
+                    bpmOverride: null,
+                    engineVersion: CURRENT_ENGINE,
+                }}
+                role="owner"
+                onGenerate={vi.fn()}
+                getEngine={() => engine}
+                pageCount={2}
+                warning={null}
+                onDismissWarning={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByRole('button', { name: 'Mute left hand' })).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByRole('slider', { name: /right hand volume/i })).toHaveValue('75');
+        expect(screen.getByRole('textbox', { name: /tempo in beats per minute/i })).toHaveValue('112');
+        expect(screen.getByRole('button', { name: 'Count-in before playing' })).toHaveAttribute(
+            'aria-pressed',
+            'false',
+        );
+        expect(screen.getByRole('button', { name: 'Metronome' })).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByRole('button', { name: 'Stop looping' })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('renders and dismisses transient playback warnings', async () => {
+        const onDismissWarning = vi.fn();
+        renderStudioBar({ warning: 'samples_unavailable', onDismissWarning });
+
+        expect(screen.getByRole('status')).toHaveTextContent(/piano sounds could not be loaded/i);
+        await userEvent.click(screen.getByRole('button', { name: 'Dismiss warning' }));
+        expect(onDismissWarning).toHaveBeenCalledTimes(1);
+    });
+
+    it('groups transport, hand levels, and practice controls with mobile-first stacking order', () => {
+        renderStudioBar();
+        const transport = screen.getByRole('group', { name: 'Playback controls' });
+        const hands = screen.getByRole('group', { name: 'Hand levels' });
+        const practice = screen.getByRole('group', { name: 'Tempo and practice controls' });
+
+        expect(transport.className).toContain('order-1');
+        expect(hands.className).toContain('order-2');
+        expect(practice.className).toContain('order-3');
+    });
+});
+
+describe('StudioBar review-before-play gate', () => {
+    const scoreWithWarnings = (warnings: string[]): ScoreData => ({ ...tinyScore, warnings });
+
+    it.each([
+        ['meter_suspect', /don't match their time signature/i],
+        ['check_pickup', /pickup/i],
+        ['repeats_ignored', /first and second endings/i],
+        ['measure_geometry_mismatch', /stopped lining up with the page/i],
+    ])('renders ReviewBeforePlay, disables Play, and guards engine.play() for %s', async (code, reasonPattern) => {
+        const { engine } = renderStudioBar({ score: scoreWithWarnings([code]) });
+
+        expect(screen.getByText(/playback waits until you choose to preview it/i)).toBeInTheDocument();
+        expect(screen.getByText(reasonPattern)).toBeInTheDocument();
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+
+        await userEvent.click(play);
+        fireEvent.click(play);
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.keyDown(play, { key: ' ' });
+        expect(engine.play).not.toHaveBeenCalled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(play).toBeEnabled();
+
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it('supports controlled review approval from the parent', async () => {
+        const onApproveReview = vi.fn();
+        const { engine, props, rerender } = renderStudioBar({
+            score: scoreWithWarnings(['meter_suspect']),
+            reviewApproved: false,
+            onApproveReview,
+        });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+        expect(onApproveReview).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        rerender(<StudioBar {...props} reviewApproved />);
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        rerender(<StudioBar {...props} reviewApproved={false} />);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('resets uncontrolled review approval when score identity changes', async () => {
+        const { props, rerender } = renderStudioBar({ score: scoreWithWarnings(['meter_suspect']) });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<StudioBar {...props} score={scoreWithWarnings(['meter_suspect'])} />);
+        expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it.each([
+        ['clean analysis', []],
+        ['informational repeats_unrolled only', ['repeats_unrolled']],
+    ])('allows immediate playback for %s', async (_label, warnings) => {
+        const { engine } = renderStudioBar({ score: scoreWithWarnings(warnings) });
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+});

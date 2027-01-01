@@ -34,10 +34,38 @@ for name in analyze-annotations analyze-notes score-analyze; do
 done
 ```
 
+#### Local practice fixture
+
+`/tests/ui/fixtures/scorePractice.html` puts the real PDF viewer, playback engine and transport bar over a two-page synthetic score with a fixed analysis. It needs no sign-in or upload. Only the Vite dev server serves it, and it makes no hosted calls. It covers the player's controls, not recognition.
+
+| URL | State |
+| --- | --- |
+| `/tests/ui/fixtures/scorePractice.html` or `?state=ready` | A ready analysis: 15 printed bars (`m. 0` to `m. 14`), both hands, 96 BPM. Page 1 holds `m. 0` to `m. 7` and page 2 holds `m. 8` to `m. 14`. `m. 14` is performed twice, so the last two labels read `m. 14 (1st) / 14` and `m. 14 (2nd) / 14`. No notice shows above the transport. |
+| `?state=meter_suspect` | The same score with a suspect meter. Above the transport, a review notice explains `Some bars don't match their time signature. Rhythms in that section may be off.`, disables `Play`, and offers `Preview anyway` while keeping `1 thing to know about this play-along` collapsed below it. |
+| `?state=check_pickup` | The same score, still at 96 BPM, with a possibly misread metronome mark. The review notice explains `The metronome mark may have been read as a note. Check the pickup and tempo against the score.` and holds `Play` the way `meter_suspect` does. |
+| `?state=missing_anchor` | The same score with no bar tied to a page position. It plays without a review, and no playhead shows on the page or the Studio strip. |
+
+Any other `state` value opens the ready state.
+
+1. In a new context with a 1280x800 viewport, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html`. Wait for the first page's notation to render and for `m. 0 / 14`. Check that `Tempo in beats per minute` reads `96` and `Mute left hand` has `aria-pressed="false"`. Capture `before.png`.
+2. Click `Mute left hand`. Fill `Tempo in beats per minute` with `108` and press Enter.
+3. Click `Next measure` eight times. The label reads `m. 8 / 14`, and the view follows the playhead to the first bar of page 2. Capture `stepped.png`.
+4. Click `Rewind to start`. The label reads `m. 0 / 14`. `Mute left hand` still has `aria-pressed="true"` and the tempo still reads `108`. Capture `after.png`.
+5. Click `Next measure` through to the end. The label reads `m. 1 / 14` to `m. 13 / 14` in turn, then `m. 14 (1st) / 14`, then `m. 14 (2nd) / 14`. Capture `repeated.png`.
+6. In a new context with a 390x844 phone viewport, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html?state=meter_suspect`. Wait for the first page's notation to render (`canvas[data-page-index="0"]`) and for `m. 0 / 14`. Check that the PDF remains visible, the reason (`Some bars don't match their time signature.`) is readable, `Play` is disabled (cannot sound), `Preview anyway` is visible, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-before.png`. Click `Preview anyway`, check that the review notice disappears, `Play` becomes enabled and can start playback, `1 thing to know about this play-along` remains discoverable, and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `review-after.png`.
+7. In a new 1280x800 context, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html`. Wait for `m. 0 / 14` and page 1 notation. Click `Next measure` seven times, then `Play`. Once `Play` has `aria-pressed="true"`, open `Studio`.
+   - Check that the `Studio` region covers the score, the heading reads `Practice study` and `Back to score` has focus. Check for notation in `canvas[data-strip-page="0"]`, the label `m. 7 / 14` and a pressed `Pause` button. Capture `strip-page-1.png`.
+   - Let playback advance to `m. 8 / 14` and visible notation in `canvas[data-strip-page="1"]`. Click `Pause`. Check that `[data-strip-playhead]` and `[data-strip-highlight]` sit on the first bar of page 2 inside `[data-strip-frame]`, and that the frame fits inside the region. Once the seek rail stops moving, record the paused measure and the value of `Seek position`. Capture `strip-page-2.png`.
+   - Press Escape. Check that the region closes, `Studio` has focus and the score shows the same measure and playhead position. Check that `Play` has `aria-pressed="false"` and `Pause` has `aria-pressed="true"`. Reopen `Studio`, confirm the same paused measure and seek value on page 2, then click `Back to score` and repeat the return checks.
+8. In a new context, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html?state=missing_anchor` and click `Studio`. Click `Next measure`. The strip still shows the first system, and neither `[data-strip-playhead]` nor `[data-strip-highlight]` exists. Capture `strip-missing-anchor.png`.
+9. In a new context with a 390x844 phone viewport, open `http://127.0.0.1:5173/tests/ui/fixtures/scorePractice.html?state=check_pickup`. Wait for the first page's notation and for `m. 0 / 14`. Check that the notice reads `The metronome mark may have been read as a note. Check the pickup and tempo against the score.`, `Play` is disabled and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `pickup-before.png`. Click `Preview anyway`, then open `1 thing to know about this play-along`. Check that the list holds the same text, `Play` is enabled and `document.documentElement.scrollWidth <= window.innerWidth`. Capture `pickup-after.png`.
+
+In this scenario's `result.json`, save the hand's `aria-pressed` and the tempo before the change and after the rewind, the stepped and rewound measure labels, the phone review checks (`Play` disabled/enabled before and after `Preview anyway`, `scrollWidth <= innerWidth` before and after), the same checks and the advice text before and after preview for `check_pickup`, the strip's page and mark positions on `m. 8`, `pausedLabel`, `pausedTick`, `tickAfterReopen`, `labelAfterEscape`, `labelAfterBack`, the pressed states and focused button after each return, the mark count in `missing_anchor`, and any page errors. The same path runs in `tests/ui/scorePractice.test.ts` when `CLEFFY_UI_CHROMIUM` names a Chromium binary.
+
 ### Proof
 
-Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the viewer before capturing `before.png` and `after.png`. Record the upload on video and close the context to finish recording. Save the document URL, whether the page rendered, and the three probe statuses in `result.json`.
+Use the [skill’s evidence convention](../SKILL.md#evidence). For the upload, settle the viewer before capturing `before.png` and `after.png`. Record the upload on video and close the context to finish recording. Save the document URL, whether the page rendered, and the three probe statuses in `result.json`.
 
 ## Gotchas
 
-The lane build leaves smart import, fingering and play-along off, and it runs no OMR service, so the app offers no scan. Scanning, fingering suggestions and playback that read scanned notes need a human check on `dev.cleffy.io`. `analyze-annotations` calls Anthropic on a scanned page, and `analyze-notes` needs a scanned score. Those calls need a human check. The probes only show that each handler answers preflight.
+The lane build leaves smart import, fingering and play-along off, and it runs no OMR service, so the app offers no scan. Scanning, fingering suggestions and playback that read scanned notes need a human check on `dev.cleffy.io`. The practice fixture's analysis is fixed data, so it proves nothing about a scan. `analyze-annotations` calls Anthropic on a scanned page, and `analyze-notes` needs a scanned score. Those calls need a human check. The probes only show that each handler answers preflight.

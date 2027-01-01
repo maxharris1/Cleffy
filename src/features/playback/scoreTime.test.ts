@@ -21,6 +21,7 @@ import {
     ticksPerBeat,
     timeSigAt,
     xAtTickInMeasure,
+    type TempoMap,
 } from '@/features/playback/scoreTime';
 import { parseScoreData, type ScoreData, type ScoreMeasure } from '@/types/scoreData';
 
@@ -369,6 +370,202 @@ describe('tempo map', () => {
     });
 });
 
+describe('buildTempoMap against the per-boundary rescan it replaced', () => {
+    const rescanningTempoMap = (score: ScoreData, scale: number, fallbackBpm: number): TempoMap => {
+        const safeScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
+        const tempos = score.tempos ?? [];
+        const holds = score.holds ?? [];
+
+        const boundaries = new Set<number>([0]);
+        for (const tempo of tempos) {
+            boundaries.add(tempo.tick);
+        }
+        for (const hold of holds) {
+            boundaries.add(hold.tick);
+        }
+        const ticks = [...boundaries].sort((a, b) => a - b);
+
+        const bpmAt = (tick: number): number => {
+            let bpm = score.defaultBpm ?? fallbackBpm;
+            for (const tempo of tempos) {
+                if (tempo.tick > tick) {
+                    break;
+                }
+                bpm = tempo.bpm;
+            }
+            return bpm;
+        };
+        const holdBeatsAt = (tick: number): number => {
+            let beats = 0;
+            for (const hold of holds) {
+                if (hold.tick === tick) {
+                    beats = Math.max(beats, hold.beats);
+                }
+            }
+            return beats;
+        };
+
+        const spt: number[] = [];
+        const hold: number[] = [];
+        const at: number[] = [];
+        for (let i = 0; i < ticks.length; i++) {
+            const tick = ticks[i] ?? 0;
+            const bpm = Math.max(1, bpmAt(tick) * safeScale);
+            spt.push(secondsPerTick(bpm));
+            hold.push((holdBeatsAt(tick) * 60) / bpm);
+            if (i === 0) {
+                at.push(0);
+            } else {
+                const prev = i - 1;
+                at.push((at[prev] ?? 0) + (hold[prev] ?? 0) + (tick - (ticks[prev] ?? 0)) * (spt[prev] ?? 0));
+            }
+        }
+        return { ticks, spt, at, hold };
+    };
+
+    const scoreWith = (over: Partial<ScoreData>): ScoreData => ({ ...tinyScore, defaultBpm: 120, ...over });
+
+    const denseScore = (n: number): ScoreData =>
+        scoreWith({
+            totalTicks: 480 * n + 960,
+            tempos: Array.from({ length: n }, (_, i) => ({ tick: 480 * i + 1, bpm: 10 + ((199 * i) % 391) })),
+            holds: Array.from({ length: n / 4 }, (_, i) => ({ tick: 1920 * i + 240, beats: 16 - (i % 16) })),
+        });
+
+    const tickReads = (build: typeof buildTempoMap, n: number): number => {
+        const score = denseScore(n);
+        let reads = 0;
+        for (const mark of [...score.tempos!, ...score.holds!]) {
+            const { tick } = mark;
+            Object.defineProperty(mark, 'tick', {
+                get: () => {
+                    reads += 1;
+                    return tick;
+                },
+            });
+        }
+        build(score, 1, 90);
+        return reads;
+    };
+
+    it.each([
+        { n: 64, marks: 80, rescanned: 4_032 },
+        { n: 128, marks: 160, rescanned: 15_744 },
+        { n: 256, marks: 320, rescanned: 62_208 },
+        { n: 512, marks: 640, rescanned: 247_296 },
+    ])('reads $marks marks at most ten times each, not $rescanned times in total', ({ n, marks, rescanned }) => {
+        expect(tickReads(rescanningTempoMap, n)).toBe(rescanned);
+        expect(tickReads(buildTempoMap, n)).toBeLessThanOrEqual(10 * marks);
+    });
+
+    const expectSameMap = (score: ScoreData, scale = 1): TempoMap => {
+        const before = structuredClone(score);
+        for (const marks of [score.tempos, score.holds]) {
+            marks?.forEach((mark) => Object.freeze(mark));
+            Object.freeze(marks);
+        }
+        const map = buildTempoMap(Object.freeze(score), scale, 90);
+        expect(map).toStrictEqual(rescanningTempoMap(before, scale, 90));
+        expect(score).toStrictEqual(before);
+        return map;
+    };
+
+    it.each([0.5, 1, 2])('matches on a dense score at scale %s', (scale) => {
+        expect(expectSameMap(denseScore(512), scale).ticks).toHaveLength(641);
+    });
+
+    it('matches on a sparse score', () => {
+        const map = expectSameMap(scoreWith({ tempos: [{ tick: 7680, bpm: 60 }], holds: [{ tick: 1920, beats: 2 }] }));
+        expect(map.ticks).toEqual([0, 1920, 7680]);
+    });
+
+    it('matches on a score from before tempo and hold data existed', () => {
+        const legacy = scoreWith({ tempos: undefined, holds: undefined });
+        expect(expectSameMap(legacy)).toEqual({ ticks: [0], spt: [secondsPerTick(120)], at: [0], hold: [0] });
+        expect(expectSameMap({ ...legacy, defaultBpm: null }).spt).toEqual([secondsPerTick(90)]);
+    });
+
+    it.each([0, -1, NaN, Infinity])('treats the invalid scale %s as full speed', (scale) => {
+        expect(expectSameMap(denseScore(64), scale)).toStrictEqual(buildTempoMap(denseScore(64), 1, 90));
+    });
+
+    it('takes the last tempo and the longest hold at a shared tick', () => {
+        const map = expectSameMap(
+            scoreWith({
+                tempos: [
+                    { tick: 960, bpm: 200 },
+                    { tick: 960, bpm: 60 },
+                ],
+                holds: [
+                    { tick: 960, beats: 1 },
+                    { tick: 960, beats: 3 },
+                    { tick: 960, beats: 2 },
+                ],
+            }),
+        );
+        expect(map.ticks).toEqual([0, 960]);
+        expect(map.spt[1]).toBe(secondsPerTick(60));
+        expect(map.hold[1]).toBe(3);
+    });
+
+    it('carries the tempo in force through a hold with no tempo mark', () => {
+        const map = expectSameMap(scoreWith({ tempos: [{ tick: 0, bpm: 60 }], holds: [{ tick: 960, beats: 2 }] }));
+        expect(map).toEqual({ ticks: [0, 960], spt: [1 / 480, 1 / 480], at: [0, 2], hold: [0, 2] });
+    });
+
+    it('matches on marks that are out of tick order', () => {
+        expectSameMap(
+            scoreWith({
+                tempos: [
+                    { tick: 3000, bpm: 72 },
+                    { tick: 0, bpm: 120 },
+                    { tick: 9000, bpm: 144 },
+                    { tick: 6000, bpm: 50 },
+                ],
+                holds: [
+                    { tick: 6000, beats: 2 },
+                    { tick: 1920, beats: 1 },
+                ],
+            }),
+        );
+    });
+
+    it.each([
+        { scale: 0.5, arrival: 4, pause: 2, tickSeconds: 1 / 480 },
+        { scale: 1, arrival: 2, pause: 1, tickSeconds: 1 / 960 },
+        { scale: 2, arrival: 1, pause: 0.5, tickSeconds: 1 / 1920 },
+    ])('keeps both clocks in step around a hold at scale $scale', ({ scale, arrival, pause, tickSeconds }) => {
+        const score = scoreWith({ tempos: [{ tick: 3840, bpm: 60 }], holds: [{ tick: 1920, beats: 2 }] });
+        const map = buildTempoMap(score, scale, 90);
+        const resumed = arrival + pause;
+
+        const secondsByTick: [number, number][] = [
+            [-1920, -arrival],
+            [0, 0],
+            [1920, arrival],
+            [1921, resumed + tickSeconds],
+            [3840, resumed + arrival],
+            [4320, resumed + arrival + 960 * tickSeconds],
+        ];
+        for (const [tick, seconds] of secondsByTick) {
+            expect(secondsAtTick(map, tick)).toBeCloseTo(seconds, 9);
+            expect(tickAtSeconds(map, seconds)).toBeCloseTo(tick, 6);
+        }
+
+        for (const held of [0, 0.25, 0.5, 0.99, 1]) {
+            expect(tickAtSeconds(map, arrival + held * pause)).toBe(1920);
+        }
+        expect(tickAtSeconds(map, resumed + tickSeconds / 2)).toBeCloseTo(1920.5, 6);
+
+        const rescanned = rescanningTempoMap(score, scale, 90);
+        for (let tick = -1920; tick <= 5760; tick += 1) {
+            const seconds = secondsAtTick(rescanned, tick);
+            expect(secondsAtTick(map, tick)).toBe(seconds);
+            expect(tickAtSeconds(map, seconds)).toBe(tickAtSeconds(rescanned, seconds));
+        }
+    });
+});
+
 describe('measureIndexAtPagePoint with repeats', () => {
     // Measures 0-2 of tinyScore performed a second time at later ticks, with
     // the same geometry — what an unrolled repeat looks like.
@@ -396,6 +593,39 @@ describe('measureIndexAtPagePoint with repeats', () => {
 
         const first = measureIndexAtPagePoint(repeated, inM1.page, nx, ny, inM1.tick);
         expect(repeated.measures[first]?.tick).toBe(inM1.tick);
+    });
+
+    it('stays on the pass being played late in a bar that repeats straight away', () => {
+        const last = tinyScore.measures[8]!;
+        const vamp: ScoreData = {
+            ...tinyScore,
+            measures: [...tinyScore.measures, { ...last, srcIndex: 8, tick: last.tick + last.dTicks }],
+        };
+        const tap = (tick: number) => measureIndexAtPagePoint(vamp, 1, 0.7, 0.5, tick);
+        expect([12480, 13199, 13201, 13919].map(tap)).toEqual([8, 8, 8, 8]);
+        expect([13920, 15359].map(tap)).toEqual([9, 9]);
+    });
+
+    it('stays on the pass being played when another bar of it is tapped', () => {
+        const srcIndices = [0, 1, 2, 3, 1, 2, 4, 5];
+        let tick = 0;
+        const measures = srcIndices.map((srcIndex) => {
+            const measure = { ...tinyScore.measures[srcIndex]!, srcIndex, tick };
+            tick += measure.dTicks;
+            return measure;
+        });
+        const endings: ScoreData = { ...tinyScore, totalTicks: tick, measures };
+        const tapBar = (srcIndex: number, during: number) => {
+            const { page, sys, x0, x1 } = tinyScore.measures[srcIndex]!;
+            const { y0, y1 } = tinyScore.systems[sys]!;
+            const { tick: start, dTicks } = measures[during]!;
+            return measureIndexAtPagePoint(endings, page, (x0 + x1) / 2, (y0 + y1) / 2, start + dTicks - 1);
+        };
+        expect(tapBar(1, 3)).toBe(1);
+        expect(tapBar(2, 4)).toBe(5);
+        expect(tapBar(1, 6)).toBe(4);
+        expect(tapBar(3, 6)).toBe(3);
+        expect(tapBar(4, 2)).toBe(6);
     });
 
     it('still misses cleanly off any system', () => {
