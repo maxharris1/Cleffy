@@ -128,6 +128,8 @@ interface StartedAttack {
     at: number;
 }
 
+const latestOf = (attacks: StartedAttack[]): number => Math.max(...attacks.map(({ at }) => at));
+
 interface ActiveNote {
     source: AudioBufferSourceLike;
     gain: GainNodeLike;
@@ -411,13 +413,15 @@ export class PlaybackEngine {
             const held = this.holdFraction(positionNow, now);
             const attacks = this.startedAttacks(now);
             const last = attacks.at(-1);
+            // The last tick is not always the last one heard: an earlier tick's voices may have started late.
+            const heardBy = latestOf(attacks);
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
             const retimed = this.anchorAt(positionNow, now, held);
             // An attack already under way cannot move, so the new tempo waits for it to be heard.
             this.anchor =
-                last && (beforeEntry || !this.standsAlone(last, retimed, now))
+                last && (beforeEntry || !this.standsAlone(last.tick, heardBy, retimed, now))
                     ? {
-                          ...this.anchorAt(last.tick, last.at, last.tick === positionNow ? held : 0),
+                          ...this.anchorAt(last.tick, heardBy, last.tick === positionNow ? held : 0),
                           bridge: { from: this.anchor, attacks },
                       }
                     : retimed;
@@ -664,10 +668,12 @@ export class PlaybackEngine {
     }
 
     private timeOfTick(tick: number, anchor = this.pendingAnchor ?? this.anchor): number {
-        if (anchor.bridge && tick < anchor.tick) {
+        if (anchor.bridge && tick <= anchor.tick) {
             const { from, attacks } = anchor.bridge;
-            const reached = attacks.filter((attack) => attack.tick <= tick).at(-1);
-            return Math.max(this.timeOfTick(tick, from), reached?.at ?? -Infinity);
+            const reached = attacks.filter((attack) => attack.tick <= tick);
+            const own = reached.at(-1);
+            // A started tick keeps its own time, so its other voices and click join what is already sounding.
+            return own?.tick === tick ? own.at : Math.max(this.timeOfTick(tick, from), latestOf(reached));
         }
         return anchor.ctxTime + (secondsAtTick(anchor.map, tick) - anchor.baseSeconds);
     }
@@ -711,7 +717,7 @@ export class PlaybackEngine {
     }
 
     /** Whether a started attack can take the new tempo at once, with nothing splitting from it, passing it or striking it again. */
-    private standsAlone({ tick, at }: StartedAttack, retimed: Anchor, now: number): boolean {
+    private standsAlone(tick: number, at: number, retimed: Anchor, now: number): boolean {
         const heardTick = Math.max(tick, tickAtSeconds(retimed.map, retimed.baseSeconds + (at - now)));
         const neighbour = this.score.notes[this.nextNoteIndex + 1];
         return (
@@ -843,7 +849,10 @@ export class PlaybackEngine {
         this.nextNoteIndex = next;
 
         for (const entry of this.active) {
-            if (entry.beatAt <= now) {
+            // While the cursor waits for a late attack, a later tick may already have been heard.
+            const aheadOfCursor =
+                entry.loopPass === this.loopPass && (this.score.notes[entry.noteIndex]?.t ?? 0) > position;
+            if (entry.beatAt <= now && !aheadOfCursor) {
                 continue;
             }
             if (entry.soundAt <= now) {

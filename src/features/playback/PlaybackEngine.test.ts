@@ -1957,7 +1957,7 @@ describe('tempo edit while a chord attack is under way', () => {
     const CHORD = [60, 63, 66, 69];
     const chordAt = (t: number) => CHORD.map((p) => ({ p, t, d: 240, h: 0 as const }));
     const HELD = { p: 48, t: 0, d: 960, h: 1 as const };
-    const LAG: Record<number, number> = { 63: 0.025, 69: 0.025 };
+    const LAG: Record<number, number> = { 63: 0.025, 69: 0.025, 78: 0.02 };
 
     const playTo = async (
         time: number,
@@ -2228,6 +2228,61 @@ describe('tempo edit while a chord attack is under way', () => {
 
         expect(heard(ctx).map(([, time]) => time)).toEqual(near(...Array<number>(8).fill(0.49)));
         expect(clicks(ctx)).toEqual(near(0.08, 0.49));
+    });
+
+    describe('when a later tick is heard before the late chord', () => {
+        const notes = [
+            ...chordAt(480),
+            { p: 78, t: 485, d: 240, h: 0 as const },
+            { p: 72, t: 487, d: 240, h: 0 as const },
+        ];
+
+        it.each([75, 149, 240])('keeps the next note behind the chord when changing to %i BPM', async (to) => {
+            const { ctx, engine } = await playWithLateTimer({ bpm: 150, notes });
+            engine.setBpm(to);
+            await advance(ctx, 0.3);
+
+            const next = 0.49 + (2 * 60) / (to * 480);
+            expect(heard(ctx)).toEqual([...at(0.485, [78]), ...at(0.49), ...at(next, [72])]);
+            expect(clicks(ctx).slice(0, 2)).toEqual(near(0.08, 0.49));
+        });
+
+        it('keeps every voice and the click through a second tempo change', async () => {
+            const { ctx, engine } = await playWithLateTimer({ bpm: 150, notes });
+            engine.setBpm(149);
+            ctx.currentTime = 0.487;
+            engine.setBpm(148);
+            expect(engine.getPositionTicks()).toBe(480);
+            await advance(ctx, 0.3);
+
+            const next = 0.49 + (2 * 60) / (148 * 480);
+            expect(heard(ctx)).toEqual([...at(0.485, [78]), ...at(0.49), ...at(next, [72])]);
+            expect(clicks(ctx)).toEqual(near(0.08, 0.49));
+        });
+
+        it.each([
+            { name: 'one tempo change', second: false },
+            { name: 'two tempo changes', second: true },
+        ])('keeps the chord and click on the later tick together through $name', async ({ second }) => {
+            const { ctx, engine } = await playWithLateTimer({
+                bpm: 150,
+                notes: [
+                    ...chordAt(470),
+                    { p: 72, t: 480, d: 240, h: 0 as const },
+                    { p: 78, t: 480, d: 240, h: 0 as const },
+                ],
+            });
+            engine.setBpm(75);
+            if (second) {
+                ctx.currentTime = 0.487;
+                engine.setBpm(240);
+                expect(engine.getPositionTicks()).toBe(470);
+            }
+            await advance(ctx, 0.24);
+
+            expect(heard(ctx)).toEqual([...at(0.485, [72, 78]), ...at(0.49)]);
+            expect(clicks(ctx)).toEqual(near(0.08, 0.485));
+        });
     });
 
     describe('with the click off', () => {
