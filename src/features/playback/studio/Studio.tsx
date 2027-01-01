@@ -12,6 +12,7 @@ import {
 } from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
+import { getLocalPiano } from '@/features/playback/studio/localPiano';
 import { ScoreStrip } from '@/features/playback/studio/ScoreStrip';
 import { StudioBar } from '@/features/playback/studio/StudioBar';
 import {
@@ -22,7 +23,7 @@ import {
     type StudioSnapshot,
 } from '@/features/playback/studio/timeline';
 import { prefersReducedMotion } from '@/lib/motion';
-import { useViewerStore } from '@/state/store';
+import { useViewerStore, type PlaybackStatus } from '@/state/store';
 import { HAND_LH, HAND_RH, type ScoreData } from '@/types/scoreData';
 import { ArrowLeftIcon } from '@/ui/icons';
 
@@ -48,6 +49,10 @@ export interface StudioProps {
     readonly reviewApproved?: boolean;
     readonly onApproveReview?: () => void;
 }
+
+type PianoMode = 'hands' | 'queued' | 'piano';
+
+const isBusy = (status: PlaybackStatus) => status === 'playing' || status === 'counting' || status === 'loading';
 
 const LOOKAHEAD_QUARTERS = 4;
 const MAX_UPCOMING = 4;
@@ -117,6 +122,7 @@ export const PitchHandReadout: StudioGuideRenderer = ({ snapshot, muteRH, muteLH
 interface GuideBoundaryProps {
     readonly guide: StudioGuideRenderer;
     readonly fallback: ReactNode;
+    readonly onError?: () => void;
     readonly children: ReactNode;
 }
 
@@ -139,6 +145,10 @@ class GuideBoundary extends Component<GuideBoundaryProps, GuideBoundaryState> {
         return guide === state.guide ? null : { guide, failed: false };
     }
 
+    componentDidCatch(): void {
+        this.props.onError?.();
+    }
+
     render(): ReactNode {
         return this.state.failed ? this.props.fallback : this.props.children;
     }
@@ -158,7 +168,7 @@ export const Studio = ({
     title,
     getEngine,
     onClose,
-    guide: Guide = PitchHandReadout,
+    guide,
     returnFocusTo,
     warning,
     onDismissWarning,
@@ -168,7 +178,17 @@ export const Studio = ({
     const loopRange = useViewerStore((s) => s.loopRange);
     const muteRH = useViewerStore((s) => s.muteRH);
     const muteLH = useViewerStore((s) => s.muteLH);
+    const busy = useViewerStore((s) => isBusy(s.playbackStatus));
     const reducedMotion = prefersReducedMotion();
+    const [installedPiano] = useState(getLocalPiano);
+    const localPiano = guide || reducedMotion ? null : installedPiano;
+    const [pianoMode, setPianoMode] = useState<PianoMode>('hands');
+    if (!localPiano && pianoMode !== 'hands') {
+        setPianoMode('hands');
+    } else if (pianoMode === 'queued' && !busy) {
+        setPianoMode('piano');
+    }
+    const Guide = guide ?? (pianoMode === 'piano' && localPiano ? localPiano : PitchHandReadout);
     const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
     const guideProps: StudioGuideProps = {
         snapshot,
@@ -181,6 +201,14 @@ export const Studio = ({
     const backRef = useRef<HTMLButtonElement>(null);
     const previousFocus = useRef<HTMLElement | null>(null);
     const closing = useRef(false);
+
+    const togglePiano = () => {
+        if (pianoMode !== 'hands') {
+            setPianoMode('hands');
+        } else {
+            setPianoMode(busy ? 'queued' : 'piano');
+        }
+    };
 
     const close = useCallback(() => {
         closing.current = true;
@@ -214,7 +242,7 @@ export const Studio = ({
             if (measureIndex !== currentMeasureIndex) {
                 setCurrentMeasureIndex(measureIndex);
             }
-            if (playbackStatus === 'playing' || playbackStatus === 'counting' || playbackStatus === 'loading') {
+            if (isBusy(playbackStatus)) {
                 wake();
             }
         };
@@ -269,6 +297,26 @@ export const Studio = ({
                     Back to score
                 </button>
                 <h1 className="min-w-0 flex-1 truncate font-display text-lg font-semibold">{title}</h1>
+                {localPiano ? (
+                    <>
+                        <button
+                            type="button"
+                            aria-label="Piano"
+                            aria-pressed={pianoMode !== 'hands'}
+                            onClick={togglePiano}
+                            className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-2 text-sm font-medium transition-colors motion-reduce:transition-none ${
+                                pianoMode === 'hands' ? 'hover:bg-ink/5' : 'bg-accent-soft text-accent'
+                            }`}
+                        >
+                            {pianoMode === 'queued' ? 'Piano on pause' : 'Piano'}
+                        </button>
+                        <span role="status" aria-live="polite" className="sr-only">
+                            {pianoMode === 'queued'
+                                ? 'Piano will open when playback pauses. Press Piano again to cancel.'
+                                : ''}
+                        </span>
+                    </>
+                ) : null}
             </header>
             <ScoreStrip
                 score={score}
@@ -279,7 +327,7 @@ export const Studio = ({
                 className="m-3 min-h-0 flex-1"
             />
             <div className="flex-none px-3 pb-2" data-studio-guide>
-                <GuideBoundary guide={Guide} fallback={readout}>
+                <GuideBoundary guide={Guide} fallback={readout} onError={() => setPianoMode('hands')}>
                     <Suspense fallback={readout}>
                         <Guide {...guideProps} />
                     </Suspense>
