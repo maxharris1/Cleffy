@@ -67,10 +67,10 @@ const fixture = (name: string): Buffer => readFileSync(new URL(`./fixtures/${nam
 const time = (beats: string, beatType: string): string =>
     `<time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`;
 
-const bar = (n: number, eighths: number, timeXml = '', directions = ''): string =>
-    `<measure number="${n}"><attributes><divisions>2</divisions>${timeXml}</attributes>${directions}${'<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>'.repeat(
-        eighths,
-    )}</measure>`;
+const bar = (n: number, eighths: number, timeXml = '', directions = '', step = 'C'): string => {
+    const note = `<note><pitch><step>${step}</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>`;
+    return `<measure number="${n}"><attributes><divisions>2</divisions>${timeXml}</attributes>${directions}${note.repeat(eighths)}</measure>`;
+};
 
 const thirtySecondsBar = (n: number, timeXml = ''): string =>
     bar(n, 12, timeXml).replace('<divisions>2</divisions>', '<divisions>8</divisions>');
@@ -281,6 +281,26 @@ interface Box {
     h: number;
 }
 
+describe('movements', () => {
+    it('does not continue a tie from one movement into a repeat in the next', () => {
+        const tiedBar = (type: string, repeats = ''): Buffer =>
+            mxlOf(
+                doc([
+                    `<measure number="1"><attributes><divisions>1</divisions>${time('4', '4')}</attributes>${repeats}<note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><tie type="${type}"/><voice>1</voice></note></measure>`,
+                ]),
+            );
+        const repeated =
+            '<barline location="left"><repeat direction="forward"/></barline><barline location="right"><repeat direction="backward"/></barline>';
+        const score = buildScoreData(parseMxlFiles([tiedBar('start'), tiedBar('stop', repeated)]), null);
+        expect(score.measures.map((m) => m.srcIndex)).toEqual([0, 1, 1]);
+        expect(score.notes.map((n) => [n.t, n.d])).toEqual([
+            [0, 1728],
+            [1920, 1728],
+            [3840, 1728],
+        ]);
+    });
+});
+
 const INTERLINE = 21;
 const TOP_STAFF_Y = 218;
 const OPENING_X = 371;
@@ -400,19 +420,43 @@ describe('opening pickup after picture-only covers', () => {
     const controlFor = (sheets: string[]): string[] =>
         sheets.map((sheet) => (sheet === suspect ? suspectControl : sheet === inStaff ? inStaffControl : sheet));
 
-    const xmlFor = (sheets: string[], opensScore: boolean): string => {
-        const bars = sheets.filter((sheet) => !COVERS.includes(sheet)).length * 2;
-        return doc(
-            Array.from({ length: bars }, (_, i) =>
-                bar(i + 1, 8, i === 0 ? time('4', '4') : '', i === 0 && opensScore ? NUMERIC_TEMPO : ''),
-            ),
-        );
+    const xmlFor = (sheets: string[], firstSheet = 1): string => {
+        const bars: string[] = [];
+        sheets.forEach((sheet, i) => {
+            if (COVERS.includes(sheet)) {
+                return;
+            }
+            const step = 'CDEFGAB'[firstSheet - 1 + i];
+            const meter = bars.length === 0 ? time('4', '4') : '';
+            const tempo = bars.length === 0 && firstSheet === 1 ? NUMERIC_TEMPO : '';
+            bars.push(bar(bars.length + 1, 8, meter, tempo, step), bar(bars.length + 2, 8, '', '', step));
+        });
+        return doc(bars);
     };
 
     const analyzeBook = (sheets: string[]) => {
-        engine.mxlForSheets = (from, to) => mxlOf(xmlFor(sheets.slice(from - 1, to), from === 1));
+        engine.mxlForSheets = (from, to) => mxlOf(xmlFor(sheets.slice(from - 1, to), from));
         engine.omrForSheets = (from, to) => omrOfSheets(sheets.slice(from - 1, to), from);
         return analyze(sheets.length);
+    };
+
+    const serialBook = (sheets: string[]) =>
+        buildScoreData(parseMxlFiles([mxlOf(xmlFor(sheets))]), parseOmrGeometry(omrOfSheets(sheets)));
+
+    const expectAnchors = (score: ScoreData, serial: ScoreData, pages: number[]) => {
+        expect(score.systems.map((s) => s.page)).toEqual(pages);
+        expect(score.systems).toEqual(serial.systems);
+        const anchors = (book: ScoreData) => book.measures.map(({ page, sys }) => [page, sys]);
+        expect(anchors(score)).toEqual(
+            pages.flatMap((page, sys) => [
+                [page, sys],
+                [page, sys],
+            ]),
+        );
+        expect(anchors(score)).toEqual(anchors(serial));
+        for (const measure of score.measures) {
+            expect(score.systems[measure.sys]?.page).toBe(measure.page);
+        }
     };
 
     it.each([
@@ -420,7 +464,10 @@ describe('opening pickup after picture-only covers', () => {
         ['serial, one bare cover', [BARE_COVER, suspect], undefined, [1]],
         ['serial, one cover with an empty page', [EMPTY_PAGE_COVER, suspect], undefined, [1]],
         ['serial, two covers', [...COVERS, suspect], undefined, [2]],
-        ['merged, one cover', [BARE_COVER, suspect, inStaff, inStaff], 'merged', null],
+        ['merged, one cover', [BARE_COVER, suspect, inStaff, inStaff], 'merged', [1, 2, 3]],
+        ['merged, empty page cover', [EMPTY_PAGE_COVER, suspect, inStaff, inStaff], 'merged', [1, 2, 3]],
+        ['merged, two covers', [...COVERS, suspect, inStaff, inStaff], 'merged', [2, 3, 4]],
+        ['merged, no cover', [suspect, inStaff, inStaff, inStaff], 'merged', [0, 1, 2, 3]],
     ])('flags a suspect first attack once: %s', async (_name, sheets, parallelPath, pages) => {
         const { score, timings } = await analyzeBook(sheets);
         const { score: control } = await analyzeBook(controlFor(sheets));
@@ -429,8 +476,26 @@ describe('opening pickup after picture-only covers', () => {
         expect(score.warnings.filter((w) => w !== 'check_pickup')).toEqual(control.warnings);
         expect(score.defaultBpm).toBe(190);
         expect(withoutWarnings(score)).toEqual(withoutWarnings(control));
-        if (pages) {
-            expect(score.systems.map((s) => s.page)).toEqual(pages);
+        expectAnchors(score, serialBook(sheets), pages);
+    });
+
+    const attacksByBar = (book: ScoreData) =>
+        book.measures.map(({ tick, dTicks }) =>
+            book.notes.filter(({ t }) => t >= tick && t < tick + dTicks).map(({ t, p, d, h }) => [t - tick, p, d, h]),
+        );
+
+    it.each([
+        [2, [inStaff, BARE_COVER, inStaff, inStaff], [0, 2, 3]],
+        [3, [inStaff, inStaff, EMPTY_PAGE_COVER, inStaff], [0, 1, 3]],
+    ])('keeps all 48 attacks and their anchors with sheet %i blank', async (blank, sheets, pages) => {
+        const { score, timings } = await analyzeBook(sheets);
+        const serial = serialBook(sheets);
+        expect(timings?.parallelPath).toBe('merged');
+        expect(score.notes).toHaveLength(48);
+        expectAnchors(score, serial, pages);
+        expect(attacksByBar(score)).toEqual(attacksByBar(serial));
+        if (blank === 2) {
+            expect(score.notes).toEqual(serial.notes);
         }
     });
 

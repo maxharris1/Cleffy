@@ -372,6 +372,45 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         );
     }, 60_000);
 
+    it.each([
+        [1280, 800],
+        [390, 844],
+    ])(
+        'explains a possible metronome misread before and after preview at %ix%i',
+        async (width, height) => {
+            await withFixture(
+                '?state=check_pickup',
+                async (page) => {
+                    const advice =
+                        'The metronome mark may have been read as a note. Check the pickup and tempo against the score.';
+                    const hasOverflow = () =>
+                        page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+                    const play = page.getByRole('button', { name: 'Play', exact: true });
+
+                    await page.getByRole('status').getByText(advice, { exact: true }).waitFor();
+                    expect(await play.isDisabled()).toBe(true);
+                    expect(await hasOverflow()).toBe(false);
+
+                    await page.getByRole('button', { name: 'Preview anyway' }).click();
+                    expect(await page.getByText(advice, { exact: true }).count()).toBe(0);
+                    expect(await play.isDisabled()).toBe(false);
+
+                    const toggle = page.getByRole('button', { name: '1 thing to know about this play-along' });
+                    const listed = page.getByRole('list').getByText(advice, { exact: true });
+                    await toggle.click();
+                    await listed.waitFor();
+                    await toggle.click();
+                    expect(await listed.count()).toBe(0);
+                    await toggle.click();
+                    await listed.waitFor();
+                    expect(await hasOverflow()).toBe(false);
+                },
+                { viewport: { width, height } },
+            );
+        },
+        60_000,
+    );
+
     it('opens the ready state for an unknown state name', async () => {
         await withFixture('?state=nonsense', async (page) => {
             expect(await page.getByText(/to know about this play-along/).count()).toBe(0);
