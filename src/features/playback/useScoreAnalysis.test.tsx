@@ -466,9 +466,17 @@ describe('a same-version refresh keeps the page count', () => {
     });
 
     it('isolates the count across documents and on return', async () => {
-        const view = await startProcessing();
-        rows = { [DOC]: row(null), [OTHER]: row(5) };
-        await switchAwayAndBack(view, processing(null));
+        const { result, rerender } = await startProcessing();
+        fake.row = row(null);
+        rerender({ docId: OTHER, enabled: true });
+        await settle();
+        expect(result.current.state).toEqual(processing(null));
+
+        act(() => result.current.applyBroadcast(broadcast({ ...row(5), document_id: OTHER })));
+        expect(result.current.state).toEqual(processing(5));
+        rerender({ docId: DOC, enabled: true });
+        await settle();
+        expect(result.current.state).toEqual(processing(null));
     });
 
     it('starts with no count on reopening the same document', async () => {
