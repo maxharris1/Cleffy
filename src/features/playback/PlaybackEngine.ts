@@ -28,6 +28,7 @@ import type { ScoreData, ScoreNote } from '@/types/scoreData';
 const SCHEDULER_INTERVAL_MS = 25;
 const HORIZON_S = 0.12;
 const LINEAR_CLICK_HORIZON_S = 0.24;
+const LINEAR_NOTE_HORIZON_S = 0.24;
 const START_DELAY_S = 0.08;
 const CLICK_STOP_S = 0.09;
 const MIN_NOTE_S = 0.05;
@@ -622,7 +623,7 @@ export class PlaybackEngine {
     }
 
     private strikeOverdueNotes(now: number): void {
-        this.scheduleNotesUpTo(this.loop?.endTick ?? this.score.totalTicks, now + END_ROUNDING_S);
+        this.scheduleNotesUpTo(this.loop?.endTick ?? this.score.totalTicks, now + END_ROUNDING_S, now);
     }
 
     private get schedulingPass(): number {
@@ -704,11 +705,12 @@ export class PlaybackEngine {
         }
         const horizon = now + HORIZON_S;
         const clickHorizon = this.loop ? horizon : now + LINEAR_CLICK_HORIZON_S;
+        const noteHorizon = this.loop ? horizon : now + LINEAR_NOTE_HORIZON_S;
 
         for (let wraps = 0; wraps < 4; wraps++) {
             const regionEnd = this.loop ? this.loop.endTick : this.score.totalTicks;
 
-            this.scheduleNotesUpTo(regionEnd, horizon);
+            this.scheduleNotesUpTo(regionEnd, horizon, now, noteHorizon);
             if (this.metronome) {
                 this.scheduleBeatsUpTo(regionEnd, clickHorizon, now);
             }
@@ -769,7 +771,7 @@ export class PlaybackEngine {
         this.soundingEarly.clear();
     }
 
-    private scheduleNotesUpTo(regionEnd: number, horizon: number): void {
+    private scheduleNotesUpTo(regionEnd: number, horizon: number, now: number, earlyHorizon = horizon): void {
         const notes = this.score.notes;
         while (this.nextNoteIndex < notes.length) {
             const note = notes[this.nextNoteIndex];
@@ -777,7 +779,11 @@ export class PlaybackEngine {
                 break;
             }
             const startAt = this.timeOfTick(note.t);
-            if (startAt >= horizon) {
+            if (startAt >= earlyHorizon) {
+                break;
+            }
+            const isOptionalPrefetch = startAt >= horizon;
+            if (isOptionalPrefetch && !this.soundingEarly.has(this.nextNoteIndex) && this.isVoicePoolFull(now)) {
                 break;
             }
             const noteIndex = this.nextNoteIndex;
@@ -866,7 +872,7 @@ export class PlaybackEngine {
         if (noteEnd <= ctx.currentTime + END_ROUNDING_S) {
             return;
         }
-        if (this.active.size >= MAX_ACTIVE_SOURCES) {
+        if (this.isVoicePoolFull(ctx.currentTime)) {
             if (!this.warnedSourceCap) {
                 this.warnedSourceCap = true;
                 this.onWarning?.('too_many_voices');
@@ -952,6 +958,18 @@ export class PlaybackEngine {
                 this.retimeRelease(entry, now);
             }
         }
+    }
+
+    private isVoicePoolFull(now: number): boolean {
+        if (this.active.size < MAX_ACTIVE_SOURCES) {
+            return false;
+        }
+        for (const entry of this.active) {
+            if (entry.stopAt <= now + END_ROUNDING_S) {
+                this.releaseNote(entry);
+            }
+        }
+        return this.active.size >= MAX_ACTIVE_SOURCES;
     }
 
     private releaseNote(entry: ActiveNote): void {
