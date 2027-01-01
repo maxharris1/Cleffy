@@ -40,6 +40,7 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
     const sorted = [...parts].sort((a, b) => a.sheets.from - b.sheets.from);
     let tickOffset = 0;
     let measureN = 1;
+    let nextSrcIndex = 0;
     const notes: ScoreData['notes'] = [];
     const measures: ScoreData['measures'] = [];
     const systems: ScoreData['systems'] = [];
@@ -72,11 +73,26 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
             warnings.add(w);
         }
 
+        const localIndices = new Set<number>();
+        const mergedIndices: number[] = [];
+        for (const [offset, { srcIndex }] of working.measures.entries()) {
+            if (srcIndex === undefined) {
+                nextSrcIndex = measures.length + offset + 1;
+            } else if (!localIndices.has(srcIndex)) {
+                localIndices.add(srcIndex);
+                mergedIndices.push(nextSrcIndex++);
+            }
+        }
+        const srcIndexMap = new Map(
+            [...localIndices].sort((a, b) => a - b).map((local, i) => [local, mergedIndices[i]!]),
+        );
+
         const sysOffset = systems.length;
         systems.push(...working.systems);
         for (const measure of working.measures) {
             measures.push({
                 ...measure,
+                ...(measure.srcIndex === undefined ? {} : { srcIndex: srcIndexMap.get(measure.srcIndex)! }),
                 n: measureN++,
                 tick: measure.tick + tickOffset,
                 sys: measure.sys < 0 ? -1 : measure.sys + sysOffset,

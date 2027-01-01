@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mergeScoreDataParts } from '../../../services/omr-service/src/mergeScoreData';
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
@@ -390,6 +391,50 @@ const repeated = {
     ].sort((a, b) => a.tick - b.tick),
     totalTicks: shift * 2,
 };
+
+describe('measure labels and suggested loops across recognition ranges', () => {
+    const range = (...sources: number[]) => ({
+        ...tinyScore,
+        version: 3,
+        timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+        totalTicks: sources.length * 1920,
+        notes: [],
+        measures: sources.map((srcIndex, i) => ({
+            n: srcIndex + 1,
+            srcIndex,
+            tick: i * 1920,
+            dTicks: 1920,
+            page: Math.floor(srcIndex / 2),
+            sys: Math.floor(srcIndex / 2),
+            x0: (srcIndex % 2) / 2,
+            x1: ((srcIndex % 2) + 1) / 2,
+        })),
+        systems: Array.from({ length: new Set(sources).size / 2 }, (_, page) => ({ page, y0: 0.1, y1: 0.4 })),
+    });
+    const join = (...later: number[]) =>
+        mergeScoreDataParts([
+            { pages: 'shard', score: range(0, 1, 2, 3), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: range(0, 1, ...later), sheets: { from: 2, to: 4 } },
+        ]);
+
+    it('labels bar five once and suggests bars four through seven across the join', () => {
+        const score = join(2, 3, 4, 5);
+        expect.soft(buildMeasureLabeler(score)(4)).toBe('5');
+        expect(defaultLoopRange(score, 3)).toEqual({ a: 3, b: 6 });
+    });
+
+    it('labels both passes and stops only at the real backward jump', () => {
+        const score = join(2, 3, 2, 3, 4, 5);
+        const label = buildMeasureLabeler(score);
+        expect([3, 4, 6, 8].map(label)).toEqual(['4', '5 (1st)', '7 (2nd)', '9']);
+        expect(defaultLoopRange(score, 3)).toEqual({ a: 3, b: 5 });
+    });
+
+    it('uses array positions for scores without printed identities', () => {
+        expect(buildMeasureLabeler(tinyScore)(4)).toBe('4');
+        expect(defaultLoopRange(tinyScore, 3)).toEqual({ a: 3, b: 6 });
+    });
+});
 
 describe('repeated bars in the measure counter', () => {
     const renderWith = (score: typeof tinyScore) =>

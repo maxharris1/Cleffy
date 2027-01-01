@@ -127,11 +127,15 @@ describe('engine generation', () => {
         expect(analysisIsStale(null)).toBe(true);
     });
 
-    it('still reads a previous-generation score and keeps it eligible for reanalysis', async () => {
-        fake.row = { ...readyRow, engine_version: `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION - 1}` };
+    it.each([
+        ['audiveris-5.6.1+svc-15', true],
+        [`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`, false],
+    ])('reads a score from %s with stale=%s', async (engineVersion, stale) => {
+        fake.row = { ...readyRow, engine_version: engineVersion };
         const cached = await fetchScoreAnalysisFull(DOC);
         expect(cached?.score).toEqual(tinyScore);
-        expect(analysisIsStale(cached?.engineVersion ?? null)).toBe(true);
+        expect(cached?.engineVersion).toBe(engineVersion);
+        expect(analysisIsStale(cached?.engineVersion ?? null)).toBe(stale);
     });
 });
 
