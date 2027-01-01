@@ -28,7 +28,10 @@ let rows: Record<string, Row> = {};
 let reads: { kind: ReadKind; id: string }[] = [];
 let cacheLookups = 0;
 let holds: { kind: HeldCall; reply: Promise<unknown> }[] = [];
-let unheldCallsRunning = 0;
+/** Service calls still running, not counting those parked on a held reply. */
+let running = 0;
+/** Extra time a full read takes after its reply, standing in for a slow cache write. */
+let slowFullMs = 0;
 
 const nextTask = () => new Promise((done) => setTimeout(done));
 
@@ -36,7 +39,7 @@ const settle = () =>
     act(async () => {
         do {
             await nextTask();
-        } while (unheldCallsRunning > 0);
+        } while (running > 0);
     });
 
 const hold = <T,>(kind: HeldCall) => {
@@ -57,8 +60,8 @@ const takeHold = (kind: HeldCall): Promise<unknown> | null => {
     if (!reply) {
         return null;
     }
-    unheldCallsRunning--;
-    return reply.finally(() => unheldCallsRunning++);
+    running--;
+    return reply.finally(() => running++);
 };
 
 vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => {
@@ -66,13 +69,17 @@ vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => {
     const tracked =
         <T,>(call: (docId: string) => Promise<T>) =>
         (docId: string) => {
-            unheldCallsRunning++;
-            return call(docId).finally(() => unheldCallsRunning--);
+            running++;
+            return call(docId).finally(() => running--);
         };
     return {
         ...actual,
         fetchScoreAnalysisStatus: tracked(actual.fetchScoreAnalysisStatus),
-        fetchScoreAnalysisFull: tracked(actual.fetchScoreAnalysisFull),
+        fetchScoreAnalysisFull: tracked(async (docId) => {
+            const full = await actual.fetchScoreAnalysisFull(docId);
+            await new Promise((done) => setTimeout(done, slowFullMs));
+            return full;
+        }),
         loadCachedScoreAnalysis: tracked(async (docId) => {
             cacheLookups++;
             await takeHold('cache');
@@ -138,6 +145,9 @@ const refused = (code: string): FakeState['invoke'] => ({
     error: { message: '400', context: new Response(JSON.stringify({ ok: false, code }), { status: 400 }) },
 });
 
+const broadcast = (fields: Partial<ScoreAnalysisBroadcast>) =>
+    ({ document_id: DOC, updated_at: now(), ...fields }) as ScoreAnalysisBroadcast;
+
 const renderAnalysis = () =>
     renderHook(({ docId, enabled }) => useScoreAnalysis(docId, enabled), {
         initialProps: { docId: DOC, enabled: true },
@@ -162,7 +172,8 @@ beforeEach(async () => {
     rows = {};
     reads = [];
     holds = [];
-    unheldCallsRunning = 0;
+    running = 0;
+    slowFullMs = 0;
     cacheLookups = 0;
     await getDb().scoreCache.clear();
 });
@@ -425,5 +436,189 @@ describe('reply ownership', () => {
         fake.invoke = refused(code);
         await act(() => result.current.generate());
         expect(result.current.state).toEqual(expected);
+    });
+
+    it.each(['backlog_full', 'service_unreachable'])(
+        'keeps a score stamped after the click over a late %s refusal',
+        async (code) => {
+            fake.row = readyRow();
+            const releaseCache = hold<void>('cache');
+            const releaseFull = hold<Row>('full');
+            const { result } = renderAnalysis();
+            await settle();
+            expect(result.current.state).toEqual({ kind: 'none' });
+            expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+            expect(cacheLookups).toBe(1);
+
+            const releaseInvoke = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            await releaseCache();
+            expect(reads).toContainEqual({ kind: 'full', id: DOC });
+
+            const updated_at = new Date(Date.now() + 1000).toISOString();
+            fake.row = { ...readyRow(), bpm_default: 112, updated_at };
+            await releaseFull(fake.row);
+            act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at })));
+            await settle();
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+
+            await releaseInvoke(refused(code));
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+        },
+    );
+
+    const at = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+    const failedRow = (error: string, updated_at = now()): Row => ({
+        ...readyRow(),
+        status: 'failed',
+        score: null,
+        error,
+        updated_at,
+    });
+
+    describe('the first row of a visit', () => {
+        it.each(['failed', 'ready'] as const)(
+            'takes a delayed %s broadcast as the baseline, so a refusal still shows',
+            async (status) => {
+                const releaseStatus = hold<Row>('status');
+                const releaseInvoke = hold<FakeState['invoke']>('invoke');
+                const { result } = renderAnalysis();
+                const updated_at = at(-2000);
+                fake.row = status === 'failed' ? failedRow('internal', updated_at) : { ...readyRow(), updated_at };
+                act(() => void result.current.generate());
+                act(() => result.current.applyBroadcast(broadcast({ status, error: 'internal', updated_at })));
+                await settle();
+                await releaseStatus(fake.row);
+                expect(result.current.state.kind).toBe(status);
+
+                await releaseInvoke(refused('backlog_full'));
+                expect(result.current.state).toEqual({ kind: 'failed', code: 'backlog_full' });
+            },
+        );
+
+        it('lets live progress, or a finished row after the baseline, outrank a refusal', async () => {
+            const releaseStatus = hold<Row>('status');
+            const { result } = renderAnalysis();
+            const releaseFirst = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            act(() => result.current.applyBroadcast(broadcast({ status: 'processing', progress: 3 })));
+            await releaseFirst(refused('backlog_full'));
+            expect(result.current.state).toEqual(processing(3));
+
+            const releaseSecond = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            act(() =>
+                result.current.applyBroadcast(
+                    broadcast({ status: 'failed', error: 'omr_crash', updated_at: at(1000) }),
+                ),
+            );
+            await releaseSecond(refused('backlog_full'));
+            expect(result.current.state).toEqual({ kind: 'failed', code: 'omr_crash' });
+            await releaseStatus(null);
+        });
+    });
+
+    it.each<[string, Row, ScoreAnalysisState]>([
+        ['service_unreachable', failedRow('service_unreachable'), { kind: 'failed', code: 'service_unreachable' }],
+        ['queue_full', failedRow('queue_full'), { kind: 'failed', code: 'queue_full' }],
+        ['page_count_unknown', failedRow('page_count_unknown'), { kind: 'failed', code: 'page_count_unknown' }],
+        ['already_running', { ...readyRow(), status: 'pending', score: null }, { kind: 'pending' }],
+    ])('shows what a later full row says when it outranks a %s refusal', async (code, row, expected) => {
+        fake.row = readyRow();
+        const releaseCache = hold<void>('cache');
+        const releaseFull = hold<Row>('full');
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        const { result } = renderAnalysis();
+        await settle();
+        act(() => void result.current.generate());
+        await releaseCache();
+
+        await releaseFull({ ...row, updated_at: at(1000) });
+        expect(result.current.state).toEqual(expected);
+        await releaseInvoke(refused(code));
+        expect(result.current.state).toEqual(expected);
+    });
+
+    describe('a read overtaken by a newer event', () => {
+        const unreachable: ScoreAnalysisState = { kind: 'failed', code: 'service_unreachable' };
+        const failLater = ({ result }: Rendered) =>
+            act(() =>
+                result.current.applyBroadcast(
+                    broadcast({ status: 'failed', error: 'service_unreachable', updated_at: at(1000) }),
+                ),
+            );
+
+        it.each<[string, HeldCall, () => unknown]>([
+            ['full row', 'full', readyRow],
+            ['cached row', 'cache', () => undefined],
+            ['ready status', 'status', readyRow],
+            ['missing row', 'status', () => null],
+            ['failed status read', 'status', () => Promise.reject(new Error('offline'))],
+        ])('keeps the newer failure over an older %s', async (_name, kind, reply) => {
+            fake.row = readyRow();
+            if (kind === 'cache') {
+                await getDb().scoreCache.put({
+                    docId: DOC,
+                    status: 'ready',
+                    error: null,
+                    score: tinyScore,
+                    engineVersion: 'audiveris-test',
+                    bpmDefault: 90,
+                    fetchedAt: now(),
+                });
+            }
+            const release = hold<unknown>(kind);
+            const releaseInvoke = hold<FakeState['invoke']>('invoke');
+            const view = renderAnalysis();
+            await settle();
+            act(() => void view.result.current.generate());
+            failLater(view);
+
+            await release(reply());
+            expect(view.result.current.state).toEqual(unreachable);
+            await releaseInvoke(refused('service_unreachable'));
+            expect(view.result.current.state).toEqual(unreachable);
+        });
+
+        it('shows the newer score when the older one reaches the cache first', async () => {
+            fake.row = readyRow();
+            const releaseFull = hold<Row>('full');
+            const { result } = renderAnalysis();
+            await settle();
+            const releaseInvoke = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+
+            const old = fake.row;
+            await new Promise((done) => setTimeout(done, 5));
+            fake.row = { ...readyRow(), bpm_default: 112 };
+            const updated_at = fake.row?.updated_at as string;
+            const releaseCache = hold<void>('cache');
+            act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at })));
+            await settle();
+            await releaseFull(old);
+            await releaseCache();
+            await releaseInvoke(refused('backlog_full'));
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+        });
+
+        it('ignores an older broadcast that arrives late', async () => {
+            const view = renderAnalysis();
+            await settle();
+            const releaseInvoke = hold<FakeState['invoke']>('invoke');
+            act(() => void view.result.current.generate());
+            failLater(view);
+            act(() => view.result.current.applyBroadcast(broadcast({ status: 'pending' })));
+            await releaseInvoke(refused('service_unreachable'));
+            expect(view.result.current.state).toEqual(unreachable);
+        });
+
+        it('still believes a read that started after the event', async () => {
+            const view = renderAnalysis();
+            await settle();
+            failLater(view);
+            act(() => view.result.current.refresh());
+            await settle();
+            expect(view.result.current.state).toEqual({ kind: 'none' });
+        });
     });
 });

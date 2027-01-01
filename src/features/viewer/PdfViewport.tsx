@@ -1496,6 +1496,10 @@ export const PdfViewport = ({
             getRenderScale: () => renderScaleRef.current,
             getViewportSize: () => viewportSizeRef.current,
             getObscured: () => obscuredRef.current,
+            getToolbarEdges: () => ({
+                top: toolbarEdgesRef.current.top,
+                bottom: Math.max(toolbarEdgesRef.current.bottom, safeBottomRef.current),
+            }),
             isViewHeld: () => standModeRef.current,
         });
         playheadControllerRef.current = controller;
