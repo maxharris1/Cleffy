@@ -832,3 +832,75 @@ describe('reply ownership', () => {
         });
     });
 });
+
+describe('what counts as newer than a Generate request', () => {
+    const backlogFull: ScoreAnalysisState = { kind: 'failed', code: 'backlog_full' };
+    const laterThan = (row: Row, ms = 1000) => new Date(Date.parse(String(row?.updated_at)) + ms).toISOString();
+    const yesterday = laterThan(readyRow(), -24 * 60 * 60_000);
+
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }));
+    afterEach(() => void vi.useRealTimers());
+
+    const poll = async () => {
+        act(() => void vi.advanceTimersByTime(30_000));
+        await settle();
+    };
+    const cacheScore = (over: Partial<CachedScoreAnalysis> = {}) =>
+        getDb().scoreCache.put({
+            docId: DOC,
+            status: 'ready',
+            error: null,
+            score: tinyScore,
+            engineVersion: 'audiveris-test',
+            bpmDefault: 96,
+            fetchedAt: yesterday,
+            ...over,
+        });
+    const generateFrom = async (row: Row) => {
+        fake.row = row;
+        const { result } = renderAnalysis();
+        await settle();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        expect(result.current.state).toEqual({ kind: 'pending' });
+        return { result, release };
+    };
+
+    it('shows backlog_full when the click came before the first read, which a poll then repeated', async () => {
+        fake.row = readyRow();
+        const releaseStatus = hold<Row>('status');
+        const { result } = renderAnalysis();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseStatus(fake.row);
+        act(() => result.current.refresh());
+        await settle();
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it('shows backlog_full when the score came from the offline cache and the poll read its row', async () => {
+        await cacheScore();
+        fake.fail = true;
+        const { result, release } = await generateFrom(readyRow());
+        fake.fail = false;
+        await poll();
+        expect(result.current.state.kind).toBe('ready');
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it.each(['offline', 'online'])('shows backlog_full when a failed poll repeats the score read %s', async (first) => {
+        await cacheScore({ serverUpdatedAt: yesterday });
+        fake.fail = first === 'offline';
+        const { result, release } = await generateFrom(readyRow());
+        fake.fail = true;
+        await poll();
+        expect(result.current.state.kind).toBe('ready');
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+});
