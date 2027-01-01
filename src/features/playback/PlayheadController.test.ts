@@ -191,6 +191,7 @@ describe('PlayheadController first frame of a measure change', () => {
     const PHONE_LANDSCAPE = { width: 896, height: 414 };
     const DESKTOP = { width: 1280, height: 800 };
     const RENDER_SCALE = 2;
+    const LINE_WIDTH = 2;
     const store = useViewerStore.getState;
     const tickOf = (measure: number) => tinyScore.measures[measure]!.tick;
     const topOfSystem = (system: number, scale = 1) => {
@@ -252,8 +253,14 @@ describe('PlayheadController first frame of a measure change', () => {
             };
         };
         const lineShows = (view = store().view) => {
-            const { x, top, bottom } = onScreen(lineEl, view);
-            return x >= 0 && x <= viewport.width && top >= obscured.top && bottom <= viewport.height - obscured.bottom;
+            const { x: left, top, bottom } = onScreen(lineEl, view);
+            const right = left + (LINE_WIDTH * view.scale) / RENDER_SCALE;
+            return (
+                left >= 0 &&
+                right <= viewport.width &&
+                top >= obscured.top &&
+                bottom <= viewport.height - obscured.bottom
+            );
         };
         const step = (next: number) => {
             tick = tickOf(next);
@@ -320,6 +327,51 @@ describe('PlayheadController first frame of a measure change', () => {
         player.settle();
         expect(store().view).toEqual(first);
         player.controller.destroy();
+    });
+
+    describe.each([
+        { zoom: 'zooming out', scale: 1.6 },
+        { zoom: 'at the settled scale', scale: RENDER_SCALE },
+        { zoom: 'zooming in', scale: 2.5 },
+    ])('with the line at a side edge, $zoom', ({ scale }) => {
+        const viewport = { width: 400, height: 1000 };
+        const halfWidth = ((LINE_WIDTH / 2) * scale) / RENDER_SCALE;
+        const stepWithLineAt = (to: number, centerX: number) => {
+            const player = open({ measure: 2, scale: RENDER_SCALE, viewport });
+            const { page, x0 } = tinyScore.measures[to]!;
+            const { left, width } = LAYOUT.layouts[page]!;
+            const before = {
+                scale,
+                scrollX: (left + x0 * width) * scale - centerX,
+                scrollY: topOfSystem(1, scale) - 530,
+            };
+            store().setView(before);
+            player.step(to);
+            return { ...player, before };
+        };
+
+        it.each([
+            { edge: 'left', to: 3, centerX: halfWidth + 0.1 },
+            { edge: 'right', to: 4, centerX: viewport.width - halfWidth - 0.1 },
+        ])('glides when the whole line shows at the $edge', ({ to, centerX }) => {
+            const player = stepWithLineAt(to, centerX);
+            expect(player.lineShows(player.before)).toBe(true);
+            expect(store().view).toEqual(player.before);
+            player.settle();
+            expect(store().view).not.toEqual(player.before);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it.each([
+            { edge: 'left', to: 3, centerX: halfWidth - 0.1 },
+            { edge: 'right', to: 4, centerX: viewport.width - halfWidth + 0.1 },
+        ])('jumps when the $edge clips part of the line', ({ to, centerX }) => {
+            const player = stepWithLineAt(to, centerX);
+            expect(player.lineShows(player.before)).toBe(false);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
     });
 
     it('shows a system reached while playing', () => {

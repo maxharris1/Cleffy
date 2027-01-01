@@ -91,6 +91,7 @@ const FOLLOW_BOTTOM_FRAC = 0.85;
 const FOLLOW_ANCHOR_Y = 0.12;
 const FOLLOW_ANIM_MS = 280;
 
+/** In the wrapper's coordinates, so it stretches on screen until the render scale catches up with a zoom. */
 const LINE_HALF_WIDTH_PX = 1;
 
 export class PlayheadController {
@@ -215,7 +216,7 @@ export class PlayheadController {
             const store = useViewerStore.getState();
             store.setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
             if (rect && store.followMode === 'on') {
-                this.followTo(rect, measureChanged);
+                this.followTo(rect, measureChanged, renderScale);
             }
             this.lastMeasureIndex = measureIndex;
             this.forceFollow = false;
@@ -253,7 +254,7 @@ export class PlayheadController {
     }
 
     /** Bring the playhead's system near the top of the viewport, jumping if a new measure would start out of sight. */
-    private followTo(rect: PlayheadRect, measureChanged: boolean): void {
+    private followTo(rect: PlayheadRect, measureChanged: boolean, renderScale: number): void {
         if (this.deps.isViewHeld?.()) {
             this.anim = null;
             return;
@@ -282,11 +283,12 @@ export class PlayheadController {
             line.x <= width * 0.95;
         const showsLine = (at: ViewState): boolean => {
             const { top, bottom, x } = lineOnScreen(at, pageLayout, rect);
+            const halfWidth = (LINE_HALF_WIDTH_PX * at.scale) / renderScale;
             return (
                 top >= bandTop &&
                 bottom <= height - Math.max(0, obscured.bottom) &&
-                x >= LINE_HALF_WIDTH_PX &&
-                x <= width - LINE_HALF_WIDTH_PX
+                x >= halfWidth &&
+                x <= width - halfWidth
             );
         };
         // A glide still heading for the last measure can carry this one out of sight.
