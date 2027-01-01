@@ -968,6 +968,52 @@ describe('what counts as newer than a Generate request', () => {
         expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
     });
 
+    it.each<[string, string, string | undefined, Partial<ScoreAnalysisState>]>([
+        ['shows backlog_full', 'no server time', undefined, backlogFull],
+        ['shows backlog_full', 'an older server time', yesterday, backlogFull],
+        [
+            'keeps the score',
+            'a newer server time',
+            laterThan(readyRow(), 60 * 60_000),
+            { kind: 'ready', bpmDefault: 96 },
+        ],
+    ])(
+        '%s on a retry when a failure overtook a failed poll that found %s',
+        async (_name, _version, serverUpdatedAt, expected) => {
+            await cacheScore({ bpmDefault: 80 });
+            fake.fail = true;
+            const { result, release } = await generateFrom(null);
+            const releaseStatus = hold<Promise<Row>>('status');
+            await poll();
+            await cacheScore({ fetchedAt: now(), serverUpdatedAt });
+            await release(refused('service_unreachable'));
+            act(() => result.current.applyBroadcast(broadcast({ status: 'failed', error: 'internal' })));
+
+            const releaseRetry = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            await releaseStatus(Promise.reject(new Error('offline')));
+            expect(result.current.state.kind).toBe(expected.kind === 'ready' ? 'ready' : 'pending');
+
+            await releaseRetry(refused('backlog_full'));
+            expect(result.current.state).toMatchObject(expected);
+        },
+    );
+
+    it('shows backlog_full when the first row of a visit overtook a failed poll that found a changed score', async () => {
+        await cacheScore({ bpmDefault: 80 });
+        fake.fail = true;
+        const { result, release } = await generateFrom(null);
+        const releaseStatus = hold<Promise<Row>>('status');
+        await poll();
+        await cacheScore({ fetchedAt: now() });
+        act(() => result.current.applyBroadcast(broadcast({ status: 'failed', error: 'internal' })));
+        await releaseStatus(Promise.reject(new Error('offline')));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'internal' });
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
     it.each(['failed', 'successful'])(
         'shows backlog_full when a %s poll finds the same score cached again',
         async (outcome) => {

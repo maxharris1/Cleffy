@@ -177,16 +177,17 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 if (cached?.status === 'ready' && cached.score) {
                     const { submission, latestRowAt } = visit;
                     const cachedRowAt = cached.serverUpdatedAt ? toMicros(cached.serverUpdatedAt) : null;
-                    if (submission) {
+                    if (cachedRowAt) {
+                        visit.latestRowAt = Math.max(latestRowAt ?? 0, cachedRowAt);
+                        foundRowAt = cachedRowAt;
+                    }
+                    // A copy that will not be shown must not hide the reply either.
+                    if (submission && canShow()) {
                         const isNewer =
                             cachedRowAt && latestRowAt
                                 ? cachedRowAt > latestRowAt
                                 : isNewScore(visit.shownCopy, cached, submission);
                         submission.superseded ||= isNewer;
-                    }
-                    if (cachedRowAt) {
-                        visit.latestRowAt = Math.max(latestRowAt ?? 0, cachedRowAt);
-                        foundRowAt = cachedRowAt;
                     }
                     show(cached, cached.score);
                 } else {
