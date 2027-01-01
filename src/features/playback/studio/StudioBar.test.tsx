@@ -398,6 +398,33 @@ describe('StudioBar review-before-play gate', () => {
         expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
     });
 
+    it('uses 4/4 before a delayed meter signature when gating Play', () => {
+        const finalOnlyDelayed34 = makeLongBarScore({
+            timeSignatures: [{ tick: 1920, num: 3, den: 4 }],
+            measures: [
+                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0.1, x1: 0.5 },
+                { n: 2, tick: 1920, dTicks: 1680, page: 0, sys: 0, x0: 0.5, x1: 0.9 },
+            ],
+            totalTicks: 3600,
+        });
+        const openingLongBeforeDelayed64 = makeLongBarScore({
+            timeSignatures: [{ tick: 2160, num: 6, den: 4 }],
+            measures: [
+                { n: 1, tick: 0, dTicks: 2160, page: 0, sys: 0, x0: 0.1, x1: 0.5 },
+                { n: 2, tick: 2160, dTicks: 2880, page: 0, sys: 0, x0: 0.5, x1: 0.9 },
+            ],
+            totalTicks: 5040,
+        });
+
+        const { props, rerender } = renderStudioBar({ score: finalOnlyDelayed34 });
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<StudioBar {...props} score={openingLongBeforeDelayed64} />);
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
     it('shares long-bar review consent from Studio back to Practice and resets on a new analysis', async () => {
         const engine = makeEngine();
         const firstScore = makeLongBarScore();
@@ -480,16 +507,13 @@ describe('StudioBar review-before-play gate', () => {
             let reads = 0;
             const score = makeLongBarScore();
             const secondBar = score.measures[1]!;
-            let value = secondBar.dTicks;
+            const value = secondBar.dTicks;
             Object.defineProperty(secondBar, 'dTicks', {
                 configurable: true,
                 enumerable: true,
                 get: () => {
                     reads += 1;
                     return value;
-                },
-                set: (next: number) => {
-                    value = next;
                 },
             });
             return { score, getReads: () => reads };

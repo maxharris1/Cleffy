@@ -10,7 +10,7 @@ import { BPM_MAX, BPM_MIN, useViewerStore } from '@/state/store';
 import type { LoopRange } from '@/state/store';
 import type { MemberRole } from '@/types/database';
 import { hasLeftHand, tempoIsInferred } from '@/types/scoreData';
-import type { ScoreData } from '@/types/scoreData';
+import type { ScoreData, ScoreTimeSig } from '@/types/scoreData';
 import {
     ChevronDownIcon,
     ChevronLeftIcon,
@@ -133,6 +133,18 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
 
 const REVIEW_BEFORE_PLAY = new Set(['meter_suspect', 'check_pickup', 'repeats_ignored', 'measure_geometry_mismatch']);
 const LONG_BAR_REVIEW_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
+const DEFAULT_REVIEW_METER = { num: 4, den: 4 } as const;
+
+const reviewMeterAt = (timeSignatures: readonly ScoreTimeSig[], tick: number): { num: number; den: number } => {
+    let active: { num: number; den: number } = DEFAULT_REVIEW_METER;
+    for (const sig of timeSignatures) {
+        if (sig.tick > tick) {
+            break;
+        }
+        active = sig;
+    }
+    return active;
+};
 
 const hasLongNonfinalMeasure = (score: ScoreData): boolean => {
     const eighthTicks = score.ticksPerQuarter / 2;
@@ -141,7 +153,7 @@ const hasLongNonfinalMeasure = (score: ScoreData): boolean => {
         if (!measure) {
             continue;
         }
-        const sig = timeSigAt(score.timeSignatures, measure.tick);
+        const sig = reviewMeterAt(score.timeSignatures, measure.tick);
         const expectedTicks = (sig.num * score.ticksPerQuarter * 4) / sig.den;
         if (measure.dTicks - expectedTicks >= eighthTicks) {
             return true;

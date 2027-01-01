@@ -795,6 +795,73 @@ describe('shared playback helpers', () => {
         expect(reviewBeforePlayReason(underThresholdIn68)).toBeNull();
     });
 
+    it('uses 4/4 before a delayed meter so final-only excess stays playable', () => {
+        const finalOnlyDelayed34 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1680 }], {
+                timeSignatures: [{ tick: 1920, num: 3, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+        const nonfinalLongAtDelayed34 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1680 }, { dTicks: 1440 }], {
+                timeSignatures: [{ tick: 1920, num: 3, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+        const nonfinalBelowThresholdAtDelayed34 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1679 }, { dTicks: 1440 }], {
+                timeSignatures: [{ tick: 1920, num: 3, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+
+        expect(reviewBeforePlayReason(finalOnlyDelayed34)).toBeNull();
+        expect(reviewBeforePlayReason(nonfinalLongAtDelayed34)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(nonfinalBelowThresholdAtDelayed34)).toBeNull();
+
+        renderBar({
+            state: {
+                kind: 'ready',
+                score: finalOnlyDelayed34,
+                bpmDefault: 96,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+        });
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+    });
+
+    it('uses 4/4 before a delayed meter so an overfull opening requests review', () => {
+        const openingLongBeforeDelayed64 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 2160 }, { dTicks: 2880 }], {
+                timeSignatures: [{ tick: 2160, num: 6, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+        const openingBelowThresholdBeforeDelayed64 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 2159 }, { dTicks: 2880 }], {
+                timeSignatures: [{ tick: 2159, num: 6, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+
+        expect(reviewBeforePlayReason(openingLongBeforeDelayed64)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(openingBelowThresholdBeforeDelayed64)).toBeNull();
+
+        renderBar({
+            state: {
+                kind: 'ready',
+                score: openingLongBeforeDelayed64,
+                bpmDefault: 96,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+        });
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
     it('handles pickups without false positives and still flags a later nonfinal long bar', () => {
         const cleanWithPickup = makeMeasuresScore(
             [
@@ -938,16 +1005,13 @@ describe('shared playback helpers', () => {
             warnings: ['measure_overfull'],
         });
         const secondBar = longScore.measures[1]!;
-        let storedDTicks = secondBar.dTicks;
+        const storedDTicks = secondBar.dTicks;
         Object.defineProperty(secondBar, 'dTicks', {
             configurable: true,
             enumerable: true,
             get: () => {
                 dTicksReads += 1;
                 return storedDTicks;
-            },
-            set: (v: number) => {
-                storedDTicks = v;
             },
         });
 
