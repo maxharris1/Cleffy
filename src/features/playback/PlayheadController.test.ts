@@ -182,7 +182,7 @@ describe('PlayheadController follow scroll', () => {
     });
 });
 
-describe('PlayheadController first frame of a measure change', () => {
+describe('PlayheadController following', () => {
     const frames: FrameRequestCallback[] = [];
     const LAYOUT = computeDocumentLayout([
         { width: 612, height: 792 },
@@ -205,6 +205,7 @@ describe('PlayheadController first frame of a measure change', () => {
         scale?: number;
         obscured?: ObscuredEdges;
         held?: boolean;
+        score?: typeof tinyScore;
     }
 
     const open = ({
@@ -213,9 +214,11 @@ describe('PlayheadController first frame of a measure change', () => {
         scale = 1,
         obscured = { top: 0, bottom: 0 },
         held = false,
+        score = tinyScore,
     }: Setup) => {
         let now = 0;
         let tick = tickOf(measure);
+        let renderScale = RENDER_SCALE;
         vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
         vi.stubGlobal('cancelAnimationFrame', () => {});
         vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -224,16 +227,17 @@ describe('PlayheadController first frame of a measure change', () => {
         const highlightEl = document.createElement('div');
         const controller = new PlayheadController({
             getEngine: () => ({ getPositionTicks: () => tick }) as unknown as PlaybackEngine,
-            getScore: () => tinyScore,
+            getScore: () => score,
             lineEl,
             highlightEl,
             getLayout: () => LAYOUT,
-            getRenderScale: () => RENDER_SCALE,
+            getRenderScale: () => renderScale,
             getViewportSize: () => viewport,
             getObscured: () => obscured,
             isViewHeld: () => held,
         });
-        const advance = (ms: number) => {
+        const advance = (ms: number, nextTick = tick) => {
+            tick = nextTick;
             now += ms;
             for (const callback of frames.splice(0)) {
                 callback(now);
@@ -245,7 +249,7 @@ describe('PlayheadController first frame of a measure change', () => {
         };
         const onScreen = (el: HTMLElement, view = store().view) => {
             const [x, y] = el.style.transform.match(/-?[\d.]+(?=px)/g)!.map(Number) as [number, number];
-            const toScreen = view.scale / RENDER_SCALE;
+            const toScreen = view.scale / renderScale;
             return {
                 x: x * toScreen - view.scrollX,
                 top: y * toScreen - view.scrollY,
@@ -254,7 +258,7 @@ describe('PlayheadController first frame of a measure change', () => {
         };
         const lineShows = (view = store().view) => {
             const { x: left, top, bottom } = onScreen(lineEl, view);
-            const right = left + (LINE_WIDTH * view.scale) / RENDER_SCALE;
+            const right = left + (LINE_WIDTH * view.scale) / renderScale;
             return (
                 left >= 0 &&
                 right <= viewport.width &&
@@ -262,13 +266,19 @@ describe('PlayheadController first frame of a measure change', () => {
                 bottom <= viewport.height - obscured.bottom
             );
         };
-        const step = (next: number) => {
-            tick = tickOf(next);
+        const seek = (next: number, ms = 0) => {
+            tick = next;
             store().notePlayheadJump();
+            advance(ms);
+        };
+        const step = (next: number) => seek(tickOf(next));
+        const zoom = (next: number) => {
+            renderScale = next;
+            controller.wake();
             advance(0);
         };
         settle();
-        return { controller, lineEl, highlightEl, advance, settle, onScreen, lineShows, step };
+        return { controller, lineEl, highlightEl, advance, settle, onScreen, lineShows, step, seek, zoom };
     };
 
     afterEach(() => {
@@ -277,6 +287,213 @@ describe('PlayheadController first frame of a measure change', () => {
         vi.unstubAllGlobals();
         store().resetPlayback();
         store().setView({ scale: 1, scrollX: 0, scrollY: 0 });
+    });
+
+    describe('across a wide measure', () => {
+        const viewport = { width: 390, height: 844 };
+        const wide = { measure: 1, viewport, scale: 5 };
+        const engraved = {
+            ...tinyScore,
+            measures: tinyScore.measures.map((m, i) =>
+                i === 1
+                    ? {
+                          ...m,
+                          sl: [
+                              { t: 0, x: 0.27 },
+                              { t: 480, x: 0.48 },
+                          ],
+                      }
+                    : m,
+            ),
+        };
+
+        describe.each([
+            { name: 'linear', measure: 1, score: tinyScore },
+            { name: 'engraved columns', measure: 1, score: engraved },
+            { name: 'second page', measure: 5, score: tinyScore },
+        ])('$name', ({ measure, score }) => {
+            const { tick, dTicks } = score.measures[measure]!;
+            const late = tick + dTicks * 0.8;
+            const start = (reduce: boolean) => {
+                vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+                return open({ ...wide, measure, score });
+            };
+
+            it.each([false, true])('shows both edges on every advancing frame, reduced motion %s', (reduce) => {
+                const player = start(reduce);
+                const scrollY = store().view.scrollY + 80;
+                store().setView({ ...store().view, scrollY });
+                store().setPlaybackStatus('playing');
+                for (let frame = 1; frame < 160; frame++) {
+                    player.advance(16, tick + (frame * dTicks) / 160);
+                    expect(player.lineShows(), `frame ${frame}`).toBe(true);
+                    expect(store().view).toMatchObject({ scale: wide.scale, scrollY });
+                }
+                player.controller.destroy();
+            });
+
+            it.each([false, true])('jumps both ways at rest, reduced motion %s', (reduce) => {
+                const player = start(reduce);
+                store().setPlaybackStatus('paused');
+                for (const position of [late, tick]) {
+                    player.seek(position);
+                    const first = store().view;
+                    expect(player.lineShows()).toBe(true);
+                    player.settle();
+                    expect(store().view).toEqual(first);
+                }
+                player.controller.destroy();
+            });
+
+            it.each([false, true])('resumes at a late tick, reduced motion %s', (reduce) => {
+                const player = start(reduce);
+                store().setFollowMode('suspended');
+                player.seek(late);
+                store().setView({ ...store().view, scrollX: 0 });
+                expect(player.lineShows()).toBe(false);
+                store().setFollowMode('on');
+                player.advance(0);
+                expect(player.lineShows()).toBe(reduce);
+                player.advance(80);
+                const midway = store().view.scrollX;
+                expect(midway).toBeGreaterThan(0);
+                player.settle();
+                if (!reduce) {
+                    expect(midway).toBeLessThan(store().view.scrollX);
+                }
+                expect(player.lineShows()).toBe(true);
+                expect(store().view.scale).toBe(wide.scale);
+                player.controller.destroy();
+            });
+        });
+
+        const originalSetView = store().setView;
+        const watchScroll = () => {
+            const writes = vi.fn(originalSetView);
+            useViewerStore.setState({ setView: writes });
+            return writes;
+        };
+        afterEach(() => useViewerStore.setState({ setView: originalSetView }));
+
+        it('leaves an idle pan and zoom alone until the tick moves', () => {
+            const player = open(wide);
+            player.controller.notifyUserGesture();
+            store().setView({ ...store().view, scrollX: 1400 });
+            const writes = watchScroll();
+            player.seek(tickOf(1));
+            player.zoom(5);
+            player.settle();
+            expect(writes).not.toHaveBeenCalled();
+            expect(player.lineShows()).toBe(false);
+            player.seek(tickOf(1) + 1);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it.each(['off', 'suspended', 'held'] as const)('does not scroll while %s', (mode) => {
+            const player = open({ ...wide, held: mode === 'held' });
+            if (mode !== 'held') {
+                player.seek(tickOf(1) + 440);
+                store().setFollowMode(mode);
+            }
+            const writes = watchScroll();
+            player.seek(tickOf(1) + 1500, 16);
+            player.settle();
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it('scrolls only during a bounded glide as the line approaches the edge', () => {
+            const player = open(wide);
+            const writes = watchScroll();
+            const advance = (start: number, end: number) => {
+                for (let i = start; i < end; i++) {
+                    player.seek(tickOf(1) + i * 10, 16);
+                    expect(player.lineShows()).toBe(true);
+                }
+            };
+            advance(1, 31);
+            expect(writes).not.toHaveBeenCalled();
+            advance(31, 66);
+            expect(writes.mock.calls.length).toBeGreaterThan(1);
+            expect(writes.mock.calls.length).toBeLessThanOrEqual(19);
+            writes.mockClear();
+            advance(66, 80);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it.each([530, 1400])('keeps the vertical glide when the barline target would lose tick +%i', (offset) => {
+            const player = open({ ...wide, measure: 2 });
+            store().setView({ scale: wide.scale, scrollX: 720, scrollY: topOfSystem(0, wide.scale) - 20 });
+            player.step(1);
+            expect(player.onScreen(player.lineEl).top).toBeCloseTo(20);
+            player.seek(tickOf(1) + offset, 16);
+            for (let i = 0; i < 20; i++) {
+                expect(player.lineShows()).toBe(true);
+                player.advance(16);
+            }
+            expect(player.onScreen(player.lineEl).top).toBeCloseTo(viewport.height * 0.12);
+            expect(store().view.scale).toBe(wide.scale);
+            player.controller.destroy();
+        });
+
+        it('keeps the barline anchor on resume when the line fits there', () => {
+            const player = open(wide);
+            const before = store().view;
+            store().setFollowMode('suspended');
+            player.seek(tickOf(1) + 300);
+            store().setView({ ...before, scrollX: 0 });
+            store().setFollowMode('on');
+            player.settle();
+            expect(store().view).toEqual(before);
+            player.controller.destroy();
+        });
+
+        it('jumps straight to a late tick on a different page', () => {
+            const player = open(wide);
+            player.seek(tickOf(5) + 1200);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it('corrects a partially clipped line on the first frame of a seek', () => {
+            const player = open(wide);
+            const { width } = LAYOUT.layouts[0]!;
+            const center = width * 0.41 * wide.scale;
+            store().setView({ ...store().view, scrollX: center - (viewport.width - 2) });
+            player.seek(tickOf(1) + 960);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it('stops scrolling at the right bound even inside the edge band', () => {
+            const score = {
+                ...tinyScore,
+                measures: tinyScore.measures.map((m, i) => (i === 2 ? { ...m, x1: 1 } : m)),
+            };
+            const player = open({ ...wide, measure: 2, score });
+            player.seek(tickOf(3) - 24);
+            expect(store().view.scrollX).toBe(LAYOUT.contentWidth * wide.scale - viewport.width);
+            const writes = watchScroll();
+            for (let i = 23; i >= 4; i--) {
+                player.seek(tickOf(3) - i);
+                expect(player.lineShows()).toBe(true);
+            }
+            player.seek(tickOf(3) - 1);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it('leaves a normal bar in place', () => {
+            const player = open({ measure: 1 });
+            const writes = watchScroll();
+            for (let tick = tickOf(1) + 16; tick < tickOf(2); tick += 16) {
+                player.seek(tick, 16);
+            }
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
     });
 
     it.each<Setup & { name: string; to: number; scroll?: { scrollX: number; scrollY: number } }>([
