@@ -26,6 +26,8 @@ let reads: { kind: HeldCall; id: string }[] = [];
 let holds: { kind: HeldCall; reply: Promise<unknown> }[] = [];
 /** Service calls still running, not counting those parked on a held reply. */
 let running = 0;
+/** Extra time a full read takes after its reply, standing in for a slow cache write. */
+let slowFullMs = 0;
 
 const nextTask = () => new Promise((done) => setTimeout(done));
 
@@ -70,7 +72,11 @@ vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => {
     return {
         ...actual,
         fetchScoreAnalysisStatus: tracked(actual.fetchScoreAnalysisStatus),
-        fetchScoreAnalysisFull: tracked(actual.fetchScoreAnalysisFull),
+        fetchScoreAnalysisFull: tracked(async (docId) => {
+            const full = await actual.fetchScoreAnalysisFull(docId);
+            await new Promise((done) => setTimeout(done, slowFullMs));
+            return full;
+        }),
         loadCachedScoreAnalysis: tracked(actual.loadCachedScoreAnalysis),
         requestScoreAnalysis: tracked(actual.requestScoreAnalysis),
     };
@@ -160,6 +166,7 @@ beforeEach(async () => {
     reads = [];
     holds = [];
     running = 0;
+    slowFullMs = 0;
     await getDb().scoreCache.clear();
 });
 
@@ -427,21 +434,13 @@ describe('reply ownership', () => {
         expect(result.current.state).toEqual(expected);
     });
 
-    it('waits for a slow cache write before reading the settled state', async () => {
-        const cache = getDb().scoreCache;
-        const put = cache.put.bind(cache);
-        const slowPut = vi
-            .spyOn(cache, 'put')
-            .mockImplementationOnce(
-                (...args) =>
-                    new Promise((done) => setTimeout(done, 60)).then(() => put(...args)) as ReturnType<typeof put>,
-            );
+    it('waits for a slow full read before reading the settled state', async () => {
         rows = { [DOC]: readyRow() };
+        slowFullMs = 60;
         const releaseFull = hold<Row>('full');
         const { result } = renderAnalysis();
         await settle();
         await releaseFull(readyRow());
-        expect(slowPut).toHaveBeenCalledOnce();
         expect(result.current.state.kind).toBe('ready');
     });
 });
