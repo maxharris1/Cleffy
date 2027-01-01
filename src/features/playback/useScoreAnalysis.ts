@@ -25,6 +25,12 @@ export type ScoreAnalysisState =
       }
     | { kind: 'failed'; code: string };
 
+/** One enabled visit to a document. Replies belong to the visit that asked for them. */
+interface Visit {
+    docId: string;
+    submission: { superseded: boolean } | null;
+}
+
 /** Fallback poll while pending/processing — Realtime is primary. */
 const POLL_MS = 30_000;
 
@@ -37,7 +43,7 @@ const POLL_MS = 30_000;
  */
 export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     const [state, setState] = useState<ScoreAnalysisState>({ kind: enabled ? 'none' : 'unavailable' });
-    const aliveRef = useRef(true);
+    const visitRef = useRef<Visit | null>(null);
 
     const [resetKey, setResetKey] = useState(`${docId}:${enabled}`);
     const key = `${docId}:${enabled}`;
@@ -48,8 +54,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
 
     const applyStatus = useCallback(
         async (docIdNow: string): Promise<void> => {
+            const visit = visitRef.current;
+            if (visit?.docId !== docIdNow) {
+                return;
+            }
+            const submissionAtRead = visit.submission;
             const set = (next: ScoreAnalysisState) => {
-                if (aliveRef.current) {
+                if (visitRef.current === visit) {
                     setState(next);
                 }
             };
@@ -71,10 +82,16 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 }
                 return;
             }
+            if (visitRef.current !== visit) {
+                return;
+            }
 
             if (!status) {
                 set({ kind: 'none' });
                 return;
+            }
+            if (submissionAtRead) {
+                submissionAtRead.superseded = true;
             }
             if (status.status === 'failed') {
                 set({ kind: 'failed', code: status.error ?? 'internal' });
@@ -119,12 +136,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     );
 
     useEffect(() => {
-        aliveRef.current = true;
-        if (enabled) {
-            void applyStatus(docId);
+        if (!enabled) {
+            return;
         }
+        visitRef.current = { docId, submission: null };
+        void applyStatus(docId);
         return () => {
-            aliveRef.current = false;
+            visitRef.current = null;
         };
     }, [docId, enabled, applyStatus]);
 
@@ -142,14 +160,22 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     }, [inFlight, enabled, docId, applyStatus]);
 
     const generate = useCallback(async () => {
+        const visit = visitRef.current;
         // A disabled analysis (local doc, or play-along switched off for the
         // release) never asks for an OMR run, whoever calls this.
-        if (!enabled) {
+        if (!enabled || visit?.docId !== docId || visit.submission) {
             return;
         }
+        const submission = { superseded: false };
+        visit.submission = submission;
         setState({ kind: 'pending' });
-        const result = await requestScoreAnalysis(docId);
-        if (!aliveRef.current) {
+        let result;
+        try {
+            result = await requestScoreAnalysis(docId);
+        } finally {
+            visit.submission = null;
+        }
+        if (visitRef.current !== visit || submission.superseded) {
             return;
         }
         if (!result.ok && result.code === 'already_running') {
@@ -174,8 +200,12 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     /** Apply trimmed realtime payload; only fetch full ScoreData on ready. */
     const applyBroadcast = useCallback(
         (msg: ScoreAnalysisBroadcast) => {
-            if (!enabled || msg.document_id !== docId || !aliveRef.current) {
+            const visit = visitRef.current;
+            if (!enabled || msg.document_id !== docId || visit?.docId !== docId) {
                 return;
+            }
+            if (visit.submission) {
+                visit.submission.superseded = true;
             }
             switch (msg.status) {
                 case 'pending':
